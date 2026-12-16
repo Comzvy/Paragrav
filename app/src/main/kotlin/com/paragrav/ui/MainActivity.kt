@@ -90,6 +90,13 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     private var appLoaded: Boolean = false
     private var activityStarted: Boolean = false
+    private var coreServiceStarted: Boolean = false
+    private var awaitingStoragePermissionResult: Boolean = false
+    private var sawStopWhileAwaitingStorage: Boolean = false
+    private var deferBatteryOptOnceForNotificationPrompt: Boolean = false
+
+    @Volatile
+    private var suppressLauncherSwitchOnStop: Boolean = false
 
     @Volatile
     private var activityResumed: Boolean = false
@@ -238,15 +245,30 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
         captureNotificationIntent(intent)
-        requestStoragePermissions()
+        if (!isStoragePermissionSettled()) {
+            // Defer CoreServerService until the storage-permission screen returns so
+            // Android 13+'s automatic notification permission prompt (triggered by
+            // notification channel creation on targetSdk 28) never stacks on top of
+            // "All files access" Settings or races with MANAGE_EXTERNAL_STORAGE.
+            requestStoragePermissions()
+        } else {
+            startCoreServiceOnce()
+        }
+    }
 
+    private fun startCoreServiceOnce() {
+        if (coreServiceStarted) {
+            return
+        }
         startCoreService()
     }
 
     private fun startCoreService() {
+        coreServiceStarted = true
         try {
             CoreServiceLauncher.start(this)
         } catch (e: Exception) {
+            coreServiceStarted = false
             showFatalError(
                 "cannot start core service: ${e.message ?: e.javaClass.simpleName}",
             )
@@ -607,27 +629,32 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         )
         if (strategy == AgentNotificationManager.PermissionRequestStrategy.RUNTIME_PROMPT) {
             try {
+                suppressLauncherSwitchOnStop = true
                 requestPermissions(
                     arrayOf(AgentNotificationManager.PERMISSION_POST_NOTIFICATIONS),
                     REQUEST_POST_NOTIFICATIONS,
                 )
                 return
             } catch (t: Throwable) {
+                suppressLauncherSwitchOnStop = false
                 Log.w(TAG, "requestPostNotificationsPermission failed: ${t.message}")
             }
         } else if (strategy == AgentNotificationManager.PermissionRequestStrategy.OPEN_APP_SETTINGS) {
             try {
                 awaitingNotificationSettingsResult = true
+                suppressLauncherSwitchOnStop = true
                 startActivity(AgentNotificationManager.buildAppNotificationSettingsIntent(this))
                 return
             } catch (t: Throwable) {
                 Log.w(TAG, "ACTION_APP_NOTIFICATION_SETTINGS failed, trying app details: ${t.message}")
                 try {
                     awaitingNotificationSettingsResult = true
+                    suppressLauncherSwitchOnStop = true
                     startActivity(AgentNotificationManager.buildAppDetailsSettingsIntent(this))
                     return
                 } catch (t2: Throwable) {
                     awaitingNotificationSettingsResult = false
+                    suppressLauncherSwitchOnStop = false
                     Log.w(TAG, "App notification settings fallback failed: ${t2.message}")
                 }
             }
@@ -737,6 +764,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 Log.w(TAG, "error destroying webView", e)
             }
         }
+        if (isFinishing && !isChangingConfigurations && isStoragePermissionSettled()) {
+            LauncherIconSwitcher.onAppBackgrounded(applicationContext)
+        }
         super.onDestroy()
     }
 
@@ -808,10 +838,23 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         activityStarted = false
         resumedActive = false
         foregroundActive = false
+        if (awaitingStoragePermissionResult) {
+            sawStopWhileAwaitingStorage = true
+        }
         notifyHostForegroundState(false)
         CoreServerService.releaseWakeLease(WakeLockHolder.LEASE_FOREGROUND)
         maybeSuspendIdleWebView()
-        LauncherIconSwitcher.onAppBackgrounded(this)
+        if (shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = isChangingConfigurations,
+                suppressLauncherSwitchOnStop = suppressLauncherSwitchOnStop,
+                awaitingStoragePermissionResult = awaitingStoragePermissionResult,
+                awaitingNotificationSettingsResult = awaitingNotificationSettingsResult,
+                appLoaded = appLoaded,
+                storagePermissionSettled = isStoragePermissionSettled(),
+            )
+        ) {
+            LauncherIconSwitcher.onAppBackgrounded(this)
+        }
     }
 
     override fun onResume() {
@@ -822,6 +865,15 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         foregroundActive = true
         webViewTimersSuspended = false
         activeActivity = this
+        if (awaitingStoragePermissionResult &&
+            (sawStopWhileAwaitingStorage || isStoragePermissionSettled())
+        ) {
+            awaitingStoragePermissionResult = false
+            sawStopWhileAwaitingStorage = false
+        }
+        if (!awaitingStoragePermissionResult && !awaitingNotificationSettingsResult) {
+            suppressLauncherSwitchOnStop = false
+        }
         CoreServerService.pulseWakeLease(
             WakeLockHolder.LEASE_FOREGROUND,
             WakeLockHolder.FOREGROUND_LEASE_TIMEOUT_MS,
@@ -850,12 +902,27 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         remoteSessionHost?.onResume()
         refreshTheme()
         handler.removeCallbacks(pollServer)
-        handler.post(pollServer)
+        if (!awaitingStoragePermissionResult) {
+            if (!coreServiceStarted) {
+                splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+                if (Build.VERSION.SDK_INT >= 33 && !AgentNotificationManager.hasNotificationPermission(this)) {
+                    deferBatteryOptOnceForNotificationPrompt = true
+                }
+                startCoreServiceOnce()
+            }
+            handler.post(pollServer)
+        } else {
+            splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+        }
         // Doze ignores the core wake lock and drops network on a locked screen
-        // unless the app is exempt; ask once storage access is settled so the
-        // two system dialogs never stack.
-        if (isStoragePermissionSettled()) {
-            BatteryOptimization.requestIfNeeded(this)
+        // unless the app is exempt; ask once storage and notification dialogs
+        // are settled so system permission dialogs never stack.
+        if (!awaitingStoragePermissionResult && coreServiceStarted && isStoragePermissionSettled()) {
+            if (deferBatteryOptOnceForNotificationPrompt) {
+                deferBatteryOptOnceForNotificationPrompt = false
+            } else {
+                BatteryOptimization.requestIfNeeded(this)
+            }
         }
     }
 
@@ -912,19 +979,38 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun requestStoragePermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var launched = false
             try {
                 if (!Environment.isExternalStorageManager()) {
+                    awaitingStoragePermissionResult = true
+                    sawStopWhileAwaitingStorage = false
+                    suppressLauncherSwitchOnStop = true
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                     intent.data = Uri.parse("package:$packageName")
-                    startActivity(intent)
+                    startActivityForResult(intent, REQUEST_MANAGE_ALL_FILES)
+                    launched = true
                 }
             } catch (_: Exception) {
                 try {
-                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    awaitingStoragePermissionResult = true
+                    sawStopWhileAwaitingStorage = false
+                    suppressLauncherSwitchOnStop = true
+                    startActivityForResult(
+                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                        REQUEST_MANAGE_ALL_FILES,
+                    )
+                    launched = true
                 } catch (_: Exception) {
                 }
+            }
+            if (!launched) {
+                awaitingStoragePermissionResult = false
+                sawStopWhileAwaitingStorage = false
+                suppressLauncherSwitchOnStop = false
+                startCoreServiceOnce()
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) !=
@@ -932,6 +1018,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
+                awaitingStoragePermissionResult = true
+                sawStopWhileAwaitingStorage = false
+                suppressLauncherSwitchOnStop = true
                 requestPermissions(
                     arrayOf(
                         Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -939,7 +1028,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     ),
                     REQUEST_STORAGE,
                 )
+            } else {
+                startCoreServiceOnce()
             }
+        } else {
+            startCoreServiceOnce()
         }
     }
 
@@ -993,6 +1086,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
 
         return try {
+            suppressLauncherSwitchOnStop = true
             startActivityForResult(chooserIntent, REQUEST_FILE_CHOOSER)
             true
         } catch (e: Throwable) {
@@ -1007,9 +1101,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
+                suppressLauncherSwitchOnStop = true
                 startActivityForResult(fallback, REQUEST_FILE_CHOOSER)
                 true
             } catch (ex: Throwable) {
+                suppressLauncherSwitchOnStop = false
                 Log.e(TAG, "Cannot launch file chooser: ${ex.message}")
                 this.filePathCallback?.onReceiveValue(null)
                 this.filePathCallback = null
@@ -1027,8 +1123,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
                 )
             }
+            suppressLauncherSwitchOnStop = true
             startActivityForResult(intent, REQUEST_DIR_CHOOSER)
         } catch (t: Throwable) {
+            suppressLauncherSwitchOnStop = false
             Log.w(TAG, "Cannot launch directory picker: ${t.message}")
             webViewHost?.getWebView()?.evaluateJavascript(
                 "window.__onDirectoryPicked && window.__onDirectoryPicked(null);",
@@ -1044,6 +1142,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             ) {
                 pendingAudioGrantedCallback = onGranted
                 pendingAudioDeniedCallback = onDenied
+                suppressLauncherSwitchOnStop = true
                 requestPermissions(
                     arrayOf(Manifest.permission.RECORD_AUDIO),
                     REQUEST_RECORD_AUDIO,
@@ -1102,6 +1201,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
                 if (missing.isNotEmpty()) {
                     pendingWebPermissionRequest = request
+                    suppressLauncherSwitchOnStop = true
                     requestPermissions(missing.toTypedArray(), REQUEST_WEBVIEW_AUDIO)
                     return@runOnUiThread
                 }
@@ -1124,6 +1224,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_MANAGE_ALL_FILES) {
+            awaitingStoragePermissionResult = false
+            sawStopWhileAwaitingStorage = false
+            suppressLauncherSwitchOnStop = false
+            return
+        }
         if (requestCode == REQUEST_VOICE_RECOGNITION) {
             VoiceBridge.onActivityRecognitionResult(this, resultCode, data)
             return
@@ -1210,6 +1316,20 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_STORAGE) {
+            awaitingStoragePermissionResult = false
+            sawStopWhileAwaitingStorage = false
+            suppressLauncherSwitchOnStop = false
+            if (!coreServiceStarted) {
+                splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+                startCoreServiceOnce()
+                if (activityResumed) {
+                    handler.removeCallbacks(pollServer)
+                    handler.post(pollServer)
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_POST_NOTIFICATIONS) {
             val granted = AgentNotificationManager.hasNotificationPermission(this)
             deliverNotificationPermissionResult(granted)
@@ -1276,6 +1396,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     companion object {
         private const val TAG = "MainActivity"
         private const val REQUEST_STORAGE = 100
+        private const val REQUEST_MANAGE_ALL_FILES = 101
         private const val REQUEST_FILE_CHOOSER = 1002
         const val REQUEST_DIR_CHOOSER = 2002
         const val REQUEST_RECORD_AUDIO = 9002
@@ -1383,6 +1504,29 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             val age = nowMs - capturedAtMs
             return age < 0L || age > PENDING_NOTIFICATION_TTL_MS
         }
+
+        /** Suppresses dynamic launcher-icon switching on the next `onStop` (e.g. while an in-task permission/OAuth/picker screen is open). */
+        @JvmStatic
+        fun suppressNextLauncherIconSwitch() {
+            activeActivity?.suppressLauncherSwitchOnStop = true
+        }
+
+        /** Pure-JVM guard deciding whether `onStop()` may safely toggle launcher activity components. */
+        @JvmStatic
+        internal fun shouldApplyLauncherIconSwitchOnStop(
+            isChangingConfigurations: Boolean,
+            suppressLauncherSwitchOnStop: Boolean,
+            awaitingStoragePermissionResult: Boolean,
+            awaitingNotificationSettingsResult: Boolean,
+            appLoaded: Boolean,
+            storagePermissionSettled: Boolean,
+        ): Boolean =
+            !isChangingConfigurations &&
+                !suppressLauncherSwitchOnStop &&
+                !awaitingStoragePermissionResult &&
+                !awaitingNotificationSettingsResult &&
+                appLoaded &&
+                storagePermissionSettled
 
         /** Called by [CoreServerService] when background AI/proxy streams finish so idle WebView timers pause. */
         @JvmStatic

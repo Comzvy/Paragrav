@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import com.paragrav.ui.MainActivity
 
 /**
  * Asks the user to exempt the app from battery optimization (Doze/App
@@ -49,12 +50,14 @@ object BatteryOptimization {
         }
         prefs.edit().putLong(KEY_LAST_PROMPT, now).apply()
         try {
+            MainActivity.suppressNextLauncherIconSwitch()
             val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             intent.data = Uri.parse("package:${activity.packageName}")
             activity.startActivity(intent)
         } catch (e: Exception) {
             Log.w(TAG, "direct exemption dialog unavailable, opening settings list", e)
             try {
+                MainActivity.suppressNextLauncherIconSwitch()
                 activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             } catch (_: Exception) {
             }

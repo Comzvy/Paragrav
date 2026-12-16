@@ -743,7 +743,6 @@ function installTouchGestures(global, doc) {
   // =========================================================================
   var GENERIC_SHEET_SELECTOR = [
     '.agy-modal',
-    '.agy-sheet',
     '[data-bottom-sheet-popup]',
     '[role="dialog"]',
     '[data-popover-popup]'
@@ -753,6 +752,15 @@ function installTouchGestures(global, doc) {
 
   function isExcludedSheetCandidate(sheet) {
     if (!sheet || sheet.nodeType !== 1) return true;
+    // Upstream .agy-sheet is the primary workspace container (not a dismissible modal sheet).
+    if (sheet.classList && (
+      sheet.classList.contains('agy-sheet') ||
+      sheet.classList.contains('agy-shell') ||
+      sheet.classList.contains('agy-home')
+    )) return true;
+    try {
+      if (sheet.querySelector && sheet.querySelector('.agy-home, .agy-shell')) return true;
+    } catch (_) {}
     // Already handled by __agAttachSwipeDismiss
     if (sheet.getAttribute && sheet.getAttribute('data-agy-swipe-managed') === '1') return true;
     // Left mobile sidebar drawer & right side panel popover

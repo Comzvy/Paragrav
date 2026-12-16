@@ -54,6 +54,7 @@ class CustomTabLauncher {
                 setPackage(defaultPkg)
             }
             try {
+                MainActivity.suppressNextLauncherIconSwitch()
                 context.startActivity(view)
                 Log.i(
                     TAG,
@@ -74,6 +75,7 @@ class CustomTabLauncher {
         return try {
             val chooser = Intent.createChooser(fallback, "Open in browser")
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            MainActivity.suppressNextLauncherIconSwitch()
             context.startActivity(chooser)
             Log.i(TAG, "opened chooser for url=${SensitiveDataRedactor.safeUrl(uri.toString())}")
             true

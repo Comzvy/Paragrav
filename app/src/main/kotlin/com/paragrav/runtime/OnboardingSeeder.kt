@@ -141,6 +141,17 @@ object OnboardingSeeder {
                 needsWrite = true
             }
 
+            val themeMode = userSettings.optString("themeMode", "")
+            if (themeMode.isEmpty() || "THEME_MODE_UNSPECIFIED" == themeMode) {
+                userSettings.put("themeMode", "THEME_MODE_INHERIT")
+                needsWrite = true
+            }
+
+            if (!userSettings.has("fontSize") || userSettings.optInt("fontSize", 0) <= 0) {
+                userSettings.put("fontSize", 12)
+                needsWrite = true
+            }
+
             if (needsWrite) {
                 AtomicFileWriter.writeText(configFile, root.toString(2) + "\n")
             }

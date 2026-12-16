@@ -29,11 +29,14 @@ function installViewport(global, doc) {
         rootEl.removeAttribute('data-agy-kb-open');
       }
 
-      var isDesktop = false;
+      var isDesktop = true;
       try {
-        isDesktop = (global.Android && typeof global.Android.isDesktopMode === 'function')
-          ? Boolean(global.Android.isDesktopMode())
-          : (global.localStorage && global.localStorage.getItem('ag_desktop_mode') === 'true');
+        if (global.Android && typeof global.Android.isDesktopMode === 'function') {
+          isDesktop = Boolean(global.Android.isDesktopMode());
+        } else if (global.localStorage) {
+          var savedDesktop = global.localStorage.getItem('ag_desktop_mode');
+          isDesktop = savedDesktop === null ? true : savedDesktop === 'true';
+        }
       } catch (_) {}
       if (isDesktop) {
         rootEl.setAttribute('data-agy-desktop-mode', 'true');

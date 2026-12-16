@@ -21,6 +21,7 @@ import android.webkit.WebView
 import android.widget.Toast
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.runtime.RuntimeConfig
+import com.paragrav.ui.MainActivity
 import com.paragrav.util.PathSafety
 import com.paragrav.util.SensitiveDataRedactor
 import com.paragrav.util.TrustedCoreOrigin
@@ -173,11 +174,13 @@ object FileDownloader {
                 Toast.LENGTH_SHORT,
             ).show()
             try {
+                MainActivity.suppressNextLauncherIconSwitch()
                 val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                 intent.data = Uri.parse("package:${activity.packageName}")
                 activity.startActivity(intent)
             } catch (_: Exception) {
                 try {
+                    MainActivity.suppressNextLauncherIconSwitch()
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 } catch (_: Exception) {
                 }
@@ -189,6 +192,7 @@ object FileDownloader {
                 "Storage permission is required to download files",
                 Toast.LENGTH_SHORT,
             ).show()
+            MainActivity.suppressNextLauncherIconSwitch()
             activity.requestPermissions(
                 arrayOf(
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,

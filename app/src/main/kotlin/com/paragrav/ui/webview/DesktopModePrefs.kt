@@ -11,7 +11,7 @@ object DesktopModePrefs {
     @JvmStatic
     fun isDesktopMode(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_DESKTOP_MODE, false)
+            .getBoolean(KEY_DESKTOP_MODE, true)
 
     @JvmStatic
     fun setDesktopMode(context: Context, enabled: Boolean) {

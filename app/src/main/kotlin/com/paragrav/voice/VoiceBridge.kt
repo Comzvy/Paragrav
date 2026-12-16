@@ -423,6 +423,7 @@ object VoiceBridge {
             if (intent.resolveActivity(activity.packageManager) != null) {
                 usingActivityDialog = true
                 emitEvent(activity, sessionId, "ready", null, null)
+                MainActivity.suppressNextLauncherIconSwitch()
                 @Suppress("DEPRECATION")
                 activity.startActivityForResult(intent, MainActivity.REQUEST_VOICE_RECOGNITION)
                 return true

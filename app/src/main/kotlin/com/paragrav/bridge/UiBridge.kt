@@ -31,7 +31,7 @@ class UiBridge {
         host.runOnUiThread { host.showFatalError(safeError) }
     }
 
-    fun isDesktopMode(): Boolean = activityRef?.get()?.isDesktopMode() ?: false
+    fun isDesktopMode(): Boolean = activityRef?.get()?.isDesktopMode() ?: true
 
     fun setDesktopMode(enabled: Boolean) {
         val host = activityRef?.get() ?: return

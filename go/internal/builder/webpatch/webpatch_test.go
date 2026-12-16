@@ -56,8 +56,8 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 	appSrc := `N=g!==3;var Q=g!==2,R=chrome.i18n.getMessage("8886642965462916654"),X=1;` +
 		"a(jj.THEME_MODE)&&H.createElement(\"div\",{ref:b},H.createElement(EBc,\n{label:S,value:g,options:f,resolveOptionToDescription:TPe,resolveOptionToIconName:UPe,onSelect:m}))"
 	patched, mod := PatchAppearance(appSrc)
-	if !mod || !strings.Contains(patched, `"Desktop Mode"`) || !strings.Contains(patched, `ag_desktop_mode`) {
-		t.Fatalf("PatchAppearance v2.41.1 did not inject Desktop Mode")
+	if !mod || !strings.Contains(patched, `"Desktop Mode"`) || !strings.Contains(patched, `ag_desktop_mode`) || !strings.Contains(patched, `s===null?!0:s==='true'`) {
+		t.Fatalf("PatchAppearance v2.41.1 did not inject Desktop Mode with default enabled")
 	}
 	// Idempotent re-run
 	if _, mod2 := PatchAppearance(patched); mod2 {
@@ -113,13 +113,43 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		t.Fatalf("expected both negative guards to trigger on invalid content, got: %v", failed)
 	}
 
-	// Test PatchParagravBranding preserves upstream .mp3 & quota strings while rebranding UI display literals
+	// Test PatchDefaultPreferences sets System theme (3) and 12px font size defaults
+	prefSrc := `function hQe(a){a=a.rootProvider.getState().userConfig?.userSettings?.themeMode;return a!=null&&a!==0?a:1}` +
+		`;wbd=1,U_=14;` +
+		`function S_(a,b,c=3,d=!1,f=wbd,g=U_){wbd=f;U_=$na.includes(g)?g:14;}` +
+		`g=Dl(jj.CONTRAST)??1,h=Dl(jj.FONT_SIZE)??14,k=Dl(jj.SCREEN_READER_MODE)??!1;` +
+		`p=(0,H.useSyncExternalStore)(Xad,Sad,Sad),q=Dl(jj.FONT_SIZE)??14,` +
+		"FONT_SIZE:{custom:{get:({stateStore:a,\nstorageService:b})=>{a=P_e(V9(a,\"fontSize\"));if(a!==void 0)return a;b=b?.get(\"jetski.fontSize\");return(b!==void 0?P_e(Number(b)):void 0)??14}"
+	prefPatched, prefMod := PatchDefaultPreferences(prefSrc)
+	if !prefMod || !strings.Contains(prefPatched, "__agDefaultPrefsPatch") ||
+		!strings.Contains(prefPatched, `return a!=null&&a!==0?a:3}`) ||
+		!strings.Contains(prefPatched, `wbd=1,U_=12;`) ||
+		!strings.Contains(prefPatched, `U_=$na.includes(g)?g:12;`) ||
+		!strings.Contains(prefPatched, `h=Dl(jj.FONT_SIZE)??12,`) ||
+		!strings.Contains(prefPatched, `q=Dl(jj.FONT_SIZE)??12,`) ||
+		!strings.Contains(prefPatched, `)??12}`) {
+		t.Fatalf("PatchDefaultPreferences failed: %s", prefPatched)
+	}
+	if _, prefMod2 := PatchDefaultPreferences(prefPatched); prefMod2 {
+		t.Fatalf("PatchDefaultPreferences must be idempotent")
+	}
+
+	// Test PatchParagravBranding preserves upstream .mp3 & quota strings while rebranding UI display literals and SVG brand marks
 	brandSrc := `function PGe(){return LGe().split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}` +
 		`;var DU=ZB("app.name","Antigravity");ZB("app.description","Google Antigravity - Experience liftoff");` +
-		`var s={cascadeDone:"/antigravityCascadeDone.mp3",actionRequired:"/antigravityActionRequired.mp3",q:b==="Antigravity Starter Quota"};`
+		`var s={cascadeDone:"/antigravityCascadeDone.mp3",actionRequired:"/antigravityActionRequired.mp3",q:b==="Antigravity Starter Quota"};` +
+		`var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 96 96",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("g",{clipPath:` + "`url(#${b}clip0_6153_71)`" + `},H.createElement("path",{d:"M0 0"}),H.createElement("clipPath",{id:` + "`${b}clip0_6153_71`" + `},H.createElement("rect",{width:"96",height:"96",fill:"white"})))))};` +
+		`var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 180 180",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z",fill:"currentColor"}));` +
+		`var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"14 15 178 178",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2723 130.83 20.3794 170.484C5.50927 185.354 21.6186 189.071 31.532 181.636C69.9465 155.614 67.4682 109.764 103.404 109.764C139.341 109.764 136.862 155.614 175.277 181.636Z",fill:"currentColor"}));`
 	branded, brandMod := PatchParagravBranding(brandSrc)
 	if !brandMod || !strings.Contains(branded, "__agParagravBrandPatch") || !strings.Contains(branded, `ZB("app.name","Paragrav")`) {
 		t.Fatalf("PatchParagravBranding failed: %s", branded)
+	}
+	if strings.Contains(branded, "M144.248 149.062") || strings.Contains(branded, "M175.277 181.636") || strings.Contains(branded, "clip0_6153_71") {
+		t.Fatalf("PatchParagravBranding left upstream Antigravity SVG paths: %s", branded)
+	}
+	if strings.Count(branded, paragravPilcrowPath) != 3 || !strings.Contains(branded, "pg_grad") {
+		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with Paragrav Pilcrow: %s", branded)
 	}
 	if !strings.Contains(branded, "/antigravityCascadeDone.mp3") || !strings.Contains(branded, "/antigravityActionRequired.mp3") || !strings.Contains(branded, `"Antigravity Starter Quota"`) {
 		t.Fatalf("PatchParagravBranding mutated protected upstream asset/tier tokens: %s", branded)

@@ -450,12 +450,70 @@ func PatchAgentNotifications(content string) (string, bool) {
 	return content, false
 }
 
-// PatchParagravBranding (post-patch branding pass) rebrands visible product titles
-// and safe UI display strings in generated/main.js to "Paragrav" after all 26
-// upstream patches run, preserving all JS identifiers, upstream .mp3 filenames,
-// quota tier comparisons, and MCP protocol handshakes intact.
+// PatchDefaultPreferences sets first-open Web UI fallback defaults to System theme
+// (THEME_MODE_INHERIT = 3) and 12px font size so fresh installs never flash Dark/14px
+// before userConfig arrives or when user preferences are unset.
+func PatchDefaultPreferences(content string) (string, bool) {
+	if strings.Contains(content, "__agDefaultPrefsPatch") {
+		fmt.Println("[web-patch] Default preferences patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+	pairs := [][2]string{
+		{
+			`function hQe(a){a=a.rootProvider.getState().userConfig?.userSettings?.themeMode;return a!=null&&a!==0?a:1}`,
+			`function hQe(a){/*__agDefaultPrefsPatch*/a=a.rootProvider.getState().userConfig?.userSettings?.themeMode;return a!=null&&a!==0?a:3}`,
+		},
+		{
+			`wbd=1,U_=14;`,
+			`wbd=1,U_=12;`,
+		},
+		{
+			`function S_(a,b,c=3,d=!1,f=wbd,g=U_){wbd=f;U_=$na.includes(g)?g:14;`,
+			`function S_(a,b,c=3,d=!1,f=wbd,g=U_){wbd=f;U_=$na.includes(g)?g:12;`,
+		},
+		{
+			`g=Dl(jj.CONTRAST)??1,h=Dl(jj.FONT_SIZE)??14,k=Dl(jj.SCREEN_READER_MODE)??!1;`,
+			`g=Dl(jj.CONTRAST)??1,h=Dl(jj.FONT_SIZE)??12,k=Dl(jj.SCREEN_READER_MODE)??!1;`,
+		},
+		{
+			`p=(0,H.useSyncExternalStore)(Xad,Sad,Sad),q=Dl(jj.FONT_SIZE)??14,`,
+			`p=(0,H.useSyncExternalStore)(Xad,Sad,Sad),q=Dl(jj.FONT_SIZE)??12,`,
+		},
+		{
+			"FONT_SIZE:{custom:{get:({stateStore:a,\nstorageService:b})=>{a=P_e(V9(a,\"fontSize\"));if(a!==void 0)return a;b=b?.get(\"jetski.fontSize\");return(b!==void 0?P_e(Number(b)):void 0)??14}",
+			"FONT_SIZE:{custom:{get:({stateStore:a,\nstorageService:b})=>{a=P_e(V9(a,\"fontSize\"));if(a!==void 0)return a;b=b?.get(\"jetski.fontSize\");return(b!==void 0?P_e(Number(b)):void 0)??12}",
+		},
+	}
+
+	for _, pair := range pairs {
+		if strings.Contains(content, pair[0]) {
+			content = strings.Replace(content, pair[0], pair[1], 1)
+			modified = true
+		}
+	}
+
+	if modified && !strings.Contains(content, "__agDefaultPrefsPatch") {
+		content = "/*__agDefaultPrefsPatch*/" + content
+	}
+	if modified {
+		fmt.Println("[web-patch] Successfully patched default System theme & 12px font size (__agDefaultPrefsPatch)")
+	}
+	return content, modified
+}
+
+const paragravPilcrowPath = `M11.09 5.68V12.81H9.29A3.56 3.56 0 1 1 9.29 5.68ZM9.29 3.92A5.33 5.33 0 1 0 9.29 14.57H11.09V19.17A0.885 0.885 0 1 0 12.86 19.17V5.68H15.60V19.17A0.885 0.885 0 1 0 17.36 19.17V5.68H19.15A0.88 0.88 0 1 0 19.15 3.92Z`
+
+// PatchParagravBranding (post-patch branding pass) rebrands visible product titles,
+// safe UI display strings, and upstream Antigravity SVG brand marks (Ay, u8a, B8a)
+// in generated/main.js to Paragrav after all upstream patches run, preserving JS
+// identifiers, upstream .mp3 filenames, quota tier comparisons, and MCP protocol handshakes.
 func PatchParagravBranding(content string) (string, bool) {
-	if strings.Contains(content, "__agParagravBrandPatch") {
+	if strings.Contains(content, "__agParagravBrandPatch") &&
+		!strings.Contains(content, "M144.248 149.062") &&
+		!strings.Contains(content, "M175.277 181.636") &&
+		!strings.Contains(content, "clip0_6153_71") {
 		fmt.Println("[web-patch] Paragrav UI branding pass already present in main.js")
 		return content, false
 	}
@@ -472,7 +530,7 @@ func PatchParagravBranding(content string) (string, bool) {
 	}
 
 	// 2. Targeted upstream web/main.js UI display literal match anchors -> Paragrav.
-	// Deliberately leaves Antigravity Starter Quota, AntigravityIcon, onAntigravityReady,
+	// Deliberately leaves Antigravity Starter Quota, onAntigravityReady,
 	// antigravityActionRequired.mp3, and antigravityCascadeDone.mp3 untouched.
 	uiLiteralPairs := [][2]string{
 		{`ZB("app.name","Antigravity")`, `ZB("app.name","Paragrav")`},
@@ -489,6 +547,35 @@ func PatchParagravBranding(content string) (string, bool) {
 	for _, pair := range uiLiteralPairs {
 		if strings.Contains(content, pair[0]) {
 			content = strings.ReplaceAll(content, pair[0], pair[1])
+			modified = true
+		}
+	}
+
+	// 3. Monochrome AntigravityIcon (Ay: home greeting watermark, sidebar/header logos,
+	// suggested action icons, floating loading mark) -> Paragrav Pilcrow (¶).
+	ayTarget := `var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 180 180",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z",fill:"currentColor"}));`
+	ayRepl := `var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:"currentColor"}));`
+	if strings.Contains(content, ayTarget) {
+		content = strings.Replace(content, ayTarget, ayRepl, 1)
+		modified = true
+	}
+
+	// 4. Onboarding/login intro monochrome mark (B8a) -> Paragrav Pilcrow (¶).
+	b8aTarget := `var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"14 15 178 178",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2723 130.83 20.3794 170.484C5.50927 185.354 21.6186 189.071 31.532 181.636C69.9465 155.614 67.4682 109.764 103.404 109.764C139.341 109.764 136.862 155.614 175.277 181.636Z",fill:"currentColor"}));`
+	b8aRepl := `var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:"currentColor"}));`
+	if strings.Contains(content, b8aTarget) {
+		content = strings.Replace(content, b8aTarget, b8aRepl, 1)
+		modified = true
+	}
+
+	// 5. Full-color header/navbar logo (u8a) -> Paragrav gradient Pilcrow (¶).
+	u8aPrefix := `var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 96 96",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("g",{clipPath:` + "`url(#${b}clip0_6153_71)`" + `},`
+	u8aSuffix := `H.createElement("clipPath",{id:` + "`${b}clip0_6153_71`" + `},H.createElement("rect",{width:"96",height:"96",fill:"white"})))))};`
+	if start := strings.Index(content, u8aPrefix); start != -1 {
+		if relEnd := strings.Index(content[start:], u8aSuffix); relEnd > 0 && relEnd < 12000 {
+			end := start + relEnd + len(u8aSuffix)
+			u8aRepl := `var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("defs",null,H.createElement("linearGradient",{id:` + "`${b}pg_grad`" + `,x1:"0%",y1:"0%",x2:"85%",y2:"100%"},H.createElement("stop",{offset:"0%",stopColor:"#D8BA2A"}),H.createElement("stop",{offset:"28%",stopColor:"#F2563C"}),H.createElement("stop",{offset:"56%",stopColor:"#44A5AD"}),H.createElement("stop",{offset:"100%",stopColor:"#3186FB"}))),H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:` + "`url(#${b}pg_grad)`" + `})))};`
+			content = content[:start] + u8aRepl + content[end:]
 			modified = true
 		}
 	}
@@ -650,8 +737,15 @@ func VerifyPatchedContent(content string) []string {
 		// Negative / regression guards
 		{"guard:no_drag_folders", !strings.Contains(content, "__agDragFoldersPatch")},
 		{"guard:move_conversation_disabled", strings.Contains(content, "moveConversationToProject:{feature:{enabled:!1}")},
-		// Paragrav UI branding guard
+		// Default preferences (System theme + 12px font size)
+		{"default_prefs:marker", strings.Contains(content, "__agDefaultPrefsPatch")},
+		{"default_prefs:theme_system", strings.Contains(content, `userSettings?.themeMode;return a!=null&&a!==0?a:3}`)},
+		{"default_prefs:font_size_12", strings.Contains(content, `wbd=1,U_=12;`) && strings.Contains(content, `h=Dl(jj.FONT_SIZE)??12,`) && strings.Contains(content, `q=Dl(jj.FONT_SIZE)??12,`)},
+		// Paragrav UI branding & Pilcrow SVG logo guards
 		{"paragrav_branding", strings.Contains(content, "__agParagravBrandPatch")},
+		{"paragrav_branding:ay_pilcrow", !strings.Contains(content, "M144.248 149.062") && strings.Contains(content, paragravPilcrowPath)},
+		{"paragrav_branding:b8a_pilcrow", !strings.Contains(content, "M175.277 181.636")},
+		{"paragrav_branding:u8a_pilcrow", !strings.Contains(content, "clip0_6153_71") && strings.Contains(content, "pg_grad")},
 	}
 
 	var failed []string
@@ -699,6 +793,7 @@ func PatchMainContent(content string) (string, bool, error) {
 		PatchAgentNotifications,
 		PatchOverviewBrowserLauncher,
 		PatchI18nCatalogPath,
+		PatchDefaultPreferences,
 		PatchParagravBranding,
 	}
 

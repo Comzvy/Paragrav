@@ -36,7 +36,8 @@ object AppLoader {
             else -> "system"
         }
         val origin = "https://127.0.0.1:$port/"
-        val appUrl = "$origin?hostTheme=$hostTheme&wsTransport=3"
+        val defaultThemeParam = if (hostTheme == "system") "&defaultThemeMode=system" else ""
+        val appUrl = "$origin?hostTheme=$hostTheme$defaultThemeParam&wsTransport=3"
         val assetVersion = LocalAssetServer.computeAssetVersion(context)
         webView.stopLoading()
         webView.loadDataWithBaseURL(

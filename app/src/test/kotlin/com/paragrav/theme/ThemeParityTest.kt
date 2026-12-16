@@ -1,5 +1,7 @@
 package com.paragrav.theme
 
+import com.paragrav.bridge.UiBridge
+import com.paragrav.ui.MainActivity
 import org.junit.Test
 
 /**
@@ -89,12 +91,98 @@ class ThemeParityTest {
         assertEq("ThemeManager exposes exact stock public API", expectedMethods, declaredPublic)
     }
 
+    private fun testFirstOpenDefaultsAndLauncherSwitchGuard() {
+        // Desktop Mode defaults to enabled when no Activity override is present.
+        assertTrue("UiBridge.isDesktopMode defaults true", UiBridge().isDesktopMode())
+
+        // Dynamic launcher icon switching must never run during first-open permission prompts
+        // or in-task settings/picker/OAuth flows (which would force-finish the live task).
+        assertFalse(
+            "blocked before UI loads",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = false,
+                storagePermissionSettled = true,
+            ),
+        )
+        assertFalse(
+            "blocked while awaiting storage permission",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = true,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+            ),
+        )
+        assertFalse(
+            "blocked while storage permission unsettled",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = false,
+            ),
+        )
+        assertFalse(
+            "blocked while awaiting notification settings",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = true,
+                appLoaded = true,
+                storagePermissionSettled = true,
+            ),
+        )
+        assertFalse(
+            "blocked when suppressed for external/in-task flow",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = true,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+            ),
+        )
+        assertFalse(
+            "blocked during configuration change",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = true,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+            ),
+        )
+        assertTrue(
+            "allowed when backgrounded after UI load and permissions settled",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+            ),
+        )
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testStockThemeColorsAndPrefs()
         testThemeResolverParity()
         testStockThemeManagerSurfaceAndClassCount()
+        testFirstOpenDefaultsAndLauncherSwitchGuard()
         println("ThemeParityTest: ALL $passed ASSERTIONS PASSED")
     }
 

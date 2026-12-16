@@ -150,7 +150,7 @@ func PatchAppearance(content string) (string, bool) {
 	if strings.Contains(content, v241HookTarget) && strings.Contains(content, v241ThemeTarget) {
 		injectedHook := "var [isDesktop,setIsDesktop]=(0,H.useState)(()=>{" +
 			"try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();" +
-			"var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});" +
+			"var s=localStorage.getItem('ag_desktop_mode');return s===null?!0:s==='true'}catch(_){return !0}});" +
 			"var onDesktopToggle=(0,H.useCallback)(v=>{" +
 			"setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));" +
 			"if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);" +
@@ -198,7 +198,7 @@ func PatchAppearance(content string) (string, bool) {
 	origHook := submatchGroup(windowText, hookIdx, 1)
 	injectedHook := fmt.Sprintf("var [isDesktop,setIsDesktop]=(0,%s.useState)(()=>{", reactID) +
 		"try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();" +
-		"var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});" +
+		"var s=localStorage.getItem('ag_desktop_mode');return s===null?!0:s==='true'}catch(_){return !0}});" +
 		fmt.Sprintf("var onDesktopToggle=(0,%s.useCallback)(v=>{", reactID) +
 		"setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));" +
 		"if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);" +

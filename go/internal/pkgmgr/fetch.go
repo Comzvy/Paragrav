@@ -1,0 +1,199 @@
+package pkgmgr
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var hex64Re = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// HumanSize formats byte sizes identically to env/pkg/lib/fetch.sh.
+func HumanSize(bytes int64) string {
+	if bytes <= 0 {
+		return ""
+	}
+	if bytes >= 1048576 {
+		return fmt.Sprintf("%.1f MB", float64(bytes)/1048576.0)
+	}
+	if bytes >= 1024 {
+		return fmt.Sprintf("%d kB", (bytes+1023)/1024)
+	}
+	return fmt.Sprintf("%d B", bytes)
+}
+
+// ParseReleaseSHA256 extracts the lowercase 64-hex SHA256 for relPath from a Release or InRelease file.
+func ParseReleaseSHA256(r io.Reader, relPath string) string {
+	scanner := bufio.NewScanner(r)
+	inSHA := false
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if strings.HasPrefix(line, "SHA256:") && strings.TrimSpace(line[len("SHA256:"):]) == "" {
+			inSHA = true
+			continue
+		}
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			inSHA = false
+			continue
+		}
+		if !inSHA {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[2] == relPath && hex64Re.MatchString(fields[0]) {
+			return strings.ToLower(fields[0])
+		}
+	}
+	return ""
+}
+
+// ParseReleaseSHA256File parses a Release/InRelease file from disk.
+func ParseReleaseSHA256File(path, relPath string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return ParseReleaseSHA256(f, relPath), nil
+}
+
+func buildHTTPClient(certPath string, connectTimeout time.Duration) *http.Client {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if certPath != "" {
+		if pemData, err := os.ReadFile(certPath); err == nil && len(pemData) > 0 {
+			pool := x509.NewCertPool()
+			if pool.AppendCertsFromPEM(pemData) {
+				tlsCfg.RootCAs = pool
+			}
+		}
+	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   connectTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSClientConfig:       tlsCfg,
+		TLSHandshakeTimeout:   connectTimeout,
+		ResponseHeaderTimeout: connectTimeout * 2,
+	}
+	return &http.Client{Transport: transport}
+}
+
+// SHA256File computes the lowercase hex SHA-256 digest of a file.
+func SHA256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func downloadToFile(client *http.Client, url, partPath string, retries int) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+		}
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("User-Agent", "agy-pkg/"+PkgVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+				break
+			}
+			continue
+		}
+
+		outF, err := os.Create(partPath)
+		if err != nil {
+			resp.Body.Close()
+			return "", err
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(io.MultiWriter(outF, h), resp.Body)
+		closeErr := outF.Close()
+		resp.Body.Close()
+		if copyErr != nil {
+			os.Remove(partPath)
+			lastErr = copyErr
+			continue
+		}
+		if closeErr != nil {
+			os.Remove(partPath)
+			lastErr = closeErr
+			continue
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	os.Remove(partPath)
+	return "", lastErr
+}
+
+// Fetch downloads url to outPath with fail-closed SHA-256 verification and cache reuse.
+func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int, stdout, stderr io.Writer) error {
+	if !hex64Re.MatchString(expectedSHA) {
+		shown := expectedSHA
+		if shown == "" {
+			shown = "<empty>"
+		}
+		fmt.Fprintf(stderr, "pkg: warn: refusing download without valid sha256 (%s): '%s'\n", filepath.Base(outPath), shown)
+		return fmt.Errorf("missing or invalid sha256 for %s", filepath.Base(outPath))
+	}
+	want := strings.ToLower(expectedSHA)
+
+	if info, err := os.Stat(outPath); err == nil && !info.IsDir() {
+		if have, err := SHA256File(outPath); err == nil && have == want {
+			return nil
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+
+	szStr := ""
+	if hs := HumanSize(size); hs != "" {
+		szStr = " [" + hs + "]"
+	}
+	fmt.Fprintf(stdout, "Get:%d %s%s\n", getIdx, url, szStr)
+
+	client := buildHTTPClient(cfg.PkgCert, 20*time.Second)
+	partPath := outPath + ".part"
+	have, err := downloadToFile(client, url, partPath, 3)
+	if err != nil {
+		fmt.Fprintf(stderr, "pkg: warn: download failed: %s\n", url)
+		return err
+	}
+	if have != want {
+		os.Remove(partPath)
+		fmt.Fprintf(stderr, "pkg: warn: sha256 mismatch %s: got %s want %s\n", filepath.Base(outPath), have, want)
+		return fmt.Errorf("sha256 mismatch for %s", filepath.Base(outPath))
+	}
+	return os.Rename(partPath, outPath)
+}

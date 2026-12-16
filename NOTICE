@@ -1,0 +1,169 @@
+Paragrav for Android (ARM64)
+Copyright 2026 Comzvy and contributors
+
+This project includes original source code licensed under the Apache License,
+Version 2.0 (see LICENSE), together with upstream runtime binaries and
+third-party open-source components governed by their respective licenses.
+
+===============================================================================
+1. Apache License 2.0 Scope (Original Port & Tooling)
+===============================================================================
+
+Unless otherwise noted in individual files, the original source code, build
+pipelines, patches, and documentation in this repository are licensed under the
+Apache License, Version 2.0:
+
+  - app/               Paragrav Android native host (Kotlin), stock dark/light
+                       theme parity, native touchscreen gesture & IME motion
+                       helpers, AI gateway, hybrid proxy, Local HF GGUF
+                       supervisor, multi-account OAuth vault, Remote Desktop
+                       relay, Browser CDP, SidecarAuthProxy, CatalogueManager,
+                       and foreground service
+  - rust/              Zero-dependency ARMv8.0-A & ELF Rust workspace (agy-common,
+                       agy-daemon, agy-fix-paths, agy-notify, agy-upgrade,
+                       libagy_native, liblse-compat, agy-patcher, agy-core-kit)
+  - go/                Zero-dependency Go platform workspace (agy-byok-proxy,
+                       agy-build, agy-pkg, agy-env, agy-bus, agy-runner, agy-test)
+  - web/src/,          Modular web UI patches, 1:1 finger-tracking touch
+    web/jetbox.css     gestures, stock theme CSS, and boot guards
+  - env/, modules/     Bionic userland bootstrap packaging, overlay configs,
+                       and runtime shims
+  - config/, .github/  Build constants and CI/release automation scripts
+
+===============================================================================
+2. Upstream Proprietary & Third-Party Components
+===============================================================================
+
+The following components are NOT covered by the Apache License 2.0 of this
+repository and remain subject to their respective owners' terms and licenses.
+Full standard license texts for third-party open-source components are provided
+in the LICENSES/ directory alongside the repository root LICENSE (Apache-2.0):
+  - LICENSES/LGPL-2.1-or-later.txt
+  - LICENSES/GPL-3.0-or-later.txt
+  - LICENSES/GCC-exception-3.1.txt
+  - LICENSES/MIT.txt
+  - LICENSES/MPL-2.0.txt
+
+  1. Upstream Antigravity Core & Web Workbench Assets (Google LLC)
+     - Linux ARM64 `language_server` binary (hydrated during CI / build)
+     - Upstream workbench bundle and static assets (web/main.js, upstream
+       workbench CSS, and notification audio)
+     Provided by Google LLC and governed by Google's applicable Terms of
+     Service and proprietary software terms. Third-party open-source libraries
+     committed under web/ are separately attributed in items 7-12 below.
+
+  2. GNU C Library (glibc) — modules/core/glibc/
+     - Files: ld-linux-aarch64.so.1, libc.so.6, libm.so.6, libdl.so.2,
+       libpthread.so.0, libresolv.so.2, librt.so.1, libnss_dns.so.2,
+       libnss_files.so.2
+     - Version: GNU C Library (GNU libc for Android/com.termux) stable release
+       version 2.44-0, compiled by GNU CC 16.1.0 (from termux-pacman/glibc-packages)
+     - Note: modules/core/glibc/liblse_compat.so is compiled from this
+       repository's original Rust crate rust/liblse-compat (Apache-2.0).
+     - License: GNU Lesser General Public License v2.1 or later
+       (LGPL-2.1-or-later; see LICENSES/LGPL-2.1-or-later.txt), dynamically
+       linked at runtime.
+     - Upstream Source:
+       https://sourceware.org/git/glibc.git
+       https://ftp.gnu.org/gnu/glibc/
+       https://github.com/termux-pacman/glibc-packages
+
+  3. GCC Runtime Library — modules/core/glibc/libgcc_s.so.1
+     - Version: GCC (GNU) 14.2.1 20250228
+       (commit a8ee522c5923ba17851e4b71316a2dff19d6368f)
+     - License: GNU General Public License v3.0 or later with the GCC Runtime
+       Library Exception 3.1 (GPL-3.0-or-later WITH GCC-exception-3.1; see
+       LICENSES/GPL-3.0-or-later.txt and LICENSES/GCC-exception-3.1.txt).
+     - Upstream Source:
+       https://gcc.gnu.org/git/gcc.git
+       https://ftp.gnu.org/gnu/gcc/
+
+  4. Termux Bootstrap & libtermux-exec.so
+     - Upstream termux/termux-packages bootstrap-aarch64.zip and pre-seeded
+       packages (such as git.deb)
+     - env/overlay/lib/libtermux-exec.so (from termux/termux-exec, compiled
+       with Android Clang 21.0.0)
+     - Licenses: termux-exec is licensed under Apache-2.0 (see LICENSE);
+       Termux bootstrap packages are governed by their respective upstream
+       open-source licenses (GPL-2.0/3.0, LGPL-2.1+, Apache-2.0, MIT, BSD).
+     - Upstream Source:
+       https://github.com/termux/termux-exec
+       https://github.com/termux/termux-packages
+
+  5. Shizuku Shell Helper (rish / rish_shizuku.dex)
+     Optional elevated ADB shell integration from RikkaApps/Shizuku, licensed
+     under the Apache License, Version 2.0 (see LICENSE).
+     Upstream Source: https://github.com/RikkaApps/Shizuku
+
+  6. CA Root Certificates — modules/core/certs/ca-certificates.crt
+     Extracted from Mozilla NSS certdata.txt (mk-ca-bundle.pl v1.33, Mozilla
+     certificate data as of 2026-08-13 via https://curl.se/docs/caextract.html),
+     licensed under the Mozilla Public License 2.0 (MPL-2.0; see
+     LICENSES/MPL-2.0.txt).
+
+  7. PrismJS — web/prism_bundle.js, web/prism/components/*, web/jetbox.css
+     Syntax highlighting engine, 179 language grammar components, and default
+     Prism syntax token palettes.
+     Copyright 2012 Lea Verou.
+     Licensed under the MIT License (see LICENSES/MIT.txt).
+     Upstream Source: https://github.com/PrismJS/prism
+
+  8. Mozilla PDF.js — web/workers/pdf.min.mjs, web/workers/pdf.worker.mjs
+     Version 5.3.93 (build cbeef3233).
+     Copyright 2024 Mozilla Foundation.
+     Licensed under the Apache License, Version 2.0 (see LICENSE).
+     Upstream Source: https://github.com/mozilla/pdf.js
+
+  9. Shiki & Google Closure Library — web/workers/shiki_worker.js
+     Web worker bundle combining Shiki syntax highlighting (MIT License; see
+     LICENSES/MIT.txt, https://github.com/shikijs/shiki) and Google Closure
+     Library runtime helpers (Copyright The Closure Library Authors; Apache
+     License, Version 2.0; see LICENSE, https://github.com/google/closure-library).
+
+  10. ReactTooltip — web/jetbox.css
+      Copyright (c) 2022 ReactTooltip Team.
+      Licensed under the MIT License (see LICENSES/MIT.txt).
+      Upstream Source: https://github.com/ReactTooltip/react-tooltip
+
+  11. Tailwind CSS — web/compiled_tailwind.css
+      Version v4.2.2 (https://tailwindcss.com).
+      Licensed under the MIT License (see LICENSES/MIT.txt).
+      Upstream Source: https://github.com/tailwindlabs/tailwindcss
+
+  12. Symbols Icon Theme — web/symbols-icons/
+      File and folder icon theme (symbol-icon-theme.json and SVG icon assets).
+      Licensed under the MIT License (see LICENSES/MIT.txt).
+      Upstream Source: https://github.com/miguelsolorio/vscode-symbols
+
+  13. Optional Skills & Plugins Catalogue Extensions
+      Plugins and skills installed on demand from the in-app Catalogue or
+      external repositories remain governed by their respective upstream
+      licenses.
+
+===============================================================================
+3. Written Offer for Corresponding Source Code (LGPL / GPL Compliance)
+===============================================================================
+
+For components distributed in binary form under the GNU Lesser General Public
+License v2.1+ (modules/core/glibc/* — GNU libc 2.44-0), the GNU General Public
+License v3.0+ with the GCC Runtime Library Exception 3.1
+(modules/core/glibc/libgcc_s.so.1 — GCC 14.2.1 20250228), or any copyleft
+binaries included in the Termux bootstrap userland:
+
+  - Complete corresponding upstream source code and build recipes are publicly
+    available at the upstream URLs listed in Section 2 above.
+  - In addition, in accordance with LGPL-2.1 Section 6 and GPL-3.0 Section 6,
+    for a period of at least three (3) years from the date of distribution of
+    any release of this software, you may obtain a complete machine-readable
+    copy of the corresponding source code for these bundled libraries at no
+    charge by opening a source-request issue in this repository's issue tracker.
+
+===============================================================================
+4. Disclaimer & Trademarks
+===============================================================================
+
+Paragrav for Android is an independent, unofficial community project and is not
+affiliated with, endorsed by, or sponsored by Google LLC or any third-party AI
+provider. All product names, logos, and trademarks belong to their respective
+owners. When using Bring-Your-Own-Key (BYOK) endpoints or OAuth sign-in, you
+are responsible for complying with each provider's Terms of Service.

@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paragrav Android Manifest Template (SOURCE TEMPLATE - NOT THE SHIPPED MANIFEST).
+
+  android:versionCode / android:versionName below are placeholders rewritten
+  from config/app.env (APP_VERSION_CODE / APP_VERSION_NAME) by agy-build
+  (go/internal/builder/config.go) and app/build.gradle.kts.
+
+  agy-build fails closed if either attribute is missing here, so keep both.
+  Read config/app.env as the authoritative source of truth for versions.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:versionCode="50"
+    android:versionName="2.41.1">
+
+    <!-- targetSdk 28 is REQUIRED: Android 10+ (W^X) only allows exec of a binary
+         from the app data dir when the app targets API <= 28. The Paragrav core +
+         glibc loader live in files/runtime/bin and are exec'd directly. -->
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <permission
+        android:name="${applicationId}.permission.INTERNAL_BROADCAST"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.INTERNAL_BROADCAST" />
+
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        android:requestLegacyExternalStorage="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:theme="@style/AppTheme">
+
+        <!--
+          Paragrav MainActivity is NOT the launcher: the LAUNCHER intent-filter
+          lives on two REAL launcher activities (dynamic icon). Only one is
+          enabled at a time; ThemeManager.applyLauncherIcon() toggles them to
+          match the persisted theme. LauncherDarkActivity is enabled by default
+          so a fresh install has exactly one launcher entry.
+          MainActivity accepts both the Paragrav deep-link scheme (paragrav://)
+          and the configured OAuth callback scheme (@string/oauth_scheme).
+        -->
+        <activity
+            android:name="com.paragrav.ui.MainActivity"
+            android:exported="true"
+            android:theme="@style/SplashTheme"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="@string/oauth_scheme" />
+                <data android:scheme="paragrav" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherDarkActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_dark"
+            android:roundIcon="@mipmap/ic_launcher_dark_round"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_light"
+            android:roundIcon="@mipmap/ic_launcher_light_round"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.core.AgentNotificationTrampolineActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name="com.paragrav.runtime.TorchReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.paragrav.ACTION_TORCH" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.paragrav.core.CoreServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name="com.paragrav.browser.AgentBrowserService"
+            android:exported="false"
+            android:process=":browser" />
+
+        <activity
+            android:name="com.paragrav.browser.AgentBrowserActivity"
+            android:exported="false"
+            android:process=":browser"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
+            android:windowSoftInputMode="adjustResize" />
+
+        <provider
+            android:name="com.paragrav.util.AppFileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

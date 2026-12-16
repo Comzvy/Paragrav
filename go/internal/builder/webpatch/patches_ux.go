@@ -1,0 +1,743 @@
+package webpatch
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+)
+
+var (
+	reVerifyTermSandboxFalse    = regexp.MustCompile(`(?:enableTerminalSandbox|\[[A-Za-z0-9_$]+\.ENABLE_TERMINAL_SANDBOX\]):!1,\s*(?:cascadeAutoExecutionPolicy|\[[A-Za-z0-9_$]+\.CASCADE_AUTO_EXECUTION_POLICY\]):`)
+	reVerifyDefaultSandboxFalse = regexp.MustCompile(`default:return[^{]*\{sandboxMode:!1,\s*autoExecutionPolicy:[A-Za-z0-9_$]+\.CascadeCommandsAutoExecution\.EAGER`)
+)
+
+// PatchSideQuestionInsert (21/26) fixes Side Question 'Insert into main conversation'
+// when main composer is occluded by mobile sheet/popover/maximized pane.
+func PatchSideQuestionInsert(content string) (string, bool) {
+	if strings.Contains(content, "__agSideQuestionInsertPatch") {
+		fmt.Println("[web-patch] Side Question insert patch already present in main.js")
+		return content, false
+	}
+
+	target := `function iFd(){var a=vo();return(0,H.useCallback)((b,c)=>{var d=gFd(b);` +
+		`if(!d)return b=chrome.i18n.getMessage("1163139018942583340"),a({tag:"side-question-composer-unavailable",` +
+		`title:b}),!1;` +
+		`b=d._rootElement;var f=b!==null&&b.contains(document.activeElement);` +
+		`Sed(d,()=>{b7a(d,c,{skipDomSelection:!f})});return!0},[a])};`
+
+	repl := `function iFd(){/*__agSideQuestionInsertPatch*/var a=vo(),_st=tl(),_cl=E_(),_ps=MO(),_pr=B$c();` +
+		`return(0,H.useCallback)((b,c)=>{var _cid=b,_ref,d;a:{if(d=E3.get(b)){d=Array.from(d);` +
+		`for(var _i=d.length-1;_i>=0;_i--){let _ed=d[_i].current?.lexicalRef.current;if(_ed){_ref=d[_i].current;d=_ed;break a}}}` +
+		`d=gFd(b)}if(!d)return b=chrome.i18n.getMessage("1163139018942583340"),a({tag:"side-question-composer-unavailable",` +
+		`title:b}),!1;` +
+		`b=d._rootElement;var f=b!==null&&b.contains(document.activeElement);` +
+		`if(Red.has(d)){Sed(d,()=>{b7a(d,c,{skipDomSelection:!f})})}else{` +
+		`var _occ=_pr==="stacked"||_pr==="popover"||_pr==="maximized",` +
+		`_prev=_occ?_st.getState()?.inputDrafts?.drafts?.[_cid]:void 0;` +
+		`if(_occ){try{_prev?.editorStateJson?.root?.children?.length?` +
+		`d.setEditorState(Jt(d,_prev.editorStateJson),{tag:"input-draft-sync"}):` +
+		`oy(d,{discrete:!0,skipDomSelection:!0,tag:"input-draft-sync"})}catch(_){}}` +
+		`b7a(d,c,{skipDomSelection:!f});` +
+		`if(_occ){try{var _json=gy(d.getEditorState().toJSON()),` +
+		`_media=_prev?.media??Ted(_ref?.getMediaAttachments?.()??[]);` +
+		`_st.dispatch(v7a({scope:_cid,draft:{editorStateJson:_json,media:_media}}))}catch(_){}}}` +
+		`_pr==="stacked"||_pr==="popover"?_ps&&_cl(_ps):_pr==="maximized"&&_st.dispatch(JKa(!1));` +
+		`return!0},[a,_st,_cl,_ps,_pr])};`
+
+	if !strings.Contains(content, target) {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Side Question insert pattern (iFd) did not match in main.js")
+		return content, false
+	}
+
+	content = strings.Replace(content, target, repl, 1)
+	fmt.Println("[web-patch] Successfully patched Side Question insert (__agSideQuestionInsertPatch)")
+	return content, true
+}
+
+// PatchDesktopSwipe (22/26) enables interior-screen horizontal swipe in Desktop Mode
+// for both Left Sidebar and Right Side Panel (including narrow popover mode).
+func PatchDesktopSwipe(content string) (string, bool) {
+	if strings.Contains(content, "__agDesktopSwipePatch") {
+		fmt.Println("[web-patch] Desktop swipe patch already present in main.js")
+		return content, false
+	}
+
+	wzdTarget := "var Uqe=1/3;function Vqe(a,b){if(!(a<b.left+24||a>b.right-24)){var c=b.width*Uqe;if(a<=b.left+c)return\"left\";if(a>=b.right-c)return\"right\"}}\n" +
+		"function Wqe(a){var b=sk(a),c=(0,H.useRef)(null),d=(0,H.useRef)(null),f=(0,H.useCallback)(()=>{d.current!==null&&(clearTimeout(d.current),d.current=null)},[]),g=(0,H.useCallback)(()=>{f();c.current?.();c.current=null},[f]);(0,H.useEffect)(()=>()=>{g()},[g]);var h=(0,H.useCallback)(k=>{g();if(k.touches.length===1){var l=k.touches[0],m=k.currentTarget,n=l.target??k.target;if(n instanceof Element&&m.contains(n)&&(k=m.getBoundingClientRect(),!(k.width<=0))){var p=Vqe(l.clientX,k);if(p&&(k=b.current[p])&&\n" +
+		"!n.closest('input, textarea, select, [contenteditable]:not([contenteditable=\"false\"]), [role=\"textbox\"], [role=\"slider\"]')){var q=k.isOpen,r=q?p:p===\"left\"?\"right\":\"left\",t=r===\"left\"?-1:1,u=m.ownerDocument.defaultView??window,v=performance.now(),x=l.clientX,y=l.clientY,z=x,B=0,A=0,C=!1,D=!1,E=[{x,time:v}],G=R=>{for(let S=0;S<R.length;S++){let T=R[S];if(T.identifier===l.identifier&&T.target===l.target)return T}},F=()=>{var R=(z-x)*t;if(R>=64&&A-R<=24)return!0;if(B!==t)return!1;for(var S=performance.now();E.length>\n" +
+		"1&&S-E[0].time>120;)E.shift();var T=E[0];S-=T.time;T=(z-T.x)*t;return R>=48&&T>=48&&S>=16&&T/S>=.5},J=()=>{var R=b.current[p];R&&R.isOpen===q&&R.setOpen(!q)},L=()=>{D=!0;d.current=null;J()},K=R=>{var S=performance.now(),T=R-z;T!==0&&(B=T>0?1:-1);z=R;E.length===1&&Math.abs(R-x)<=22&&(E[0].time=Math.max(E[0].time,S-16));for(E.push({x:R,time:S});E.length>2&&S-E[0].time>120;)E.shift();A=Math.max(A,(R-x)*t)},M=R=>{var S=R.touches.length===1?G(R.touches):void 0;if(S)if(D)R.cancelable&&R.preventDefault();\n" +
+		"else{if(!C){var T=S.clientX-x,V=S.clientY-y;if(Math.hypot(T,V)<11){performance.now()-v>450?g():T*t>0&&K(S.clientX);return}if(!(T=performance.now()-v>450||Math.abs(T)<=2*Math.abs(V)||(T<0?\"left\":\"right\")!==r||R.defaultPrevented))a:{for(T=n;T&&T!==m;T=T.parentElement){var Z=window.getComputedStyle(T);if(Z.touchAction!==\"auto\"&&Z.touchAction!==\"manipulation\"&&!/pan-(x|left|right)/.test(Z.touchAction)){T=!0;break a}if(T instanceof HTMLElement&&(Z.overflowX===\"auto\"||Z.overflowX===\"scroll\")){V=T.scrollWidth-\n" +
+		"T.clientWidth;var Y=Z.direction===\"rtl\";Z=Y?-V:0;Y=Y?0:V;if(V>1&&(r===\"left\"?T.scrollLeft<Y-1:T.scrollLeft>Z+1)){T=!0;break a}}}T=!1}if(T){g();return}C=!0}R.cancelable&&R.preventDefault();K(S.clientX);R=(z-x)*t;R>=64&&A-R<=24?d.current===null&&(d.current=setTimeout(L,220)):f()}else g()},P=R=>{if(!G(R.touches)&&(g(),!D&&C)){var S=G(R.changedTouches);!S&&R.changedTouches.length>0||(S&&(S.clientX-z)*t>0&&K(S.clientX),F()&&J())}},N=R=>{G(R.touches)||g()},Q=()=>{D||g()};u.addEventListener(\"touchmove\",\n" +
+		`M,{passive:!1});u.addEventListener("touchend",P);u.addEventListener("touchcancel",N);u.addEventListener("contextmenu",Q,!0);c.current=()=>{u.removeEventListener("touchmove",M);u.removeEventListener("touchend",P);u.removeEventListener("touchcancel",N);u.removeEventListener("contextmenu",Q,!0)}}}}},[f,g,b]);return a.left||a.right?h:void 0};`
+
+	wzdRepl := `var Uqe=1/3;function Vqe(a,b,c,d){var f=c.left&&(c.left.isOpen?d==="left":d==="right"),` +
+		`g=c.right&&(c.right.isOpen?d==="right":d==="left");` +
+		"return f&&g?a<b.left+b.width/2?\"left\":\"right\":f?\"left\":g?\"right\":void 0}\n" +
+		`function Wqe(a){/*__agDesktopSwipePatch*/var b=sk(a),c=(0,H.useRef)(null),d=(0,H.useRef)(null),` +
+		`f=(0,H.useCallback)(()=>{d.current!==null&&(clearTimeout(d.current),d.current=null)},[]),` +
+		`g=(0,H.useCallback)(()=>{f();c.current?.();c.current=null},[f]);` +
+		`(0,H.useEffect)(()=>()=>{g()},[g]);` +
+		`(0,H.useEffect)(()=>{if(typeof window==="undefined"||typeof window.addEventListener!=="function")return;` +
+		`var _om=k=>{if(k?.data?.type==="__ag_sidecar_swipe"&&k.data.direction==="right"&&` +
+		`typeof k.origin==="string"&&/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(k.origin)){` +
+		`var _r=b.current.right;_r&&_r.isOpen&&_r.setOpen(!1)}};` +
+		`window.addEventListener("message",_om);return()=>{window.removeEventListener("message",_om)}},[b]);` +
+		`var h=(0,H.useCallback)(k=>{g();if(k.touches.length===1){var l=k.touches[0],m=k.currentTarget,n=l.target??k.target;` +
+		`n instanceof Element||(n=n?.parentElement);` +
+		`if(n instanceof Element&&m.contains(n)&&(k=m.getBoundingClientRect(),!(k.width<=0))){` +
+		`var _doc=m.ownerDocument;` +
+		`if(!(l.clientX<k.left+24||l.clientX>k.right-24)&&(b.current.left||b.current.right)&&` +
+		`!n.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"]')&&` +
+		`!(_doc&&_doc.querySelector('.agy-picker-backdrop,.agy-remote-backdrop,.agy-ga-backdrop,.agy-cat-backdrop,.agy-ai-backdrop,[role="dialog"][data-state="open"],[role="dialog"][data-open],[role="alertdialog"][data-state="open"],[role="alertdialog"][data-open],[role="menu"][data-open],[data-radix-popper-content-wrapper],[data-bottom-sheet-popup]'))){` +
+		`var p=void 0,q=!1,r="",t=0,_rc=k,v=_doc?.defaultView??window,u=performance.now(),` +
+		`x=l.clientX,y=l.clientY,z=x,A=0,B=0,C=!1,D=!1,E=[{x,time:u}],` +
+		`G=R=>{for(let S=0;S<R.length;S++){let T=R[S];if(T.identifier===l.identifier&&T.target===l.target)return T}},` +
+		`I=()=>{var R=(z-x)*t;if(R>=64&&B-R<=24)return!0;if(A!==t)return!1;` +
+		`for(var S=performance.now();E.length>1&&S-E[0].time>120;)E.shift();` +
+		`var T=E[0];S-=T.time;T=(z-T.x)*t;return R>=48&&T>=48&&S>=16&&T/S>=.5},` +
+		`K=()=>{var R=p?b.current[p]:void 0;R&&R.isOpen===q&&R.setOpen(!q)},` +
+		`J=()=>{D=!0;d.current=null;K()},` +
+		`M=R=>{var S=performance.now(),T=R-z;T!==0&&(A=T>0?1:-1);z=R;` +
+		`E.length===1&&Math.abs(R-x)<=22&&(E[0].time=Math.max(E[0].time,S-16));` +
+		`for(E.push({x:R,time:S});E.length>2&&S-E[0].time>120;)E.shift();B=Math.max(B,(R-x)*t)},` +
+		`N=R=>{var S=R.touches.length===1?G(R.touches):void 0;if(S)if(D)R.cancelable&&R.preventDefault();` +
+		`else{if(!C){var T=S.clientX-x,W=S.clientY-y;` +
+		`if(Math.hypot(T,W)<11){performance.now()-u>450&&g();return}` +
+		`var _dir=T<0?"left":"right",_side=Vqe(x,_rc,b.current,_dir),_cfg=_side?b.current[_side]:void 0;` +
+		`if(!_cfg||performance.now()-u>450||Math.abs(T)<=1.5*Math.abs(W)||R.defaultPrevented){g();return}` +
+		`p=_side;q=_cfg.isOpen;r=_dir;t=r==="left"?-1:1;var _blk=!1;` +
+		`a:{for(T=n;T&&T!==m;T=T.parentElement){var Z=v.getComputedStyle(T);` +
+		`if(Z.touchAction!=="auto"&&Z.touchAction!=="manipulation"&&!/pan-(x|left|right)/.test(Z.touchAction)){_blk=!0;break a}` +
+		`if(T instanceof HTMLElement&&(Z.overflowX==="auto"||Z.overflowX==="scroll")){W=T.scrollWidth-T.clientWidth;` +
+		`var V=Z.direction==="rtl";Z=V?-W:0;V=V?0:W;` +
+		`if(W>1&&(r==="left"?T.scrollLeft<V-1:T.scrollLeft>Z+1)){_blk=!0;break a}}}}` +
+		`if(_blk){g();return}C=!0}` +
+		`R.cancelable&&R.preventDefault();M(S.clientX);R=(z-x)*t;` +
+		`R>=64&&B-R<=24?d.current===null&&(d.current=setTimeout(J,220)):f()}else g()},` +
+		`O=R=>{if(!G(R.touches)&&(g(),!D&&C)){var S=G(R.changedTouches);` +
+		`!S&&R.changedTouches.length>0||(S&&(S.clientX-z)*t>0&&M(S.clientX),I()&&K())}},` +
+		`Q=R=>{G(R.touches)||g()},P=()=>{D||g()};` +
+		`v.addEventListener("touchmove",N,{passive:!1});v.addEventListener("touchend",O);` +
+		`v.addEventListener("touchcancel",Q);v.addEventListener("contextmenu",P,!0);` +
+		`c.current=()=>{v.removeEventListener("touchmove",N);v.removeEventListener("touchend",O);` +
+		`v.removeEventListener("touchcancel",Q);v.removeEventListener("contextmenu",P,!0)}}}}},[f,g,b]);` +
+		`return a.left||a.right?h:void 0};`
+
+	cdTarget := `uc=Wqe({left:!y||E||ja&&!k?void 0:{isOpen:k,setOpen:ic},right:!(y&&oa&&Va)||Sa||W&&k?void 0:{isOpen:aa,setOpen:Cc}})`
+	cdRepl := `uc=Wqe({left:!y||E||(ja||Sa&&aa)&&!k?void 0:{isOpen:k,setOpen:ic},right:!(y&&oa&&Va)||W&&k?void 0:{isOpen:aa,setOpen:Cc}})`
+
+	kdTarget := `H.createElement("div",{className:"absolute inset-0 bg-black/25 z-[5999] transition-opacity duration-300 motion-reduce:transition-none",` +
+		`style:{opacity:b?0:1,pointerEvents:b?"none":"auto"},onClick:()=>{var f=d();f&&c(Hr({panelScope:f,isOpen:!1}))}})`
+	kdRepl := `H.createElement("div",{"data-testid":"side-panel-popover-backdrop",` +
+		`className:"absolute inset-0 bg-black/25 z-[5999] transition-opacity duration-300 motion-reduce:transition-none",` +
+		`style:{opacity:b?0:1,pointerEvents:b?"none":"auto"},onClick:()=>{var f=d();f&&c(Hr({panelScope:f,isOpen:!1}))}})`
+
+	if !strings.Contains(content, wzdTarget) || !strings.Contains(content, cdTarget) || !strings.Contains(content, kdTarget) {
+		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Desktop swipe patterns did not match in main.js (Wqe=%v, uc=%v, kd=%v)\n",
+			strings.Contains(content, wzdTarget), strings.Contains(content, cdTarget), strings.Contains(content, kdTarget))
+		return content, false
+	}
+
+	content = strings.Replace(content, wzdTarget, wzdRepl, 1)
+	content = strings.Replace(content, cdTarget, cdRepl, 1)
+	content = strings.Replace(content, kdTarget, kdRepl, 1)
+	fmt.Println("[web-patch] Successfully patched Desktop Mode full-screen horizontal swipe (__agDesktopSwipePatch)")
+	return content, true
+}
+
+// PatchSettingsMenuSwipe (23/26) enables horizontal swipe gesture and testids for Settings navigation drawer (PRc).
+func PatchSettingsMenuSwipe(content string) (string, bool) {
+	if strings.Contains(content, "__agSettingsMenuSwipePatch") {
+		fmt.Println("[web-patch] Settings menu swipe patch already present in main.js")
+		return content, false
+	}
+
+	dtcTarget := `function PRc(){var a=vl(kD),b=vl(lD),c=vl(mD),d=vl(oD),f=JSON.stringify([a,b,c,d]),[g,h]=(0,H.useState)(null);` +
+		`a=g===f;b=sOc();c=chrome.i18n.getMessage("4443708753465469855");return H.createElement(H.Fragment,null,` +
+		`H.createElement("div",{className:"h-12 w-full bg-background flex items-center px-16 shrink-0 z-20"},` +
+		`H.createElement("div",{className:"flex items-center gap-1.5 select-none"},` +
+		`b.map((k,l,m)=>H.createElement(H.Fragment,{key:k},` +
+		"H.createElement(\"span\",{className:\"text-sm font-medium text-muted-foreground\"},\nk)," +
+		`l<m.length-1&&H.createElement(ax,{name:"chevron_right",size:14,className:"text-muted-foreground/60 shrink-0"}))))),` +
+		`H.createElement("button",{onClick:()=>{h(f)},className:"absolute top-2 left-4 z-30 p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors","aria-label":c},` +
+		`H.createElement(ax,{name:"menu",size:20})),` +
+		`a&&H.createElement(H.Fragment,null,` +
+		"H.createElement(\"div\",{className:\"absolute inset-0 bg-black/45 z-40 transition-opacity animate-in fade-in\",onClick:()=>\n{h(null)}})," +
+		`H.createElement("div",{className:"surface-opaque absolute left-0 top-0 bottom-0 w-[240px] bg-sidebar z-50 shadow-2xl flex flex-col animate-in slide-in-from-left duration-200"},` +
+		`H.createElement("div",{className:"flex justify-end items-center px-4 py-2"},` +
+		`H.createElement("button",{onClick:()=>{h(null)},className:"p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"},` +
+		`H.createElement(ax,{name:"close",size:16}))),` +
+		"H.createElement(\"div\",{className:\"flex-1 overflow-hidden min-h-0\"},\nH.createElement(ORc,null)))))};"
+
+	dtcRepl := `function PRc(){/*__agSettingsMenuSwipePatch*/var a=vl(kD),b=vl(lD),c=vl(mD),d=vl(oD),f=JSON.stringify([a,b,c,d]),[g,h]=(0,H.useState)(null);` +
+		`a=g===f;b=sOc();c=chrome.i18n.getMessage("4443708753465469855");` +
+		`var _hr=(0,H.useRef)(null),_sr=(0,H.useRef)({open:a,key:f});_sr.current={open:a,key:f};` +
+		`(0,H.useEffect)(()=>{var _root=_hr.current?.parentElement;if(!_root)return;` +
+		`var _cl=null,_tm=null,` +
+		`_ct=()=>{_tm!==null&&(clearTimeout(_tm),_tm=null)},` +
+		`_rst=()=>{_ct();_cl?.();_cl=null},` +
+		`_onS=k=>{_rst();if(!k.touches||k.touches.length!==1)return;` +
+		`var l=k.touches[0],n=l.target??k.target;n instanceof Element||(n=n?.parentElement);` +
+		`if(!(n instanceof Element&&_root.contains(n)))return;` +
+		`var _rc=_root.getBoundingClientRect();if(_rc.width<=0)return;` +
+		`var _onBtn=!!n.closest('[data-testid="open-settings-menu-btn"],[aria-label="Open settings menu"]');` +
+		`if(!_onBtn&&(l.clientX<_rc.left+24||l.clientX>_rc.right-24))return;` +
+		`if(n.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"]'))return;` +
+		`var _doc=_root.ownerDocument;` +
+		`if(_doc&&_doc.querySelector('.agy-picker-backdrop,.agy-remote-backdrop,.agy-ga-backdrop,.agy-cat-backdrop,.agy-ai-backdrop,[role="alertdialog"][data-state="open"],[role="alertdialog"][data-open],[role="menu"][data-open],[data-radix-popper-content-wrapper],[data-bottom-sheet-popup]'))return;` +
+		`var q=_sr.current.open,r=q?"left":"right",t=q?-1:1,` +
+		`v=_doc?.defaultView??window,w=performance.now(),` +
+		`x=l.clientX,y=l.clientY,z=x,A=0,B=0,C=!1,D=!1,E=[{x,time:w}],` +
+		`G=R=>{for(let S=0;S<R.length;S++){let T=R[S];if(T.identifier===l.identifier)return T}},` +
+		`I=()=>{var R=(z-x)*t;if(R>=64&&B-R<=24)return!0;if(A!==t)return!1;` +
+		`for(var S=performance.now();E.length>1&&S-E[0].time>120;)E.shift();` +
+		`var T=E[0];S-=T.time;T=(z-T.x)*t;return R>=48&&T>=48&&S>=16&&T/S>=.5},` +
+		`J=()=>{_sr.current.open===q&&h(q?null:_sr.current.key)},` +
+		`K=()=>{D=!0;_tm=null;J()},` +
+		`L=R=>{var S=performance.now(),T=R-z;T!==0&&(A=T>0?1:-1);z=R;` +
+		`E.length===1&&Math.abs(R-x)<=22&&(E[0].time=Math.max(E[0].time,S-16));` +
+		`for(E.push({x:R,time:S});E.length>2&&S-E[0].time>120;)E.shift();B=Math.max(B,(R-x)*t)},` +
+		`N=R=>{var S=R.touches.length===1?G(R.touches):void 0;if(S)if(D)R.cancelable&&R.preventDefault();` +
+		`else{if(!C){var T=S.clientX-x,V=S.clientY-y;` +
+		`if(Math.hypot(T,V)<11){performance.now()-w>450&&_rst();return}` +
+		`if(performance.now()-w>450||Math.abs(T)<=1.5*Math.abs(V)||(T<0?"left":"right")!==r||R.defaultPrevented){_rst();return}` +
+		`var _blk=!1;` +
+		`if(!_onBtn)a:{for(T=n;T&&T!==_root;T=T.parentElement){var W=v.getComputedStyle(T);` +
+		`if(W.touchAction!=="auto"&&W.touchAction!=="manipulation"&&!/pan-(x|left|right)/.test(W.touchAction)){_blk=!0;break a}` +
+		`if(T instanceof HTMLElement&&(W.overflowX==="auto"||W.overflowX==="scroll")){V=T.scrollWidth-T.clientWidth;` +
+		`var X=W.direction==="rtl";W=X?-V:0;X=X?0:V;` +
+		`if(V>1&&(r==="left"?T.scrollLeft<X-1:T.scrollLeft>W+1)){_blk=!0;break a}}}}` +
+		`if(_blk){_rst();return}C=!0}` +
+		`R.cancelable&&R.preventDefault();L(S.clientX);R=(z-x)*t;` +
+		`R>=64&&B-R<=24?_tm===null&&(_tm=setTimeout(K,220)):_ct()}else _rst()},` +
+		`O=R=>{if(!G(R.touches)&&(_rst(),!D&&C)){var S=G(R.changedTouches);` +
+		`!S&&R.changedTouches.length>0||(S&&(S.clientX-z)*t>0&&L(S.clientX),I()&&J())}},` +
+		`P=R=>{G(R.touches)||_rst()},Q=()=>{D||_rst()};` +
+		`v.addEventListener("touchmove",N,{passive:!1});v.addEventListener("touchend",O);` +
+		`v.addEventListener("touchcancel",P);v.addEventListener("contextmenu",Q,!0);` +
+		`_cl=()=>{v.removeEventListener("touchmove",N);v.removeEventListener("touchend",O);` +
+		`v.removeEventListener("touchcancel",P);v.removeEventListener("contextmenu",Q,!0)}};` +
+		`_root.addEventListener("touchstart",_onS,{capture:!0,passive:!0});` +
+		`return()=>{_rst();_root.removeEventListener("touchstart",_onS,{capture:!0})}},[]);` +
+		`return H.createElement(H.Fragment,null,` +
+		`H.createElement("div",{ref:_hr,className:"h-12 w-full bg-background flex items-center px-16 shrink-0 z-20"},` +
+		`H.createElement("div",{className:"flex items-center gap-1.5 select-none"},` +
+		`b.map((k,l,m)=>H.createElement(H.Fragment,{key:k},` +
+		"H.createElement(\"span\",{className:\"text-sm font-medium text-muted-foreground\"},\nk)," +
+		`l<m.length-1&&H.createElement(ax,{name:"chevron_right",size:14,className:"text-muted-foreground/60 shrink-0"}))))),` +
+		`H.createElement("button",{"data-testid":"open-settings-menu-btn",onClick:()=>{h(f)},className:"absolute top-2 left-4 z-30 p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors","aria-label":c},` +
+		`H.createElement(ax,{name:"menu",size:20})),` +
+		`a&&H.createElement(H.Fragment,null,` +
+		"H.createElement(\"div\",{\"data-testid\":\"settings-menu-backdrop\",className:\"absolute inset-0 bg-black/45 z-40 transition-opacity animate-in fade-in\",onClick:()=>\n{h(null)}})," +
+		`H.createElement("div",{"data-testid":"settings-menu-drawer",className:"surface-opaque absolute left-0 top-0 bottom-0 w-[240px] bg-sidebar z-50 shadow-2xl flex flex-col animate-in slide-in-from-left duration-200"},` +
+		`H.createElement("div",{className:"flex justify-end items-center px-4 py-2"},` +
+		`H.createElement("button",{onClick:()=>{h(null)},className:"p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"},` +
+		`H.createElement(ax,{name:"close",size:16}))),` +
+		"H.createElement(\"div\",{className:\"flex-1 overflow-hidden min-h-0\"},\nH.createElement(ORc,null)))))};"
+
+	if !strings.Contains(content, dtcTarget) {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Settings menu pattern (PRc) did not match in main.js")
+		return content, false
+	}
+
+	content = strings.Replace(content, dtcTarget, dtcRepl, 1)
+	fmt.Println("[web-patch] Successfully patched Settings menu drawer swipe (__agSettingsMenuSwipePatch)")
+	return content, true
+}
+
+// PatchTerminalMobile (24/26) guards xterm/PTY resize against degenerate widths and hooks mobile clipboard copy.
+func PatchTerminalMobile(content string) (string, bool) {
+	if strings.Contains(content, "__agTerminalMobilePatch") {
+		fmt.Println("[web-patch] Terminal mobile patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	resizeTarget := `useAutoResize(a,b,c){(0,H.useEffect)(()=>{if(a&&b){var d=new aUc;a.loadAddon(d);` +
+		`var f=new ResizeObserver(g=>{if(g&&g.length!==0&&(g=$Tc(d))&&g.cols>0&&g.rows>0){` +
+		`let h=$Tc(d);h&&d._terminal&&!isNaN(h.cols)&&!isNaN(h.rows)&&` +
+		`(g=d._terminal._core,d._terminal.rows!==h.rows||d._terminal.cols!==h.cols)&&` +
+		"(g._renderService.clear(),d._terminal.resize(h.cols,h.rows));\n" +
+		`a.cols>0&&a.rows>0&&c(a.cols,a.rows)}});f.observe(b);return()=>{f.disconnect();d.dispose()}}},[a,b,c])}`
+	resizeRepl := `useAutoResize(a,b,c){(0,H.useEffect)(()=>{if(a&&b){/*__agTerminalMobilePatch*/var d=new aUc;a.loadAddon(d);` +
+		`var _fit=()=>{try{if(!b.isConnected)return;var _r=b.getBoundingClientRect();` +
+		`if(!_r||_r.width<80||_r.height<32)return;` +
+		`var _cs=window.getComputedStyle?window.getComputedStyle(b):null;` +
+		`if(_cs&&(_cs.display==="none"||_cs.visibility==="hidden"))return;` +
+		`var _h=$Tc(d);if(!_h||!d._terminal||isNaN(_h.cols)||isNaN(_h.rows)||_h.cols<10||_h.rows<2)return;` +
+		`(d._terminal.rows!==_h.rows||d._terminal.cols!==_h.cols)&&` +
+		`(d._terminal._core._renderService.clear(),d._terminal.resize(_h.cols,_h.rows));` +
+		`a.cols>=10&&a.rows>=2&&c(a.cols,a.rows)}catch(_){}},` +
+		`_raf=0,_sched=()=>{_raf||(typeof requestAnimationFrame==="function"?_raf=requestAnimationFrame(()=>{_raf=0;_fit()}):_fit())};` +
+		`var f=new ResizeObserver(g=>{g&&g.length!==0&&_fit()});f.observe(b);_sched();` +
+		`try{document.fonts&&document.fonts.ready&&document.fonts.ready.then(_sched)}catch(_){}` +
+		`try{window.__agTerminalMobile&&typeof window.__agTerminalMobile.registerTerminal==="function"&&window.__agTerminalMobile.registerTerminal(a,b,c,_sched)}catch(_){}` +
+		`return()=>{if(_raf&&typeof cancelAnimationFrame==="function")cancelAnimationFrame(_raf);` +
+		`try{window.__agTerminalMobile&&typeof window.__agTerminalMobile.unregisterTerminal==="function"&&window.__agTerminalMobile.unregisterTerminal(a)}catch(_){}` +
+		`f.disconnect();d.dispose()}}},[a,b,c])}`
+
+	if strings.Contains(content, resizeTarget) {
+		content = strings.Replace(content, resizeTarget, resizeRepl, 1)
+		modified = true
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: useAutoResize pattern did not match in main.js")
+	}
+
+	ptyResizeTarget := `async resize(a,b){var c=e,d=e;try{if(!this.isDisposed&&(this.pendingResize={cols:a,rows:b},!this.resizeInFlight)){`
+	ptyResizeRepl := `async resize(a,b){var c=e,d=e;try{if(!this.isDisposed&&a>=10&&b>=2&&(this.pendingResize={cols:a,rows:b},!this.resizeInFlight)){`
+	if strings.Contains(content, ptyResizeTarget) {
+		content = strings.Replace(content, ptyResizeTarget, ptyResizeRepl, 1)
+		modified = true
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: grb.resize pattern did not match in main.js")
+	}
+
+	copyTarget := "navigator.clipboard.writeText(a.getSelection()).catch(c=>\n{console.warn(\"Failed to copy text to clipboard:\",c)})"
+	copyRepl := `(window.__agTerminalMobile&&typeof window.__agTerminalMobile.copyText==="function"` +
+		`?Promise.resolve(window.__agTerminalMobile.copyText(a.getSelection()))` +
+		":navigator.clipboard.writeText(a.getSelection())).catch(c=>\n{console.warn(\"Failed to copy text to clipboard:\",c)})"
+	if strings.Contains(content, copyTarget) {
+		content = strings.Replace(content, copyTarget, copyRepl, 1)
+		modified = true
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: useTerminalCopyPaste pattern did not match in main.js")
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched Terminal mobile resize & copy hooks (__agTerminalMobilePatch)")
+	}
+	return content, modified
+}
+
+// PatchContextQuotaIndicator (25/26) makes the Context and Quota indicator reliably render
+// and open on touch/narrow viewports in both Google OAuth and BYOK modes.
+func PatchContextQuotaIndicator(content string) (string, bool) {
+	if strings.Contains(content, "__agContextIndicatorPatch") {
+		fmt.Println("[web-patch] Context & quota indicator patch already present in main.js")
+		return content, false
+	}
+
+	jydTarget := `function EVd(a){a=LH(a);return wl(a,{selector:zVd,equalityFn:AVd})};`
+	jydRepl := `function EVd(a){/*__agContextIndicatorPatch*/var b=MH(a);return wl(b??JH,{selector:zVd,equalityFn:AVd})};`
+
+	ehdTarget := `contextUsageIndicator:rwa&&d?H.createElement(GVd,{conversationId:d}):void 0,`
+	ehdRepl := `contextUsageIndicator:rwa?H.createElement(GVd,{conversationId:d,currentModelConfig:va,quotaScope:za}):void 0,`
+
+	lydTarget := `function GVd({conversationId:a}){var b=EVd(a),c=pk().get("inputComponent")?.showModelUsage===!0,d=iH();` +
+		`a=BV(a);d=d?a:void 0;var [f,g]=(0,H.useState)(!1),h=DVd();a=(0,H.useCallback)(p=>{p&&h();g(p)},[h]);if(!b)return null;` +
+		`var k=Math.round(b.usedFraction*100),l=String(k),m=b.usedFraction>=.8,n=chrome.i18n.getMessage("4258947925331040149",[l]);` +
+		`l=chrome.i18n.getMessage("3770515900952177614",[l]);return H.createElement(ES,{open:f,onOpenChange:a,placement:"top-end"},` +
+		"H.createElement(FS,{asChild:!0},H.createElement(LG,\n{variant:\"ghost\",size:\"icon-lg\"," +
+		`"data-testid":"context-usage-indicator","aria-label":b.compactedSinceLastCall?n:l,` +
+		`className:wj("rounded-full",m?"text-warning":"text-muted-foreground")},` +
+		`H.createElement(HVd,{fraction:b.usedFraction}))),H.createElement(GS,{className:"w-80 !p-0",scrollable:!0},` +
+		`H.createElement(IVd,{summary:b,percent:k}),c&&H.createElement("div",{className:"border-t border-border px-1 py-2"},` +
+		`H.createElement(nV.Provider,{value:d},H.createElement(bHc,null)))))}`
+
+	lydRepl := `function GVd({conversationId:a,currentModelConfig:_mc,quotaScope:_qs}){` +
+		`var _cid=a,b=EVd(a),c=pk().get("inputComponent")?.showModelUsage===!0,d=iH();` +
+		`var _bs=BV(a);d=_qs!==void 0?_qs:(d?_bs:void 0);` +
+		`var [f,g]=(0,H.useState)(!1),h=DVd();a=(0,H.useCallback)(p=>{p&&h();g(p)},[h]);` +
+		`var _isMobSheet=wK()||(dcc()<2&&vK()),` +
+		`_agByokOnly=typeof window!=="undefined"&&!window.__APP_CONFIG__?.isRemoteControl&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,` +
+		`_isLocalHf=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::local-huggingface::")===0||/^(?:models\/)?local-huggingface::/.test(_mc.modelId)))||(typeof _mc.label==="string"&&/^(?:models\/)?local-huggingface::/.test(_mc.label))||(_agByokOnly&&typeof window.__agIsLocalHfModel==="function"&&window.__agIsLocalHfModel(_mc.label,_mc.modelId)))),` +
+		`_isByok=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.modelId)||_mc.modelId==="byok-setup-required"))||(typeof _mc.label==="string"&&(/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.label)||_mc.label==="byok-setup-required"))||` +
+		byokValueRangeJS("_mc") +
+		`||_agByokOnly)),` +
+		`_frac=b?b.usedFraction:0,k=b?Math.round(b.usedFraction*100):0,l=String(k),m=!!(b&&b.usedFraction>=.8),` +
+		`n=chrome.i18n.getMessage("4258947925331040149",[l]),_l2=chrome.i18n.getMessage("3770515900952177614",[l]),` +
+		`_aria=b?(b.compactedSinceLastCall?n:_l2):"Context window and model quota";` +
+		`if(typeof window!=="undefined"&&_mc&&typeof _mc.modelId==="string"){window.__agActiveModelId=_mc.modelId;if(_cid)(window.__agConvModelIds=window.__agConvModelIds||{})[_cid]=_mc.modelId}` +
+		`return H.createElement(ES,{open:f,onOpenChange:a,placement:"top-end"},` +
+		`H.createElement(FS,{asChild:!0},H.createElement(LG,{type:"button",variant:"ghost",size:"icon-lg",` +
+		`"data-testid":"context-usage-indicator","aria-label":_aria,` +
+		`className:wj("rounded-full agy-ctx-indicator-btn",m?"text-warning":"text-muted-foreground")},` +
+		`H.createElement(HVd,{fraction:_frac}))),` +
+		`H.createElement(GS,{className:"w-80 max-w-[calc(100vw-16px)] !p-0 agy-ctx-popover",scrollable:!0,finalFocus:!1},` +
+		`b?H.createElement(IVd,{summary:b,percent:k}):` +
+		`H.createElement("div",{className:"flex flex-col gap-2 p-3 text-sm","data-testid":"context-usage-panel"},` +
+		`H.createElement("div",{className:"font-medium text-muted-foreground"},"Context Window"),` +
+		`H.createElement("div",{className:"flex items-center justify-between text-foreground tabular-nums"},` +
+		`H.createElement("span",null,"0% used")," ",` +
+		`H.createElement("span",{className:"text-muted-foreground"},"Waiting for first response")),` +
+		`H.createElement("div",{className:"flex h-1.5 w-full overflow-hidden rounded-full bg-muted",role:"img","aria-label":"0% of the context window used"})),` +
+		`_isByok&&H.createElement("div",{className:"px-3 pb-2"},` +
+		`H.createElement("div",{"data-testid":"context-usage-byok-note"},` +
+		`H.createElement("span",null,_isLocalHf?"Local HF":"Custom API Key"),` +
+		`H.createElement("span",{className:"agy-ctx-byok-model"},_agFmtModel(_mc.label,_mc)||(_isLocalHf?"Local HF":"BYOK")))),` +
+		`c&&H.createElement("div",{className:"border-t border-border px-1 py-2"},` +
+		`_isMobSheet&&H.createElement("div",{"data-testid":"context-quota-mobile-header",className:"px-2 pb-1 text-sm font-medium text-muted-foreground"},"Model Quota"),` +
+		`H.createElement(nV.Provider,{value:d},H.createElement(bHc,null)))))}`
+
+	atTarget := `function ES({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=H.useState(b),q=a!==void 0,r=q?a:n,t=wK()&&!m,`
+	atRepl := `function ES({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=H.useState(b),q=a!==void 0,r=q?a:n,_agNarrowPop=dcc()<2,t=(wK()||(_agNarrowPop&&vK()))&&!m,`
+
+	vweTarget := `b?.store("contextUsageIndicatorEnabled",String(c)),f(await d(W9(a,{contextUsageIndicatorEnabled:c})))`
+	vweRepl := `b?.store("contextUsageIndicatorEnabled",String(c));try{f(await d(W9(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}`
+
+	if strings.Contains(content, jydTarget) && strings.Contains(content, ehdTarget) &&
+		strings.Contains(content, lydTarget) && strings.Contains(content, atTarget) &&
+		strings.Contains(content, vweTarget) {
+		content = strings.Replace(content, jydTarget, jydRepl, 1)
+		content = strings.Replace(content, ehdTarget, ehdRepl, 1)
+		content = strings.Replace(content, lydTarget, lydRepl, 1)
+		content = strings.Replace(content, atTarget, atRepl, 1)
+		content = strings.Replace(content, vweTarget, vweRepl, 1)
+		fmt.Println("[web-patch] Successfully patched Context & quota indicator (__agContextIndicatorPatch)")
+		return content, true
+	}
+
+	fmt.Fprintf(os.Stderr,
+		"[web-patch] WARNING: Context & quota indicator patterns did not match (EVd=%v, ehd=%v, GVd=%v, ES=%v, W9=%v)\n",
+		strings.Contains(content, jydTarget),
+		strings.Contains(content, ehdTarget),
+		strings.Contains(content, lydTarget),
+		strings.Contains(content, atTarget),
+		strings.Contains(content, vweTarget),
+	)
+	return content, false
+}
+
+// PatchAgentNotifications (26/26) enables desktop-style native Android agent notifications.
+func PatchAgentNotifications(content string) (string, bool) {
+	if strings.Contains(content, "__agAgentNotificationsPatch") {
+		fmt.Println("[web-patch] Agent notifications patch already present in main.js")
+		return content, false
+	}
+
+	uaeSendTarget := `else if(typeof document==="undefined"||!document.hasFocus()){try{var g=new Notification(a.title,{body:a.body,silent:f,tag:a.id})}`
+	uaeSendRepl := `else if(/*__agAgentNotificationsPatch*/typeof document==="undefined"||!document.hasFocus()||!!window.__agAgentNotifications?.shouldAllowForegroundNotification?.()){try{var g=new Notification(a.title,{body:a.body,silent:f,tag:a.id,data:a.payload})}`
+
+	uaeClearTarget := `async clearNotifications(a){this.extensionApi?this.extensionApi.clearBrowserNotifications({cascadeId:a}).catch(b=>{console.error("[WebNotificationService] Failed to clear notifications:",b)}):this.isEmbedded?(a=RMe(new g9,(new qMe).setCascadeId(a)),i9(a)):this.tracker.clear(a)}`
+	uaeClearRepl := `async clearNotifications(a){this.extensionApi?this.extensionApi.clearBrowserNotifications({cascadeId:a}).catch(b=>{console.error("[WebNotificationService] Failed to clear notifications:",b)}):this.isEmbedded?(a=RMe(new g9,(new qMe).setCascadeId(a)),i9(a)):(this.tracker.clear(a),window.__agAgentNotifications?.clearForConversation?.(a))}`
+
+	dgbInviewTarget := "A.dispatch(ymb(Db=>Ca.notificationService.sendNotification(Db),ua.product.nameShort,ua.product.soundFiles,Db=>{Ca.notificationService.playSound?.(Db)},Db=>{var nc;if(nc=document.visibilityState===\n\"visible\"&&document.hasFocus()){"
+	dgbInviewRepl := "A.dispatch(ymb(Db=>Ca.notificationService.sendNotification(Db),ua.product.nameShort,ua.product.soundFiles,Db=>{Ca.notificationService.playSound?.(Db)},Db=>{var nc;if(nc=window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():document.visibilityState===\n\"visible\"&&document.hasFocus()){"
+
+	routerNavTarget := `w6=p=new Gza({routeTree:Pue,history:q,InnerWrap:k,context:tue,basepath:p.basepath,parseSearch:Rue,stringifySearch:Sue})`
+	routerNavRepl := `w6=p=new Gza({routeTree:Pue,history:q,InnerWrap:k,context:tue,basepath:p.basepath,parseSearch:Rue,stringifySearch:Sue});window.__agAgentNotifications?.registerNavigator?.(Tue)`
+
+	notifSettingsTarget := `notificationsSettings:{feature:!1,applyAll:[{runtimeGating:{customFlag:"enable-notifications-settings"},feature:!0}]}`
+	notifSettingsRepl := `notificationsSettings:{feature:!0,applyAll:[{runtimeGating:{customFlag:"enable-notifications-settings"},feature:!0}]}`
+
+	eaeSoundTarget := `function ENe(a){return Oj(Lj(),"enable-notifications-settings")&&(a?.getEnableSoundsForSpecialEvents()??!1)}`
+	eaeSoundRepl := `function ENe(a){return(!!window.__agAgentNotifications?.hasNativeBridge?.()||Oj(Lj(),"enable-notifications-settings"))&&(a?.getEnableSoundsForSpecialEvents()??!1)}`
+
+	if strings.Contains(content, uaeSendTarget) && strings.Contains(content, uaeClearTarget) &&
+		strings.Contains(content, dgbInviewTarget) && strings.Contains(content, routerNavTarget) &&
+		strings.Contains(content, notifSettingsTarget) && strings.Contains(content, eaeSoundTarget) {
+		content = strings.Replace(content, uaeSendTarget, uaeSendRepl, 1)
+		content = strings.Replace(content, uaeClearTarget, uaeClearRepl, 1)
+		content = strings.Replace(content, dgbInviewTarget, dgbInviewRepl, 1)
+		content = strings.Replace(content, routerNavTarget, routerNavRepl, 1)
+		content = strings.Replace(content, notifSettingsTarget, notifSettingsRepl, 1)
+		content = strings.Replace(content, eaeSoundTarget, eaeSoundRepl, 1)
+		fmt.Println("[web-patch] Successfully patched Agent notifications (__agAgentNotificationsPatch)")
+		return content, true
+	}
+
+	fmt.Fprintf(os.Stderr,
+		"[web-patch] WARNING: Agent notifications patterns did not match (uae_send=%v, uae_clear=%v, dgb_inview=%v, router_nav=%v, notif_settings=%v, eae_sound=%v)\n",
+		strings.Contains(content, uaeSendTarget),
+		strings.Contains(content, uaeClearTarget),
+		strings.Contains(content, dgbInviewTarget),
+		strings.Contains(content, routerNavTarget),
+		strings.Contains(content, notifSettingsTarget),
+		strings.Contains(content, eaeSoundTarget),
+	)
+	return content, false
+}
+
+// PatchParagravBranding (post-patch branding pass) rebrands visible product titles
+// and safe UI display strings in generated/main.js to "Paragrav" after all 26
+// upstream patches run, preserving all JS identifiers, upstream .mp3 filenames,
+// quota tier comparisons, and MCP protocol handshakes intact.
+func PatchParagravBranding(content string) (string, bool) {
+	if strings.Contains(content, "__agParagravBrandPatch") {
+		fmt.Println("[web-patch] Paragrav UI branding pass already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	// 1. Product short/long display name resolver (drives document.title, header, settings, onboarding, notifications).
+	// Upstream web/main.js match anchor:
+	pgeTarget := `function PGe(){return LGe().split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
+	pgeRepl := `function PGe(){/*__agParagravBrandPatch*/var _p=LGe();if(/^antigravity$/i.test(_p))return"Paragrav";if(/^antigravity-cli$/i.test(_p))return"Paragrav CLI";return _p.split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
+	if strings.Contains(content, pgeTarget) {
+		content = strings.Replace(content, pgeTarget, pgeRepl, 1)
+		modified = true
+	}
+
+	// 2. Targeted upstream web/main.js UI display literal match anchors -> Paragrav.
+	// Deliberately leaves Antigravity Starter Quota, AntigravityIcon, onAntigravityReady,
+	// antigravityActionRequired.mp3, and antigravityCascadeDone.mp3 untouched.
+	uiLiteralPairs := [][2]string{
+		{`ZB("app.name","Antigravity")`, `ZB("app.name","Paragrav")`},
+		{`ZB("app.description","Google Antigravity - Experience liftoff")`, `ZB("app.description","Paragrav - Experience liftoff")`},
+		{`productNameShort:b.product?.nameShort??"Antigravity"`, `productNameShort:b.product?.nameShort??"Paragrav"`},
+		{`productName:b.product?.nameShort??"Antigravity"`, `productName:b.product?.nameShort??"Paragrav"`},
+		{`b.startsWith("antigravity")?"Antigravity"`, `b.startsWith("antigravity")?"Paragrav"`},
+		{`c=a==="agent"?c?"Jetski":"Antigravity"`, `c=a==="agent"?c?"Jetski":"Paragrav"`},
+		{`J.appName="Antigravity"`, `J.appName="Paragrav"`},
+		{`label:"Extension (Antigravity IDE)"`, `label:"Extension (Paragrav IDE)"`},
+		{`"Browser tools are not available in the Antigravity Android desktop app."`, `"Browser tools are not available in the Paragrav Android desktop app."`},
+		{`"Browser tools are disabled in the Antigravity Android desktop app."`, `"Browser tools are disabled in the Paragrav Android desktop app."`},
+	}
+	for _, pair := range uiLiteralPairs {
+		if strings.Contains(content, pair[0]) {
+			content = strings.ReplaceAll(content, pair[0], pair[1])
+			modified = true
+		}
+	}
+
+	if modified && !strings.Contains(content, "__agParagravBrandPatch") {
+		content = "/*__agParagravBrandPatch*/" + content
+	}
+	if modified {
+		fmt.Println("[web-patch] Successfully applied Paragrav UI branding pass (__agParagravBrandPatch)")
+	}
+	return content, modified
+}
+
+// VerifyPatchedContent executes all post-patch assertions and regression guards
+// (exact 1:1 parity with web/patch_main.py verify_patched_content), returning
+// the list of failed check names (empty slice means every check passed).
+func VerifyPatchedContent(content string) []string {
+	mpsAnchor, _ := mobileProjectSettingsSwitchAnchor(content)
+	checks := []struct {
+		name string
+		ok   bool
+	}{
+		// Appearance
+		{"appearance:desktop_mode", strings.Contains(content, "Desktop Mode") && strings.Contains(content, "ag_desktop_mode")},
+		{"appearance:desktop_mode_token", strings.Contains(content, "window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)")},
+		{"appearance:no_legacy_ai_models", !strings.Contains(content, "AI Models & API Keys")},
+		{"appearance:no_legacy_catalogue", !strings.Contains(content, "Skills & Plugins Catalogue")},
+		// Voice input
+		{"voice_input:exp_flags", strings.Contains(content, `==="enable-audio-transcription"||`) && strings.Contains(content, "this.experimentEnabledProviders.set(")},
+		{"voice_input:has_microphone", strings.Contains(content, "window.__agVoiceBridge?.hasMicrophone?.()")},
+		{"voice_input:rpc_bridge", strings.Contains(content, "window.__agVoiceBridge.streamAudioTranscription(")},
+		{"voice_input:native_mic_bypass", strings.Contains(content, "window.__agVoiceBridge?.shouldUseNativeMic?.()")},
+		// Onboarding layout & mobile non-sandboxed terminal defaults
+		{"onboarding:card_1", strings.Contains(content, `className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-full max-w-[440px] box-border max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-center gap-4 mb-4"`)},
+		{"onboarding:card_1_stretch", strings.Contains(content, `className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-full max-w-[440px] box-border max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-stretch gap-4 mb-4"`)},
+		{"onboarding:no_fixed_480px_cards", !strings.Contains(content, "w-[480px] max-w-full")},
+		{"onboarding:card_2", strings.Contains(content, `className:"w-full max-w-[440px] box-border min-h-0 max-h-full flex flex-col overflow-hidden p-6"`)},
+		{"onboarding:card_3", strings.Contains(content, `className:"w-full max-w-[440px] box-border p-6"`)},
+		{"onboarding:no_enableTerminalSandbox_true", !strings.Contains(content, "enableTerminalSandbox:!0") && !strings.Contains(content, "ENABLE_TERMINAL_SANDBOX]:!0")},
+		{"onboarding:no_sandboxMode_true", !strings.Contains(content, "sandboxMode:!0")},
+		{"onboarding:enableTerminalSandbox_false", reVerifyTermSandboxFalse.MatchString(content)},
+		{"onboarding:default_sandboxMode_false", reVerifyDefaultSandboxFalse.MatchString(content)},
+		// MCP & Plugins fallback
+		{"mcp_plugins_fallback", strings.Contains(content, "__agMcpPluginsFallback")},
+		// Voice mode AudioWorklet & mic fallback
+		{"voice_mode_worklet", strings.Contains(content, "__agVoiceMicWorkletPatch")},
+		{"voice_mode_worklet:gum_fallback", strings.Contains(content, "window.Android?.cancelVoiceRecognition?.")},
+		// Remote projects startup
+		{"remote_startup:ui_flag", strings.Contains(content, "__agRemoteStartupPatch")},
+		{"remote_startup:all_flags", strings.Contains(content, `for(var _f of["enable-audio-transcription","enable-remote-ai","enable-github-decorator","enable-voice-relay","enable-i18n"])`)},
+		{"remote_startup:mendel_retry", strings.Contains(content, "__agMendelRetried")},
+		{"remote_startup:cloud_stream_poll", strings.Contains(content, "listProjects({backend:2},{signal:")},
+		{"remote_startup:gh_repo_retry", strings.Contains(content, "}).catch(()=>\n{t.current=!1;") || strings.Contains(content, "}).catch(()=>{t.current=!1;")},
+		// Agent state stream resync
+		{"agent_stream_resync", strings.Contains(content, "__agStreamResyncPatch") && strings.Contains(content, "(_isLoc()?12E4:2E4)")},
+		// Composer '+' button IME conflict fix
+		{"composer_plus:marker", strings.Contains(content, "__agComposerPlusPatch")},
+		{
+			"composer_plus:button_type",
+			strings.Contains(content, `type:"button","aria-label":"Add context"`) ||
+				strings.Contains(content, `"type":"button","aria-label":"Add context"`) ||
+				(strings.Contains(content, `type:"button","aria-label":`) && strings.Contains(content, `"chat-composer-attach"`)),
+		},
+		// Default project directory
+		{"default_project_dir:open", strings.Contains(content, "__agDefaultProjectDirPatch")},
+		{"default_project_dir:picker_guard", strings.Contains(content, "var _agInit=")},
+		// Mobile Project Settings
+		{"mobile_project_settings:tec", strings.Contains(content, "__agMobileProjectSettingsPatch")},
+		{"mobile_project_settings:switch", mpsAnchor != -1},
+		{"mobile_project_settings:switch_single", strings.Count(content, MobileProjectSettingsCases) == 1},
+		{"mobile_project_settings:xec", strings.Contains(content, "_agPid=")},
+		// Remote avatar spacer
+		{"remote_avatar_spacer", strings.Contains(content, "__agRemoteAvatarSpacerPatch")},
+		// Google accounts quota hooks
+		{"google_accounts_hooks", strings.Contains(content, "__agGoogleAccountsPatch")},
+		{"google_accounts_hooks:quota_fetcher", strings.Contains(content, "window.__agGoogleAccounts?.setQuotaFetcher?.")},
+		{"google_accounts_hooks:quota_summary", strings.Contains(content, "window.__agGoogleAccounts?.onQuotaSummary?.")},
+		{"google_accounts_hooks:user_status_refresh", strings.Contains(content, "window.__agUserStatusRefresh=")},
+		{"google_accounts_hooks:force_refresh", strings.Contains(content, "forceRefresh:!0")},
+		// Desktop portrait UX (all 9 v2.41.1 sub-patches)
+		{"desktop_portrait:sb", strings.Contains(content, "__agDesktopPortraitPatch")},
+		{"desktop_portrait:aux", strings.Contains(content, `{runtimeGating:{host:[fj.Web.Desktop]},feature:{location:"responsive",closeSidePanelPopoverOnNavigation:!0}}`)},
+		{"desktop_portrait:touch", strings.Contains(content, `{runtimeGating:{host:[fj.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}`)},
+		{"desktop_portrait:modal_fullscreen", strings.Contains(content, `_agNarrow=dcc()<1,m=k.get("settingsNavigation")?.modalFullScreen===!0||_agNarrow,`)},
+		{"desktop_portrait:JK", strings.Contains(content, `function JK({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var _agNarrowMenu=dcc()<2,m=wK()||(_agNarrowMenu&&vK()),`)},
+		{"desktop_portrait:KK", strings.Contains(content, `function KK({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=H.useContext(HK),_agNarrowMenu=dcc()<2,k=wK()||(_agNarrowMenu&&vK());`)},
+		{"desktop_portrait:b_d", strings.Contains(content, `var a_d=["impression"],b_d=({modelListFootnote:a,footerExtra:b})=>{var _agNarrowMenu=dcc()<2,c=wK()||(_agNarrowMenu&&vK()),`)},
+		{"desktop_portrait:smd", strings.Contains(content, "__agComposerMenusPatch")},
+		{"desktop_portrait:gkd", strings.Contains(content, `H.createElement(LK,{side:b,align:"end",offset:6,finalFocus:!1,"data-testid":"permissions-menu",`)},
+		// Customizations store bridge
+		{"customizations_store_bridge", strings.Contains(content, "__agCustomizationsStorePatch")},
+		// External & large file open
+		{"external_file_open:cyd", strings.Contains(content, "__agOpenExternalFilePatch")},
+		{"external_file_open:cyd_reveal", strings.Contains(content, "`${g}-reveal`},d.label")},
+		{"external_file_open:TNd_sig", strings.Contains(content, "__agOpenLargeFilePatch")},
+		{"external_file_open:TNd_body", strings.Contains(content, `_canOpen&&H.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer"`)},
+		{"external_file_open:TNd_c1", strings.Contains(content, `H.createElement(TNd,{fileContents:r,fileUri:a,customNotFoundView:d,`)},
+		{"external_file_open:TNd_c2", strings.Contains(content, `H.createElement(TNd,{fileContents:{type:"error",error:m,vmNotRunning:n==="VmNotRunning"},fileUri:a,`)},
+		// Overview panel built-in Browser launcher
+		{"overview_browser_launcher", strings.Contains(content, "__agOverviewBrowserPatch") && strings.Contains(content, `window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")`)},
+		// i18n catalog path normalization
+		{"i18n_catalog_path", strings.Contains(content, "__agI18nCatalogPathPatch") && strings.Contains(content, `q.endsWith("/generated")`)},
+		// Terminal NOT_FOUND guard
+		{"terminal_not_found", strings.Contains(content, "__agTerminalNotFoundPatch")},
+		// Hybrid models
+		{"hybrid_models:cmd", strings.Contains(content, "__agHybridModelsPatch") && strings.Contains(content, `"local-hf-section-header"`)},
+		{"hybrid_models:header_refresh_OZd", strings.Contains(content, `t&&H.createElement(OZd,{deferMenuFocus:!0})`)},
+		{"hybrid_models:remote_desktop_byok", strings.Contains(content, `"byok-remote-enable-row"`) && strings.Contains(content, "window.__agRemoteDesktop?.openByokSettings") && strings.Contains(content, "+ Use Android API Keys on Desktop...")},
+		{"hybrid_models:cloud_remote_filter", strings.Contains(content, "__agCloudRemoteByokFilterPatch") && strings.Contains(content, "_agPms=Ld()?.core.projectManagementService,") && strings.Contains(content, `fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"`)},
+		{"hybrid_models:cloud_remote_badge", strings.Contains(content, `"Local / Desktop only"`)},
+		{"hybrid_models:cloud_remote_prop", strings.Contains(content, "isCloudRemote:_agIsCloudRemote,")},
+		{"hybrid_models:row_label_clamp", strings.Contains(content, `className:"min-w-0 flex-1 text-sm text-left",title:X,style:{display:"-webkit-box",WebkitBoxOrient:"vertical",WebkitLineClamp:"2"`)},
+		{"hybrid_models:row_label_prof_strip", strings.Contains(content, `.replace(/^prof_[A-Za-z0-9_-]+::/,"")`)},
+		{"byok_model_label_fmt", strings.Contains(content, "_agFmtModel=") && strings.Contains(content, "_agFmtModel(S.label,S)")},
+		{"hybrid_models:locked_UZd", strings.Contains(content, `function UZd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||fV(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`)},
+		// Hybrid orchestrator
+		{"hybrid_orchestrator:rb", strings.Contains(content, `var _eo=["none","minimal","low","medium","high","xhigh","max"],`)},
+		{"hybrid_orchestrator:sb", strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=vGc(a,b||{}))`)},
+		{"hybrid_orchestrator:isVisible", strings.Contains(content, `isVisible(a){if(a==="orchestratorModel"||a==="orchestratorExecutorModel")return!0;`)},
+		{"hybrid_orchestrator:gV", strings.Contains(content, `var _go=a.filter(g=>g&&g.modelId&&g.modelId.indexOf("agy-byok::")!==0);return _go.length>0?_pb(_go):(a.length>0?_pb(a):void 0)}`)},
+		{"hybrid_orchestrator:iV", strings.Contains(content, "__agHybridOrchestratorPatch")},
+		{"hybrid_orchestrator:LHc", strings.Contains(content, `var LHc=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`)},
+		{"hybrid_orchestrator:KHc", strings.Contains(content, "window.__agOrchestratorBridge=_br;") && strings.Contains(content, "hideHeaderRefresh:g,")},
+		{"hybrid_orchestrator:tZd_ctx", strings.Contains(content, "orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,orchestratorPick:t,contextWindow:u,hidePlanAndUsage:v,showModelQuota:x,isModePresetsActive:y}=qV()")},
+		{"hybrid_orchestrator:tZd_memo", strings.Contains(content, `ra=_agHybOn?"Hybrid":"Orchestrator",`)},
+		{"hybrid_orchestrator:tZd_hybrid_quota", strings.Contains(content, `_agQS=S;if(_agHybOn&&D){`)},
+		{"hybrid_orchestrator:pWd_hybrid_send_guard", strings.Contains(content, `I7a=(0,H.useMemo)(()=>{if(q&&(ed||r))return!0;try{var _hc=null;`)},
+		{"hybrid_orchestrator:SZd_ctx", strings.Contains(content, "orchestratorExecutorValue:_agExecVal,orchestratorExecutorOpt:_agDefExecOpt,hybridOrchEnabled:_agHybOn,isCloudRemote:_agIsCloud,orchestratorPick:n,hasModelIcons:p,contextWindow:q}=qV()")},
+		{"hybrid_orchestrator:SZd_row", strings.Contains(content, "hybridMeta:_agHybMeta,")},
+		{"hybrid_orchestrator:hybrid_off_row", strings.Contains(content, `className:"flex-1 min-w-0 text-sm text-left"},"Hybrid Orchestrator"),H.createElement("span",{className:"shrink-0 whitespace-nowrap opacity-60 text-xs"`)},
+		{"hybrid_orchestrator:LHc_label_clamp", strings.Contains(content, "_agDl=o=>") && strings.Contains(content, "style:_agCl,title:x")},
+		// Side Question insert
+		{"side_question_insert", strings.Contains(content, "__agSideQuestionInsertPatch")},
+		// Desktop swipe
+		{"desktop_swipe:Wqe", strings.Contains(content, "__agDesktopSwipePatch")},
+		{"desktop_swipe:uc", strings.Contains(content, "uc=Wqe({left:!y||E||(ja||Sa&&aa)&&!k?void 0:{isOpen:k,setOpen:ic},right:!(y&&oa&&Va)||W&&k?void 0:{isOpen:aa,setOpen:Cc}})")},
+		{"desktop_swipe:kd", strings.Contains(content, `"data-testid":"side-panel-popover-backdrop"`)},
+		// Settings menu swipe
+		{"settings_menu_swipe:marker", strings.Contains(content, "__agSettingsMenuSwipePatch")},
+		{"settings_menu_swipe:backdrop", strings.Contains(content, `"data-testid":"settings-menu-backdrop"`)},
+		{"settings_menu_swipe:drawer", strings.Contains(content, `"data-testid":"settings-menu-drawer"`)},
+		// Terminal mobile resize guard & hooks
+		{"terminal_mobile:useAutoResize", strings.Contains(content, "__agTerminalMobilePatch")},
+		{"terminal_mobile:pty_resize_guard", strings.Contains(content, "async resize(a,b){var c=e,d=e;try{if(!this.isDisposed&&a>=10&&b>=2&&(this.pendingResize={cols:a,rows:b},!this.resizeInFlight)){")},
+		{"terminal_mobile:copy_hook", strings.Contains(content, `window.__agTerminalMobile&&typeof window.__agTerminalMobile.copyText==="function"`)},
+		// Context & quota indicator
+		{"context_indicator:EVd", strings.Contains(content, "__agContextIndicatorPatch")},
+		{"context_indicator:ehd", strings.Contains(content, "contextUsageIndicator:rwa?H.createElement(GVd,{conversationId:d,currentModelConfig:va,quotaScope:za}):void 0,")},
+		{"context_indicator:GVd", strings.Contains(content, `"data-testid":"context-usage-byok-note"`) && strings.Contains(content, "agy-ctx-popover") && strings.Contains(content, `_isLocalHf?"Local HF":"Custom API Key"`)},
+		{"context_indicator:ES", strings.Contains(content, "_agNarrowPop=dcc()<2,t=(wK()||(_agNarrowPop&&vK()))&&!m,")},
+		{"context_indicator:W9", strings.Contains(content, `b?.store("contextUsageIndicatorEnabled",String(c));try{f(await d(W9(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}`)},
+		// Agent notifications
+		{"agent_notifications:uae_send", strings.Contains(content, "__agAgentNotificationsPatch") && strings.Contains(content, "shouldAllowForegroundNotification") && strings.Contains(content, "tag:a.id,data:a.payload")},
+		{"agent_notifications:uae_clear", strings.Contains(content, "window.__agAgentNotifications?.clearForConversation?.(a)")},
+		{"agent_notifications:dgb_inview", strings.Contains(content, "window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():")},
+		{"agent_notifications:router_nav", strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(Tue)")},
+		{"agent_notifications:settings_screen", strings.Contains(content, `notificationsSettings:{feature:!0,applyAll:[{runtimeGating:{customFlag:"enable-notifications-settings"},feature:!0}]}`)},
+		{"agent_notifications:eae_sound", strings.Contains(content, `window.__agAgentNotifications?.hasNativeBridge?.()||Oj(Lj(),"enable-notifications-settings")`)},
+		// Negative / regression guards
+		{"guard:no_drag_folders", !strings.Contains(content, "__agDragFoldersPatch")},
+		{"guard:move_conversation_disabled", strings.Contains(content, "moveConversationToProject:{feature:{enabled:!1}")},
+		// Paragrav UI branding guard
+		{"paragrav_branding", strings.Contains(content, "__agParagravBrandPatch")},
+	}
+
+	var failed []string
+	for _, c := range checks {
+		if !c.ok {
+			failed = append(failed, c.name)
+		}
+	}
+	return failed
+}
+
+// PatchMainContent applies all 26 patches in the exact canonical order of
+// web/patch_main.py and verifies every required assertion fail-closed.
+func PatchMainContent(content string) (string, bool, error) {
+	anyMod := false
+	if strings.Contains(content, "\r\n") {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+		anyMod = true
+	}
+
+	patches := []func(string) (string, bool){
+		PatchAppearance,
+		PatchVoiceInput,
+		PatchOnboardingLayout,
+		PatchMcpPluginsFallback,
+		PatchVoiceModeWorklet,
+		PatchRemoteProjectsStartup,
+		PatchAgentStreamResync,
+		PatchComposerPlusButton,
+		PatchDefaultProjectDir,
+		PatchMobileProjectSettings,
+		PatchRemoteAvatarSpacer,
+		PatchGoogleAccountsHooks,
+		PatchDesktopPortraitUX,
+		PatchCustomizationsStoreBridge,
+		PatchExternalFileOpen,
+		PatchTerminalNotFound,
+		PatchHybridModels,
+		PatchHybridOrchestrator,
+		PatchSideQuestionInsert,
+		PatchDesktopSwipe,
+		PatchSettingsMenuSwipe,
+		PatchTerminalMobile,
+		PatchContextQuotaIndicator,
+		PatchAgentNotifications,
+		PatchOverviewBrowserLauncher,
+		PatchI18nCatalogPath,
+		PatchParagravBranding,
+	}
+
+	for _, fn := range patches {
+		var mod bool
+		content, mod = fn(content)
+		if mod {
+			anyMod = true
+		}
+	}
+
+	if failed := VerifyPatchedContent(content); len(failed) > 0 {
+		return content, anyMod, fmt.Errorf(
+			"[web-patch] FATAL: verification failed for %d check(s): %s",
+			len(failed), strings.Join(failed, ", "),
+		)
+	}
+	return content, anyMod, nil
+}
+
+// PatchMainFile reads filePath, applies all 26 patches, verifies fail-closed,
+// and writes the modified content back to filePath if any patch modified it.
+func PatchMainFile(filePath string) error {
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() {
+		return fmt.Errorf("[web-patch] file not found: %s", filePath)
+	}
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("[web-patch] read %s: %w", filePath, err)
+	}
+	patched, modified, err := PatchMainContent(string(raw))
+	if err != nil {
+		return err
+	}
+	if modified {
+		if err := os.WriteFile(filePath, []byte(patched), 0o644); err != nil {
+			return fmt.Errorf("[web-patch] write %s: %w", filePath, err)
+		}
+	}
+	return nil
+}

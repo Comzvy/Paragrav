@@ -1,0 +1,52 @@
+package com.paragrav.ui.webview
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Build
+import android.view.MotionEvent
+import android.view.View
+import android.webkit.WebView
+import com.paragrav.BuildConfig
+import com.paragrav.bridge.AndroidBridge
+import com.paragrav.theme.ThemeManager
+
+/** Creates and hardware-configures the host WebView. */
+object WebViewFactory {
+
+    @JvmStatic
+    @SuppressLint("ClickableViewAccessibility")
+    fun create(context: Context, bridge: AndroidBridge, theme: ThemeManager): WebView {
+        val view: WebView = AgyWebView(context, bridge)
+        view.setBackgroundColor(theme.getBackgroundColor())
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        view.requestFocus(View.FOCUS_DOWN)
+        // Hardware layer: hand compositing to the GPU (manifest enables HW accel).
+        view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        view.addJavascriptInterface(bridge, "Android")
+        // Android WebView needs an explicit focus grant for the soft keyboard to show.
+        view.setOnTouchListener { v, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                (v as WebView).requestFocus(View.FOCUS_DOWN)
+            }
+            false
+        }
+
+        WebSettingsFactory.configure(view)
+
+        // Keep the renderer process important while the app is backgrounded or
+        // the screen is locked (waivedWhenNotVisible=false), so the agent UI is
+        // not killed/throttled first under memory pressure.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            } catch (_: Exception) {
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+        return view
+    }
+}

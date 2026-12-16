@@ -1,0 +1,628 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"agy/internal/builder"
+	"agy/internal/builder/webpatch"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		return cmdAPK(nil)
+	}
+
+	switch args[0] {
+	case "help", "-h", "--help":
+		printUsage()
+		return 0
+	case "apk":
+		return cmdAPK(args[1:])
+	case "rust":
+		return cmdRust(args[1:])
+	case "config":
+		return cmdConfig(args[1:])
+	case "stage":
+		return cmdStage(args[1:])
+	case "align":
+		return cmdAlign(args[1:])
+	case "sign":
+		return cmdSign(args[1:])
+	case "verify":
+		return cmdVerify(args[1:])
+	case "env":
+		return cmdEnv(args[1:])
+	case "web":
+		return cmdWeb(args[1:])
+	default:
+		// If the first argument is a flag (e.g. `agy-build --dev`), default to `apk`.
+		if strings.HasPrefix(args[0], "-") {
+			return cmdAPK(args)
+		}
+		fmt.Fprintf(os.Stderr, "[ERROR] Unknown subcommand: %s\n", args[0])
+		printUsage()
+		return 2
+	}
+}
+
+func printUsage() {
+	fmt.Print(`Usage: agy-build [subcommand] [options]
+
+Subcommands:
+  apk (default)   Build, align, sign, and verify the Paragrav APK
+                  Flags: --dev|-d, --bypass|--region-bypass, --no-bypass|--standard,
+                         --prefix <name>, --out|-o <apk_path>, --gradle, --release|-r,
+                         --skip-rust, --with-go, --allow-missing-node, --project-root <dir>
+  rust            Build ARMv8.0-A Rust binaries & libagy_native.so + ELF hygiene audit
+                  Flags: --with-lse-compat, --with-go, --skip-env-refresh, --project-root <dir>
+  config          Generate BuildConfig.java, gen.xml, and AndroidManifest.xml
+                  Flags: --dev|-d, --build-dir <dir>, --project-root <dir> [build_dir]
+  stage           Stage runtime (agy-core-kit + agy-patcher), web, env, and app assets
+                  Flags: --bypass|--region-bypass, --no-bypass|--standard,
+                         --allow-missing-node, --project-root <dir> [staging_dir]
+  align           Align APK (4-byte + 16 KiB .so) with fail-closed proof
+                  Args:  <in_apk> <out_apk> [alignment]
+  sign            Sign APK (v2/v3 only) with fail-closed release policy
+                  Flags: --release|-r, --dev|-d, --tools-dir <dir>
+                  Args:  <aligned_apk> <out_apk> [keystore [alias [key_pass [store_pass]]]]
+  verify          Verify APK signature scheme (v1=false, v2=true, v3=true in release mode)
+                  Flags: --release|-r, --dev|-d, --min-sdk <n>
+                  Args:  <apk_path>
+  env             Pack bootstrap/assets/manifest: env [bootstrap|assets|all|manifest]
+                  Flags: --no-trim, --check, --zip <p>, --out <p>, --extra-deb <p>,
+                         --env-dir <dir>, --assets-dir <dir>, --project-root <dir>
+  web             Build web bundles or patch main.js: web [build|patch-main]
+                  Flags: --web-dir <dir>, --allow-missing-node, --project-root <dir> [file]
+  help            Show this usage message
+`)
+}
+
+func defaultNoBypassFromEnv() bool {
+	noBypass := true
+	if v := os.Getenv("NO_BYPASS"); v != "" {
+		noBypass = v != "0"
+	}
+	if os.Getenv("REGION_BYPASS") == "1" || os.Getenv("BYPASS") == "1" {
+		noBypass = false
+	}
+	if os.Getenv("SKIP_GATES") == "1" {
+		noBypass = true
+	}
+	return noBypass
+}
+
+func cmdAPK(args []string) int {
+	opts := builder.APKBuildOptions{
+		DevMode:  os.Getenv("DEV_MODE") == "1",
+		NoBypass: defaultNoBypassFromEnv(),
+	}
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build apk [--dev|-d] [--bypass|--no-bypass] [--prefix <name>] [--out|-o <apk_path>] [--gradle] [--release|-r] [--skip-rust] [--with-go]")
+			return 0
+		case "--dev", "-d":
+			opts.DevMode = true
+		case "--bypass", "--region-bypass", "--with-bypass":
+			opts.NoBypass = false
+		case "--no-bypass", "--nobypass", "--no-region-bypass", "--skip-gates", "--no-gates", "--standard":
+			opts.NoBypass = true
+		case "--gradle":
+			opts.UseGradle = true
+		case "--release", "-r":
+			opts.ReleaseSign = true
+		case "--skip-rust":
+			opts.SkipRust = true
+		case "--with-go":
+			opts.BuildGoAndroid = true
+		case "--allow-missing-node":
+			opts.AllowMissingNode = true
+		case "--prefix":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a prefix value\n", arg)
+				return 2
+			}
+			i++
+			opts.CustomPrefix = args[i]
+		case "--out", "-o":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires an output APK path\n", arg)
+				return 2
+			}
+			i++
+			opts.CustomOut = args[i]
+		case "--project-root":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.ProjectRoot = args[i]
+		default:
+			fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+			return 2
+		}
+	}
+
+	if _, err := builder.BuildAPK(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdRust(args []string) int {
+	opts := builder.RustBuildOptions{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build rust [--with-lse-compat] [--with-go] [--skip-env-refresh] [--project-root <dir>]")
+			return 0
+		case "--with-lse-compat":
+			opts.BuildLseCompat = true
+		case "--with-go":
+			opts.BuildGoAndroid = true
+		case "--skip-env-refresh":
+			opts.SkipEnvRefresh = true
+		case "--project-root":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.ProjectRoot = args[i]
+		default:
+			fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+			return 2
+		}
+	}
+	root, err := builder.ResolveProjectRoot(opts.ProjectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	opts.ProjectRoot = root
+	if err := builder.BuildRust(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdConfig(args []string) int {
+	opts := builder.ConfigOptions{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build config [--dev|-d] [--build-dir <dir>] [--project-root <dir>] [build_dir]")
+			return 0
+		case "--dev", "-d":
+			opts.DevMode = true
+		case "--build-dir":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.BuildDir = args[i]
+		case "--project-root":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.ProjectRoot = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			opts.BuildDir = arg
+		}
+	}
+	root, err := builder.ResolveProjectRoot(opts.ProjectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	opts.ProjectRoot = root
+	if _, err := builder.GenConfig(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdStage(args []string) int {
+	opts := builder.StageAssetsOptions{
+		NoBypass: os.Getenv("NO_BYPASS") == "1" || os.Getenv("SKIP_GATES") == "1",
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build stage [--bypass|--no-bypass] [--allow-missing-node] [--project-root <dir>] [staging_dir]")
+			return 0
+		case "--no-bypass", "--nobypass", "--skip-gates", "--no-gates", "--standard":
+			opts.NoBypass = true
+		case "--bypass", "--region-bypass", "--with-bypass":
+			opts.NoBypass = false
+		case "--allow-missing-node":
+			opts.AllowMissingNode = true
+		case "--project-root":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.ProjectRoot = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			opts.StagingDir = arg
+		}
+	}
+	root, err := builder.ResolveProjectRoot(opts.ProjectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	opts.ProjectRoot = root
+	if _, err := builder.StageAssets(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdAlign(args []string) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Println("Usage: agy-build align <in_apk> <out_apk> [alignment]")
+		return 0
+	}
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "Usage: agy-build align <in_apk> <out_apk> [alignment]")
+		return 2
+	}
+	alignment := builder.DefaultAlignment
+	if len(args) >= 3 {
+		v, err := strconv.Atoi(args[2])
+		if err != nil || v <= 0 {
+			fmt.Fprintf(os.Stderr, "[ERROR] invalid alignment %q\n", args[2])
+			return 2
+		}
+		alignment = v
+	}
+	if err := builder.AlignAPK(args[0], args[1], alignment); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdSign(args []string) int {
+	opts := builder.SignOptions{}
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build sign [--release|-r|--dev|-d] [--tools-dir <dir>] <aligned_apk> <out_apk> [keystore [alias [key_pass [store_pass]]]]")
+			return 0
+		case "--release", "-r":
+			opts.Mode = "release"
+		case "--dev", "-d":
+			opts.Mode = "dev"
+		case "--tools-dir":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires a directory path\n", arg)
+				return 2
+			}
+			i++
+			opts.ToolsDir = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) < 2 {
+		fmt.Fprintln(os.Stderr, "[ERROR] sign requires <aligned_apk> <out_apk>")
+		return 2
+	}
+	opts.AlignedAPK = pos[0]
+	opts.OutAPK = pos[1]
+	if len(pos) >= 3 {
+		opts.Keystore = pos[2]
+	}
+	if len(pos) >= 4 {
+		opts.KeyAlias = pos[3]
+	}
+	if len(pos) >= 5 {
+		opts.KeyPass = pos[4]
+	}
+	if len(pos) >= 6 {
+		opts.StorePass = pos[5]
+	}
+	if opts.ToolsDir == "" {
+		if root, err := builder.ResolveProjectRoot(""); err == nil {
+			opts.ToolsDir = filepath.Join(root, "tools")
+		}
+	}
+	if err := builder.SignAPK(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdVerify(args []string) int {
+	opts := builder.VerifyOptions{}
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build verify [--release|-r|--dev|-d] [--min-sdk <n>] <apk_path>")
+			return 0
+		case "--release", "-r":
+			opts.Mode = "release"
+		case "--dev", "-d":
+			opts.Mode = "dev"
+		case "--min-sdk":
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintf(os.Stderr, "[ERROR] %s requires an integer value\n", arg)
+				return 2
+			}
+			i++
+			opts.MinSDK = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) < 1 {
+		fmt.Fprintln(os.Stderr, "[ERROR] verify requires <apk_path>")
+		return 2
+	}
+	opts.APKPath = pos[0]
+	if err := builder.VerifyAPK(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdEnv(args []string) int {
+	mode := "all"
+	var (
+		projectRoot string
+		envDir      string
+		assetsDir   string
+		zipPath     string
+		outPath     string
+		extraDebs   []string
+		noTrim      bool
+		check       bool
+		pos         []string
+	)
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build env [bootstrap|assets|all|manifest] [--no-trim] [--check] [--zip <p>] [--out <p>] [--extra-deb <p>] [--env-dir <dir>] [--assets-dir <dir>] [--project-root <dir>]")
+			return 0
+		case "--no-trim":
+			noTrim = true
+		case "--check":
+			check = true
+		case "--zip":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --zip requires a path")
+				return 2
+			}
+			i++
+			zipPath = args[i]
+		case "--out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --out requires a path")
+				return 2
+			}
+			i++
+			outPath = args[i]
+		case "--extra-deb":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --extra-deb requires a path")
+				return 2
+			}
+			i++
+			extraDebs = append(extraDebs, args[i])
+		case "--env-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --env-dir requires a directory path")
+				return 2
+			}
+			i++
+			envDir = args[i]
+		case "--assets-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --assets-dir requires a directory path")
+				return 2
+			}
+			i++
+			assetsDir = args[i]
+		case "--project-root":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --project-root requires a directory path")
+				return 2
+			}
+			i++
+			projectRoot = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			pos = append(pos, arg)
+		}
+	}
+
+	if len(pos) > 0 {
+		mode = pos[0]
+	}
+
+	// Direct pack_bootstrap invocation when --zip and --out are supplied.
+	if mode == "bootstrap" && (zipPath != "" || outPath != "") {
+		if err := builder.PackBootstrap(builder.PackBootstrapOptions{
+			ZipPath:   zipPath,
+			OutTarGz:  outPath,
+			NoTrim:    noTrim,
+			ExtraDebs: extraDebs,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	// Direct manifest directory invocation (`agy-build env manifest [--check] <dir>`).
+	if mode == "manifest" && len(pos) >= 2 {
+		targetDir := pos[1]
+		if check {
+			if err := builder.VerifyManifest(targetDir); err != nil {
+				fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		if _, err := builder.WriteManifest(targetDir); err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	root, err := builder.ResolveProjectRoot(projectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	if err := builder.PackEnvAssets(builder.EnvPackOptions{
+		ProjectRoot: root,
+		EnvDir:      envDir,
+		AssetsDir:   assetsDir,
+		Mode:        mode,
+		Check:       check,
+		NoTrim:      noTrim,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdWeb(args []string) int {
+	sub := "build"
+	var (
+		projectRoot      string
+		webDir           string
+		allowMissingNode bool
+		pos              []string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build web [build|patch-main] [--web-dir <dir>] [--allow-missing-node] [--project-root <dir>] [main.js]")
+			return 0
+		case "--allow-missing-node":
+			allowMissingNode = true
+		case "--web-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --web-dir requires a directory path")
+				return 2
+			}
+			i++
+			webDir = args[i]
+		case "--project-root":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --project-root requires a directory path")
+				return 2
+			}
+			i++
+			projectRoot = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) > 0 {
+		sub = pos[0]
+	}
+
+	switch sub {
+	case "build":
+		if webDir == "" {
+			root, err := builder.ResolveProjectRoot(projectRoot)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+				return 1
+			}
+			webDir = filepath.Join(root, "web")
+		}
+		if _, err := builder.BuildWebBundles(builder.WebBuildOptions{
+			WebDir:           webDir,
+			AllowMissingNode: allowMissingNode,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			return 1
+		}
+		return 0
+	case "patch-main":
+		target := ""
+		if len(pos) >= 2 {
+			target = pos[1]
+		} else {
+			if webDir == "" {
+				root, err := builder.ResolveProjectRoot(projectRoot)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+					return 1
+				}
+				webDir = filepath.Join(root, "web")
+			}
+			target = filepath.Join(webDir, "main.js")
+		}
+		if err := webpatch.PatchMainFile(target); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "[ERROR] Unknown web subcommand: %s (expected build|patch-main)\n", sub)
+		return 2
+	}
+}

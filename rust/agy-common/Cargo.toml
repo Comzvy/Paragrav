@@ -1,0 +1,10 @@
+[package]
+name = "agy-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency shared primitives (SHA-256, bounded text/prefix rewriter, depth-bounded JSON, UTC time) for the Paragrav Rust workspace"
+
+[lib]
+name = "agy_common"
+path = "src/lib.rs"

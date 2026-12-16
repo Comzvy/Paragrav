@@ -1,0 +1,639 @@
+package com.paragrav.remote
+
+import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Log
+import android.view.View
+import android.webkit.DownloadListener
+import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import com.paragrav.bridge.AndroidBridge
+import com.paragrav.oauth.OAuthManager
+import com.paragrav.theme.ThemeColors
+import com.paragrav.theme.ThemeManager
+import com.paragrav.ui.MainActivity
+import com.paragrav.ui.download.FileDownloader
+import com.paragrav.ui.lifecycle.BackNavigator
+import com.paragrav.ui.webview.AgyWebChromeClient
+import com.paragrav.ui.webview.PopupWindowHandler
+import com.paragrav.ui.webview.WebSettingsFactory
+import com.paragrav.util.ViewParams
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * Dual-WebView Native Remote Desktop Workspace Host.
+ *
+ * Hosts a full-screen isolated WebView running our own bundled assets/web/ UI
+ * on http://127.0.0.1:45262 with isRemoteControl=true, multiplexed through
+ * [RemoteRelayServer] to the Paragrav Remote Control Relay API.
+ *
+ * Zero browser toolbar and zero external browser redirects: Desktop projects
+ * and conversations appear natively inside the Paragrav app, strictly
+ * separated from the local Android WebView workspace.
+ */
+class RemoteSessionHost(
+    private val activity: MainActivity,
+    private val themeManager: ThemeManager?,
+    private val oauthManager: OAuthManager?,
+    androidBridge: AndroidBridge?,
+    private val fileChooserCallback: AgyWebChromeClient.FileChooserCallback?,
+) {
+
+    private val authClient: RemoteAuthClient
+    private val relayClient: RemoteRelayClient
+    private val relayServer: RemoteRelayServer
+    private val byokCoordinator: RemoteByokCoordinator
+    private val remoteBridgeToken: String
+    private val workspaceBridge: RemoteWorkspaceBridge
+    private val bgExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        4,
+        8,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(32),
+        RelayCodec.namedDaemonFactory("AgyRemoteBg"),
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    private var rootLayout: FrameLayout? = null
+    private var remoteContainer: FrameLayout? = null
+    private var remoteWebView: WebView? = null
+
+    @Volatile
+    private var activeWorkspace: String = "local" // "local" | "desktop"
+
+    @Volatile
+    private var connectedUuid: String = ""
+
+    @Volatile
+    private var connectedName: String = ""
+
+    @Volatile
+    private var activeSessionId: String = ""
+
+    init {
+        this.authClient = RemoteAuthClient(
+            activity,
+            object : RemoteAuthClient.CoreEndpointProvider {
+                override fun getCorePort(): Int = androidBridge?.getEnginePort() ?: 0
+                override fun getCsrfToken(): String = androidBridge?.getCsrfToken() ?: ""
+                override fun getHubAuthSecret(): String = androidBridge?.getHubAuthSecret() ?: ""
+            },
+        )
+        this.relayClient = RemoteRelayClient(this.authClient)
+        this.relayServer = RemoteRelayServer(activity, this.relayClient)
+        this.byokCoordinator = RemoteByokCoordinator(
+            activity,
+            this.relayClient,
+            object : RemoteByokCoordinator.StateCallback {
+                override fun getConnectedDesktopUuid(): String = connectedUuid
+
+                override fun onByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
+                    dispatchRemoteByokStateChanged(stateJson, triggerUserStatusRefresh)
+                }
+
+                override fun onByokRequestResult(
+                    requestId: String,
+                    stateJson: String,
+                    triggerUserStatusRefresh: Boolean,
+                ) {
+                    dispatchRemoteByokResult(requestId, stateJson)
+                }
+            },
+        )
+        this.remoteBridgeToken = RelayCodec.randomHex(24)
+        this.workspaceBridge = RemoteWorkspaceBridge(activity, this, this.remoteBridgeToken)
+    }
+
+    fun attachTo(root: FrameLayout?) {
+        if (remoteContainer != null || root == null) {
+            return
+        }
+        this.rootLayout = root
+        val container = FrameLayout(activity).apply {
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            if (themeManager != null) {
+                setBackgroundColor(themeManager.getBackgroundColor())
+            }
+        }
+        remoteContainer = container
+        root.addView(container, ViewParams.full())
+    }
+
+    fun isShowing(): Boolean =
+        "desktop" == activeWorkspace && remoteContainer?.visibility == View.VISIBLE
+
+    fun isDesktopConnected(): Boolean = connectedUuid.isNotEmpty()
+
+    /** Returns the bound loopback port while the RemoteRelayServer is running, else -1. */
+    fun getActiveRelayPort(): Int =
+        if (relayServer.isRunning()) relayServer.getPort() else -1
+
+    /** Returns the Remote Desktop WebView when currently visible, else null. */
+    fun getActiveWebView(): WebView? = if (isShowing()) remoteWebView else null
+
+    fun getWorkspaceStateJson(): String {
+        return try {
+            val obj = JSONObject()
+            obj.put("ok", true)
+            obj.put("activeWorkspace", activeWorkspace)
+            obj.put("connected", connectedUuid.isNotEmpty())
+            obj.put("uuid", connectedUuid)
+            obj.put("name", connectedName)
+            obj.put("sessionId", activeSessionId)
+            obj.toString()
+        } catch (_: Exception) {
+            "{\"ok\":true,\"activeWorkspace\":\"local\",\"connected\":false,\"uuid\":\"\",\"name\":\"\"}"
+        }
+    }
+
+    /**
+     * Fetches discovered Desktop instances asynchronously and delivers the JSON
+     * payload to `window.__onAgRemoteInstancesResult(requestId, data)` on
+     * the requesting WebView.
+     */
+    fun fetchInstancesAsync(requestId: String?, fromRemoteWebView: Boolean) {
+        try {
+            bgExecutor.submit {
+                val res = relayClient.listInstances()
+                val reqId = requestId ?: ""
+                activity.runOnUiThread {
+                    val target = if (fromRemoteWebView) remoteWebView else activity.getWebView()
+                    if (target == null) return@runOnUiThread
+                    try {
+                        val js = "window.__onAgRemoteInstancesResult&&window.__onAgRemoteInstancesResult(" +
+                            JSONObject.quote(reqId) + "," + res.toString() + ");"
+                        target.evaluateJavascript(js, null)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    /**
+     * Connects to (or instantaneously switches to) a Desktop Paragrav (or upstream Antigravity) instance
+     * directly inside the native app workspace after verifying it is online.
+     */
+    fun connectDesktop(uuidOrUrl: String?, name: String?) {
+        val uuid = RemoteDesktopManager.extractInstanceId(uuidOrUrl)
+        if (uuid.isEmpty()) {
+            broadcastConnectResult(false, "", "", true, false, "Invalid Desktop Remote Control ID.")
+            return
+        }
+        val fallbackName = if (!name.isNullOrBlank()) {
+            name.trim()
+        } else {
+            val shortId = if (uuid.length > 8) uuid.substring(0, 8) else uuid
+            "Desktop ($shortId)"
+        }
+
+        // Instant 0ms switch when already connected to the exact same Desktop PC
+        if (uuid == connectedUuid && remoteWebView != null && relayServer.isRunning()) {
+            activity.runOnUiThread {
+                connectedName = fallbackName
+                showDesktopWebView()
+                broadcastWorkspaceState()
+                byokCoordinator.broadcastCurrentState()
+                broadcastConnectResult(true, uuid, connectedName, false, false, "")
+            }
+            return
+        }
+
+        // Pre-flight online check + start loopback relay server on background thread
+        try {
+            bgExecutor.submit {
+                try {
+                    val probe = relayClient.checkInstanceReachable(uuid)
+                    if (!probe.reachable) {
+                        Log.w(TAG, "Refusing connect to unreachable/offline desktop $uuid: ${probe.error}")
+                        broadcastConnectResult(
+                            false,
+                            uuid,
+                            probe.resolvedName.ifEmpty { fallbackName },
+                            probe.offline,
+                            probe.authRequired,
+                            probe.error,
+                        )
+                        return@submit
+                    }
+
+                    val displayName = probe.resolvedName.ifEmpty { fallbackName }
+                    RemoteDesktopManager.saveOrTouchDesktop(
+                        activity,
+                        uuid,
+                        displayName,
+                        if (uuidOrUrl != null && uuidOrUrl.startsWith("http")) uuidOrUrl else null,
+                    )
+                    RemoteDesktopManager.setLastRemoteUuid(activity, uuid)
+
+                    val prevUuid = connectedUuid
+                    val switchingDifferentPc = prevUuid.isNotEmpty() && prevUuid != uuid
+                    if (switchingDifferentPc) {
+                        // Reset previous Desktop's CloudCodeURL & stop LAN bridge BEFORE switching target
+                        byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
+                    }
+                    relayServer.cancelAllActiveStreams()
+                    val port = relayServer.start()
+                    val origin = "http://127.0.0.1:$port"
+                    val sessionId = "agy-rc-${UUID.randomUUID()}"
+
+                    relayServer.setActiveTarget(uuid, displayName, sessionId, remoteBridgeToken, themeManager)
+
+                    activity.runOnUiThread {
+                        val container = remoteContainer ?: return@runOnUiThread
+                        if (switchingDifferentPc) {
+                            // Clear remote origin storage so Desktop A's drafts/state never bleed into Desktop B.
+                            try {
+                                WebStorage.getInstance().deleteOrigin(origin)
+                            } catch (_: Throwable) {
+                            }
+                            destroyRemoteWebViewOnly()
+                        }
+
+                        connectedUuid = uuid
+                        connectedName = displayName
+                        activeSessionId = sessionId
+
+                        var wv = remoteWebView
+                        if (wv == null) {
+                            wv = createNativeRemoteWebView(port)
+                            remoteWebView = wv
+                            container.removeAllViews()
+                            container.addView(wv, ViewParams.full())
+                        }
+                        themeManager?.applyToWebView(wv)
+
+                        showDesktopWebView()
+                        val hostTheme = resolveHostThemeParam()
+                        val url = "$origin/?boot=${Uri.encode(relayServer.getBootToken())}" +
+                            "&hostTheme=$hostTheme&target=${Uri.encode(uuid)}"
+                        wv.loadUrl(url)
+                        broadcastWorkspaceState()
+                        broadcastConnectResult(true, uuid, displayName, false, false, "")
+                        byokCoordinator.onDesktopConnected(uuid)
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to start native Remote Desktop session", t)
+                    broadcastConnectResult(
+                        false,
+                        uuid,
+                        fallbackName,
+                        true,
+                        false,
+                        "Failed to connect to Desktop: ${t.message}",
+                    )
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            broadcastConnectResult(false, uuid, fallbackName, true, false, "Remote session is closed.")
+        }
+    }
+
+    private fun broadcastConnectResult(
+        ok: Boolean,
+        uuid: String?,
+        name: String?,
+        offline: Boolean,
+        authRequired: Boolean,
+        error: String?,
+    ) {
+        activity.runOnUiThread {
+            try {
+                val ev = JSONObject()
+                ev.put("ok", ok)
+                ev.put("uuid", uuid ?: "")
+                ev.put("name", name ?: "")
+                ev.put("offline", offline)
+                ev.put("authRequired", authRequired)
+                ev.put("error", error ?: "")
+                val js = "window.__onAgRemoteConnectResult&&window.__onAgRemoteConnectResult(${ev});"
+                activity.getWebView()?.evaluateJavascript(js, null)
+                remoteWebView?.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+            if (!ok && !error.isNullOrEmpty()) {
+                Toast.makeText(activity, error, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Switches instantly back to the local Android workspace while keeping the Desktop WebView warm. */
+    fun switchToLocal() {
+        activity.runOnUiThread {
+            activeWorkspace = "local"
+            remoteContainer?.visibility = View.GONE
+            remoteWebView?.onPause()
+            activity.getWebView()?.let { localWv ->
+                localWv.visibility = View.VISIBLE
+                localWv.onResume()
+            }
+            broadcastWorkspaceState()
+        }
+    }
+
+    /** Disconnects the active Desktop session, resets Remote BYOK, cancels streams, frees WebView RAM, and returns to Android. */
+    fun disconnectDesktop() {
+        val prevUuid = connectedUuid
+        byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
+        relayServer.cancelAllActiveStreams()
+        activity.runOnUiThread {
+            connectedUuid = ""
+            connectedName = ""
+            activeSessionId = ""
+            activeWorkspace = "local"
+            remoteContainer?.visibility = View.GONE
+            destroyRemoteWebViewOnly()
+            activity.getWebView()?.let { localWv ->
+                localWv.visibility = View.VISIBLE
+                localWv.onResume()
+            }
+            broadcastWorkspaceState()
+        }
+    }
+
+    /** Backwards-compatible alias for older callers. */
+    fun connect(rawUrl: String?, name: String?) {
+        connectDesktop(rawUrl, name)
+    }
+
+    /** Backwards-compatible alias for older callers. */
+    fun disconnect() {
+        disconnectDesktop()
+    }
+
+    fun onBackPressed(): Boolean {
+        val wv = remoteWebView
+        if (!isShowing() || wv == null) {
+            return false
+        }
+        return BackNavigator.handle(activity, wv) { activity.moveTaskToBack(true) }
+    }
+
+    fun onPause() {
+        if (remoteWebView != null && isShowing()) {
+            remoteWebView?.onPause()
+        }
+    }
+
+    fun onResume() {
+        val wv = remoteWebView
+        if (wv != null && isShowing()) {
+            wv.onResume()
+            try {
+                wv.evaluateJavascript("window.dispatchEvent(new Event('agy:host-resume'));", null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        // Free hidden Remote WebView under memory pressure while user is on Android workspace.
+        if (!isShowing() && remoteWebView != null
+            && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            Log.i(TAG, "onTrimMemory($level): freeing hidden Remote WebView")
+            relayServer.cancelAllActiveStreams()
+            activity.runOnUiThread {
+                if (!isShowing()) {
+                    destroyRemoteWebViewOnly()
+                }
+            }
+        }
+    }
+
+    fun setDesktopMode(enabled: Boolean) {
+        activity.runOnUiThread {
+            val wv = remoteWebView
+            if (wv != null) {
+                WebSettingsFactory.applyDesktopMode(wv, enabled)
+                wv.reload()
+            }
+        }
+    }
+
+    fun onThemeChanged() {
+        applyTheme(themeManager)
+    }
+
+    fun applyTheme(theme: ThemeManager?) {
+        if (theme == null) return
+        relayServer.updateTheme(theme)
+        remoteContainer?.setBackgroundColor(theme.getBackgroundColor())
+        val wv = remoteWebView
+        if (wv != null) {
+            theme.applyToWebView(wv)
+            val resolved = theme.getTheme()
+            val system = theme.getSystemTheme()
+            try {
+                wv.evaluateJavascript(
+                    "window.__AG_RESOLVED_THEME__='$resolved';" +
+                        "window.__AG_SYSTEM_THEME__='$system';" +
+                        "window.__agOnSystemThemeChanged&&window.__agOnSystemThemeChanged();",
+                    null,
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun destroy() {
+        val prevUuid = connectedUuid
+        byokCoordinator.destroy(prevUuid)
+        relayServer.stop()
+        bgExecutor.shutdownNow()
+        destroyRemoteWebViewOnly()
+        remoteContainer = null
+        rootLayout = null
+    }
+
+    fun getRemoteByokStateJson(): String = byokCoordinator.getStateJson()
+
+    fun saveRemoteByokPrefsJson(prefsJson: String?): String = byokCoordinator.savePrefsJson(prefsJson)
+
+    fun enableRemoteByokAsync(optionsJson: String?, requestId: String?) {
+        byokCoordinator.enableAsync(optionsJson, requestId)
+    }
+
+    fun disableRemoteByokAsync(requestId: String?) {
+        byokCoordinator.disableAsync(requestId)
+    }
+
+    private fun dispatchRemoteByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
+        activity.runOnUiThread {
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val js = "window.__onAgRemoteByokStateChanged&&window.__onAgRemoteByokStateChanged(" +
+                    "$stateJson,${if (triggerUserStatusRefresh) "true" else "false"});"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun dispatchRemoteByokResult(requestId: String?, stateJson: String) {
+        activity.runOnUiThread {
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val js = "window.__onAgRemoteByokResult&&window.__onAgRemoteByokResult(" +
+                    "${JSONObject.quote(requestId ?: "")},$stateJson);"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun showDesktopWebView() {
+        activeWorkspace = "desktop"
+        activity.getWebView()?.let { localWv ->
+            localWv.onPause()
+            localWv.visibility = View.INVISIBLE
+        }
+        remoteContainer?.let { container ->
+            container.visibility = View.VISIBLE
+            container.bringToFront()
+        }
+        remoteWebView?.onResume()
+    }
+
+    private fun broadcastWorkspaceState() {
+        val stateJson = getWorkspaceStateJson()
+        val js = "window.__onAgWorkspaceState&&window.__onAgWorkspaceState($stateJson);"
+        activity.getWebView()?.let { localWv ->
+            try {
+                localWv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+        remoteWebView?.let { wv ->
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun destroyRemoteWebViewOnly() {
+        remoteContainer?.removeAllViews()
+        val wv = remoteWebView
+        if (wv != null) {
+            try {
+                wv.stopLoading()
+                wv.webChromeClient = null
+                wv.webViewClient = WebViewClient()
+                wv.setDownloadListener(null)
+                wv.removeJavascriptInterface("AgyRemoteBridge")
+                wv.destroy()
+            } catch (_: Throwable) {
+            }
+            remoteWebView = null
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createNativeRemoteWebView(relayPort: Int): WebView {
+        val wv = WebView(activity)
+        try {
+            wv.clearCache(true)
+        } catch (_: Throwable) {
+        }
+        WebSettingsFactory.configure(wv)
+        wv.overScrollMode = View.OVER_SCROLL_ALWAYS
+        wv.isHapticFeedbackEnabled = true
+        wv.isScrollbarFadingEnabled = true
+        themeManager?.applyToWebView(wv)
+        // Strictly scoped bridge ONLY — never exposes local AndroidBridge!
+        wv.addJavascriptInterface(workspaceBridge, "AgyRemoteBridge")
+
+        wv.webViewClient = object : WebViewClient() {
+            private fun isTrustedRelayOrigin(uri: Uri?): Boolean {
+                if (uri == null) return false
+                val scheme = uri.scheme
+                val host = uri.host
+                val p = uri.port
+                return "http".equals(scheme, ignoreCase = true)
+                    && "127.0.0.1" == host
+                    && p == relayPort
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return true
+                if (!request.isForMainFrame) {
+                    val scheme = uri.scheme
+                    return !"https".equals(scheme, ignoreCase = true)
+                        && !"http".equals(scheme, ignoreCase = true)
+                        && !"about".equals(scheme, ignoreCase = true)
+                }
+                if (isTrustedRelayOrigin(uri)) {
+                    return false
+                }
+                val scheme = uri.scheme
+                if (("http".equals(scheme, ignoreCase = true) || "https".equals(scheme, ignoreCase = true))
+                    && oauthManager != null
+                ) {
+                    oauthManager.openInBrowser(activity, uri.toString())
+                }
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (url.isNullOrEmpty() || "about:blank" == url) return
+                try {
+                    val uri = Uri.parse(url)
+                    if (!isTrustedRelayOrigin(uri)) {
+                        view?.stopLoading()
+                    }
+                } catch (_: Throwable) {
+                    view?.stopLoading()
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                broadcastWorkspaceState()
+                byokCoordinator.broadcastCurrentState()
+            }
+        }
+
+        wv.webChromeClient = AgyWebChromeClient.forRemoteRelayOrigin(
+            PopupWindowHandler(activity, oauthManager),
+            fileChooserCallback,
+            relayPort,
+        )
+
+        wv.setDownloadListener(
+            DownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                FileDownloader.handleDownload(
+                    activity, wv, url, userAgent, contentDisposition, mimetype, contentLength
+                )
+            },
+        )
+
+        return wv
+    }
+
+    private fun resolveHostThemeParam(): String {
+        val tm = themeManager ?: return "system"
+        return when (tm.mode()) {
+            ThemeColors.MODE_DARK -> "dark"
+            ThemeColors.MODE_LIGHT -> "light"
+            else -> "system"
+        }
+    }
+
+    companion object {
+        private const val TAG = "RemoteSessionHost"
+    }
+}

@@ -1,0 +1,122 @@
+package com.paragrav.theme
+
+import android.app.Activity
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.View
+import android.view.Window
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Paints the activity window (status/navigation bar backgrounds and icon polarity)
+ * across API 24-29 (`SYSTEM_UI_FLAG_LIGHT_*`) and API 30+
+ * ([WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS]).
+ */
+object ActivityPainter {
+
+    private val APPLY_SEQ = AtomicInteger(0)
+
+    @JvmStatic
+    fun apply(activity: Activity?, dark: Boolean) {
+        if (activity == null) {
+            return
+        }
+        val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+        val window = activity.window ?: return
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = bg
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = bg
+        // Window background comes from a day/night resource (system-resolved);
+        // override it so a forced in-app mode never flashes the other theme.
+        window.setBackgroundDrawable(ColorDrawable(bg))
+        val decorView = window.decorView ?: return
+        decorView.setBackgroundColor(bg)
+
+        val seq = APPLY_SEQ.incrementAndGet()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val applied = Api30.applySystemBarsAppearance(window, dark)
+            if (!applied) {
+                // Early onCreate() before decor attachment can return a null controller;
+                // apply legacy flags immediately and re-apply WindowInsetsController once attached.
+                applyLegacySystemUiFlags(decorView, dark)
+                decorView.post {
+                    if (APPLY_SEQ.get() == seq) {
+                        Api30.applySystemBarsAppearance(window, dark)
+                    }
+                }
+            }
+        } else {
+            applyLegacySystemUiFlags(decorView, dark)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLegacySystemUiFlags(decorView: View, dark: Boolean) {
+        val current = decorView.systemUiVisibility
+        val updated = computeLegacySystemUiVisibility(current, dark, Build.VERSION.SDK_INT)
+        if (updated != current) {
+            decorView.systemUiVisibility = updated
+        }
+    }
+
+    /**
+     * Pure-JVM computation of legacy `View.SYSTEM_UI_FLAG_LIGHT_*` flags
+     * for API 24-29 (and pre-attachment fallback).
+     */
+    @JvmStatic
+    @Suppress("DEPRECATION")
+    internal fun computeLegacySystemUiVisibility(currentFlags: Int, dark: Boolean, sdkInt: Int): Int {
+        var flags = currentFlags
+        if (dark) {
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            if (sdkInt >= Build.VERSION_CODES.O) {
+                flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            }
+        } else {
+            if (sdkInt >= Build.VERSION_CODES.M) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
+            if (sdkInt >= Build.VERSION_CODES.O) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+        }
+        return flags
+    }
+
+    /**
+     * Pure-JVM computation of API 30+ `WindowInsetsController` appearance mask
+     * (`APPEARANCE_LIGHT_STATUS_BARS | APPEARANCE_LIGHT_NAVIGATION_BARS` for light theme,
+     * `0` for dark theme).
+     */
+    @JvmStatic
+    internal fun computeInsetsAppearance(dark: Boolean): Int =
+        if (dark) {
+            0
+        } else {
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        }
+
+    /** Isolated API 30+ helper so API 24-29 ART verification never resolves WindowInsetsController. */
+    private object Api30 {
+        private const val LIGHT_BARS_MASK: Int =
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+
+        fun applySystemBarsAppearance(window: Window, dark: Boolean): Boolean = try {
+            val controller = window.insetsController
+            if (controller == null) {
+                false
+            } else {
+                controller.setSystemBarsAppearance(computeInsetsAppearance(dark), LIGHT_BARS_MASK)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}

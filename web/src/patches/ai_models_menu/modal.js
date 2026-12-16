@@ -1,0 +1,3757 @@
+/**
+ * patches/ai_models_menu/modal.js - Multi-Profile AI Models, Auto-Failover & Hybrid Orchestrator Sheet.
+ */
+
+var activeModalEl = null;
+var activeModalCleanup = null;
+var activePickerCleanup = null;
+
+function closeOptionPicker() {
+  if (typeof activePickerCleanup === 'function') {
+    try { activePickerCleanup(); } catch (_) {}
+    activePickerCleanup = null;
+  }
+}
+
+window.__agCloseOptionPicker = closeOptionPicker;
+
+function createPickerButton(opts) {
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'agy-ai-picker-btn'
+    + (opts.compact ? ' sm' : '')
+    + (opts.fullWidth ? ' full' : '');
+  if (opts.title) btn.title = opts.title;
+
+  var valSpan = document.createElement('span');
+  valSpan.className = 'agy-ai-picker-val';
+  valSpan.textContent = opts.label || '';
+  if (opts.label) valSpan.title = opts.label;
+  btn.appendChild(valSpan);
+
+  if (opts.badge) {
+    var bSpan = document.createElement('span');
+    bSpan.className = opts.badgeCls || 'agy-orch-src-badge';
+    bSpan.textContent = opts.badge;
+    bSpan.title = opts.badge;
+    btn.appendChild(bSpan);
+  }
+
+  var chev = document.createElement('span');
+  chev.className = 'agy-ai-picker-chev';
+  chev.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+  btn.appendChild(chev);
+
+  if (typeof opts.onClick === 'function') {
+    btn.addEventListener('click', opts.onClick);
+  }
+  return btn;
+}
+
+function openOptionSheet(config) {
+  ensureStyles();
+  closeOptionPicker();
+
+  var pBackdrop = document.createElement('div');
+  pBackdrop.className = 'agy-picker-backdrop';
+
+  var pSheet = document.createElement('div');
+  pSheet.className = 'agy-picker-sheet';
+  pSheet.setAttribute('role', 'dialog');
+  pSheet.setAttribute('aria-label', config.title || 'Select option');
+
+  var pHandle = document.createElement('div');
+  pHandle.className = 'agy-sheet-handle';
+  pHandle.setAttribute('aria-label', 'Swipe down to dismiss');
+  var pPill = document.createElement('div');
+  pPill.className = 'agy-sheet-handle-pill';
+  pHandle.appendChild(pPill);
+  pSheet.appendChild(pHandle);
+
+  var pHead = document.createElement('div');
+  pHead.className = 'agy-picker-head';
+  var pTitle = document.createElement('div');
+  pTitle.className = 'agy-picker-title';
+  pTitle.textContent = config.title || 'Select option';
+
+  var groups = Array.isArray(config.groups) ? config.groups : [];
+  var totalItems = 0;
+  groups.forEach(function (g) {
+    if (g && Array.isArray(g.items)) totalItems += g.items.length;
+  });
+
+  var activeDrill = null;
+  var query = '';
+  var sInput = null;
+  if (config.searchable || totalItems >= 8) {
+    sInput = document.createElement('input');
+    sInput.type = 'text';
+    sInput.className = 'agy-picker-search';
+    sInput.placeholder = config.searchPlaceholder || 'Filter options...';
+    sInput.addEventListener('input', function (e) {
+      query = (e.target.value || '').trim().toLowerCase();
+      renderList();
+    });
+  }
+
+  function renderHeader() {
+    pHead.innerHTML = '';
+    if (activeDrill) {
+      var backRow = document.createElement('div');
+      backRow.className = 'agy-picker-back-row';
+
+      var backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'agy-picker-back-btn';
+      backBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8L10 12.5"/></svg>';
+      var backTxt = document.createElement('span');
+      backTxt.style.overflow = 'hidden';
+      backTxt.style.textOverflow = 'ellipsis';
+      backTxt.style.whiteSpace = 'nowrap';
+      backTxt.textContent = activeDrill.childTitle || activeDrill.label || 'Options';
+      backBtn.appendChild(backTxt);
+      backBtn.addEventListener('click', function () {
+        activeDrill = null;
+        renderSheet();
+      });
+      backRow.appendChild(backBtn);
+
+      if (activeDrill.badge) {
+        var hdrBadge = document.createElement('span');
+        hdrBadge.className = activeDrill.badgeCls || 'agy-orch-src-badge';
+        hdrBadge.textContent = activeDrill.badge;
+        backRow.appendChild(hdrBadge);
+      }
+      pHead.appendChild(backRow);
+      return;
+    }
+
+    pHead.appendChild(pTitle);
+    if (config.subtitle) {
+      var pSub = document.createElement('div');
+      pSub.className = 'agy-picker-sub';
+      pSub.textContent = config.subtitle;
+      pHead.appendChild(pSub);
+    }
+    if (sInput) {
+      pHead.appendChild(sInput);
+    }
+  }
+  pSheet.appendChild(pHead);
+
+  var pList = document.createElement('div');
+  pList.className = 'agy-picker-list';
+  pSheet.appendChild(pList);
+
+  pBackdrop.appendChild(pSheet);
+
+  var pSwipe = null;
+  var closed = false;
+  function finishClose() {
+    if (closed) return;
+    closed = true;
+    if (pSwipe && typeof pSwipe.destroy === 'function') {
+      try { pSwipe.destroy(); } catch (_) {}
+    }
+    if (pBackdrop.parentNode) {
+      pBackdrop.parentNode.removeChild(pBackdrop);
+    }
+    if (activePickerCleanup === handlePickerClose) {
+      activePickerCleanup = null;
+    }
+  }
+
+  function dismissPicker() {
+    if (closed) return;
+    if (pSwipe && typeof pSwipe.dismissAnimated === 'function') {
+      pSwipe.dismissAnimated();
+    } else {
+      finishClose();
+    }
+  }
+
+  function handlePickerClose() {
+    if (activeDrill && !closed) {
+      activeDrill = null;
+      renderSheet();
+      return;
+    }
+    finishClose();
+  }
+
+  activePickerCleanup = handlePickerClose;
+  pSwipe = (typeof window.__agAttachSwipeDismiss === 'function')
+    ? window.__agAttachSwipeDismiss(pBackdrop, pSheet, finishClose, {
+        scrollSelector: '.agy-picker-list',
+        headerSelector: '.agy-picker-head',
+        handleEl: pHandle
+      })
+    : null;
+
+  pBackdrop.addEventListener('click', function (ev) {
+    if (ev.target === pBackdrop) {
+      dismissPicker();
+    }
+  });
+
+  var curStr = config.value !== undefined && config.value !== null ? String(config.value) : '';
+
+  function renderList() {
+    pList.innerHTML = '';
+    if (activeDrill && Array.isArray(activeDrill.children)) {
+      activeDrill.children.forEach(function (ch) {
+        var isChildSel = String(ch.value) === curStr;
+        var cBtn = document.createElement('button');
+        cBtn.type = 'button';
+        cBtn.className = 'agy-picker-item agy-picker-effort-item' + (isChildSel ? ' selected' : '');
+
+        var main = document.createElement('div');
+        main.className = 'agy-picker-item-main';
+        var lbl = document.createElement('div');
+        lbl.className = 'agy-picker-item-label';
+        lbl.textContent = ch.label || '';
+        if (ch.label) lbl.title = ch.label;
+        main.appendChild(lbl);
+        if (ch.sub) {
+          var subEl = document.createElement('div');
+          subEl.className = 'agy-picker-item-sub';
+          subEl.textContent = ch.sub;
+          subEl.title = ch.sub;
+          main.appendChild(subEl);
+        }
+        cBtn.appendChild(main);
+
+        if (isChildSel) {
+          var chk = document.createElement('span');
+          chk.className = 'agy-picker-check';
+          chk.textContent = '✓';
+          cBtn.appendChild(chk);
+        }
+
+        cBtn.addEventListener('click', function () {
+          dismissPicker();
+          if (typeof config.onSelect === 'function') {
+            config.onSelect(ch.value, ch);
+          }
+        });
+        pList.appendChild(cBtn);
+      });
+      return;
+    }
+
+    var renderedGroups = 0;
+    groups.forEach(function (g) {
+      if (!g || !Array.isArray(g.items)) return;
+      var filtered = !query
+        ? g.items
+        : g.items.filter(function (it) {
+            var childHay = Array.isArray(it.children)
+              ? it.children.map(function (c) { return c.label || ''; }).join(' ')
+              : '';
+            var hay = ((it.label || '') + ' ' + (it.sub || '') + ' ' + childHay).toLowerCase();
+            return hay.indexOf(query) !== -1;
+          });
+      if (filtered.length === 0) return;
+
+      if (renderedGroups > 0) {
+        var sep = document.createElement('div');
+        sep.className = 'agy-picker-sep';
+        pList.appendChild(sep);
+      }
+      renderedGroups++;
+
+      if (g.label) {
+        var gHdr = document.createElement('div');
+        gHdr.className = 'agy-picker-group';
+        gHdr.textContent = g.label;
+        pList.appendChild(gHdr);
+      }
+
+      filtered.forEach(function (it) {
+        var hasChildren = Array.isArray(it.children) && it.children.length >= 2;
+        var matchedChild = hasChildren
+          ? it.children.find(function (c) { return String(c.value) === curStr; })
+          : null;
+        var isSel = hasChildren ? Boolean(matchedChild) : (String(it.value) === curStr);
+
+        var rowBtn = document.createElement('button');
+        rowBtn.type = 'button';
+        rowBtn.className = 'agy-picker-item' + (isSel ? ' selected' : '');
+
+        var main = document.createElement('div');
+        main.className = 'agy-picker-item-main';
+        var lbl = document.createElement('div');
+        lbl.className = 'agy-picker-item-label';
+        lbl.textContent = it.label || '';
+        if (it.label) lbl.title = it.label;
+        main.appendChild(lbl);
+        if (it.sub) {
+          var subEl = document.createElement('div');
+          subEl.className = 'agy-picker-item-sub';
+          subEl.textContent = it.sub;
+          subEl.title = it.sub;
+          main.appendChild(subEl);
+        }
+        rowBtn.appendChild(main);
+
+        var rightHint = hasChildren ? ((matchedChild && matchedChild.label) || it.effortHint || '') : '';
+        if (rightHint || it.badge || isSel || hasChildren) {
+          var rWrap = document.createElement('div');
+          rWrap.className = 'agy-picker-item-right';
+          if (rightHint) {
+            var eSpan = document.createElement('span');
+            eSpan.className = 'agy-picker-effort-hint';
+            eSpan.textContent = rightHint;
+            eSpan.title = rightHint;
+            rWrap.appendChild(eSpan);
+          }
+          if (it.badge) {
+            var bdg = document.createElement('span');
+            bdg.className = it.badgeCls || 'agy-orch-src-badge';
+            bdg.textContent = it.badge;
+            bdg.title = it.badge;
+            rWrap.appendChild(bdg);
+          }
+          if (hasChildren) {
+            var arr = document.createElement('span');
+            arr.className = 'agy-picker-arrow';
+            arr.textContent = '›';
+            rWrap.appendChild(arr);
+          } else if (isSel) {
+            var chk = document.createElement('span');
+            chk.className = 'agy-picker-check';
+            chk.textContent = '✓';
+            rWrap.appendChild(chk);
+          }
+          rowBtn.appendChild(rWrap);
+        }
+
+        rowBtn.addEventListener('click', function () {
+          if (hasChildren) {
+            activeDrill = it;
+            renderSheet();
+            return;
+          }
+          dismissPicker();
+          if (typeof config.onSelect === 'function') {
+            config.onSelect(it.value, it);
+          }
+        });
+        pList.appendChild(rowBtn);
+      });
+    });
+
+    if (renderedGroups === 0) {
+      var emptyEl = document.createElement('div');
+      emptyEl.className = 'agy-picker-empty';
+      emptyEl.textContent = 'No matching options';
+      pList.appendChild(emptyEl);
+    }
+  }
+
+  function renderSheet() {
+    renderHeader();
+    renderList();
+    pList.scrollTop = 0;
+  }
+
+  renderSheet();
+  document.body.appendChild(pBackdrop);
+}
+
+function closeAiModelsModal() {
+  closeOptionPicker();
+  activeModalSwitchListener = null;
+  if (typeof activeModalCleanup === 'function') {
+    try { activeModalCleanup(); } catch (_) {}
+    activeModalCleanup = null;
+  }
+  if (activeModalEl && activeModalEl.parentNode) {
+    activeModalEl.parentNode.removeChild(activeModalEl);
+  }
+  activeModalEl = null;
+}
+
+function openAiModelsModal(initialProvider, initialTab) {
+  ensureStyles();
+  closeAiModelsModal();
+
+  var cfg = loadAiConfig();
+  var health = getAiProfileHealthFromBridge();
+  var defaults = getDefaultConfig();
+  var hybridMode = isHybridModeViaBridge();
+
+  if (!Array.isArray(cfg.profiles)) {
+    cfg.profiles = [];
+  }
+
+  function ensureAtLeastOneProfile() {
+    if (cfg.profiles.length === 0) {
+      var seedPid = (initialProvider && PROVIDER_META[initialProvider]) ? initialProvider : 'gemini';
+      var draft = createProfileFromProvider(seedPid, cfg.profiles, defaults);
+      cfg.profiles.push(draft);
+      cfg.activeProfileId = draft.id;
+    }
+  }
+
+  if (!hybridMode && !cfg.enabled) {
+    // No-Login BYOK: go straight to key setup instead of a misleading "Google Account" state.
+    cfg.enabled = true;
+  }
+
+  if (cfg.enabled) {
+    ensureAtLeastOneProfile();
+  }
+
+  var editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
+  if (initialProvider && PROVIDER_META[initialProvider]) {
+    var matchInitial = cfg.profiles.find(function (p) { return p && p.providerId === initialProvider; });
+    if (matchInitial) {
+      editingProfileId = matchInitial.id;
+    } else if (cfg.enabled) {
+      var addedInit = createProfileFromProvider(initialProvider, cfg.profiles, defaults);
+      cfg.profiles.push(addedInit);
+      editingProfileId = addedInit.id;
+    }
+  }
+
+  var activeTab = 'profiles';
+  if (initialTab === 'orchestrator') {
+    activeTab = 'orchestrator';
+  } else if (initialTab === 'local') {
+    activeTab = 'local';
+  } else if (initialTab === 'edit' || (initialProvider && PROVIDER_META[initialProvider])) {
+    activeTab = 'edit';
+  }
+
+  var showKey = false;
+  var showCustomHeaders = false;
+  var showProviderPicker = false;
+  var modelFilterQuery = '';
+  var statusMsg = '';
+  var statusType = '';
+  var isSaving = false;
+  var isFetching = false;
+  var isTestingAll = false;
+  var isApplyingOrch = false;
+  var profilesDirty = false;
+  var isDraggingProfile = false;
+  var suppressProfileCardClickUntil = 0;
+  var activeProfileDragCleanup = null;
+  var orchDraft = { initialized: false, plannerVal: 0, executorVal: 0 };
+  var transferMode = ''; // '' | 'export' | 'import'
+  var exportPassphrase = '';
+  var showExportPass = false;
+  var isExporting = false;
+  var importRawText = '';
+  var importPassphrase = '';
+  var showImportPass = false;
+  var importStrategy = 'replace'; // 'replace' | 'merge'
+  var isImporting = false;
+
+  var backdrop = document.createElement('div');
+  backdrop.className = 'agy-ai-backdrop';
+
+  var modal = document.createElement('div');
+  modal.className = 'agy-ai-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', 'AI Models & API Keys');
+
+  var handle = document.createElement('div');
+  handle.className = 'agy-sheet-handle';
+  handle.setAttribute('aria-label', 'Swipe down to dismiss');
+  var handlePill = document.createElement('div');
+  handlePill.className = 'agy-sheet-handle-pill';
+  handle.appendChild(handlePill);
+  modal.appendChild(handle);
+
+  var shell = document.createElement('div');
+  shell.className = 'agy-ai-shell';
+  modal.appendChild(shell);
+
+  backdrop.appendChild(modal);
+  activeModalEl = backdrop;
+
+  var swipeCtrl = (typeof window.__agAttachSwipeDismiss === 'function')
+    ? window.__agAttachSwipeDismiss(backdrop, modal, closeAiModelsModal, {
+        canDismiss: function () { return !isSaving && !isDraggingProfile; },
+        scrollSelector: '.agy-ai-body',
+        headerSelector: '.agy-ai-header',
+        handleEl: handle
+      })
+    : null;
+
+  function dismissSheet() {
+    if (isSaving) return;
+    if (swipeCtrl) {
+      swipeCtrl.dismissAnimated();
+    } else {
+      closeAiModelsModal();
+    }
+  }
+
+  backdrop.addEventListener('click', function (ev) {
+    if (ev.target === backdrop) {
+      dismissSheet();
+    }
+  });
+
+  function onOrchBridgeReady() {
+    if (activeTab === 'orchestrator') {
+      render();
+    }
+  }
+  window.addEventListener('agy:orchestrator-bridge-ready', onOrchBridgeReady);
+  window.addEventListener('agy:hybrid-orch-changed', onOrchBridgeReady);
+
+  var cdTimer = setInterval(function () {
+    if (!activeModalEl || !document.body.contains(backdrop)) return;
+    var els = shell.querySelectorAll('[data-agy-cd-until]');
+    if (!els || els.length === 0) return;
+    var now = Date.now();
+    var needsRefresh = false;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var until = Number(el.getAttribute('data-agy-cd-until') || 0);
+      if (!until || until <= 0) continue;
+      var rem = until - now;
+      if (rem <= 0) {
+        needsRefresh = true;
+        break;
+      }
+      var prefix = el.getAttribute('data-agy-cd-prefix') || '';
+      el.textContent = (prefix === 'EXHAUSTED')
+        ? ('EXHAUSTED (' + formatDurationHuman(rem) + ')')
+        : ('COOLDOWN ' + formatDurationHuman(rem));
+    }
+    if (needsRefresh) {
+      health = getAiProfileHealthFromBridge();
+      render();
+    }
+  }, 1000);
+
+  activeModalCleanup = function () {
+    exportPassphrase = '';
+    importPassphrase = '';
+    importRawText = '';
+    if (typeof activeProfileDragCleanup === 'function') {
+      activeProfileDragCleanup();
+      activeProfileDragCleanup = null;
+    }
+    clearInterval(cdTimer);
+    window.removeEventListener('agy:orchestrator-bridge-ready', onOrchBridgeReady);
+    window.removeEventListener('agy:hybrid-orch-changed', onOrchBridgeReady);
+    if (typeof cleanupLocalHfTab === 'function') {
+      cleanupLocalHfTab();
+    }
+    if (swipeCtrl && typeof swipeCtrl.destroy === 'function') {
+      swipeCtrl.destroy();
+    }
+  };
+
+  activeModalSwitchListener = function (ev) {
+    if (ev && ev.toId) {
+      cfg.activeProfileId = ev.toId;
+    }
+    health = getAiProfileHealthFromBridge();
+    render();
+  };
+
+  function setStatus(type, msg) {
+    statusType = type;
+    statusMsg = msg;
+    render();
+  }
+
+  function isProfileUsable(p) {
+    if (!p) return false;
+    if (isManagedLocalProfile(p)) {
+      return Boolean(p.baseUrl && p.baseUrl.trim());
+    }
+    var hasKey = Boolean(p.apiKey && p.apiKey.trim());
+    var hasCh = hasCustomHeadersConfigured(p);
+    if (hasKey || hasCh) return true;
+    return isKeylessProviderId(p.providerId) && Boolean(p.baseUrl && p.baseUrl.trim());
+  }
+
+  function syncManagedLocalProfilesFromFresh(targetCfg, freshCfg) {
+    if (!targetCfg || !Array.isArray(targetCfg.profiles)) return;
+    var freshProfiles = (freshCfg && Array.isArray(freshCfg.profiles)) ? freshCfg.profiles : [];
+    var freshLocalMap = {};
+    var freshLocalOrder = [];
+    freshProfiles.forEach(function (fp) {
+      if (isManagedLocalProfile(fp)) {
+        freshLocalMap[fp.id] = fp;
+        freshLocalOrder.push(fp.id);
+      }
+    });
+    var seen = {};
+    var merged = [];
+    targetCfg.profiles.forEach(function (p) {
+      if (!p) return;
+      if (isManagedLocalProfile(p)) {
+        var fresh = freshLocalMap[p.id];
+        if (!fresh) return;
+        seen[p.id] = true;
+        var updated = JSON.parse(JSON.stringify(fresh));
+        if (profilesDirty && typeof p.enabled === 'boolean') {
+          updated.enabled = p.enabled;
+        }
+        merged.push(updated);
+      } else {
+        merged.push(p);
+      }
+    });
+    freshLocalOrder.forEach(function (fid) {
+      if (!seen[fid]) {
+        merged.push(JSON.parse(JSON.stringify(freshLocalMap[fid])));
+      }
+    });
+    targetCfg.profiles = merged;
+  }
+
+  function reloadFreshConfigFromBridge(forceFull) {
+    invalidateModelDisplayCache();
+    var fresh = loadAiConfig();
+    if (!Array.isArray(fresh.profiles)) fresh.profiles = [];
+    if (forceFull || !profilesDirty) {
+      cfg = fresh;
+      if (!hybridMode && !cfg.enabled) {
+        cfg.enabled = true;
+      }
+      if (editingProfileId && !cfg.profiles.some(function (p) { return p && p.id === editingProfileId; })) {
+        editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
+      }
+    } else {
+      syncManagedLocalProfilesFromFresh(cfg, fresh);
+    }
+    health = getAiProfileHealthFromBridge();
+  }
+
+  function hasCustomHeadersConfigured(p) {
+    return Boolean(p && p.customHeaders && typeof p.customHeaders === 'object' && Object.keys(p.customHeaders).length > 0);
+  }
+
+  function formatCustomHeadersText(headersObj) {
+    if (!headersObj || typeof headersObj !== 'object') return '';
+    return Object.keys(headersObj).map(function (k) {
+      return k + ': ' + headersObj[k];
+    }).join('\n');
+  }
+
+  function parseCustomHeadersText(rawText) {
+    var trimmed = String(rawText || '').trim();
+    if (!trimmed) return {};
+    if (trimmed.charAt(0) === '{') {
+      try {
+        var parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          var clean = {};
+          Object.keys(parsed).forEach(function (k) {
+            if (k && parsed[k] !== undefined && parsed[k] !== null) {
+              var ck = String(k).trim();
+              var cv = String(parsed[k]).trim();
+              if (isValidCustomHeaderEntry(ck, cv)) {
+                clean[ck] = cv;
+              }
+            }
+          });
+          return clean;
+        }
+      } catch (_) {}
+    }
+    var out = {};
+    trimmed.split(/\r?\n/).forEach(function (line) {
+      var idx = line.indexOf(':');
+      if (idx > 0) {
+        var k = line.slice(0, idx).trim();
+        var v = line.slice(idx + 1).trim();
+        if (k && v && isValidCustomHeaderEntry(k, v)) out[k] = v;
+      }
+    });
+    return out;
+  }
+
+  function formatTokenCount(tokens) {
+    var n = Number(tokens || 0);
+    if (!n || n <= 0) return '';
+    if (n >= 1000000) return (n / 1048576 >= 1 ? Math.round(n / 1048576) : (n / 1000000).toFixed(1)) + 'M ctx';
+    if (n >= 1000) return Math.round(n / 1000) + 'K ctx';
+    return n + ' ctx';
+  }
+
+  function parseMaxCtxInput(raw) {
+    var s = String(raw == null ? '' : raw).trim().replace(/[,_\s]/g, '');
+    if (!/^\d+$/.test(s)) return 0;
+    var n = Number(s);
+    if (!isFinite(n) || !Number.isInteger(n) || n <= 0 || n > 100000000) return 0;
+    return n;
+  }
+
+  function getEditedProfile() {
+    for (var i = 0; i < cfg.profiles.length; i++) {
+      if (cfg.profiles[i] && cfg.profiles[i].id === editingProfileId) {
+        return cfg.profiles[i];
+      }
+    }
+    if (cfg.profiles.length > 0) {
+      editingProfileId = cfg.profiles[0].id;
+      return cfg.profiles[0];
+    }
+    return null;
+  }
+
+  function getProfilePillInfo(p) {
+    if (!p || p.enabled === false) {
+      return { cls: 'off', label: 'DISABLED', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
+    }
+    var st = (health && health.profiles && health.profiles[p.id]) ? health.profiles[p.id] : null;
+    if (st && st.status === 'exhausted') {
+      var exPermanent = Boolean(st.permanent);
+      var exRem = Number(st.cooldownRemainingMs || 0);
+      var exLabel = exPermanent || exRem <= 0
+        ? 'EXHAUSTED'
+        : ('EXHAUSTED (' + formatDurationHuman(exRem) + ')');
+      return {
+        cls: 'err',
+        label: exLabel,
+        err: st.lastError || '',
+        hardBlocked: true,
+        untilMs: (!exPermanent && exRem > 0) ? (Date.now() + exRem) : 0,
+        prefix: 'EXHAUSTED'
+      };
+    }
+    if (st && st.status === 'auth_error') {
+      return {
+        cls: 'err',
+        label: 'AUTH ERR',
+        err: st.lastError || '',
+        hardBlocked: true,
+        untilMs: 0,
+        prefix: ''
+      };
+    }
+    if (st && st.inCooldown && Number(st.cooldownRemainingMs || 0) > 0) {
+      var rem = Number(st.cooldownRemainingMs || 0);
+      return {
+        cls: 'warn',
+        label: 'COOLDOWN ' + formatDurationHuman(rem),
+        err: st.lastError || '',
+        hardBlocked: false,
+        untilMs: Date.now() + rem,
+        prefix: 'COOLDOWN'
+      };
+    }
+    if (p.id === cfg.activeProfileId) {
+      return { cls: 'active', label: 'ACTIVE', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
+    }
+    if (!isProfileUsable(p)) {
+      return { cls: 'off', label: 'NO KEY', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
+    }
+    return { cls: 'ok', label: 'READY', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
+  }
+
+  function hasAnyCooldownOrError() {
+    if (!health || !health.profiles) return false;
+    var keys = Object.keys(health.profiles);
+    for (var i = 0; i < keys.length; i++) {
+      var st = health.profiles[keys[i]];
+      if (st && (st.inCooldown || st.consecutiveFailures > 0 || st.status === 'exhausted' || st.status === 'auth_error')) {
+        return true;
+      }
+    }
+    return Boolean(health.recentSwitches && health.recentSwitches.length > 0);
+  }
+
+  function formatEffortLabelJs(ef) {
+    var s = String(ef || '').trim().toLowerCase();
+    if (s === 'none' || s === 'off') return 'Off';
+    if (s === 'minimal') return 'Minimal';
+    if (s === 'low') return 'Low';
+    if (s === 'medium') return 'Medium';
+    if (s === 'high') return 'High';
+    if (s === 'xhigh' || s === 'extra high' || s === 'extra') return 'Extra High';
+    if (s === 'max') return 'Max';
+    return ef ? String(ef) : '';
+  }
+
+  function applyTestResultToProfile(targetProf, res) {
+    if (!targetProf || !res || !res.ok) return 0;
+    var existingMap = {};
+    (targetProf.models || []).forEach(function (m) {
+      if (m && m.modelId) existingMap[m.modelId] = m;
+    });
+    var added = 0;
+    var fetchedList = Array.isArray(res.models) ? res.models : [];
+    fetchedList.forEach(function (m) {
+      if (!m || !m.modelId) return;
+      var ex = existingMap[m.modelId];
+      if (!ex) {
+        targetProf.models = targetProf.models || [];
+        targetProf.models.push(m);
+        existingMap[m.modelId] = m;
+        added++;
+      } else {
+        if (Array.isArray(m.supportedEfforts)) {
+          ex.supportedEfforts = m.supportedEfforts;
+          profilesDirty = true;
+        }
+        if (m.defaultEffort && ex.defaultEffort !== m.defaultEffort) {
+          ex.defaultEffort = m.defaultEffort;
+          profilesDirty = true;
+        }
+        if (typeof m.supportsThinking === 'boolean' && ex.supportsThinking !== m.supportsThinking) {
+          ex.supportsThinking = m.supportsThinking;
+          profilesDirty = true;
+        }
+        if (m.maxTokens > 0 && ex.maxTokens !== m.maxTokens) {
+          ex.maxTokens = m.maxTokens;
+          profilesDirty = true;
+        }
+        if (m.maxOutputTokens > 0 && ex.maxOutputTokens !== m.maxOutputTokens) {
+          ex.maxOutputTokens = m.maxOutputTokens;
+          profilesDirty = true;
+        }
+      }
+    });
+    if (added > 0) profilesDirty = true;
+    return added;
+  }
+
+  function saveProfilesConfig() {
+    if (isSaving) return;
+
+    // Reconcile fresh managed local profiles (e.g. written by LocalLlmManager.syncAiProfile)
+    // so saving Profiles/Edit never overwrites downloaded Local HF models or flags with a stale snapshot.
+    syncManagedLocalProfilesFromFresh(cfg, loadAiConfig());
+
+    var validProfiles = cfg.profiles.filter(isProfileUsable);
+    if (cfg.enabled && validProfiles.length === 0) {
+      setStatus('err', 'Configure at least 1 profile with an API Key (or Base URL for Custom endpoints) first.');
+      return;
+    }
+    if (validProfiles.length > 0 && validProfiles.length < cfg.profiles.length) {
+      cfg.profiles = cfg.profiles.filter(function (p) { return isProfileUsable(p); });
+    }
+    cfg.profiles.forEach(function (p, i) {
+      if (p) p.priority = i;
+    });
+
+    var enabledValid = cfg.profiles.filter(function (p) {
+      return p && p.enabled !== false && isProfileUsable(p);
+    });
+    if (cfg.enabled && enabledValid.length === 0) {
+      setStatus('err', 'Enable at least 1 configured API profile before saving.');
+      return;
+    }
+
+    var activeOk = enabledValid.some(function (p) { return p.id === cfg.activeProfileId; });
+    if (!activeOk && enabledValid.length > 0) {
+      cfg.activeProfileId = enabledValid[0].id;
+    }
+
+    syncLegacyProvidersFromProfiles(cfg);
+
+    isSaving = true;
+    setStatus('ok', hybridMode ? 'Saving & refreshing models seamlessly...' : 'Saving API Profiles & reloading AI models...');
+    var ok = saveAiConfigToBridge(cfg);
+    if (!ok) {
+      isSaving = false;
+      setStatus('err', 'Failed to save configuration to Android Bridge.');
+      return;
+    }
+    profilesDirty = false;
+    if (hybridMode) {
+      isSaving = false;
+      try {
+        var summaryEls = document.querySelectorAll('[data-agy-ai-summary="1"]');
+        for (var si = 0; si < summaryEls.length; si++) {
+          if (typeof getActiveSummaryText === 'function') {
+            summaryEls[si].textContent = getActiveSummaryText();
+          }
+        }
+        if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.refreshCatalog === 'function') {
+          window.__agGoogleAccounts.refreshCatalog();
+        }
+      } catch (_) {}
+      dismissSheet();
+    } else {
+      waitForCoreRestart(12000).then(function () {
+        window.location.reload();
+      });
+    }
+  }
+
+  function renderHeaderAndTabs() {
+    var header = document.createElement('div');
+    header.className = 'agy-ai-header';
+
+    var titleRow = document.createElement('div');
+    titleRow.className = 'agy-ai-row';
+    titleRow.style.justifyContent = 'space-between';
+
+    var titleWrap = document.createElement('div');
+    titleWrap.style.minWidth = '0';
+    titleWrap.style.flex = '1';
+    var h2 = document.createElement('h2');
+    h2.className = 'agy-ai-title';
+    h2.textContent = 'AI Models & API Keys';
+    var sub = document.createElement('div');
+    sub.className = 'agy-ai-subtitle';
+    sub.textContent = 'Multi-profile BYOK, auto-failover & Hybrid Orchestrator';
+    titleWrap.appendChild(h2);
+    titleWrap.appendChild(sub);
+
+    var byokReady = cfg.enabled && cfg.profiles.some(function (p) {
+      return p && p.enabled !== false && isProfileUsable(p);
+    });
+    var coexPill = document.createElement('span');
+    coexPill.className = 'agy-ai-pill ' + ((hybridMode ? cfg.enabled : byokReady) ? 'active' : 'off');
+    coexPill.textContent = hybridMode
+      ? (cfg.enabled ? 'BYOK ON' : 'GOOGLE ONLY')
+      : (byokReady ? 'BYOK READY' : 'BYOK SETUP');
+
+    titleRow.appendChild(titleWrap);
+    titleRow.appendChild(coexPill);
+    header.appendChild(titleRow);
+
+    var tabs = document.createElement('div');
+    tabs.className = 'agy-ai-tabs';
+
+    var tabDefs = [
+      { id: 'profiles', label: 'Profiles (' + cfg.profiles.length + ')' },
+      { id: 'edit', label: 'Edit', title: 'Edit Profile' },
+      { id: 'orchestrator', label: 'Orchestrator' },
+      { id: 'local', label: 'Local HF' }
+    ];
+
+    tabDefs.forEach(function (td) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-ai-tab' + (activeTab === td.id ? ' active' : '');
+      btn.textContent = td.label;
+      btn.title = td.title || td.label;
+      btn.addEventListener('click', function () {
+        if (activeTab === td.id) return;
+        activeTab = td.id;
+        statusMsg = '';
+        if (td.id !== 'local') {
+          reloadFreshConfigFromBridge(false);
+        }
+        if (td.id === 'edit' && cfg.profiles.length === 0) {
+          ensureAtLeastOneProfile();
+          profilesDirty = true;
+        }
+        render();
+      });
+      tabs.appendChild(btn);
+    });
+
+    header.appendChild(tabs);
+    shell.appendChild(header);
+  }
+
+  function renderModeBanner(body) {
+    if (hybridMode) {
+      var coexSec = document.createElement('div');
+      coexSec.className = 'agy-ai-section';
+      var coexRow = document.createElement('div');
+      coexRow.className = 'agy-ai-row';
+      coexRow.style.justifyContent = 'space-between';
+
+      var coexInfo = document.createElement('div');
+      coexInfo.style.flex = '1 1 200px';
+      var coexTitle = document.createElement('div');
+      coexTitle.style.fontWeight = '600';
+      coexTitle.style.fontSize = 'var(--text-sm, 12px)';
+      coexTitle.textContent = 'Coexist with Google Account';
+      var coexHint = document.createElement('div');
+      coexHint.className = 'agy-ai-hint';
+      coexHint.textContent = 'Custom API Key models appear in their own Model Picker section while Google Account stays active.';
+      coexInfo.appendChild(coexTitle);
+      coexInfo.appendChild(coexHint);
+
+      var coexCheckLabel = document.createElement('label');
+      coexCheckLabel.className = 'agy-ai-check-label';
+      var coexCheck = document.createElement('input');
+      coexCheck.type = 'checkbox';
+      coexCheck.checked = !!cfg.enabled;
+      coexCheck.addEventListener('change', function (e) {
+        cfg.enabled = e.target.checked;
+        profilesDirty = true;
+        if (cfg.enabled) {
+          ensureAtLeastOneProfile();
+          if (!editingProfileId && cfg.profiles[0]) editingProfileId = cfg.profiles[0].id;
+        }
+        statusMsg = '';
+        render();
+      });
+      var coexSpan = document.createElement('span');
+      coexSpan.textContent = cfg.enabled ? 'Enabled' : 'Disabled';
+      coexCheckLabel.appendChild(coexCheck);
+      coexCheckLabel.appendChild(coexSpan);
+
+      coexRow.appendChild(coexInfo);
+      coexRow.appendChild(coexCheckLabel);
+      coexSec.appendChild(coexRow);
+      body.appendChild(coexSec);
+      return;
+    }
+
+    var byokSec = document.createElement('div');
+    byokSec.className = 'agy-ai-section';
+    var byokRow = document.createElement('div');
+    byokRow.className = 'agy-ai-row';
+    byokRow.style.justifyContent = 'space-between';
+
+    var byokInfo = document.createElement('div');
+    byokInfo.style.flex = '1 1 200px';
+    var byokTitle = document.createElement('div');
+    byokTitle.style.fontWeight = '600';
+    byokTitle.style.fontSize = 'var(--text-sm, 12px)';
+    byokTitle.textContent = 'No-Login BYOK Mode';
+    var byokHint = document.createElement('div');
+    byokHint.className = 'agy-ai-hint';
+    byokHint.textContent = 'Using your own API keys without a Google account.';
+    byokInfo.appendChild(byokTitle);
+    byokInfo.appendChild(byokHint);
+
+    var googleBtn = document.createElement('button');
+    googleBtn.type = 'button';
+    googleBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    googleBtn.textContent = 'Sign in with Google';
+    googleBtn.addEventListener('click', function () {
+      beginGoogleSignInViaBridge();
+      dismissSheet();
+    });
+
+    byokRow.appendChild(byokInfo);
+    byokRow.appendChild(googleBtn);
+    byokSec.appendChild(byokRow);
+    body.appendChild(byokSec);
+  }
+
+  function resetTransferState() {
+    transferMode = '';
+    exportPassphrase = '';
+    showExportPass = false;
+    isExporting = false;
+    importRawText = '';
+    importPassphrase = '';
+    showImportPass = false;
+    isImporting = false;
+  }
+
+  function makeBundleFilename(encrypted) {
+    var d = new Date();
+    var pad = function (n) { return n < 10 ? ('0' + n) : String(n); };
+    var stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+    return 'agy-byok-profiles-' + stamp + (encrypted ? '.enc.json' : '.json');
+  }
+
+  function renderTransferPanel(container) {
+    if (!transferMode) return;
+    var panel = document.createElement('div');
+    panel.className = 'agy-ai-transfer-panel';
+    panel.setAttribute('data-testid', 'byok-transfer-panel');
+    panel.setAttribute('data-mode', transferMode);
+
+    if (transferMode === 'export') {
+      var exHead = document.createElement('div');
+      exHead.className = 'agy-ai-transfer-head';
+      var exTitle = document.createElement('span');
+      exTitle.className = 'agy-ai-label';
+      exTitle.style.margin = '0';
+      exTitle.textContent = 'Export BYOK Profiles';
+      var exBadge = document.createElement('span');
+      exBadge.className = 'agy-ai-transfer-badge' + (exportPassphrase ? ' enc' : '');
+      exBadge.textContent = exportPassphrase ? 'AES-256-GCM Encrypted' : 'Plaintext JSON';
+      exHead.appendChild(exTitle);
+      exHead.appendChild(exBadge);
+      panel.appendChild(exHead);
+
+      var exHint = document.createElement('div');
+      exHint.className = 'agy-ai-hint';
+      exHint.textContent = 'Exports agy-byok-bundle-v1 compatible with Desktop Companion Hybrid Proxy and Android backups. Enter a passphrase to encrypt with PBKDF2-SHA256 + AES-256-GCM (recommended).';
+      panel.appendChild(exHint);
+
+      var passRow = document.createElement('div');
+      passRow.className = 'agy-ai-row';
+      var passInput = document.createElement('input');
+      passInput.type = showExportPass ? 'text' : 'password';
+      passInput.className = 'agy-ai-input';
+      passInput.setAttribute('data-testid', 'byok-export-passphrase');
+      passInput.autocomplete = 'off';
+      passInput.spellcheck = false;
+      passInput.placeholder = 'Optional passphrase (recommended for encryption)';
+      passInput.value = exportPassphrase;
+      passInput.addEventListener('input', function (e) {
+        exportPassphrase = e.target.value || '';
+        exBadge.className = 'agy-ai-transfer-badge' + (exportPassphrase ? ' enc' : '');
+        exBadge.textContent = exportPassphrase ? 'AES-256-GCM Encrypted' : 'Plaintext JSON';
+      });
+      var togglePassBtn = document.createElement('button');
+      togglePassBtn.type = 'button';
+      togglePassBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      togglePassBtn.textContent = showExportPass ? 'Hide' : 'Show';
+      togglePassBtn.addEventListener('click', function () {
+        showExportPass = !showExportPass;
+        render();
+      });
+      passRow.appendChild(passInput);
+      passRow.appendChild(togglePassBtn);
+      panel.appendChild(passRow);
+
+      var exBtns = document.createElement('div');
+      exBtns.className = 'agy-ai-row';
+
+      function buildExportBundle(onReady) {
+        if (isExporting) return;
+        var validCount = (cfg.profiles || []).filter(isProfileUsable).length;
+        if (validCount === 0 && (cfg.profiles || []).length === 0) {
+          setStatus('err', 'Add at least 1 API profile before exporting.');
+          return;
+        }
+        isExporting = true;
+        render();
+        var passCopy = exportPassphrase;
+        var currentSlotMap = loadAiSlotMapFromBridge();
+        exportByokBundle(cfg, { passphrase: passCopy, slotMap: currentSlotMap }).then(function (bundleObj) {
+          isExporting = false;
+          var jsonStr = JSON.stringify(bundleObj, null, 2);
+          onReady(bundleObj, jsonStr);
+        }, function (err) {
+          isExporting = false;
+          setStatus('err', 'Export failed: ' + String(err && err.message ? err.message : err));
+        });
+      }
+
+      var dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+      dlBtn.setAttribute('data-testid', 'byok-export-download');
+      dlBtn.disabled = isExporting;
+      dlBtn.textContent = isExporting ? 'Encrypting...' : 'Download .json';
+      dlBtn.addEventListener('click', function () {
+        buildExportBundle(function (bundleObj, jsonStr) {
+          var fname = makeBundleFilename(Boolean(bundleObj.encrypted));
+          var res = downloadJsonBundleFile(jsonStr, fname);
+          if (res && res.ok) {
+            exportPassphrase = '';
+            showExportPass = false;
+            setStatus('ok', (bundleObj.encrypted ? 'Encrypted' : 'Plaintext') + ' bundle saved as ' + fname + ' (' + cfg.profiles.length + ' profile(s)).');
+          } else {
+            setStatus('err', 'Download failed: ' + (res && res.error ? res.error : 'Unknown error'));
+          }
+        });
+      });
+
+      var copyJsonBtn = document.createElement('button');
+      copyJsonBtn.type = 'button';
+      copyJsonBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      copyJsonBtn.setAttribute('data-testid', 'byok-export-copy');
+      copyJsonBtn.disabled = isExporting;
+      copyJsonBtn.textContent = 'Copy JSON';
+      copyJsonBtn.addEventListener('click', function () {
+        buildExportBundle(function (bundleObj, jsonStr) {
+          copyBundleTextToClipboard(jsonStr).then(function (copied) {
+            if (copied) {
+              exportPassphrase = '';
+              showExportPass = false;
+              setStatus('ok', (bundleObj.encrypted ? 'Encrypted' : 'Plaintext') + ' bundle JSON copied to clipboard (' + cfg.profiles.length + ' profile(s)).');
+            } else {
+              setStatus('err', 'Clipboard access unavailable — use Download .json instead.');
+            }
+          });
+        });
+      });
+
+      var closeExBtn = document.createElement('button');
+      closeExBtn.type = 'button';
+      closeExBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      closeExBtn.textContent = 'Close';
+      closeExBtn.addEventListener('click', function () {
+        resetTransferState();
+        statusMsg = '';
+        render();
+      });
+
+      exBtns.appendChild(dlBtn);
+      exBtns.appendChild(copyJsonBtn);
+      exBtns.appendChild(closeExBtn);
+      panel.appendChild(exBtns);
+      container.appendChild(panel);
+      return;
+    }
+
+    // Import panel
+    var imHead = document.createElement('div');
+    imHead.className = 'agy-ai-transfer-head';
+    var imTitle = document.createElement('span');
+    imTitle.className = 'agy-ai-label';
+    imTitle.style.margin = '0';
+    imTitle.textContent = 'Import BYOK Profiles';
+    var inspection = inspectByokBundleText(importRawText);
+    var imBadge = document.createElement('span');
+    imBadge.setAttribute('data-testid', 'byok-import-detected');
+    if (inspection.empty) {
+      imBadge.className = 'agy-ai-transfer-badge';
+      imBadge.textContent = 'agy-byok-bundle-v1';
+    } else if (!inspection.ok) {
+      imBadge.className = 'agy-ai-transfer-badge err';
+      imBadge.textContent = inspection.error || 'Invalid JSON';
+    } else if (inspection.encrypted) {
+      imBadge.className = 'agy-ai-transfer-badge enc';
+      imBadge.textContent = 'Encrypted (AES-256-GCM)';
+    } else {
+      imBadge.className = 'agy-ai-transfer-badge ok';
+      imBadge.textContent = 'Plaintext (' + (inspection.profileCount || 0) + ' profile(s))';
+    }
+    imHead.appendChild(imTitle);
+    imHead.appendChild(imBadge);
+    panel.appendChild(imHead);
+
+    var srcRow = document.createElement('div');
+    srcRow.className = 'agy-ai-row';
+
+    var fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.style.display = 'none';
+    fileInput.setAttribute('data-testid', 'byok-import-file-input');
+    fileInput.addEventListener('change', function (ev) {
+      var files = ev.target && ev.target.files;
+      if (!files || !files[0]) return;
+      var file = files[0];
+      if (file.size > BYOK_BUNDLE_MAX_BYTES) {
+        setStatus('err', 'Selected file exceeds 2 MB limit.');
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () {
+        importRawText = typeof reader.result === 'string' ? reader.result : '';
+        statusMsg = '';
+        render();
+      };
+      reader.onerror = function () {
+        setStatus('err', 'Failed to read selected JSON file.');
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+    panel.appendChild(fileInput);
+
+    var pickFileBtn = document.createElement('button');
+    pickFileBtn.type = 'button';
+    pickFileBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    pickFileBtn.setAttribute('data-testid', 'byok-import-file-btn');
+    pickFileBtn.textContent = 'Choose .json File';
+    pickFileBtn.addEventListener('click', function () {
+      fileInput.click();
+    });
+
+    var pasteBtn = document.createElement('button');
+    pasteBtn.type = 'button';
+    pasteBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    pasteBtn.setAttribute('data-testid', 'byok-import-paste-btn');
+    pasteBtn.textContent = 'Paste Clipboard';
+    pasteBtn.addEventListener('click', function () {
+      readBundleTextFromClipboard().then(function (txt) {
+        if (!txt || !txt.trim()) {
+          setStatus('err', 'Clipboard is empty.');
+          return;
+        }
+        importRawText = txt;
+        statusMsg = '';
+        render();
+      });
+    });
+
+    srcRow.appendChild(pickFileBtn);
+    srcRow.appendChild(pasteBtn);
+    panel.appendChild(srcRow);
+
+    var imArea = document.createElement('textarea');
+    imArea.className = 'agy-ai-transfer-textarea';
+    imArea.setAttribute('data-testid', 'byok-import-textarea');
+    imArea.placeholder = 'Paste agy-byok-bundle-v1 JSON here or choose a .json file above...';
+    imArea.value = importRawText;
+    imArea.addEventListener('input', function (e) {
+      var prevEnc = Boolean(inspectByokBundleText(importRawText).encrypted);
+      importRawText = e.target.value || '';
+      var nextInsp = inspectByokBundleText(importRawText);
+      if (Boolean(nextInsp.encrypted) !== prevEnc) {
+        render();
+        return;
+      }
+      if (nextInsp.empty) {
+        imBadge.className = 'agy-ai-transfer-badge';
+        imBadge.textContent = 'agy-byok-bundle-v1';
+      } else if (!nextInsp.ok) {
+        imBadge.className = 'agy-ai-transfer-badge err';
+        imBadge.textContent = nextInsp.error || 'Invalid JSON';
+      } else if (nextInsp.encrypted) {
+        imBadge.className = 'agy-ai-transfer-badge enc';
+        imBadge.textContent = 'Encrypted (AES-256-GCM)';
+      } else {
+        imBadge.className = 'agy-ai-transfer-badge ok';
+        imBadge.textContent = 'Plaintext (' + (nextInsp.profileCount || 0) + ' profile(s))';
+      }
+    });
+    panel.appendChild(imArea);
+
+    if (inspection.encrypted) {
+      var imPassRow = document.createElement('div');
+      imPassRow.className = 'agy-ai-row';
+      var imPassInput = document.createElement('input');
+      imPassInput.type = showImportPass ? 'text' : 'password';
+      imPassInput.className = 'agy-ai-input';
+      imPassInput.setAttribute('data-testid', 'byok-import-passphrase');
+      imPassInput.autocomplete = 'off';
+      imPassInput.spellcheck = false;
+      imPassInput.placeholder = 'Enter bundle passphrase to decrypt';
+      imPassInput.value = importPassphrase;
+      imPassInput.addEventListener('input', function (e) {
+        importPassphrase = e.target.value || '';
+      });
+      var imTogglePass = document.createElement('button');
+      imTogglePass.type = 'button';
+      imTogglePass.className = 'agy-ai-btn agy-ai-btn-sm';
+      imTogglePass.textContent = showImportPass ? 'Hide' : 'Show';
+      imTogglePass.addEventListener('click', function () {
+        showImportPass = !showImportPass;
+        render();
+      });
+      imPassRow.appendChild(imPassInput);
+      imPassRow.appendChild(imTogglePass);
+      panel.appendChild(imPassRow);
+    }
+
+    var modeRow = document.createElement('div');
+    modeRow.className = 'agy-ai-row';
+    var modeHint = document.createElement('span');
+    modeHint.className = 'agy-ai-hint';
+    modeHint.textContent = 'Import mode:';
+    var repBtn = document.createElement('button');
+    repBtn.type = 'button';
+    repBtn.className = 'agy-ai-preset-chip' + (importStrategy === 'replace' ? ' active' : '');
+    repBtn.textContent = 'Replace all';
+    repBtn.addEventListener('click', function () {
+      importStrategy = 'replace';
+      render();
+    });
+    var mrgBtn = document.createElement('button');
+    mrgBtn.type = 'button';
+    mrgBtn.className = 'agy-ai-preset-chip' + (importStrategy === 'merge' ? ' active' : '');
+    mrgBtn.textContent = 'Merge';
+    mrgBtn.addEventListener('click', function () {
+      importStrategy = 'merge';
+      render();
+    });
+    modeRow.appendChild(modeHint);
+    modeRow.appendChild(repBtn);
+    modeRow.appendChild(mrgBtn);
+    panel.appendChild(modeRow);
+
+    var imBtns = document.createElement('div');
+    imBtns.className = 'agy-ai-row';
+
+    var applyImportBtn = document.createElement('button');
+    applyImportBtn.type = 'button';
+    applyImportBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    applyImportBtn.setAttribute('data-testid', 'byok-import-apply');
+    applyImportBtn.disabled = isImporting;
+    applyImportBtn.textContent = isImporting ? 'Importing...' : 'Import & Apply';
+    applyImportBtn.addEventListener('click', function () {
+      if (isImporting) return;
+      isImporting = true;
+      render();
+      importByokBundle(importRawText, importPassphrase).then(function (res) {
+        isImporting = false;
+        if (!res || !res.ok) {
+          setStatus('err', (res && res.error) ? res.error : 'Import validation failed.');
+          return;
+        }
+        var nextCfg = mergeImportedProfilesIntoConfig(cfg, res.config, importStrategy);
+        var saved = saveAiConfigToBridge(nextCfg);
+        if (!saved) {
+          setStatus('err', 'Validated bundle, but failed to save to Android Bridge.');
+          return;
+        }
+        if (res.slotMap && Object.keys(res.slotMap).length > 0) {
+          saveAiSlotMapToBridge(res.slotMap);
+        }
+        cfg = nextCfg;
+        editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
+        profilesDirty = false;
+        resetTransferState();
+        try {
+          var summaryEls = document.querySelectorAll('[data-agy-ai-summary="1"]');
+          for (var si = 0; si < summaryEls.length; si++) {
+            if (typeof getActiveSummaryText === 'function') {
+              summaryEls[si].textContent = getActiveSummaryText();
+            }
+          }
+          if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.refreshCatalog === 'function') {
+            window.__agGoogleAccounts.refreshCatalog();
+          }
+        } catch (_) {}
+        setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) (' + (res.encrypted ? 'decrypted AES-256-GCM' : 'plaintext') + ') and saved.');
+      }, function (err) {
+        isImporting = false;
+        setStatus('err', 'Import error: ' + String(err && err.message ? err.message : err));
+      });
+    });
+
+    var cancelImBtn = document.createElement('button');
+    cancelImBtn.type = 'button';
+    cancelImBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    cancelImBtn.textContent = 'Cancel';
+    cancelImBtn.addEventListener('click', function () {
+      resetTransferState();
+      statusMsg = '';
+      render();
+    });
+
+    imBtns.appendChild(applyImportBtn);
+    imBtns.appendChild(cancelImBtn);
+    panel.appendChild(imBtns);
+    container.appendChild(panel);
+  }
+
+  function renderProfilesTab(body) {
+    renderModeBanner(body);
+
+    if (!cfg.enabled) {
+      var infoSec = document.createElement('div');
+      infoSec.className = 'agy-ai-section';
+      var infoText = document.createElement('div');
+      infoText.className = 'agy-ai-hint';
+      infoText.style.fontSize = 'var(--text-sm, 12px)';
+      var savedCount = cfg.profiles.filter(isProfileUsable).length;
+      infoText.innerHTML = hybridMode
+        ? ('<b>Google Account (OAuth)</b> is active.<br><br>'
+          + 'Enable <b>"Coexist with Google Account"</b> above to show Custom API Key models alongside Google models ('
+          + savedCount + ' saved profile(s) ready).')
+        : ('<b>Default Google Account (OAuth)</b> mode is currently active.<br><br>'
+          + 'Switch to <b>"Custom API Key"</b> above to configure multiple API profiles with automatic credit/error failover ('
+          + savedCount + ' saved profile(s) ready).');
+      infoSec.appendChild(infoText);
+
+      var offTransferRow = document.createElement('div');
+      offTransferRow.className = 'agy-ai-row';
+      if (savedCount > 0) {
+        var offExpBtn = document.createElement('button');
+        offExpBtn.type = 'button';
+        offExpBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        offExpBtn.setAttribute('data-testid', 'byok-export-btn');
+        offExpBtn.textContent = 'Export';
+        offExpBtn.addEventListener('click', function () {
+          var nextMode = (transferMode === 'export') ? '' : 'export';
+          resetTransferState();
+          transferMode = nextMode;
+          statusMsg = '';
+          render();
+        });
+        offTransferRow.appendChild(offExpBtn);
+      }
+      var offImpBtn = document.createElement('button');
+      offImpBtn.type = 'button';
+      offImpBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      offImpBtn.setAttribute('data-testid', 'byok-import-btn');
+      offImpBtn.textContent = 'Import';
+      offImpBtn.addEventListener('click', function () {
+        var nextMode = (transferMode === 'import') ? '' : 'import';
+        resetTransferState();
+        transferMode = nextMode;
+        statusMsg = '';
+        render();
+      });
+      offTransferRow.appendChild(offImpBtn);
+      infoSec.appendChild(offTransferRow);
+      renderTransferPanel(infoSec);
+
+      body.appendChild(infoSec);
+      return;
+    }
+
+    ensureAtLeastOneProfile();
+    var curProf = getEditedProfile();
+
+    var profSec = document.createElement('div');
+    profSec.className = 'agy-ai-section';
+
+    var profHeader = document.createElement('div');
+    profHeader.className = 'agy-ai-row';
+    profHeader.style.justifyContent = 'space-between';
+
+    var profLabel = document.createElement('label');
+    profLabel.className = 'agy-ai-label';
+    profLabel.style.margin = '0';
+    profLabel.style.flex = '1 1 150px';
+    var enabledProfCount = cfg.profiles.filter(function (p) { return p && p.enabled !== false; }).length;
+    profLabel.textContent = 'Saved API Profiles (' + enabledProfCount + '/' + cfg.profiles.length + ' enabled)';
+
+    var profHdrBtns = document.createElement('div');
+    profHdrBtns.className = 'agy-ai-row';
+    profHdrBtns.style.width = 'auto';
+
+    var addProfBtn = document.createElement('button');
+    addProfBtn.type = 'button';
+    addProfBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    addProfBtn.textContent = '+ Add Profile';
+    addProfBtn.addEventListener('click', function () {
+      var nextPid = curProf ? curProf.providerId : 'gemini';
+      var np = createProfileFromProvider(nextPid, cfg.profiles, defaults);
+      cfg.profiles.push(np);
+      editingProfileId = np.id;
+      profilesDirty = true;
+      showKey = false;
+      showCustomHeaders = false;
+      showProviderPicker = true;
+      modelFilterQuery = '';
+      activeTab = 'edit';
+      setStatus('ok', 'Added profile "' + np.name + '". Enter its API key & test below.');
+    });
+    profHdrBtns.appendChild(addProfBtn);
+
+    if (cfg.profiles.length > 0) {
+      var testAllBtn = document.createElement('button');
+      testAllBtn.type = 'button';
+      testAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      testAllBtn.disabled = isTestingAll || isFetching;
+      testAllBtn.textContent = isTestingAll ? 'Testing...' : 'Test All';
+      testAllBtn.addEventListener('click', function () {
+        if (isTestingAll) return;
+        var targets = cfg.profiles.filter(function (p) {
+          return p && p.enabled !== false && isProfileUsable(p) && !isManagedLocalProfile(p);
+        });
+        if (targets.length === 0) {
+          var hasManagedLocal = cfg.profiles.some(function (p) { return p && p.enabled !== false && isManagedLocalProfile(p); });
+          setStatus('err', hasManagedLocal
+            ? 'No enabled cloud/API profiles to test (Local HF is managed in the Local HF tab).'
+            : 'No enabled profiles with an API key or Base URL to test.');
+          return;
+        }
+        isTestingAll = true;
+        setStatus('ok', 'Testing ' + targets.length + ' enabled profile(s)...');
+        var okCount = 0;
+        var failMsgs = [];
+        var idx = 0;
+        function runNext() {
+          if (idx >= targets.length) {
+            isTestingAll = false;
+            health = getAiProfileHealthFromBridge();
+            if (failMsgs.length === 0) {
+              setStatus('ok', 'All ' + okCount + ' enabled profile(s) responded cleanly.');
+            } else {
+              setStatus('err', okCount + ' passed, ' + failMsgs.length + ' failed: ' + failMsgs.join(' | '));
+            }
+            return;
+          }
+          var tp = targets[idx++];
+          testAiProfileAsyncViaBridge(tp.id, tp.providerId, tp.baseUrl, tp.apiKey, tp.wireProtocol).then(function (res) {
+            if (res && res.ok) {
+              okCount++;
+              applyTestResultToProfile(tp, res);
+            } else {
+              failMsgs.push(tp.name + ': ' + (res && res.error ? res.error : 'Failed'));
+            }
+            runNext();
+          });
+        }
+        runNext();
+      });
+      profHdrBtns.appendChild(testAllBtn);
+    }
+
+    if (hasAnyCooldownOrError()) {
+      var resetHealthBtn = document.createElement('button');
+      resetHealthBtn.type = 'button';
+      resetHealthBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      resetHealthBtn.textContent = 'Reset Status';
+      resetHealthBtn.title = 'Clear exhaustion, cooldowns, and failover history';
+      resetHealthBtn.addEventListener('click', function () {
+        resetAiProfileHealthViaBridge('');
+        health = getAiProfileHealthFromBridge();
+        setStatus('ok', 'Cleared all profile cooldowns, exhaustion flags, and error states.');
+      });
+      profHdrBtns.appendChild(resetHealthBtn);
+    }
+
+    var exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    exportBtn.setAttribute('data-testid', 'byok-export-btn');
+    exportBtn.title = 'Export BYOK profiles bundle (agy-byok-bundle-v1) for Desktop Companion Proxy or backup';
+    exportBtn.textContent = 'Export';
+    exportBtn.addEventListener('click', function () {
+      var nextMode = (transferMode === 'export') ? '' : 'export';
+      resetTransferState();
+      transferMode = nextMode;
+      statusMsg = '';
+      render();
+    });
+    profHdrBtns.appendChild(exportBtn);
+
+    var importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    importBtn.setAttribute('data-testid', 'byok-import-btn');
+    importBtn.title = 'Import BYOK profiles bundle (agy-byok-bundle-v1)';
+    importBtn.textContent = 'Import';
+    importBtn.addEventListener('click', function () {
+      var nextMode = (transferMode === 'import') ? '' : 'import';
+      resetTransferState();
+      transferMode = nextMode;
+      statusMsg = '';
+      render();
+    });
+    profHdrBtns.appendChild(importBtn);
+
+    profHeader.appendChild(profLabel);
+    profHeader.appendChild(profHdrBtns);
+    profSec.appendChild(profHeader);
+
+    renderTransferPanel(profSec);
+
+    var failoverBar = document.createElement('div');
+    failoverBar.className = 'agy-ai-failover-bar';
+
+    var foCheckLabel = document.createElement('label');
+    foCheckLabel.className = 'agy-ai-check-label';
+    var foCheck = document.createElement('input');
+    foCheck.type = 'checkbox';
+    foCheck.checked = cfg.autoFailover !== false;
+    foCheck.addEventListener('change', function (e) {
+      cfg.autoFailover = e.target.checked;
+      profilesDirty = true;
+      render();
+    });
+    var foSpan = document.createElement('span');
+    foSpan.textContent = 'Auto-Failover';
+    foCheckLabel.appendChild(foCheck);
+    foCheckLabel.appendChild(foSpan);
+    failoverBar.appendChild(foCheckLabel);
+
+    var cdOptions = [
+      { sec: 60, label: 'Cooldown: 1m', sub: 'Retry transient 429/5xx errors after 1 minute' },
+      { sec: 300, label: 'Cooldown: 5m', sub: 'Balanced 5-minute pause for transient errors' },
+      { sec: 900, label: 'Cooldown: 15m', sub: 'Wait 15 minutes before retrying throttled key' },
+      { sec: 1800, label: 'Cooldown: 30m', sub: 'Wait 30 minutes before retrying' },
+      { sec: 3600, label: 'Cooldown: 1h', sub: 'Long 1-hour backoff for repeatedly throttled keys' }
+    ];
+    var curCdSec = Number(cfg.failoverCooldownSeconds || 300);
+    var curCdObj = cdOptions.find(function (o) { return o.sec === curCdSec; }) || cdOptions[1];
+    var cdBtn = createPickerButton({
+      label: curCdObj.label,
+      title: 'Fallback cooldown duration for transient errors without Retry-After',
+      compact: true,
+      onClick: function () {
+        openOptionSheet({
+          title: 'Failover Cooldown',
+          subtitle: 'Fallback cooldown duration for transient errors without a Retry-After header',
+          value: curCdSec,
+          groups: [{
+            items: cdOptions.map(function (o) {
+              return { value: o.sec, label: o.label, sub: o.sub };
+            })
+          }],
+          onSelect: function (val) {
+            cfg.failoverCooldownSeconds = Number(val) || 300;
+            profilesDirty = true;
+            render();
+          }
+        });
+      }
+    });
+    failoverBar.appendChild(cdBtn);
+
+    var scopeBtn = createPickerButton({
+      label: cfg.multiProviderMode ? 'Models: Combine All' : 'Models: Active Pool',
+      compact: true,
+      onClick: function () {
+        openOptionSheet({
+          title: 'Model Picker Scope',
+          subtitle: 'Choose how enabled API profiles appear in the Model Picker',
+          value: cfg.multiProviderMode ? 'multi' : 'single',
+          groups: [{
+            items: [
+              { value: 'single', label: 'Models: Active Pool', sub: 'Clean unified list using auto-failover across healthy keys' },
+              { value: 'multi', label: 'Models: Combine All', sub: 'Show models from every enabled profile with profile tags' }
+            ]
+          }],
+          onSelect: function (val) {
+            cfg.multiProviderMode = (val === 'multi');
+            profilesDirty = true;
+            render();
+          }
+        });
+      }
+    });
+    failoverBar.appendChild(scopeBtn);
+
+    profSec.appendChild(failoverBar);
+
+    var profList = document.createElement('div');
+    profList.className = 'agy-ai-profiles-list';
+
+    function triggerProfileHaptic(type) {
+      try {
+        var a = window.Android || window.AndroidBridge;
+        if (a && typeof a.performHapticFeedback === 'function') {
+          a.performHapticFeedback(getBridgeToken(), type || 'tap');
+        }
+      } catch (_) {}
+    }
+
+    function moveProfileByKeyboard(fromIdx, toIdx, profId) {
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 ||
+          fromIdx >= cfg.profiles.length || toIdx >= cfg.profiles.length) {
+        return;
+      }
+      var moved = cfg.profiles.splice(fromIdx, 1)[0];
+      cfg.profiles.splice(toIdx, 0, moved);
+      cfg.profiles.forEach(function (prof, i2) {
+        if (prof) prof.priority = i2;
+      });
+      profilesDirty = true;
+      triggerProfileHaptic('tap');
+      render();
+      try {
+        var nextGrip = shell.querySelector(
+          '.agy-ai-profile-card[data-agy-profile-id="' + String(profId).replace(/"/g, '\\"') + '"] [data-agy-prof-grip="1"]'
+        );
+        if (nextGrip && typeof nextGrip.focus === 'function') {
+          nextGrip.focus();
+        }
+      } catch (_) {}
+    }
+
+    var canReorderProfiles = cfg.profiles.length > 1;
+
+    cfg.profiles.forEach(function (p, idx) {
+      if (!p) return;
+      var isManagedLocal = isManagedLocalProfile(p);
+      var pill = getProfilePillInfo(p);
+      var isEditing = !isManagedLocal && curProf && curProf.id === p.id;
+      var isActive = cfg.activeProfileId === p.id;
+
+      var card = document.createElement('div');
+      card.className = 'agy-ai-profile-card'
+        + (isEditing ? ' editing' : '')
+        + (isActive && !pill.hardBlocked ? ' active-prof' : '')
+        + (pill.hardBlocked ? ' agy-ai-prof-card-exhausted' : '')
+        + (p.enabled === false ? ' disabled-prof' : '');
+      card.setAttribute('data-agy-profile-id', String(p.id || ''));
+      card.setAttribute('data-agy-profile-idx', String(idx));
+      if (isManagedLocal) {
+        card.setAttribute('data-agy-managed-local-card', p.id);
+      }
+      card.addEventListener('click', function () {
+        if (isDraggingProfile || Date.now() < suppressProfileCardClickUntil) return;
+        if (isManagedLocal) {
+          activeTab = 'local';
+          statusMsg = '';
+          render();
+          return;
+        }
+        editingProfileId = p.id;
+        showKey = false;
+        showCustomHeaders = false;
+        showProviderPicker = false;
+        modelFilterQuery = '';
+        activeTab = 'edit';
+        render();
+      });
+
+      var topRow = document.createElement('div');
+      topRow.className = 'agy-ai-prof-top';
+
+      var left = document.createElement('div');
+      left.className = 'agy-ai-prof-left';
+
+      if (canReorderProfiles) {
+        var grip = document.createElement('span');
+        grip.className = 'agy-ai-prof-grip';
+        grip.setAttribute('data-agy-prof-grip', '1');
+        grip.setAttribute('role', 'button');
+        grip.tabIndex = 0;
+        grip.title = 'Hold and drag to move profile up/down';
+        grip.setAttribute('aria-label', 'Hold and drag to reorder ' + (p.name || p.providerId || 'profile'));
+        grip.innerHTML = '<svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">'
+          + '<circle cx="2.5" cy="3" r="1.25"/><circle cx="7.5" cy="3" r="1.25"/>'
+          + '<circle cx="2.5" cy="8" r="1.25"/><circle cx="7.5" cy="8" r="1.25"/>'
+          + '<circle cx="2.5" cy="13" r="1.25"/><circle cx="7.5" cy="13" r="1.25"/>'
+          + '</svg>';
+        grip.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+        });
+        grip.addEventListener('keydown', function (ev) {
+          if (ev.key === 'ArrowUp' && idx > 0) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveProfileByKeyboard(idx, idx - 1, p.id);
+          } else if (ev.key === 'ArrowDown' && idx < cfg.profiles.length - 1) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moveProfileByKeyboard(idx, idx + 1, p.id);
+          }
+        });
+        left.appendChild(grip);
+      }
+
+      var enCb = document.createElement('input');
+      enCb.type = 'checkbox';
+      enCb.checked = p.enabled !== false;
+      enCb.title = isManagedLocal ? 'Enable Local HF models' : 'Include in auto-failover pool';
+      enCb.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      enCb.addEventListener('change', function (ev) {
+        p.enabled = ev.target.checked;
+        profilesDirty = true;
+        if (!p.enabled && cfg.activeProfileId === p.id) {
+          var nextEn = cfg.profiles.find(function (x) { return x && x.enabled !== false; });
+          if (nextEn) cfg.activeProfileId = nextEn.id;
+        }
+        render();
+      });
+
+      var prio = document.createElement('span');
+      prio.className = 'agy-ai-prio';
+      prio.textContent = '#' + (idx + 1);
+
+      var metaBox = document.createElement('div');
+      metaBox.className = 'agy-ai-prof-meta';
+
+      var nameEl = document.createElement('div');
+      nameEl.className = 'agy-ai-prof-name';
+      nameEl.setAttribute('data-agy-prof-name', p.id);
+      nameEl.textContent = p.name || p.providerId;
+      nameEl.title = p.name || p.providerId || '';
+
+      var provMeta = PROVIDER_META[p.providerId] || { shortName: p.providerId };
+      var subEl = document.createElement('div');
+      subEl.className = 'agy-ai-prof-sub';
+      subEl.textContent = isManagedLocal
+        ? 'Local HF • Managed by Local HF tab'
+        : (provMeta.shortName + ' • ' + maskApiKey(p.apiKey));
+      subEl.title = subEl.textContent;
+
+      metaBox.appendChild(nameEl);
+      metaBox.appendChild(subEl);
+
+      left.appendChild(enCb);
+      left.appendChild(prio);
+      left.appendChild(metaBox);
+
+      var pillSpan = document.createElement('span');
+      pillSpan.className = 'agy-ai-pill ' + pill.cls;
+      pillSpan.textContent = isManagedLocal && pill.cls === 'ready' ? 'Managed Local' : pill.label;
+      if (pill.untilMs > 0) {
+        pillSpan.setAttribute('data-agy-cd-until', String(pill.untilMs));
+        pillSpan.setAttribute('data-agy-cd-prefix', pill.prefix);
+      }
+
+      topRow.appendChild(left);
+      topRow.appendChild(pillSpan);
+      card.appendChild(topRow);
+
+      var right = document.createElement('div');
+      right.className = 'agy-ai-prof-actions';
+
+      if (!isActive && p.enabled !== false) {
+        var setActBtn = document.createElement('button');
+        setActBtn.type = 'button';
+        setActBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        setActBtn.textContent = 'Set Active';
+        if (pill.hardBlocked) {
+          setActBtn.disabled = true;
+          setActBtn.title = 'Key is exhausted or invalid — click Reset Status after topping up';
+        }
+        setActBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          if (pill.hardBlocked) return;
+          cfg.activeProfileId = p.id;
+          if (!isManagedLocal) editingProfileId = p.id;
+          profilesDirty = true;
+          render();
+        });
+        right.appendChild(setActBtn);
+      }
+
+      if (isManagedLocal) {
+        var manageLocalBtn = document.createElement('button');
+        manageLocalBtn.type = 'button';
+        manageLocalBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        manageLocalBtn.setAttribute('data-agy-manage-local-hf', '1');
+        manageLocalBtn.textContent = 'Local HF';
+        manageLocalBtn.title = 'Manage downloaded GGUF models and local engine settings in the Local HF tab';
+        manageLocalBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          activeTab = 'local';
+          statusMsg = '';
+          render();
+        });
+        right.appendChild(manageLocalBtn);
+      } else {
+        var editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          editingProfileId = p.id;
+          showKey = false;
+          showCustomHeaders = false;
+          showProviderPicker = false;
+          modelFilterQuery = '';
+          activeTab = 'edit';
+          render();
+        });
+        right.appendChild(editBtn);
+      }
+
+      if (!isManagedLocal) {
+        var copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        copyBtn.textContent = 'Copy';
+        copyBtn.title = 'Duplicate profile';
+        copyBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var cloned = cloneProfile(p, cfg.profiles);
+          cfg.profiles.push(cloned);
+          editingProfileId = cloned.id;
+          profilesDirty = true;
+          activeTab = 'edit';
+          render();
+        });
+        right.appendChild(copyBtn);
+
+        if (cfg.profiles.length > 1) {
+          var delProfBtn = document.createElement('button');
+          delProfBtn.type = 'button';
+          delProfBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+          delProfBtn.textContent = 'Delete';
+          delProfBtn.title = 'Delete profile';
+          delProfBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            cfg.profiles.splice(idx, 1);
+            profilesDirty = true;
+            if (cfg.activeProfileId === p.id) {
+              var nextEn = cfg.profiles.find(function (x) { return x && x.enabled !== false; }) || cfg.profiles[0];
+              cfg.activeProfileId = nextEn ? nextEn.id : '';
+            }
+            if (editingProfileId === p.id) {
+              editingProfileId = cfg.profiles[0] ? cfg.profiles[0].id : '';
+            }
+            render();
+          });
+          right.appendChild(delProfBtn);
+        }
+      }
+
+      card.appendChild(right);
+
+      if (pill.err) {
+        var errLine = document.createElement('div');
+        errLine.className = 'agy-ai-prof-err';
+        errLine.textContent = pill.err;
+        card.appendChild(errLine);
+      }
+
+      profList.appendChild(card);
+    });
+
+    function attachProfileListDragReorder(listEl) {
+      if (!canReorderProfiles || !listEl) return;
+      var holdTimer = null;
+      var pending = null;
+      var drag = null;
+      var autoScrollRaf = 0;
+      var destroyed = false;
+
+      function isExcludedTarget(target) {
+        var el = target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
+        if (!el || typeof el.closest !== 'function') return false;
+        if (el.closest('[data-agy-prof-grip="1"]')) return false;
+        return Boolean(el.closest('button, input, select, textarea, a, label'));
+      }
+
+      function clearHoldTimer() {
+        if (holdTimer !== null) {
+          clearTimeout(holdTimer);
+          holdTimer = null;
+        }
+      }
+
+      function stopAutoScroll() {
+        if (autoScrollRaf) {
+          if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(autoScrollRaf);
+          } else {
+            clearTimeout(autoScrollRaf);
+          }
+          autoScrollRaf = 0;
+        }
+      }
+
+      function updateLiveOrderVisuals() {
+        if (!drag) return;
+        var cards = drag.cards;
+        var sIdx = drag.startIdx;
+        var tIdx = drag.targetIdx;
+        var step = drag.stepPx;
+        for (var i = 0; i < cards.length; i++) {
+          var item = cards[i];
+          var prioEl = item.prioEl;
+          if (i === sIdx) {
+            if (prioEl) prioEl.textContent = '#' + (tIdx + 1);
+            continue;
+          }
+          var shift = 0;
+          var visualIdx = i;
+          if (tIdx < sIdx && i >= tIdx && i < sIdx) {
+            shift = step;
+            visualIdx = i + 1;
+          } else if (tIdx > sIdx && i > sIdx && i <= tIdx) {
+            shift = -step;
+            visualIdx = i - 1;
+          }
+          item.el.style.transform = shift ? ('translate3d(0, ' + shift.toFixed(1) + 'px, 0)') : '';
+          if (prioEl) prioEl.textContent = '#' + (visualIdx + 1);
+        }
+      }
+
+      function applyDragPosition(clientY) {
+        if (!drag) return;
+        drag.lastClientY = clientY;
+        var scrollTopNow = drag.bodyEl ? (drag.bodyEl.scrollTop || 0) : 0;
+        var rawDy = (clientY - drag.startY) + (scrollTopNow - drag.startScrollTop);
+        var clampedDy = Math.max(drag.minDy, Math.min(drag.maxDy, rawDy));
+        drag.cardEl.style.transform = 'translate3d(0, ' + clampedDy.toFixed(1) + 'px, 0) scale(1.015)';
+
+        var draggedCenterY = drag.cards[drag.startIdx].midY + clampedDy;
+        var nextTarget = drag.startIdx;
+        for (var i = 0; i < drag.cards.length; i++) {
+          if (i < drag.startIdx && draggedCenterY < drag.cards[i].midY) {
+            nextTarget = Math.min(nextTarget, i);
+          } else if (i > drag.startIdx && draggedCenterY > drag.cards[i].midY) {
+            nextTarget = Math.max(nextTarget, i);
+          }
+        }
+        if (nextTarget !== drag.targetIdx) {
+          drag.targetIdx = nextTarget;
+          triggerProfileHaptic('tap');
+          updateLiveOrderVisuals();
+        }
+      }
+
+      function tickAutoScroll() {
+        autoScrollRaf = 0;
+        if (!drag || !drag.bodyEl || destroyed) return;
+        var b = drag.bodyEl;
+        if ((b.scrollHeight || 0) <= (b.clientHeight || 0) + 2) return;
+        var rect = typeof b.getBoundingClientRect === 'function' ? b.getBoundingClientRect() : null;
+        if (!rect || rect.height <= 0) return;
+        var edge = 44;
+        var dyScroll = 0;
+        if (drag.lastClientY < rect.top + edge && b.scrollTop > 0) {
+          dyScroll = -Math.max(2, Math.round(7 * (1 - Math.max(0, drag.lastClientY - rect.top) / edge)));
+        } else if (drag.lastClientY > rect.bottom - edge && b.scrollTop + b.clientHeight < b.scrollHeight) {
+          dyScroll = Math.max(2, Math.round(7 * (1 - Math.max(0, rect.bottom - drag.lastClientY) / edge)));
+        }
+        if (dyScroll !== 0) {
+          b.scrollTop = Math.max(0, Math.min(b.scrollHeight - b.clientHeight, b.scrollTop + dyScroll));
+          applyDragPosition(drag.lastClientY);
+          autoScrollRaf = (typeof requestAnimationFrame === 'function')
+            ? requestAnimationFrame(tickAutoScroll)
+            : setTimeout(tickAutoScroll, 16);
+        }
+      }
+
+      function scheduleAutoScroll() {
+        if (!drag || autoScrollRaf || !drag.bodyEl) return;
+        var b = drag.bodyEl;
+        if ((b.scrollHeight || 0) <= (b.clientHeight || 0) + 2) return;
+        var rect = typeof b.getBoundingClientRect === 'function' ? b.getBoundingClientRect() : null;
+        if (!rect || rect.height <= 0) return;
+        var edge = 44;
+        if ((drag.lastClientY < rect.top + edge && b.scrollTop > 0) ||
+            (drag.lastClientY > rect.bottom - edge && b.scrollTop + b.clientHeight < b.scrollHeight)) {
+          autoScrollRaf = (typeof requestAnimationFrame === 'function')
+            ? requestAnimationFrame(tickAutoScroll)
+            : setTimeout(tickAutoScroll, 16);
+        }
+      }
+
+      function beginActiveDrag() {
+        if (!pending || destroyed) return;
+        var pState = pending;
+        pending = null;
+        holdTimer = null;
+
+        var cardNodes = Array.prototype.slice.call(listEl.querySelectorAll('.agy-ai-profile-card'));
+        if (cardNodes.length < 2) return;
+        var startIdx = cardNodes.indexOf(pState.cardEl);
+        if (startIdx < 0) return;
+
+        var cards = cardNodes.map(function (el, idx2) {
+          var r = typeof el.getBoundingClientRect === 'function'
+            ? el.getBoundingClientRect()
+            : { top: idx2 * 80, height: 74, bottom: idx2 * 80 + 74 };
+          var h = r.height || el.offsetHeight || 74;
+          var top = typeof r.top === 'number' ? r.top : (idx2 * (h + 6));
+          return {
+            el: el,
+            prioEl: el.querySelector('.agy-ai-prio'),
+            top: top,
+            height: h,
+            midY: top + h / 2
+          };
+        });
+
+        var stepPx = cards[startIdx].height + 6;
+        if (cards.length > 1) {
+          var gapSample = startIdx < cards.length - 1
+            ? (cards[startIdx + 1].top - cards[startIdx].top)
+            : (cards[startIdx].top - cards[startIdx - 1].top);
+          if (gapSample > 10) stepPx = gapSample;
+        }
+        var minDy = (cards[0].top - cards[startIdx].top) - 10;
+        var maxDy = (cards[cards.length - 1].top + cards[cards.length - 1].height - (cards[startIdx].top + cards[startIdx].height)) + 10;
+
+        isDraggingProfile = true;
+        listEl.classList.add('is-reordering');
+        listEl.setAttribute('data-agy-no-swipe-dismiss', '1');
+        pState.cardEl.classList.add('dragging');
+
+        drag = {
+          mode: pState.mode,
+          cardEl: pState.cardEl,
+          bodyEl: pState.bodyEl,
+          startY: pState.startY,
+          lastClientY: pState.lastClientY,
+          startScrollTop: pState.bodyEl ? (pState.bodyEl.scrollTop || 0) : 0,
+          startIdx: startIdx,
+          targetIdx: startIdx,
+          cards: cards,
+          stepPx: stepPx,
+          minDy: minDy,
+          maxDy: maxDy
+        };
+
+        triggerProfileHaptic('long_press');
+        applyDragPosition(pState.lastClientY);
+      }
+
+      function finishDrag(cancelled) {
+        clearHoldTimer();
+        pending = null;
+        stopAutoScroll();
+        if (!drag) return;
+
+        var d = drag;
+        drag = null;
+        isDraggingProfile = false;
+        suppressProfileCardClickUntil = Date.now() + 350;
+
+        listEl.classList.remove('is-reordering');
+        listEl.removeAttribute('data-agy-no-swipe-dismiss');
+        d.cardEl.classList.remove('dragging');
+        for (var i = 0; i < d.cards.length; i++) {
+          d.cards[i].el.style.transform = '';
+          if (d.cards[i].prioEl) {
+            d.cards[i].prioEl.textContent = '#' + (i + 1);
+          }
+        }
+
+        if (!cancelled && d.targetIdx !== d.startIdx &&
+            d.startIdx >= 0 && d.startIdx < cfg.profiles.length &&
+            d.targetIdx >= 0 && d.targetIdx < cfg.profiles.length) {
+          var moved = cfg.profiles.splice(d.startIdx, 1)[0];
+          cfg.profiles.splice(d.targetIdx, 0, moved);
+          cfg.profiles.forEach(function (prof, i2) {
+            if (prof) prof.priority = i2;
+          });
+          profilesDirty = true;
+          render();
+        }
+      }
+
+      function startPending(mode, clientX, clientY, target) {
+        if (destroyed || isSaving || drag) return;
+        if (isExcludedTarget(target)) return;
+        var el = target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
+        if (!el || typeof el.closest !== 'function') return;
+        var cardEl = el.closest('.agy-ai-profile-card');
+        if (!cardEl || !listEl.contains(cardEl)) return;
+
+        clearHoldTimer();
+        var fromGrip = Boolean(el.closest('[data-agy-prof-grip="1"]'));
+        var bodyEl = shell.querySelector('.agy-ai-body');
+        pending = {
+          mode: mode,
+          cardEl: cardEl,
+          bodyEl: bodyEl,
+          startX: clientX,
+          startY: clientY,
+          lastClientY: clientY,
+          startScrollTop: bodyEl ? (bodyEl.scrollTop || 0) : 0
+        };
+        var delayMs = mode === 'touch'
+          ? (fromGrip ? 170 : 240)
+          : (fromGrip ? 120 : 180);
+        holdTimer = setTimeout(beginActiveDrag, delayMs);
+      }
+
+      function onPointerMove(mode, clientX, clientY, ev) {
+        if (drag && drag.mode === mode) {
+          if (ev && ev.cancelable) ev.preventDefault();
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          applyDragPosition(clientY);
+          scheduleAutoScroll();
+          return;
+        }
+        if (pending && pending.mode === mode) {
+          pending.lastClientY = clientY;
+          var dx = clientX - pending.startX;
+          var dy = clientY - pending.startY;
+          var scrollMoved = pending.bodyEl
+            ? Math.abs((pending.bodyEl.scrollTop || 0) - pending.startScrollTop) > 2
+            : false;
+          if ((dx * dx + dy * dy) > 64 || scrollMoved) {
+            clearHoldTimer();
+            pending = null;
+          }
+        }
+      }
+
+      function onTouchStart(ev) {
+        if (!ev.touches || ev.touches.length !== 1) {
+          clearHoldTimer();
+          pending = null;
+          return;
+        }
+        startPending('touch', ev.touches[0].clientX, ev.touches[0].clientY, ev.target);
+      }
+
+      function onTouchMove(ev) {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        onPointerMove('touch', ev.touches[0].clientX, ev.touches[0].clientY, ev);
+      }
+
+      function onTouchEnd(ev) {
+        if (drag && drag.mode === 'touch') {
+          if (ev && ev.cancelable) ev.preventDefault();
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          finishDrag(false);
+        } else {
+          clearHoldTimer();
+          pending = null;
+        }
+      }
+
+      function onTouchCancel() {
+        if (drag && drag.mode === 'touch') {
+          finishDrag(true);
+        } else {
+          clearHoldTimer();
+          pending = null;
+        }
+      }
+
+      function onMouseDown(ev) {
+        if (ev.button !== 0) return;
+        startPending('mouse', ev.clientX, ev.clientY, ev.target);
+      }
+
+      function onMouseMove(ev) {
+        onPointerMove('mouse', ev.clientX, ev.clientY, ev);
+      }
+
+      function onMouseUp() {
+        if (drag && drag.mode === 'mouse') {
+          finishDrag(false);
+        } else if (pending && pending.mode === 'mouse') {
+          clearHoldTimer();
+          pending = null;
+        }
+      }
+
+      function onContextMenu(ev) {
+        if (pending || drag) {
+          ev.preventDefault();
+        }
+      }
+
+      listEl.addEventListener('touchstart', onTouchStart, { passive: true });
+      listEl.addEventListener('touchmove', onTouchMove, { passive: false });
+      listEl.addEventListener('touchend', onTouchEnd, { passive: false });
+      listEl.addEventListener('touchcancel', onTouchCancel, { passive: true });
+      listEl.addEventListener('mousedown', onMouseDown);
+      listEl.addEventListener('contextmenu', onContextMenu);
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp);
+
+      activeProfileDragCleanup = function () {
+        if (destroyed) return;
+        destroyed = true;
+        finishDrag(true);
+        if (typeof listEl.removeEventListener === 'function') {
+          listEl.removeEventListener('touchstart', onTouchStart);
+          listEl.removeEventListener('touchmove', onTouchMove);
+          listEl.removeEventListener('touchend', onTouchEnd);
+          listEl.removeEventListener('touchcancel', onTouchCancel);
+          listEl.removeEventListener('mousedown', onMouseDown);
+          listEl.removeEventListener('contextmenu', onContextMenu);
+        }
+        if (typeof document.removeEventListener === 'function') {
+          document.removeEventListener('mousemove', onMouseMove);
+          document.removeEventListener('mouseup', onMouseUp);
+        }
+      };
+    }
+
+    attachProfileListDragReorder(profList);
+
+    profSec.appendChild(profList);
+
+    if (health && Array.isArray(health.recentSwitches) && health.recentSwitches.length > 0) {
+      var latestSw = health.recentSwitches[0];
+      var swLog = document.createElement('div');
+      swLog.className = 'agy-ai-switch-log';
+      swLog.textContent = 'Last Auto-Failover: '
+        + (latestSw.fromName || '?') + ' → ' + (latestSw.toName || '?')
+        + (latestSw.reason ? ' (' + latestSw.reason + ')' : '');
+      profSec.appendChild(swLog);
+    }
+
+    body.appendChild(profSec);
+  }
+
+  function renderEditProfileTab(body) {
+    ensureAtLeastOneProfile();
+    var curProf = getEditedProfile();
+    if (!curProf) return;
+
+    var selectedProv = curProf.providerId || 'gemini';
+    if (!PROVIDER_META[selectedProv]) selectedProv = 'custom';
+    var curMeta = PROVIDER_META[selectedProv] || PROVIDER_META.gemini;
+
+    // Profile Switcher Bar
+    var switcherRow = document.createElement('div');
+    switcherRow.className = 'agy-ai-row';
+
+    var curIdx = cfg.profiles.indexOf(curProf);
+    var profPickBtn = createPickerButton({
+      label: '#' + (curIdx + 1) + ' ' + (curProf.name || curMeta.shortName),
+      badge: curMeta.shortName,
+      badgeCls: 'agy-orch-src-badge',
+      onClick: function () {
+        openOptionSheet({
+          title: 'Switch API Profile',
+          subtitle: 'Select an API profile to edit or configure models',
+          value: curProf.id,
+          groups: [{
+            items: cfg.profiles.filter(Boolean).map(function (p, idx) {
+              var pm = PROVIDER_META[p.providerId] || { shortName: p.providerId };
+              var pPill = getProfilePillInfo(p);
+              return {
+                value: p.id,
+                label: '#' + (idx + 1) + ' ' + (p.name || pm.shortName),
+                sub: pm.shortName + ' • ' + maskApiKey(p.apiKey),
+                badge: pPill.label,
+                badgeCls: 'agy-ai-pill ' + pPill.cls
+              };
+            })
+          }],
+          onSelect: function (val) {
+            editingProfileId = String(val || '');
+            showKey = false;
+            showCustomHeaders = false;
+            showProviderPicker = false;
+            modelFilterQuery = '';
+            statusMsg = '';
+            render();
+          }
+        });
+      }
+    });
+
+    var newProfBtn = document.createElement('button');
+    newProfBtn.type = 'button';
+    newProfBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+    newProfBtn.textContent = '+ New';
+    newProfBtn.addEventListener('click', function () {
+      var np = createProfileFromProvider(selectedProv, cfg.profiles, defaults);
+      cfg.profiles.push(np);
+      editingProfileId = np.id;
+      profilesDirty = true;
+      showKey = false;
+      showCustomHeaders = false;
+      showProviderPicker = true;
+      modelFilterQuery = '';
+      setStatus('ok', 'Created "' + np.name + '".');
+    });
+
+    switcherRow.appendChild(profPickBtn);
+    switcherRow.appendChild(newProfBtn);
+    body.appendChild(switcherRow);
+
+    if (isManagedLocalProfile(curProf)) {
+      var managedSec = document.createElement('div');
+      managedSec.className = 'agy-ai-section';
+      managedSec.setAttribute('data-agy-managed-local-edit-guard', '1');
+      var mLbl = document.createElement('div');
+      mLbl.className = 'agy-ai-label';
+      mLbl.textContent = 'Managed by Local HF Tab';
+      var mHint = document.createElement('div');
+      mHint.className = 'agy-ai-hint';
+      mHint.textContent = 'This profile is automatically synced by the local llama.cpp runtime. Manage models, context window, reasoning budget, and tool limits in the Local HF tab to avoid corrupting local settings.';
+      var mBtnRow = document.createElement('div');
+      mBtnRow.className = 'agy-ai-row';
+      var openLocalBtn = document.createElement('button');
+      openLocalBtn.type = 'button';
+      openLocalBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      openLocalBtn.setAttribute('data-agy-open-local-hf-tab', '1');
+      openLocalBtn.textContent = 'Open Local HF Tab';
+      openLocalBtn.addEventListener('click', function () {
+        activeTab = 'local';
+        statusMsg = '';
+        render();
+      });
+      mBtnRow.appendChild(openLocalBtn);
+      managedSec.appendChild(mLbl);
+      managedSec.appendChild(mHint);
+      managedSec.appendChild(mBtnRow);
+      body.appendChild(managedSec);
+      return;
+    }
+
+    // Credentials & Endpoint Section
+    var keySec = document.createElement('div');
+    keySec.className = 'agy-ai-section';
+
+    var keyLabel = document.createElement('label');
+    keyLabel.className = 'agy-ai-label';
+    keyLabel.textContent = 'Profile Settings — ' + (curProf.name || curMeta.shortName);
+    keySec.appendChild(keyLabel);
+
+    var nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'agy-ai-input';
+    nameInput.placeholder = 'Profile Name (e.g. Gemini Key 1, OpenRouter Backup)';
+    nameInput.value = curProf.name || '';
+    nameInput.addEventListener('input', function (e) {
+      curProf.name = e.target.value;
+      profilesDirty = true;
+      keyLabel.textContent = 'Profile Settings — ' + (curProf.name || curMeta.shortName);
+    });
+    keySec.appendChild(nameInput);
+
+    // Compact Provider Summary + Collapsible Grid
+    var provSummary = document.createElement('div');
+    provSummary.className = 'agy-ai-prof-summary';
+    var provSummaryLeft = document.createElement('div');
+    provSummaryLeft.style.minWidth = '0';
+    provSummaryLeft.style.flex = '1';
+    var provSummaryName = document.createElement('div');
+    provSummaryName.style.fontSize = 'var(--text-sm, 12px)';
+    provSummaryName.style.fontWeight = '600';
+    provSummaryName.textContent = 'Provider: ' + curMeta.shortName + ' (' + curMeta.badge + ')';
+    var provSummaryHelp = document.createElement('div');
+    provSummaryHelp.className = 'agy-ai-hint';
+    provSummaryHelp.textContent = curMeta.helpText;
+    provSummaryLeft.appendChild(provSummaryName);
+    provSummaryLeft.appendChild(provSummaryHelp);
+
+    var provToggleBtn = document.createElement('button');
+    provToggleBtn.type = 'button';
+    provToggleBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    provToggleBtn.textContent = showProviderPicker ? 'Hide Providers' : 'Change Provider';
+    provToggleBtn.addEventListener('click', function () {
+      showProviderPicker = !showProviderPicker;
+      render();
+    });
+    provSummary.appendChild(provSummaryLeft);
+    provSummary.appendChild(provToggleBtn);
+    keySec.appendChild(provSummary);
+
+    if (showProviderPicker) {
+      var provGrid = document.createElement('div');
+      provGrid.className = 'agy-ai-providers-grid';
+
+      PROVIDER_ORDER.forEach(function (pid) {
+        var meta = PROVIDER_META[pid];
+        var pBtn = document.createElement('button');
+        pBtn.type = 'button';
+        pBtn.className = 'agy-ai-prov-btn' + (selectedProv === pid ? ' active' : '');
+        pBtn.addEventListener('click', function () {
+          var oldMeta = PROVIDER_META[curProf.providerId] || { shortName: curProf.providerId };
+          var tmpl = defaults.providers[pid];
+          curProf.providerId = pid;
+          profilesDirty = true;
+          if (tmpl) {
+            curProf.baseUrl = tmpl.baseUrl;
+            curProf.wireProtocol = tmpl.wireProtocol;
+            curProf.models = JSON.parse(JSON.stringify(tmpl.models || []));
+          }
+          if (!curProf.name || curProf.name.indexOf(oldMeta.shortName) === 0) {
+            var sameCount = 0;
+            cfg.profiles.forEach(function (x) {
+              if (x && x !== curProf && x.providerId === pid) sameCount++;
+            });
+            curProf.name = meta.shortName + ' #' + (sameCount + 1);
+          }
+          showProviderPicker = false;
+          modelFilterQuery = '';
+          statusMsg = '';
+          render();
+        });
+
+        var topR = document.createElement('div');
+        topR.className = 'agy-ai-prov-name';
+        var nSpan = document.createElement('span');
+        nSpan.textContent = meta.shortName;
+        topR.appendChild(nSpan);
+        var bSpan = document.createElement('div');
+        bSpan.className = 'agy-ai-prov-badge';
+        bSpan.textContent = meta.badge;
+        pBtn.appendChild(topR);
+        pBtn.appendChild(bSpan);
+        provGrid.appendChild(pBtn);
+      });
+      keySec.appendChild(provGrid);
+    }
+
+    // Quick Endpoint Presets
+    var presets = ENDPOINT_PRESETS[selectedProv];
+    if (Array.isArray(presets) && presets.length > 0) {
+      var presetsRow = document.createElement('div');
+      presetsRow.className = 'agy-ai-presets-row';
+      var presetTitle = document.createElement('span');
+      presetTitle.className = 'agy-ai-hint';
+      presetTitle.style.fontWeight = '600';
+      presetTitle.textContent = 'Presets:';
+      presetsRow.appendChild(presetTitle);
+
+      presets.forEach(function (pr) {
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        var isCur = (curProf.baseUrl || '').replace(/\/+$/, '') === pr.baseUrl.replace(/\/+$/, '')
+          && (curProf.wireProtocol || 'openai') === pr.wireProtocol;
+        chip.className = 'agy-ai-preset-chip' + (isCur ? ' active' : '');
+        chip.textContent = pr.label;
+        chip.addEventListener('click', function () {
+          curProf.baseUrl = pr.baseUrl;
+          curProf.wireProtocol = pr.wireProtocol;
+          profilesDirty = true;
+          render();
+        });
+        presetsRow.appendChild(chip);
+      });
+      keySec.appendChild(presetsRow);
+    }
+
+    // API Key Row
+    var keyRow = document.createElement('div');
+    keyRow.className = 'agy-ai-row';
+
+    var keyInput = document.createElement('input');
+    keyInput.type = showKey ? 'text' : 'password';
+    keyInput.className = 'agy-ai-input';
+    keyInput.placeholder = curMeta.placeholderKey || 'Enter API Key...';
+    keyInput.value = curProf.apiKey || '';
+    keyInput.autocomplete = 'off';
+    keyInput.spellcheck = false;
+    keyInput.addEventListener('input', function (e) {
+      curProf.apiKey = e.target.value;
+      profilesDirty = true;
+    });
+
+    var toggleShowBtn = document.createElement('button');
+    toggleShowBtn.type = 'button';
+    toggleShowBtn.className = 'agy-ai-btn';
+    toggleShowBtn.textContent = showKey ? 'Hide' : 'Show';
+    toggleShowBtn.addEventListener('click', function () {
+      showKey = !showKey;
+      render();
+    });
+
+    var clearKeyBtn = document.createElement('button');
+    clearKeyBtn.type = 'button';
+    clearKeyBtn.className = 'agy-ai-btn';
+    clearKeyBtn.textContent = 'Clear';
+    clearKeyBtn.addEventListener('click', function () {
+      curProf.apiKey = '';
+      profilesDirty = true;
+      render();
+    });
+
+    keyRow.appendChild(keyInput);
+    keyRow.appendChild(toggleShowBtn);
+    if (curProf.apiKey) {
+      keyRow.appendChild(clearKeyBtn);
+    }
+    keySec.appendChild(keyRow);
+
+    // Endpoint URL & Wire Protocol
+    var urlRow = document.createElement('div');
+    urlRow.className = 'agy-ai-row';
+
+    var urlInput = document.createElement('input');
+    urlInput.type = 'text';
+    urlInput.className = 'agy-ai-input';
+    urlInput.placeholder = 'Base URL (https://...)';
+    urlInput.value = curProf.baseUrl || '';
+
+    var activeProto = curProf.wireProtocol || 'openai';
+    if (activeProto !== 'genai' && activeProto !== 'anthropic') activeProto = 'openai';
+
+    var endpointPreview = document.createElement('div');
+    endpointPreview.className = 'agy-ai-endpoint-preview';
+    function updateEndpointPreview() {
+      endpointPreview.textContent = 'Target Endpoint: ' + resolveEndpointPreviewUrl(
+        selectedProv,
+        curProf.baseUrl,
+        curProf.wireProtocol
+      );
+    }
+    updateEndpointPreview();
+
+    urlInput.addEventListener('input', function (e) {
+      curProf.baseUrl = e.target.value;
+      profilesDirty = true;
+      updateEndpointPreview();
+    });
+
+    var protoSeg = document.createElement('div');
+    protoSeg.className = 'agy-proto-seg';
+    [
+      { v: 'openai', name: 'OpenAI', path: '/v1/chat' },
+      { v: 'anthropic', name: 'Anthropic', path: '/v1/messages' },
+      { v: 'genai', name: 'Gemini', path: '/v1beta' }
+    ].forEach(function (po) {
+      var optBtn = document.createElement('button');
+      optBtn.type = 'button';
+      optBtn.className = 'agy-proto-opt' + (activeProto === po.v ? ' active' : '');
+      var nEl = document.createElement('span');
+      nEl.className = 'agy-proto-name';
+      nEl.textContent = po.name;
+      var pEl = document.createElement('span');
+      pEl.className = 'agy-proto-path';
+      pEl.textContent = po.path;
+      optBtn.appendChild(nEl);
+      optBtn.appendChild(pEl);
+      optBtn.addEventListener('click', function () {
+        if (curProf.wireProtocol === po.v) return;
+        curProf.wireProtocol = po.v;
+        profilesDirty = true;
+        updateEndpointPreview();
+        render();
+      });
+      protoSeg.appendChild(optBtn);
+    });
+
+    var testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'agy-ai-btn';
+    testBtn.disabled = isFetching || isTestingAll;
+    testBtn.textContent = isFetching ? 'Testing...' : 'Test Key & Fetch Models';
+    testBtn.addEventListener('click', function () {
+      if (isFetching) return;
+      isFetching = true;
+      setStatus('', '');
+      testAiProfileAsyncViaBridge(
+        curProf.id,
+        selectedProv,
+        curProf.baseUrl,
+        curProf.apiKey,
+        curProf.wireProtocol
+      ).then(function (res) {
+        isFetching = false;
+        health = getAiProfileHealthFromBridge();
+        if (res && res.ok) {
+          var added = applyTestResultToProfile(curProf, res);
+          var fetchedCount = Array.isArray(res.models) ? res.models.length : 0;
+          if (res.verifiedViaProbe) {
+            setStatus('ok', 'Endpoint & API Key verified via live probe! (' + (curProf.models || []).length + ' model(s) ready).');
+          } else {
+            setStatus('ok', 'API Key verified! Found ' + fetchedCount + ' model(s) (' + added + ' new added).');
+          }
+        } else {
+          setStatus('err', 'Failed to verify endpoint: ' + (res && res.error ? res.error : 'Please verify your API Key and Base URL'));
+        }
+      });
+    });
+
+    urlRow.appendChild(urlInput);
+    urlRow.appendChild(testBtn);
+    keySec.appendChild(urlRow);
+    keySec.appendChild(protoSeg);
+    keySec.appendChild(endpointPreview);
+
+    // Custom HTTP Headers
+    var headersToggleRow = document.createElement('div');
+    headersToggleRow.className = 'agy-ai-row';
+    headersToggleRow.style.justifyContent = 'space-between';
+
+    var hdrCount = curProf.customHeaders ? Object.keys(curProf.customHeaders).length : 0;
+    var headersBtn = document.createElement('button');
+    headersBtn.type = 'button';
+    headersBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    headersBtn.textContent = (showCustomHeaders ? '▾ Hide Custom Headers' : '▸ Custom HTTP Headers')
+      + (hdrCount > 0 ? ' (' + hdrCount + ' active)' : ' (Optional)');
+    headersBtn.addEventListener('click', function () {
+      showCustomHeaders = !showCustomHeaders;
+      render();
+    });
+    headersToggleRow.appendChild(headersBtn);
+    keySec.appendChild(headersToggleRow);
+
+    if (showCustomHeaders) {
+      var headersArea = document.createElement('textarea');
+      headersArea.className = 'agy-ai-textarea';
+      headersArea.placeholder = 'Optional custom HTTP headers (one per line "Header-Name: value" or JSON):\nanthropic-beta: output-128k-2025-02-19\nX-Custom-Proxy-Token: secret';
+      headersArea.value = formatCustomHeadersText(curProf.customHeaders);
+      headersArea.spellcheck = false;
+      headersArea.addEventListener('input', function (e) {
+        curProf.customHeaders = parseCustomHeadersText(e.target.value);
+        profilesDirty = true;
+      });
+      keySec.appendChild(headersArea);
+    }
+
+    body.appendChild(keySec);
+
+    // Models Catalog Section
+    var modSec = document.createElement('div');
+    modSec.className = 'agy-ai-section';
+
+    var modHeaderRow = document.createElement('div');
+    modHeaderRow.className = 'agy-ai-row';
+    modHeaderRow.style.justifyContent = 'space-between';
+
+    var modLabel = document.createElement('label');
+    modLabel.className = 'agy-ai-label';
+    modLabel.style.margin = '0';
+    modLabel.style.flex = '1 1 150px';
+    var allModels = curProf.models || [];
+    var activeCount = allModels.filter(function (m) { return m && m.enabled !== false; }).length;
+    modLabel.textContent = 'AI Models (' + activeCount + ' / ' + allModels.length + ' enabled)';
+
+    var headerActions = document.createElement('div');
+    headerActions.className = 'agy-ai-row';
+    headerActions.style.width = 'auto';
+
+    if (allModels.length > 2) {
+      var toggleAllBtn = document.createElement('button');
+      toggleAllBtn.type = 'button';
+      toggleAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      var allEnabled = activeCount === allModels.length;
+      toggleAllBtn.textContent = allEnabled ? 'Disable All' : 'Enable All';
+      toggleAllBtn.addEventListener('click', function () {
+        var nextState = !allEnabled;
+        (curProf.models || []).forEach(function (m) {
+          if (m) m.enabled = nextState;
+        });
+        profilesDirty = true;
+        render();
+      });
+      headerActions.appendChild(toggleAllBtn);
+    }
+
+    var resetDefaultBtn = document.createElement('button');
+    resetDefaultBtn.type = 'button';
+    resetDefaultBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    resetDefaultBtn.textContent = 'Reset Defaults';
+    resetDefaultBtn.addEventListener('click', function () {
+      if (defaults.providers[selectedProv]) {
+        curProf.models = JSON.parse(JSON.stringify(defaults.providers[selectedProv].models));
+        curProf.baseUrl = defaults.providers[selectedProv].baseUrl;
+        curProf.wireProtocol = defaults.providers[selectedProv].wireProtocol;
+        curProf.customHeaders = {};
+        profilesDirty = true;
+        render();
+      }
+    });
+    headerActions.appendChild(resetDefaultBtn);
+
+    modHeaderRow.appendChild(modLabel);
+    modHeaderRow.appendChild(headerActions);
+    modSec.appendChild(modHeaderRow);
+
+    if (allModels.length > 5) {
+      var filterInput = document.createElement('input');
+      filterInput.type = 'text';
+      filterInput.className = 'agy-ai-input agy-ai-filter-input';
+      filterInput.placeholder = 'Filter models by name or ID...';
+      filterInput.value = modelFilterQuery;
+      filterInput.setAttribute('data-agy-model-filter', '1');
+      filterInput.addEventListener('input', function (e) {
+        modelFilterQuery = e.target.value || '';
+        render();
+        var refocused = shell.querySelector('[data-agy-model-filter]');
+        if (refocused) {
+          refocused.focus();
+          try { refocused.setSelectionRange(modelFilterQuery.length, modelFilterQuery.length); } catch (_) {}
+        }
+      });
+      modSec.appendChild(filterInput);
+    }
+
+    var modList = document.createElement('div');
+    modList.className = 'agy-ai-models-list';
+
+    var qLower = (modelFilterQuery || '').trim().toLowerCase();
+    allModels.forEach(function (m, idx) {
+      if (!m) return;
+      if (qLower) {
+        var hay = ((m.displayName || '') + ' ' + (m.modelId || '')).toLowerCase();
+        if (hay.indexOf(qLower) === -1) return;
+      }
+      var item = document.createElement('div');
+      item.className = 'agy-ai-model-item';
+
+      var left = document.createElement('div');
+      left.className = 'agy-ai-model-left';
+
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = m.enabled !== false;
+      cb.addEventListener('change', function (e) {
+        m.enabled = e.target.checked;
+        profilesDirty = true;
+        render();
+      });
+
+      var info = document.createElement('div');
+      info.className = 'agy-ai-model-info';
+      var mName = document.createElement('div');
+      mName.className = 'agy-ai-model-name';
+      mName.textContent = m.displayName || m.modelId;
+      mName.title = m.displayName || m.modelId || '';
+      var mId = document.createElement('div');
+      mId.className = 'agy-ai-model-id';
+      var ctxLabel = formatTokenCount(m.maxTokens);
+      var effortsText = (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0)
+        ? ('Efforts: ' + m.supportedEfforts.map(formatEffortLabelJs).join(', '))
+        : '';
+      var mIdTxt = document.createElement('bdi');
+      mIdTxt.className = 'agy-ai-model-id-txt';
+      mIdTxt.textContent = m.modelId || '';
+      mId.appendChild(mIdTxt);
+      mId.title = m.modelId || '';
+      info.appendChild(mName);
+      info.appendChild(mId);
+      var mMeta = document.createElement('div');
+      mMeta.className = 'agy-ai-model-meta';
+      var mMetaText = [ctxLabel, effortsText].filter(Boolean).join(' • ');
+      mMeta.textContent = mMetaText;
+      mMeta.title = mMetaText;
+      info.appendChild(mMeta);
+
+      var ctxEditor = document.createElement('div');
+      ctxEditor.className = 'agy-ai-ctx-editor';
+      var ctxLbl = document.createElement('span');
+      ctxLbl.className = 'agy-ai-ctx-label';
+      ctxLbl.textContent = 'Max ctx';
+      var ctxInput = document.createElement('input');
+      ctxInput.type = 'text';
+      ctxInput.inputMode = 'numeric';
+      ctxInput.className = 'agy-ai-ctx-input';
+      ctxInput.placeholder = 'e.g. 128000';
+      ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
+      var updateCtxHint = function (val) {
+        var eff = val > 40000 ? (val - 40000) : 0;
+        ctxInput.title = 'Manual maxTokens / context window (effective limit = maxTokens - 40000' +
+          (eff > 0 ? ': ' + eff : '') + ')';
+      };
+      updateCtxHint(m.maxTokens);
+      ctxInput.addEventListener('input', function (e) {
+        var rawVal = e.target.value;
+        var parsed = parseMaxCtxInput(rawVal);
+        if (parsed > 0) {
+          if (m.maxTokens !== parsed) {
+            m.maxTokens = parsed;
+            profilesDirty = true;
+          }
+          ctxInput.className = 'agy-ai-ctx-input';
+          updateCtxHint(parsed);
+          var liveMeta = [formatTokenCount(m.maxTokens), effortsText].filter(Boolean).join(' • ');
+          mMeta.textContent = liveMeta;
+          mMeta.title = liveMeta;
+        } else {
+          ctxInput.className = 'agy-ai-ctx-input invalid';
+        }
+      });
+      var restoreCtxInput = function () {
+        var cur = parseMaxCtxInput(ctxInput.value);
+        if (!cur) {
+          ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
+          ctxInput.className = 'agy-ai-ctx-input';
+          updateCtxHint(m.maxTokens);
+        }
+      };
+      ctxInput.addEventListener('blur', restoreCtxInput);
+      ctxInput.addEventListener('change', restoreCtxInput);
+      ctxEditor.appendChild(ctxLbl);
+      ctxEditor.appendChild(ctxInput);
+      info.appendChild(ctxEditor);
+
+      left.appendChild(cb);
+      left.appendChild(info);
+
+      var right = document.createElement('div');
+      right.className = 'agy-ai-row';
+      right.style.flexWrap = 'nowrap';
+      right.style.width = 'auto';
+
+      var thinkTag = document.createElement('span');
+      thinkTag.className = 'agy-ai-tag' + (m.supportsThinking ? '' : ' off');
+      thinkTag.textContent = 'Thinking';
+      thinkTag.title = 'Click to toggle Thinking/Reasoning support for this model';
+      thinkTag.addEventListener('click', function () {
+        m.supportsThinking = !m.supportsThinking;
+        profilesDirty = true;
+        render();
+      });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      delBtn.textContent = 'Remove';
+      delBtn.addEventListener('click', function () {
+        curProf.models.splice(idx, 1);
+        profilesDirty = true;
+        render();
+      });
+
+      right.appendChild(thinkTag);
+      right.appendChild(delBtn);
+
+      item.appendChild(left);
+      item.appendChild(right);
+      modList.appendChild(item);
+    });
+    modSec.appendChild(modList);
+
+    var addRow = document.createElement('div');
+    addRow.className = 'agy-ai-row';
+    addRow.style.marginTop = '4px';
+
+    var newIdInput = document.createElement('input');
+    newIdInput.type = 'text';
+    newIdInput.className = 'agy-ai-input';
+    newIdInput.placeholder = (curProf.wireProtocol === 'anthropic' || selectedProv === 'anthropic' || selectedProv === 'custom_anthropic')
+      ? 'New Model ID (e.g. claude-sonnet-4-5-20250929 / glm-4.5)'
+      : 'New Model ID (e.g. gpt-4.1-nano / gemini-2.5-pro)';
+
+    var newNameInput = document.createElement('input');
+    newNameInput.type = 'text';
+    newNameInput.className = 'agy-ai-input';
+    newNameInput.placeholder = 'Display Name (optional)';
+
+    var addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'agy-ai-btn';
+    addBtn.textContent = '+ Add Model';
+    addBtn.addEventListener('click', function () {
+      var idVal = (newIdInput.value || '').trim();
+      if (!idVal) {
+        setStatus('err', 'Please enter a Model ID first.');
+        return;
+      }
+      var nameVal = (newNameInput.value || '').trim() || idVal;
+      var isThink = idVal.indexOf('2.5') !== -1 || idVal.indexOf('o1') !== -1
+        || idVal.indexOf('o3') !== -1 || idVal.indexOf('o4') !== -1
+        || idVal.indexOf('reasoner') !== -1 || idVal.indexOf('r1') !== -1
+        || idVal.indexOf('thinking') !== -1 || idVal.indexOf('claude-3-7') !== -1
+        || idVal.indexOf('claude-sonnet-4') !== -1 || idVal.indexOf('claude-opus-4') !== -1
+        || idVal.indexOf('claude-4') !== -1;
+      var isClaude = idVal.indexOf('claude') !== -1 || curProf.wireProtocol === 'anthropic';
+      curProf.models = curProf.models || [];
+      curProf.models.unshift({
+        modelId: idVal,
+        displayName: nameVal,
+        supportsThinking: isThink,
+        enabled: true,
+        maxTokens: isClaude ? 200000 : 128000,
+        maxOutputTokens: isClaude ? 64000 : 16384
+      });
+      profilesDirty = true;
+      setStatus('ok', 'Model "' + nameVal + '" added to list.');
+    });
+
+    addRow.appendChild(newIdInput);
+    addRow.appendChild(newNameInput);
+    addRow.appendChild(addBtn);
+    modSec.appendChild(addRow);
+
+    body.appendChild(modSec);
+  }
+
+  function extractOrchFamilyMeta(o) {
+    if (!o) return { groupKey: '', baseName: '', effortKey: '', effortLabel: '', defaultEffort: '' };
+    var efKey = String(o.effort || '').toLowerCase();
+    var efLabel = o.effortLabel ? formatEffortLabelJs(o.effortLabel) : formatEffortLabelJs(efKey);
+    var base = o.baseName || '';
+    var gk = o.groupKey || '';
+    if (!efLabel && o.label) {
+      var m = /^(.*?)\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|Extra|XHigh|Max)(?:\s+thinking)?\)\s*$/i.exec(o.label);
+      if (m) {
+        base = m[1].trim();
+        var rawE = m[2].toLowerCase().replace(/\s+/g, '');
+        efKey = rawE === 'extra' || rawE === 'extrahigh' ? 'xhigh' : (rawE === 'off' ? 'none' : rawE);
+        efLabel = formatEffortLabelJs(efKey);
+      }
+    }
+    if (!base) base = o.label || o.modelId || String(o.value);
+    if (!gk && efLabel) gk = (o.isByok ? 'byok:' : 'g:') + base;
+    return {
+      groupKey: gk,
+      baseName: base,
+      effortKey: efKey,
+      effortLabel: efLabel,
+      defaultEffort: String(o.defaultEffort || '').toLowerCase()
+    };
+  }
+
+  function getOrchSelectedLabel(selectedVal, list, defaultOpt) {
+    var chosen = (selectedVal && selectedVal !== 0)
+      ? list.find(function (o) { return o && o.value === selectedVal; })
+      : null;
+    if (chosen) {
+      var meta = extractOrchFamilyMeta(chosen);
+      return meta.effortLabel ? (meta.baseName + ' (' + meta.effortLabel + ')') : chosen.label;
+    }
+    if (defaultOpt) {
+      var dMeta = extractOrchFamilyMeta(defaultOpt);
+      var dText = dMeta.effortLabel ? (dMeta.baseName + ' (' + dMeta.effortLabel + ')') : (defaultOpt.label || 'Auto');
+      return 'Default (Auto — ' + dText + ')';
+    }
+    return 'Default (Auto)';
+  }
+
+  function groupOrchOptionsToSheetItems(optList, badgeText, badgeCls) {
+    var EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    var out = [];
+    var famByKey = {};
+    optList.forEach(function (o) {
+      if (!o) return;
+      var meta = extractOrchFamilyMeta(o);
+      if (!meta.groupKey || !meta.effortLabel) {
+        out.push({ kind: 'single', opt: o, meta: meta });
+        return;
+      }
+      var fam = famByKey[meta.groupKey];
+      if (!fam) {
+        fam = {
+          kind: 'family',
+          groupKey: meta.groupKey,
+          baseName: meta.baseName,
+          defaultEffort: meta.defaultEffort,
+          entries: []
+        };
+        famByKey[meta.groupKey] = fam;
+        out.push(fam);
+      }
+      fam.entries.push({ opt: o, meta: meta });
+    });
+
+    return out.map(function (node) {
+      if (node.kind === 'single' || node.entries.length < 2) {
+        var entry = node.kind === 'single' ? node : node.entries[0];
+        return {
+          value: entry.opt.value,
+          label: entry.opt.label,
+          badge: badgeText,
+          badgeCls: badgeCls
+        };
+      }
+      var sorted = node.entries.slice().sort(function (a, b) {
+        var ia = EFFORT_ORDER.indexOf(a.meta.effortKey);
+        var ib = EFFORT_ORDER.indexOf(b.meta.effortKey);
+        if (ia === -1) ia = 99;
+        if (ib === -1) ib = 99;
+        return ia - ib;
+      });
+      var defLabel = formatEffortLabelJs(node.defaultEffort);
+      return {
+        value: sorted[0].opt.value,
+        label: node.baseName,
+        childTitle: node.baseName,
+        effortHint: defLabel || sorted[0].meta.effortLabel,
+        badge: badgeText,
+        badgeCls: badgeCls,
+        children: sorted.map(function (e) {
+          var isDef = node.defaultEffort && e.meta.effortKey === node.defaultEffort;
+          return {
+            value: e.opt.value,
+            label: e.meta.effortLabel,
+            sub: isDef ? 'Default' : ''
+          };
+        })
+      };
+    });
+  }
+
+  function openOrchModelSheet(title, subtitle, list, selectedVal, defaultOpt, onSelectVal) {
+    var gList = list.filter(function (o) { return o && !o.isByok; });
+    var bList = list.filter(function (o) { return o && o.isByok; });
+    var defMeta = defaultOpt ? extractOrchFamilyMeta(defaultOpt) : null;
+    var defText = defaultOpt
+      ? ('Default (Auto — ' + (defMeta && defMeta.effortLabel ? (defMeta.baseName + ' (' + defMeta.effortLabel + ')') : defaultOpt.label) + ')')
+      : 'Default (Auto)';
+    var sheetGroups = [{
+      label: 'Default',
+      items: [{
+        value: 0,
+        label: defText,
+        sub: 'Automatically select Paragrav recommended model'
+      }]
+    }];
+    if (gList.length > 0) {
+      sheetGroups.push({
+        label: 'Google Account',
+        items: groupOrchOptionsToSheetItems(gList, 'Google', 'agy-orch-src-badge google')
+      });
+    }
+    if (bList.length > 0) {
+      sheetGroups.push({
+        label: 'Custom API Key',
+        items: groupOrchOptionsToSheetItems(bList, 'API Key', 'agy-orch-src-badge byok')
+      });
+    }
+    var hasExact = selectedVal && list.some(function (o) { return o && o.value === selectedVal; });
+    openOptionSheet({
+      title: title,
+      subtitle: subtitle,
+      value: hasExact ? selectedVal : 0,
+      searchable: true,
+      searchPlaceholder: 'Search Google or API Key models...',
+      groups: sheetGroups,
+      onSelect: function (val) {
+        onSelectVal(Number(val || 0));
+      }
+    });
+  }
+
+  function getOrchSourceBadge(val, list, fallbackOpt) {
+    var chosen = (val && val !== 0)
+      ? list.find(function (o) { return o && o.value === val; })
+      : fallbackOpt;
+    if (!chosen) return { text: 'Auto', cls: '' };
+    return chosen.isByok
+      ? { text: 'Custom API Key', cls: 'byok' }
+      : { text: 'Google Account', cls: 'google' };
+  }
+
+  function renderOrchestratorTab(body) {
+    var bridge = window.__agOrchestratorBridge;
+    var oState = (bridge && typeof bridge.getState === 'function') ? bridge.getState() : null;
+
+    if (!oState || !oState.available || (!oState.planners.length && !oState.executors.length)) {
+      var emptyCard = document.createElement('div');
+      emptyCard.className = 'agy-orch-card';
+
+      var emptyTitle = document.createElement('div');
+      emptyTitle.style.fontWeight = '600';
+      emptyTitle.style.fontSize = 'var(--text-sm, 12px)';
+      emptyTitle.textContent = 'Hybrid Orchestrator Setup';
+
+      var emptyHint = document.createElement('div');
+      emptyHint.className = 'agy-ai-hint';
+      emptyHint.textContent = !oState
+        ? 'Open a chat conversation composer first so Orchestrator model options can be loaded from Paragrav.'
+        : 'Enable Coexist with Google Account (or sign into Google + add an active API key profile) and tap Save & Apply so Orchestrator models appear.';
+
+      var goBtnRow = document.createElement('div');
+      goBtnRow.className = 'agy-ai-row';
+      var goProfBtn = document.createElement('button');
+      goProfBtn.type = 'button';
+      goProfBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      goProfBtn.textContent = 'Go to Profiles';
+      goProfBtn.addEventListener('click', function () {
+        activeTab = 'profiles';
+        render();
+      });
+      goBtnRow.appendChild(goProfBtn);
+
+      emptyCard.appendChild(emptyTitle);
+      emptyCard.appendChild(emptyHint);
+      emptyCard.appendChild(goBtnRow);
+      body.appendChild(emptyCard);
+      return;
+    }
+
+    var hybridEnabled = !!oState.hybridEnabled;
+    var savedHyb = oState.savedHybrid || null;
+
+    function isValidOrchVal(val, list) {
+      return !val || val === 0 || list.some(function (o) { return o && o.value === val; });
+    }
+
+    if (!orchDraft.initialized) {
+      var seedP = hybridEnabled
+        ? Number(oState.plannerValue || 0)
+        : Number((savedHyb && savedHyb.plannerValue) || 0);
+      var seedE = hybridEnabled
+        ? Number(oState.executorValue || 0)
+        : Number((savedHyb && savedHyb.executorValue) || 0);
+      orchDraft.plannerVal = isValidOrchVal(seedP, oState.planners) ? seedP : 0;
+      orchDraft.executorVal = isValidOrchVal(seedE, oState.executors) ? seedE : 0;
+      orchDraft.initialized = true;
+    }
+
+    function pickPreferredOrchOption(list, wantByok) {
+      var cand = list.filter(function (o) { return o && (!!o.isByok === wantByok); });
+      if (cand.length === 0) return null;
+      var byEffort = function (o) { return !o.effort || o.effort === 'none'; };
+      if (!wantByok) {
+        return cand.find(function (o) { return o.effort && o.defaultEffort && o.effort === o.defaultEffort; })
+          || cand.find(function (o) { return o.effort === 'high'; })
+          || cand.find(function (o) { return o.effort === 'medium'; })
+          || cand.find(function (o) { return o.effort && o.effort !== 'none'; })
+          || cand[0];
+      }
+      // BYOK: prefer the model actually in use, then a plain entry with no effort
+      // variant, and only then effort variants (which would otherwise win just for
+      // declaring a defaultEffort and silently replace the user's chosen model).
+      var selectedId = oState.selectedModelId || '';
+      var sel = selectedId
+        ? cand.find(function (o) { return o.modelId === selectedId; })
+        : null;
+      if (sel) return sel;
+      return cand.find(byEffort)
+        || cand.find(function (o) { return o.effort && o.defaultEffort && o.effort === o.defaultEffort; })
+        || cand.find(function (o) { return o.effort === 'high'; })
+        || cand.find(function (o) { return o.effort === 'medium'; })
+        || cand[0];
+    }
+
+    var firstGooglePlanner = pickPreferredOrchOption(oState.planners, false);
+    var firstByokExecutor = pickPreferredOrchOption(oState.executors, true);
+    var firstByokPlanner = pickPreferredOrchOption(oState.planners, true);
+    var firstGoogleExecutor = pickPreferredOrchOption(oState.executors, false);
+
+    function resolveEnablePair() {
+      var dp = isValidOrchVal(orchDraft.plannerVal, oState.planners) ? Number(orchDraft.plannerVal || 0) : 0;
+      var de = isValidOrchVal(orchDraft.executorVal, oState.executors) ? Number(orchDraft.executorVal || 0) : 0;
+      if (dp !== 0 || de !== 0) return { pv: dp, ev: de };
+      if (savedHyb) {
+        var sp = Number(savedHyb.plannerValue || 0);
+        var se = Number(savedHyb.executorValue || 0);
+        sp = isValidOrchVal(sp, oState.planners) ? sp : 0;
+        se = isValidOrchVal(se, oState.executors) ? se : 0;
+        if (sp !== 0 || se !== 0) return { pv: sp, ev: se };
+      }
+      return { pv: 0, ev: firstByokExecutor ? firstByokExecutor.value : 0 };
+    }
+
+    function toggleHybrid(enable) {
+      if (isApplyingOrch || typeof bridge.setHybridEnabled !== 'function') return;
+      isApplyingOrch = true;
+      render();
+      var pair = enable ? resolveEnablePair() : null;
+      var op = enable ? bridge.setHybridEnabled(true, pair.pv, pair.ev) : bridge.setHybridEnabled(false);
+      Promise.resolve(op).then(function (ok) {
+        isApplyingOrch = false;
+        if (!ok) {
+          setStatus('err', 'Unable to update Hybrid Orchestrator preference. Try opening a chat first.');
+          return;
+        }
+        if (enable && pair) {
+          orchDraft.plannerVal = pair.pv;
+          orchDraft.executorVal = pair.ev;
+          setStatus('ok', 'Hybrid Orchestrator enabled and selected in chat.');
+        } else {
+          setStatus('ok', 'Hybrid Orchestrator turned OFF. Standard Google Orchestrator is now used.');
+        }
+      }, function (err) {
+        isApplyingOrch = false;
+        setStatus('err', String(err && err.message ? err.message : err));
+      });
+    }
+
+    // Master ON / OFF Toggle Card
+    var toggleSec = document.createElement('div');
+    toggleSec.className = 'agy-ai-section';
+    var toggleRow = document.createElement('div');
+    toggleRow.className = 'agy-ai-row';
+    toggleRow.style.justifyContent = 'space-between';
+
+    var toggleInfo = document.createElement('div');
+    toggleInfo.style.flex = '1 1 180px';
+    toggleInfo.style.minWidth = '0';
+    var toggleTitle = document.createElement('div');
+    toggleTitle.style.fontWeight = '600';
+    toggleTitle.style.fontSize = 'var(--text-sm, 12px)';
+    toggleTitle.textContent = 'Hybrid Orchestrator';
+    var toggleHint = document.createElement('div');
+    toggleHint.className = 'agy-ai-hint';
+    toggleHint.textContent = hybridEnabled
+      ? 'Pairs a Planner and Executor across Google Account and Custom API Key pools.'
+      : 'Disabled — standard Google Orchestrator / single-model selection is active.';
+    toggleInfo.appendChild(toggleTitle);
+    toggleInfo.appendChild(toggleHint);
+
+    var toggleRight = document.createElement('div');
+    toggleRight.className = 'agy-ai-row';
+    toggleRight.style.width = 'auto';
+
+    var statePill = document.createElement('span');
+    statePill.className = 'agy-ai-pill ' + (!hybridEnabled ? 'off' : (oState.isOrchestratorSelected ? 'active' : 'ok'));
+    statePill.textContent = !hybridEnabled ? 'OFF' : (oState.isOrchestratorSelected ? 'HYBRID ACTIVE' : 'HYBRID ON');
+
+    var hybCheckLabel = document.createElement('label');
+    hybCheckLabel.className = 'agy-ai-check-label';
+    var hybCheck = document.createElement('input');
+    hybCheck.type = 'checkbox';
+    hybCheck.checked = hybridEnabled;
+    hybCheck.disabled = isApplyingOrch;
+    hybCheck.addEventListener('change', function (e) {
+      toggleHybrid(!!e.target.checked);
+    });
+    var hybSpan = document.createElement('span');
+    hybSpan.textContent = hybridEnabled ? 'ON' : 'OFF';
+    hybCheckLabel.appendChild(hybCheck);
+    hybCheckLabel.appendChild(hybSpan);
+
+    toggleRight.appendChild(statePill);
+    toggleRight.appendChild(hybCheckLabel);
+    toggleRow.appendChild(toggleInfo);
+    toggleRow.appendChild(toggleRight);
+    toggleSec.appendChild(toggleRow);
+    body.appendChild(toggleSec);
+
+    if (!hybridEnabled) {
+      var offCard = document.createElement('div');
+      offCard.className = 'agy-orch-disabled-note';
+      var offText = document.createElement('div');
+      offText.className = 'agy-ai-hint';
+      offText.style.fontSize = 'var(--text-sm, 12px)';
+      offText.textContent = 'Hybrid Orchestrator is OFF. Custom API Key models are hidden from the Orchestrator menu and native Google Orchestrator defaults are used.';
+      offCard.appendChild(offText);
+
+      if (savedHyb && ((savedHyb.plannerValue && savedHyb.plannerValue !== 0) || (savedHyb.executorValue && savedHyb.executorValue !== 0))) {
+        var spVal = Number(savedHyb.plannerValue || 0);
+        var seVal = Number(savedHyb.executorValue || 0);
+        var spText = getOrchSelectedLabel(spVal, oState.planners, oState.effectivePlanner);
+        var seText = getOrchSelectedLabel(seVal, oState.executors, oState.effectiveExecutor);
+        var savedHint = document.createElement('div');
+        savedHint.className = 'agy-ai-hint';
+        savedHint.textContent = 'Saved pair: ' + spText + ' → ' + seText;
+        offCard.appendChild(savedHint);
+      }
+
+      var offBtnRow = document.createElement('div');
+      offBtnRow.className = 'agy-ai-row';
+      var enableBtn = document.createElement('button');
+      enableBtn.type = 'button';
+      enableBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      enableBtn.disabled = isApplyingOrch;
+      enableBtn.textContent = isApplyingOrch ? 'Enabling...' : 'Enable Hybrid Orchestrator';
+      enableBtn.addEventListener('click', function () {
+        toggleHybrid(true);
+      });
+      offBtnRow.appendChild(enableBtn);
+      offCard.appendChild(offBtnRow);
+      body.appendChild(offCard);
+      return;
+    }
+
+    if (!oState.isOrchestratorSelected) {
+      var notChatBar = document.createElement('div');
+      notChatBar.className = 'agy-orch-not-chat';
+      var notChatTxt = document.createElement('span');
+      notChatTxt.style.flex = '1 1 180px';
+      notChatTxt.textContent = 'Hybrid Orchestrator is ON, but chat is currently using "' + (oState.selectedModelLabel || 'another model') + '".';
+      var useChatBtn = document.createElement('button');
+      useChatBtn.type = 'button';
+      useChatBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+      useChatBtn.textContent = 'Use Hybrid in Chat';
+      useChatBtn.addEventListener('click', function () {
+        if (typeof bridge.selectOrchestrator === 'function' && bridge.selectOrchestrator()) {
+          setStatus('ok', 'Switched active chat model to Hybrid Orchestrator.');
+        } else {
+          setStatus('err', 'Unable to switch chat model.');
+        }
+      });
+      notChatBar.appendChild(notChatTxt);
+      notChatBar.appendChild(useChatBtn);
+      body.appendChild(notChatBar);
+    }
+
+    var card = document.createElement('div');
+    card.className = 'agy-orch-card';
+
+    // Active Pair Summary Box showing both Planner & Executor unambiguously
+    var sumBox = document.createElement('div');
+    sumBox.className = 'agy-orch-summary';
+    function appendSummaryRow(roleName, effOpt) {
+      var sRow = document.createElement('div');
+      sRow.className = 'agy-orch-summary-row';
+      var sRole = document.createElement('span');
+      sRole.className = 'agy-orch-summary-role';
+      sRole.textContent = roleName;
+      var sMeta = effOpt ? extractOrchFamilyMeta(effOpt) : null;
+      var sVal = document.createElement('span');
+      sVal.className = 'agy-orch-summary-val';
+      sVal.textContent = effOpt
+        ? (sMeta && sMeta.effortLabel ? (sMeta.baseName + ' (' + sMeta.effortLabel + ')') : effOpt.label)
+        : 'Auto';
+      sVal.title = sVal.textContent;
+      var sBadge = document.createElement('span');
+      sBadge.className = 'agy-orch-src-badge ' + (effOpt ? (effOpt.isByok ? 'byok' : 'google') : '');
+      sBadge.textContent = effOpt ? (effOpt.isByok ? 'Custom API Key' : 'Google Account') : 'Auto';
+      sRow.appendChild(sRole);
+      sRow.appendChild(sVal);
+      sRow.appendChild(sBadge);
+      sumBox.appendChild(sRow);
+    }
+    appendSummaryRow('Planner', oState.effectivePlanner);
+    appendSummaryRow('Executor', oState.effectiveExecutor);
+    card.appendChild(sumBox);
+
+    var flow = document.createElement('div');
+    flow.className = 'agy-orch-flow';
+
+    // Slot 1: Planner
+    var pSlot = document.createElement('div');
+    pSlot.className = 'agy-orch-slot';
+    var pHead = document.createElement('div');
+    pHead.className = 'agy-orch-slot-head';
+    var pTitle = document.createElement('span');
+    pTitle.className = 'agy-ai-label';
+    pTitle.style.margin = '0';
+    pTitle.textContent = 'Planner — Thinking & Planning';
+    var pBadgeInfo = getOrchSourceBadge(orchDraft.plannerVal, oState.planners, oState.effectivePlanner);
+    var pBadge = document.createElement('span');
+    pBadge.className = 'agy-orch-src-badge' + (pBadgeInfo.cls ? (' ' + pBadgeInfo.cls) : '');
+    pBadge.textContent = pBadgeInfo.text;
+    pHead.appendChild(pTitle);
+    pHead.appendChild(pBadge);
+
+    var pPickBtn = createPickerButton({
+      label: getOrchSelectedLabel(orchDraft.plannerVal, oState.planners, oState.effectivePlanner),
+      fullWidth: true,
+      onClick: function () {
+        openOrchModelSheet(
+          'Select Planner Model',
+          'Handles deep reasoning, architecture & planning',
+          oState.planners,
+          orchDraft.plannerVal,
+          oState.effectivePlanner,
+          function (val) {
+            orchDraft.plannerVal = val;
+            statusMsg = '';
+            render();
+          }
+        );
+      }
+    });
+    pSlot.appendChild(pHead);
+    pSlot.appendChild(pPickBtn);
+    flow.appendChild(pSlot);
+
+    // Swap Row
+    var swapRow = document.createElement('div');
+    swapRow.className = 'agy-orch-swap-row';
+    var swapBtn = document.createElement('button');
+    swapBtn.type = 'button';
+    swapBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    swapBtn.textContent = '⇄ Swap Planner & Executor';
+    swapBtn.addEventListener('click', function () {
+      var prevP = orchDraft.plannerVal;
+      var prevE = orchDraft.executorVal;
+      var nextP = (prevE === 0 || oState.planners.some(function (o) { return o && o.value === prevE; })) ? prevE : prevP;
+      var nextE = (prevP === 0 || oState.executors.some(function (o) { return o && o.value === prevP; })) ? prevP : prevE;
+      orchDraft.plannerVal = nextP;
+      orchDraft.executorVal = nextE;
+      setStatus('ok', 'Swapped roles. Tap "Apply & Use Orchestrator" to activate.');
+    });
+    swapRow.appendChild(swapBtn);
+    flow.appendChild(swapRow);
+
+    // Slot 2: Executor
+    var eSlot = document.createElement('div');
+    eSlot.className = 'agy-orch-slot';
+    var eHead = document.createElement('div');
+    eHead.className = 'agy-orch-slot-head';
+    var eTitle = document.createElement('span');
+    eTitle.className = 'agy-ai-label';
+    eTitle.style.margin = '0';
+    eTitle.textContent = 'Executor — Fast Execution';
+    var eBadgeInfo = getOrchSourceBadge(orchDraft.executorVal, oState.executors, oState.effectiveExecutor);
+    var eBadge = document.createElement('span');
+    eBadge.className = 'agy-orch-src-badge' + (eBadgeInfo.cls ? (' ' + eBadgeInfo.cls) : '');
+    eBadge.textContent = eBadgeInfo.text;
+    eHead.appendChild(eTitle);
+    eHead.appendChild(eBadge);
+
+    var ePickBtn = createPickerButton({
+      label: getOrchSelectedLabel(orchDraft.executorVal, oState.executors, oState.effectiveExecutor),
+      fullWidth: true,
+      onClick: function () {
+        openOrchModelSheet(
+          'Select Executor Model',
+          'Runs fast edits, tool steps & execution tasks',
+          oState.executors,
+          orchDraft.executorVal,
+          oState.effectiveExecutor,
+          function (val) {
+            orchDraft.executorVal = val;
+            statusMsg = '';
+            render();
+          }
+        );
+      }
+    });
+    eSlot.appendChild(eHead);
+    eSlot.appendChild(ePickBtn);
+    flow.appendChild(eSlot);
+
+    card.appendChild(flow);
+
+    // Quick Pair Presets
+    var presetsWrap = document.createElement('div');
+    presetsWrap.className = 'agy-orch-presets';
+    var preLabel = document.createElement('span');
+    preLabel.className = 'agy-ai-hint';
+    preLabel.style.fontWeight = '600';
+    preLabel.textContent = 'Quick Pair:';
+    presetsWrap.appendChild(preLabel);
+
+    var p1Chip = document.createElement('button');
+    p1Chip.type = 'button';
+    p1Chip.className = 'agy-ai-preset-chip';
+    p1Chip.textContent = 'Google → API Key';
+    p1Chip.addEventListener('click', function () {
+      if (!firstGooglePlanner || !firstByokExecutor) {
+        setStatus('err', 'Need both a Google Account model and an active Custom API Key model for this preset.');
+        return;
+      }
+      orchDraft.plannerVal = firstGooglePlanner.value;
+      orchDraft.executorVal = firstByokExecutor.value;
+      setStatus('ok', 'Preset selected: ' + firstGooglePlanner.label + ' → ' + firstByokExecutor.label);
+    });
+    presetsWrap.appendChild(p1Chip);
+
+    var p2Chip = document.createElement('button');
+    p2Chip.type = 'button';
+    p2Chip.className = 'agy-ai-preset-chip';
+    p2Chip.textContent = 'API Key → Google';
+    p2Chip.addEventListener('click', function () {
+      if (!firstByokPlanner || !firstGoogleExecutor) {
+        setStatus('err', 'Need both an active Custom API Key model and a Google Account model for this preset.');
+        return;
+      }
+      orchDraft.plannerVal = firstByokPlanner.value;
+      orchDraft.executorVal = firstGoogleExecutor.value;
+      setStatus('ok', 'Preset selected: ' + firstByokPlanner.label + ' → ' + firstGoogleExecutor.label);
+    });
+    presetsWrap.appendChild(p2Chip);
+
+    var pDefChip = document.createElement('button');
+    pDefChip.type = 'button';
+    pDefChip.className = 'agy-ai-preset-chip';
+    pDefChip.textContent = 'Default (Gemini Pro)';
+    pDefChip.addEventListener('click', function () {
+      orchDraft.plannerVal = 0;
+      orchDraft.executorVal = 0;
+      setStatus('ok', 'Reset pair to Default (Gemini Pro). Tap "Apply & Use Orchestrator" to save.');
+    });
+    presetsWrap.appendChild(pDefChip);
+
+    card.appendChild(presetsWrap);
+
+    var applyRow = document.createElement('div');
+    applyRow.className = 'agy-ai-row';
+    applyRow.style.justifyContent = 'flex-end';
+
+    var applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+    applyBtn.disabled = isApplyingOrch;
+    applyBtn.textContent = isApplyingOrch ? 'Applying...' : 'Apply & Use Orchestrator';
+    applyBtn.addEventListener('click', function () {
+      if (isApplyingOrch) return;
+      isApplyingOrch = true;
+      render();
+      var pv = Number(orchDraft.plannerVal || 0);
+      var ev = Number(orchDraft.executorVal || 0);
+      var op = (typeof bridge.setHybridEnabled === 'function')
+        ? bridge.setHybridEnabled(true, pv, ev)
+        : ((pv === 0 && ev === 0 && typeof bridge.setDefault === 'function')
+            ? bridge.setDefault()
+            : bridge.setModels(pv, ev));
+      Promise.resolve(op).then(function (ok) {
+        isApplyingOrch = false;
+        if (!ok) {
+          setStatus('err', 'Unable to save Orchestrator preference. Try opening a chat first.');
+          return;
+        }
+        if (typeof bridge.setHybridEnabled !== 'function' && typeof bridge.selectOrchestrator === 'function') {
+          bridge.selectOrchestrator();
+        }
+        setStatus('ok', 'Hybrid Orchestrator applied and selected as active chat model!');
+      }, function (err) {
+        isApplyingOrch = false;
+        setStatus('err', String(err && err.message ? err.message : err));
+      });
+    });
+
+    applyRow.appendChild(applyBtn);
+    card.appendChild(applyRow);
+    body.appendChild(card);
+  }
+
+  function renderFooter() {
+    var footer = document.createElement('div');
+    footer.className = 'agy-ai-footer';
+
+    var activeProfFooter = cfg.profiles.find(function (p) { return p && p.id === cfg.activeProfileId; }) || cfg.profiles[0];
+    var footerHint = document.createElement('div');
+    footerHint.className = 'agy-ai-hint';
+
+    if (activeTab === 'local') {
+      footerHint.textContent = 'On-device GGUF via llama.cpp';
+      footer.appendChild(footerHint);
+
+      var localFooterBtns = document.createElement('div');
+      localFooterBtns.className = 'agy-ai-row';
+      localFooterBtns.style.width = 'auto';
+
+      var refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'agy-ai-btn';
+      refreshBtn.setAttribute('data-agy-hf-refresh', '1');
+      refreshBtn.textContent = 'Refresh';
+      refreshBtn.addEventListener('click', function () {
+        if (typeof refreshLocalHfTab === 'function') {
+          refreshLocalHfTab();
+        }
+      });
+      localFooterBtns.appendChild(refreshBtn);
+
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      closeBtn.setAttribute('data-agy-hf-close', '1');
+      closeBtn.textContent = 'Close';
+      closeBtn.addEventListener('click', dismissSheet);
+      localFooterBtns.appendChild(closeBtn);
+
+      footer.appendChild(localFooterBtns);
+      shell.appendChild(footer);
+      return;
+    }
+
+    if (activeTab === 'orchestrator') {
+      var bridge = window.__agOrchestratorBridge;
+      var oState = (bridge && typeof bridge.getState === 'function') ? bridge.getState() : null;
+      if (!oState) {
+        footerHint.textContent = 'Swipe down to dismiss';
+      } else if (!oState.hybridEnabled) {
+        footerHint.textContent = 'Hybrid Orchestrator: OFF';
+      } else if (oState.effectivePlanner && oState.effectiveExecutor) {
+        footerHint.textContent = 'Hybrid ON: ' + oState.effectivePlanner.label + ' → ' + oState.effectiveExecutor.label;
+      } else {
+        footerHint.textContent = 'Hybrid Orchestrator: ON';
+      }
+    } else {
+      footerHint.textContent = isSaving
+        ? 'Saving & restarting Core Engine...'
+        : (!hybridMode && !(activeProfFooter && isProfileUsable(activeProfFooter))
+            ? 'No-Login BYOK Mode — Add an API key and tap Save & Apply'
+            : (cfg.enabled
+                ? 'Active: ' + (activeProfFooter ? activeProfFooter.name : 'BYOK')
+                  + (cfg.autoFailover !== false ? ' (Auto-Failover ON)' : '')
+                : 'Mode: Default Google Account'));
+    }
+
+    footer.appendChild(footerHint);
+
+    if (activeTab !== 'orchestrator' || profilesDirty) {
+      var footerBtns = document.createElement('div');
+      footerBtns.className = 'agy-ai-row';
+      footerBtns.style.width = 'auto';
+
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      saveBtn.disabled = isSaving;
+      saveBtn.textContent = isSaving
+        ? 'Applying...'
+        : (activeTab === 'orchestrator' ? 'Save Profiles' : 'Save & Apply');
+      saveBtn.addEventListener('click', saveProfilesConfig);
+
+      footerBtns.appendChild(saveBtn);
+      footer.appendChild(footerBtns);
+    }
+
+    shell.appendChild(footer);
+  }
+
+  function render() {
+    if (typeof activeProfileDragCleanup === 'function') {
+      activeProfileDragCleanup();
+      activeProfileDragCleanup = null;
+    }
+    var prevBodyEl = shell.querySelector('.agy-ai-body');
+    var prevListEl = shell.querySelector('.agy-ai-models-list');
+    var prevBodyScroll = prevBodyEl ? prevBodyEl.scrollTop : 0;
+    var prevListScroll = prevListEl ? prevListEl.scrollTop : 0;
+
+    shell.innerHTML = '';
+    renderHeaderAndTabs();
+
+    var body = document.createElement('div');
+    body.className = 'agy-ai-body';
+
+    if (activeTab === 'profiles') {
+      renderProfilesTab(body);
+    } else if (activeTab === 'edit') {
+      renderEditProfileTab(body);
+    } else if (activeTab === 'local') {
+      renderLocalHfTab(body, {
+        isOpen: function () { return Boolean(activeModalEl && document.body.contains(backdrop)); },
+        isActiveTab: function () { return activeTab === 'local'; },
+        render: render,
+        close: dismissSheet
+      });
+    } else {
+      renderOrchestratorTab(body);
+    }
+
+    if (statusMsg) {
+      var st = document.createElement('div');
+      st.className = 'agy-ai-status ' + (statusType === 'err' ? 'err' : 'ok');
+      st.textContent = statusMsg;
+      body.appendChild(st);
+    }
+
+    shell.appendChild(body);
+    renderFooter();
+
+    if (prevBodyScroll > 0) {
+      body.scrollTop = prevBodyScroll;
+    }
+    var newListEl = shell.querySelector('.agy-ai-models-list');
+    if (newListEl && prevListScroll > 0) {
+      newListEl.scrollTop = prevListScroll;
+    }
+  }
+
+  render();
+  document.body.appendChild(backdrop);
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}

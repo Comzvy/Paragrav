@@ -1,0 +1,48 @@
+#!/system/bin/sh
+# agy-mcp-github - launcher for the GitHub MCP server on Android/ARM64.
+#
+# Why this exists: npm bin shims and the server entrypoint use `#!/usr/bin/env node`,
+# and `env` needs LD_LIBRARY_PATH pointing at $PREFIX/lib. MCP clients spawn servers
+# with a minimal environment (no LD_LIBRARY_PATH, PATH often just /system/bin), so
+# `npx -y @modelcontextprotocol/server-github` fails with "npx is not installed or
+# not on PATH" / "CANNOT LINK EXECUTABLE". This wrapper re-exports the runtime paths
+# and execs node directly.
+#
+# Install:
+#   npm install -g @modelcontextprotocol/server-github
+#
+# mcp_config.json:
+#   { "command": "$PREFIX/bin/agy-mcp-github", "args": [],
+#     "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_...",
+#              "PATH": "$PREFIX/bin:/system/bin" } }
+set -u
+
+BASEDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "${PREFIX:-}" ]; then
+  PREFIX=$(CDPATH= cd -- "$BASEDIR/.." && pwd)
+fi
+
+export PATH="$PREFIX/bin:/system/bin"
+export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export npm_config_cache="${npm_config_cache:-${HOME:-$PREFIX}/.npm}"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+
+# Node ships no CA store on Android; point it at the prefix bundle when the
+# client did not pass one through (otherwise every HTTPS call fails with
+# "unable to get local issuer certificate").
+for CA in "$PREFIX/etc/tls/cert.pem" "$PREFIX/etc/ssl/certs/ca-certificates.crt"; do
+  if [ -f "$CA" ]; then
+    export SSL_CERT_FILE="${SSL_CERT_FILE:-$CA}"
+    export CURL_CA_BUNDLE="${CURL_CA_BUNDLE:-$CA}"
+    export NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-$CA}"
+    break
+  fi
+done
+
+SERVER="$PREFIX/lib/node_modules/@modelcontextprotocol/server-github/dist/index.js"
+if [ ! -f "$SERVER" ]; then
+  echo "agy-mcp-github: $SERVER not found (run: npm install -g @modelcontextprotocol/server-github)" >&2
+  exit 127
+fi
+
+exec "$PREFIX/bin/node" "$SERVER" "$@"

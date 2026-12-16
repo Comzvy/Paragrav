@@ -1,0 +1,57 @@
+# Build directories and outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+dist/
+cache/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.idsig
+*.keystore
+*.jks
+
+# Generated resources (sourced from config/app.env)
+app/src/main/res/values/gen.xml
+
+# Archives and large hydrated binaries
+Paragrav-arm64.exe
+Paragrav.tar.gz
+*.exe
+*.tar
+*.tar.gz
+*.tar.xz
+*.bin
+modules/core/pristine/language_server.tar.gz
+env/bootstrap/bootstrap-aarch64.zip
+tools/android.jar
+tools/r8.jar
+web/generated/
+env/dist/
+
+# Rust build outputs
+rust/target/
+**/*.rs.bk
+
+# Go build outputs
+go/bin/
+go/dist/
+coverage.out
+
+# Temporary and log files
+*.log
+*.tmp
+temp/
+.tmp-test/
+standalone_runtime/
+
+# IDE and OS
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

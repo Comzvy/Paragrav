@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome alpha-mask notification status bar icon for Paragrav.
+  Pure white (#FFFFFFFF) rounded-cap open-bowl Pilcrow (¶) on transparent
+  background (24dp x 24dp) so Android SystemUI tints it across API 24+.
+  Resource ID kept as ic_stat_antigravity for backward lookup compatibility.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.09,5.68L11.09,12.81L9.29,12.81C7.33,12.81 5.73,11.21 5.73,9.25C5.73,7.28 7.33,5.68 9.29,5.68ZM9.29,3.92C6.35,3.92 3.97,6.31 3.97,9.25C3.97,12.19 6.35,14.57 9.29,14.57L11.09,14.57L11.09,19.17C11.09,19.66 11.49,20.05 11.98,20.05C12.46,20.05 12.86,19.66 12.86,19.17L12.86,5.68L15.60,5.68L15.60,19.17C15.60,19.66 15.99,20.05 16.48,20.05C16.97,20.05 17.36,19.66 17.36,19.17L17.36,5.68L19.15,5.68C19.63,5.68 20.03,5.29 20.03,4.80C20.03,4.32 19.63,3.92 19.15,3.92Z" />
+</vector>

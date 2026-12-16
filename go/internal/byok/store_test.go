@@ -1,0 +1,229 @@
+package byok
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestDefaultProvidersCatalog(t *testing.T) {
+	cfg := BuildDefaultConfig()
+	providers, ok := cfg["providers"].(map[string]any)
+	if !ok {
+		t.Fatalf("providers missing")
+	}
+	if len(providers) != len(ProviderOrder) || len(ProviderOrder) != 10 {
+		t.Fatalf("expected 10 default providers, got %d", len(providers))
+	}
+	for _, pid := range ProviderOrder {
+		p, ok := providers[pid].(map[string]any)
+		if !ok {
+			t.Fatalf("missing default provider %q", pid)
+		}
+		models, _ := p["models"].([]any)
+		if len(models) == 0 {
+			t.Fatalf("provider %q has empty default model list", pid)
+		}
+	}
+}
+
+func TestModelKeysEffortsProtocolsAndURLs(t *testing.T) {
+	key := MakeByokModelKey("auto", "deepseek-v4", "EXTRA_HIGH")
+	if key != "agy-byok::auto::deepseek-v4::effort=xhigh" {
+		t.Fatalf("MakeByokModelKey = %q", key)
+	}
+	if ParseByokModelEffort(key) != "xhigh" {
+		t.Fatalf("ParseByokModelEffort = %q", ParseByokModelEffort(key))
+	}
+	pid, mid, ok := ParseByokModelKey(key)
+	if !ok || pid != "auto" || mid != "deepseek-v4" {
+		t.Fatalf("ParseByokModelKey = (%q, %q, %v)", pid, mid, ok)
+	}
+	if _, _, ok := ParseByokModelKey("gemini-2.5-pro"); ok {
+		t.Fatalf("non-BYOK key should not parse")
+	}
+
+	effs := CanonicalizeEfforts([]string{"max", "none", "high", "HIGH"})
+	if len(effs) != 3 || effs[0] != "none" || effs[1] != "high" || effs[2] != "max" {
+		t.Fatalf("CanonicalizeEfforts = %v", effs)
+	}
+	if PickDefaultEffort(effs, "") != "high" {
+		t.Fatalf("PickDefaultEffort = %q, want high", PickDefaultEffort(effs, ""))
+	}
+	if FormatEffortDisplayName("none") != "Off" || FormatEffortDisplayName("xhigh") != "Extra High" {
+		t.Fatalf("FormatEffortDisplayName mismatch")
+	}
+	if ClampEffortForSupported("medium", effs, true) != "high" {
+		t.Fatalf("ClampEffortForSupported(medium) mismatch")
+	}
+	if ClampEffortForSupported("high", []string{}, true) != "" {
+		t.Fatalf("ClampEffortForSupported(empty) should return empty")
+	}
+	if ClampEffortForSupported("high", nil, false) != "high" {
+		t.Fatalf("ClampEffortForSupported(undeclared) should passthrough")
+	}
+
+	// Wire protocol alias normalization
+	if NormalizeWireProtocol("google-genai", "custom") != "genai" ||
+		NormalizeWireProtocol("gemini", "custom") != "genai" ||
+		NormalizeWireProtocol("messages", "custom") != "anthropic" ||
+		NormalizeWireProtocol("openai", "custom") != "openai" {
+		t.Fatalf("NormalizeWireProtocol alias mismatch")
+	}
+
+	// URL builders
+	u1, err := ResolveOpenAIChatURL("https://openrouter.ai/api/v1/", "openrouter", "openai")
+	if err != nil || u1 != "https://openrouter.ai/api/v1/chat/completions" {
+		t.Fatalf("ResolveOpenAIChatURL openrouter = (%q, %v)", u1, err)
+	}
+	u2, err := ResolveOpenAIChatURL("https://generativelanguage.googleapis.com", "gemini", "genai")
+	if err != nil || u2 != "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" {
+		t.Fatalf("ResolveOpenAIChatURL gemini = (%q, %v)", u2, err)
+	}
+	u3, err := ResolveAnthropicMessagesURL("https://api.anthropic.com/v1")
+	if err != nil || u3 != "https://api.anthropic.com/v1/messages" {
+		t.Fatalf("ResolveAnthropicMessagesURL official = (%q, %v)", u3, err)
+	}
+	u4, err := ResolveAnthropicMessagesURL("https://relay.example.com/anthropic")
+	if err != nil || u4 != "https://relay.example.com/anthropic/messages" {
+		t.Fatalf("ResolveAnthropicMessagesURL relay = (%q, %v)", u4, err)
+	}
+	u5, err := ResolveGenAIURL("https://generativelanguage.googleapis.com", "gemini-2.5-pro", true)
+	if err != nil || u5 != "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse" {
+		t.Fatalf("ResolveGenAIURL = (%q, %v)", u5, err)
+	}
+
+	// GenAI model ID injection blocked
+	for _, bad := range []string{"../../v1/files?pageSize=100#", "foo/bar", "gemini 2.5", "gemini#frag", "gemini:evil"} {
+		if _, err := ResolveGenAIURL("https://generativelanguage.googleapis.com", bad, false); err == nil {
+			t.Fatalf("expected ResolveGenAIURL to reject %q", bad)
+		}
+	}
+
+	// Exact Anthropic official hostname check
+	if !IsOfficialAnthropicURL("https://api.anthropic.com/v1/messages") {
+		t.Fatalf("official Anthropic URL rejected")
+	}
+	if IsOfficialAnthropicURL("https://evil.example.com/api.anthropic.com/v1/messages") ||
+		IsOfficialAnthropicURL("https://api.anthropic.com.evil.example/v1/messages") {
+		t.Fatalf("spoofed Anthropic URL accepted")
+	}
+}
+
+func TestSSRFAndIMDSValidation(t *testing.T) {
+	blocked := []struct {
+		raw      string
+		selfPort int
+		wantSub  string
+	}{
+		{"file:///etc/passwd", 0, "scheme"},
+		{"ftp://example.com/v1", 0, "scheme"},
+		{"http://169.254.169.254/latest/meta-data", 0, "link-local"},
+		{"http://0xa9fea9fe/latest/meta-data", 0, "link-local"},
+		{"http://2852039166/latest/meta-data", 0, "link-local"},
+		{"http://0251.0376.0251.0376/latest/meta-data", 0, "link-local"},
+		{"http://100.100.100.200/latest/meta-data/", 0, "metadata"},
+		{"http://[fe80::1]/v1", 0, "link-local"},
+		{"http://[febf::1]/v1", 0, "link-local"},
+		{"http://[::ffff:169.254.169.254]/latest", 0, "link-local"},
+		{"http://[::ffff:100.100.100.200]/latest", 0, "metadata"},
+		{"http://[::169.254.169.254]/latest/meta-data/", 0, "link-local"},
+		{"http://[::ffff:0:169.254.169.254]/", 0, "link-local"},
+		{"http://[64:ff9b::169.254.169.254]/", 0, "link-local"},
+		{"http://metadata.google.internal/computeMetadata/v1", 0, "metadata"},
+		{"http://metadata.goog/computeMetadata/v1", 0, "metadata"},
+		{"http://metadata/latest", 0, "metadata"},
+		{"http://instance-data/latest", 0, "metadata"},
+		{"http://[fd00:ec2::254]/latest", 0, "metadata"},
+		{"http://127.0.0.1:45269/v1", 45269, "self-proxy"},
+		{"http://localhost:45269/v1", 45269, "self-proxy"},
+		{"http://[::1]:45269/v1", 45269, "self-proxy"},
+		{"http://[::ffff:127.0.0.1]:45269/v1", 45269, "self-proxy"},
+		{"http://[::127.0.0.1]:45269/v1", 45269, "self-proxy"},
+	}
+
+	for _, tc := range blocked {
+		_, err := ValidateUpstreamURL(tc.raw, tc.selfPort)
+		if err == nil {
+			t.Errorf("ValidateUpstreamURL(%q, selfPort=%d) succeeded, expected error containing %q", tc.raw, tc.selfPort, tc.wantSub)
+			continue
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), tc.wantSub) {
+			t.Errorf("ValidateUpstreamURL(%q) error = %q, want substring %q", tc.raw, err.Error(), tc.wantSub)
+		}
+	}
+
+	// Valid local Ollama on non-self port is permitted
+	if _, err := ValidateUpstreamURL("http://127.0.0.1:11434/v1", 45269); err != nil {
+		t.Fatalf("expected local Ollama URL allowed, got %v", err)
+	}
+}
+
+func TestSlotAllocationEvictionAndCandidateChain(t *testing.T) {
+	dirty := map[string]any{
+		"__proto__":               1500,
+		"constructor":             1501,
+		"prototype":               1502,
+		"agy-byok::auto::gpt-4.1": 1503,
+	}
+	clean := SanitizeSlotMap(dirty)
+	if len(clean) != 1 || clean["agy-byok::auto::gpt-4.1"] != 1503 {
+		t.Fatalf("SanitizeSlotMap = %+v", clean)
+	}
+	if _, changed := AllocateStableByokSlot(clean, "__proto__", nil); changed {
+		t.Fatalf("dangerous key must not allocate slot")
+	}
+
+	slotMap := map[string]int{"agy-byok::auto::pinned": 1505}
+	slot1, ch1 := AllocateStableByokSlot(slotMap, "agy-byok::auto::pinned", map[string]bool{"agy-byok::auto::pinned": true})
+	if slot1 != 1505 || ch1 {
+		t.Fatalf("pinned slot changed unexpectedly: (%d, %v)", slot1, ch1)
+	}
+	slot2, ch2 := AllocateStableByokSlot(slotMap, "agy-byok::auto::first", map[string]bool{"agy-byok::auto::first": true})
+	if slot2 != ByokPlaceholderStart || !ch2 {
+		t.Fatalf("first allocation = (%d, %v), want (%d, true)", slot2, ch2, ByokPlaceholderStart)
+	}
+	fillCount := ByokPlaceholderMax - ByokPlaceholderStart - 2
+	for i := 0; i < fillCount; i++ {
+		k := fmt.Sprintf("agy-byok::auto::m%d", i)
+		AllocateStableByokSlot(slotMap, k, map[string]bool{"agy-byok::auto::pinned": true, k: true})
+	}
+	if len(slotMap) != ByokPlaceholderMax-ByokPlaceholderStart {
+		t.Fatalf("slotMap len = %d, want 150", len(slotMap))
+	}
+	evicted, _ := AllocateStableByokSlot(slotMap, "agy-byok::auto::newcomer", map[string]bool{"agy-byok::auto::pinned": true})
+	if evicted < ByokPlaceholderStart || evicted >= ByokPlaceholderMax {
+		t.Fatalf("evicted slot out of range: %d", evicted)
+	}
+	if slotMap["agy-byok::auto::pinned"] != 1505 {
+		t.Fatalf("pinned active slot was evicted!")
+	}
+	if len(slotMap) != ByokPlaceholderMax-ByokPlaceholderStart {
+		t.Fatalf("slotMap len after eviction = %d, want 150", len(slotMap))
+	}
+
+	// Candidate failover chain ordering + cross-provider model resolution
+	now := int64(1796731200000)
+	health := NewAiProfileHealth()
+	cfg := MigrateAndNormalizeConfig(map[string]any{
+		"enabled":         true,
+		"activeProfileId": "p1",
+		"autoFailover":    true,
+		"profiles": []any{
+			map[string]any{"id": "p1", "name": "OR 1", "providerId": "openrouter", "apiKey": "k1", "priority": 0},
+			map[string]any{"id": "p2", "name": "OR 2", "providerId": "openrouter", "apiKey": "k2", "priority": 1},
+			map[string]any{"id": "p3", "name": "OAI 1", "providerId": "openai", "apiKey": "k3", "priority": 2},
+		},
+	})
+	specs := ExtractSpecs(cfg)
+	health.RecordFailure("p1", ClassifyHTTPFailure(429, "rpm limit", "60", 300000, now, nil), now)
+	health.RecordFailure("p2", ClassifyHTTPFailure(401, "invalid key", "", 300000, now, nil), now)
+
+	chain := BuildCandidateChain(specs, "p1", "auto", "", true, health, now+1000)
+	if len(chain) != 2 || chain[0].ID != "p3" || chain[1].ID != "p1" {
+		t.Fatalf("expected chain [p3, p1] excluding hard-blocked p2, got %+v", chain)
+	}
+	if resolved := ResolveModelForProfile(&specs[2], "google/gemini-2.5-pro-preview", "openrouter", true); resolved != "o4-mini" {
+		t.Fatalf("ResolveModelForProfile = %q, want o4-mini", resolved)
+	}
+}

@@ -1,0 +1,11 @@
+[package]
+name = "liblse-compat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std LD_PRELOAD SIGILL emulator for ARMv8.1-v8.4 LSE/LRCPC/LRCPC2/DotProd/RDM/FCMA on ARMv8.0-A CPUs for Paragrav"
+
+[lib]
+name = "lse_compat"
+path = "src/lib.rs"
+crate-type = ["cdylib"]

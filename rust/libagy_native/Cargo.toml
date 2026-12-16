@@ -1,0 +1,13 @@
+[package]
+name = "libagy_native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency Android JNI native accelerator library for Paragrav"
+
+[lib]
+name = "agy_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+agy-common = { path = "../agy-common" }

@@ -1,0 +1,13 @@
+[package]
+name = "agy-upgrade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency safe upgrade, backup, and tar-validated state preservation CLI for Paragrav"
+
+[[bin]]
+name = "agy-upgrade"
+path = "src/main.rs"
+
+[dependencies]
+agy-common = { path = "../agy-common" }

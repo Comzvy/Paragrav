@@ -1,0 +1,2413 @@
+package byok
+
+import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Server defaults, service identifiers, and payload caps.
+const (
+	DefaultProxyPort    = 45269
+	ProxyVersion        = "1.0.0"
+	ServiceDesktop      = "agy-desktop-byok-proxy"
+	ServiceRemote       = "agy-remote-byok-proxy"
+	MaxRequestBodyBytes = 64 * 1024 * 1024
+	MaxErrorBodyBytes   = 1 * 1024 * 1024
+
+	connectTimeout       = 15 * time.Second
+	streamReadTimeout    = 300 * time.Second
+	generateReadTimeout  = 300 * time.Second
+	nonStreamReadTimeout = 60 * time.Second
+)
+
+// DefaultCloudCodeHosts are the upstream Google CloudCode endpoints tried in order.
+var DefaultCloudCodeHosts = []string{
+	"https://daily-cloudcode-pa.googleapis.com",
+	"https://cloudcode-pa.googleapis.com",
+}
+
+// ErrBodyTooLarge signals that a request, response, or decoded payload exceeded its byte cap.
+var ErrBodyTooLarge = errors.New("body exceeds maximum allowed size")
+
+// ErrInvalidUpstreamURL signals that an upstream URL failed SSRF/scheme/self-proxy validation.
+var ErrInvalidUpstreamURL = errors.New("invalid upstream URL")
+
+var (
+	loopbackHostHeaderRe = regexp.MustCompile(`(?i)^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$`)
+	rfc7230TokenRe       = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
+	secretHeaderNameRe   = regexp.MustCompile(`(?i)(auth|key|token|secret|cookie|credential|bearer|pass)`)
+)
+
+var corsSafelistedContentTypes = map[string]bool{
+	"text/plain":                        true,
+	"application/x-www-form-urlencoded": true,
+	"multipart/form-data":               true,
+}
+
+var supportedContentEncodings = map[string]bool{
+	"":         true,
+	"identity": true,
+	"gzip":     true,
+	"x-gzip":   true,
+	"deflate":  true,
+}
+
+var hopByHopHeaders = map[string]bool{
+	"host":                true,
+	"content-length":      true,
+	"connection":          true,
+	"keep-alive":          true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"proxy-connection":    true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+	"content-encoding":    true,
+}
+
+// Logger captures informational and warning logs from HybridProxyServer.
+type Logger interface {
+	Info(msg string)
+	Warn(msg string)
+}
+
+type defaultLogger struct{}
+
+func (defaultLogger) Info(msg string) {
+	fmt.Printf("[agy-byok-proxy] %s\n", RedactSecrets(msg))
+}
+
+func (defaultLogger) Warn(msg string) {
+	fmt.Fprintf(os.Stderr, "[agy-byok-proxy] %s\n", RedactSecrets(msg))
+}
+
+// SecurityCheckResult is returned by ValidateIncomingRequestSecurity.
+type SecurityCheckResult struct {
+	OK      bool
+	Status  int
+	Message string
+}
+
+// ActiveByokEntry describes one BYOK catalog entry and its allocated M1500..M1649 placeholder slot.
+type ActiveByokEntry struct {
+	ModelKey         string `json:"modelKey"`
+	DisplayName      string `json:"displayName"`
+	SupportsThinking bool   `json:"supportsThinking"`
+	MaxTokens        int    `json:"-"`
+	MaxOutputTokens  int    `json:"-"`
+	TagTitle         string `json:"-"`
+	Disabled         bool   `json:"disabled"`
+	ProfileID        string `json:"profileId"`
+	ProfileName      string `json:"profileName"`
+	ProviderID       string `json:"providerId"`
+	WireProtocol     string `json:"wireProtocol"`
+	RawModelID       string `json:"rawModelId"`
+	Effort           string `json:"-"`
+	Slot             int    `json:"slot"`
+	EnumName         string `json:"enumName"`
+}
+
+// CatalogRuntimeState tracks whether Google's native orchestrator is enabled and healthy.
+type CatalogRuntimeState struct {
+	HasNativeEnabledOrchestrator       bool
+	SyntheticOrchestratorFallbackModel string
+}
+
+// ServerOptions configures NewHybridProxyServer.
+type ServerOptions struct {
+	Host                string
+	Port                int // 0 binds an ephemeral loopback port; CLI commands default to DefaultProxyPort (45269).
+	ServiceName         string
+	ConfigPath          string
+	CloudCodeHosts      []string
+	InitialConfig       map[string]any
+	InitialSlotMap      map[string]int
+	GetState            func() (map[string]any, map[string]int)
+	PersistSlots        *bool
+	MaxRequestBodyBytes int64
+	Health              *AiProfileHealth
+	Logger              Logger
+}
+
+// StartInfo describes the active bound listener endpoints returned by HybridProxyServer.Start.
+type StartInfo struct {
+	Host         string
+	Port         int
+	ListenURL    string
+	CloudCodeURL string
+	HealthURL    string
+}
+
+// HealthResponse is the JSON body returned by GET /health.
+type HealthResponse struct {
+	OK                bool             `json:"ok"`
+	Service           string           `json:"service"`
+	Version           string           `json:"version"`
+	PID               int              `json:"pid"`
+	Listen            string           `json:"listen"`
+	CloudCodeURL      string           `json:"cloudCodeUrl"`
+	ConfigPath        string           `json:"configPath"`
+	ConfigHash        string           `json:"configHash"`
+	ByokEnabled       bool             `json:"byokEnabled"`
+	UsableProfiles    int              `json:"usableProfiles"`
+	TotalProfiles     int              `json:"totalProfiles"`
+	ActiveProfileID   string           `json:"activeProfileId"`
+	MultiProviderMode bool             `json:"multiProviderMode"`
+	ModelCount        int              `json:"modelCount"`
+	InjectedSlotCount int              `json:"injectedSlotCount"`
+	UpstreamHosts     []string         `json:"upstreamHosts"`
+	Health            HealthStatusJSON `json:"health"`
+}
+
+// NormalizeLoopbackHost enforces strict loopback binding (`127.0.0.1` or `::1`).
+func NormalizeLoopbackHost(host string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || h == "127.0.0.1" || h == "localhost" {
+		return "127.0.0.1", nil
+	}
+	if h == "::1" || h == "[::1]" {
+		return "::1", nil
+	}
+	return "", fmt.Errorf(
+		"Refusing non-loopback bind host %q. Desktop BYOK Proxy strictly binds to loopback (127.0.0.1) to protect OAuth tokens and API keys.",
+		host,
+	)
+}
+
+// RedactSecrets redacts credentials, bearer tokens, API keys, and optional active secrets.
+func RedactSecrets(text string, extraSecrets ...string) string {
+	return RedactSensitiveTokens(text, extraSecrets)
+}
+
+// SanitizeURLForDisplay strips URL userinfo credentials before exposing URLs in /health or logs.
+func SanitizeURLForDisplay(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return RedactSecrets(rawURL)
+	}
+	u.User = nil
+	return strings.TrimRight(u.String(), "/")
+}
+
+// ValidateIncomingRequestSecurity blocks DNS-rebinding Host headers, browser CSRF Origin/Sec-Fetch-Site,
+// and CORS-safelisted Content-Type on mutating /cloudcode/* requests.
+func ValidateIncomingRequestSecurity(r *http.Request, pathname string) SecurityCheckResult {
+	if r == nil {
+		return SecurityCheckResult{
+			OK:      false,
+			Status:  http.StatusForbidden,
+			Message: "Forbidden: Host header must be a loopback address (127.0.0.1, localhost, or [::1])",
+		}
+	}
+	hostHeader := strings.TrimSpace(r.Host)
+	if hostHeader == "" {
+		hostHeader = strings.TrimSpace(r.Header.Get("Host"))
+	}
+	if hostHeader == "" || !loopbackHostHeaderRe.MatchString(hostHeader) {
+		return SecurityCheckResult{
+			OK:      false,
+			Status:  http.StatusForbidden,
+			Message: "Forbidden: Host header must be a loopback address (127.0.0.1, localhost, or [::1])",
+		}
+	}
+
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return SecurityCheckResult{
+			OK:      false,
+			Status:  http.StatusForbidden,
+			Message: "Forbidden: browser Origin header is not permitted",
+		}
+	}
+
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "none" {
+		return SecurityCheckResult{
+			OK:      false,
+			Status:  http.StatusForbidden,
+			Message: "Forbidden: cross-origin Sec-Fetch-Site header is not permitted",
+		}
+	}
+
+	method := strings.ToUpper(r.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	isCloudCode := pathname == "/cloudcode" || strings.HasPrefix(pathname, "/cloudcode/")
+	if isCloudCode && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) {
+		rawCT := r.Header.Get("Content-Type")
+		mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
+		if mediaType != "" && corsSafelistedContentTypes[mediaType] {
+			return SecurityCheckResult{
+				OK:      false,
+				Status:  http.StatusUnsupportedMediaType,
+				Message: fmt.Sprintf("Unsupported Media Type: %q is not permitted on /cloudcode/*; use application/json", mediaType),
+			}
+		}
+	}
+
+	return SecurityCheckResult{OK: true, Status: http.StatusOK}
+}
+
+// SanitizeCustomHeaders filters hop-by-hop/framing headers, validates RFC 7230 tokens,
+// rejects CR/LF/NUL injection, and deduplicates case-insensitively.
+func SanitizeCustomHeaders(rawCustomHeaders map[string]any) map[string]string {
+	result := make(map[string]string)
+	if len(rawCustomHeaders) == 0 {
+		return result
+	}
+	keys := make([]string, 0, len(rawCustomHeaders))
+	for k := range rawCustomHeaders {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	seenLower := make(map[string]string)
+	for _, k := range keys {
+		rawVal := rawCustomHeaders[k]
+		if rawVal == nil {
+			continue
+		}
+		kt := strings.TrimSpace(k)
+		vt := strings.TrimSpace(fmt.Sprint(rawVal))
+		if kt == "" || vt == "" {
+			continue
+		}
+		kl := strings.ToLower(kt)
+		if hopByHopHeaders[kl] {
+			continue
+		}
+		if !rfc7230TokenRe.MatchString(kt) {
+			continue
+		}
+		if strings.ContainsAny(vt, "\r\n\x00") {
+			continue
+		}
+		if prevKey, exists := seenLower[kl]; exists && prevKey != kt {
+			delete(result, prevKey)
+		}
+		seenLower[kl] = kt
+		result[kt] = vt
+	}
+	return result
+}
+
+func setHTTPHeaderCaseInsensitive(h http.Header, name, value string) {
+	targetLower := strings.ToLower(name)
+	for existing := range h {
+		if strings.ToLower(existing) == targetLower && existing != name {
+			delete(h, existing)
+		}
+	}
+	h[name] = []string{value}
+}
+
+func collectAttemptSecrets(cand *ProfileSpec, sanitizedCustom map[string]string) []string {
+	var secrets []string
+	if cand != nil {
+		if k := strings.TrimSpace(cand.APIKey); k != "" {
+			secrets = append(secrets, k)
+		}
+	}
+	for k, v := range sanitizedCustom {
+		if secretHeaderNameRe.MatchString(k) {
+			if tv := strings.TrimSpace(v); tv != "" {
+				secrets = append(secrets, tv)
+			}
+		}
+	}
+	return secrets
+}
+
+// StripProxyEpochPrefix strips `/s<digits>` epoch prefixes used by language_server cache busting.
+func StripProxyEpochPrefix(subPath string) string {
+	if subPath == "" {
+		return "/"
+	}
+	if strings.HasPrefix(subPath, "/s") && len(subPath) > 2 {
+		i := 2
+		for i < len(subPath) && subPath[i] >= '0' && subPath[i] <= '9' {
+			i++
+		}
+		if i > 2 {
+			if i == len(subPath) {
+				return "/"
+			}
+			if subPath[i] == '/' {
+				return subPath[i:]
+			}
+		}
+	}
+	return subPath
+}
+
+func isOrchestratorModelKey(k string) bool {
+	return k == "gemini-pro-coordinator" ||
+		k == "gemini-pro-orchestrator" ||
+		strings.HasPrefix(k, "gemini-pro-orchestrator-")
+}
+
+func isCatalogQuotaExhausted(entry map[string]any, nowMs int64) bool {
+	if entry == nil {
+		return false
+	}
+	qi, ok := entry["quotaInfo"].(map[string]any)
+	if !ok || qi == nil {
+		return false
+	}
+	rem, okRem := asFloat(qi["remainingFraction"])
+	if !okRem || rem > 0 {
+		return false
+	}
+	var resetMs int64
+	switch rt := qi["resetTime"].(type) {
+	case string:
+		trimmed := strings.TrimSpace(rt)
+		if trimmed != "" {
+			for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+				if t, err := time.Parse(layout, trimmed); err == nil {
+					resetMs = t.UnixMilli()
+					break
+				}
+			}
+		}
+	case float64:
+		if !math.IsNaN(rt) && !math.IsInf(rt, 0) {
+			if rt > 1e12 {
+				resetMs = int64(rt)
+			} else {
+				resetMs = int64(rt * 1000)
+			}
+		}
+	case int:
+		v := int64(rt)
+		if v > 1_000_000_000_000 {
+			resetMs = v
+		} else {
+			resetMs = v * 1000
+		}
+	case int64:
+		if rt > 1_000_000_000_000 {
+			resetMs = rt
+		} else {
+			resetMs = rt * 1000
+		}
+	case map[string]any:
+		sec, _ := asFloat(rt["seconds"])
+		nanos, _ := asFloat(rt["nanos"])
+		if sec > 0 {
+			resetMs = int64(sec)*1000 + int64(nanos)/1_000_000
+		}
+	}
+	return !(resetMs > 0 && resetMs <= nowMs)
+}
+
+func isStreamingPath(subPath string) bool {
+	return strings.Contains(subPath, "streamGenerateContent") || strings.Contains(subPath, "streamProxyCommand")
+}
+
+func resolveReadTimeout(subPath string, forceStream bool) time.Duration {
+	if forceStream || isStreamingPath(subPath) {
+		return streamReadTimeout
+	}
+	if strings.Contains(subPath, "generateContent") {
+		return generateReadTimeout
+	}
+	return nonStreamReadTimeout
+}
+
+func buildCatalogModelEntry(
+	displayName string,
+	modelEnumName string,
+	supportsThinking bool,
+	maxTokens int,
+	maxOutputTokens int,
+	tagTitle string,
+	disabled bool,
+) map[string]any {
+	effectiveMaxTokens := maxTokens
+	if effectiveMaxTokens <= 0 {
+		effectiveMaxTokens = 128000
+	}
+	desiredMaxOutputTokens := maxOutputTokens
+	if desiredMaxOutputTokens <= 0 {
+		desiredMaxOutputTokens = 16384
+	}
+	// language_server computes MaxTokenLimit = contextWindow - 40000 and requires
+	// MaxTokenLimit <= contextWindow - maxOutputTokens, so cap published maxOutputTokens at 32768.
+	effectiveMaxOutputTokens := desiredMaxOutputTokens
+	if effectiveMaxOutputTokens > effectiveMaxTokens {
+		effectiveMaxOutputTokens = effectiveMaxTokens
+	}
+	if effectiveMaxOutputTokens > 32768 {
+		effectiveMaxOutputTokens = 32768
+	}
+	remFrac := 1.0
+	if disabled {
+		remFrac = 0.0
+	}
+	info := map[string]any{
+		"displayName":      displayName,
+		"model":            modelEnumName,
+		"apiProvider":      "API_PROVIDER_GOOGLE_EVERGREEN",
+		"modelProvider":    "MODEL_PROVIDER_GOOGLE",
+		"supportsThinking": supportsThinking,
+		"supportsImages":   true,
+		"recommended":      true,
+		"maxTokens":        effectiveMaxTokens,
+		"maxOutputTokens":  effectiveMaxOutputTokens,
+		"quotaInfo": map[string]any{
+			"remainingFraction": remFrac,
+		},
+		"supportedMimeTypes": map[string]any{
+			"text/plain":      true,
+			"image/png":       true,
+			"image/jpeg":      true,
+			"image/webp":      true,
+			"application/pdf": true,
+		},
+	}
+	if disabled {
+		info["disabled"] = true
+	}
+	if supportsThinking {
+		info["thinkingBudget"] = 16384
+	}
+	if tagTitle != "" {
+		info["tagTitle"] = tagTitle
+	}
+	return info
+}
+
+// BuildActiveByokEntries computes active BYOK entries and allocates deterministic M1500..M1649 slots.
+func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *AiProfileHealth, nowMs int64) ([]ActiveByokEntry, bool) {
+	if cfg == nil || !asBool(cfg["enabled"], false) {
+		return nil, false
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+
+	multiMode := asBool(cfg["multiProviderMode"], false) || asString(cfg["activeProvider"]) == "multi"
+	autoFailover := asBool(cfg["autoFailover"], true)
+	profiles := GetUsableProfilesForHybrid(cfg, health, nowMs)
+	if len(profiles) == 0 {
+		return nil, false
+	}
+
+	healthyModelIDs := make(map[string]bool)
+	if multiMode {
+		for i := range profiles {
+			sp := &profiles[i]
+			if health != nil && health.IsHardBlocked(sp.ID, nowMs) {
+				continue
+			}
+			for _, mid := range sp.EnabledModelIDs {
+				if mid != "" {
+					healthyModelIDs[strings.ToLower(mid)] = true
+				}
+			}
+		}
+	}
+
+	pending := make([]ActiveByokEntry, 0)
+	activeKeys := make(map[string]bool)
+	maxByokSlots := ByokPlaceholderMax - ByokPlaceholderStart
+	limitCount := 1
+	if multiMode {
+		limitCount = len(profiles)
+	}
+
+	for pi := 0; pi < limitCount && pi < len(profiles); pi++ {
+		spec := profiles[pi]
+		if spec.RawJSON == nil {
+			continue
+		}
+		blocked := health != nil && health.IsHardBlocked(spec.ID, nowMs)
+		tag := "API Key"
+		if blocked {
+			statusCat := ""
+			if health != nil {
+				statusCat = health.GetState(spec.ID).Status
+			}
+			if statusCat == StatusAuthError {
+				tag = "Auth Err"
+			} else {
+				tag = "Exhausted"
+			}
+		}
+		targetPID := AutoProfileID
+		if multiMode {
+			targetPID = spec.ID
+		}
+		appendProfTag := multiMode && len(profiles) > 1
+
+		mArr, _ := spec.RawJSON["models"].([]any)
+		for _, rawM := range mArr {
+			if len(pending) >= maxByokSlots {
+				break
+			}
+			m, ok := rawM.(map[string]any)
+			if !ok {
+				continue
+			}
+			if enabled, has := m["enabled"].(bool); has && !enabled {
+				continue
+			}
+			rawID := strings.TrimSpace(asString(m["modelId"]))
+			if rawID == "" {
+				continue
+			}
+			if multiMode && blocked && autoFailover && healthyModelIDs[strings.ToLower(rawID)] {
+				continue
+			}
+
+			baseDisp := strings.TrimSpace(asString(m["displayName"]))
+			if baseDisp == "" {
+				baseDisp = rawID
+			}
+			if appendProfTag && !strings.Contains(baseDisp, spec.Name) {
+				baseDisp = fmt.Sprintf("%s [%s]", baseDisp, spec.Name)
+			}
+			supportsThinking := asBool(m["supportsThinking"], false)
+			maxTokens, _ := asInt(m["maxTokens"])
+			if maxTokens <= 0 {
+				maxTokens = 128000
+			}
+			maxOutputTokens, _ := asInt(m["maxOutputTokens"])
+			if maxOutputTokens <= 0 {
+				maxOutputTokens = 16384
+			}
+
+			efforts := ExtractCanonicalEfforts(m)
+			remainingSlots := maxByokSlots - len(pending)
+			if len(efforts) >= 2 && len(efforts) <= remainingSlots {
+				for _, ef := range efforts {
+					efKey := MakeByokModelKey(targetPID, rawID, ef)
+					if activeKeys[efKey] {
+						continue
+					}
+					activeKeys[efKey] = true
+					pending = append(pending, ActiveByokEntry{
+						ModelKey:         efKey,
+						DisplayName:      fmt.Sprintf("%s (%s)", baseDisp, FormatEffortDisplayName(ef)),
+						SupportsThinking: ef != "none",
+						MaxTokens:        maxTokens,
+						MaxOutputTokens:  maxOutputTokens,
+						TagTitle:         tag,
+						Disabled:         blocked,
+						ProfileID:        spec.ID,
+						ProfileName:      spec.Name,
+						ProviderID:       spec.ProviderID,
+						WireProtocol:     spec.WireProtocol,
+						RawModelID:       rawID,
+						Effort:           ef,
+					})
+				}
+			} else {
+				modelKey := MakeByokModelKey(targetPID, rawID, "")
+				if activeKeys[modelKey] {
+					continue
+				}
+				activeKeys[modelKey] = true
+				pending = append(pending, ActiveByokEntry{
+					ModelKey:         modelKey,
+					DisplayName:      baseDisp,
+					SupportsThinking: supportsThinking,
+					MaxTokens:        maxTokens,
+					MaxOutputTokens:  maxOutputTokens,
+					TagTitle:         tag,
+					Disabled:         blocked,
+					ProfileID:        spec.ID,
+					ProfileName:      spec.Name,
+					ProviderID:       spec.ProviderID,
+					WireProtocol:     spec.WireProtocol,
+					RawModelID:       rawID,
+					Effort:           "",
+				})
+			}
+		}
+	}
+
+	if slotMap == nil {
+		slotMap = make(map[string]int)
+	}
+	slotMapChanged := false
+	entries := make([]ActiveByokEntry, 0, len(pending))
+	for _, item := range pending {
+		if len(entries) >= maxByokSlots {
+			break
+		}
+		slot, changed := AllocateStableByokSlot(slotMap, item.ModelKey, activeKeys)
+		if changed {
+			slotMapChanged = true
+		}
+		item.Slot = slot
+		item.EnumName = fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot)
+		entries = append(entries, item)
+	}
+
+	return entries, slotMapChanged
+}
+
+// InjectHybridModelsIntoCatalog injects active BYOK entries + synthetic Hybrid Orchestrator (M1650)
+// into a CloudCode `v1internal:fetchAvailableModels` response root.
+func InjectHybridModelsIntoCatalog(
+	root map[string]any,
+	cfg map[string]any,
+	slotMap map[string]int,
+	health *AiProfileHealth,
+	runtimeState *CatalogRuntimeState,
+	nowMs int64,
+) ([]string, bool) {
+	if root == nil || cfg == nil || !asBool(cfg["enabled"], false) {
+		return nil, false
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+
+	modelsObj, ok := root["models"].(map[string]any)
+	if !ok || modelsObj == nil {
+		modelsObj = map[string]any{}
+		root["models"] = modelsObj
+	}
+
+	sortedIDs := make(map[string]bool)
+	if sorts, ok := root["agentModelSorts"].([]any); ok {
+		for _, rawSort := range sorts {
+			sObj, ok := rawSort.(map[string]any)
+			if !ok {
+				continue
+			}
+			groups, ok := sObj["groups"].([]any)
+			if !ok {
+				continue
+			}
+			for _, rawGroup := range groups {
+				gObj, ok := rawGroup.(map[string]any)
+				if !ok {
+					continue
+				}
+				mids, ok := gObj["modelIds"].([]any)
+				if !ok {
+					continue
+				}
+				for _, rawMid := range mids {
+					if mid := strings.TrimSpace(asString(rawMid)); mid != "" {
+						sortedIDs[mid] = true
+					}
+				}
+			}
+		}
+	}
+
+	// Deterministic iteration over modelsObj keys
+	modelKeys := make([]string, 0, len(modelsObj))
+	for k := range modelsObj {
+		modelKeys = append(modelKeys, k)
+	}
+	sort.Strings(modelKeys)
+
+	hasEnabledOrchestrator := false
+	hadNativeOrchestrator := false
+	firstEnabledGoogleModelID := ""
+	for _, k := range modelKeys {
+		entry, _ := modelsObj[k].(map[string]any)
+		entryDisabled := entry != nil && asBool(entry["disabled"], false)
+		if isOrchestratorModelKey(k) {
+			if !entryDisabled && (len(sortedIDs) == 0 || sortedIDs[k]) {
+				hadNativeOrchestrator = true
+				if !isCatalogQuotaExhausted(entry, nowMs) {
+					hasEnabledOrchestrator = true
+				}
+			}
+			continue
+		}
+		if !strings.HasPrefix(k, ByokModelPrefix) && !entryDisabled && !isCatalogQuotaExhausted(entry, nowMs) {
+			if firstEnabledGoogleModelID == "" {
+				firstEnabledGoogleModelID = k
+			} else {
+				kLow := strings.ToLower(k)
+				curLow := strings.ToLower(firstEnabledGoogleModelID)
+				curGood := strings.Contains(curLow, "high") || strings.Contains(curLow, "medium")
+				kGood := strings.Contains(kLow, "high") || strings.Contains(kLow, "medium")
+				if !curGood && kGood {
+					firstEnabledGoogleModelID = k
+				}
+			}
+		}
+	}
+	if runtimeState != nil {
+		runtimeState.HasNativeEnabledOrchestrator = hasEnabledOrchestrator
+	}
+
+	entries, slotMapChanged := BuildActiveByokEntries(cfg, slotMap, health, nowMs)
+	if len(entries) == 0 {
+		if runtimeState != nil {
+			runtimeState.SyntheticOrchestratorFallbackModel = ""
+		}
+		return nil, slotMapChanged
+	}
+
+	injectedIDs := make([]string, 0, len(entries)+1)
+	for _, entry := range entries {
+		modelsObj[entry.ModelKey] = buildCatalogModelEntry(
+			entry.DisplayName,
+			entry.EnumName,
+			entry.SupportsThinking,
+			entry.MaxTokens,
+			entry.MaxOutputTokens,
+			entry.TagTitle,
+			entry.Disabled,
+		)
+		injectedIDs = append(injectedIDs, entry.ModelKey)
+	}
+
+	if !hasEnabledOrchestrator {
+		firstByokKey := injectedIDs[0]
+		orchEnum := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", ByokOrchestratorSlot)
+		modelsObj[ByokOrchestratorModelID] = buildCatalogModelEntry(
+			"Orchestrator",
+			orchEnum,
+			true,
+			1048576,
+			32768,
+			"Hybrid",
+			false,
+		)
+		injectedIDs = append([]string{ByokOrchestratorModelID}, injectedIDs...)
+		if runtimeState != nil {
+			if hadNativeOrchestrator || firstEnabledGoogleModelID == "" {
+				runtimeState.SyntheticOrchestratorFallbackModel = firstByokKey
+			} else {
+				runtimeState.SyntheticOrchestratorFallbackModel = firstEnabledGoogleModelID
+			}
+		}
+	} else if runtimeState != nil {
+		runtimeState.SyntheticOrchestratorFallbackModel = ""
+	}
+
+	// Append injected IDs into agentModelSorts[0].groups[0].modelIds
+	sorts, ok := root["agentModelSorts"].([]any)
+	if !ok {
+		sorts = []any{}
+	}
+	if len(sorts) == 0 {
+		sorts = append(sorts, map[string]any{"displayName": "Recommended", "groups": []any{}})
+	}
+	firstSort, ok := sorts[0].(map[string]any)
+	if !ok || firstSort == nil {
+		firstSort = map[string]any{"displayName": "Recommended", "groups": []any{}}
+		sorts[0] = firstSort
+	}
+	root["agentModelSorts"] = sorts
+
+	groups, ok := firstSort["groups"].([]any)
+	if !ok {
+		groups = []any{}
+	}
+	if len(groups) == 0 {
+		groups = append(groups, map[string]any{"modelIds": []any{}})
+	}
+	targetGroup, ok := groups[0].(map[string]any)
+	if !ok || targetGroup == nil {
+		targetGroup = map[string]any{"modelIds": []any{}}
+		groups[0] = targetGroup
+	}
+	firstSort["groups"] = groups
+
+	existingIDs, ok := targetGroup["modelIds"].([]any)
+	if !ok {
+		existingIDs = []any{}
+	}
+	presentInGroup := make(map[string]bool, len(existingIDs))
+	for _, rawID := range existingIDs {
+		if s, ok := rawID.(string); ok {
+			presentInGroup[s] = true
+		}
+	}
+	for _, id := range injectedIDs {
+		if !presentInGroup[id] {
+			existingIDs = append(existingIDs, id)
+			presentInGroup[id] = true
+		}
+	}
+	targetGroup["modelIds"] = existingIDs
+
+	return injectedIDs, slotMapChanged
+}
+
+func normalizeContentEncoding(ce string) string {
+	return strings.ToLower(strings.TrimSpace(strings.SplitN(ce, ",", 2)[0]))
+}
+
+// IsSupportedContentEncoding returns true for identity, gzip, x-gzip, and deflate.
+func IsSupportedContentEncoding(ce string) bool {
+	return supportedContentEncodings[normalizeContentEncoding(ce)]
+}
+
+// DecodeEncodedBuffer decompresses gzip or deflate payloads while enforcing maxOutputLength against bombs.
+func DecodeEncodedBuffer(buf []byte, contentEncoding string, maxOutputLength int64) ([]byte, error) {
+	if len(buf) == 0 {
+		return buf, nil
+	}
+	if maxOutputLength <= 0 {
+		maxOutputLength = MaxRequestBodyBytes
+	}
+	enc := normalizeContentEncoding(contentEncoding)
+	if enc == "" || enc == "identity" {
+		if int64(len(buf)) > maxOutputLength {
+			return nil, fmt.Errorf("buffer exceeds maximum allowed size (%d bytes): %w", maxOutputLength, ErrBodyTooLarge)
+		}
+		return buf, nil
+	}
+	var decReader io.ReadCloser
+	var err error
+	switch enc {
+	case "gzip", "x-gzip":
+		decReader, err = gzip.NewReader(bytes.NewReader(buf))
+	case "deflate":
+		decReader, err = zlib.NewReader(bytes.NewReader(buf))
+	default:
+		return buf, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer decReader.Close()
+
+	limited := io.LimitReader(decReader, maxOutputLength+1)
+	out, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(out)) > maxOutputLength {
+		return nil, fmt.Errorf("decoded body exceeds maximum allowed size (%d bytes): %w", maxOutputLength, ErrBodyTooLarge)
+	}
+	return out, nil
+}
+
+type limitedDecodeReadCloser struct {
+	raw        io.ReadCloser
+	decoder    io.ReadCloser
+	maxBytes   int64
+	readSoFar  int64
+	closedOnce sync.Once
+}
+
+func (l *limitedDecodeReadCloser) Read(p []byte) (int, error) {
+	n, err := l.decoder.Read(p)
+	l.readSoFar += int64(n)
+	if l.readSoFar > l.maxBytes {
+		_ = l.Close()
+		return 0, fmt.Errorf("decoded response stream exceeds maximum allowed size (%d bytes): %w", l.maxBytes, ErrBodyTooLarge)
+	}
+	return n, err
+}
+
+func (l *limitedDecodeReadCloser) Close() error {
+	var firstErr error
+	l.closedOnce.Do(func() {
+		if l.decoder != nil && l.decoder != l.raw {
+			if err := l.decoder.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if l.raw != nil {
+			if err := l.raw.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	})
+	return firstErr
+}
+
+// NewDecodedReadCloser wraps an upstream response body with streaming gzip/deflate decoding and a byte bomb cap.
+func NewDecodedReadCloser(rc io.ReadCloser, contentEncoding string, maxOutputLength int64) (io.ReadCloser, error) {
+	if maxOutputLength <= 0 {
+		maxOutputLength = MaxRequestBodyBytes
+	}
+	enc := normalizeContentEncoding(contentEncoding)
+	switch enc {
+	case "", "identity":
+		return &limitedDecodeReadCloser{
+			raw:      rc,
+			decoder:  rc,
+			maxBytes: maxOutputLength,
+		}, nil
+	case "gzip", "x-gzip":
+		gr, err := gzip.NewReader(rc)
+		if err != nil {
+			_ = rc.Close()
+			return nil, err
+		}
+		return &limitedDecodeReadCloser{
+			raw:      rc,
+			decoder:  gr,
+			maxBytes: maxOutputLength,
+		}, nil
+	case "deflate":
+		zr, err := zlib.NewReader(rc)
+		if err != nil {
+			_ = rc.Close()
+			return nil, err
+		}
+		return &limitedDecodeReadCloser{
+			raw:      rc,
+			decoder:  zr,
+			maxBytes: maxOutputLength,
+		}, nil
+	default:
+		return rc, nil
+	}
+}
+
+func readLimitedBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxRequestBodyBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("body exceeds maximum allowed size (%d bytes): %w", maxBytes, ErrBodyTooLarge)
+	}
+	return data, nil
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, obj any, extraHeaders map[string]string) {
+	body, err := marshalJSONNoEscape(obj)
+	if err != nil {
+		body = []byte(`{"error":{"message":"JSON serialization error","code":500}}`)
+		status = http.StatusInternalServerError
+	}
+	hdr := w.Header()
+	hdr.Set("Content-Type", "application/json; charset=utf-8")
+	hdr.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	hdr.Set("Cache-Control", "no-store")
+	for k, v := range extraHeaders {
+		hdr.Set(k, v)
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func writeHTTPJSONError(w http.ResponseWriter, status int, message string, extraHeaders map[string]string) {
+	if message == "" {
+		message = "Proxy error"
+	}
+	writeJSONResponse(
+		w,
+		status,
+		map[string]any{
+			"error": map[string]any{
+				"message": message,
+				"code":    status,
+			},
+		},
+		extraHeaders,
+	)
+}
+
+func buildForwardHeaders(incoming http.Header, method string, overrides map[string]string) http.Header {
+	out := make(http.Header)
+	overrideLower := make(map[string]bool, len(overrides))
+	for k := range overrides {
+		overrideLower[strings.ToLower(k)] = true
+	}
+	hasContentType := false
+	for rawKey, vals := range incoming {
+		kl := strings.ToLower(rawKey)
+		if hopByHopHeaders[kl] || overrideLower[kl] {
+			continue
+		}
+		if kl == "content-type" {
+			hasContentType = true
+		}
+		copied := make([]string, len(vals))
+		copy(copied, vals)
+		out[rawKey] = copied
+	}
+	for k, v := range overrides {
+		out.Set(k, v)
+		if strings.ToLower(k) == "content-type" {
+			hasContentType = true
+		}
+	}
+	if !hasContentType && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) {
+		out.Set("Content-Type", "application/json; charset=utf-8")
+	}
+	return out
+}
+
+type serverState struct {
+	config     map[string]any
+	slotMap    map[string]int
+	mtimeNs    int64
+	ctimeNs    int64
+	size       int64
+	ino        uint64
+	configHash string
+}
+
+// HybridProxyServer is the strict-loopback Desktop & Remote Companion Hybrid BYOK Proxy.
+type HybridProxyServer struct {
+	host                string
+	requestedPort       int
+	serviceName         string
+	configPath          string
+	cloudCodeHosts      []string
+	maxRequestBodyBytes int64
+	persistSlots        bool
+	getExternalState    func() (map[string]any, map[string]int)
+	health              *AiProfileHealth
+	logger              Logger
+
+	stateMu      sync.Mutex
+	state        serverState
+	runtimeState CatalogRuntimeState
+
+	transport      *http.Transport
+	httpClient     *http.Client
+	httpServer     *http.Server
+	listenerMu     sync.Mutex
+	listener       net.Listener
+	boundPort      int
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+}
+
+// NewHybridProxyServer validates configuration and creates a HybridProxyServer ready to Start.
+func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
+	host, err := NormalizeLoopbackHost(opts.Host)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Port < 0 || opts.Port > 65535 {
+		return nil, fmt.Errorf("Invalid port: %d", opts.Port)
+	}
+
+	serviceName := strings.TrimSpace(opts.ServiceName)
+	if serviceName == "" {
+		serviceName = ServiceDesktop
+	}
+
+	var cloudCodeHosts []string
+	if len(opts.CloudCodeHosts) > 0 {
+		cloudCodeHosts = make([]string, 0, len(opts.CloudCodeHosts))
+		for _, h := range opts.CloudCodeHosts {
+			cleaned := TrimTrailingSlashes(h)
+			if _, err := ValidateUpstreamURL(cleaned, 0); err != nil {
+				return nil, err
+			}
+			cloudCodeHosts = append(cloudCodeHosts, cleaned)
+		}
+	} else {
+		cloudCodeHosts = make([]string, len(DefaultCloudCodeHosts))
+		copy(cloudCodeHosts, DefaultCloudCodeHosts)
+	}
+
+	maxBody := opts.MaxRequestBodyBytes
+	if maxBody <= 0 {
+		maxBody = MaxRequestBodyBytes
+	}
+
+	persistSlots := opts.ConfigPath != ""
+	if opts.PersistSlots != nil {
+		persistSlots = *opts.PersistSlots && opts.ConfigPath != ""
+	}
+
+	health := opts.Health
+	if health == nil {
+		health = NewAiProfileHealth()
+	}
+
+	logger := opts.Logger
+	if logger == nil {
+		logger = defaultLogger{}
+	}
+
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   connectTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   connectTimeout,
+		ResponseHeaderTimeout: streamReadTimeout,
+		DisableCompression:    true,
+	}
+
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+
+	s := &HybridProxyServer{
+		host:                host,
+		requestedPort:       opts.Port,
+		serviceName:         serviceName,
+		configPath:          opts.ConfigPath,
+		cloudCodeHosts:      cloudCodeHosts,
+		maxRequestBodyBytes: maxBody,
+		persistSlots:        persistSlots,
+		getExternalState:    opts.GetState,
+		health:              health,
+		logger:              logger,
+		state: serverState{
+			config:  MigrateAndNormalizeConfig(opts.InitialConfig),
+			slotMap: SanitizeSlotMapInt(opts.InitialSlotMap),
+		},
+		transport:      transport,
+		httpClient:     &http.Client{Transport: transport},
+		boundPort:      opts.Port,
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
+	}
+
+	s.httpServer = &http.Server{
+		Handler:           http.HandlerFunc(s.serveHTTP),
+		ReadHeaderTimeout: 60 * time.Second,
+		IdleTimeout:       65 * time.Second,
+	}
+
+	if s.configPath != "" {
+		s.reloadStateIfNeeded()
+	}
+
+	return s, nil
+}
+
+// Health returns the proxy's AiProfileHealth tracker.
+func (s *HybridProxyServer) Health() *AiProfileHealth {
+	return s.health
+}
+
+// Host returns the normalized loopback bind host (`127.0.0.1` or `::1`).
+func (s *HybridProxyServer) Host() string {
+	return s.host
+}
+
+// BoundPort returns the active TCP port once started.
+func (s *HybridProxyServer) BoundPort() int {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	return s.boundPort
+}
+
+// GetState snapshots the current normalized config, slotMap, and configHash (live-reloading from disk if needed).
+func (s *HybridProxyServer) GetState() (map[string]any, map[string]int, string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.reloadStateLocked()
+	smCopy := make(map[string]int, len(s.state.slotMap))
+	for k, v := range s.state.slotMap {
+		smCopy[k] = v
+	}
+	return deepCloneMap(s.state.config), smCopy, s.state.configHash
+}
+
+// Start binds the loopback TCP listener and starts serving HTTP requests asynchronously.
+func (s *HybridProxyServer) Start() (*StartInfo, error) {
+	addr := net.JoinHostPort(s.host, fmt.Sprintf("%d", s.requestedPort))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	port := s.requestedPort
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		port = tcpAddr.Port
+	}
+
+	s.listenerMu.Lock()
+	s.listener = ln
+	s.boundPort = port
+	s.listenerMu.Unlock()
+
+	go func() {
+		if err := s.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Warn(fmt.Sprintf("HTTP server exited with error: %v", err))
+		}
+	}()
+
+	hostDisplay := s.host
+	if hostDisplay == "::1" {
+		hostDisplay = "[::1]"
+	}
+	return &StartInfo{
+		Host:         s.host,
+		Port:         port,
+		ListenURL:    fmt.Sprintf("http://%s:%d", hostDisplay, port),
+		CloudCodeURL: fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, port),
+		HealthURL:    fmt.Sprintf("http://%s:%d/health", hostDisplay, port),
+	}, nil
+}
+
+// Stop cancels all active upstream streams and shuts down the HTTP server promptly.
+func (s *HybridProxyServer) Stop(forceCloseDelay time.Duration) error {
+	if forceCloseDelay <= 0 {
+		forceCloseDelay = 250 * time.Millisecond
+	}
+	s.shutdownCancel()
+	s.transport.CloseIdleConnections()
+
+	s.listenerMu.Lock()
+	ln := s.listener
+	s.listener = nil
+	s.listenerMu.Unlock()
+	if ln == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), forceCloseDelay)
+	defer cancel()
+	err := s.httpServer.Shutdown(ctx)
+	if err != nil {
+		_ = s.httpServer.Close()
+	}
+	return nil
+}
+
+func (s *HybridProxyServer) clearHealthForChangedProfiles(prevConfig, nextConfig map[string]any) {
+	prevSpecs := ExtractSpecs(prevConfig)
+	prevByID := make(map[string]ProfileSpec, len(prevSpecs))
+	for _, sp := range prevSpecs {
+		prevByID[sp.ID] = sp
+	}
+	nextSpecs := ExtractSpecs(nextConfig)
+	nextIDs := make(map[string]bool, len(nextSpecs))
+	for _, nextSpec := range nextSpecs {
+		nextIDs[nextSpec.ID] = true
+		prevSpec, exists := prevByID[nextSpec.ID]
+		if !exists ||
+			prevSpec.APIKey != nextSpec.APIKey ||
+			prevSpec.BaseURL != nextSpec.BaseURL ||
+			prevSpec.ProviderID != nextSpec.ProviderID {
+			s.health.ClearProfile(nextSpec.ID)
+		}
+	}
+	for prevID := range prevByID {
+		if !nextIDs[prevID] {
+			s.health.ClearProfile(prevID)
+		}
+	}
+}
+
+func (s *HybridProxyServer) reloadStateIfNeeded() {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.reloadStateLocked()
+}
+
+func (s *HybridProxyServer) reloadStateLocked() {
+	if s.getExternalState != nil {
+		extCfg, extSlotMap := s.getExternalState()
+		if extCfg != nil {
+			nextConfig := MigrateAndNormalizeConfig(extCfg)
+			s.clearHealthForChangedProfiles(s.state.config, nextConfig)
+			s.state.config = nextConfig
+			if extSlotMap != nil {
+				s.state.slotMap = SanitizeSlotMapInt(extSlotMap)
+			}
+		}
+		return
+	}
+	if s.configPath == "" {
+		return
+	}
+	info, err := os.Stat(s.configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.logger.Warn(fmt.Sprintf("Failed to stat config: %s", RedactSecrets(err.Error())))
+		}
+		return
+	}
+	meta := statFileMeta(info)
+	if meta.mtimeNs != s.state.mtimeNs ||
+		meta.ctimeNs != s.state.ctimeNs ||
+		meta.size != s.state.size ||
+		meta.ino != s.state.ino {
+		loaded, err := LoadStoredState(s.configPath)
+		if err != nil {
+			s.logger.Warn(fmt.Sprintf("Failed to reload config: %s", RedactSecrets(err.Error())))
+			return
+		}
+		s.clearHealthForChangedProfiles(s.state.config, loaded.Config)
+		s.state = serverState{
+			config:     loaded.Config,
+			slotMap:    loaded.SlotMap,
+			mtimeNs:    loaded.MtimeNs,
+			ctimeNs:    loaded.CtimeNs,
+			size:       loaded.Size,
+			ino:        loaded.Ino,
+			configHash: loaded.ConfigHash,
+		}
+	}
+}
+
+func (s *HybridProxyServer) persistStateLocked() {
+	if !s.persistSlots || s.configPath == "" {
+		return
+	}
+	saved, err := SaveStoredState(s.configPath, s.state.config, s.state.slotMap)
+	if err != nil {
+		s.logger.Warn(fmt.Sprintf("Failed to persist updated slotMap: %s", RedactSecrets(err.Error())))
+		return
+	}
+	if info, statErr := os.Stat(s.configPath); statErr == nil {
+		meta := statFileMeta(info)
+		s.state.mtimeNs = meta.mtimeNs
+		s.state.ctimeNs = meta.ctimeNs
+		s.state.size = meta.size
+		s.state.ino = meta.ino
+	}
+	s.state.configHash = saved.ConfigHash
+}
+
+func (s *HybridProxyServer) requestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(r.Context())
+	go func() {
+		select {
+		case <-s.shutdownCtx.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func (s *HybridProxyServer) openHTTPRequest(
+	ctx context.Context,
+	urlString string,
+	method string,
+	headers http.Header,
+	bodyBuf []byte,
+	timeout time.Duration,
+	isStream bool,
+) (*http.Response, context.CancelFunc, error) {
+	if ctx.Err() != nil {
+		return nil, nil, errors.New("Client cancelled request")
+	}
+	if _, err := ValidateUpstreamURL(urlString, s.BoundPort()); err != nil {
+		return nil, nil, fmt.Errorf("%w: %s", ErrInvalidUpstreamURL, err.Error())
+	}
+
+	reqCtx := ctx
+	var cancel context.CancelFunc = func() {}
+	if !isStream && timeout > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+
+	var bodyReader io.Reader
+	if len(bodyBuf) > 0 && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) {
+		bodyReader = bytes.NewReader(bodyBuf)
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, method, urlString, bodyReader)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	for k, vals := range headers {
+		copied := make([]string, len(vals))
+		copy(copied, vals)
+		req.Header[k] = copied
+	}
+	if len(bodyBuf) > 0 && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) {
+		req.ContentLength = int64(len(bodyBuf))
+	}
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return resp, cancel, nil
+}
+
+func (s *HybridProxyServer) openGoogleUpstreamWithFallback(
+	ctx context.Context,
+	method string,
+	subPath string,
+	incomingHeaders http.Header,
+	bodyBuf []byte,
+	timeout time.Duration,
+	isStream bool,
+	headerOverrides map[string]string,
+) (*http.Response, context.CancelFunc, error) {
+	fwdHeaders := buildForwardHeaders(incomingHeaders, method, headerOverrides)
+	normalizedSubPath := subPath
+	if !strings.HasPrefix(normalizedSubPath, "/") {
+		normalizedSubPath = "/" + normalizedSubPath
+	}
+
+	var lastErr error
+	for i, base := range s.cloudCodeHosts {
+		targetURL := base + normalizedSubPath
+		resp, cancel, err := s.openHTTPRequest(ctx, targetURL, method, fwdHeaders, bodyBuf, timeout, isStream)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil || i+1 >= len(s.cloudCodeHosts) {
+				return nil, nil, err
+			}
+			continue
+		}
+		status := resp.StatusCode
+		if (status == 404 || status >= 500) && i+1 < len(s.cloudCodeHosts) && ctx.Err() == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+			_ = resp.Body.Close()
+			cancel()
+			continue
+		}
+		return resp, cancel, nil
+	}
+	if lastErr != nil {
+		return nil, nil, lastErr
+	}
+	return nil, nil, errors.New("All CloudCode upstream hosts failed")
+}
+
+func (s *HybridProxyServer) forwardToGoogleUpstream(
+	ctx context.Context,
+	r *http.Request,
+	w http.ResponseWriter,
+	subPath string,
+	plainBodyBuf []byte,
+) error {
+	method := r.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	timeout := resolveReadTimeout(subPath, false)
+	streamLikely := isStreamingPath(subPath)
+	resp, cancel, err := s.openGoogleUpstreamWithFallback(ctx, method, subPath, r.Header, plainBodyBuf, timeout, streamLikely, nil)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer resp.Body.Close()
+
+	status := resp.StatusCode
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	ce := resp.Header.Get("Content-Encoding")
+	bodyless := strings.EqualFold(method, http.MethodHead) || status == http.StatusNoContent || status == http.StatusNotModified
+	isLoadCodeAssist := strings.Contains(subPath, "loadCodeAssist") && status >= 200 && status < 300
+	isStream := !bodyless && !isLoadCodeAssist && (strings.Contains(strings.ToLower(ct), "text/event-stream") || isStreamingPath(subPath))
+
+	if isStream {
+		hdr := w.Header()
+		hdr.Set("Content-Type", ct)
+		hdr.Set("Cache-Control", "no-cache")
+		if ce != "" {
+			hdr.Set("Content-Encoding", ce)
+		}
+		w.WriteHeader(status)
+		flusher, hasFlusher := w.(http.Flusher)
+		if hasFlusher {
+			flusher.Flush()
+		}
+
+		buf := make([]byte, 32*1024)
+		for {
+			n, rErr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, wErr := w.Write(buf[:n]); wErr != nil {
+					return nil
+				}
+				if hasFlusher {
+					flusher.Flush()
+				}
+			}
+			if rErr != nil {
+				if errors.Is(rErr, io.EOF) {
+					return nil
+				}
+				panic(http.ErrAbortHandler)
+			}
+		}
+	}
+
+	var respBuf []byte
+	if !bodyless {
+		respBuf, err = readLimitedBody(resp.Body, s.maxRequestBodyBytes)
+		if err != nil {
+			return err
+		}
+	}
+	hdr := w.Header()
+	hdr.Set("Content-Type", ct)
+	hdr.Set("Content-Length", fmt.Sprintf("%d", len(respBuf)))
+	if ce != "" {
+		hdr.Set("Content-Encoding", ce)
+	}
+	w.WriteHeader(status)
+	if len(respBuf) > 0 {
+		_, _ = w.Write(respBuf)
+	}
+	return nil
+}
+
+func (s *HybridProxyServer) handleFetchAvailableModels(
+	ctx context.Context,
+	r *http.Request,
+	w http.ResponseWriter,
+	subPath string,
+	plainBodyBuf []byte,
+) error {
+	method := r.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	resp, cancel, err := s.openGoogleUpstreamWithFallback(
+		ctx,
+		method,
+		subPath,
+		r.Header,
+		plainBodyBuf,
+		nonStreamReadTimeout,
+		false,
+		map[string]string{"Accept-Encoding": "gzip"},
+	)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer resp.Body.Close()
+
+	status := resp.StatusCode
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	ce := resp.Header.Get("Content-Encoding")
+	rawBuf, err := readLimitedBody(resp.Body, s.maxRequestBodyBytes)
+	if err != nil {
+		return err
+	}
+
+	if status < 200 || status >= 300 || !IsSupportedContentEncoding(ce) {
+		hdr := w.Header()
+		hdr.Set("Content-Type", ct)
+		hdr.Set("Content-Length", fmt.Sprintf("%d", len(rawBuf)))
+		if ce != "" {
+			hdr.Set("Content-Encoding", ce)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(rawBuf)
+		return nil
+	}
+
+	plainResp, err := DecodeEncodedBuffer(rawBuf, ce, s.maxRequestBodyBytes)
+	if err != nil {
+		return err
+	}
+
+	var root map[string]any
+	trimmed := bytes.TrimSpace(plainResp)
+	if len(trimmed) == 0 {
+		root = map[string]any{}
+	} else if err := json.Unmarshal(trimmed, &root); err != nil || root == nil {
+		hdr := w.Header()
+		hdr.Set("Content-Type", ct)
+		hdr.Set("Content-Length", fmt.Sprintf("%d", len(plainResp)))
+		w.WriteHeader(status)
+		_, _ = w.Write(plainResp)
+		return nil
+	}
+
+	s.stateMu.Lock()
+	s.reloadStateLocked()
+	_, slotMapChanged := InjectHybridModelsIntoCatalog(
+		root,
+		s.state.config,
+		s.state.slotMap,
+		s.health,
+		&s.runtimeState,
+		time.Now().UnixMilli(),
+	)
+	if slotMapChanged {
+		s.persistStateLocked()
+	}
+	s.stateMu.Unlock()
+
+	modified, err := marshalJSONNoEscape(root)
+	if err != nil {
+		return err
+	}
+	hdr := w.Header()
+	hdr.Set("Content-Type", "application/json; charset=utf-8")
+	hdr.Set("Content-Length", fmt.Sprintf("%d", len(modified)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(modified)
+	return nil
+}
+
+type attemptResult struct {
+	outcome     string // "SUCCEEDED", "FAILOVER_RETRYABLE", "TERMINAL_ERROR", "COMMITTED_ERROR"
+	decision    *FailoverDecision
+	httpStatus  int
+	contentType string
+	errorBody   string
+}
+
+func (s *HybridProxyServer) executeByokAttempt(
+	ctx context.Context,
+	cand *ProfileSpec,
+	actualModelID string,
+	effectiveEffort string,
+	innerGeminiReq map[string]any,
+	isStream bool,
+	cooldownMs int64,
+	w http.ResponseWriter,
+) attemptResult {
+	proto := cand.WireProtocol
+	selfPort := s.BoundPort()
+	var rawCustom map[string]any
+	if cand.RawJSON != nil {
+		rawCustom, _ = cand.RawJSON["customHeaders"].(map[string]any)
+	}
+	sanitizedCustom := SanitizeCustomHeaders(rawCustom)
+	activeSecrets := collectAttemptSecrets(cand, sanitizedCustom)
+
+	reqHeaders := make(http.Header)
+	setHTTPHeaderCaseInsensitive(reqHeaders, "Content-Type", "application/json; charset=utf-8")
+	setHTTPHeaderCaseInsensitive(reqHeaders, "User-Agent", "Paragrav-Desktop-BYOK-Proxy/"+ProxyVersion)
+	if isStream {
+		setHTTPHeaderCaseInsensitive(reqHeaders, "Accept", "text/event-stream")
+	} else {
+		setHTTPHeaderCaseInsensitive(reqHeaders, "Accept", "application/json")
+	}
+
+	var targetURL string
+	var outPayload map[string]any
+	var buildErr error
+
+	switch proto {
+	case "genai":
+		var safeGenAIModel string
+		safeGenAIModel, buildErr = ValidateGenAIModelID(actualModelID)
+		if buildErr == nil {
+			targetURL, buildErr = ResolveGenAIURL(cand.BaseURL, safeGenAIModel, isStream)
+		}
+		if buildErr == nil {
+			outPayload = ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+			if cand.APIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "x-goog-api-key", cand.APIKey)
+			}
+		}
+	case "anthropic":
+		targetURL, buildErr = ResolveAnthropicMessagesURL(cand.BaseURL)
+		if buildErr == nil {
+			outPayload, buildErr = GeminiToAnthropicRequest(innerGeminiReq, actualModelID, cand.RawJSON, isStream, effectiveEffort)
+		}
+		if buildErr == nil {
+			setHTTPHeaderCaseInsensitive(reqHeaders, "anthropic-version", "2023-06-01")
+			if cand.APIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "x-api-key", cand.APIKey)
+				if !IsOfficialAnthropicURL(targetURL) {
+					setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+				}
+			}
+		}
+	default:
+		targetURL, buildErr = ResolveOpenAIChatURL(cand.BaseURL, cand.ProviderID, proto)
+		if buildErr == nil {
+			outPayload, buildErr = GeminiToOpenAIRequest(innerGeminiReq, actualModelID, isStream, effectiveEffort, cand.ProviderID)
+		}
+		if buildErr == nil && cand.APIKey != "" {
+			setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+			if cand.ProviderID == "openrouter" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "HTTP-Referer", "https://paragrav.app")
+				setHTTPHeaderCaseInsensitive(reqHeaders, "X-Title", "Paragrav Desktop BYOK Proxy")
+			}
+		}
+	}
+
+	if buildErr == nil {
+		_, buildErr = ValidateUpstreamURL(targetURL, selfPort)
+	}
+	if buildErr != nil {
+		errObj := map[string]any{
+			"error": map[string]any{
+				"message": RedactSensitiveTokens(buildErr.Error(), activeSecrets),
+				"code":    400,
+			},
+		}
+		errBytes, _ := marshalJSONNoEscape(errObj)
+		return attemptResult{
+			outcome:     "TERMINAL_ERROR",
+			httpStatus:  http.StatusBadRequest,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   string(errBytes),
+		}
+	}
+
+	for k, v := range sanitizedCustom {
+		setHTTPHeaderCaseInsensitive(reqHeaders, k, v)
+	}
+
+	outBytes, err := marshalJSONNoEscape(outPayload)
+	if err != nil {
+		errBytes, _ := marshalJSONNoEscape(map[string]any{
+			"error": map[string]any{
+				"message": "Failed to serialize upstream request",
+				"code":    400,
+			},
+		})
+		return attemptResult{
+			outcome:     "TERMINAL_ERROR",
+			httpStatus:  http.StatusBadRequest,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   string(errBytes),
+		}
+	}
+
+	approxPromptTokens := EstimateApproxPromptTokens(innerGeminiReq)
+	timeout := generateReadTimeout
+	if isStream {
+		timeout = streamReadTimeout
+	}
+
+	resp, cancel, err := s.openHTTPRequest(ctx, targetURL, http.MethodPost, reqHeaders, outBytes, timeout, isStream)
+	if err != nil {
+		if ctx.Err() != nil {
+			return attemptResult{outcome: "COMMITTED_ERROR"}
+		}
+		decision := ClassifyNetworkFailure(err, cooldownMs, activeSecrets)
+		return attemptResult{
+			outcome:     "FAILOVER_RETRYABLE",
+			decision:    &decision,
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+		}
+	}
+	defer cancel()
+	defer resp.Body.Close()
+
+	status := resp.StatusCode
+	ce := resp.Header.Get("Content-Encoding")
+	if status < 200 || status >= 300 {
+		rawErr, readErr := readLimitedBody(resp.Body, MaxErrorBodyBytes)
+		var errBody string
+		var decodeErr error
+		if readErr == nil {
+			var decoded []byte
+			decoded, decodeErr = DecodeEncodedBuffer(rawErr, ce, MaxErrorBodyBytes)
+			if decodeErr == nil {
+				errBody = string(decoded)
+			}
+		} else {
+			decodeErr = readErr
+		}
+		if decodeErr != nil {
+			if ctx.Err() != nil {
+				return attemptResult{outcome: "COMMITTED_ERROR"}
+			}
+			fallbackMsg := RedactSensitiveTokens(decodeErr.Error(), activeSecrets)
+			if len(rawErr) > 0 && normalizeContentEncoding(ce) == "" {
+				limit := len(rawErr)
+				if limit > 4096 {
+					limit = 4096
+				}
+				errBody = string(rawErr[:limit])
+			} else {
+				fb, _ := marshalJSONNoEscape(map[string]any{
+					"error": map[string]any{
+						"code":    status,
+						"message": fmt.Sprintf("Upstream HTTP %d (%s)", status, fallbackMsg),
+					},
+				})
+				errBody = string(fb)
+			}
+		}
+
+		retryAfter := resp.Header.Get("Retry-After")
+		decision := ClassifyHTTPFailure(status, errBody, retryAfter, cooldownMs, time.Now().UnixMilli(), activeSecrets)
+		if decision.ShouldFailover {
+			return attemptResult{
+				outcome:     "FAILOVER_RETRYABLE",
+				decision:    &decision,
+				httpStatus:  status,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   RedactSensitiveTokens(errBody, activeSecrets),
+			}
+		}
+		return attemptResult{
+			outcome:     "TERMINAL_ERROR",
+			httpStatus:  status,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   RedactSensitiveTokens(errBody, activeSecrets),
+		}
+	}
+
+	decodedStream, decErr := NewDecodedReadCloser(resp.Body, ce, s.maxRequestBodyBytes)
+	if decErr != nil {
+		if ctx.Err() != nil {
+			return attemptResult{outcome: "COMMITTED_ERROR"}
+		}
+		decision := ClassifyNetworkFailure(decErr, cooldownMs, activeSecrets)
+		return attemptResult{
+			outcome:     "FAILOVER_RETRYABLE",
+			decision:    &decision,
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+		}
+	}
+	defer decodedStream.Close()
+
+	if isStream {
+		hdr := w.Header()
+		hdr.Set("Content-Type", "text/event-stream; charset=utf-8")
+		hdr.Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, hasFlusher := w.(http.Flusher)
+		if hasFlusher {
+			flusher.Flush()
+		}
+
+		emit := func(wrapperObj map[string]any) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			lineBytes, mErr := marshalJSONNoEscape(wrapperObj)
+			if mErr != nil {
+				return mErr
+			}
+			if _, wErr := w.Write([]byte("data: ")); wErr != nil {
+				return wErr
+			}
+			if _, wErr := w.Write(lineBytes); wErr != nil {
+				return wErr
+			}
+			if _, wErr := w.Write([]byte("\n\n")); wErr != nil {
+				return wErr
+			}
+			if hasFlusher {
+				flusher.Flush()
+			}
+			return nil
+		}
+
+		streamOpts := StreamOptions{
+			ApproxPromptTokens: approxPromptTokens,
+			MaxLineBytes:       MaxSSELineBytes,
+		}
+		var streamErr error
+		switch proto {
+		case "genai":
+			streamErr = WrapGenAISSEToCloudCode(decodedStream, emit, streamOpts)
+		case "anthropic":
+			streamErr = StreamAnthropicSSEToCloudCode(decodedStream, emit, streamOpts)
+		default:
+			streamErr = StreamOpenAISSEToCloudCode(decodedStream, emit, streamOpts)
+		}
+		if streamErr != nil {
+			if ctx.Err() == nil {
+				panic(http.ErrAbortHandler)
+			}
+			return attemptResult{outcome: "COMMITTED_ERROR"}
+		}
+		return attemptResult{outcome: "SUCCEEDED", httpStatus: http.StatusOK}
+	}
+
+	bodyBuf, readErr := readLimitedBody(decodedStream, s.maxRequestBodyBytes)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return attemptResult{outcome: "COMMITTED_ERROR"}
+		}
+		decision := ClassifyNetworkFailure(readErr, cooldownMs, activeSecrets)
+		return attemptResult{
+			outcome:     "FAILOVER_RETRYABLE",
+			decision:    &decision,
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+		}
+	}
+
+	var parsed map[string]any
+	trimmed := bytes.TrimSpace(bodyBuf)
+	if len(trimmed) == 0 {
+		parsed = map[string]any{}
+	} else if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		decision := ClassifyNetworkFailure(err, cooldownMs, activeSecrets)
+		return attemptResult{
+			outcome:     "FAILOVER_RETRYABLE",
+			decision:    &decision,
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+		}
+	}
+
+	var ccObj map[string]any
+	switch proto {
+	case "genai":
+		ccObj = map[string]any{"response": parsed}
+	case "anthropic":
+		ccObj = ConvertAnthropicJSONToCloudCode(parsed, approxPromptTokens)
+	default:
+		ccObj = ConvertOpenAIJSONToCloudCode(parsed, approxPromptTokens)
+	}
+	writeJSONResponse(w, http.StatusOK, ccObj, nil)
+	return attemptResult{outcome: "SUCCEEDED", httpStatus: http.StatusOK}
+}
+
+func (s *HybridProxyServer) setupErrorText() string {
+	if s.serviceName == ServiceRemote {
+		return ByokRemoteSetupError
+	}
+	return ByokSetupError
+}
+
+func (s *HybridProxyServer) proxyByokInference(
+	ctx context.Context,
+	byokModelKey string,
+	cloudCodeReq map[string]any,
+	isStream bool,
+	w http.ResponseWriter,
+) {
+	preferredProfileID, baseModelID, ok := ParseByokModelKey(byokModelKey)
+	if !ok {
+		writeHTTPJSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid BYOK model key: %s", byokModelKey), nil)
+		return
+	}
+	if !IsValidModelID(baseModelID, true) {
+		writeHTTPJSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid BYOK model ID: %s", baseModelID), nil)
+		return
+	}
+
+	cfg, _, _ := s.GetState()
+	allSpecs := ExtractSpecs(cfg)
+	activeProfileID := asString(cfg["activeProfileId"])
+	autoFailover := asBool(cfg["autoFailover"], true)
+	cooldownSec, okCd := asInt(cfg["failoverCooldownSeconds"])
+	if !okCd || cooldownSec <= 0 {
+		cooldownSec = DefaultCooldownSeconds
+	}
+	if cooldownSec < 30 {
+		cooldownSec = 30
+	}
+	cooldownMs := int64(cooldownSec) * 1000
+
+	nowMs := time.Now().UnixMilli()
+	usable := FilterUsableSpecs(allSpecs)
+	chain := BuildCandidateChain(allSpecs, activeProfileID, preferredProfileID, "", autoFailover, s.health, nowMs)
+
+	if len(chain) == 0 {
+		errStatus := http.StatusTooManyRequests
+		if len(usable) == 0 {
+			errStatus = http.StatusBadRequest
+		}
+		writeHTTPJSONError(w, errStatus, BuildExhaustedPoolErrorMessage(usable, s.health, nowMs, s.setupErrorText()), nil)
+		return
+	}
+
+	innerGeminiReq := cloudCodeReq
+	if inner, ok := cloudCodeReq["request"].(map[string]any); ok && inner != nil {
+		innerGeminiReq = inner
+	}
+
+	primary := chain[0]
+	if primary.WireProtocol == "genai" && !IsValidModelID(baseModelID, false) {
+		writeHTTPJSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid GenAI model ID: %s", baseModelID), nil)
+		return
+	}
+
+	configuredActive := findSpecByID(allSpecs, activeProfileID)
+	expectedPrimaryID := activeProfileID
+	if preferredProfileID != "" && preferredProfileID != AutoProfileID {
+		expectedPrimaryID = preferredProfileID
+	}
+	expectedPrimarySpec := findSpecByID(allSpecs, expectedPrimaryID)
+	if expectedPrimarySpec == nil {
+		expectedPrimarySpec = configuredActive
+	}
+
+	requestedEffort := ParseByokModelEffort(byokModelKey)
+	requestedIsReasoning := (requestedEffort != "" && requestedEffort != "none") || IsReasoningModelID(baseModelID)
+
+	var failureParts []string
+	lastReason := ""
+	lastStatus := http.StatusBadGateway
+
+	for i := range chain {
+		cand := &chain[i]
+		actualModelID := ResolveModelForProfile(cand, baseModelID, primary.ProviderID, requestedIsReasoning)
+		candEfforts, hasEfforts := FindModelSupportedEfforts(cand, actualModelID)
+		effectiveEffort := ClampEffortForSupported(requestedEffort, candEfforts, hasEfforts)
+
+		attempt := s.executeByokAttempt(ctx, cand, actualModelID, effectiveEffort, innerGeminiReq, isStream, cooldownMs, w)
+
+		switch attempt.outcome {
+		case "SUCCEEDED":
+			s.health.RecordSuccess(cand.ID, time.Now().UnixMilli())
+			if i > 0 || (expectedPrimaryID != "" && cand.ID != expectedPrimaryID) {
+				fromSpec := expectedPrimarySpec
+				if i > 0 {
+					fromSpec = &primary
+				}
+				reason := lastReason
+				if reason == "" {
+					reason = "Previous active profile exhausted/blocked"
+				}
+				fromID := ""
+				fromName := "previous"
+				if fromSpec != nil {
+					fromID = fromSpec.ID
+					fromName = fromSpec.Name
+				}
+				s.health.RecordSwitchEvent(SwitchEvent{
+					TimestampMs: time.Now().UnixMilli(),
+					FromID:      fromID,
+					FromName:    fromName,
+					ToID:        cand.ID,
+					ToName:      cand.Name,
+					Reason:      reason,
+					ModelUsed:   actualModelID,
+				})
+				s.logger.Info(fmt.Sprintf("BYOK failover: %s -> %s (%s): %s", fromName, cand.Name, actualModelID, reason))
+			}
+			return
+
+		case "COMMITTED_ERROR":
+			return
+
+		case "TERMINAL_ERROR":
+			ct := attempt.contentType
+			if ct == "" {
+				ct = "application/json; charset=utf-8"
+			}
+			bodyBytes := []byte(attempt.errorBody)
+			hdr := w.Header()
+			hdr.Set("Content-Type", ct)
+			hdr.Set("Content-Length", fmt.Sprintf("%d", len(bodyBytes)))
+			w.WriteHeader(attempt.httpStatus)
+			_, _ = w.Write(bodyBytes)
+			return
+
+		default:
+			if attempt.decision != nil {
+				s.health.RecordFailure(cand.ID, *attempt.decision, time.Now().UnixMilli())
+				lastReason = attempt.decision.ShortReason
+				if attempt.decision.Category == StatusExhausted || attempt.decision.Category == StatusAuthError {
+					s.logger.Warn(fmt.Sprintf("Profile %q marked %s: %s", cand.Name, attempt.decision.Category, lastReason))
+				}
+			} else {
+				lastReason = fmt.Sprintf("HTTP %d", attempt.httpStatus)
+			}
+			if attempt.httpStatus > 0 {
+				lastStatus = attempt.httpStatus
+			}
+			failureParts = append(failureParts, fmt.Sprintf("%s: %s", cand.Name, lastReason))
+		}
+	}
+
+	writeHTTPJSONError(
+		w,
+		lastStatus,
+		fmt.Sprintf("All %d BYOK profile(s) failed: %s", len(chain), strings.Join(failureParts, "; ")),
+		nil,
+	)
+}
+
+func normalizeByokModelKey(rawModel string) string {
+	m := strings.TrimSpace(rawModel)
+	idx := strings.Index(m, ByokModelPrefix)
+	if idx == 0 || (idx > 0 && m[idx-1] == '/') {
+		return m[idx:]
+	}
+	return m
+}
+
+func (s *HybridProxyServer) resolveFallbackByokKeyFromConfig() string {
+	cfg, _, _ := s.GetState()
+	if cfg == nil {
+		return ""
+	}
+	multiMode := asBool(cfg["multiProviderMode"], false) || asString(cfg["activeProvider"]) == "multi"
+	profiles := GetUsableProfilesForHybrid(cfg, s.health, time.Now().UnixMilli())
+	for i := range profiles {
+		spec := &profiles[i]
+		if len(spec.EnabledModelIDs) == 0 {
+			continue
+		}
+		targetPID := AutoProfileID
+		if multiMode {
+			targetPID = spec.ID
+		}
+		return MakeByokModelKey(targetPID, spec.EnabledModelIDs[0], "")
+	}
+	return ""
+}
+
+func (s *HybridProxyServer) handleModelInference(
+	ctx context.Context,
+	r *http.Request,
+	w http.ResponseWriter,
+	subPath string,
+	plainBodyBuf []byte,
+) error {
+	reqJSON := map[string]any{}
+	if trimmed := bytes.TrimSpace(plainBodyBuf); len(trimmed) > 0 {
+		_ = json.Unmarshal(trimmed, &reqJSON)
+		if reqJSON == nil {
+			reqJSON = map[string]any{}
+		}
+	}
+
+	s.stateMu.Lock()
+	hasNativeOrch := s.runtimeState.HasNativeEnabledOrchestrator
+	synthFallback := s.runtimeState.SyntheticOrchestratorFallbackModel
+	s.stateMu.Unlock()
+
+	model := normalizeByokModelKey(asString(reqJSON["model"]))
+	if model == ByokOrchestratorModelID || (!hasNativeOrch && model == "gemini-pro-orchestrator") {
+		if synthFallback != "" {
+			model = synthFallback
+			if !strings.HasPrefix(model, ByokModelPrefix) {
+				reqJSON["model"] = model
+				if rewritten, err := marshalJSONNoEscape(reqJSON); err == nil {
+					plainBodyBuf = rewritten
+				}
+			}
+		}
+	}
+
+	placeholderSlot := ParsePlaceholderSlot(model)
+	if placeholderSlot == ByokOrchestratorSlot {
+		if synthFallback != "" {
+			model = synthFallback
+		} else {
+			model = ByokOrchestratorModelID
+		}
+	} else if placeholderSlot >= 0 {
+		_, slotMap, _ := s.GetState()
+		placeholderKey, found := ResolvePlaceholderModelKey(model, slotMap)
+		if !found {
+			writeHTTPJSONError(
+				w,
+				http.StatusBadRequest,
+				fmt.Sprintf("Unknown BYOK model slot %s. Re-select the model in the Model Picker.", model),
+				nil,
+			)
+			return nil
+		}
+		model = placeholderKey
+	}
+
+	model = normalizeByokModelKey(model)
+	if model == ByokOrchestratorModelID {
+		fallbackByok := s.resolveFallbackByokKeyFromConfig()
+		if fallbackByok != "" {
+			model = fallbackByok
+		} else {
+			writeHTTPJSONError(
+				w,
+				http.StatusBadRequest,
+				"Hybrid Orchestrator has no active fallback model. Refresh models or re-select a model in the Model Picker.",
+				nil,
+			)
+			return nil
+		}
+	}
+
+	if strings.HasPrefix(model, ByokModelPrefix) {
+		if strings.HasPrefix(subPath, "/v1internal:countTokens") {
+			target := any(reqJSON)
+			if inner, ok := reqJSON["request"].(map[string]any); ok && inner != nil {
+				target = inner
+			}
+			approxTokens := EstimateApproxPromptTokens(target)
+			if approxTokens < 1 {
+				approxTokens = 1
+			}
+			writeJSONResponse(w, http.StatusOK, map[string]any{"totalTokens": approxTokens}, nil)
+			return nil
+		}
+		isStream := strings.Contains(subPath, "streamGenerateContent")
+		s.proxyByokInference(ctx, model, reqJSON, isStream, w)
+		return nil
+	}
+
+	return s.forwardToGoogleUpstream(ctx, r, w, subPath, plainBodyBuf)
+}
+
+func (s *HybridProxyServer) handleHealth(w http.ResponseWriter) {
+	cfg, slotMap, configHash := s.GetState()
+	allSpecs := ExtractSpecs(cfg)
+	usable := FilterUsableSpecs(allSpecs)
+	nowMs := time.Now().UnixMilli()
+	entries, _ := BuildActiveByokEntries(cfg, slotMap, s.health, nowMs)
+	activePort := s.BoundPort()
+	hostDisplay := s.host
+	if hostDisplay == "::1" {
+		hostDisplay = "[::1]"
+	}
+
+	resolvedCfgPath := ""
+	if s.configPath != "" {
+		if abs, err := filepath.Abs(s.configPath); err == nil {
+			resolvedCfgPath = abs
+		} else {
+			resolvedCfgPath = s.configPath
+		}
+	}
+
+	sanitizedHosts := make([]string, len(s.cloudCodeHosts))
+	for i, h := range s.cloudCodeHosts {
+		sanitizedHosts[i] = SanitizeURLForDisplay(h)
+	}
+
+	activeProfileID := asString(cfg["activeProfileId"])
+	resp := HealthResponse{
+		OK:                true,
+		Service:           s.serviceName,
+		Version:           ProxyVersion,
+		PID:               os.Getpid(),
+		Listen:            fmt.Sprintf("http://%s:%d", hostDisplay, activePort),
+		CloudCodeURL:      fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, activePort),
+		ConfigPath:        resolvedCfgPath,
+		ConfigHash:        configHash,
+		ByokEnabled:       asBool(cfg["enabled"], false),
+		UsableProfiles:    len(usable),
+		TotalProfiles:     len(allSpecs),
+		ActiveProfileID:   activeProfileID,
+		MultiProviderMode: asBool(cfg["multiProviderMode"], false),
+		ModelCount:        len(entries),
+		InjectedSlotCount: len(entries),
+		UpstreamHosts:     sanitizedHosts,
+		Health:            s.health.ToStatusJSON(nowMs, activeProfileID),
+	}
+	writeJSONResponse(w, http.StatusOK, resp, nil)
+}
+
+func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := s.requestContext(r)
+	defer cancel()
+
+	pathname := r.URL.Path
+	if pathname == "" {
+		pathname = "/"
+	}
+
+	sec := ValidateIncomingRequestSecurity(r, pathname)
+	if !sec.OK {
+		writeHTTPJSONError(w, sec.Status, sec.Message, nil)
+		return
+	}
+
+	if pathname == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		s.handleHealth(w)
+		return
+	}
+
+	if pathname != "/cloudcode" && !strings.HasPrefix(pathname, "/cloudcode/") {
+		writeHTTPJSONError(w, http.StatusNotFound, "Not found. Use /health or /cloudcode/*", nil)
+		return
+	}
+
+	rawSubPath := strings.TrimPrefix(r.URL.RequestURI(), "/cloudcode")
+	if rawSubPath == "" {
+		rawSubPath = "/"
+	}
+	subPath := StripProxyEpochPrefix(rawSubPath)
+	if subPath == "" {
+		subPath = "/"
+	}
+
+	incomingCE := r.Header.Get("Content-Encoding")
+	if incomingCE != "" && !IsSupportedContentEncoding(incomingCE) {
+		writeHTTPJSONError(w, http.StatusUnsupportedMediaType, fmt.Sprintf("Unsupported Content-Encoding: %s", incomingCE), nil)
+		return
+	}
+
+	rawBody, err := readLimitedBody(r.Body, s.maxRequestBodyBytes)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		safeMsg := RedactSecrets(err.Error())
+		if errors.Is(err, ErrBodyTooLarge) {
+			s.logger.Warn(fmt.Sprintf("Payload too large on %s: %s", pathname, safeMsg))
+			writeHTTPJSONError(w, http.StatusRequestEntityTooLarge, "Payload too large: "+safeMsg, map[string]string{"Connection": "close"})
+			return
+		}
+		s.logger.Warn(fmt.Sprintf("Failed reading body on %s: %s", pathname, safeMsg))
+		writeHTTPJSONError(w, http.StatusBadRequest, safeMsg, nil)
+		return
+	}
+
+	plainBody, err := DecodeEncodedBuffer(rawBody, incomingCE, s.maxRequestBodyBytes)
+	if err != nil {
+		safeMsg := RedactSecrets(err.Error())
+		if errors.Is(err, ErrBodyTooLarge) {
+			s.logger.Warn(fmt.Sprintf("Payload too large on %s: %s", pathname, safeMsg))
+			writeHTTPJSONError(w, http.StatusRequestEntityTooLarge, "Payload too large: "+safeMsg, map[string]string{"Connection": "close"})
+			return
+		}
+		s.logger.Warn(fmt.Sprintf("Rejected request on %s (400): %s", pathname, safeMsg))
+		writeHTTPJSONError(w, http.StatusBadRequest, safeMsg, nil)
+		return
+	}
+
+	var routeErr error
+	switch {
+	case strings.HasPrefix(subPath, "/v1internal:fetchAvailableModels"):
+		routeErr = s.handleFetchAvailableModels(ctx, r, w, subPath, plainBody)
+	case strings.HasPrefix(subPath, "/v1internal:streamGenerateContent"),
+		strings.HasPrefix(subPath, "/v1internal:generateContent"),
+		strings.HasPrefix(subPath, "/v1internal:countTokens"):
+		routeErr = s.handleModelInference(ctx, r, w, subPath, plainBody)
+	default:
+		routeErr = s.forwardToGoogleUpstream(ctx, r, w, subPath, plainBody)
+	}
+
+	if routeErr != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		safeMsg := RedactSecrets(routeErr.Error())
+		if errors.Is(routeErr, ErrBodyTooLarge) {
+			s.logger.Warn(fmt.Sprintf("Payload too large on %s: %s", pathname, safeMsg))
+			writeHTTPJSONError(w, http.StatusRequestEntityTooLarge, "Payload too large: "+safeMsg, map[string]string{"Connection": "close"})
+			return
+		}
+		if errors.Is(routeErr, ErrInvalidUpstreamURL) {
+			s.logger.Warn(fmt.Sprintf("Rejected request on %s (400): %s", pathname, safeMsg))
+			writeHTTPJSONError(w, http.StatusBadRequest, safeMsg, nil)
+			return
+		}
+		s.logger.Warn(fmt.Sprintf("Proxy error on %s: %s", pathname, safeMsg))
+		writeHTTPJSONError(w, http.StatusBadGateway, "CloudCode proxy error: "+safeMsg, nil)
+	}
+}

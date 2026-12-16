@@ -1,0 +1,525 @@
+name: Build and Release Paragrav APKs (Kotlin + Rust + Go)
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v2.41.1); empty = v<APP_VERSION_NAME> from config/app.env'
+        required: false
+        default: ''
+      draft:
+        description: 'Create Draft Release'
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Mark as Pre-release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CGO_ENABLED: '0'
+  TERMUX_BOOTSTRAP_TAG: 'bootstrap-2026.12.06-r1+apt.android-7'
+  TERMUX_BOOTSTRAP_URL: 'https://github.com/termux/termux-packages/releases/download/bootstrap-2026.12.06-r1%2Bapt.android-7/bootstrap-aarch64.zip'
+  TERMUX_BOOTSTRAP_SHA256: 'ec8a753279a52b2499a60eaf9845aba34c1e079726ebd5eab0ce6287312b94ba'
+  PLATFORM_34_URL: 'https://dl.google.com/android/repository/platform-34-ext7_r03.zip'
+  PLATFORM_34_SHA1: '1f2e9478d6a7601425ceaa553311dc43191f103d'
+  ANDROID_JAR_SHA256: '6cea1df3efb77103ac3e2beb9bf4718964b0e0869ab16d39d29d5cbae1c147ad'
+  R8_JAR_URL: 'https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.42/r8-8.2.42.jar'
+  R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
+  ANDROID_JSON_URL: 'https://maven-central.storage-download.googleapis.com/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar'
+  ANDROID_JSON_SHA256: 'dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79'
+  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-arm64'
+  EXPECTED_RELEASE_CERT_SHA256: 'bf132f224df84f3af6dabbcae5ffa8730eacfe5537954f41f6fca141137ea004'
+
+jobs:
+  test:
+    name: Run Automated Tests (Rust, Go, Kotlin, Web)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Bundled Core TLS Certificate Expiry
+        run: |
+          set -euo pipefail
+          CERT="app/src/main/res/raw/agy_core_cert.pem"
+          test -f "$CERT"
+          ENDDATE="$(openssl x509 -in "$CERT" -noout -enddate)"
+          if ! openssl x509 -in "$CERT" -noout -checkend $((30 * 86400)); then
+            echo "::error::Bundled TLS certificate $CERT is expired or expires within 30 days ($ENDDATE)" >&2
+            exit 1
+          fi
+          if ! openssl x509 -in "$CERT" -noout -checkend $((60 * 86400)); then
+            echo "::warning::Bundled TLS certificate $CERT expires within 60 days ($ENDDATE)" >&2
+          fi
+          echo "[OK] Bundled TLS certificate valid for >30 days ($ENDDATE)"
+
+      - name: Setup Java JDK (Java 17)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Go (1.22)
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: go/go.mod
+
+      - name: Setup Rust (stable)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install Android Build Tools & Hydrate Pinned Assets
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs
+          mkdir -p tools env/bootstrap modules/core/pristine
+
+          if [ ! -f "tools/android.jar" ]; then
+            echo "[CI] Fetching pinned android.jar (API 34)..."
+            curl -fsSL --retry 3 -o /tmp/platform-34.zip "$PLATFORM_34_URL"
+            echo "${PLATFORM_34_SHA1}  /tmp/platform-34.zip" | sha1sum -c -
+            unzip -p /tmp/platform-34.zip '*/android.jar' > tools/android.jar
+            rm -f /tmp/platform-34.zip
+          fi
+          echo "${ANDROID_JAR_SHA256}  tools/android.jar" | sha256sum -c -
+
+          if [ ! -f "tools/r8.jar" ]; then
+            curl -fsSL --retry 3 -o tools/r8.jar "$R8_JAR_URL"
+          fi
+          echo "${R8_JAR_SHA256}  tools/r8.jar" | sha256sum -c -
+
+          if [ ! -f "tools/debug.keystore" ]; then
+            keytool -genkey -v -keystore tools/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          if [ ! -f "modules/core/pristine/language_server.tar.gz" ]; then
+            LANGUAGE_SERVER_SHA256="$(awk -F'"' '/"sha256"/ {last=$4} END {print last}' modules/core/spec/checksums.json)"
+            if ! [[ "$LANGUAGE_SERVER_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid language_server sha256 in modules/core/spec/checksums.json" >&2
+              exit 1
+            fi
+            curl -fsSL --retry 3 -o /tmp/language_server "$LANGUAGE_SERVER_URL"
+            echo "${LANGUAGE_SERVER_SHA256}  /tmp/language_server" | sha256sum -c -
+            chmod 0755 /tmp/language_server
+            tar -C /tmp -czf modules/core/pristine/language_server.tar.gz language_server
+            rm -f /tmp/language_server
+          fi
+
+          if [ ! -f "env/bootstrap/bootstrap-aarch64.zip" ]; then
+            curl -fsSL --retry 5 -o env/bootstrap/bootstrap-aarch64.zip "$TERMUX_BOOTSTRAP_URL"
+          fi
+          echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
+
+      - name: Run Rust Workspace Unit Tests (9 Crates)
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path rust/Cargo.toml --workspace
+          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+
+      - name: Run Go Platform Unit Tests (7 Packages)
+        run: |
+          set -euo pipefail
+          (cd go && go vet ./... && go test -count=1 -v ./...)
+
+      - name: Build & Validate WebView Bundles + Theme CSS Invariants
+        run: |
+          set -euo pipefail
+          (cd go && go run ./cmd/agy-build web build)
+          while IFS= read -r -d '' jsfile; do
+            node --check "$jsfile"
+          done < <(find web/generated -name '*.js' -print0)
+          node --check app/src/main/assets/remote/byok-proxy.mjs
+          # Enforce zero :has() in hand-written CSS (Chromium <105 & mobile patch safety)
+          if grep -rn ':has(' web/jetbox.css web/src/patches/; then
+            echo "::error::Found forbidden :has() selector in hand-written WebView CSS" >&2
+            exit 1
+          fi
+          echo "[OK] WebView bundles, byok-proxy.mjs, and CSS invariants passed"
+
+      - name: Run Desktop BYOK Proxy Smoke Test (Go + Shipped Remote Fallback)
+        run: |
+          set -euo pipefail
+          (cd go && go build -o /tmp/agy-byok-proxy ./cmd/agy-byok-proxy)
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_TMP" /tmp/agy-byok-proxy' EXIT
+          /tmp/agy-byok-proxy --host 127.0.0.1 --port 0 --config "$SMOKE_TMP/config.json" --pid-file "$SMOKE_TMP/proxy.pid" > "$SMOKE_TMP/start.json" &
+          PROXY_PID=$!
+          for _ in $(seq 1 50); do
+            [ -s "$SMOKE_TMP/start.json" ] && break
+            sleep 0.1
+          done
+          HEALTH_URL="$(node -e 'const fs=require("fs"); const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8").trim().split("\n")[0]); if(!j.ok||!j.port) process.exit(1); console.log(j.healthUrl);' "$SMOKE_TMP/start.json")"
+          HEALTH_BODY="$(curl -fsS "$HEALTH_URL")"
+          node -e 'const j=JSON.parse(process.argv[1]); if(j.ok!==true) process.exit(1);' "$HEALTH_BODY"
+          kill -TERM "$PROXY_PID"
+          wait "$PROXY_PID" || true
+          echo "[OK] Go agy-byok-proxy smoke test passed"
+
+      - name: Setup Gradle & Run Kotlin Unit Tests (34+ Suites)
+        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f96741894 # v4.3.1
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Execute Kotlin Host Unit Tests
+        run: |
+          set -euo pipefail
+          gradle :app:testStandardDebugUnitTest --stacktrace
+
+      - name: Run Unified Go Verification Gate (agy-test)
+        run: |
+          set -euo pipefail
+          (cd go && go run ./cmd/agy-test)
+
+  build:
+    name: Build Release APK & Companion Binaries
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      apk: ${{ steps.version.outputs.apk }}
+      artifact_name: ${{ steps.version.outputs.artifact_name }}
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Java JDK (Java 17)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Go (1.22)
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        with:
+          go-version: '1.22.x'
+          cache-dependency-path: go/go.mod
+
+      - name: Setup Rust (aarch64-linux-android + aarch64-unknown-linux-gnu)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-linux-android,aarch64-unknown-linux-gnu
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f96741894 # v4.3.1
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Install Android Build Tools & Cross-Compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs gcc-aarch64-linux-gnu
+
+      - name: Hydrate Pinned Vendor Inputs & Tool Jars
+        run: |
+          set -euo pipefail
+          mkdir -p tools env/bootstrap modules/core/pristine
+
+          if [ ! -f "env/bootstrap/bootstrap-aarch64.zip" ]; then
+            curl -fsSL --retry 5 -o env/bootstrap/bootstrap-aarch64.zip "$TERMUX_BOOTSTRAP_URL"
+          fi
+          echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
+
+          if [ ! -f "modules/core/pristine/language_server.tar.gz" ]; then
+            LANGUAGE_SERVER_SHA256="$(awk -F'"' '/"sha256"/ {last=$4} END {print last}' modules/core/spec/checksums.json)"
+            curl -fsSL --retry 3 -o /tmp/language_server "$LANGUAGE_SERVER_URL"
+            echo "${LANGUAGE_SERVER_SHA256}  /tmp/language_server" | sha256sum -c -
+            chmod 0755 /tmp/language_server
+            tar -C /tmp -czf modules/core/pristine/language_server.tar.gz language_server
+            rm -f /tmp/language_server
+          fi
+
+          if [ ! -f "tools/debug.keystore" ]; then
+            keytool -genkey -v -keystore tools/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          if [ ! -f "tools/android.jar" ]; then
+            curl -fsSL --retry 3 -o /tmp/platform-34.zip "$PLATFORM_34_URL"
+            echo "${PLATFORM_34_SHA1}  /tmp/platform-34.zip" | sha1sum -c -
+            unzip -p /tmp/platform-34.zip '*/android.jar' > tools/android.jar
+            rm -f /tmp/platform-34.zip
+          fi
+          echo "${ANDROID_JAR_SHA256}  tools/android.jar" | sha256sum -c -
+
+          if [ ! -f "tools/r8.jar" ]; then
+            curl -fsSL --retry 3 -o tools/r8.jar "$R8_JAR_URL"
+          fi
+          echo "${R8_JAR_SHA256}  tools/r8.jar" | sha256sum -c -
+
+      - name: Build Host & ARMv8.0-A Rust + Go Binaries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          mkdir -p env/overlay/bin app/src/main/jniLibs/arm64-v8a dist/companion
+
+          # 1. Host Rust ELF tools
+          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+
+          # 2. Android ARMv8.0-A Bionic Rust binaries & JNI libagy_native.so (16 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
+          NDK_CLANG="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name "aarch64-linux-android24-clang" -type f | head -n 1)"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CLANG"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,relro,-z,now"
+          (cd rust && cargo build --release --target aarch64-linux-android \
+            -p agy-daemon -p agy-fix-paths -p agy-notify -p agy-upgrade -p agy-patcher -p agy-core-kit -p libagy_native)
+          for bin in agy-daemon agy-fix-paths agy-notify agy-upgrade agy-patcher agy-core-kit; do
+            install -m 0755 "rust/target/aarch64-linux-android/release/$bin" "env/overlay/bin/$bin"
+          done
+          install -m 0755 rust/target/aarch64-linux-android/release/libagy_native.so app/src/main/jniLibs/arm64-v8a/libagy_native.so
+
+          # 3. ARMv8.0-A glibc liblse_compat.so (64 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse -C link-arg=-Wl,-z,max-page-size=65536 -C link-arg=-Wl,-z,relro,-z,now"
+          (cd rust && cargo build --release --target aarch64-unknown-linux-gnu -p liblse-compat)
+          install -m 0755 rust/target/aarch64-unknown-linux-gnu/release/liblse_compat.so modules/core/glibc/liblse_compat.so
+
+          # 4. Android ARMv8.0-A Go Bionic binaries (CGO_ENABLED=0, GOARM64=v8.0)
+          (
+            cd go
+            for cmd in agy-pkg agy-env agy-bus agy-runner; do
+              GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 \
+                go build -trimpath -ldflags="-s -w" -o "../env/overlay/bin/$cmd" "./cmd/$cmd"
+            done
+            ln -sf agy-pkg ../env/overlay/bin/pkg
+            ln -sf agy-env ../env/overlay/bin/agy-system
+            ln -sf agy-env ../env/overlay/bin/agy-logs
+            ln -sf agy-env ../env/overlay/bin/termux-clipboard-get
+            ln -sf agy-env ../env/overlay/bin/termux-clipboard-set
+
+            # 5. Cross-platform Desktop Companion BYOK Proxy binaries
+            GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-linux-amd64 ./cmd/agy-byok-proxy
+            GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-linux-arm64 ./cmd/agy-byok-proxy
+            GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-darwin-arm64 ./cmd/agy-byok-proxy
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-windows-amd64.exe ./cmd/agy-byok-proxy
+          )
+
+      - name: Decode Release Signing Keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            umask 077
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            chmod 0600 "$RUNNER_TEMP/release.jks"
+            {
+              echo "use_release=true"
+              echo "keystore_path=$RUNNER_TEMP/release.jks"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$REF_TYPE" = "tag" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::RELEASE_KEYSTORE_BASE64 secret is required for tag and manual release builds" >&2
+            exit 1
+          else
+            {
+              echo "use_release=false"
+              echo "keystore_path=tools/debug.keystore"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APK (dist/paragrav.apk)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          USE_RELEASE_KEYSTORE: ${{ steps.signing.outputs.use_release }}
+          RELEASE_KS_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "$USE_RELEASE_KEYSTORE" = "true" ]; then
+            AGY_KEYSTORE_PATH="$RELEASE_KS_PATH" \
+            AGY_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
+            AGY_STORE_PASS="$RELEASE_KEYSTORE_PASSWORD" \
+            AGY_KEY_PASS="$RELEASE_KEY_PASSWORD" \
+            AGY_SIGN_MODE=release \
+            AGY_REQUIRE_RELEASE_KEYSTORE=1 \
+            AGY_EXPECTED_CERT_SHA256="$EXPECTED_RELEASE_CERT_SHA256" \
+            sh -c 'cd go && go run ./cmd/agy-build apk --gradle --release'
+          else
+            (cd go && go run ./cmd/agy-build apk --gradle)
+          fi
+
+      - name: Clean Up Temporary Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Stage Versioned Release Assets
+        id: version
+        env:
+          INPUT_TAG_NAME: ${{ github.event.inputs.tag_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          APP_VER="$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
+          TAG="$INPUT_TAG_NAME"
+          if [ -z "$TAG" ] && [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          fi
+          TAG="${TAG:-v$APP_VER}"
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          if [ "$VERSION" != "$APP_VER" ]; then
+            echo "::error::Tag $TAG does not match APP_VERSION_NAME=$APP_VER in config/app.env" >&2
+            exit 1
+          fi
+
+          APK="paragrav-v${VERSION}-arm64.apk"
+          mv dist/paragrav.apk "dist/$APK"
+          (cd dist && sha256sum "$APK" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "apk=$APK"
+            echo "artifact_name=paragrav-${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}
+          path: |
+            dist/${{ steps.version.outputs.apk }}
+            dist/SHA256SUMS.txt
+            dist/RELEASE_BODY.md
+            dist/companion/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, build]
+    if: (github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse To Overwrite Published Tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG" >&2
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" = "$TAG" ]; then
+            echo "[OK] Releasing the tag that triggered this run: $TAG"
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Refusing to publish: tag $TAG already exists and this run was not triggered by that tag." >&2
+            exit 1
+          fi
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist
+
+      - name: Verify Release Artifacts & Compute Release Flags
+        id: flags
+        env:
+          INPUT_DRAFT: ${{ github.event.inputs.draft }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          TAG: ${{ needs.build.outputs.tag }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          set -euo pipefail
+          test -f "dist/$APK"
+          test -f "dist/SHA256SUMS.txt"
+          test -f "dist/RELEASE_BODY.md"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+          IS_DRAFT="false"
+          [ "$INPUT_DRAFT" = "true" ] && IS_DRAFT="true"
+          IS_PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          MAKE_LATEST="true"
+          if [ "$IS_DRAFT" = "true" ] || [ "$IS_PRERELEASE" = "true" ]; then
+            MAKE_LATEST="false"
+          fi
+
+          {
+            echo "draft=$IS_DRAFT"
+            echo "prerelease=$IS_PRERELEASE"
+            echo "make_latest=$MAKE_LATEST"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest Release APK Build Provenance (SLSA)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ needs.build.outputs.apk }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: Paragrav for Android ${{ needs.build.outputs.tag }}
+          draft: ${{ steps.flags.outputs.draft }}
+          prerelease: ${{ steps.flags.outputs.prerelease }}
+          make_latest: ${{ steps.flags.outputs.make_latest }}
+          files: |
+            dist/${{ needs.build.outputs.apk }}
+            dist/SHA256SUMS.txt
+            dist/companion/*
+          body_path: dist/RELEASE_BODY.md

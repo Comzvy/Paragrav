@@ -1,0 +1,476 @@
+package com.paragrav.ai
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Test
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.LinkedHashMap
+
+/**
+ * Pure-JVM tests for Pure BYOK gateway authentication environment wiring and
+ * local model-list responses served by SystemGatewayServer.
+ */
+class GatewayAuthEnvTest {
+
+    private var passed = 0
+
+    private fun assertEq(label: String, expected: Any?, actual: Any?) {
+        if (if (expected == null) actual != null else expected != actual) {
+            throw AssertionError("$label: expected <$expected> but got <$actual>")
+        }
+        passed++
+    }
+
+    private fun assertTrue(label: String, cond: Boolean) {
+        if (!cond) {
+            throw AssertionError("$label: expected true")
+        }
+        passed++
+    }
+
+    private fun assertFalse(label: String, cond: Boolean) {
+        if (cond) {
+            throw AssertionError("$label: expected false")
+        }
+        passed++
+    }
+
+    @Throws(Exception::class)
+    private fun makeModel(
+        modelId: String,
+        enabled: Boolean,
+        maxTokens: Long,
+        maxOutputTokens: Long
+    ): JSONObject = JSONObject().apply {
+        put("modelId", modelId)
+        put("displayName", modelId)
+        put("enabled", enabled)
+        put("maxTokens", maxTokens)
+        put("maxOutputTokens", maxOutputTokens)
+        put("supportsThinking", false)
+    }
+
+    @Throws(Exception::class)
+    private fun makeProfile(
+        id: String,
+        providerId: String,
+        name: String,
+        apiKey: String,
+        baseUrl: String,
+        wireProtocol: String,
+        enabled: Boolean,
+        priority: Int,
+        vararg models: JSONObject
+    ): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("providerId", providerId)
+        put("name", name)
+        put("apiKey", apiKey)
+        put("baseUrl", baseUrl)
+        put("wireProtocol", wireProtocol)
+        put("enabled", enabled)
+        put("priority", priority)
+        val mArr = JSONArray()
+        for (m in models) mArr.put(m)
+        put("models", mArr)
+    }
+
+    @Throws(Exception::class)
+    private fun makeConfig(
+        enabled: Boolean,
+        multiMode: Boolean,
+        autoFailover: Boolean,
+        activeProfileId: String,
+        vararg profiles: JSONObject
+    ): JSONObject = JSONObject().apply {
+        put("enabled", enabled)
+        put("multiProviderMode", multiMode)
+        put("autoFailover", autoFailover)
+        put("activeProfileId", activeProfileId)
+        put("activeProvider", if (multiMode) "multi" else "custom")
+        val pArr = JSONArray()
+        for (p in profiles) pArr.put(p)
+        put("profiles", pArr)
+    }
+
+    @Throws(Exception::class)
+    private fun testReadPublishedGatewayToken() {
+        val tmp = Files.createTempDirectory("agy-gw-token-test-").toFile()
+        try {
+            assertEq("null filesDir -> null", null, AiModelManager.readPublishedGatewayToken(null))
+            assertEq("missing token file -> null", null, AiModelManager.readPublishedGatewayToken(tmp))
+
+            val logs = File(tmp, "logs")
+            assertTrue("mkdir logs", logs.mkdirs())
+            val tokenFile = File(logs, "gateway.token")
+
+            Files.write(tokenFile.toPath(), "  token-one-123 \n".toByteArray(StandardCharsets.UTF_8))
+            assertEq("trims token file", "token-one-123", AiModelManager.readPublishedGatewayToken(tmp))
+
+            // Fresh read on every call (gateway/core restart rotates the token).
+            Files.write(tokenFile.toPath(), "token-two-456\n".toByteArray(StandardCharsets.UTF_8))
+            assertEq("reads fresh token after overwrite", "token-two-456", AiModelManager.readPublishedGatewayToken(tmp))
+
+            Files.write(tokenFile.toPath(), "   \n".toByteArray(StandardCharsets.UTF_8))
+            assertEq("whitespace-only token -> null", null, AiModelManager.readPublishedGatewayToken(tmp))
+
+            val oversized = ByteArray(4097) { 'a'.code.toByte() }
+            Files.write(tokenFile.toPath(), oversized)
+            assertEq("oversized token file -> null", null, AiModelManager.readPublishedGatewayToken(tmp))
+        } finally {
+            deleteRecursive(tmp)
+        }
+    }
+
+    @Throws(Exception::class)
+    private fun testGatewayAuthHeadersFormat() {
+        val token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val json = AiModelManager.buildGatewayAuthHeadersJson(token)
+        assertTrue("header json built", !json.isNullOrEmpty())
+        val parsed = JSONObject(json!!)
+        assertEq("single X-Agy-Gateway-Token header", 1, parsed.length())
+        assertEq("token header value", token, parsed.optString("X-Agy-Gateway-Token", ""))
+        assertFalse("header json has no Authorization", parsed.has("Authorization"))
+
+        assertEq("null token -> null headers", null, AiModelManager.buildGatewayAuthHeadersJson(null))
+        assertEq("empty token -> null headers", null, AiModelManager.buildGatewayAuthHeadersJson("   "))
+        assertEq("CR token rejected", null, AiModelManager.buildGatewayAuthHeadersJson("abc\rdef"))
+        assertEq("LF token rejected", null, AiModelManager.buildGatewayAuthHeadersJson("abc\ndef"))
+        assertEq("space token rejected", null, AiModelManager.buildGatewayAuthHeadersJson("abc def"))
+
+        val env = LinkedHashMap<String, String>()
+        env["AGY_LLM_GATEWAY_HEADERS"] = "stale"
+        AiModelManager.applyGatewayAuthHeaders(env, token)
+        assertEq("headers set to auth json", json, env["AGY_LLM_GATEWAY_HEADERS"])
+
+        // Missing/unreadable token must not leave stale headers in the child environment.
+        AiModelManager.applyGatewayAuthHeaders(env, null)
+        assertFalse("stale headers removed for null token", env.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        env["AGY_LLM_GATEWAY_HEADERS"] = "stale"
+        AiModelManager.applyGatewayAuthHeaders(env, "")
+        assertFalse("stale headers removed for empty token", env.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+    }
+
+    private fun envWithStaleGatewayVars(): MutableMap<String, String> = LinkedHashMap<String, String>().apply {
+        put("AGY_LLM_GATEWAY_URL", "stale-url")
+        put("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "stale-proto")
+        put("AGY_LLM_GATEWAY_API_KEY", "stale-key")
+        put("AGY_LLM_GATEWAY_HEADERS", "stale-headers")
+        put("AGY_LLM_GATEWAY_MODELS", "stale-models")
+        put("AGY_LLM_GATEWAY_EXTRA_MODELS", "stale-extra-models")
+        put("AGY_LLM_GATEWAY_TIER_PRO", "stale-tier-pro")
+        put("AGY_LLM_GATEWAY_TIER_FLASH", "stale-tier-flash")
+        put("AGY_LLM_GATEWAY_TIER_FLASH_LITE", "stale-tier-flash-lite")
+        put("GEMINI_API_KEY", "stale-gemini")
+        put("CLOUD_CODE_URL", "stale-cloudcode")
+    }
+
+    @Throws(Exception::class)
+    private fun testPureByokEnvironmentBranches() {
+        val token = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        val expectedHeadersJson = JSONObject().put("X-Agy-Gateway-Token", token).toString()
+        val port = 45678
+
+        val openAiProfile = makeProfile(
+            "p1", "openai", "OpenAI Test", "sk-test",
+            "https://api.openai.com/v1", "openai", true, 0,
+            makeModel("gpt-4.1", true, 128000L, 16384L)
+        )
+
+        // 1. Pure BYOK setup branch (no usable profile yet).
+        val setupCfg = makeConfig(false, false, true, "", openAiProfile)
+        val setupEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(setupCfg, false, port, token, false, setupEnv)
+        assertEq("setup URL", "http://127.0.0.1:$port/v1", setupEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("setup wire protocol", "openai", setupEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("setup API key", "agy-local-byok-setup", setupEnv["AGY_LLM_GATEWAY_API_KEY"])
+        assertEq("setup gateway auth headers", expectedHeadersJson, setupEnv["AGY_LLM_GATEWAY_HEADERS"])
+        assertFalse("setup removes GEMINI_API_KEY", setupEnv.containsKey("GEMINI_API_KEY"))
+        assertFalse("setup removes CLOUD_CODE_URL", setupEnv.containsKey("CLOUD_CODE_URL"))
+        assertFalse("setup removes stale gateway models", setupEnv.containsKey("AGY_LLM_GATEWAY_MODELS"))
+        assertFalse("setup removes stale extra models", setupEnv.containsKey("AGY_LLM_GATEWAY_EXTRA_MODELS"))
+        assertFalse("setup removes stale tier override", setupEnv.containsKey("AGY_LLM_GATEWAY_TIER_PRO"))
+
+        // 1b. Enabled but only unusable profile -> setup branch.
+        val unusableProfile = makeProfile(
+            "p-disabled", "openai", "Disabled", "sk-disabled",
+            "https://api.openai.com/v1", "openai", false, 1,
+            makeModel("gpt-4.1", true, 128000L, 16384L)
+        )
+        val unusableCfg = makeConfig(true, false, true, "p-disabled", unusableProfile)
+        val unusableEnv = LinkedHashMap<String, String>()
+        AiModelManager.applyEnvironmentState(unusableCfg, false, port, token, false, unusableEnv)
+        assertEq("unusable -> setup API key", "agy-local-byok-setup", unusableEnv["AGY_LLM_GATEWAY_API_KEY"])
+        assertEq("unusable -> setup headers", expectedHeadersJson, unusableEnv["AGY_LLM_GATEWAY_HEADERS"])
+
+        // 2. Pure BYOK single OpenAI branch.
+        val singleCfg = makeConfig(true, false, true, "p1", openAiProfile)
+        val singleEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(singleCfg, false, port, token, false, singleEnv)
+        assertEq("single URL", "http://127.0.0.1:$port/v1", singleEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("single wire protocol", "openai", singleEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("single API key", "agy-local-router", singleEnv["AGY_LLM_GATEWAY_API_KEY"])
+        assertEq("single gateway auth headers", expectedHeadersJson, singleEnv["AGY_LLM_GATEWAY_HEADERS"])
+        assertFalse("single removes GEMINI_API_KEY", singleEnv.containsKey("GEMINI_API_KEY"))
+
+        // 3. Pure BYOK multi OpenAI branch.
+        val secondProfile = makeProfile(
+            "p2", "openrouter", "OpenRouter", "sk-or",
+            "https://openrouter.ai/api/v1", "openai", true, 1,
+            makeModel("anthropic/claude-sonnet-4", true, 200000L, 8192L)
+        )
+        val multiCfg = makeConfig(true, true, true, "p1", openAiProfile, secondProfile)
+        val multiEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(multiCfg, false, port, token, false, multiEnv)
+        assertEq("multi URL", "http://127.0.0.1:$port/v1", multiEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("multi wire protocol", "openai", multiEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("multi API key", "agy-local-multi-router", multiEnv["AGY_LLM_GATEWAY_API_KEY"])
+        assertEq("multi gateway auth headers", expectedHeadersJson, multiEnv["AGY_LLM_GATEWAY_HEADERS"])
+
+        // 4. Native GenAI branch.
+        val genAiProfile = makeProfile(
+            "g1", "gemini", "Gemini Test", "AIza-test",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            makeModel("gemini-2.5-pro", true, 1048576L, 65536L)
+        )
+        val genAiCfg = makeConfig(true, false, true, "g1", genAiProfile)
+        val genAiEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(genAiCfg, false, port, token, false, genAiEnv)
+        assertEq("genai URL (no /v1)", "http://127.0.0.1:$port", genAiEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("genai wire protocol", "genai", genAiEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("genai API key", "agy-local-genai-router", genAiEnv["AGY_LLM_GATEWAY_API_KEY"])
+        assertEq("genai gateway auth headers", expectedHeadersJson, genAiEnv["AGY_LLM_GATEWAY_HEADERS"])
+        assertEq("genai sets GEMINI_API_KEY", "AIza-test", genAiEnv["GEMINI_API_KEY"])
+
+        // 5. Missing/unreadable token removes stale headers in every Pure BYOK branch.
+        val missingSetupEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(setupCfg, false, port, null, false, missingSetupEnv)
+        assertFalse("setup without token removes stale headers", missingSetupEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        val missingSingleEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(singleCfg, false, port, null, false, missingSingleEnv)
+        assertFalse("single without token removes stale headers", missingSingleEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        val missingMultiEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(multiCfg, false, port, null, false, missingMultiEnv)
+        assertFalse("multi without token removes stale headers", missingMultiEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        val missingGenAiEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(genAiCfg, false, port, null, false, missingGenAiEnv)
+        assertFalse("genai without token removes stale headers", missingGenAiEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        // 6. Hybrid branch strips every gateway auth env var, even when token exists.
+        val hybridEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(singleCfg, true, port, token, true, hybridEnv)
+        assertEq("hybrid local proxy URL", "http://127.0.0.1:$port/cloudcode", hybridEnv["CLOUD_CODE_URL"])
+        assertFalse("hybrid removes gateway URL", hybridEnv.containsKey("AGY_LLM_GATEWAY_URL"))
+        assertFalse("hybrid removes wire protocol", hybridEnv.containsKey("AGY_LLM_GATEWAY_WIRE_PROTOCOL"))
+        assertFalse("hybrid removes API key", hybridEnv.containsKey("AGY_LLM_GATEWAY_API_KEY"))
+        assertFalse("hybrid removes headers", hybridEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+        assertFalse("hybrid removes models", hybridEnv.containsKey("AGY_LLM_GATEWAY_MODELS"))
+        assertFalse("hybrid removes GEMINI_API_KEY", hybridEnv.containsKey("GEMINI_API_KEY"))
+
+        val hybridDirectEnv = envWithStaleGatewayVars()
+        AiModelManager.applyEnvironmentState(singleCfg, true, port, token, false, hybridDirectEnv)
+        assertFalse("hybrid direct removes CLOUD_CODE_URL", hybridDirectEnv.containsKey("CLOUD_CODE_URL"))
+        assertFalse("hybrid direct keeps headers removed", hybridDirectEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
+
+        // 7. Rotated token is reflected on the next call (no caching).
+        val rotated = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        val rotatedHeader = JSONObject().put("X-Agy-Gateway-Token", rotated)
+        val rotatedEnv = LinkedHashMap<String, String>()
+        AiModelManager.applyEnvironmentState(singleCfg, false, port, rotated, false, rotatedEnv)
+        assertEq("rotated headers use fresh token", rotatedHeader.toString(), rotatedEnv["AGY_LLM_GATEWAY_HEADERS"])
+    }
+
+    private fun findModelById(data: JSONArray, id: String): JSONObject? {
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i)
+            if (item != null && id == item.optString("id", "")) {
+                return item
+            }
+        }
+        return null
+    }
+
+    private fun findGenAiModelByName(models: JSONArray, name: String): JSONObject? {
+        for (i in 0 until models.length()) {
+            val item = models.optJSONObject(i)
+            if (item != null && name == item.optString("name", "")) {
+                return item
+            }
+        }
+        return null
+    }
+
+    @Throws(Exception::class)
+    private fun testLocalModelListResponses() {
+        val openAiProfile = makeProfile(
+            "p1", "openai", "OpenAI Test", "sk-test",
+            "https://api.openai.com/v1", "openai", true, 0,
+            makeModel("gpt-4.1", true, 128000L, 16384L),
+            makeModel("gpt-4.1-mini", false, 128000L, 16384L)
+        )
+        val secondProfile = makeProfile(
+            "p2", "openrouter", "OpenRouter", "sk-or",
+            "https://openrouter.ai/api/v1", "openai", true, 1,
+            makeModel("anthropic/claude-sonnet-4", true, 200000L, 8192L)
+        )
+
+        // OpenAI single mode advertises active profile models only (enabled ones).
+        val singleCfg = makeConfig(true, false, true, "p1", openAiProfile, secondProfile)
+        val singleList = JSONObject(AiModelManager.buildLocalModelsListJson(singleCfg))
+        assertEq("openai list object", "list", singleList.optString("object", ""))
+        val singleData = singleList.optJSONArray("data")!!
+        assertTrue("openai list data present", singleData.length() > 0)
+        val gpt = findModelById(singleData, "gpt-4.1")
+        assertTrue("openai list has configured active model", gpt != null)
+        assertEq("openai model owned_by", "openai", gpt!!.optString("owned_by", ""))
+        assertEq("openai list excludes disabled model", null, findModelById(singleData, "gpt-4.1-mini"))
+        assertEq("openai list excludes non-active profile model", null, findModelById(singleData, "anthropic/claude-sonnet-4"))
+        assertTrue("openai list advertises byok orchestrator", findModelById(singleData, AiModelManager.BYOK_ORCHESTRATOR_MODEL_ID) != null)
+
+        // Multi mode advertises spec.id::rawId for every usable profile.
+        val multiCfg = makeConfig(true, true, true, "p1", openAiProfile, secondProfile)
+        val multiList = JSONObject(AiModelManager.buildLocalModelsListJson(multiCfg))
+        val multiData = multiList.optJSONArray("data")!!
+        assertTrue("multi list has prefixed p1 model", findModelById(multiData, "p1::gpt-4.1") != null)
+        assertTrue("multi list has prefixed p2 model", findModelById(multiData, "p2::anthropic/claude-sonnet-4") != null)
+        assertEq("multi list excludes disabled model", null, findModelById(multiData, "p1::gpt-4.1-mini"))
+
+        // Disabled config advertises only setup model.
+        val disabledCfg = makeConfig(false, false, true, "p1", openAiProfile)
+        val disabledList = JSONObject(AiModelManager.buildLocalModelsListJson(disabledCfg))
+        val disabledData = disabledList.optJSONArray("data")!!
+        assertEq("disabled list has setup model", 1, disabledData.length())
+        assertTrue("disabled list setup model present", findModelById(disabledData, AiModelManager.BYOK_SETUP_MODEL_ID) != null)
+
+        // Nonselected/disabled profile must not be reported when a usable profile exists.
+        val disabledProfile = makeProfile(
+            "p-disabled", "openai", "Disabled", "sk-x",
+            "https://api.openai.com/v1", "openai", false, 0,
+            makeModel("should-not-list", true, 128000L, 16384L)
+        )
+        val activeDisabledCfg = makeConfig(true, false, true, "p-disabled", disabledProfile, openAiProfile)
+        val activeDisabledList = JSONObject(AiModelManager.buildLocalModelsListJson(activeDisabledCfg))
+        val activeDisabledData = activeDisabledList.optJSONArray("data")!!
+        assertEq("disabled active profile not listed", null, findModelById(activeDisabledData, "should-not-list"))
+        assertTrue("fallback usable profile listed", findModelById(activeDisabledData, "gpt-4.1") != null)
+
+        // GenAI model list for active genai profile.
+        val genAiProfile = makeProfile(
+            "g1", "gemini", "Gemini Test", "AIza-test",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            makeModel("gemini-2.5-pro", true, 1048576L, 65536L),
+            makeModel("gemini-disabled", false, 1048576L, 65536L)
+        )
+        val genAiCfg = makeConfig(true, false, true, "g1", genAiProfile)
+        val genAiList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiCfg))
+        val genAiModels = genAiList.optJSONArray("models")!!
+        assertTrue("genai list models present", genAiModels.length() > 0)
+        val genAiPro = findGenAiModelByName(genAiModels, "models/gemini-2.5-pro")
+        assertTrue("genai list has configured model", genAiPro != null)
+        assertEq("genai displayName", "gemini-2.5-pro", genAiPro!!.optString("displayName", ""))
+        assertEq("genai inputTokenLimit", 1048576L, genAiPro.optLong("inputTokenLimit", 0L))
+        assertEq("genai outputTokenLimit capped", 32768L, genAiPro.optLong("outputTokenLimit", 0L))
+        assertEq("genai excludes disabled model", null, findGenAiModelByName(genAiModels, "models/gemini-disabled"))
+        assertTrue("genai supports generateContent", genAiPro.optJSONArray("supportedGenerationMethods").toString().contains("generateContent"))
+        assertTrue(
+            "genai list advertises byok orchestrator",
+            findGenAiModelByName(genAiModels, "models/${AiModelManager.BYOK_ORCHESTRATOR_MODEL_ID}") != null
+        )
+
+        // GenAI multi-mode parity: every usable GenAI profile is advertised with specId::rawId.
+        val genAiSecond = makeProfile(
+            "g2", "gemini", "Gemini Two", "AIza-two",
+            "https://generativelanguage.googleapis.com", "genai", true, 1,
+            makeModel("gemini-2.5-flash", true, 1048576L, 65536L)
+        )
+        val genAiMultiCfg = makeConfig(true, true, true, "g1", genAiProfile, genAiSecond)
+        val genAiMultiList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiMultiCfg))
+        val genAiMultiModels = genAiMultiList.optJSONArray("models")!!
+        assertTrue("genai multi list has g1 prefixed model", findGenAiModelByName(genAiMultiModels, "models/g1::gemini-2.5-pro") != null)
+        assertTrue("genai multi list has g2 prefixed model", findGenAiModelByName(genAiMultiModels, "models/g2::gemini-2.5-flash") != null)
+
+        // Gateway GenAI path parsing/rewriting must preserve a specId:: prefix and action suffix.
+        assertEq(
+            "gateway genai extract prefixed model",
+            "g1::gemini-2.5-pro",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/g1::gemini-2.5-pro:streamGenerateContent?alt=sse")
+        )
+        assertEq(
+            "gateway genai rewrite replaces prefixed model only",
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            AiModelManager.rewriteGatewayGenAiModelInPath("/v1beta/models/g1::gemini-2.5-pro:generateContent", "gemini-2.5-flash")
+        )
+        assertEq(
+            "gateway genai extract plain model",
+            "gemini-2.5-pro",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/gemini-2.5-pro:generateContent")
+        )
+        assertEq(
+            "gateway genai rewrite plain model",
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            AiModelManager.rewriteGatewayGenAiModelInPath("/v1beta/models/gemini-2.5-pro:generateContent", "gemini-2.5-flash")
+        )
+
+        // Orchestrator resolution falls back to another usable profile when active has no models.
+        val emptyModelsProfile = makeProfile(
+            "g-empty", "gemini", "Empty", "AIza-empty",
+            "https://generativelanguage.googleapis.com", "genai", true, 0
+        )
+        val orchCfg = makeConfig(true, false, true, "g-empty", emptyModelsProfile, genAiSecond)
+        val orchAll = AiProfileStore.extractSpecs(orchCfg)
+        val orchUsable = AiModelManager.filterUsableSpecs(orchAll)
+        assertEq(
+            "orchestrator resolves usable profile with models",
+            "gemini-2.5-flash",
+            AiModelManager.resolveOrchestratorModelId(orchCfg, orchAll, orchUsable)
+        )
+
+        // Disabled config must not leak stale GenAI models.
+        val genAiDisabledCfg = makeConfig(false, false, true, "g1", genAiProfile)
+        val genAiDisabledList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiDisabledCfg))
+        assertEq("genai disabled list empty", 0, genAiDisabledList.optJSONArray("models")!!.length())
+
+        // Unusable genai profile must not be listed.
+        val genAiUnusable = makeProfile(
+            "g2", "gemini", "No Key", "",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            makeModel("gemini-2.5-flash", true, 1048576L, 65536L)
+        )
+        val genAiUnusableCfg = makeConfig(true, false, true, "g2", genAiUnusable)
+        val genAiUnusableList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiUnusableCfg))
+        assertEq("genai unusable list empty", 0, genAiUnusableList.optJSONArray("models")!!.length())
+    }
+
+    private fun deleteRecursive(f: File?) {
+        if (f == null || !f.exists()) return
+        if (f.isDirectory) {
+            f.listFiles()?.forEach { deleteRecursive(it) }
+        }
+        f.delete()
+    }
+
+    @Test
+    @Throws(Exception::class)
+    fun runSuite() {
+        passed = 0
+        testReadPublishedGatewayToken()
+        testGatewayAuthHeadersFormat()
+        testPureByokEnvironmentBranches()
+        testLocalModelListResponses()
+        println("GatewayAuthEnvTest: ALL $passed ASSERTIONS PASSED")
+    }
+
+    companion object {
+        @JvmStatic
+        @Throws(Exception::class)
+        fun main(args: Array<String>) {
+            GatewayAuthEnvTest().runSuite()
+        }
+    }
+}

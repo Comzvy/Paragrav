@@ -1,0 +1,5520 @@
+#!/usr/bin/env node
+/**
+ * Paragrav Remote Desktop 1-Tap Loopback Hybrid BYOK Proxy (single-file zero-dependency asset).
+ *
+ * Deployed automatically by Paragrav Android over paired Remote Control to
+ * `<standaloneDir>/agy-remote-byok/proxy.mjs` alongside `config.json` (0600 on POSIX).
+ *
+ * Parity with Android CloudCodeHybridProxy.java and tools/desktop-byok-proxy:
+ * - Strict loopback binding (`127.0.0.1:45269` default; non-loopback refused)
+ * - `/health` JSON with `{ ok, service, version, pid, modelCount, injectedSlotCount, configHash, ... }`
+ * - `/cloudcode/v1internal:fetchAvailableModels` injecting `MODEL_PLACEHOLDER_M1500..M1649`
+ *   (`agy-byok::*` + `::effort=` variants) + synthetic `M1650` (`gemini-pro-orchestrator-hybrid`)
+ * - OpenAI / Anthropic / native GenAI JSON + SSE streaming + tool calls + thinking/effort + auto-failover
+ * - Strict Google OAuth passthrough (preserves Desktop `Authorization: Bearer ...` untouched)
+ * - Automatic `config.json` live-reload on `mtimeMs`/`ctimeMs`/`size`/`ino` change without respawning Node
+ * - Ignores `SIGHUP` so closing the setup terminal never kills the background proxy; clean PID/SIGINT/SIGTERM exit
+ */
+
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { Transform } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath, URL } from 'node:url';
+import zlib from 'node:zlib';
+
+// ============================================================================
+// 1. Profile Store, Slot Allocation & URL/Model Helpers
+// ============================================================================
+
+export const CURRENT_SCHEMA_VERSION = 2;
+export const DEFAULT_COOLDOWN_SECONDS = 300;
+export const BYOK_MODEL_PREFIX = 'agy-byok::';
+export const AUTO_PROFILE_ID = 'auto';
+export const BYOK_EFFORT_MARKER = '::effort=';
+export const BYOK_PLACEHOLDER_START = 1500;
+export const BYOK_PLACEHOLDER_MAX = 1650;
+export const BYOK_ORCHESTRATOR_SLOT = 1650;
+export const BYOK_ORCHESTRATOR_MODEL_ID = 'gemini-pro-orchestrator-hybrid';
+export const BYOK_SETUP_ERROR =
+  'No API key configured yet. Enable Remote BYOK from the Paragrav Android app (Remote Desktop -> BYOK -> Enable) so the proxy receives its config.json and API keys automatically.';
+
+export const CANONICAL_EFFORT_ORDER = Object.freeze([
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+export const PROVIDER_ORDER = Object.freeze([
+  'gemini',
+  'openrouter',
+  'openai',
+  'anthropic',
+  'custom_anthropic',
+  'deepseek',
+  'groq',
+  'xai',
+  'mistral',
+  'custom',
+]);
+
+function makeModel(modelId, displayName, supportsThinking, enabled, maxTokens, maxOutputTokens) {
+  return {
+    modelId,
+    displayName,
+    supportsThinking,
+    enabled,
+    maxTokens,
+    maxOutputTokens,
+  };
+}
+
+function makeProvider(name, description, baseUrl, wireProtocol, models) {
+  return {
+    name,
+    description,
+    apiKey: '',
+    baseUrl,
+    wireProtocol,
+    customHeaders: {},
+    models,
+  };
+}
+
+export function buildDefaultConfig() {
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    enabled: false,
+    activeProvider: 'gemini',
+    activeProfileId: '',
+    autoFailover: true,
+    failoverCooldownSeconds: DEFAULT_COOLDOWN_SECONDS,
+    multiProviderMode: false,
+    profiles: [],
+    providers: {
+      gemini: makeProvider(
+        'Google Gemini API',
+        'Use an API Key from Google AI Studio (aistudio.google.com)',
+        'https://generativelanguage.googleapis.com',
+        'genai',
+        [
+          makeModel('gemini-2.5-pro', 'Gemini 2.5 Pro', true, true, 1048576, 65536),
+          makeModel('gemini-2.5-flash', 'Gemini 2.5 Flash', true, true, 1048576, 65536),
+          makeModel('gemini-2.5-flash-lite-preview-06-17', 'Gemini 2.5 Flash-Lite', true, true, 1048576, 65536),
+          makeModel('gemini-2.0-flash', 'Gemini 2.0 Flash', false, true, 1048576, 8192),
+        ],
+      ),
+      openai: makeProvider(
+        'OpenAI',
+        'GPT-4.1, GPT-4o, o3, and o4-mini using your OpenAI API Key',
+        'https://api.openai.com/v1',
+        'openai',
+        [
+          makeModel('gpt-4.1', 'GPT-4.1', false, true, 1047576, 32768),
+          makeModel('gpt-4.1-mini', 'GPT-4.1 Mini', false, true, 1047576, 32768),
+          makeModel('gpt-4o', 'GPT-4o', false, true, 128000, 16384),
+          makeModel('o4-mini', 'OpenAI o4-mini (Reasoning)', true, true, 200000, 100000),
+          makeModel('o3', 'OpenAI o3 (Reasoning)', true, true, 200000, 100000),
+        ],
+      ),
+      anthropic: makeProvider(
+        'Anthropic Claude',
+        'Claude 4.5 / 4 Sonnet, Opus 4 & Claude 3.7 via Anthropic Messages API (/v1/messages)',
+        'https://api.anthropic.com/v1',
+        'anthropic',
+        [
+          makeModel('claude-sonnet-4-5-20250929', 'Claude 4.5 Sonnet', true, true, 200000, 64000),
+          makeModel('claude-sonnet-4-20250514', 'Claude 4 Sonnet', true, true, 200000, 64000),
+          makeModel('claude-opus-4-20250514', 'Claude 4 Opus', true, true, 200000, 32000),
+          makeModel('claude-3-7-sonnet-latest', 'Claude 3.7 Sonnet', true, true, 200000, 64000),
+          makeModel('claude-3-5-haiku-latest', 'Claude 3.5 Haiku', false, true, 200000, 8192),
+        ],
+      ),
+      custom_anthropic: makeProvider(
+        'Custom Anthropic Endpoint',
+        'Any Anthropic Messages API (/v1/messages) compatible endpoint, proxy, or relay',
+        'https://api.anthropic.com/v1',
+        'anthropic',
+        [
+          makeModel('claude-sonnet-4-5-20250929', 'Claude 4.5 Sonnet (Custom)', true, true, 200000, 64000),
+          makeModel('claude-sonnet-4-20250514', 'Claude 4 Sonnet (Custom)', true, true, 200000, 64000),
+          makeModel('claude-opus-4-20250514', 'Claude 4 Opus (Custom)', true, true, 200000, 32000),
+          makeModel('claude-3-7-sonnet-latest', 'Claude 3.7 Sonnet (Custom)', true, true, 200000, 64000),
+        ],
+      ),
+      openrouter: makeProvider(
+        'OpenRouter (All AI Models)',
+        'Access hundreds of AI models (Claude, Gemini, GPT, DeepSeek, Llama, Qwen) with a single API Key',
+        'https://openrouter.ai/api/v1',
+        'openai',
+        [
+          makeModel('anthropic/claude-sonnet-4', 'Claude 4 Sonnet (OpenRouter)', true, true, 200000, 64000),
+          makeModel('anthropic/claude-3.7-sonnet', 'Claude 3.7 Sonnet (OpenRouter)', true, true, 200000, 64000),
+          makeModel('google/gemini-2.5-pro-preview', 'Gemini 2.5 Pro (OpenRouter)', true, true, 1048576, 65536),
+          makeModel('google/gemini-2.5-flash-preview', 'Gemini 2.5 Flash (OpenRouter)', true, true, 1048576, 65536),
+          makeModel('openai/gpt-4.1', 'GPT-4.1 (OpenRouter)', false, true, 1047576, 32768),
+          makeModel('deepseek/deepseek-r1', 'DeepSeek R1 (OpenRouter)', true, true, 128000, 32768),
+          makeModel('deepseek/deepseek-chat-v3-0324', 'DeepSeek V3 (OpenRouter)', false, true, 128000, 16384),
+          makeModel('qwen/qwq-32b', 'Qwen QwQ 32B (OpenRouter)', true, true, 128000, 16384),
+        ],
+      ),
+      deepseek: makeProvider(
+        'DeepSeek',
+        'Official DeepSeek V3 (Chat) & DeepSeek R1 (Reasoner) API',
+        'https://api.deepseek.com/v1',
+        'openai',
+        [
+          makeModel('deepseek-chat', 'DeepSeek V3 (Chat)', false, true, 64000, 8192),
+          makeModel('deepseek-reasoner', 'DeepSeek R1 (Reasoner)', true, true, 64000, 8192),
+        ],
+      ),
+      groq: makeProvider(
+        'Groq Cloud',
+        'Ultra-fast LPU inference for Llama 3.3, DeepSeek R1 Distill, and Qwen QwQ',
+        'https://api.groq.com/openai/v1',
+        'openai',
+        [
+          makeModel('llama-3.3-70b-versatile', 'Llama 3.3 70B Versatile', false, true, 128000, 32768),
+          makeModel('deepseek-r1-distill-llama-70b', 'DeepSeek R1 Distill Llama 70B', true, true, 128000, 16384),
+          makeModel('qwen-qwq-32b', 'Qwen QwQ 32B', true, true, 128000, 16384),
+          makeModel('llama-3.1-8b-instant', 'Llama 3.1 8B Instant', false, true, 128000, 8192),
+        ],
+      ),
+      xai: makeProvider(
+        'xAI (Grok)',
+        'Grok 3 & Grok 3 Mini using your xAI API Key',
+        'https://api.x.ai/v1',
+        'openai',
+        [
+          makeModel('grok-3-beta', 'Grok 3', false, true, 131072, 16384),
+          makeModel('grok-3-mini-beta', 'Grok 3 Mini (Reasoning)', true, true, 131072, 16384),
+        ],
+      ),
+      mistral: makeProvider(
+        'Mistral AI / Codestral',
+        'Codestral & Mistral Large using your Mistral API Key',
+        'https://api.mistral.ai/v1',
+        'openai',
+        [
+          makeModel('codestral-latest', 'Codestral (Coding)', false, true, 256000, 16384),
+          makeModel('mistral-large-latest', 'Mistral Large', false, true, 128000, 16384),
+        ],
+      ),
+      custom: makeProvider(
+        'Custom Endpoint / Local LLM',
+        'Any OpenAI-, Anthropic-, or Gemini-compatible endpoint (Ollama, vLLM, LiteLLM, Together, Fireworks, etc.)',
+        'http://127.0.0.1:11434/v1',
+        'openai',
+        [makeModel('qwen2.5-coder:7b', 'Qwen 2.5 Coder 7B (Local)', false, true, 128000, 8192)],
+      ),
+    },
+  };
+}
+
+export function trimTrailingSlashes(url) {
+  let s = typeof url === 'string' ? url.trim() : '';
+  while (s.endsWith('/')) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+export function isKeylessAllowed(providerId) {
+  return providerId === 'custom' || providerId === 'custom_anthropic';
+}
+
+export function normalizeWireProtocol(rawProtocol, providerId) {
+  const p = typeof rawProtocol === 'string' ? rawProtocol.trim().toLowerCase() : '';
+  if (p === 'genai' || p === 'gemini' || p === 'google-genai') return 'genai';
+  if (p === 'anthropic' || p === 'messages') return 'anthropic';
+  if (p === 'openai') return 'openai';
+  const pid = typeof providerId === 'string' ? providerId.trim().toLowerCase() : '';
+  if (pid === 'gemini') return 'genai';
+  if (pid === 'anthropic' || pid === 'custom_anthropic') return 'anthropic';
+  return 'openai';
+}
+
+export function isUsableProfile(p) {
+  if (!p || !p.enabled) return false;
+  if ((p.apiKey && p.apiKey.length > 0) || p.hasCustomHeaders) return true;
+  return isKeylessAllowed(p.providerId) && Boolean(p.baseUrl && p.baseUrl.length > 0);
+}
+
+export function filterUsableSpecs(allSpecs) {
+  if (!Array.isArray(allSpecs)) return [];
+  return allSpecs.filter((s) => isUsableProfile(s));
+}
+
+export function isReasoningModelId(id) {
+  if (!id || typeof id !== 'string') return false;
+  const lower = id.toLowerCase();
+  return (
+    lower.includes('o1') ||
+    lower.includes('o3') ||
+    lower.includes('o4') ||
+    lower.includes('reasoner') ||
+    lower.includes('-r1') ||
+    lower.includes('/r1') ||
+    lower.includes('qwq') ||
+    lower.includes('thinking') ||
+    lower.includes('claude-3-7') ||
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4') ||
+    lower.includes('claude-4') ||
+    lower.includes('gemini-2.5') ||
+    lower.includes('gemini-3') ||
+    lower.includes('grok-3-mini')
+  );
+}
+
+export function normalizeEffortValue(raw) {
+  if (raw == null) return '';
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'off' || s === 'disabled') return 'none';
+  if (s === 'extra_high' || s === 'extra high' || s === 'extra-high') return 'xhigh';
+  if (CANONICAL_EFFORT_ORDER.includes(s)) return s;
+  return '';
+}
+
+export function canonicalizeEfforts(rawEfforts) {
+  if (!Array.isArray(rawEfforts) || rawEfforts.length === 0) return [];
+  const present = new Set();
+  for (const r of rawEfforts) {
+    const norm = normalizeEffortValue(r);
+    if (norm) present.add(norm);
+  }
+  if (present.size === 0) return [];
+  const out = [];
+  for (const c of CANONICAL_EFFORT_ORDER) {
+    if (present.has(c)) out.push(c);
+  }
+  return out;
+}
+
+export function pickDefaultEffort(canonicalEfforts, apiDefault) {
+  if (!Array.isArray(canonicalEfforts) || canonicalEfforts.length === 0) return '';
+  const normDef = normalizeEffortValue(apiDefault);
+  if (normDef && canonicalEfforts.includes(normDef)) return normDef;
+  if (canonicalEfforts.includes('medium')) return 'medium';
+  if (canonicalEfforts.includes('high')) return 'high';
+  for (const c of canonicalEfforts) {
+    if (c !== 'none') return c;
+  }
+  return canonicalEfforts[0];
+}
+
+export function formatEffortDisplayName(effort) {
+  const norm = normalizeEffortValue(effort);
+  switch (norm) {
+    case 'none':
+      return 'Off';
+    case 'minimal':
+      return 'Minimal';
+    case 'low':
+      return 'Low';
+    case 'medium':
+      return 'Medium';
+    case 'high':
+      return 'High';
+    case 'xhigh':
+      return 'Extra High';
+    case 'max':
+      return 'Max';
+    default:
+      return '';
+  }
+}
+
+export function clampEffortForSupported(requestedEffort, supportedEfforts) {
+  const normReq = normalizeEffortValue(requestedEffort);
+  if (!normReq) return '';
+  if (supportedEfforts == null) return normReq;
+  if (!Array.isArray(supportedEfforts) || supportedEfforts.length === 0) return '';
+  const canonical = canonicalizeEfforts(supportedEfforts);
+  if (canonical.length === 0) return '';
+  if (canonical.includes(normReq)) return normReq;
+  const reqIdx = CANONICAL_EFFORT_ORDER.indexOf(normReq);
+  if (reqIdx < 0) return pickDefaultEffort(canonical, null);
+  let best = canonical[0];
+  let bestDist = Infinity;
+  for (const cand of canonical) {
+    const candIdx = CANONICAL_EFFORT_ORDER.indexOf(cand);
+    const dist = Math.abs(candIdx - reqIdx);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+export function makeByokModelKey(profileId, rawModelId, effort = '') {
+  const pid = profileId != null ? String(profileId).trim() : '';
+  const mid = rawModelId != null ? String(rawModelId).trim() : '';
+  const base = `${BYOK_MODEL_PREFIX}${pid}::${mid}`;
+  const eff = normalizeEffortValue(effort);
+  return eff ? `${base}${BYOK_EFFORT_MARKER}${eff}` : base;
+}
+
+export function parseByokModelEffort(key) {
+  if (typeof key !== 'string' || !key.startsWith(BYOK_MODEL_PREFIX)) return '';
+  const markerIdx = key.lastIndexOf(BYOK_EFFORT_MARKER);
+  if (markerIdx < 0) return '';
+  return normalizeEffortValue(key.slice(markerIdx + BYOK_EFFORT_MARKER.length));
+}
+
+/**
+ * Parses `agy-byok::<profileId>::<rawModelId>[::effort=<tier>]`.
+ * Returns `[profileId, rawModelId]` or `null` if invalid.
+ */
+export function parseByokModelKey(key) {
+  if (typeof key !== 'string' || !key.startsWith(BYOK_MODEL_PREFIX)) return null;
+  let trimmed = key;
+  const markerIdx = trimmed.lastIndexOf(BYOK_EFFORT_MARKER);
+  if (markerIdx >= 0) {
+    trimmed = trimmed.slice(0, markerIdx);
+  }
+  const rest = trimmed.slice(BYOK_MODEL_PREFIX.length);
+  const sep = rest.indexOf('::');
+  if (sep <= 0 || sep + 2 >= rest.length) return null;
+  const pid = rest.slice(0, sep).trim();
+  const mid = rest.slice(sep + 2).trim();
+  if (!pid || !mid) return null;
+  return [pid, mid];
+}
+
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+export function isDangerousPropKey(key) {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function hasOwn(obj, key) {
+  return Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
+}
+
+export function sanitizeJsonTree(val, depth = 0) {
+  if (depth > 16) {
+    throw new Error('Bundle nesting depth exceeded');
+  }
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeJsonTree(item, depth + 1));
+  }
+  const out = Object.create(null);
+  for (const k of Object.keys(val)) {
+    if (isDangerousPropKey(k)) continue;
+    out[k] = sanitizeJsonTree(val[k], depth + 1);
+  }
+  return Object.assign({}, out);
+}
+
+function deepClone(obj) {
+  return sanitizeJsonTree(JSON.parse(JSON.stringify(obj)), 0);
+}
+
+export function isValidModelId(modelId, { allowSlash = true } = {}) {
+  if (typeof modelId !== 'string') return false;
+  const s = modelId.trim();
+  if (!s || s.length > 256) return false;
+  if (s.includes('..') || /[\\?#\s\x00-\x1f\x7f]/.test(s)) return false;
+  if (!allowSlash && /[\/%@:]/.test(s)) return false;
+  return true;
+}
+
+export function validateGenAiModelId(modelId) {
+  const s = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!isValidModelId(s, { allowSlash: false })) {
+    throw new Error(`Invalid GenAI model ID: "${String(modelId ?? '')}"`);
+  }
+  return s;
+}
+
+export function isOfficialAnthropicUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
+function parseIpv6Groups(rawHost) {
+  let host = rawHost;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  const zoneIdx = host.indexOf('%');
+  if (zoneIdx >= 0) host = host.slice(0, zoneIdx);
+  if (!host.includes(':')) return null;
+
+  // Handle embedded IPv4 suffix (e.g. ::ffff:169.254.169.254)
+  const lastColon = host.lastIndexOf(':');
+  const tail = host.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail);
+    if (!m) return null;
+    const octs = m.slice(1).map((x) => Number.parseInt(x, 10));
+    if (octs.some((o) => o < 0 || o > 255)) return null;
+    const hi = ((octs[0] << 8) | octs[1]).toString(16);
+    const lo = ((octs[2] << 8) | octs[3]).toString(16);
+    host = `${host.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const parts = host.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 1 && missing !== 0) return null;
+  if (parts.length === 2 && missing < 1) return null;
+
+  const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const seg of full) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(seg)) return null;
+    groups.push(Number.parseInt(seg, 16));
+  }
+  return groups;
+}
+
+export function validateUpstreamUrl(rawUrl, { selfPort = 0 } = {}) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('Upstream URL is empty');
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error(`Invalid upstream URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Refusing unsupported upstream URL scheme "${parsed.protocol}" (only http: and https: allowed)`);
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!rawHost) {
+    throw new Error('Upstream URL is missing hostname');
+  }
+  const bareHost = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  const hostNoTrailingDot = bareHost.endsWith('.') ? bareHost.slice(0, -1) : bareHost;
+
+  if (
+    hostNoTrailingDot === 'metadata.google.internal' ||
+    hostNoTrailingDot === 'metadata.goog' ||
+    hostNoTrailingDot === 'metadata' ||
+    hostNoTrailingDot === 'instance-data' ||
+    hostNoTrailingDot.endsWith('.metadata.google.internal')
+  ) {
+    throw new Error(`Refusing blocked cloud metadata upstream host "${rawHost}"`);
+  }
+
+  let isLoopback = hostNoTrailingDot === 'localhost' || hostNoTrailingDot.endsWith('.localhost');
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostNoTrailingDot);
+  if (ipv4Match) {
+    const a = Number.parseInt(ipv4Match[1], 10);
+    const b = Number.parseInt(ipv4Match[2], 10);
+    const c = Number.parseInt(ipv4Match[3], 10);
+    const d = Number.parseInt(ipv4Match[4], 10);
+    if (a === 169 && b === 254) {
+      throw new Error(`Refusing blocked link-local/IMDS upstream address "${rawHost}"`);
+    }
+    if (a === 100 && b === 100 && c === 100 && d === 200) {
+      throw new Error(`Refusing blocked cloud metadata/IMDS upstream address "${rawHost}"`);
+    }
+    if (a === 127 || (a === 0 && b === 0 && c === 0 && d === 0)) {
+      isLoopback = true;
+    }
+  } else if (hostNoTrailingDot.includes(':')) {
+    const groups = parseIpv6Groups(hostNoTrailingDot);
+    if (groups) {
+      // Link-local fe80::/10
+      if ((groups[0] & 0xffc0) === 0xfe80) {
+        throw new Error(`Refusing blocked link-local IPv6 upstream address "${rawHost}"`);
+      }
+      // AWS IPv6 IMDS fd00:ec2::254
+      if (
+        groups[0] === 0xfd00 &&
+        groups[1] === 0x0ec2 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0 &&
+        groups[6] === 0 &&
+        groups[7] === 0x0254
+      ) {
+        throw new Error(`Refusing blocked cloud metadata IPv6 upstream address "${rawHost}"`);
+      }
+      // Embedded IPv4 in IPv6:
+      // - IPv4-mapped ::ffff:0:0/96
+      // - IPv4-translated ::ffff:0:0:0/96
+      // - IPv4-compatible ::a.b.c.d (excluding :: and ::1)
+      // - NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+      const isIpv4Mapped =
+        groups[0] === 0 &&
+        groups[1] === 0 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0xffff;
+      const isIpv4Translated =
+        groups[0] === 0 &&
+        groups[1] === 0 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0xffff &&
+        groups[5] === 0;
+      const isIpv4Compatible =
+        groups[0] === 0 &&
+        groups[1] === 0 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0 &&
+        !(groups[6] === 0 && (groups[7] === 0 || groups[7] === 1));
+      const isNat64 =
+        groups[0] === 0x0064 &&
+        groups[1] === 0xff9b &&
+        (groups[2] === 0 || groups[2] === 1) &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0;
+      if (isIpv4Mapped || isIpv4Translated || isIpv4Compatible || isNat64) {
+        const a = (groups[6] >> 8) & 0xff;
+        const b = groups[6] & 0xff;
+        const c = (groups[7] >> 8) & 0xff;
+        const d = groups[7] & 0xff;
+        if (a === 169 && b === 254) {
+          throw new Error(`Refusing blocked link-local/IMDS IPv4-mapped upstream address "${rawHost}"`);
+        }
+        if (a === 100 && b === 100 && c === 100 && d === 200) {
+          throw new Error(`Refusing blocked cloud metadata/IMDS IPv4-mapped upstream address "${rawHost}"`);
+        }
+        if (a === 127 || (a === 0 && b === 0 && c === 0 && d === 0)) {
+          isLoopback = true;
+        }
+      }
+      // IPv6 loopback ::1 or unspecified ::
+      const allZeroPrefix =
+        groups[0] === 0 &&
+        groups[1] === 0 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0 &&
+        groups[6] === 0;
+      if (allZeroPrefix && (groups[7] === 1 || groups[7] === 0)) {
+        isLoopback = true;
+      }
+    }
+  }
+
+  if (selfPort > 0 && isLoopback) {
+    const effectivePort = parsed.port ? Number.parseInt(parsed.port, 10) : parsed.protocol === 'https:' ? 443 : 80;
+    if (effectivePort === selfPort) {
+      throw new Error(`Refusing self-proxy loopback upstream target on port ${selfPort}`);
+    }
+  }
+
+  return parsed;
+}
+
+function normalizeProfileJson(src, defProviders, index) {
+  let providerId = typeof src.providerId === 'string' ? src.providerId.trim() : 'custom';
+  if (!providerId || providerId === 'multi' || isDangerousPropKey(providerId)) providerId = 'custom';
+  const defProv =
+    isPlainObject(defProviders) && hasOwn(defProviders, providerId) && isPlainObject(defProviders[providerId])
+      ? defProviders[providerId]
+      : null;
+
+  let id = typeof src.id === 'string' ? src.id.trim() : '';
+  if (!id) id = `prof_${index}_${providerId}`;
+
+  const defName = defProv && typeof defProv.name === 'string' ? defProv.name : providerId;
+  let name = typeof src.name === 'string' ? src.name.trim() : '';
+  if (!name) name = defName;
+
+  let baseUrl = typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '';
+  if (!baseUrl && defProv && typeof defProv.baseUrl === 'string') {
+    baseUrl = defProv.baseUrl;
+  }
+
+  const rawProto =
+    typeof src.wireProtocol === 'string' && src.wireProtocol.trim()
+      ? src.wireProtocol
+      : defProv && typeof defProv.wireProtocol === 'string'
+        ? defProv.wireProtocol
+        : 'openai';
+  const wireProtocol = normalizeWireProtocol(rawProto, providerId);
+
+  const customHeaders = isPlainObject(src.customHeaders) ? deepClone(src.customHeaders) : {};
+  let models = Array.isArray(src.models) ? deepClone(src.models) : null;
+  if ((!models || models.length === 0) && defProv && Array.isArray(defProv.models)) {
+    models = deepClone(defProv.models);
+  }
+
+  return {
+    id,
+    name,
+    providerId,
+    apiKey: typeof src.apiKey === 'string' ? src.apiKey.trim() : '',
+    baseUrl,
+    wireProtocol,
+    customHeaders,
+    models: models || [],
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
+    priority: Number.isFinite(Number(src.priority)) ? Math.trunc(Number(src.priority)) : index,
+  };
+}
+
+function findProfileJsonInArray(arr, profileId) {
+  if (!Array.isArray(arr) || !profileId) return null;
+  for (const p of arr) {
+    if (isPlainObject(p) && p.id === profileId) return p;
+  }
+  return null;
+}
+
+function pickFirstEnabledProfileId(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return '';
+  for (const p of arr) {
+    if (isPlainObject(p) && p.enabled !== false) return String(p.id || '');
+  }
+  return isPlainObject(arr[0]) ? String(arr[0].id || '') : '';
+}
+
+export function syncLegacyProvidersFromProfiles(cfg) {
+  if (!isPlainObject(cfg)) return;
+  const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
+  if (!isPlainObject(cfg.providers)) cfg.providers = {};
+  const activeProfileId = typeof cfg.activeProfileId === 'string' ? cfg.activeProfileId : '';
+  const multiMode = Boolean(cfg.multiProviderMode);
+
+  let activeProf = findProfileJsonInArray(profiles, activeProfileId);
+  if (!activeProf && profiles.length > 0) activeProf = profiles[0];
+  if (multiMode) {
+    cfg.activeProvider = 'multi';
+  } else if (activeProf && typeof activeProf.providerId === 'string' && activeProf.providerId) {
+    cfg.activeProvider = activeProf.providerId;
+  }
+
+  for (const p of profiles) {
+    if (!isPlainObject(p) || !p.providerId) continue;
+    const pid = String(p.providerId).trim();
+    if (!pid || isDangerousPropKey(pid)) continue;
+    if (!hasOwn(cfg.providers, pid) || !isPlainObject(cfg.providers[pid])) {
+      cfg.providers[pid] = {};
+    }
+    const target = cfg.providers[pid];
+    const isActive = p === activeProf;
+    if (isActive || !(typeof target.apiKey === 'string' && target.apiKey.trim())) {
+      target.apiKey = typeof p.apiKey === 'string' ? p.apiKey : '';
+      target.baseUrl = typeof p.baseUrl === 'string' ? p.baseUrl : '';
+      target.wireProtocol = typeof p.wireProtocol === 'string' ? p.wireProtocol : 'openai';
+      target.customHeaders = isPlainObject(p.customHeaders) ? deepClone(p.customHeaders) : {};
+      if (Array.isArray(p.models) && p.models.length > 0) {
+        target.models = deepClone(p.models);
+      }
+    }
+  }
+}
+
+export function migrateAndNormalizeConfig(saved, defaultsInput = null) {
+  const defaults = defaultsInput ? deepClone(defaultsInput) : buildDefaultConfig();
+  const src = isPlainObject(saved) ? saved : {};
+
+  if (typeof src.enabled === 'boolean') {
+    defaults.enabled = src.enabled;
+  }
+  const rawActiveProvider =
+    typeof src.activeProvider === 'string' && src.activeProvider.trim()
+      ? src.activeProvider.trim()
+      : defaults.activeProvider || 'gemini';
+  const savedActiveProvider = isDangerousPropKey(rawActiveProvider) ? 'gemini' : rawActiveProvider;
+  defaults.activeProvider = savedActiveProvider;
+
+  defaults.multiProviderMode =
+    typeof src.multiProviderMode === 'boolean'
+      ? src.multiProviderMode
+      : savedActiveProvider === 'multi';
+
+  defaults.autoFailover = typeof src.autoFailover === 'boolean' ? src.autoFailover : true;
+
+  let cooldownSec = Number.isFinite(Number(src.failoverCooldownSeconds))
+    ? Math.trunc(Number(src.failoverCooldownSeconds))
+    : DEFAULT_COOLDOWN_SECONDS;
+  if (cooldownSec < 30) cooldownSec = 30;
+  if (cooldownSec > 86400) cooldownSec = 86400;
+  defaults.failoverCooldownSeconds = cooldownSec;
+
+  const defProviders = defaults.providers;
+  if (isPlainObject(defProviders) && isPlainObject(src.providers)) {
+    for (const k of Object.keys(src.providers)) {
+      if (isDangerousPropKey(k)) continue;
+      const sProv = src.providers[k];
+      if (!isPlainObject(sProv)) continue;
+      const dProv = hasOwn(defProviders, k) ? defProviders[k] : null;
+      if (!isPlainObject(dProv)) {
+        defProviders[k] = deepClone(sProv);
+        continue;
+      }
+      if (typeof sProv.apiKey === 'string') dProv.apiKey = sProv.apiKey;
+      if (typeof sProv.baseUrl === 'string' && sProv.baseUrl.trim()) {
+        dProv.baseUrl = sProv.baseUrl.trim();
+      }
+      if (typeof sProv.wireProtocol === 'string' && sProv.wireProtocol.trim()) {
+        let savedProto = sProv.wireProtocol.trim();
+        if (k === 'anthropic' && savedProto === 'openai' && isOfficialAnthropicUrl(dProv.baseUrl)) {
+          savedProto = 'anthropic';
+        }
+        dProv.wireProtocol = savedProto;
+      }
+      if (isPlainObject(sProv.customHeaders)) {
+        dProv.customHeaders = deepClone(sProv.customHeaders);
+      }
+      if (Array.isArray(sProv.models) && sProv.models.length > 0) {
+        dProv.models = deepClone(sProv.models);
+      }
+    }
+  }
+
+  const normalizedProfiles = [];
+  if (Array.isArray(src.profiles) && src.profiles.length > 0) {
+    for (let i = 0; i < src.profiles.length; i++) {
+      const sp = src.profiles[i];
+      if (!isPlainObject(sp)) continue;
+      normalizedProfiles.push(normalizeProfileJson(sp, defProviders, i));
+    }
+  } else if (isPlainObject(defProviders)) {
+    // Auto-migrate legacy v1 providers into v2 profiles
+    const isEnabled = Boolean(defaults.enabled);
+    const orderedPids = [];
+    if (savedActiveProvider !== 'multi' && Object.prototype.hasOwnProperty.call(defProviders, savedActiveProvider)) {
+      orderedPids.push(savedActiveProvider);
+    }
+    for (const pid of PROVIDER_ORDER) {
+      if (!orderedPids.includes(pid)) orderedPids.push(pid);
+    }
+    let prio = 0;
+    for (const pid of orderedPids) {
+      if (isDangerousPropKey(pid) || !hasOwn(defProviders, pid)) continue;
+      const prov = defProviders[pid];
+      if (!isPlainObject(prov)) continue;
+      const key = typeof prov.apiKey === 'string' ? prov.apiKey.trim() : '';
+      const ch = isPlainObject(prov.customHeaders) ? prov.customHeaders : {};
+      const hasCh = Object.keys(ch).length > 0;
+      const isActiveCustom =
+        isEnabled &&
+        pid === savedActiveProvider &&
+        isKeylessAllowed(pid) &&
+        Boolean(typeof prov.baseUrl === 'string' && prov.baseUrl.trim());
+      if (!key && !hasCh && !isActiveCustom) continue;
+      normalizedProfiles.push({
+        id: `migrated_${pid}`,
+        name: typeof prov.name === 'string' && prov.name ? prov.name : pid,
+        providerId: pid,
+        apiKey: key,
+        baseUrl: typeof prov.baseUrl === 'string' ? prov.baseUrl : '',
+        wireProtocol: normalizeWireProtocol(prov.wireProtocol || 'openai', pid),
+        customHeaders: deepClone(ch),
+        models: Array.isArray(prov.models) ? deepClone(prov.models) : [],
+        enabled: true,
+        priority: prio++,
+      });
+    }
+  }
+
+  for (let i = 0; i < normalizedProfiles.length; i++) {
+    normalizedProfiles[i].priority = i;
+  }
+
+  let activeProfileId = typeof src.activeProfileId === 'string' ? src.activeProfileId.trim() : '';
+  if (!activeProfileId || !findProfileJsonInArray(normalizedProfiles, activeProfileId)) {
+    activeProfileId = pickFirstEnabledProfileId(normalizedProfiles);
+  }
+
+  defaults.schemaVersion = CURRENT_SCHEMA_VERSION;
+  defaults.profiles = normalizedProfiles;
+  defaults.activeProfileId = activeProfileId;
+  syncLegacyProvidersFromProfiles(defaults);
+  return defaults;
+}
+
+export function extractSpecs(cfg) {
+  const out = [];
+  if (!isPlainObject(cfg) || !Array.isArray(cfg.profiles)) return out;
+  for (let i = 0; i < cfg.profiles.length; i++) {
+    const p = cfg.profiles[i];
+    if (!isPlainObject(p)) continue;
+    const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `prof_${i}`;
+    const providerId = typeof p.providerId === 'string' && p.providerId.trim() ? p.providerId.trim() : 'custom';
+    const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : providerId;
+    const apiKey = typeof p.apiKey === 'string' ? p.apiKey.trim() : '';
+    const baseUrl = trimTrailingSlashes(p.baseUrl || '');
+    const wireProtocol = normalizeWireProtocol(p.wireProtocol || 'openai', providerId);
+    const enabled = typeof p.enabled === 'boolean' ? p.enabled : true;
+    const priority = Number.isFinite(Number(p.priority)) ? Math.trunc(Number(p.priority)) : i;
+    const hasCustomHeaders = isPlainObject(p.customHeaders) && Object.keys(p.customHeaders).length > 0;
+
+    const enabledModelIds = [];
+    const allModelIds = [];
+    const thinkingModelIds = [];
+    if (Array.isArray(p.models)) {
+      for (const m of p.models) {
+        if (!isPlainObject(m)) continue;
+        const mid = typeof m.modelId === 'string' ? m.modelId.trim() : '';
+        if (!mid) continue;
+        allModelIds.push(mid);
+        if (m.enabled !== false) {
+          enabledModelIds.push(mid);
+          if (Boolean(m.supportsThinking) || isReasoningModelId(mid)) {
+            thinkingModelIds.push(mid);
+          }
+        }
+      }
+    }
+
+    out.push({
+      id,
+      name,
+      providerId,
+      apiKey,
+      baseUrl,
+      wireProtocol,
+      enabled,
+      priority,
+      hasCustomHeaders,
+      enabledModelIds,
+      allModelIds,
+      thinkingModelIds,
+      rawJson: p,
+    });
+  }
+  return out;
+}
+
+function findById(list, id) {
+  if (!id || !Array.isArray(list)) return null;
+  for (const p of list) {
+    if (p && p.id === id) return p;
+  }
+  return null;
+}
+
+function findFirstByProvider(list, providerId) {
+  if (!providerId || !Array.isArray(list)) return null;
+  const target = providerId.toLowerCase();
+  for (const p of list) {
+    if (p && String(p.providerId || '').toLowerCase() === target) return p;
+  }
+  return null;
+}
+
+export function selectFirstHealthyProfile(usable, activeProfileId, health, nowMs = Date.now()) {
+  if (!Array.isArray(usable) || usable.length === 0) return null;
+  const sorted = [...usable].sort((a, b) => a.priority - b.priority);
+  const active = findById(sorted, activeProfileId);
+  if (active && (!health || !health.isHardBlocked(active.id, nowMs))) {
+    return active;
+  }
+  for (const p of sorted) {
+    if (!health || !health.isHardBlocked(p.id, nowMs)) {
+      return p;
+    }
+  }
+  return active || sorted[0];
+}
+
+export function resolveActiveSpec(usable, allSpecs, activeProfileId) {
+  if (activeProfileId) {
+    const inUsable = findById(usable, activeProfileId);
+    if (inUsable) return inUsable;
+    if (Array.isArray(allSpecs)) {
+      for (const s of allSpecs) {
+        if (s && s.id === activeProfileId && s.enabled) return s;
+      }
+    }
+  }
+  if (Array.isArray(usable) && usable.length > 0) return usable[0];
+  return Array.isArray(allSpecs) && allSpecs.length > 0 ? allSpecs[0] : null;
+}
+
+export function getUsableProfilesForHybrid(cfg, health, nowMs = Date.now()) {
+  const allSpecs = extractSpecs(cfg);
+  const usable = filterUsableSpecs(allSpecs);
+  if (usable.length === 0) return [];
+
+  const activeId = typeof cfg.activeProfileId === 'string' ? cfg.activeProfileId : '';
+  const multiMode = Boolean(cfg.multiProviderMode) || cfg.activeProvider === 'multi';
+  if (!multiMode) {
+    const picked = selectFirstHealthyProfile(usable, activeId, health, nowMs);
+    return picked ? [picked] : [];
+  }
+
+  const active = resolveActiveSpec(usable, allSpecs, activeId);
+  const out = [];
+  if (active) out.push(active);
+  for (const s of usable) {
+    if (!active || active.id !== s.id) out.push(s);
+  }
+  return out;
+}
+
+export function buildCandidateChain(
+  allProfiles,
+  activeProfileId,
+  preferredProfileId,
+  preferredProviderId,
+  autoFailover,
+  health,
+  nowMs = Date.now(),
+) {
+  const usable = filterUsableSpecs(allProfiles);
+  if (usable.length === 0) return [];
+  usable.sort((a, b) => a.priority - b.priority);
+
+  const effPreferredId = preferredProfileId === AUTO_PROFILE_ID ? null : preferredProfileId;
+  let primary = findById(usable, effPreferredId);
+  if (!primary && preferredProviderId) {
+    primary = findFirstByProvider(usable, preferredProviderId);
+  }
+  if (!primary) {
+    primary = findById(usable, activeProfileId);
+  }
+  if (!primary) {
+    primary = usable[0];
+  }
+
+  if (!autoFailover) {
+    if (health && health.isHardBlocked(primary.id, nowMs)) return [];
+    return [primary];
+  }
+
+  const chain = [];
+  const addedIds = new Set();
+
+  const primaryHardBlocked = Boolean(health && health.isHardBlocked(primary.id, nowMs));
+  const primaryInCooldown = Boolean(health && health.isInCooldown(primary.id, nowMs));
+  if (!primaryHardBlocked && !primaryInCooldown) {
+    chain.push(primary);
+    addedIds.add(primary.id);
+  }
+
+  // Same-provider healthy backups first
+  const primaryProvLower = String(primary.providerId || '').toLowerCase();
+  for (const p of usable) {
+    if (addedIds.has(p.id)) continue;
+    if (
+      String(p.providerId || '').toLowerCase() === primaryProvLower &&
+      (!health || (!health.isHardBlocked(p.id, nowMs) && !health.isInCooldown(p.id, nowMs)))
+    ) {
+      chain.push(p);
+      addedIds.add(p.id);
+    }
+  }
+
+  // Cross-provider healthy backups next
+  for (const p of usable) {
+    if (addedIds.has(p.id)) continue;
+    if (!health || (!health.isHardBlocked(p.id, nowMs) && !health.isInCooldown(p.id, nowMs))) {
+      chain.push(p);
+      addedIds.add(p.id);
+    }
+  }
+
+  // Last-resort recovery: ONLY transient cooled-down profiles (NEVER hard-blocked keys)
+  const transientCooled = [];
+  for (const p of usable) {
+    if (addedIds.has(p.id)) continue;
+    if (health && health.isHardBlocked(p.id, nowMs)) continue;
+    transientCooled.push(p);
+  }
+  transientCooled.sort((a, b) => {
+    const ca = health ? health.getCooldownUntilMs(a.id) : 0;
+    const cb = health ? health.getCooldownUntilMs(b.id) : 0;
+    if (ca !== cb) return ca - cb;
+    return a.priority - b.priority;
+  });
+  for (const p of transientCooled) {
+    chain.push(p);
+    addedIds.add(p.id);
+  }
+
+  return chain;
+}
+
+function normalizeModelKey(modelId) {
+  if (!modelId || typeof modelId !== 'string') return '';
+  let s = modelId.trim().toLowerCase();
+  const slash = s.lastIndexOf('/');
+  if (slash >= 0 && slash + 1 < s.length) {
+    s = s.slice(slash + 1);
+  }
+  s = s.replaceAll('-latest', '').replaceAll('-preview', '').replaceAll('-beta', '');
+  s = s.replace(/-20\d{6}$/, '');
+  return s;
+}
+
+export function resolveModelForProfile(target, requestedModelId, originProviderId, requestedIsReasoning) {
+  if (!target) return requestedModelId || '';
+  const req = typeof requestedModelId === 'string' ? requestedModelId.trim() : '';
+  const reqLower = req.toLowerCase();
+
+  // 1. Exact case-insensitive match
+  if (req) {
+    for (const m of target.enabledModelIds) {
+      if (m.toLowerCase() === reqLower) return m;
+    }
+    for (const m of target.allModelIds) {
+      if (m.toLowerCase() === reqLower) return m;
+    }
+  }
+
+  // 2. Normalized vendor/date-suffix match
+  const reqNorm = normalizeModelKey(req);
+  if (reqNorm) {
+    for (const m of target.enabledModelIds) {
+      const candNorm = normalizeModelKey(m);
+      if (candNorm === reqNorm || candNorm.includes(reqNorm) || reqNorm.includes(candNorm)) {
+        return m;
+      }
+    }
+    for (const m of target.allModelIds) {
+      const candNorm = normalizeModelKey(m);
+      if (candNorm === reqNorm || candNorm.includes(reqNorm) || reqNorm.includes(candNorm)) {
+        return m;
+      }
+    }
+  }
+
+  // 3. Same provider family passthrough (only for validated model IDs)
+  const allowSlash = target.wireProtocol !== 'genai';
+  if (
+    req &&
+    isValidModelId(req, { allowSlash }) &&
+    originProviderId &&
+    originProviderId.toLowerCase() === String(target.providerId || '').toLowerCase()
+  ) {
+    return req;
+  }
+
+  // 4. Cross-provider fallback
+  if (requestedIsReasoning && target.thinkingModelIds.length > 0) {
+    return target.thinkingModelIds[0];
+  }
+  if (target.enabledModelIds.length > 0) return target.enabledModelIds[0];
+  if (target.allModelIds.length > 0) return target.allModelIds[0];
+  return isValidModelId(req, { allowSlash }) ? req : '';
+}
+
+export function extractCanonicalEfforts(modelJson) {
+  if (!isPlainObject(modelJson) || !Array.isArray(modelJson.supportedEfforts)) return [];
+  const raw = modelJson.supportedEfforts
+    .map((x) => (typeof x === 'string' ? x.trim() : ''))
+    .filter(Boolean);
+  return canonicalizeEfforts(raw);
+}
+
+export function findModelSupportedEfforts(spec, modelId) {
+  if (!spec || !spec.rawJson || !modelId) return null;
+  const mArr = spec.rawJson.models;
+  if (!Array.isArray(mArr)) return null;
+  const target = modelId.trim().toLowerCase();
+  for (const m of mArr) {
+    if (isPlainObject(m) && typeof m.modelId === 'string' && m.modelId.trim().toLowerCase() === target) {
+      if (!Object.prototype.hasOwnProperty.call(m, 'supportedEfforts')) return null;
+      return extractCanonicalEfforts(m);
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts the slot from a catalog placeholder enum (`MODEL_PLACEHOLDER_M15xx`), or -1.
+ */
+export function parsePlaceholderSlot(model) {
+  if (typeof model !== 'string') return -1;
+  let m = model.trim();
+  const slash = m.lastIndexOf('/');
+  if (slash >= 0) m = m.slice(slash + 1);
+  m = m.toUpperCase();
+  if (!m.startsWith('MODEL_PLACEHOLDER_M')) return -1;
+  const slot = Number(m.slice('MODEL_PLACEHOLDER_M'.length).trim());
+  if (!Number.isInteger(slot)) return -1;
+  if (slot < BYOK_PLACEHOLDER_START && slot !== BYOK_ORCHESTRATOR_SLOT) return -1;
+  return slot;
+}
+
+/**
+ * Maps a catalog placeholder enum back to its `agy-byok::` model key via the persisted slotMap.
+ * Returns null when the slot has no live mapping (stale slot from an older catalog).
+ */
+export function resolvePlaceholderModelKey(model, slotMap) {
+  const slot = parsePlaceholderSlot(model);
+  if (slot < 0 || !isPlainObject(slotMap)) return null;
+  for (const [k, v] of Object.entries(slotMap)) {
+    if (v === slot) return k;
+  }
+  return null;
+}
+
+/**
+ * Sanitizes an imported slotMap keeping only unique integer slots in [1500, 1650).
+ */
+export function sanitizeSlotMap(rawSlotMap) {
+  const clean = {};
+  if (!isPlainObject(rawSlotMap)) return clean;
+  const used = new Set();
+  for (const [k, v] of Object.entries(rawSlotMap)) {
+    if (!k || typeof k !== 'string' || k.length > 512 || isDangerousPropKey(k)) continue;
+    const slot = Number(v);
+    if (!Number.isInteger(slot)) continue;
+    if (slot < BYOK_PLACEHOLDER_START || slot >= BYOK_PLACEHOLDER_MAX) continue;
+    if (used.has(slot)) continue;
+    clean[k] = slot;
+    used.add(slot);
+  }
+  return clean;
+}
+
+/**
+ * Deterministic stable slot allocation in [1500, 1650) matching Android AiModelManager.allocateStableByokSlot.
+ */
+export function allocateStableByokSlot(slotMap, modelKey, activeKeys) {
+  if (!slotMap || !modelKey || isDangerousPropKey(modelKey)) {
+    return { slot: BYOK_PLACEHOLDER_START, changed: false };
+  }
+  const existing = hasOwn(slotMap, modelKey) ? slotMap[modelKey] : undefined;
+  if (Number.isInteger(existing) && existing >= BYOK_PLACEHOLDER_START && existing < BYOK_PLACEHOLDER_MAX) {
+    return { slot: existing, changed: false };
+  }
+
+  const used = new Set();
+  for (const v of Object.values(slotMap)) {
+    if (Number.isInteger(v) && v >= BYOK_PLACEHOLDER_START && v < BYOK_PLACEHOLDER_MAX) {
+      used.add(v);
+    }
+  }
+
+  let chosen = -1;
+  for (let s = BYOK_PLACEHOLDER_START; s < BYOK_PLACEHOLDER_MAX; s++) {
+    if (!used.has(s)) {
+      chosen = s;
+      break;
+    }
+  }
+
+  if (chosen < 0) {
+    let victimKey = null;
+    let victimSlot = -1;
+    for (const [k, v] of Object.entries(slotMap)) {
+      if (!activeKeys || !activeKeys.has(k)) {
+        if (Number.isInteger(v) && v >= BYOK_PLACEHOLDER_START && v < BYOK_PLACEHOLDER_MAX) {
+          victimKey = k;
+          victimSlot = v;
+          break;
+        }
+      }
+    }
+    if (victimKey !== null) {
+      delete slotMap[victimKey];
+      chosen = victimSlot;
+    } else {
+      chosen = BYOK_PLACEHOLDER_START;
+    }
+  }
+
+  slotMap[modelKey] = chosen;
+  return { slot: chosen, changed: true };
+}
+
+export function resolveOpenAiChatUrl(rawBaseUrl, providerId, wireProtocol) {
+  let baseUrl = trimTrailingSlashes(rawBaseUrl);
+  validateUpstreamUrl(baseUrl);
+  if (baseUrl.endsWith('/chat/completions')) return baseUrl;
+  if (baseUrl.endsWith('/messages')) {
+    baseUrl = baseUrl.slice(0, -'/messages'.length);
+  }
+  if ((providerId === 'gemini' || wireProtocol === 'genai') && !baseUrl.includes('/openai')) {
+    if (baseUrl.endsWith('/v1beta')) return `${baseUrl}/openai/chat/completions`;
+    return `${baseUrl}/v1beta/openai/chat/completions`;
+  }
+  if (baseUrl.endsWith('/v1') || baseUrl.endsWith('/openai') || baseUrl.endsWith('/v1beta')) {
+    return `${baseUrl}/chat/completions`;
+  }
+  return `${baseUrl}/v1/chat/completions`;
+}
+
+export function resolveAnthropicMessagesUrl(rawBaseUrl) {
+  let baseUrl = trimTrailingSlashes(rawBaseUrl || 'https://api.anthropic.com/v1');
+  validateUpstreamUrl(baseUrl);
+  if (baseUrl.endsWith('/messages')) return baseUrl;
+  if (baseUrl.endsWith('/chat/completions')) {
+    baseUrl = baseUrl.slice(0, -'/chat/completions'.length);
+  }
+  if (baseUrl.endsWith('/v1') || baseUrl.endsWith('/v1beta') || baseUrl.endsWith('/anthropic')) {
+    return `${baseUrl}/messages`;
+  }
+  return `${baseUrl}/v1/messages`;
+}
+
+export function resolveGenAiUrl(rawBaseUrl, actualModelId, isStream) {
+  let baseUrl = trimTrailingSlashes(rawBaseUrl || 'https://generativelanguage.googleapis.com');
+  validateUpstreamUrl(baseUrl);
+  const safeModelId = validateGenAiModelId(actualModelId);
+  if (baseUrl.endsWith('/v1beta')) {
+    baseUrl = baseUrl.slice(0, -'/v1beta'.length);
+  }
+  const action = isStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+  return `${baseUrl}/v1beta/models/${encodeURIComponent(safeModelId)}:${action}`;
+}
+
+export function formatDurationHuman(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return 'now';
+  const totalSec = Math.max(1, Math.ceil(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  if (mins > 0) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  return `${secs}s`;
+}
+
+export function buildExhaustedPoolErrorMessage(usable, health, nowMs = Date.now()) {
+  if (!Array.isArray(usable) || usable.length === 0) return BYOK_SETUP_ERROR;
+  const ids = usable.filter(Boolean).map((s) => s.id);
+  const earliestResetMs = health ? health.getEarliestHardBlockResetMs(ids, nowMs) : 0;
+  if (earliestResetMs > 0) {
+    return `All ${usable.length} enabled API key profile(s) are exhausted or invalid (next reset in ${formatDurationHuman(earliestResetMs)}). Re-import a fresh key or restart the proxy.`;
+  }
+  return `All ${usable.length} enabled API key profile(s) are exhausted or invalid. Re-import a fresh key or restart the proxy.`;
+}
+
+// ============================================================================
+// 2. Profile Health, Reset-Time Parsing & Failover Classification
+// ============================================================================
+
+export const STATUS_HEALTHY = 'healthy';
+export const STATUS_EXHAUSTED = 'exhausted';
+export const STATUS_RATE_LIMITED = 'rate_limited';
+export const STATUS_AUTH_ERROR = 'auth_error';
+export const STATUS_SERVER_ERROR = 'server_error';
+export const STATUS_MODEL_ERROR = 'model_error';
+export const STATUS_NETWORK_ERROR = 'network_error';
+export const STATUS_CLIENT_ERROR = 'client_error';
+
+const MAX_SWITCH_EVENTS = 10;
+const MAX_PARSED_RESET_MS = 7 * 86_400_000;
+
+const RELATIVE_HMS_RE =
+  /\bin\s+(\d+)\s*h(?:ours?|rs?)?\b(?:\s*(?:,|and)?\s*(\d+)\s*m(?:in(?:utes?|s)?)?\b)?(?:\s*(?:,|and)?\s*(\d+)\s*s(?:ec(?:onds?|s)?)?\b)?/i;
+const RELATIVE_MS_RE =
+  /\bin\s+(\d+)\s*m(?:in(?:utes?|s)?)?\b(?:\s*(?:,|and)?\s*(\d+)\s*s(?:ec(?:onds?|s)?)?\b)?/i;
+const RELATIVE_S_RE =
+  /(?:\bin|retry(?:\s+again)?\s+in)\s+(\d+(?:\.\d+)?)\s*(s(?:ec(?:onds?|s)?)?|m(?:in(?:utes?|s)?)?|h(?:ours?|rs?)?)\b/i;
+const UTC_CLOCK_RE = /resets?\s+(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*UTC\b/i;
+const ISO_UTC_RE = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z/;
+
+function clampCooldown(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return 300_000;
+  if (ms < 30_000) return 30_000;
+  return Math.min(ms, 86_400_000);
+}
+
+function clampParsedReset(ms) {
+  if (ms < 15_000) return 15_000;
+  return Math.min(ms, MAX_PARSED_RESET_MS);
+}
+
+function parseIntSafe(s) {
+  if (!s) return 0;
+  const n = Number.parseInt(s, 10);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function containsAny(haystack, needles) {
+  if (!haystack) return false;
+  for (const needle of needles) {
+    if (needle && haystack.includes(needle)) return true;
+  }
+  return false;
+}
+
+export function extractJsonStringField(json, field) {
+  if (!json || typeof json !== 'string' || !field) return '';
+  try {
+    const parsed = JSON.parse(json);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (Object.prototype.hasOwnProperty.call(parsed, field) && typeof parsed[field] === 'string') {
+        return parsed[field].trim();
+      }
+      if (
+        parsed.error &&
+        typeof parsed.error === 'object' &&
+        !Array.isArray(parsed.error) &&
+        Object.prototype.hasOwnProperty.call(parsed.error, field) &&
+        typeof parsed.error[field] === 'string'
+      ) {
+        return parsed.error[field].trim();
+      }
+      return '';
+    }
+  } catch {
+    // Fallback to safe scanner for truncated/non-JSON payloads
+  }
+
+  const needle = `"${field}"`;
+  let searchFrom = 0;
+  while (searchFrom < json.length) {
+    const idx = json.indexOf(needle, searchFrom);
+    if (idx < 0) return '';
+    let pos = idx + needle.length;
+    while (pos < json.length && /\s/.test(json[pos])) pos++;
+    if (pos >= json.length || json[pos] !== ':') {
+      searchFrom = idx + needle.length;
+      continue;
+    }
+    pos++;
+    while (pos < json.length && /\s/.test(json[pos])) pos++;
+    if (pos >= json.length || json[pos] !== '"') {
+      // Non-string value (null, number, bool, object, array): do NOT grab next key/string!
+      searchFrom = pos + 1;
+      continue;
+    }
+    let out = '';
+    let escaped = false;
+    for (let i = pos + 1; i < json.length; i++) {
+      const c = json[i];
+      if (escaped) {
+        out += c;
+        escaped = false;
+      } else if (c === '\\') {
+        escaped = true;
+      } else if (c === '"') {
+        break;
+      } else {
+        out += c;
+      }
+    }
+    return out.trim();
+  }
+  return '';
+}
+
+export function redactSensitiveTokens(text, extraSecrets = []) {
+  if (!text || typeof text !== 'string') return '';
+  let out = text
+    .replace(/(https?:\/\/)([^/@\s]+)@/gi, '$1[REDACTED]@')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
+    .replace(/((?:x-api-key|x-goog-api-key|api[-_]?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{4,}/gi, '$1[REDACTED]')
+    .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'"}\]]+/gi, '$1[REDACTED]')
+    .replace(
+      /\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|ya29\.[0-9A-Za-z._-]{10,}|gsk_[0-9A-Za-z_-]{10,}|xai-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z_-]{10,}|r8_[0-9A-Za-z_-]{10,})\b/g,
+      '[REDACTED]',
+    );
+  if (Array.isArray(extraSecrets) && extraSecrets.length > 0) {
+    const uniq = Array.from(
+      new Set(
+        extraSecrets
+          .filter((s) => typeof s === 'string' && s.trim().length >= 6)
+          .map((s) => s.trim()),
+      ),
+    ).sort((a, b) => b.length - a.length);
+    for (const secret of uniq) {
+      if (out.includes(secret)) {
+        out = out.split(secret).join('[REDACTED]');
+      }
+    }
+  }
+  return out;
+}
+
+function extractShortError(body, extraSecrets = []) {
+  if (!body || typeof body !== 'string') return '';
+  const trimmed = body.trim();
+  if (!trimmed) return '';
+  let extracted = extractJsonStringField(trimmed, 'message');
+  if (!extracted) extracted = extractJsonStringField(trimmed, 'detail');
+  const clean = redactSensitiveTokens((extracted || trimmed).replace(/\s+/g, ' '), extraSecrets);
+  return clean.length > 140 ? `${clean.slice(0, 140)}...` : clean;
+}
+
+function formatReason(statusCode, label, preview) {
+  if (!preview) return `HTTP ${statusCode} (${label})`;
+  return `HTTP ${statusCode} (${label}): ${preview}`;
+}
+
+function parseRetryAfterMs(retryAfterHeader, nowMs) {
+  if (!retryAfterHeader || typeof retryAfterHeader !== 'string') return 0;
+  const trimmed = retryAfterHeader.trim();
+  if (!trimmed) return 0;
+  if (/^\d+$/.test(trimmed)) {
+    const sec = Number.parseInt(trimmed, 10);
+    const ms = sec * 1000;
+    return ms > 0 ? clampParsedReset(ms) : 0;
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    const delta = parsedMs - nowMs;
+    if (delta > 0) return clampParsedReset(delta);
+  }
+  return 0;
+}
+
+export function parseResetDurationMs(retryAfterHeader, responseBody, nowMs = Date.now()) {
+  const hdrMs = parseRetryAfterMs(retryAfterHeader, nowMs);
+  if (hdrMs > 0) return hdrMs;
+  if (!responseBody || typeof responseBody !== 'string' || !responseBody.trim()) return 0;
+
+  const mHms = RELATIVE_HMS_RE.exec(responseBody);
+  if (mHms) {
+    const h = parseIntSafe(mHms[1]);
+    const m = parseIntSafe(mHms[2]);
+    const s = parseIntSafe(mHms[3]);
+    const ms = (h * 3600 + m * 60 + s) * 1000;
+    if (ms > 0) return clampParsedReset(ms);
+  }
+
+  const mMs = RELATIVE_MS_RE.exec(responseBody);
+  if (mMs) {
+    const m = parseIntSafe(mMs[1]);
+    const s = parseIntSafe(mMs[2]);
+    const ms = (m * 60 + s) * 1000;
+    if (ms > 0) return clampParsedReset(ms);
+  }
+
+  const mS = RELATIVE_S_RE.exec(responseBody);
+  if (mS) {
+    const val = Number.parseFloat(mS[1]);
+    if (Number.isFinite(val)) {
+      const unit = mS[2].toLowerCase();
+      const mult = unit.startsWith('h') ? 3_600_000 : unit.startsWith('m') ? 60_000 : 1000;
+      const ms = Math.round(val * mult);
+      if (ms > 0) return clampParsedReset(ms);
+    }
+  }
+
+  const mUtc = UTC_CLOCK_RE.exec(responseBody);
+  if (mUtc) {
+    const hour = parseIntSafe(mUtc[1]);
+    const min = parseIntSafe(mUtc[2]);
+    const sec = parseIntSafe(mUtc[3]);
+    if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59) {
+      const d = new Date(nowMs);
+      let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hour, min, sec, 0);
+      if (target <= nowMs) target += 86_400_000;
+      return clampParsedReset(target - nowMs);
+    }
+  }
+
+  const mIso = ISO_UTC_RE.exec(responseBody);
+  if (mIso) {
+    const parsed = Date.parse(`${mIso[1]}Z`);
+    if (Number.isFinite(parsed)) {
+      const delta = parsed - nowMs;
+      if (delta > 0) return clampParsedReset(delta);
+    }
+  }
+
+  return 0;
+}
+
+export function classifyHttpFailure(
+  statusCode,
+  responseBody,
+  retryAfterHeader,
+  configuredCooldownMs,
+  nowMs = Date.now(),
+  extraSecrets = [],
+) {
+  const baseCd = clampCooldown(configuredCooldownMs);
+  const bodyLower = typeof responseBody === 'string' ? responseBody.toLowerCase() : '';
+  const preview = extractShortError(responseBody, extraSecrets);
+
+  if (statusCode === 401) {
+    const cd = Math.max(baseCd, 86_400_000);
+    return {
+      shouldFailover: true,
+      category: STATUS_AUTH_ERROR,
+      cooldownMs: cd,
+      shortReason: formatReason(statusCode, 'Invalid/expired API key', preview),
+      statusCode,
+      permanent: true,
+    };
+  }
+  if (statusCode === 402) {
+    const cd = Math.max(baseCd, 86_400_000);
+    return {
+      shouldFailover: true,
+      category: STATUS_EXHAUSTED,
+      cooldownMs: cd,
+      shortReason: formatReason(statusCode, 'Credit/payment required', preview),
+      statusCode,
+      permanent: true,
+    };
+  }
+  if (statusCode === 403) {
+    const isQuotaOrBilling = containsAny(bodyLower, [
+      'quota',
+      'credit',
+      'balance',
+      'billing',
+      'limit',
+      'exhausted',
+      'budget',
+      'suspended',
+      'used up',
+      'payment',
+      'resource_exhausted',
+    ]);
+    if (isQuotaOrBilling) {
+      const resetMs = parseResetDurationMs(retryAfterHeader, responseBody, nowMs);
+      if (resetMs > 0) {
+        return {
+          shouldFailover: true,
+          category: STATUS_EXHAUSTED,
+          cooldownMs: resetMs,
+          shortReason: formatReason(statusCode, 'Quota/credit exhausted', preview),
+          statusCode,
+          permanent: false,
+        };
+      }
+      return {
+        shouldFailover: true,
+        category: STATUS_EXHAUSTED,
+        cooldownMs: Math.max(baseCd, 86_400_000),
+        shortReason: formatReason(statusCode, 'Quota/access denied', preview),
+        statusCode,
+        permanent: true,
+      };
+    }
+    return {
+      shouldFailover: true,
+      category: STATUS_AUTH_ERROR,
+      cooldownMs: Math.max(baseCd, 86_400_000),
+      shortReason: formatReason(statusCode, 'API key rejected', preview),
+      statusCode,
+      permanent: true,
+    };
+  }
+  if (statusCode === 429) {
+    const explicitExhaustion = containsAny(bodyLower, [
+      'insufficient_quota',
+      'exceeded your current quota',
+      'credit',
+      'balance',
+      'billing',
+      'spend limit',
+      'budget',
+      'payment',
+      'used up',
+      'daily limit',
+      'free usage',
+      'monthly limit',
+      'usage limit',
+      'out of credits',
+      'perday',
+      'per day',
+      'rpd',
+      'resets at',
+    ]);
+    const isPerMinuteBurst = containsAny(bodyLower, [
+      'per minute',
+      'perminute',
+      'rpm',
+      'tpm',
+      'requests per minute',
+      'tokens per minute',
+      'too many requests per',
+    ]);
+    const quotaHint = containsAny(bodyLower, ['quota', 'resource_exhausted']);
+
+    if (explicitExhaustion || (quotaHint && !isPerMinuteBurst)) {
+      const resetMs = parseResetDurationMs(retryAfterHeader, responseBody, nowMs);
+      if (resetMs > 0) {
+        return {
+          shouldFailover: true,
+          category: STATUS_EXHAUSTED,
+          cooldownMs: resetMs,
+          shortReason: formatReason(statusCode, 'Quota/credit exhausted', preview),
+          statusCode,
+          permanent: false,
+        };
+      }
+      return {
+        shouldFailover: true,
+        category: STATUS_EXHAUSTED,
+        cooldownMs: Math.max(baseCd, 21_600_000),
+        shortReason: formatReason(statusCode, 'Quota/credit exhausted', preview),
+        statusCode,
+        permanent: true,
+      };
+    }
+
+    const retryMs = parseResetDurationMs(retryAfterHeader, responseBody, nowMs);
+    const cd = retryMs > 0 ? Math.min(retryMs, 1_800_000) : Math.min(baseCd, 60_000);
+    return {
+      shouldFailover: true,
+      category: STATUS_RATE_LIMITED,
+      cooldownMs: cd,
+      shortReason: formatReason(statusCode, 'Rate limited', preview),
+      statusCode,
+      permanent: false,
+    };
+  }
+  if (
+    statusCode === 500 ||
+    statusCode === 502 ||
+    statusCode === 503 ||
+    statusCode === 504 ||
+    (statusCode >= 520 && statusCode <= 529)
+  ) {
+    return {
+      shouldFailover: true,
+      category: STATUS_SERVER_ERROR,
+      cooldownMs: Math.min(baseCd, 30_000),
+      shortReason: formatReason(statusCode, 'Upstream server error', preview),
+      statusCode,
+      permanent: false,
+    };
+  }
+  if (statusCode === 400 || statusCode === 404) {
+    if (
+      containsAny(bodyLower, [
+        'credit balance',
+        'insufficient_quota',
+        'insufficient quota',
+        'insufficient credits',
+        'insufficient balance',
+        'insufficient funds',
+        'exceeded your current quota',
+        'quota exceeded',
+        'billing',
+        'payment required',
+        'spend limit',
+        'spending limit',
+        'account suspended',
+        'out of credits',
+        'no credits',
+        'credits used up',
+        'quota used up',
+      ])
+    ) {
+      return {
+        shouldFailover: true,
+        category: STATUS_EXHAUSTED,
+        cooldownMs: Math.max(baseCd, 86_400_000),
+        shortReason: formatReason(statusCode, 'Credit/billing exhausted', preview),
+        statusCode,
+        permanent: true,
+      };
+    }
+    if (
+      containsAny(bodyLower, [
+        'api_key_invalid',
+        'api key not valid',
+        'invalid api key',
+        'invalid_api_key',
+        'key expired',
+        'unauthorized',
+        'permission denied',
+        'authentication',
+      ])
+    ) {
+      return {
+        shouldFailover: true,
+        category: STATUS_AUTH_ERROR,
+        cooldownMs: Math.max(baseCd, 86_400_000),
+        shortReason: formatReason(statusCode, 'Invalid/expired API key', preview),
+        statusCode,
+        permanent: true,
+      };
+    }
+    if (
+      containsAny(bodyLower, [
+        'model_not_found',
+        'model not found',
+        'not_found_error',
+        'does not exist',
+        'not supported',
+        'is not found for api version',
+      ])
+    ) {
+      return {
+        shouldFailover: true,
+        category: STATUS_MODEL_ERROR,
+        cooldownMs: 30_000,
+        shortReason: formatReason(statusCode, 'Model unavailable', preview),
+        statusCode,
+        permanent: false,
+      };
+    }
+    return {
+      shouldFailover: false,
+      category: STATUS_CLIENT_ERROR,
+      cooldownMs: 0,
+      shortReason: formatReason(statusCode, 'Bad request', preview),
+      statusCode,
+      permanent: false,
+    };
+  }
+  return {
+    shouldFailover: false,
+    category: STATUS_CLIENT_ERROR,
+    cooldownMs: 0,
+    shortReason: formatReason(statusCode, 'HTTP error', preview),
+    statusCode,
+    permanent: false,
+  };
+}
+
+export function classifyNetworkFailure(err, configuredCooldownMs, extraSecrets = []) {
+  const baseCd = clampCooldown(configuredCooldownMs);
+  const cd = Math.min(baseCd, 30_000);
+  let msg =
+    err && typeof err.message === 'string' && err.message.trim()
+      ? err.message.trim()
+      : err && err.name
+        ? err.name
+        : 'Network error';
+  msg = redactSensitiveTokens(msg.replace(/\s+/g, ' '), extraSecrets);
+  if (msg.length > 140) msg = `${msg.slice(0, 140)}...`;
+  return {
+    shouldFailover: true,
+    category: STATUS_NETWORK_ERROR,
+    cooldownMs: cd,
+    shortReason: `Network error: ${msg}`,
+    statusCode: 0,
+    permanent: false,
+  };
+}
+
+function createEmptyState() {
+  return {
+    status: STATUS_HEALTHY,
+    lastError: '',
+    lastErrorCode: 0,
+    failedAtMs: 0,
+    cooldownUntilMs: 0,
+    lastSuccessAtMs: 0,
+    consecutiveFailures: 0,
+    permanent: false,
+  };
+}
+
+export class AiProfileHealth {
+  constructor() {
+    this.states = new Map();
+    this.recentSwitches = [];
+  }
+
+  recordFailure(profileId, decision, nowMs = Date.now()) {
+    if (!profileId || !String(profileId).trim() || !decision) return;
+    let st = this.states.get(profileId);
+    if (!st) {
+      st = createEmptyState();
+      this.states.set(profileId, st);
+    }
+    const prevConsec = st.consecutiveFailures;
+    st.status = decision.category;
+    st.lastError = decision.shortReason || '';
+    st.lastErrorCode = decision.statusCode || 0;
+    st.failedAtMs = nowMs;
+    st.permanent = Boolean(decision.permanent);
+    st.consecutiveFailures = prevConsec + 1;
+
+    if (decision.permanent) {
+      st.cooldownUntilMs = Number.MAX_SAFE_INTEGER;
+    } else if (decision.cooldownMs > 0) {
+      let effectiveCd = decision.cooldownMs;
+      if (decision.category !== STATUS_EXHAUSTED && decision.category !== STATUS_AUTH_ERROR) {
+        const mult = 1 << Math.min(prevConsec, 3);
+        const scaled = decision.cooldownMs * mult;
+        const cap = Math.max(decision.cooldownMs, 300_000);
+        effectiveCd = Math.min(scaled, cap);
+      }
+      st.cooldownUntilMs = nowMs + effectiveCd;
+    } else {
+      st.cooldownUntilMs = 0;
+    }
+  }
+
+  recordSuccess(profileId, nowMs = Date.now()) {
+    if (!profileId || !String(profileId).trim()) return;
+    let st = this.states.get(profileId);
+    if (!st) {
+      st = createEmptyState();
+      this.states.set(profileId, st);
+    }
+    st.status = STATUS_HEALTHY;
+    st.lastError = '';
+    st.lastErrorCode = 0;
+    st.cooldownUntilMs = 0;
+    st.lastSuccessAtMs = nowMs;
+    st.consecutiveFailures = 0;
+    st.permanent = false;
+  }
+
+  clearTransientIfNotExhausted(profileId) {
+    if (!profileId || !String(profileId).trim()) return;
+    const st = this.states.get(profileId);
+    if (
+      st &&
+      st.status !== STATUS_EXHAUSTED &&
+      st.status !== STATUS_AUTH_ERROR &&
+      st.status !== STATUS_HEALTHY &&
+      !st.permanent
+    ) {
+      st.status = STATUS_HEALTHY;
+      st.lastError = '';
+      st.lastErrorCode = 0;
+      st.cooldownUntilMs = 0;
+      st.consecutiveFailures = 0;
+      st.permanent = false;
+    }
+  }
+
+  recordSwitchEvent(ev) {
+    if (!ev) return;
+    this.recentSwitches.unshift({
+      timestampMs: ev.timestampMs ?? Date.now(),
+      fromId: ev.fromId || '',
+      fromName: ev.fromName || '',
+      toId: ev.toId || '',
+      toName: ev.toName || '',
+      reason: ev.reason || '',
+      modelUsed: ev.modelUsed || '',
+    });
+    while (this.recentSwitches.length > MAX_SWITCH_EVENTS) {
+      this.recentSwitches.pop();
+    }
+  }
+
+  isHardBlocked(profileId, nowMs = Date.now()) {
+    if (!profileId) return false;
+    const st = this.states.get(profileId);
+    if (!st) return false;
+    const hardCategory = st.status === STATUS_EXHAUSTED || st.status === STATUS_AUTH_ERROR;
+    if (!hardCategory) return false;
+    if (st.permanent) return true;
+    if (st.cooldownUntilMs > 0 && nowMs < st.cooldownUntilMs) return true;
+    st.status = STATUS_HEALTHY;
+    st.cooldownUntilMs = 0;
+    st.permanent = false;
+    return false;
+  }
+
+  isInCooldown(profileId, nowMs = Date.now()) {
+    if (!profileId) return false;
+    const st = this.states.get(profileId);
+    if (!st) return false;
+    if (st.permanent) return true;
+    if (st.cooldownUntilMs <= 0) return false;
+    if (nowMs >= st.cooldownUntilMs) {
+      st.status = STATUS_HEALTHY;
+      st.cooldownUntilMs = 0;
+      st.permanent = false;
+      return false;
+    }
+    return true;
+  }
+
+  getCooldownUntilMs(profileId) {
+    const st = this.states.get(profileId);
+    return st ? st.cooldownUntilMs : 0;
+  }
+
+  getEarliestHardBlockResetMs(profileIds, nowMs = Date.now()) {
+    if (!Array.isArray(profileIds)) return 0;
+    let earliest = 0;
+    for (const id of profileIds) {
+      if (!this.isHardBlocked(id, nowMs)) continue;
+      const st = this.states.get(id);
+      if (st && !st.permanent && st.cooldownUntilMs > nowMs) {
+        const rem = st.cooldownUntilMs - nowMs;
+        if (earliest === 0 || rem < earliest) earliest = rem;
+      }
+    }
+    return earliest;
+  }
+
+  getState(profileId) {
+    const st = this.states.get(profileId);
+    return st ? { ...st } : createEmptyState();
+  }
+
+  getRecentSwitches() {
+    return this.recentSwitches.map((s) => ({ ...s }));
+  }
+
+  clearProfile(profileId) {
+    if (profileId) this.states.delete(profileId);
+  }
+
+  clearAll() {
+    this.states.clear();
+    this.recentSwitches.length = 0;
+  }
+
+  toStatusJson(nowMs = Date.now(), activeProfileId = '') {
+    const profiles = {};
+    for (const [pid, st] of this.states.entries()) {
+      const inCd = this.isInCooldown(pid, nowMs);
+      const hardBlocked = this.isHardBlocked(pid, nowMs);
+      const remainingMs = !inCd || st.permanent ? 0 : Math.max(0, st.cooldownUntilMs - nowMs);
+      profiles[pid] = {
+        status: inCd ? st.status : STATUS_HEALTHY,
+        inCooldown: inCd,
+        permanent: inCd && st.permanent,
+        hardBlocked,
+        cooldownRemainingMs: remainingMs,
+        cooldownUntilMs: inCd && !st.permanent ? st.cooldownUntilMs : 0,
+        lastError: st.lastError || '',
+        lastErrorCode: st.lastErrorCode || 0,
+        failedAtMs: st.failedAtMs || 0,
+        lastSuccessAtMs: st.lastSuccessAtMs || 0,
+        consecutiveFailures: st.consecutiveFailures || 0,
+      };
+    }
+    return {
+      ok: true,
+      nowMs,
+      activeProfileId: activeProfileId || '',
+      profiles,
+      recentSwitches: this.getRecentSwitches(),
+    };
+  }
+}
+
+// ============================================================================
+// 3. Gemini <-> OpenAI / Anthropic / GenAI Wire Translator
+// ============================================================================
+
+export const MAX_SSE_LINE_BYTES = 16 * 1024 * 1024;
+const VISION_IMAGE_FLAT_TOKENS = 258;
+
+
+function createToolCallIdTracker() {
+  const queues = new Map();
+  const latest = new Map();
+  return {
+    recordCall(name, callId) {
+      if (!name || !callId) return;
+      let q = queues.get(name);
+      if (!q) {
+        q = [];
+        queues.set(name, q);
+      }
+      q.push(callId);
+      latest.set(name, callId);
+    },
+    resolveResponseId(name, explicitId) {
+      if (explicitId) {
+        const q = queues.get(name);
+        if (q && q.length > 0) {
+          const idx = q.indexOf(explicitId);
+          if (idx >= 0) q.splice(idx, 1);
+        }
+        return explicitId;
+      }
+      const q = queues.get(name);
+      if (q && q.length > 0) {
+        return q.shift();
+      }
+      return latest.get(name) || '';
+    },
+  };
+}
+
+/**
+ * Estimates prompt tokens for fallback usage synthesis and countTokens,
+ * excluding raw base64 image payloads (charging ~258 vision tokens per image).
+ */
+export function estimateApproxPromptTokens(payload) {
+  if (payload == null) return 0;
+  let textChars = 0;
+  let imageTokens = 0;
+
+  const walk = (node, depth) => {
+    if (node == null || depth > 64) return;
+    if (typeof node === 'string') {
+      if (node.startsWith('data:image/') && node.includes(';base64,')) {
+        imageTokens += VISION_IMAGE_FLAT_TOKENS;
+      } else {
+        textChars += node.length;
+      }
+      return;
+    }
+    if (typeof node === 'number' || typeof node === 'boolean') {
+      textChars += String(node).length;
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (typeof node === 'object') {
+      // Gemini inlineData / inline_data base64 blob
+      if (
+        (typeof node.mimeType === 'string' || typeof node.mime_type === 'string') &&
+        typeof node.data === 'string' &&
+        node.data.length > 0
+      ) {
+        imageTokens += VISION_IMAGE_FLAT_TOKENS;
+        return;
+      }
+      // Anthropic base64 image source
+      if (node.type === 'base64' && typeof node.data === 'string' && node.data.length > 0) {
+        imageTokens += VISION_IMAGE_FLAT_TOKENS;
+        return;
+      }
+      // OpenAI image_url with data: base64 URI
+      if (node.type === 'image_url' && isPlainObject(node.image_url) && typeof node.image_url.url === 'string') {
+        if (node.image_url.url.startsWith('data:')) {
+          imageTokens += VISION_IMAGE_FLAT_TOKENS;
+          return;
+        }
+      }
+      for (const [k, v] of Object.entries(node)) {
+        if (k === 'inlineData' || k === 'inline_data') {
+          if (isPlainObject(v) && typeof v.data === 'string' && v.data.length > 0) {
+            imageTokens += VISION_IMAGE_FLAT_TOKENS;
+            continue;
+          }
+        }
+        walk(v, depth + 1);
+      }
+    }
+  };
+
+  walk(payload, 0);
+  if (textChars === 0 && imageTokens === 0) return 1;
+  return Math.max(1, Math.floor((textChars + 3) / 4) + imageTokens);
+}
+
+export function normalizeJsonSchemaType(rawType) {
+  if (typeof rawType !== 'string') return '';
+  const t = rawType.trim();
+  if (!t) return '';
+  switch (t.toUpperCase()) {
+    case 'OBJECT':
+      return 'object';
+    case 'STRING':
+      return 'string';
+    case 'NUMBER':
+      return 'number';
+    case 'INTEGER':
+      return 'integer';
+    case 'BOOLEAN':
+      return 'boolean';
+    case 'ARRAY':
+      return 'array';
+    case 'NULL':
+      return 'null';
+    case 'TYPE_UNSPECIFIED':
+      return 'string';
+    default:
+      return t.toLowerCase();
+  }
+}
+
+export const MAX_SCHEMA_NESTING_DEPTH = 32;
+
+export function normalizeSchemaTypes(node, depth = 0) {
+  if (depth > MAX_SCHEMA_NESTING_DEPTH) {
+    // Bail out gracefully on adversarial/recursive tool schemas instead of blowing the stack
+    // or recursing without bound on a self-referential object graph.
+    throw new Error(`Tool schema nesting depth exceeded ${MAX_SCHEMA_NESTING_DEPTH}`);
+  }
+  if (Array.isArray(node)) {
+    return node.map((item) => normalizeSchemaTypes(item, depth + 1));
+  }
+  if (isPlainObject(node)) {
+    const dst = {};
+    for (const [k, v] of Object.entries(node)) {
+      // Never copy prototype-polluting keys out of an upstream/client schema.
+      if (isDangerousPropKey(k)) continue;
+      if (k === 'type' && typeof v === 'string') {
+        dst[k] = normalizeJsonSchemaType(v);
+      } else if (k === 'nullable') {
+        // Omit Gemini-specific nullable flag when forwarding to strict OpenAI/Anthropic schemas
+        continue;
+      } else {
+        dst[k] = normalizeSchemaTypes(v, depth + 1);
+      }
+    }
+    return dst;
+  }
+  return node;
+}
+
+function extractPartsText(parts) {
+  if (!Array.isArray(parts)) return '';
+  const pieces = [];
+  for (const p of parts) {
+    if (!isPlainObject(p)) continue;
+    if (p.thought === true) continue;
+    const txt = typeof p.text === 'string' ? p.text : '';
+    if (txt) pieces.push(txt);
+  }
+  return pieces.join('\n');
+}
+
+function sanitizeToolCallId(rawId, fallbackPrefix, seq) {
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!id) return `${fallbackPrefix}_${seq}`;
+  const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleaned || `${fallbackPrefix}_${seq}`;
+}
+
+function stringifyToolResponse(respObj) {
+  if (respObj == null) return '{}';
+  if (typeof respObj === 'string') return respObj;
+  try {
+    return JSON.stringify(respObj);
+  } catch {
+    return '{}';
+  }
+}
+
+function safeParseJsonObject(rawStr) {
+  if (typeof rawStr !== 'string' || !rawStr.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawStr);
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function mapEffortToAnthropicBudget(effort, maxTokens) {
+  const norm = normalizeEffortValue(effort);
+  if (!norm || norm === 'none') return 0;
+  let budget;
+  switch (norm) {
+    case 'minimal':
+      budget = 1024;
+      break;
+    case 'low':
+      budget = 2048;
+      break;
+    case 'medium':
+      budget = 8192;
+      break;
+    case 'high':
+      budget = 16384;
+      break;
+    case 'xhigh':
+      budget = 24576;
+      break;
+    case 'max':
+      budget = 32768;
+      break;
+    default:
+      return 0;
+  }
+  if (Number.isFinite(maxTokens) && maxTokens > 0) {
+    const cap = Math.max(1024, Math.trunc(maxTokens) - 1024);
+    if (budget > cap) budget = cap;
+  }
+  return budget;
+}
+
+export function mapEffortToGeminiLevel(effort) {
+  const norm = normalizeEffortValue(effort);
+  if (norm === 'minimal' || norm === 'low') return 'LOW';
+  if (norm === 'medium') return 'MEDIUM';
+  if (norm === 'high' || norm === 'xhigh' || norm === 'max') return 'HIGH';
+  return '';
+}
+
+export function openAiUsageToGemini(usage) {
+  if (!isPlainObject(usage)) return null;
+  const prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+  const comp = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+  const total = Number(usage.total_tokens ?? prompt + comp) || prompt + comp;
+  const out = {
+    promptTokenCount: prompt,
+    candidatesTokenCount: comp,
+    totalTokenCount: total,
+  };
+  let cached = Number(usage.cached_content_tokens ?? 0) || 0;
+  if (cached <= 0 && isPlainObject(usage.prompt_tokens_details)) {
+    cached = Number(usage.prompt_tokens_details.cached_tokens ?? 0) || 0;
+  }
+  if (cached <= 0) {
+    cached = Number(usage.cached_tokens ?? usage.cache_read_input_tokens ?? 0) || 0;
+  }
+  if (cached > 0) {
+    out.cachedContentTokenCount = cached;
+  }
+  return out;
+}
+
+function hasPositiveUsage(usage) {
+  const um = openAiUsageToGemini(usage);
+  return Boolean(um && (um.promptTokenCount > 0 || um.candidatesTokenCount > 0));
+}
+
+export function mapOpenAiFinishReason(reason) {
+  if (reason === 'length') return 'MAX_TOKENS';
+  if (reason === 'content_filter') return 'SAFETY';
+  return 'STOP';
+}
+
+export function mapAnthropicStopReason(reason) {
+  if (reason === 'max_tokens') return 'MAX_TOKENS';
+  return 'STOP';
+}
+
+export function buildCloudCodeResponseObject(parts, finishReason, usage) {
+  const cand = {
+    index: 0,
+    content: {
+      role: 'model',
+      parts: Array.isArray(parts) ? parts : [],
+    },
+  };
+  if (finishReason) {
+    cand.finishReason = finishReason;
+  }
+  const resp = {
+    candidates: [cand],
+  };
+  if (isPlainObject(usage)) {
+    resp.usageMetadata = openAiUsageToGemini(usage);
+  }
+  return resp;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini -> OpenAI
+// ---------------------------------------------------------------------------
+
+export function geminiToOpenAiRequest(
+  geminiReq,
+  actualModelId,
+  stream,
+  reasoningEffort = '',
+  providerId = '',
+) {
+  const req = isPlainObject(geminiReq) ? geminiReq : {};
+  const out = {
+    model: actualModelId,
+    stream: Boolean(stream),
+  };
+  if (stream) {
+    out.stream_options = { include_usage: true };
+  }
+
+  const normEffort = normalizeEffortValue(reasoningEffort);
+  if (normEffort) {
+    if (String(providerId || '').toLowerCase() === 'openrouter') {
+      out.reasoning = { effort: normEffort };
+    } else {
+      out.reasoning_effort = normEffort;
+    }
+  }
+
+  const messages = [];
+  const sysInst = isPlainObject(req.systemInstruction)
+    ? req.systemInstruction
+    : isPlainObject(req.system_instruction)
+      ? req.system_instruction
+      : null;
+  if (sysInst) {
+    const sysText = extractPartsText(sysInst.parts);
+    if (sysText) {
+      messages.push({ role: 'system', content: sysText });
+    }
+  }
+
+  const contents = Array.isArray(req.contents) ? req.contents : [];
+  const callIdTracker = createToolCallIdTracker();
+  let toolSeq = 0;
+
+  for (const turn of contents) {
+    if (!isPlainObject(turn) || !Array.isArray(turn.parts)) continue;
+    const role = String(turn.role || 'user').trim().toLowerCase();
+
+    if (role === 'model' || role === 'assistant') {
+      let textBuf = '';
+      const toolCalls = [];
+      const toolResponses = [];
+      for (const p of turn.parts) {
+        if (!isPlainObject(p)) continue;
+        if (p.thought === true) continue;
+        if (typeof p.text === 'string') {
+          textBuf += p.text;
+        }
+        // Preserve CloudCode tool-result turns even when labeled role:"model"
+        const fr = isPlainObject(p.functionResponse)
+          ? p.functionResponse
+          : isPlainObject(p.function_response)
+            ? p.function_response
+            : null;
+        if (fr) {
+          const frName = typeof fr.name === 'string' ? fr.name.trim() : '';
+          let frCallId = callIdTracker.resolveResponseId(
+            frName,
+            typeof fr.id === 'string' ? fr.id.trim() : '',
+          );
+          frCallId = sanitizeToolCallId(frCallId, `call_${frName}`, ++toolSeq);
+          toolResponses.push({
+            role: 'tool',
+            tool_call_id: frCallId,
+            content: stringifyToolResponse(fr.response),
+          });
+          continue;
+        }
+        const fc = isPlainObject(p.functionCall)
+          ? p.functionCall
+          : isPlainObject(p.function_call)
+            ? p.function_call
+            : null;
+        if (fc) {
+          const name = typeof fc.name === 'string' ? fc.name.trim() : '';
+          if (!name) continue;
+          const callId = sanitizeToolCallId(fc.id || '', `call_${name}`, ++toolSeq);
+          callIdTracker.recordCall(name, callId);
+          const argsObj = isPlainObject(fc.args) ? fc.args : {};
+          toolCalls.push({
+            id: callId,
+            type: 'function',
+            function: {
+              name,
+              arguments: JSON.stringify(argsObj),
+            },
+          });
+        }
+      }
+      if (textBuf.length > 0 || toolCalls.length > 0) {
+        const asst = {
+          role: 'assistant',
+          content: textBuf.length > 0 ? textBuf : null,
+        };
+        if (toolCalls.length > 0) asst.tool_calls = toolCalls;
+        messages.push(asst);
+      }
+      for (const tr of toolResponses) {
+        messages.push(tr);
+      }
+    } else {
+      const contentBlocks = [];
+      const toolResponses = [];
+      let hasMedia = false;
+      let plainText = '';
+
+      for (const p of turn.parts) {
+        if (!isPlainObject(p)) continue;
+        const fr = isPlainObject(p.functionResponse)
+          ? p.functionResponse
+          : isPlainObject(p.function_response)
+            ? p.function_response
+            : null;
+        if (fr) {
+          const name = typeof fr.name === 'string' ? fr.name.trim() : '';
+          let callId = callIdTracker.resolveResponseId(
+            name,
+            typeof fr.id === 'string' ? fr.id.trim() : '',
+          );
+          callId = sanitizeToolCallId(callId, `call_${name}`, ++toolSeq);
+          toolResponses.push({
+            role: 'tool',
+            tool_call_id: callId,
+            content: stringifyToolResponse(fr.response),
+          });
+          continue;
+        }
+        const inline = isPlainObject(p.inlineData)
+          ? p.inlineData
+          : isPlainObject(p.inline_data)
+            ? p.inline_data
+            : null;
+        if (inline) {
+          const mime = inline.mimeType || inline.mime_type || 'image/png';
+          const data = typeof inline.data === 'string' ? inline.data : '';
+          if (data) {
+            hasMedia = true;
+            contentBlocks.push({
+              type: 'image_url',
+              image_url: { url: `data:${mime};base64,${data}` },
+            });
+          }
+          continue;
+        }
+        const txt = typeof p.text === 'string' ? p.text : '';
+        if (txt) {
+          plainText += txt;
+          contentBlocks.push({ type: 'text', text: txt });
+        }
+      }
+
+      for (const tr of toolResponses) {
+        messages.push(tr);
+      }
+      if (hasMedia) {
+        messages.push({ role: 'user', content: contentBlocks });
+      } else if (plainText.length > 0) {
+        messages.push({ role: 'user', content: plainText });
+      }
+    }
+  }
+  out.messages = messages;
+
+  // Tools
+  if (Array.isArray(req.tools)) {
+    const openAiTools = [];
+    for (const gt of req.tools) {
+      if (!isPlainObject(gt)) continue;
+      const decls = Array.isArray(gt.functionDeclarations)
+        ? gt.functionDeclarations
+        : Array.isArray(gt.function_declarations)
+          ? gt.function_declarations
+          : null;
+      if (!decls) continue;
+      for (const fd of decls) {
+        if (!isPlainObject(fd)) continue;
+        const fnName = typeof fd.name === 'string' ? fd.name.trim() : '';
+        if (!fnName) continue;
+        const fnObj = { name: fnName };
+        if (typeof fd.description === 'string' && fd.description) {
+          fnObj.description = fd.description;
+        }
+        const params = isPlainObject(fd.parameters)
+          ? fd.parameters
+          : isPlainObject(fd.parametersJsonSchema)
+            ? fd.parametersJsonSchema
+            : null;
+        fnObj.parameters = params ? normalizeSchemaTypes(params) : { type: 'object', properties: {} };
+        openAiTools.push({ type: 'function', function: fnObj });
+      }
+    }
+    if (openAiTools.length > 0) {
+      out.tools = openAiTools;
+    }
+  }
+
+  // GenerationConfig
+  const genCfg = isPlainObject(req.generationConfig)
+    ? req.generationConfig
+    : isPlainObject(req.generation_config)
+      ? req.generation_config
+      : null;
+  if (genCfg) {
+    if (typeof genCfg.temperature === 'number') out.temperature = genCfg.temperature;
+    if (typeof genCfg.topP === 'number') out.top_p = genCfg.topP;
+    if (typeof genCfg.maxOutputTokens === 'number' && genCfg.maxOutputTokens > 0) {
+      out.max_tokens = Math.trunc(genCfg.maxOutputTokens);
+    }
+    if (Array.isArray(genCfg.stopSequences) && genCfg.stopSequences.length > 0) {
+      out.stop = genCfg.stopSequences;
+    }
+  }
+
+  return out;
+}
+
+export function convertOpenAiJsonToCloudCode(openAiResp, approxPromptTokens = 0) {
+  const resp = isPlainObject(openAiResp) ? openAiResp : {};
+  const parts = [];
+  let finishReason = 'STOP';
+  let approxOutputChars = 0;
+  const choices = Array.isArray(resp.choices) ? resp.choices : [];
+  if (choices.length > 0 && isPlainObject(choices[0])) {
+    const ch = choices[0];
+    finishReason = mapOpenAiFinishReason(ch.finish_reason || 'stop');
+    const msg = isPlainObject(ch.message) ? ch.message : null;
+    if (msg) {
+      const reasoning =
+        typeof msg.reasoning_content === 'string'
+          ? msg.reasoning_content
+          : typeof msg.reasoning === 'string'
+            ? msg.reasoning
+            : '';
+      if (reasoning) {
+        approxOutputChars += reasoning.length;
+        parts.push({ text: reasoning, thought: true });
+      }
+      if (typeof msg.content === 'string' && msg.content) {
+        approxOutputChars += msg.content.length;
+        parts.push({ text: msg.content });
+      }
+      if (Array.isArray(msg.tool_calls)) {
+        for (let i = 0; i < msg.tool_calls.length; i++) {
+          const tc = msg.tool_calls[i];
+          if (!isPlainObject(tc) || !isPlainObject(tc.function)) continue;
+          const fn = tc.function;
+          const name = typeof fn.name === 'string' ? fn.name : '';
+          const rawArgs = typeof fn.arguments === 'string' ? fn.arguments : '{}';
+          approxOutputChars += rawArgs.length;
+          const argsObj = safeParseJsonObject(rawArgs);
+          parts.push({
+            functionCall: {
+              id: typeof tc.id === 'string' && tc.id ? tc.id : `call_${i}`,
+              name,
+              args: argsObj,
+            },
+          });
+        }
+      }
+    }
+  }
+  let usage = isPlainObject(resp.usage) ? resp.usage : null;
+  if ((!usage || !hasPositiveUsage(usage)) && approxPromptTokens > 0) {
+    const estComp = approxOutputChars > 0 ? Math.max(1, Math.floor((approxOutputChars + 3) / 4)) : 0;
+    usage = {
+      prompt_tokens: approxPromptTokens,
+      completion_tokens: estComp,
+      total_tokens: approxPromptTokens + estComp,
+    };
+  }
+  const inner = buildCloudCodeResponseObject(parts, finishReason, usage);
+  return { response: inner };
+}
+
+/**
+ * Incrementally parses SSE lines from a Node Readable stream and invokes `await onLine(line)`,
+ * enforcing a per-line byte/char cap to prevent unbounded memory DoS.
+ */
+async function readSseLines(readable, onLine, { maxLineBytes = MAX_SSE_LINE_BYTES } = {}) {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  for await (const chunk of readable) {
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    let idx;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      let line = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 1);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+        if (typeof readable.destroy === 'function' && !readable.destroyed) {
+          readable.destroy();
+        }
+        throw new Error(`SSE line exceeds maximum allowed size (${maxLineBytes} bytes)`);
+      }
+      const stop = await onLine(line);
+      if (stop === true) return;
+    }
+    if (Buffer.byteLength(buffer, 'utf8') > maxLineBytes) {
+      if (typeof readable.destroy === 'function' && !readable.destroyed) {
+        readable.destroy();
+      }
+      throw new Error(`SSE line exceeds maximum allowed size (${maxLineBytes} bytes)`);
+    }
+  }
+  buffer += decoder.end();
+  if (buffer.length > 0) {
+    const line = buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer;
+    if (Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+      throw new Error(`SSE line exceeds maximum allowed size (${maxLineBytes} bytes)`);
+    }
+    await onLine(line);
+  }
+}
+
+function parseStreamOptions(optionsOrApproxPromptTokens) {
+  if (typeof optionsOrApproxPromptTokens === 'number') {
+    return {
+      approxPromptTokens: Number.isFinite(optionsOrApproxPromptTokens) ? Math.max(0, Math.trunc(optionsOrApproxPromptTokens)) : 0,
+      maxLineBytes: MAX_SSE_LINE_BYTES,
+    };
+  }
+  const opts = isPlainObject(optionsOrApproxPromptTokens) ? optionsOrApproxPromptTokens : {};
+  return {
+    approxPromptTokens: Number.isFinite(opts.approxPromptTokens) ? Math.max(0, Math.trunc(opts.approxPromptTokens)) : 0,
+    maxLineBytes: Number.isFinite(opts.maxLineBytes) && opts.maxLineBytes > 0 ? Math.trunc(opts.maxLineBytes) : MAX_SSE_LINE_BYTES,
+  };
+}
+
+export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, optionsOrApproxPromptTokens = 0) {
+  const { approxPromptTokens, maxLineBytes } = parseStreamOptions(optionsOrApproxPromptTokens);
+  const tcIds = new Map();
+  const tcNames = new Map();
+  const tcArgs = new Map();
+  let toolCallsFlushed = false;
+  let emittedUsage = false;
+  let approxOutputChars = 0;
+
+  const flushPendingToolCalls = async (finishReason, usage) => {
+    const parts = [];
+    const sortedIndices = Array.from(tcNames.keys()).sort((a, b) => a - b);
+    for (const idx of sortedIndices) {
+      const name = tcNames.get(idx);
+      const id = tcIds.has(idx) ? tcIds.get(idx) : `call_${idx}`;
+      const rawArgs = tcArgs.has(idx) ? tcArgs.get(idx) : '{}';
+      parts.push({
+        functionCall: {
+          id,
+          name,
+          args: safeParseJsonObject(rawArgs),
+        },
+      });
+    }
+    await emitEvent({ response: buildCloudCodeResponseObject(parts, finishReason, usage) });
+  };
+
+  await readSseLines(
+    upstreamReadable,
+    async (line) => {
+      if (!line.startsWith('data:')) return false;
+      const data = line.slice(5).trim();
+      if (!data) return false;
+      if (data === '[DONE]') {
+        if (!toolCallsFlushed && tcNames.size > 0) {
+          await flushPendingToolCalls('STOP', null);
+          toolCallsFlushed = true;
+        }
+        return true;
+      }
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return false;
+      }
+      if (!isPlainObject(chunk)) return false;
+
+      let usage = isPlainObject(chunk.usage) ? chunk.usage : null;
+      const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+      if (choices.length === 0) {
+        if (usage) {
+          await emitEvent({ response: { usageMetadata: openAiUsageToGemini(usage) } });
+          if (hasPositiveUsage(usage)) emittedUsage = true;
+        }
+        return false;
+      }
+      const ch = choices[0];
+      if (!isPlainObject(ch)) return false;
+      const delta = isPlainObject(ch.delta) ? ch.delta : null;
+      const finishReason = typeof ch.finish_reason === 'string' ? ch.finish_reason : '';
+
+      if (delta) {
+        const reasoning =
+          typeof delta.reasoning_content === 'string'
+            ? delta.reasoning_content
+            : typeof delta.reasoning === 'string'
+              ? delta.reasoning
+              : '';
+        if (reasoning) {
+          approxOutputChars += reasoning.length;
+          await emitEvent({
+            response: buildCloudCodeResponseObject([{ text: reasoning, thought: true }], null, usage),
+          });
+          if (usage) {
+            if (hasPositiveUsage(usage)) emittedUsage = true;
+            usage = null;
+          }
+        }
+        const text = typeof delta.content === 'string' ? delta.content : '';
+        if (text) {
+          approxOutputChars += text.length;
+          await emitEvent({
+            response: buildCloudCodeResponseObject([{ text }], null, usage),
+          });
+          if (usage) {
+            if (hasPositiveUsage(usage)) emittedUsage = true;
+            usage = null;
+          }
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (let i = 0; i < delta.tool_calls.length; i++) {
+            const tc = delta.tool_calls[i];
+            if (!isPlainObject(tc)) continue;
+            const idx = Number.isInteger(tc.index) ? tc.index : i;
+            if (typeof tc.id === 'string' && tc.id) tcIds.set(idx, tc.id);
+            if (isPlainObject(tc.function)) {
+              if (typeof tc.function.name === 'string' && tc.function.name) {
+                tcNames.set(idx, tc.function.name);
+              }
+              if (typeof tc.function.arguments === 'string' && tc.function.arguments) {
+                approxOutputChars += tc.function.arguments.length;
+                tcArgs.set(idx, (tcArgs.get(idx) || '') + tc.function.arguments);
+              }
+            }
+          }
+        }
+      }
+
+      if (finishReason && finishReason !== 'null') {
+        const gFinish = mapOpenAiFinishReason(finishReason);
+        if (tcNames.size > 0 && !toolCallsFlushed) {
+          await flushPendingToolCalls(gFinish, usage);
+          toolCallsFlushed = true;
+        } else {
+          await emitEvent({
+            response: buildCloudCodeResponseObject([], gFinish, usage),
+          });
+        }
+        if (usage) {
+          if (hasPositiveUsage(usage)) emittedUsage = true;
+          usage = null;
+        }
+      } else if (usage) {
+        await emitEvent({ response: { usageMetadata: openAiUsageToGemini(usage) } });
+        if (hasPositiveUsage(usage)) emittedUsage = true;
+        usage = null;
+      }
+      return false;
+    },
+    { maxLineBytes },
+  );
+
+  if (!toolCallsFlushed && tcNames.size > 0) {
+    await flushPendingToolCalls('STOP', null);
+    toolCallsFlushed = true;
+  }
+
+  if (!emittedUsage && approxPromptTokens > 0) {
+    const estComp = approxOutputChars > 0 ? Math.max(1, Math.floor((approxOutputChars + 3) / 4)) : 0;
+    await emitEvent({
+      response: {
+        usageMetadata: openAiUsageToGemini({
+          prompt_tokens: approxPromptTokens,
+          completion_tokens: estComp,
+          total_tokens: approxPromptTokens + estComp,
+        }),
+      },
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gemini -> Anthropic
+// ---------------------------------------------------------------------------
+
+function appendAnthropicMessage(messages, role, newBlocks) {
+  if (messages.length > 0) {
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role && Array.isArray(prev.content)) {
+      prev.content.push(...newBlocks);
+      return;
+    }
+  }
+  messages.push({ role, content: newBlocks });
+}
+
+export function geminiToAnthropicRequest(
+  geminiReq,
+  actualModelId,
+  profileJson,
+  stream,
+  reasoningEffort = '',
+) {
+  const req = isPlainObject(geminiReq) ? geminiReq : {};
+  const out = {
+    model: actualModelId,
+    stream: Boolean(stream),
+  };
+
+  let maxTokens = 0;
+  const genCfg = isPlainObject(req.generationConfig)
+    ? req.generationConfig
+    : isPlainObject(req.generation_config)
+      ? req.generation_config
+      : null;
+  if (genCfg) {
+    if (typeof genCfg.maxOutputTokens === 'number' && genCfg.maxOutputTokens > 0) {
+      maxTokens = Math.trunc(genCfg.maxOutputTokens);
+    }
+    if (typeof genCfg.temperature === 'number') out.temperature = genCfg.temperature;
+    if (typeof genCfg.topP === 'number') out.top_p = genCfg.topP;
+    if (Array.isArray(genCfg.stopSequences) && genCfg.stopSequences.length > 0) {
+      out.stop_sequences = genCfg.stopSequences;
+    }
+  }
+
+  if (maxTokens <= 0 && isPlainObject(profileJson) && Array.isArray(profileJson.models)) {
+    for (const m of profileJson.models) {
+      if (isPlainObject(m) && m.modelId === actualModelId) {
+        maxTokens = Number(m.maxOutputTokens) || 16384;
+        break;
+      }
+    }
+  }
+  if (maxTokens <= 0) maxTokens = 16384;
+
+  const normEffort = normalizeEffortValue(reasoningEffort);
+  if (normEffort && normEffort !== 'none') {
+    const budget = mapEffortToAnthropicBudget(normEffort, maxTokens);
+    if (budget > 0) {
+      if (maxTokens <= budget) {
+        maxTokens = budget + 4096;
+      }
+      out.thinking = {
+        type: 'enabled',
+        budget_tokens: budget,
+      };
+      delete out.temperature;
+      delete out.top_p;
+    }
+  }
+  out.max_tokens = maxTokens;
+
+  const sysInst = isPlainObject(req.systemInstruction)
+    ? req.systemInstruction
+    : isPlainObject(req.system_instruction)
+      ? req.system_instruction
+      : null;
+  if (sysInst) {
+    const sysText = extractPartsText(sysInst.parts);
+    if (sysText) out.system = sysText;
+  }
+
+  const contents = Array.isArray(req.contents) ? req.contents : [];
+  const anthMessages = [];
+  const callIdTracker = createToolCallIdTracker();
+  let toolSeq = 0;
+
+  for (const turn of contents) {
+    if (!isPlainObject(turn) || !Array.isArray(turn.parts)) continue;
+    const rawRole = String(turn.role || 'user').trim().toLowerCase();
+    let anthRole = rawRole === 'model' || rawRole === 'assistant' ? 'assistant' : 'user';
+    const blocks = [];
+
+    for (const p of turn.parts) {
+      if (!isPlainObject(p)) continue;
+      if (p.thought === true) continue;
+
+      const fc = isPlainObject(p.functionCall)
+        ? p.functionCall
+        : isPlainObject(p.function_call)
+          ? p.function_call
+          : null;
+      if (fc) {
+        const name = typeof fc.name === 'string' ? fc.name.trim() : '';
+        if (!name) continue;
+        const callId = sanitizeToolCallId(fc.id || '', `toolu_${name}`, ++toolSeq);
+        callIdTracker.recordCall(name, callId);
+        blocks.push({
+          type: 'tool_use',
+          id: callId,
+          name,
+          input: isPlainObject(fc.args) ? fc.args : {},
+        });
+        continue;
+      }
+
+      const fr = isPlainObject(p.functionResponse)
+        ? p.functionResponse
+        : isPlainObject(p.function_response)
+          ? p.function_response
+          : null;
+      if (fr) {
+        const name = typeof fr.name === 'string' ? fr.name.trim() : '';
+        let callId = callIdTracker.resolveResponseId(
+          name,
+          typeof fr.id === 'string' ? fr.id.trim() : '',
+        );
+        callId = sanitizeToolCallId(callId, `toolu_${name}`, ++toolSeq);
+        blocks.push({
+          type: 'tool_result',
+          tool_use_id: callId,
+          content: stringifyToolResponse(fr.response),
+        });
+        anthRole = 'user';
+        continue;
+      }
+
+      const inline = isPlainObject(p.inlineData)
+        ? p.inlineData
+        : isPlainObject(p.inline_data)
+          ? p.inline_data
+          : null;
+      if (inline) {
+        const mime = inline.mimeType || inline.mime_type || 'image/png';
+        const data = typeof inline.data === 'string' ? inline.data : '';
+        if (data) {
+          blocks.push({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: mime,
+              data,
+            },
+          });
+        }
+        continue;
+      }
+
+      const txt = typeof p.text === 'string' ? p.text : '';
+      if (txt) {
+        blocks.push({ type: 'text', text: txt });
+      }
+    }
+
+    if (blocks.length > 0) {
+      appendAnthropicMessage(anthMessages, anthRole, blocks);
+    }
+  }
+  out.messages = anthMessages;
+
+  // Tools
+  if (Array.isArray(req.tools)) {
+    const anthTools = [];
+    for (const gt of req.tools) {
+      if (!isPlainObject(gt)) continue;
+      const decls = Array.isArray(gt.functionDeclarations)
+        ? gt.functionDeclarations
+        : Array.isArray(gt.function_declarations)
+          ? gt.function_declarations
+          : null;
+      if (!decls) continue;
+      for (const fd of decls) {
+        if (!isPlainObject(fd)) continue;
+        const fnName = typeof fd.name === 'string' ? fd.name.trim() : '';
+        if (!fnName) continue;
+        const toolObj = { name: fnName };
+        if (typeof fd.description === 'string' && fd.description) {
+          toolObj.description = fd.description;
+        }
+        const params = isPlainObject(fd.parameters)
+          ? fd.parameters
+          : isPlainObject(fd.parametersJsonSchema)
+            ? fd.parametersJsonSchema
+            : null;
+        toolObj.input_schema = params ? normalizeSchemaTypes(params) : { type: 'object', properties: {} };
+        anthTools.push(toolObj);
+      }
+    }
+    if (anthTools.length > 0) {
+      out.tools = anthTools;
+    }
+  }
+
+  return out;
+}
+
+export function convertAnthropicJsonToCloudCode(anthResp, approxPromptTokens = 0) {
+  const resp = isPlainObject(anthResp) ? anthResp : {};
+  const parts = [];
+  let approxOutputChars = 0;
+  if (Array.isArray(resp.content)) {
+    for (let i = 0; i < resp.content.length; i++) {
+      const b = resp.content[i];
+      if (!isPlainObject(b)) continue;
+      if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) {
+        approxOutputChars += b.thinking.length;
+        parts.push({ text: b.thinking, thought: true });
+      } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
+        approxOutputChars += b.text.length;
+        parts.push({ text: b.text });
+      } else if (b.type === 'tool_use') {
+        const inputObj = isPlainObject(b.input) ? b.input : {};
+        try {
+          approxOutputChars += JSON.stringify(inputObj).length;
+        } catch {
+          // ignore
+        }
+        parts.push({
+          functionCall: {
+            id: typeof b.id === 'string' && b.id ? b.id : `toolu_${i}`,
+            name: typeof b.name === 'string' ? b.name : '',
+            args: inputObj,
+          },
+        });
+      }
+    }
+  }
+
+  let normUsage = null;
+  if (isPlainObject(resp.usage)) {
+    const baseIn = Number(resp.usage.input_tokens || 0) || 0;
+    const cacheCreate = Number(resp.usage.cache_creation_input_tokens || 0) || 0;
+    const cacheRead = Number(resp.usage.cache_read_input_tokens || 0) || 0;
+    let inTok = baseIn + cacheCreate + cacheRead;
+    if (inTok <= 0 && approxPromptTokens > 0) {
+      inTok = approxPromptTokens;
+    }
+    let outTok = Number(resp.usage.output_tokens || 0) || 0;
+    if (outTok <= 0 && approxOutputChars > 0 && approxPromptTokens > 0 && inTok === approxPromptTokens) {
+      outTok = Math.max(1, Math.floor((approxOutputChars + 3) / 4));
+    }
+    normUsage = {
+      prompt_tokens: inTok,
+      completion_tokens: outTok,
+      total_tokens: inTok + outTok,
+    };
+    if (cacheRead > 0) {
+      normUsage.cached_content_tokens = cacheRead;
+    }
+  } else if (approxPromptTokens > 0) {
+    const estOut = approxOutputChars > 0 ? Math.max(1, Math.floor((approxOutputChars + 3) / 4)) : 0;
+    normUsage = {
+      prompt_tokens: approxPromptTokens,
+      completion_tokens: estOut,
+      total_tokens: approxPromptTokens + estOut,
+    };
+  }
+  const finish = mapAnthropicStopReason(resp.stop_reason || 'end_turn');
+  return { response: buildCloudCodeResponseObject(parts, finish, normUsage) };
+}
+
+export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent, optionsOrApproxPromptTokens = 0) {
+  const { approxPromptTokens, maxLineBytes } = parseStreamOptions(optionsOrApproxPromptTokens);
+  const toolIds = new Map();
+  const toolNames = new Map();
+  const toolInputJson = new Map();
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let outputTokens = 0;
+  let approxOutputChars = 0;
+  let emittedUsage = false;
+
+  const flushPendingToolBlocks = async () => {
+    if (toolNames.size === 0) return;
+    const sortedIndices = Array.from(toolNames.keys()).sort((a, b) => a - b);
+    for (const idx of sortedIndices) {
+      const name = toolNames.get(idx);
+      const id = toolIds.get(idx);
+      const rawJson = toolInputJson.get(idx) || '{}';
+      toolNames.delete(idx);
+      toolIds.delete(idx);
+      toolInputJson.delete(idx);
+      await emitEvent({
+        response: buildCloudCodeResponseObject(
+          [
+            {
+              functionCall: {
+                id,
+                name,
+                args: safeParseJsonObject(rawJson),
+              },
+            },
+          ],
+          null,
+          null,
+        ),
+      });
+    }
+  };
+
+  await readSseLines(
+    upstreamReadable,
+    async (line) => {
+      if (!line.startsWith('data:')) return false;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') return false;
+      let ev;
+      try {
+        ev = JSON.parse(data);
+      } catch {
+        return false;
+      }
+      if (!isPlainObject(ev)) return false;
+
+      const type = typeof ev.type === 'string' ? ev.type : '';
+      if (type === 'error') {
+        const msg =
+          isPlainObject(ev.error) && typeof ev.error.message === 'string' && ev.error.message
+            ? ev.error.message
+            : typeof ev.message === 'string' && ev.message
+              ? ev.message
+              : 'Anthropic SSE stream error';
+        throw new Error(msg);
+      }
+      if (type === 'message_start') {
+        if (isPlainObject(ev.message) && isPlainObject(ev.message.usage)) {
+          const u = ev.message.usage;
+          const baseIn = Number(u.input_tokens || 0) || 0;
+          const cacheCreate = Number(u.cache_creation_input_tokens || 0) || 0;
+          const cacheRead = Number(u.cache_read_input_tokens || 0) || 0;
+          inputTokens = baseIn + cacheCreate + cacheRead;
+          cacheReadTokens = cacheRead;
+        }
+      } else if (type === 'content_block_start') {
+        const idx = Number.isInteger(ev.index) ? ev.index : 0;
+        const cb = isPlainObject(ev.content_block) ? ev.content_block : null;
+        if (cb && cb.type === 'tool_use') {
+          toolIds.set(idx, typeof cb.id === 'string' && cb.id ? cb.id : `toolu_${idx}`);
+          toolNames.set(idx, typeof cb.name === 'string' ? cb.name : '');
+          toolInputJson.set(idx, '');
+        }
+      } else if (type === 'content_block_delta') {
+        const idx = Number.isInteger(ev.index) ? ev.index : 0;
+        const delta = isPlainObject(ev.delta) ? ev.delta : null;
+        if (!delta) return false;
+        if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+          approxOutputChars += delta.thinking.length;
+          await emitEvent({
+            response: buildCloudCodeResponseObject([{ text: delta.thinking, thought: true }], null, null),
+          });
+        } else if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+          approxOutputChars += delta.text.length;
+          await emitEvent({
+            response: buildCloudCodeResponseObject([{ text: delta.text }], null, null),
+          });
+        } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string' && delta.partial_json) {
+          if (toolInputJson.has(idx)) {
+            approxOutputChars += delta.partial_json.length;
+            toolInputJson.set(idx, toolInputJson.get(idx) + delta.partial_json);
+          }
+        }
+      } else if (type === 'content_block_stop') {
+        const idx = Number.isInteger(ev.index) ? ev.index : 0;
+        if (toolNames.has(idx)) {
+          const name = toolNames.get(idx);
+          const id = toolIds.get(idx);
+          const rawJson = toolInputJson.get(idx) || '{}';
+          toolNames.delete(idx);
+          toolIds.delete(idx);
+          toolInputJson.delete(idx);
+          await emitEvent({
+            response: buildCloudCodeResponseObject(
+              [
+                {
+                  functionCall: {
+                    id,
+                    name,
+                    args: safeParseJsonObject(rawJson),
+                  },
+                },
+              ],
+              null,
+              null,
+            ),
+          });
+        }
+      } else if (type === 'message_delta') {
+        const delta = isPlainObject(ev.delta) ? ev.delta : null;
+        const usage = isPlainObject(ev.usage) ? ev.usage : null;
+        if (usage) {
+          if (
+            usage.input_tokens != null ||
+            usage.cache_creation_input_tokens != null ||
+            usage.cache_read_input_tokens != null
+          ) {
+            const deltaIn =
+              (Number(usage.input_tokens || 0) || 0) +
+              (Number(usage.cache_creation_input_tokens || 0) || 0) +
+              (Number(usage.cache_read_input_tokens || 0) || 0);
+            if (deltaIn > inputTokens) {
+              inputTokens = deltaIn;
+            }
+            const deltaCacheRead = Number(usage.cache_read_input_tokens || 0) || 0;
+            if (deltaCacheRead > cacheReadTokens) {
+              cacheReadTokens = deltaCacheRead;
+            }
+          }
+          if (usage.output_tokens != null) {
+            outputTokens = Number(usage.output_tokens) || outputTokens;
+          }
+        }
+        const stopReason = delta && typeof delta.stop_reason === 'string' ? delta.stop_reason : '';
+        if (stopReason && stopReason !== 'null') {
+          await flushPendingToolBlocks();
+          const effIn = inputTokens > 0 ? inputTokens : approxPromptTokens;
+          const effOut =
+            outputTokens > 0
+              ? outputTokens
+              : approxOutputChars > 0
+                ? Math.max(1, Math.floor((approxOutputChars + 3) / 4))
+                : 0;
+          let uObj = null;
+          if (effIn > 0 || effOut > 0) {
+            uObj = {
+              prompt_tokens: effIn,
+              completion_tokens: effOut,
+              total_tokens: effIn + effOut,
+            };
+            if (cacheReadTokens > 0) {
+              uObj.cached_content_tokens = cacheReadTokens;
+            }
+            emittedUsage = true;
+          }
+          await emitEvent({
+            response: buildCloudCodeResponseObject([], mapAnthropicStopReason(stopReason), uObj),
+          });
+        }
+      }
+      return false;
+    },
+    { maxLineBytes },
+  );
+
+  // Flush any pending Anthropic tool_use blocks if stream reached EOF before content_block_stop
+  await flushPendingToolBlocks();
+
+  if (!emittedUsage && (inputTokens > 0 || approxPromptTokens > 0)) {
+    const effIn = inputTokens > 0 ? inputTokens : approxPromptTokens;
+    const effOut =
+      outputTokens > 0
+        ? outputTokens
+        : approxOutputChars > 0
+          ? Math.max(1, Math.floor((approxOutputChars + 3) / 4))
+          : 0;
+    const uObj = {
+      prompt_tokens: effIn,
+      completion_tokens: effOut,
+      total_tokens: effIn + effOut,
+    };
+    if (cacheReadTokens > 0) {
+      uObj.cached_content_tokens = cacheReadTokens;
+    }
+    await emitEvent({
+      response: {
+        usageMetadata: openAiUsageToGemini(uObj),
+      },
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native GenAI Helpers
+// ---------------------------------------------------------------------------
+
+export function applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort) {
+  if (!effectiveEffort) return innerGeminiReq;
+  const genReq = JSON.parse(JSON.stringify(isPlainObject(innerGeminiReq) ? innerGeminiReq : {}));
+  const cfgKey =
+    Object.prototype.hasOwnProperty.call(genReq, 'generation_config') &&
+    !Object.prototype.hasOwnProperty.call(genReq, 'generationConfig')
+      ? 'generation_config'
+      : 'generationConfig';
+  if (!isPlainObject(genReq[cfgKey])) genReq[cfgKey] = {};
+  if (!isPlainObject(genReq[cfgKey].thinkingConfig)) genReq[cfgKey].thinkingConfig = {};
+  if (effectiveEffort === 'none') {
+    genReq[cfgKey].thinkingConfig.thinkingBudget = 0;
+  } else {
+    const budget = mapEffortToAnthropicBudget(effectiveEffort, 65536);
+    if (budget > 0) {
+      genReq[cfgKey].thinkingConfig.thinkingBudget = budget;
+    }
+  }
+  return genReq;
+}
+
+export async function wrapGenAiSseToCloudCode(upstreamReadable, emitEvent, options = {}) {
+  const { maxLineBytes } = parseStreamOptions(options);
+  await readSseLines(
+    upstreamReadable,
+    async (line) => {
+      if (!line.startsWith('data:')) return false;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') return false;
+      let genResp;
+      try {
+        genResp = JSON.parse(data);
+      } catch {
+        return false;
+      }
+      await emitEvent({ response: genResp });
+      return false;
+    },
+    { maxLineBytes },
+  );
+}
+
+// ============================================================================
+// 4. Local Config Storage & Live-Reload Support (0600 POSIX perms + SHA-256 hash)
+// ============================================================================
+
+const LOCAL_STATE_FORMAT = 'agy-byok-desktop-state-v1';
+const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
+
+function enforcePosixMode(targetPath, mode) {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch {
+    // Ignore on filesystems that do not support POSIX chmod
+  }
+}
+
+const WINDOWS_SECRET_DIR_BASENAMES = new Set(['agy-remote-byok', 'agy-desktop-byok']);
+
+/**
+ * Resolves the ACL principal for the current interactive user, e.g. `DOMAIN\\user`.
+ * Returned as a single argv token so usernames containing spaces can never be re-split.
+ */
+export function windowsAclPrincipal() {
+  if (process.platform !== 'win32') return '';
+  const user = process.env.USERNAME || '';
+  const domain = process.env.USERDOMAIN || '';
+  if (!user) return '';
+  return domain ? `${domain}\\${user}` : user;
+}
+
+/**
+ * Applies a user-only NTFS DACL via `icacls` BEFORE secrets are written, so that a
+ * subsequent atomic `renameSync` (which replaces the destination inode and therefore
+ * drops any previously restricted ACL) cannot leave the file world-readable.
+ *
+ * - Directories get `(OI)(CI)(F)` so files created/renamed inside inherit owner-only access.
+ * - Files get `(F)`.
+ *
+ * `execFileSync` with an argv array is used deliberately (never `cmd /c`, never a shell
+ * string) so paths/principals containing spaces or `& | < > ^ ( ) ; ' !` are not interpreted
+ * by `cmd.exe`. Every failure is swallowed: non-Windows hosts and ACL-less filesystems
+ * (FAT/exFAT/network shares) must keep working exactly as before.
+ */
+export function enforceWindowsUserOnlyAcl(targetPath, { directory = false } = {}) {
+  if (process.platform !== 'win32' || !targetPath) return false;
+  const principal = windowsAclPrincipal();
+  if (!principal) return false;
+  try {
+    execFileSync(
+      'icacls',
+      [
+        targetPath,
+        '/inheritance:r',
+        '/grant:r',
+        directory ? `${principal}:(OI)(CI)(F)` : `${principal}:(F)`,
+      ],
+      { stdio: 'ignore', windowsHide: true, timeout: 15000 },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Directory hardening: `0700` on POSIX, user-only inherited DACL on win32. */
+function hardenSecretDir(dir) {
+  enforcePosixMode(dir, 0o700);
+  enforceWindowsUserOnlyAcl(dir, { directory: true });
+}
+
+/** File hardening: `0600` on POSIX, user-only DACL on win32. */
+function hardenSecretFile(filePath) {
+  enforcePosixMode(filePath, 0o600);
+  enforceWindowsUserOnlyAcl(filePath, { directory: false });
+}
+
+function ensureParentDir(dir) {
+  const firstCreated = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (firstCreated) {
+    const stopAt = path.resolve(firstCreated);
+    let cur = path.resolve(dir);
+    for (let depth = 0; depth < 64; depth++) {
+      enforcePosixMode(cur, 0o700);
+      if (cur === stopAt) break;
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    enforceWindowsUserOnlyAcl(dir, { directory: true });
+  } else {
+    const base = path.basename(path.resolve(dir));
+    if (WINDOWS_SECRET_DIR_BASENAMES.has(base)) {
+      hardenSecretDir(dir);
+    }
+  }
+}
+
+function validateConfigShape(cfg) {
+  if (!isPlainObject(cfg)) {
+    throw new Error('Invalid config: expected a JSON object');
+  }
+  if (cfg.profiles !== undefined && !Array.isArray(cfg.profiles)) {
+    throw new Error('Invalid config: "profiles" must be an array');
+  }
+  if (cfg.providers !== undefined && !isPlainObject(cfg.providers)) {
+    throw new Error('Invalid config: "providers" must be an object');
+  }
+  if (Array.isArray(cfg.profiles)) {
+    for (let i = 0; i < cfg.profiles.length; i++) {
+      const p = cfg.profiles[i];
+      if (!isPlainObject(p)) {
+        throw new Error(`Invalid config: profiles[${i}] must be an object`);
+      }
+      if (typeof p.baseUrl === 'string' && p.baseUrl.trim()) {
+        validateUpstreamUrl(p.baseUrl);
+      }
+    }
+  }
+  if (isPlainObject(cfg.providers)) {
+    for (const [k, prov] of Object.entries(cfg.providers)) {
+      if (isDangerousPropKey(k) || !isPlainObject(prov)) continue;
+      if (typeof prov.baseUrl === 'string' && prov.baseUrl.trim()) {
+        validateUpstreamUrl(prov.baseUrl);
+      }
+    }
+  }
+}
+
+function parseConfigJsonText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    return { config: migrateAndNormalizeConfig({}), slotMap: {} };
+  }
+  const obj = sanitizeJsonTree(JSON.parse(trimmed), 0);
+  if (!isPlainObject(obj)) {
+    throw new Error('Invalid config file: expected JSON object');
+  }
+  if (isPlainObject(obj.config)) {
+    validateConfigShape(obj.config);
+    return {
+      config: migrateAndNormalizeConfig(obj.config),
+      slotMap: sanitizeSlotMap(obj.slotMap || {}),
+    };
+  }
+  validateConfigShape(obj);
+  return {
+    config: migrateAndNormalizeConfig(obj),
+    slotMap: sanitizeSlotMap(obj.slotMap || {}),
+  };
+}
+
+export function getDefaultConfigPath() {
+  if (process.env.AGY_BYOK_CONFIG_PATH && process.env.AGY_BYOK_CONFIG_PATH.trim()) {
+    return path.resolve(process.env.AGY_BYOK_CONFIG_PATH.trim());
+  }
+  try {
+    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+    return path.join(scriptDir, 'config.json');
+  } catch {
+    return path.join(os.homedir(), '.agy-remote-byok', 'config.json');
+  }
+}
+
+export function saveStoredState(filePath, { config, slotMap = {} }) {
+  const resolved = path.resolve(filePath || getDefaultConfigPath());
+  const dir = path.dirname(resolved);
+  ensureParentDir(dir);
+  const safeConfig = sanitizeJsonTree(config, 0);
+  const safeSlotMap = sanitizeJsonTree(slotMap, 0);
+  const payload = {
+    format: LOCAL_STATE_FORMAT,
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    config: migrateAndNormalizeConfig(safeConfig),
+    slotMap: sanitizeSlotMap(safeSlotMap),
+  };
+  const data = `${JSON.stringify(payload, null, 2)}\n`;
+  const configHash = crypto.createHash('sha256').update(data, 'utf8').digest('hex');
+  const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomBytes(12).toString('hex')}`;
+  let createdTmp = false;
+  try {
+    fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    createdTmp = true;
+    // Harden the TEMP file before the rename: on win32 the rename replaces the destination
+    // inode so any ACL previously applied to `resolved` (or inherited from the directory)
+    // is discarded — the tmp file must already carry the owner-only DACL.
+    hardenSecretFile(tmpPath);
+    fs.renameSync(tmpPath, resolved);
+    createdTmp = false;
+    hardenSecretFile(resolved);
+  } catch (err) {
+    if (createdTmp) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    throw err;
+  }
+  return { filePath: resolved, configHash };
+}
+
+export function loadStoredState(filePath) {
+  const resolved = path.resolve(filePath || getDefaultConfigPath());
+  if (!fs.existsSync(resolved)) {
+    return {
+      config: migrateAndNormalizeConfig({}),
+      slotMap: {},
+      exists: false,
+      filePath: resolved,
+      mtimeMs: 0,
+      ctimeMs: 0,
+      size: 0,
+      ino: 0,
+      configHash: '',
+    };
+  }
+  const stat = fs.statSync(resolved);
+  if (stat.size > MAX_CONFIG_BYTES) {
+    throw new Error(`Config file exceeds maximum allowed size (${MAX_CONFIG_BYTES} bytes): ${resolved}`);
+  }
+  const raw = fs.readFileSync(resolved, 'utf8');
+  const configHash = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+  const parsed = parseConfigJsonText(raw);
+  return {
+    config: parsed.config,
+    slotMap: parsed.slotMap,
+    exists: true,
+    filePath: resolved,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    ino: stat.ino,
+    configHash,
+  };
+}
+
+
+// ============================================================================
+// 5. Strict-Loopback CloudCode Hybrid Proxy Server
+// ============================================================================
+
+export const DEFAULT_PROXY_PORT = 45269;
+export const PROXY_VERSION = '1.0.0';
+export const DEFAULT_CLOUDCODE_HOSTS = Object.freeze([
+  'https://daily-cloudcode-pa.googleapis.com',
+  'https://cloudcode-pa.googleapis.com',
+]);
+
+const CONNECT_TIMEOUT_MS = 15_000;
+const STREAM_READ_TIMEOUT_MS = 300_000;
+const GENERATE_READ_TIMEOUT_MS = 300_000;
+const NON_STREAM_READ_TIMEOUT_MS = 60_000;
+export const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+export const MAX_ERROR_BODY_BYTES = 1 * 1024 * 1024;
+
+const LOOPBACK_HOST_HEADER_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+const RFC7230_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const SECRET_HEADER_NAME_RE = /(auth|key|token|secret|cookie|credential|bearer|pass)/i;
+const CORS_SAFELISTED_CONTENT_TYPES = new Set([
+  'text/plain',
+  'application/x-www-form-urlencoded',
+  'multipart/form-data',
+]);
+const SUPPORTED_CONTENT_ENCODINGS = new Set(['', 'identity', 'gzip', 'x-gzip', 'br', 'deflate']);
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'host',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-encoding',
+]);
+
+
+/**
+ * Enforces strict loopback binding so API keys and Google OAuth tokens are never exposed to LAN.
+ */
+export function normalizeLoopbackHost(host) {
+  const h = typeof host === 'string' ? host.trim().toLowerCase() : '127.0.0.1';
+  if (!h || h === '127.0.0.1' || h === 'localhost') return '127.0.0.1';
+  if (h === '::1' || h === '[::1]') return '::1';
+  throw new Error(
+    `Refusing non-loopback bind host "${host}". Desktop BYOK Proxy strictly binds to loopback (127.0.0.1) to protect OAuth tokens and API keys.`,
+  );
+}
+
+/**
+ * Redacts Bearer tokens / API keys / URL credentials / active secrets from diagnostic text.
+ */
+export function redactSecrets(text, extraSecrets = []) {
+  return redactSensitiveTokens(text, extraSecrets);
+}
+
+/**
+ * Strips any URL userinfo credentials before exposing an upstream URL in /health or logs.
+ */
+export function sanitizeUrlForDisplay(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    u.username = '';
+    u.password = '';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return redactSecrets(rawUrl);
+  }
+}
+
+/**
+ * Validates incoming requests against browser CSRF and DNS-rebinding attacks:
+ * - Enforces strict loopback `Host` header (`127.0.0.1`, `localhost`, `[::1]` with optional port)
+ * - Rejects requests carrying `Origin` or `Sec-Fetch-Site` (other than `none`) with HTTP 403
+ * - Rejects CORS-safelisted `Content-Type` (`text/plain`, `application/x-www-form-urlencoded`,
+ *   `multipart/form-data`) on POST/PUT/PATCH `/cloudcode/*` with HTTP 415
+ */
+export function validateIncomingRequestSecurity(req, pathname) {
+  const headers = (req && req.headers) || {};
+  const hostHeader = typeof headers.host === 'string' ? headers.host.trim() : '';
+  if (!hostHeader || !LOOPBACK_HOST_HEADER_RE.test(hostHeader)) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Forbidden: Host header must be a loopback address (127.0.0.1, localhost, or [::1])',
+    };
+  }
+
+  if (headers.origin !== undefined && String(headers.origin).trim() !== '') {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Forbidden: browser Origin header is not permitted',
+    };
+  }
+
+  if (headers['sec-fetch-site'] !== undefined) {
+    const sfs = String(headers['sec-fetch-site']).trim().toLowerCase();
+    if (sfs && sfs !== 'none') {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Forbidden: cross-origin Sec-Fetch-Site header is not permitted',
+      };
+    }
+  }
+
+  const method = String((req && req.method) || 'GET').toUpperCase();
+  const isCloudCode = pathname === '/cloudcode' || pathname.startsWith('/cloudcode/');
+  if (isCloudCode && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+    const rawCt = typeof headers['content-type'] === 'string' ? headers['content-type'] : '';
+    const mediaType = rawCt.split(';')[0].trim().toLowerCase();
+    if (mediaType && CORS_SAFELISTED_CONTENT_TYPES.has(mediaType)) {
+      return {
+        ok: false,
+        status: 415,
+        message: `Unsupported Media Type: "${mediaType}" is not permitted on /cloudcode/*; use application/json`,
+      };
+    }
+  }
+
+  return { ok: true, status: 200, message: '' };
+}
+
+/**
+ * Sanitizes profile customHeaders:
+ * - Blocks hop-by-hop and HTTP framing headers (Host, Content-Length, Transfer-Encoding, etc.)
+ * - Validates RFC 7230 header field-name token chars and rejects CR/LF/NUL in values
+ * - Deduplicates case-insensitively
+ */
+export function sanitizeCustomHeaders(rawCustomHeaders) {
+  const result = {};
+  const seenLower = new Map();
+  if (!isPlainObject(rawCustomHeaders)) return result;
+  for (const [k, v] of Object.entries(rawCustomHeaders)) {
+    const kt = String(k || '').trim();
+    const vt = String(v ?? '').trim();
+    if (!kt || !vt) continue;
+    const kl = kt.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(kl)) continue;
+    if (!RFC7230_TOKEN_RE.test(kt)) continue;
+    if (/[\r\n\x00]/.test(vt)) continue;
+    const prevKey = seenLower.get(kl);
+    if (prevKey !== undefined && prevKey !== kt) {
+      delete result[prevKey];
+    }
+    seenLower.set(kl, kt);
+    result[kt] = vt;
+  }
+  return result;
+}
+
+function setHeaderCaseInsensitive(headersObj, name, value) {
+  const targetLower = name.toLowerCase();
+  for (const existing of Object.keys(headersObj)) {
+    if (existing.toLowerCase() === targetLower && existing !== name) {
+      delete headersObj[existing];
+    }
+  }
+  headersObj[name] = value;
+}
+
+function collectAttemptSecrets(cand, sanitizedCustomHeaders) {
+  const secrets = [];
+  if (cand && typeof cand.apiKey === 'string' && cand.apiKey.trim()) {
+    secrets.push(cand.apiKey.trim());
+  }
+  if (isPlainObject(sanitizedCustomHeaders)) {
+    for (const [k, v] of Object.entries(sanitizedCustomHeaders)) {
+      if (SECRET_HEADER_NAME_RE.test(k) && typeof v === 'string' && v.trim()) {
+        secrets.push(v.trim());
+      }
+    }
+  }
+  return secrets;
+}
+
+export function stripProxyEpochPrefix(subPath) {
+  if (!subPath || typeof subPath !== 'string') return '/';
+  if (subPath.startsWith('/s') && subPath.length > 2) {
+    let i = 2;
+    while (i < subPath.length && subPath[i] >= '0' && subPath[i] <= '9') {
+      i++;
+    }
+    if (i > 2) {
+      if (i === subPath.length) return '/';
+      if (subPath[i] === '/') return subPath.slice(i);
+    }
+  }
+  return subPath;
+}
+
+function isOrchestratorModelKey(k) {
+  return (
+    k === 'gemini-pro-coordinator' ||
+    k === 'gemini-pro-orchestrator' ||
+    (typeof k === 'string' && k.startsWith('gemini-pro-orchestrator-'))
+  );
+}
+
+function isCatalogQuotaExhausted(entry, nowMs = Date.now()) {
+  if (!isPlainObject(entry) || !isPlainObject(entry.quotaInfo)) return false;
+  const rem = Number(entry.quotaInfo.remainingFraction);
+  if (!Number.isFinite(rem) || rem > 0) return false;
+  const rt = entry.quotaInfo.resetTime;
+  let resetMs = 0;
+  if (typeof rt === 'string' && rt.trim()) {
+    const parsed = Date.parse(rt.trim());
+    if (Number.isFinite(parsed)) resetMs = parsed;
+  } else if (typeof rt === 'number' && Number.isFinite(rt)) {
+    resetMs = rt > 1e12 ? rt : rt * 1000;
+  } else if (isPlainObject(rt)) {
+    const sec = Number(rt.seconds || 0);
+    const nanos = Number(rt.nanos || 0);
+    if (Number.isFinite(sec) && sec > 0) resetMs = sec * 1000 + Math.floor(nanos / 1e6);
+  }
+  return !(resetMs > 0 && resetMs <= nowMs);
+}
+
+function isStreamingPath(subPath) {
+  return (
+    typeof subPath === 'string' &&
+    (subPath.includes('streamGenerateContent') || subPath.includes('streamProxyCommand'))
+  );
+}
+
+function resolveReadTimeoutMs(subPath, forceStream = false) {
+  if (forceStream || isStreamingPath(subPath)) return STREAM_READ_TIMEOUT_MS;
+  if (typeof subPath === 'string' && subPath.includes('generateContent')) return GENERATE_READ_TIMEOUT_MS;
+  return NON_STREAM_READ_TIMEOUT_MS;
+}
+
+function buildCatalogModelEntry({
+  displayName,
+  modelEnumName,
+  supportsThinking,
+  maxTokens,
+  maxOutputTokens,
+  tagTitle,
+  disabled,
+}) {
+  const info = {
+    displayName,
+    model: modelEnumName,
+    // liblanguage_server utils.GetCheckpointConfig clamps GOOGLE_VERTEX/GOOGLE_GEMINI/ANTHROPIC_VERTEX
+    // to 256000 tokens. EVERGREEN uses GetDefaultCheckpointConfigForModel (maxTokens - 40000)
+    // while preserving Gemini target semantics in IsGeminiTarget/resolveAPIProvider.
+    apiProvider: 'API_PROVIDER_GOOGLE_EVERGREEN',
+    modelProvider: 'MODEL_PROVIDER_GOOGLE',
+    supportsThinking: Boolean(supportsThinking),
+    supportsImages: true,
+    recommended: true,
+    maxTokens: maxTokens > 0 ? maxTokens : 128000,
+    // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000).
+    maxOutputTokens: Math.min(
+      maxOutputTokens > 0 ? maxOutputTokens : 16384,
+      maxTokens > 0 ? maxTokens : 128000,
+      32768
+    ),
+    quotaInfo: {
+      remainingFraction: disabled ? 0.0 : 1.0,
+    },
+    supportedMimeTypes: {
+      'text/plain': true,
+      'image/png': true,
+      'image/jpeg': true,
+      'image/webp': true,
+      'application/pdf': true,
+    },
+  };
+  if (disabled) info.disabled = true;
+  if (supportsThinking) info.thinkingBudget = 16384;
+  if (tagTitle) info.tagTitle = tagTitle;
+  return info;
+}
+
+/**
+ * Computes the list of active BYOK catalog entries and allocates deterministic `M1500..M1649` slots.
+ * Shared by both `/v1internal:fetchAvailableModels` injection and the `models` CLI command.
+ */
+export function buildActiveByokEntries(cfg, slotMap, health, nowMs = Date.now()) {
+  if (!isPlainObject(cfg) || !cfg.enabled) {
+    return { entries: [], slotMapChanged: false };
+  }
+
+  const multiMode = Boolean(cfg.multiProviderMode) || cfg.activeProvider === 'multi';
+  const autoFailover = cfg.autoFailover !== false;
+  const profiles = getUsableProfilesForHybrid(cfg, health, nowMs);
+  if (profiles.length === 0) {
+    return { entries: [], slotMapChanged: false };
+  }
+
+  const healthyModelIds = new Set();
+  if (multiMode) {
+    for (const sp of profiles) {
+      if (!sp || (health && health.isHardBlocked(sp.id, nowMs))) continue;
+      for (const mid of sp.enabledModelIds) {
+        if (mid) healthyModelIds.add(mid.toLowerCase());
+      }
+    }
+  }
+
+  const pending = [];
+  const activeKeys = new Set();
+  const maxByokSlots = BYOK_PLACEHOLDER_MAX - BYOK_PLACEHOLDER_START;
+  const limitCount = multiMode ? profiles.length : 1;
+
+  for (let pi = 0; pi < limitCount; pi++) {
+    const spec = profiles[pi];
+    if (!spec || !spec.rawJson) continue;
+    const blocked = Boolean(health && health.isHardBlocked(spec.id, nowMs));
+    const statusCat = blocked && health ? health.getState(spec.id).status : '';
+    const tag = blocked ? (statusCat === STATUS_AUTH_ERROR ? 'Auth Err' : 'Exhausted') : 'API Key';
+    const targetPid = multiMode ? spec.id : AUTO_PROFILE_ID;
+    const appendProfTag = multiMode && profiles.length > 1;
+
+    const mArr = Array.isArray(spec.rawJson.models) ? spec.rawJson.models : [];
+    for (const m of mArr) {
+      if (pending.length >= maxByokSlots) break;
+      if (!isPlainObject(m) || m.enabled === false) continue;
+      const rawId = typeof m.modelId === 'string' ? m.modelId.trim() : '';
+      if (!rawId) continue;
+      if (multiMode && blocked && autoFailover && healthyModelIds.has(rawId.toLowerCase())) {
+        continue;
+      }
+
+      let baseDisp = typeof m.displayName === 'string' && m.displayName.trim() ? m.displayName.trim() : rawId;
+      if (appendProfTag && !baseDisp.includes(spec.name)) {
+        baseDisp = `${baseDisp} [${spec.name}]`;
+      }
+      const supportsThinking = Boolean(m.supportsThinking);
+      const maxTokens = Number(m.maxTokens) || 128000;
+      const maxOutputTokens = Number(m.maxOutputTokens) || 16384;
+
+      const efforts = extractCanonicalEfforts(m);
+      const remainingSlots = maxByokSlots - pending.length;
+      if (efforts.length >= 2 && efforts.length <= remainingSlots) {
+        for (const ef of efforts) {
+          const efKey = makeByokModelKey(targetPid, rawId, ef);
+          if (activeKeys.has(efKey)) continue;
+          activeKeys.add(efKey);
+          pending.push({
+            modelKey: efKey,
+            displayName: `${baseDisp} (${formatEffortDisplayName(ef)})`,
+            supportsThinking: ef !== 'none',
+            maxTokens,
+            maxOutputTokens,
+            tagTitle: tag,
+            disabled: blocked,
+            profileId: spec.id,
+            profileName: spec.name,
+            providerId: spec.providerId,
+            wireProtocol: spec.wireProtocol,
+            rawModelId: rawId,
+            effort: ef,
+          });
+        }
+      } else {
+        const modelKey = makeByokModelKey(targetPid, rawId);
+        if (activeKeys.has(modelKey)) continue;
+        activeKeys.add(modelKey);
+        pending.push({
+          modelKey,
+          displayName: baseDisp,
+          supportsThinking,
+          maxTokens,
+          maxOutputTokens,
+          tagTitle: tag,
+          disabled: blocked,
+          profileId: spec.id,
+          profileName: spec.name,
+          providerId: spec.providerId,
+          wireProtocol: spec.wireProtocol,
+          rawModelId: rawId,
+          effort: '',
+        });
+      }
+    }
+  }
+
+  let slotMapChanged = false;
+  const entries = [];
+  for (const item of pending) {
+    if (entries.length >= maxByokSlots) break;
+    const { slot, changed } = allocateStableByokSlot(slotMap, item.modelKey, activeKeys);
+    if (changed) slotMapChanged = true;
+    entries.push({
+      ...item,
+      slot,
+      enumName: `MODEL_PLACEHOLDER_M${slot}`,
+    });
+  }
+
+  return { entries, slotMapChanged };
+}
+
+/**
+ * Injects enabled BYOK models + synthetic Hybrid Orchestrator into a CloudCode `fetchAvailableModels` JSON root.
+ */
+export function injectHybridModelsIntoCatalog(root, { config, slotMap, health, runtimeState }, nowMs = Date.now()) {
+  if (!isPlainObject(root) || !isPlainObject(config) || !config.enabled) {
+    return { injectedIds: [], slotMapChanged: false };
+  }
+
+  if (!isPlainObject(root.models)) {
+    root.models = {};
+  }
+  const modelsObj = root.models;
+
+  const sortedIds = new Set();
+  if (Array.isArray(root.agentModelSorts)) {
+    for (const sObj of root.agentModelSorts) {
+      if (!isPlainObject(sObj) || !Array.isArray(sObj.groups)) continue;
+      for (const gObj of sObj.groups) {
+        if (!isPlainObject(gObj) || !Array.isArray(gObj.modelIds)) continue;
+        for (const mid of gObj.modelIds) {
+          if (typeof mid === 'string' && mid.trim()) sortedIds.add(mid.trim());
+        }
+      }
+    }
+  }
+
+  let hasEnabledOrchestrator = false;
+  let hadNativeOrchestrator = false;
+  let firstEnabledGoogleModelId = null;
+  for (const [k, entry] of Object.entries(modelsObj)) {
+    const entryDisabled = isPlainObject(entry) && entry.disabled === true;
+    if (isOrchestratorModelKey(k)) {
+      if (!entryDisabled && (sortedIds.size === 0 || sortedIds.has(k))) {
+        hadNativeOrchestrator = true;
+        if (!isCatalogQuotaExhausted(entry, nowMs)) {
+          hasEnabledOrchestrator = true;
+        }
+      }
+      continue;
+    }
+    if (!k.startsWith(BYOK_MODEL_PREFIX) && !entryDisabled && !isCatalogQuotaExhausted(entry, nowMs)) {
+      if (firstEnabledGoogleModelId === null) {
+        firstEnabledGoogleModelId = k;
+      } else {
+        const kLow = k.toLowerCase();
+        const curLow = firstEnabledGoogleModelId.toLowerCase();
+        const curGood = curLow.includes('high') || curLow.includes('medium');
+        const kGood = kLow.includes('high') || kLow.includes('medium');
+        if (!curGood && kGood) {
+          firstEnabledGoogleModelId = k;
+        }
+      }
+    }
+  }
+  if (runtimeState) {
+    runtimeState.hasNativeEnabledOrchestrator = hasEnabledOrchestrator;
+  }
+
+  const { entries, slotMapChanged } = buildActiveByokEntries(config, slotMap, health, nowMs);
+  if (entries.length === 0) {
+    if (runtimeState) runtimeState.syntheticOrchestratorFallbackModel = null;
+    return { injectedIds: [], slotMapChanged };
+  }
+
+  const injectedIds = [];
+  for (const entry of entries) {
+    modelsObj[entry.modelKey] = buildCatalogModelEntry({
+      displayName: entry.displayName,
+      modelEnumName: entry.enumName,
+      supportsThinking: entry.supportsThinking,
+      maxTokens: entry.maxTokens,
+      maxOutputTokens: entry.maxOutputTokens,
+      tagTitle: entry.tagTitle,
+      disabled: entry.disabled,
+    });
+    injectedIds.push(entry.modelKey);
+  }
+
+  // Inject synthetic Hybrid Orchestrator when Google didn't expose a healthy native one
+  // (missing, disabled, or quota-exhausted).
+  if (!hasEnabledOrchestrator) {
+    const firstByokKey = injectedIds[0];
+    const orchEnum = `MODEL_PLACEHOLDER_M${BYOK_ORCHESTRATOR_SLOT}`;
+    modelsObj[BYOK_ORCHESTRATOR_MODEL_ID] = buildCatalogModelEntry({
+      displayName: 'Orchestrator',
+      modelEnumName: orchEnum,
+      supportsThinking: true,
+      maxTokens: 1048576,
+      maxOutputTokens: 32768,
+      tagTitle: 'Hybrid',
+      disabled: false,
+    });
+    injectedIds.unshift(BYOK_ORCHESTRATOR_MODEL_ID);
+    if (runtimeState) {
+      runtimeState.syntheticOrchestratorFallbackModel = hadNativeOrchestrator ? firstByokKey : (firstEnabledGoogleModelId || firstByokKey);
+    }
+  } else if (runtimeState) {
+    runtimeState.syntheticOrchestratorFallbackModel = null;
+  }
+
+  // Append injected IDs into agentModelSorts[0].groups[0].modelIds
+  if (!Array.isArray(root.agentModelSorts)) root.agentModelSorts = [];
+  if (!isPlainObject(root.agentModelSorts[0])) {
+    root.agentModelSorts[0] = { displayName: 'Recommended', groups: [] };
+  }
+  const firstSort = root.agentModelSorts[0];
+  if (!Array.isArray(firstSort.groups)) firstSort.groups = [];
+  if (!isPlainObject(firstSort.groups[0])) {
+    firstSort.groups[0] = { modelIds: [] };
+  }
+  const targetGroup = firstSort.groups[0];
+  if (!Array.isArray(targetGroup.modelIds)) targetGroup.modelIds = [];
+
+  for (const id of injectedIds) {
+    if (!targetGroup.modelIds.includes(id)) {
+      targetGroup.modelIds.push(id);
+    }
+  }
+
+  return { injectedIds, slotMapChanged };
+}
+
+function readIncomingBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const onData = (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        req.removeListener('data', onData);
+        req.pause();
+        const err = new Error(`Request body exceeds maximum allowed size (${maxBytes} bytes)`);
+        err.statusCode = 413;
+        err.code = 'ERR_BODY_TOO_LARGE';
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    };
+    req.on('data', onData);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+function readStreamToBuffer(stream, maxBytes = MAX_REQUEST_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    stream.on('data', (c) => {
+      if (settled) return;
+      total += c.length;
+      if (total > maxBytes) {
+        settled = true;
+        const err = new Error(`Stream body exceeds maximum allowed size (${maxBytes} bytes)`);
+        err.code = 'ERR_BODY_TOO_LARGE';
+        if (typeof stream.destroy === 'function' && !stream.destroyed) {
+          stream.destroy(err);
+        }
+        reject(err);
+        return;
+      }
+      chunks.push(c);
+    });
+    stream.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    stream.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    stream.on('aborted', () => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Upstream stream aborted mid-transfer'));
+      }
+    });
+  });
+}
+
+function normalizeContentEncoding(contentEncoding) {
+  if (typeof contentEncoding !== 'string') return '';
+  return contentEncoding.split(',')[0].trim().toLowerCase();
+}
+
+export function isSupportedContentEncoding(contentEncoding) {
+  return SUPPORTED_CONTENT_ENCODINGS.has(normalizeContentEncoding(contentEncoding));
+}
+
+export function decodeEncodedBuffer(buf, contentEncoding, maxOutputLength = MAX_REQUEST_BODY_BYTES) {
+  if (!buf || buf.length === 0) return buf;
+  const enc = normalizeContentEncoding(contentEncoding);
+  if (enc === '' || enc === 'identity') return buf;
+  if (enc === 'gzip' || enc === 'x-gzip') return zlib.gunzipSync(buf, { maxOutputLength });
+  if (enc === 'br') return zlib.brotliDecompressSync(buf, { maxOutputLength });
+  if (enc === 'deflate') return zlib.inflateSync(buf, { maxOutputLength });
+  return buf;
+}
+
+function createDecodedResponseStream(upstreamRes, contentEncoding, maxOutputLength = MAX_REQUEST_BODY_BYTES) {
+  const enc = normalizeContentEncoding(contentEncoding);
+  let decoder = null;
+  if (enc === 'gzip' || enc === 'x-gzip') {
+    decoder = zlib.createGunzip({ maxOutputLength });
+  } else if (enc === 'br') {
+    decoder = zlib.createBrotliDecompress({ maxOutputLength });
+  } else if (enc === 'deflate') {
+    decoder = zlib.createInflate({ maxOutputLength });
+  }
+  if (!decoder) return upstreamRes;
+
+  let decodedBytes = 0;
+  const limiter = new Transform({
+    transform(chunk, _encoding, callback) {
+      decodedBytes += chunk.length;
+      if (decodedBytes > maxOutputLength) {
+        const err = new Error(`Decoded response stream exceeds maximum allowed size (${maxOutputLength} bytes)`);
+        err.code = 'ERR_BODY_TOO_LARGE';
+        callback(err);
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
+  const tearDownUpstream = () => {
+    if (!upstreamRes.destroyed) upstreamRes.destroy();
+  };
+  const tearDownDecoder = (err) => {
+    if (!decoder.destroyed) decoder.destroy(err);
+    if (!limiter.destroyed) limiter.destroy(err);
+  };
+
+  upstreamRes.on('error', (err) => tearDownDecoder(err));
+  upstreamRes.on('aborted', () => tearDownDecoder(new Error('Upstream response aborted mid-stream')));
+  decoder.on('error', (err) => {
+    tearDownUpstream();
+    if (!limiter.destroyed) limiter.destroy(err);
+  });
+  limiter.on('error', () => {
+    if (!decoder.destroyed) decoder.destroy();
+    tearDownUpstream();
+  });
+  limiter.on('close', () => {
+    if (!decoder.destroyed) decoder.destroy();
+    if (!upstreamRes.complete && !upstreamRes.destroyed) tearDownUpstream();
+  });
+
+  upstreamRes.pipe(decoder).pipe(limiter);
+  return limiter;
+}
+
+function writeJsonResponse(res, status, obj, extraHeaders = null) {
+  if (res.headersSent) return;
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    ...(extraHeaders || {}),
+  });
+  res.end(body);
+}
+
+function writeHttpJsonError(res, status, message, extraHeaders = null) {
+  writeJsonResponse(
+    res,
+    status,
+    {
+      error: {
+        message: String(message || 'Proxy error'),
+        code: status,
+      },
+    },
+    extraHeaders,
+  );
+}
+
+function waitForDrainOrClose(res) {
+  return new Promise((resolve) => {
+    if (res.destroyed || res.writableEnded) {
+      resolve();
+      return;
+    }
+    const onDone = () => {
+      res.removeListener('drain', onDone);
+      res.removeListener('close', onDone);
+      res.removeListener('error', onDone);
+      resolve();
+    };
+    res.once('drain', onDone);
+    res.once('close', onDone);
+    res.once('error', onDone);
+  });
+}
+
+function openHttpRequest({ urlString, method, headers, bodyBuf, timeoutMs, signal, selfPort = 0 }) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new Error('Client cancelled request'));
+      return;
+    }
+    let parsed;
+    try {
+      parsed = validateUpstreamUrl(urlString, { selfPort });
+    } catch (err) {
+      err.code = 'ERR_INVALID_UPSTREAM_URL';
+      reject(err);
+      return;
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const reqHeaders = { ...headers };
+    if (bodyBuf && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+      reqHeaders['Content-Length'] = String(bodyBuf.length);
+    }
+
+    let settled = false;
+    let activeTimeoutMs = CONNECT_TIMEOUT_MS;
+    const upstreamReq = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers: reqHeaders,
+        timeout: CONNECT_TIMEOUT_MS,
+      },
+      (upstreamRes) => {
+        if (settled) {
+          upstreamRes.on('error', () => {});
+          upstreamRes.resume();
+          return;
+        }
+        settled = true;
+        activeTimeoutMs = timeoutMs;
+        upstreamReq.setTimeout(timeoutMs);
+        resolve({ upstreamReq, upstreamRes });
+      },
+    );
+
+    const onAbort = () => {
+      upstreamReq.destroy(new Error('Client cancelled request'));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      upstreamReq.once('close', () => signal.removeEventListener('abort', onAbort));
+    }
+
+    upstreamReq.on('timeout', () => {
+      upstreamReq.destroy(new Error(`Upstream timeout after ${activeTimeoutMs}ms`));
+    });
+    upstreamReq.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    if (bodyBuf && bodyBuf.length > 0 && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+      upstreamReq.write(bodyBuf);
+    }
+    upstreamReq.end();
+  });
+}
+
+function buildForwardHeaders(incomingHeaders, method, headerOverrides = null) {
+  const out = {};
+  const overrideLower = new Set();
+  if (headerOverrides) {
+    for (const k of Object.keys(headerOverrides)) {
+      overrideLower.add(k.toLowerCase());
+    }
+  }
+  let hasContentType = false;
+  for (const [rawKey, rawVal] of Object.entries(incomingHeaders || {})) {
+    if (rawVal === undefined) continue;
+    const kl = rawKey.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(kl) || overrideLower.has(kl)) continue;
+    if (kl === 'content-type') hasContentType = true;
+    // Preserve Authorization and all other application headers verbatim!
+    out[rawKey] = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal);
+  }
+  if (headerOverrides) {
+    for (const [k, v] of Object.entries(headerOverrides)) {
+      if (v !== undefined && v !== null) {
+        out[k] = String(v);
+        if (k.toLowerCase() === 'content-type') hasContentType = true;
+      }
+    }
+  }
+  if (!hasContentType && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+    out['Content-Type'] = 'application/json; charset=utf-8';
+  }
+  return out;
+}
+
+/**
+ * Creates a loopback-only Desktop Companion Hybrid Proxy server instance.
+ */
+export function createHybridProxyServer(options = {}) {
+  const host = normalizeLoopbackHost(options.host || '127.0.0.1');
+  const requestedPort = options.port !== undefined ? Number(options.port) : DEFAULT_PROXY_PORT;
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    throw new Error(`Invalid port: ${options.port}`);
+  }
+
+  const cloudCodeHosts =
+    Array.isArray(options.cloudCodeHosts) && options.cloudCodeHosts.length > 0
+      ? options.cloudCodeHosts.map((h) => {
+          const cleaned = String(h).trim().replace(/\/+$/, '');
+          validateUpstreamUrl(cleaned);
+          return cleaned;
+        })
+      : [...DEFAULT_CLOUDCODE_HOSTS];
+
+  const configPath = options.configPath || null;
+  const maxRequestBodyBytes =
+    Number.isInteger(options.maxRequestBodyBytes) && options.maxRequestBodyBytes > 0
+      ? options.maxRequestBodyBytes
+      : MAX_REQUEST_BODY_BYTES;
+  const persistSlots = options.persistSlots !== false && Boolean(configPath);
+  const health = options.health || new AiProfileHealth();
+  const logger = options.logger || {
+    info: (msg) => console.log(`[agy-byok-proxy] ${redactSecrets(msg)}`),
+    warn: (msg) => console.warn(`[agy-byok-proxy] ${redactSecrets(msg)}`),
+  };
+
+  let state = {
+    config: migrateAndNormalizeConfig(options.initialConfig || {}),
+    slotMap: sanitizeSlotMap(options.initialSlotMap || {}),
+    mtimeMs: 0,
+    ctimeMs: 0,
+    size: 0,
+    ino: 0,
+    configHash: '',
+  };
+
+  const runtimeState = {
+    hasNativeEnabledOrchestrator: false,
+    syntheticOrchestratorFallbackModel: null,
+  };
+
+  const activeControllers = new Set();
+
+  function getBoundPort() {
+    const addr = server.address();
+    return addr && typeof addr === 'object' ? addr.port : requestedPort;
+  }
+
+  function clearHealthForChangedProfiles(prevConfig, nextConfig) {
+    const prevById = new Map(extractSpecs(prevConfig).map((s) => [s.id, s]));
+    const nextSpecs = extractSpecs(nextConfig);
+    const nextIds = new Set();
+    for (const nextSpec of nextSpecs) {
+      nextIds.add(nextSpec.id);
+      const prevSpec = prevById.get(nextSpec.id);
+      if (
+        !prevSpec ||
+        prevSpec.apiKey !== nextSpec.apiKey ||
+        prevSpec.baseUrl !== nextSpec.baseUrl ||
+        prevSpec.providerId !== nextSpec.providerId
+      ) {
+        health.clearProfile(nextSpec.id);
+      }
+    }
+    for (const prevId of prevById.keys()) {
+      if (!nextIds.has(prevId)) {
+        health.clearProfile(prevId);
+      }
+    }
+  }
+
+  function reloadStateIfNeeded() {
+    if (typeof options.getState === 'function') {
+      const ext = options.getState();
+      if (ext && isPlainObject(ext.config)) {
+        const nextConfig = migrateAndNormalizeConfig(ext.config);
+        clearHealthForChangedProfiles(state.config, nextConfig);
+        state.config = nextConfig;
+        state.slotMap = ext.slotMap || state.slotMap;
+      }
+      return state;
+    }
+    if (!configPath) return state;
+    try {
+      if (!fs.existsSync(configPath)) return state;
+      const st = fs.statSync(configPath);
+      if (
+        st.mtimeMs !== state.mtimeMs ||
+        st.ctimeMs !== state.ctimeMs ||
+        st.size !== state.size ||
+        st.ino !== state.ino
+      ) {
+        const loaded = loadStoredState(configPath);
+        clearHealthForChangedProfiles(state.config, loaded.config);
+        state = {
+          config: loaded.config,
+          slotMap: loaded.slotMap,
+          mtimeMs: loaded.mtimeMs,
+          ctimeMs: loaded.ctimeMs,
+          size: loaded.size,
+          ino: loaded.ino,
+          configHash: loaded.configHash || '',
+        };
+      }
+    } catch (err) {
+      logger.warn(`Failed to reload config: ${redactSecrets(err.message)}`);
+    }
+    return state;
+  }
+
+  function persistStateIfConfigured() {
+    if (!persistSlots || !configPath) return;
+    try {
+      const saved = saveStoredState(configPath, { config: state.config, slotMap: state.slotMap });
+      const st = fs.statSync(configPath);
+      state.mtimeMs = st.mtimeMs;
+      state.ctimeMs = st.ctimeMs;
+      state.size = st.size;
+      state.ino = st.ino;
+      state.configHash = saved.configHash || '';
+    } catch (err) {
+      logger.warn(`Failed to persist updated slotMap: ${redactSecrets(err.message)}`);
+    }
+  }
+
+  // Initial load from disk if configured
+  if (configPath) {
+    reloadStateIfNeeded();
+  }
+
+  async function openGoogleUpstreamWithFallback(
+    method,
+    subPath,
+    incomingHeaders,
+    bodyBuf,
+    timeoutMs,
+    signal,
+    headerOverrides = null,
+  ) {
+    const fwdHeaders = buildForwardHeaders(incomingHeaders, method, headerOverrides);
+    const normalizedSubPath = subPath.startsWith('/') ? subPath : `/${subPath}`;
+    const selfPort = getBoundPort();
+    let lastErr = null;
+    for (let i = 0; i < cloudCodeHosts.length; i++) {
+      const targetUrl = `${cloudCodeHosts[i]}${normalizedSubPath}`;
+      try {
+        const opened = await openHttpRequest({
+          urlString: targetUrl,
+          method,
+          headers: fwdHeaders,
+          bodyBuf,
+          timeoutMs,
+          signal,
+          selfPort,
+        });
+        const status = opened.upstreamRes.statusCode || 502;
+        if ((status === 404 || status >= 500) && i + 1 < cloudCodeHosts.length && !signal.aborted) {
+          opened.upstreamRes.on('error', () => {});
+          opened.upstreamRes.resume();
+          continue;
+        }
+        return opened;
+      } catch (err) {
+        lastErr = err;
+        if (signal.aborted || i + 1 >= cloudCodeHosts.length) throw err;
+      }
+    }
+    throw lastErr || new Error('All CloudCode upstream hosts failed');
+  }
+
+  async function forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal) {
+    const timeoutMs = resolveReadTimeoutMs(subPath, false);
+    const { upstreamRes } = await openGoogleUpstreamWithFallback(
+      req.method || 'POST',
+      subPath,
+      req.headers,
+      plainBodyBuf,
+      timeoutMs,
+      signal,
+    );
+
+    const status = upstreamRes.statusCode || 200;
+    const ct = upstreamRes.headers['content-type'] || 'application/json; charset=utf-8';
+    const ce = upstreamRes.headers['content-encoding'];
+    const bodyless = (req.method || '').toUpperCase() === 'HEAD' || status === 204 || status === 304;
+    const isLoadCodeAssist = subPath.includes('loadCodeAssist') && status >= 200 && status < 300;
+    const isStream =
+      !bodyless &&
+      !isLoadCodeAssist &&
+      (String(ct).toLowerCase().includes('text/event-stream') || isStreamingPath(subPath));
+
+    if (isStream) {
+      const respHeaders = {
+        'Content-Type': ct,
+        'Cache-Control': 'no-cache',
+      };
+      if (ce) respHeaders['Content-Encoding'] = ce;
+      res.writeHead(status, respHeaders);
+      res.flushHeaders?.();
+
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          res.removeListener('drain', onDrain);
+          res.removeListener('close', onClientClose);
+          res.removeListener('error', onClientError);
+        };
+        const finishResolve = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        const finishReject = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onDrain = () => {
+          if (!upstreamRes.destroyed) upstreamRes.resume();
+        };
+        const onClientClose = () => {
+          if (!upstreamRes.destroyed) upstreamRes.destroy();
+          finishResolve();
+        };
+        const onClientError = () => {
+          if (!upstreamRes.destroyed) upstreamRes.destroy();
+          finishResolve();
+        };
+
+        res.on('drain', onDrain);
+        res.once('close', onClientClose);
+        res.once('error', onClientError);
+
+        upstreamRes.on('data', (chunk) => {
+          if (res.destroyed || res.writableEnded) {
+            if (!upstreamRes.destroyed) upstreamRes.destroy();
+            return;
+          }
+          const ok = res.write(chunk);
+          if (!ok) {
+            upstreamRes.pause();
+          }
+        });
+        upstreamRes.on('end', () => {
+          if (!res.destroyed && !res.writableEnded) res.end();
+          finishResolve();
+        });
+        upstreamRes.on('aborted', () => {
+          const err = new Error('Upstream SSE response aborted mid-stream');
+          if (!res.destroyed) res.destroy(err);
+          finishReject(err);
+        });
+        upstreamRes.on('close', () => {
+          if (!settled && !upstreamRes.complete) {
+            const err = new Error('Upstream SSE connection closed unexpectedly');
+            if (!res.destroyed) res.destroy(err);
+            finishReject(err);
+          }
+        });
+        upstreamRes.on('error', (err) => {
+          if (!res.destroyed) res.destroy(err);
+          finishReject(err);
+        });
+      });
+      return;
+    }
+
+    const respBuf = bodyless ? Buffer.alloc(0) : await readStreamToBuffer(upstreamRes, maxRequestBodyBytes);
+    const respHeaders = {
+      'Content-Type': ct,
+      'Content-Length': String(respBuf.length),
+    };
+    if (ce) respHeaders['Content-Encoding'] = ce;
+    res.writeHead(status, respHeaders);
+    res.end(respBuf);
+  }
+
+  async function handleFetchAvailableModels(req, res, subPath, plainBodyBuf, signal) {
+    const { upstreamRes } = await openGoogleUpstreamWithFallback(
+      req.method || 'POST',
+      subPath,
+      req.headers,
+      plainBodyBuf,
+      NON_STREAM_READ_TIMEOUT_MS,
+      signal,
+      { 'Accept-Encoding': 'gzip' },
+    );
+    const status = upstreamRes.statusCode || 200;
+    const ct = upstreamRes.headers['content-type'] || 'application/json; charset=utf-8';
+    const ce = upstreamRes.headers['content-encoding'];
+    const rawBuf = await readStreamToBuffer(upstreamRes, maxRequestBodyBytes);
+
+    if (status < 200 || status >= 300) {
+      const hdrs = { 'Content-Type': ct, 'Content-Length': String(rawBuf.length) };
+      if (ce) hdrs['Content-Encoding'] = ce;
+      res.writeHead(status, hdrs);
+      res.end(rawBuf);
+      return;
+    }
+
+    if (!isSupportedContentEncoding(ce)) {
+      // Preserve unknown Content-Encoding verbatim instead of echoing compressed bytes stripped of header
+      const hdrs = { 'Content-Type': ct, 'Content-Length': String(rawBuf.length) };
+      if (ce) hdrs['Content-Encoding'] = ce;
+      res.writeHead(status, hdrs);
+      res.end(rawBuf);
+      return;
+    }
+
+    const plainResp = decodeEncodedBuffer(rawBuf, ce, maxRequestBodyBytes);
+    let root;
+    try {
+      const txt = plainResp.toString('utf8');
+      root = JSON.parse(txt.trim() ? txt : '{}');
+    } catch {
+      res.writeHead(status, {
+        'Content-Type': ct,
+        'Content-Length': String(plainResp.length),
+      });
+      res.end(plainResp);
+      return;
+    }
+
+    const curState = reloadStateIfNeeded();
+    const { slotMapChanged } = injectHybridModelsIntoCatalog(
+      root,
+      { config: curState.config, slotMap: curState.slotMap, health, runtimeState },
+      Date.now(),
+    );
+    if (slotMapChanged) {
+      persistStateIfConfigured();
+    }
+
+    const modified = Buffer.from(JSON.stringify(root), 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(modified.length),
+    });
+    res.end(modified);
+  }
+
+  async function executeByokAttempt({
+    cand,
+    actualModelId,
+    effectiveEffort,
+    innerGeminiReq,
+    isStream,
+    cooldownMs,
+    res,
+    signal,
+  }) {
+    const proto = cand.wireProtocol;
+    const selfPort = getBoundPort();
+    const sanitizedCustom = sanitizeCustomHeaders(cand.rawJson ? cand.rawJson.customHeaders : null);
+    const activeSecrets = collectAttemptSecrets(cand, sanitizedCustom);
+
+    let targetUrl;
+    let outPayload;
+    const reqHeaders = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'User-Agent': `Paragrav-Desktop-BYOK-Proxy/${PROXY_VERSION}`,
+      Accept: isStream ? 'text/event-stream' : 'application/json',
+    };
+
+    try {
+      if (proto === 'genai') {
+        const safeGenAiModel = validateGenAiModelId(actualModelId);
+        targetUrl = resolveGenAiUrl(cand.baseUrl, safeGenAiModel, isStream);
+        outPayload = applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort);
+        if (cand.apiKey) {
+          reqHeaders['x-goog-api-key'] = cand.apiKey;
+        }
+      } else if (proto === 'anthropic') {
+        targetUrl = resolveAnthropicMessagesUrl(cand.baseUrl);
+        outPayload = geminiToAnthropicRequest(innerGeminiReq, actualModelId, cand.rawJson, isStream, effectiveEffort);
+        reqHeaders['anthropic-version'] = '2023-06-01';
+        if (cand.apiKey) {
+          reqHeaders['x-api-key'] = cand.apiKey;
+          if (!isOfficialAnthropicUrl(targetUrl)) {
+            reqHeaders.Authorization = `Bearer ${cand.apiKey}`;
+          }
+        }
+      } else {
+        targetUrl = resolveOpenAiChatUrl(cand.baseUrl, cand.providerId, proto);
+        outPayload = geminiToOpenAiRequest(innerGeminiReq, actualModelId, isStream, effectiveEffort, cand.providerId);
+        if (cand.apiKey) {
+          reqHeaders.Authorization = `Bearer ${cand.apiKey}`;
+          if (cand.providerId === 'openrouter') {
+            reqHeaders['HTTP-Referer'] = 'https://paragrav.app';
+            reqHeaders['X-Title'] = 'Paragrav Desktop BYOK Proxy';
+          }
+        }
+      }
+
+      validateUpstreamUrl(targetUrl, { selfPort });
+    } catch (validationErr) {
+      return {
+        outcome: 'TERMINAL_ERROR',
+        decision: null,
+        httpStatus: 400,
+        contentType: 'application/json; charset=utf-8',
+        errorBody: JSON.stringify({
+          error: {
+            message: redactSecrets(validationErr.message || 'Invalid upstream BYOK target', activeSecrets),
+            code: 400,
+          },
+        }),
+      };
+    }
+
+    for (const [k, v] of Object.entries(sanitizedCustom)) {
+      setHeaderCaseInsensitive(reqHeaders, k, v);
+    }
+
+    const outBytes = Buffer.from(JSON.stringify(outPayload), 'utf8');
+    const approxPromptTokens = estimateApproxPromptTokens(innerGeminiReq);
+
+    try {
+      const { upstreamRes } = await openHttpRequest({
+        urlString: targetUrl,
+        method: 'POST',
+        headers: reqHeaders,
+        bodyBuf: outBytes,
+        timeoutMs: isStream ? STREAM_READ_TIMEOUT_MS : GENERATE_READ_TIMEOUT_MS,
+        signal,
+        selfPort,
+      });
+
+      const status = upstreamRes.statusCode || 502;
+      const ce = upstreamRes.headers['content-encoding'];
+      if (status < 200 || status >= 300) {
+        let rawErr = Buffer.alloc(0);
+        let errBody = '';
+        try {
+          rawErr = await readStreamToBuffer(upstreamRes, MAX_ERROR_BODY_BYTES);
+          errBody = decodeEncodedBuffer(rawErr, ce, MAX_ERROR_BODY_BYTES).toString('utf8');
+        } catch (errReadOrDecode) {
+          if (signal && signal.aborted) {
+            throw errReadOrDecode;
+          }
+          const fallbackMsg = redactSecrets(
+            errReadOrDecode && errReadOrDecode.message
+              ? errReadOrDecode.message
+              : 'Failed to decode upstream error body',
+            activeSecrets,
+          );
+          if (rawErr.length > 0 && !normalizeContentEncoding(ce)) {
+            errBody = rawErr.subarray(0, Math.min(rawErr.length, 4096)).toString('utf8');
+          } else {
+            errBody = JSON.stringify({
+              error: {
+                code: status,
+                message: `Upstream HTTP ${status} (${fallbackMsg})`,
+              },
+            });
+          }
+        }
+        const retryAfter = upstreamRes.headers['retry-after'] || '';
+        const decision = classifyHttpFailure(
+          status,
+          errBody,
+          String(retryAfter),
+          cooldownMs,
+          Date.now(),
+          activeSecrets,
+        );
+        if (decision.shouldFailover) {
+          return {
+            outcome: 'FAILOVER_RETRYABLE',
+            decision,
+            httpStatus: status,
+            contentType: 'application/json; charset=utf-8',
+            errorBody: redactSecrets(errBody, activeSecrets),
+          };
+        }
+        return {
+          outcome: 'TERMINAL_ERROR',
+          decision: null,
+          httpStatus: status,
+          contentType: 'application/json; charset=utf-8',
+          errorBody: redactSecrets(errBody, activeSecrets),
+        };
+      }
+
+      const decodedStream = createDecodedResponseStream(upstreamRes, ce, maxRequestBodyBytes);
+
+      if (isStream) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.flushHeaders?.();
+
+        const emitEvent = async (wrapperObj) => {
+          if (res.destroyed || res.writableEnded) return;
+          const ok = res.write(`data: ${JSON.stringify(wrapperObj)}\n\n`);
+          if (!ok) {
+            await waitForDrainOrClose(res);
+          }
+        };
+
+        if (proto === 'genai') {
+          await wrapGenAiSseToCloudCode(decodedStream, emitEvent);
+        } else if (proto === 'anthropic') {
+          await streamAnthropicSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
+        } else {
+          await streamOpenAiSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
+        }
+        if (!res.destroyed && !res.writableEnded) {
+          res.end();
+        }
+      } else {
+        const bodyBuf = await readStreamToBuffer(decodedStream, maxRequestBodyBytes);
+        const bodyText = bodyBuf.toString('utf8');
+        const parsed = bodyText.trim() ? JSON.parse(bodyText) : {};
+        let ccObj;
+        if (proto === 'genai') {
+          ccObj = { response: parsed };
+        } else if (proto === 'anthropic') {
+          ccObj = convertAnthropicJsonToCloudCode(parsed, approxPromptTokens);
+        } else {
+          ccObj = convertOpenAiJsonToCloudCode(parsed, approxPromptTokens);
+        }
+        writeJsonResponse(res, 200, ccObj);
+      }
+
+      return { outcome: 'SUCCEEDED', decision: null, httpStatus: 200, contentType: '', errorBody: '' };
+    } catch (err) {
+      if (signal.aborted || res.headersSent) {
+        if (res.headersSent && !res.destroyed && !res.writableEnded) {
+          res.destroy(err);
+        }
+        return { outcome: 'COMMITTED_ERROR', decision: null, httpStatus: 0, contentType: '', errorBody: '' };
+      }
+      const decision = classifyNetworkFailure(err, cooldownMs, activeSecrets);
+      return {
+        outcome: 'FAILOVER_RETRYABLE',
+        decision,
+        httpStatus: 502,
+        contentType: 'application/json; charset=utf-8',
+        errorBody: '',
+      };
+    }
+  }
+
+  async function proxyByokInference(byokModelKey, cloudCodeReq, isStream, res, signal) {
+    const parsed = parseByokModelKey(byokModelKey);
+    if (!parsed) {
+      writeHttpJsonError(res, 400, `Invalid BYOK model key: ${byokModelKey}`);
+      return;
+    }
+    const [preferredProfileId, baseModelId] = parsed;
+    if (!isValidModelId(baseModelId, { allowSlash: true })) {
+      writeHttpJsonError(res, 400, `Invalid BYOK model ID: ${baseModelId}`);
+      return;
+    }
+
+    const curState = reloadStateIfNeeded();
+    const cfg = curState.config;
+    const allSpecs = extractSpecs(cfg);
+    const activeProfileId = typeof cfg.activeProfileId === 'string' ? cfg.activeProfileId : '';
+    const autoFailover = cfg.autoFailover !== false;
+    const cooldownMs = Math.max(30, Number(cfg.failoverCooldownSeconds) || DEFAULT_COOLDOWN_SECONDS) * 1000;
+
+    const nowMs = Date.now();
+    const usable = filterUsableSpecs(allSpecs);
+    const chain = buildCandidateChain(allSpecs, activeProfileId, preferredProfileId, null, autoFailover, health, nowMs);
+
+    if (chain.length === 0) {
+      const errStatus = usable.length === 0 ? 400 : 429;
+      writeHttpJsonError(res, errStatus, buildExhaustedPoolErrorMessage(usable, health, nowMs));
+      return;
+    }
+
+    const innerGeminiReq = isPlainObject(cloudCodeReq.request) ? cloudCodeReq.request : cloudCodeReq;
+    const primary = chain[0];
+    if (
+      primary.wireProtocol === 'genai' &&
+      !isValidModelId(baseModelId, { allowSlash: false })
+    ) {
+      writeHttpJsonError(res, 400, `Invalid GenAI model ID: ${baseModelId}`);
+      return;
+    }
+    const configuredActive = allSpecs.find((s) => s.id === activeProfileId) || null;
+    const expectedPrimaryId =
+      preferredProfileId && preferredProfileId !== AUTO_PROFILE_ID ? preferredProfileId : activeProfileId;
+    const expectedPrimarySpec = allSpecs.find((s) => s.id === expectedPrimaryId) || configuredActive;
+    const requestedEffort = parseByokModelEffort(byokModelKey);
+    const requestedIsReasoning =
+      (requestedEffort !== '' && requestedEffort !== 'none') || isReasoningModelId(baseModelId);
+
+    const failureParts = [];
+    let lastReason = '';
+    let lastStatus = 502;
+
+    for (let i = 0; i < chain.length; i++) {
+      const cand = chain[i];
+      const actualModelId = resolveModelForProfile(cand, baseModelId, primary.providerId, requestedIsReasoning);
+      const candEfforts = findModelSupportedEfforts(cand, actualModelId);
+      const effectiveEffort = clampEffortForSupported(requestedEffort, candEfforts);
+
+      const attempt = await executeByokAttempt({
+        cand,
+        actualModelId,
+        effectiveEffort,
+        innerGeminiReq,
+        isStream,
+        cooldownMs,
+        res,
+        signal,
+      });
+
+      if (attempt.outcome === 'SUCCEEDED') {
+        health.recordSuccess(cand.id, Date.now());
+        if (i > 0 || (expectedPrimaryId && cand.id !== expectedPrimaryId)) {
+          const fromSpec = i > 0 ? primary : expectedPrimarySpec;
+          const reason = lastReason || 'Previous active profile exhausted/blocked';
+          health.recordSwitchEvent({
+            timestampMs: Date.now(),
+            fromId: fromSpec ? fromSpec.id : '',
+            fromName: fromSpec ? fromSpec.name : '',
+            toId: cand.id,
+            toName: cand.name,
+            reason,
+            modelUsed: actualModelId,
+          });
+          logger.info(
+            `BYOK failover: ${fromSpec ? fromSpec.name : 'previous'} -> ${cand.name} (${actualModelId}): ${reason}`,
+          );
+        }
+        return;
+      }
+
+      if (attempt.outcome === 'COMMITTED_ERROR') {
+        return;
+      }
+
+      if (attempt.outcome === 'TERMINAL_ERROR') {
+        if (!res.headersSent) {
+          const bodyBuf = Buffer.from(attempt.errorBody || '', 'utf8');
+          res.writeHead(attempt.httpStatus, {
+            'Content-Type': attempt.contentType || 'application/json; charset=utf-8',
+            'Content-Length': String(bodyBuf.length),
+          });
+          res.end(bodyBuf);
+        }
+        return;
+      }
+
+      if (attempt.decision) {
+        health.recordFailure(cand.id, attempt.decision, Date.now());
+        lastReason = attempt.decision.shortReason;
+        if (attempt.decision.category === STATUS_EXHAUSTED || attempt.decision.category === STATUS_AUTH_ERROR) {
+          logger.warn(`Profile "${cand.name}" marked ${attempt.decision.category}: ${lastReason}`);
+        }
+      } else {
+        lastReason = `HTTP ${attempt.httpStatus}`;
+      }
+      if (attempt.httpStatus > 0) lastStatus = attempt.httpStatus;
+      failureParts.push(`${cand.name}: ${lastReason}`);
+    }
+
+    if (!res.headersSent) {
+      writeHttpJsonError(res, lastStatus, `All ${chain.length} BYOK profile(s) failed: ${failureParts.join('; ')}`);
+    }
+  }
+
+  function normalizeByokModelKey(rawModel) {
+    if (typeof rawModel !== 'string') return '';
+    const m = rawModel.trim();
+    const idx = m.indexOf(BYOK_MODEL_PREFIX);
+    if (idx === 0 || (idx > 0 && m[idx - 1] === '/')) {
+      return m.slice(idx);
+    }
+    return m;
+  }
+
+  function resolveFallbackByokKeyFromConfig() {
+    const curState = reloadStateIfNeeded();
+    const cfg = curState.config;
+    if (!cfg) return '';
+    const multiMode = Boolean(cfg.multiProviderMode || cfg.activeProvider === 'multi');
+    const profiles = getUsableProfilesForHybrid(cfg, health);
+    for (const spec of profiles) {
+      if (!spec || !Array.isArray(spec.enabledModelIds) || spec.enabledModelIds.length === 0) continue;
+      const targetPid = !multiMode ? AUTO_PROFILE_ID : spec.id;
+      return makeByokModelKey(targetPid, spec.enabledModelIds[0]);
+    }
+    return '';
+  }
+
+  async function handleModelInference(req, res, subPath, plainBodyBuf, signal) {
+    let bodyStr = plainBodyBuf.toString('utf8');
+    let reqJson = {};
+    try {
+      reqJson = bodyStr.trim() ? JSON.parse(bodyStr) : {};
+    } catch {
+      reqJson = {};
+    }
+
+    let model = normalizeByokModelKey(typeof reqJson.model === 'string' ? reqJson.model : '');
+    if (
+      model === BYOK_ORCHESTRATOR_MODEL_ID ||
+      (!runtimeState.hasNativeEnabledOrchestrator && model === 'gemini-pro-orchestrator')
+    ) {
+      const fallback = runtimeState.syntheticOrchestratorFallbackModel;
+      if (fallback) {
+        model = fallback;
+        if (!model.startsWith(BYOK_MODEL_PREFIX)) {
+          reqJson.model = model;
+          bodyStr = JSON.stringify(reqJson);
+          plainBodyBuf = Buffer.from(bodyStr, 'utf8');
+        }
+      }
+    }
+
+    const placeholderSlot = parsePlaceholderSlot(model);
+    if (placeholderSlot === BYOK_ORCHESTRATOR_SLOT) {
+      model = runtimeState.syntheticOrchestratorFallbackModel || BYOK_ORCHESTRATOR_MODEL_ID;
+    } else if (placeholderSlot >= 0) {
+      const placeholderKey = resolvePlaceholderModelKey(model, reloadStateIfNeeded().slotMap);
+      if (!placeholderKey) {
+        writeHttpJsonError(
+          res,
+          400,
+          `Unknown BYOK model slot ${model}. Re-select the model in the Model Picker.`,
+        );
+        return;
+      }
+      model = placeholderKey;
+    }
+    model = normalizeByokModelKey(model);
+    if (model === BYOK_ORCHESTRATOR_MODEL_ID) {
+      const fallbackByok = resolveFallbackByokKeyFromConfig();
+      if (fallbackByok) {
+        model = fallbackByok;
+      } else {
+        writeHttpJsonError(
+          res,
+          400,
+          'Hybrid Orchestrator has no active fallback model. Refresh models or re-select a model in the Model Picker.',
+        );
+        return;
+      }
+    }
+
+    if (model.startsWith(BYOK_MODEL_PREFIX)) {
+      if (subPath.startsWith('/v1internal:countTokens')) {
+        const approxTokens = estimateApproxPromptTokens(isPlainObject(reqJson.request) ? reqJson.request : reqJson);
+        writeJsonResponse(res, 200, { totalTokens: Math.max(1, approxTokens) });
+        return;
+      }
+      const isStream = subPath.includes('streamGenerateContent');
+      await proxyByokInference(model, reqJson, isStream, res, signal);
+      return;
+    }
+
+    await forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal);
+  }
+
+  function handleHealth(res) {
+    const curState = reloadStateIfNeeded();
+    const cfg = curState.config;
+    const allSpecs = extractSpecs(cfg);
+    const usable = filterUsableSpecs(allSpecs);
+    const { entries } = buildActiveByokEntries(cfg, { ...curState.slotMap }, health, Date.now());
+    const activePort = getBoundPort();
+    const hostDisplay = host === '::1' ? '[::1]' : host;
+
+    writeJsonResponse(res, 200, {
+      ok: true,
+      service: 'agy-remote-byok-proxy',
+      version: PROXY_VERSION,
+      pid: process.pid,
+      listen: `http://${hostDisplay}:${activePort}`,
+      cloudCodeUrl: `http://${hostDisplay}:${activePort}/cloudcode`,
+      configPath: configPath ? path.resolve(configPath) : '',
+      configHash: curState.configHash || '',
+      byokEnabled: Boolean(cfg.enabled),
+      usableProfiles: usable.length,
+      totalProfiles: allSpecs.length,
+      activeProfileId: cfg.activeProfileId || '',
+      multiProviderMode: Boolean(cfg.multiProviderMode),
+      modelCount: entries.length,
+      injectedSlotCount: entries.length,
+      upstreamHosts: cloudCodeHosts.map(sanitizeUrlForDisplay),
+      health: health.toStatusJson(Date.now(), cfg.activeProfileId || ''),
+    });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = req.url || '/';
+    const abortController = new AbortController();
+    activeControllers.add(abortController);
+    const onClientAbort = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    req.on('aborted', onClientAbort);
+    res.on('close', onClientAbort);
+    res.on('error', () => {
+      abortController.abort();
+    });
+
+    try {
+      const qIdx = reqUrl.indexOf('?');
+      const pathname = qIdx >= 0 ? reqUrl.slice(0, qIdx) : reqUrl;
+
+      const sec = validateIncomingRequestSecurity(req, pathname);
+      if (!sec.ok) {
+        writeHttpJsonError(res, sec.status, sec.message);
+        return;
+      }
+
+      if (pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end();
+          return;
+        }
+        handleHealth(res);
+        return;
+      }
+
+      if (pathname !== '/cloudcode' && !pathname.startsWith('/cloudcode/')) {
+        writeHttpJsonError(res, 404, 'Not found. Use /health or /cloudcode/*');
+        return;
+      }
+
+      let subPath = reqUrl.slice('/cloudcode'.length) || '/';
+      subPath = stripProxyEpochPrefix(subPath);
+      if (!subPath) subPath = '/';
+
+      const incomingCe = req.headers['content-encoding'];
+      if (incomingCe && !isSupportedContentEncoding(incomingCe)) {
+        writeHttpJsonError(res, 415, `Unsupported Content-Encoding: ${String(incomingCe)}`);
+        return;
+      }
+
+      const rawBody = await readIncomingBody(req, maxRequestBodyBytes);
+      let plainBody;
+      try {
+        plainBody = decodeEncodedBuffer(rawBody, incomingCe, maxRequestBodyBytes);
+      } catch (decErr) {
+        if (decErr && (decErr.code === 'ERR_BUFFER_TOO_LARGE' || decErr.code === 'ERR_BODY_TOO_LARGE')) {
+          decErr.statusCode = 413;
+        } else if (decErr) {
+          decErr.statusCode = 400;
+        }
+        throw decErr;
+      }
+
+      if (subPath.startsWith('/v1internal:fetchAvailableModels')) {
+        await handleFetchAvailableModels(req, res, subPath, plainBody, abortController.signal);
+        return;
+      }
+
+      if (
+        subPath.startsWith('/v1internal:streamGenerateContent') ||
+        subPath.startsWith('/v1internal:generateContent') ||
+        subPath.startsWith('/v1internal:countTokens')
+      ) {
+        await handleModelInference(req, res, subPath, plainBody, abortController.signal);
+        return;
+      }
+
+      await forwardToGoogleUpstream(req, res, subPath, plainBody, abortController.signal);
+    } catch (err) {
+      if (abortController.signal.aborted) {
+        return;
+      }
+      const safeMsg = redactSecrets(err && err.message ? err.message : String(err));
+      if (!res.headersSent) {
+        if (err && (err.statusCode === 413 || err.code === 'ERR_BODY_TOO_LARGE')) {
+          logger.warn(`Payload too large on ${reqUrl.split('?')[0]}: ${safeMsg}`);
+          writeHttpJsonError(res, 413, `Payload too large: ${safeMsg}`, { Connection: 'close' });
+          return;
+        }
+        if (err && (err.statusCode === 400 || err.statusCode === 415 || err.code === 'ERR_INVALID_UPSTREAM_URL')) {
+          const code = err.statusCode || 400;
+          logger.warn(`Rejected request on ${reqUrl.split('?')[0]} (${code}): ${safeMsg}`);
+          writeHttpJsonError(res, code, safeMsg);
+          return;
+        }
+        logger.warn(`Proxy error on ${reqUrl.split('?')[0]}: ${safeMsg}`);
+        writeHttpJsonError(res, 502, `CloudCode proxy error: ${safeMsg}`);
+      } else if (!res.destroyed && !res.writableEnded) {
+        res.destroy(err);
+      }
+    } finally {
+      activeControllers.delete(abortController);
+    }
+  });
+
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+  server.keepAliveTimeout = 65_000;
+
+  return {
+    server,
+    host,
+    health,
+    getState: () => reloadStateIfNeeded(),
+    start() {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(requestedPort, host, () => {
+          server.removeListener('error', reject);
+          const addr = server.address();
+          const port = addr && typeof addr === 'object' ? addr.port : requestedPort;
+          const hostDisplay = host === '::1' ? '[::1]' : host;
+          resolve({
+            host,
+            port,
+            listenUrl: `http://${hostDisplay}:${port}`,
+            cloudCodeUrl: `http://${hostDisplay}:${port}/cloudcode`,
+            healthUrl: `http://${hostDisplay}:${port}/health`,
+          });
+        });
+      });
+    },
+    stop({ forceCloseDelayMs = 250 } = {}) {
+      return new Promise((resolve) => {
+        for (const ac of activeControllers) {
+          ac.abort();
+        }
+        activeControllers.clear();
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.closeIdleConnections?.();
+        const timer = setTimeout(() => {
+          server.closeAllConnections?.();
+        }, Math.max(0, Number(forceCloseDelayMs) || 0));
+        timer.unref?.();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+// ============================================================================
+// 6. Single-File CLI Runner, PID File Management & Graceful Shutdown
+// ============================================================================
+
+function checkNodeVersion() {
+  const major = Number.parseInt(String(process.versions.node || '').split('.')[0], 10);
+  if (!Number.isFinite(major) || major < 18) {
+    console.error(`Error: Node.js >= 18 is required (detected v${process.versions.node}).`);
+    process.exit(1);
+  }
+}
+
+export function parseStrictPort(rawPort) {
+  const str = String(rawPort ?? '').trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`Invalid port: ${rawPort}`);
+  }
+  const port = Number.parseInt(str, 10);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid port: ${rawPort}`);
+  }
+  return port;
+}
+
+export function parseCliArgs(argv) {
+  const flags = {};
+  const valueFlags = new Set(['port', 'host', 'config', 'upstream', 'pid-file']);
+  const boolFlags = new Set(['help', 'version']);
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') break;
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx >= 0) {
+        const key = arg.slice(2, eqIdx);
+        const val = arg.slice(eqIdx + 1);
+        if (valueFlags.has(key)) flags[key] = val;
+        else if (boolFlags.has(key)) flags[key] = val !== 'false' && val !== '0';
+        else throw new Error(`Unknown option: --${key}`);
+      } else {
+        const key = arg.slice(2);
+        if (boolFlags.has(key)) {
+          flags[key] = true;
+        } else if (valueFlags.has(key)) {
+          if (i + 1 >= argv.length) throw new Error(`Option --${key} requires a value`);
+          flags[key] = argv[++i];
+        } else {
+          throw new Error(`Unknown option: --${key}`);
+        }
+      }
+    } else if (arg === '-p') {
+      if (i + 1 >= argv.length) throw new Error('Option -p requires a value');
+      flags.port = argv[++i];
+    } else if (arg === '-c') {
+      if (i + 1 >= argv.length) throw new Error('Option -c requires a value');
+      flags.config = argv[++i];
+    } else if (arg === '-h') {
+      flags.help = true;
+    } else if (arg === '-v') {
+      flags.version = true;
+    }
+  }
+  return flags;
+}
+
+function writePidFile(pidFile) {
+  if (!pidFile) return;
+  try {
+    ensureParentDir(path.dirname(pidFile));
+    fs.writeFileSync(pidFile, `${process.pid}\n`, { encoding: 'utf8', mode: 0o600 });
+    enforcePosixMode(pidFile, 0o600);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function removeOwnPidFile(pidFile) {
+  if (!pidFile) return;
+  try {
+    if (!fs.existsSync(pidFile)) return;
+    const raw = fs.readFileSync(pidFile, 'utf8').trim();
+    if (raw === String(process.pid)) {
+      fs.unlinkSync(pidFile);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function runCli() {
+  checkNodeVersion();
+  const flags = parseCliArgs(process.argv.slice(2));
+  if (flags.version) {
+    console.log(PROXY_VERSION);
+    return;
+  }
+  if (flags.help) {
+    console.log(
+      `Paragrav Remote Desktop Loopback BYOK Proxy v${PROXY_VERSION}\n` +
+        `Usage: node byok-proxy.mjs [--port ${DEFAULT_PROXY_PORT}] [--host 127.0.0.1] [--config <path>] [--pid-file <path>] [--upstream <urls>]`,
+    );
+    return;
+  }
+
+  const rawPort =
+    flags.port !== undefined
+      ? flags.port
+      : process.env.AGY_BYOK_PROXY_PORT !== undefined
+        ? process.env.AGY_BYOK_PROXY_PORT
+        : DEFAULT_PROXY_PORT;
+  const port = parseStrictPort(rawPort);
+  const host = normalizeLoopbackHost(typeof flags.host === 'string' ? flags.host : '127.0.0.1');
+  const configPath = typeof flags.config === 'string' ? path.resolve(flags.config) : getDefaultConfigPath();
+  const pidFile =
+    typeof flags['pid-file'] === 'string'
+      ? path.resolve(flags['pid-file'])
+      : path.join(path.dirname(configPath), 'proxy.pid');
+
+  const upstreamRaw =
+    typeof flags.upstream === 'string' ? flags.upstream : process.env.AGY_CLOUDCODE_UPSTREAM || '';
+  const cloudCodeHosts = upstreamRaw
+    ? upstreamRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+
+  // Ignore SIGHUP so closing the setup PTY never terminates the detached loopback proxy.
+  try {
+    process.on('SIGHUP', () => {});
+  } catch {
+    // SIGHUP may be unsupported on Windows
+  }
+
+  const proxy = createHybridProxyServer({
+    host,
+    port,
+    configPath,
+    cloudCodeHosts,
+  });
+
+  const info = await proxy.start();
+  writePidFile(pidFile);
+  console.log(
+    JSON.stringify({
+      ok: true,
+      service: 'agy-remote-byok-proxy',
+      pid: process.pid,
+      port: info.port,
+      cloudCodeUrl: info.cloudCodeUrl,
+      healthUrl: info.healthUrl,
+    }),
+  );
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await proxy.stop();
+    } catch {
+      // ignore
+    }
+    removeOwnPidFile(pidFile);
+    process.exit(0);
+  };
+  process.on('SIGINT', () => {
+    void shutdown();
+  });
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
+  process.on('exit', () => {
+    removeOwnPidFile(pidFile);
+  });
+}
+
+const isDirectExecution =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectExecution) {
+  runCli().catch((err) => {
+    console.error(`Error: ${redactSecrets(err && err.message ? err.message : String(err))}`);
+    process.exit(1);
+  });
+}

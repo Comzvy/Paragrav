@@ -1,0 +1,4113 @@
+package com.paragrav.ai
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import android.widget.Toast
+import com.paragrav.BuildConfig
+import com.paragrav.oauth.GoogleAccountManager
+import com.paragrav.oauth.OAuthTokenStore
+import com.paragrav.ui.MainActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.ArrayList
+import java.util.Collections
+import java.util.HashMap
+import java.util.HashSet
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.regex.Pattern
+
+/**
+ * Manages AI Provider configurations, multi-profile API Keys, automatic failover,
+ * and custom model catalogs. Injects `AGY_LLM_GATEWAY_*` / `GEMINI_API_KEY` environment
+ * variables into `language_server` (the only channel `language_server` reads its gateway
+ * configuration from; it has no settings file of its own).
+ */
+object AiModelManager {
+
+    private const val TAG = "AiModelManager"
+    private const val PREFS_NAME = "agy_ai_models_prefs"
+    private const val KEY_CONFIG_JSON = "config_json_v1"
+    private const val KEY_HEALTH_JSON = "profile_health_v1"
+    private const val KEY_SLOT_MAP_JSON = "byok_slot_map_v1"
+
+    internal const val BYOK_SETUP_MODEL_ID = "byok-setup-required"
+    internal const val BYOK_ORCHESTRATOR_MODEL_ID = "gemini-pro-orchestrator-hybrid"
+    internal const val GATEWAY_TOKEN_HEADER = "X-Agy-Gateway-Token"
+    private const val MAX_GATEWAY_TOKEN_FILE_BYTES = 4096
+    internal const val BYOK_SETUP_ERROR =
+        "No API key configured yet. Open Settings -> Account -> " +
+            "AI Models & API Keys to add your API key (BYOK), or sign in with Google."
+
+    private const val MAX_STREAM_READ_BYTES = 16 * 1024 * 1024
+    private const val IO_BUF_SIZE = 8192
+    private const val SSE_READER_BUF_CHARS = 16 * 1024
+
+    private val WHITESPACE_PATTERN: Pattern = Pattern.compile("\\s+")
+    private val SSE_HEADERS_BYTES = (
+        "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Transfer-Encoding: chunked\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "Connection: close\r\n\r\n"
+        ).toByteArray(StandardCharsets.UTF_8)
+    private val SSE_DONE_BYTES = "data: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
+
+    @Volatile private var coreRunningInGatewayMode: Boolean = false
+    private val LAUNCH_USE_LOCAL_PROXY_OVERRIDE = ThreadLocal<Boolean?>()
+    private val CONFIG_LOCK = Any()
+    private val HEALTH_PREFS_LOCK = Any()
+    private val SLOT_MAP_LOCK = Any()
+    @Volatile private var healthLoaded: Boolean = false
+    @Volatile private var lastSwitchToastMs: Long = 0L
+
+    private val CAPABILITY_SYNCED_PROFILES: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val CACHED_MODEL_CAPABILITIES: ConcurrentHashMap<String, Map<String, JSONObject>> =
+        ConcurrentHashMap()
+
+    internal enum class AttemptOutcome {
+        SUCCEEDED,
+        FAILOVER_RETRYABLE,
+        TERMINAL_ERROR,
+        COMMITTED_ERROR
+    }
+
+    internal class AttemptResult(
+        @JvmField val outcome: AttemptOutcome,
+        @JvmField val decision: AiProfileHealth.FailureDecision?,
+        @JvmField val httpStatus: Int,
+        @JvmField val contentType: String,
+        @JvmField val errorBody: String
+    ) {
+        companion object {
+            @JvmStatic
+            fun success(): AttemptResult = AttemptResult(AttemptOutcome.SUCCEEDED, null, 200, "", "")
+
+            @JvmStatic
+            fun retryable(d: AiProfileHealth.FailureDecision?, status: Int, body: String): AttemptResult =
+                AttemptResult(AttemptOutcome.FAILOVER_RETRYABLE, d, status, "application/json", body)
+
+            @JvmStatic
+            fun terminal(status: Int, contentType: String, body: String): AttemptResult =
+                AttemptResult(AttemptOutcome.TERMINAL_ERROR, null, status, contentType, body)
+
+            @JvmStatic
+            fun committedError(): AttemptResult = AttemptResult(AttemptOutcome.COMMITTED_ERROR, null, 0, "", "")
+        }
+    }
+
+    private fun logWarnSafe(msg: String) {
+        try {
+            Log.w(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun logInfoSafe(msg: String) {
+        try {
+            Log.i(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun logErrorSafe(msg: String) {
+        try {
+            Log.e(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Config & Profile Health Persistence
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun getConfig(context: Context?): JSONObject {
+        synchronized(CONFIG_LOCK) {
+            val defaults = buildDefaultConfig()
+            if (context == null) {
+                return AiProfileStore.migrateAndNormalizeConfig(defaults, JSONObject())
+            }
+            val app = context.applicationContext ?: context
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_CONFIG_JSON, null)
+            if (raw.isNullOrEmpty()) {
+                return AiProfileStore.migrateAndNormalizeConfig(defaults, JSONObject())
+            }
+            return try {
+                val saved = JSONObject(raw)
+                AiProfileStore.migrateAndNormalizeConfig(defaults, saved)
+            } catch (e: Exception) {
+                logWarnSafe("Failed to parse saved AI config, using defaults: ${e.message}")
+                AiProfileStore.migrateAndNormalizeConfig(defaults, JSONObject())
+            }
+        }
+    }
+
+    @JvmStatic
+    fun getConfigJson(context: Context?): String = getConfig(context).toString()
+
+    @JvmStatic
+    fun saveConfigJson(context: Context?, jsonStr: String?): Boolean {
+        if (context == null || jsonStr.isNullOrEmpty()) {
+            return false
+        }
+        return try {
+            val appContext = context.applicationContext ?: context
+            ensureHealthLoaded(appContext)
+            synchronized(CONFIG_LOCK) {
+                val oldCfg = getConfig(appContext)
+                val oldById = HashMap<String, AiProfileStore.ProfileSpec>()
+                for (s in AiProfileStore.extractSpecs(oldCfg)) {
+                    oldById[s.id] = s
+                }
+
+                val incoming = JSONObject(jsonStr)
+                val merged = AiProfileStore.migrateAndNormalizeConfig(buildDefaultConfig(), incoming)
+
+                val health = AiProfileHealth.getInstance()
+                val newSpecs = AiProfileStore.extractSpecs(merged)
+                val newById = HashMap<String, AiProfileStore.ProfileSpec>(newSpecs.size * 2)
+                for (n in newSpecs) {
+                    newById[n.id] = n
+                    val prev = oldById[n.id]
+                    if (prev == null ||
+                        prev.apiKey != n.apiKey ||
+                        prev.baseUrl != n.baseUrl ||
+                        prev.wireProtocol != n.wireProtocol ||
+                        prev.enabled != n.enabled
+                    ) {
+                        health.clearProfile(n.id)
+                    }
+                }
+                for (oldId in oldById.keys) {
+                    if (!newById.containsKey(oldId)) {
+                        health.clearProfile(oldId)
+                    }
+                }
+
+                val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_CONFIG_JSON, merged.toString()).commit()
+                true
+            }
+        } catch (e: Exception) {
+            logErrorSafe("Failed to save AI config: ${e.message}")
+            false
+        }
+    }
+
+    @JvmStatic
+    fun ensureHealthLoaded(context: Context?) {
+        if (context == null || healthLoaded) {
+            return
+        }
+        val app = context.applicationContext ?: context
+        synchronized(HEALTH_PREFS_LOCK) {
+            if (healthLoaded) {
+                return
+            }
+            try {
+                val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_HEALTH_JSON, null)
+                val health = AiProfileHealth.getInstance()
+                if (!raw.isNullOrEmpty()) {
+                    health.loadFromPersistJson(raw, System.currentTimeMillis())
+                }
+                health.setPersistCallback(Runnable { persistHealthSnapshot(app) })
+            } catch (e: Exception) {
+                logWarnSafe("Failed to load persisted profile health: ${e.message}")
+            }
+            healthLoaded = true
+        }
+    }
+
+    private fun persistHealthSnapshot(app: Context?) {
+        if (app == null) return
+        synchronized(HEALTH_PREFS_LOCK) {
+            try {
+                val json = AiProfileHealth.getInstance().toPersistJson(System.currentTimeMillis())
+                app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_HEALTH_JSON, json)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @JvmStatic
+    fun getProfileHealthJson(context: Context?): String {
+        ensureHealthLoaded(context)
+        val cfg = getConfig(context)
+        val activeId = cfg.optString("activeProfileId", "")
+        return AiProfileHealth.getInstance()
+            .toStatusJson(System.currentTimeMillis(), activeId)
+            .toString()
+    }
+
+    @JvmStatic
+    fun resetProfileHealth(context: Context?, profileId: String?) {
+        ensureHealthLoaded(context)
+        if (profileId == null || profileId.trim().isEmpty()) {
+            AiProfileHealth.getInstance().clearAll()
+        } else {
+            AiProfileHealth.getInstance().clearProfile(profileId.trim())
+        }
+    }
+
+    /**
+     * Tests an API profile and updates [AiProfileHealth] accurately:
+     * free `GET /v1/models` clears only transient errors (preserving `STATUS_EXHAUSTED`),
+     * whereas live probes clear all errors and HTTP failures record typed cooldown/exhaustion.
+     */
+    @JvmStatic
+    fun testProfileAndFetchModels(
+        context: Context?,
+        profileId: String?,
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?
+    ): String {
+        if (context != null) {
+            ensureHealthLoaded(context)
+        }
+        val raw = fetchModelsFromProvider(providerId, baseUrl, apiKey, wireProtocol)
+        if (context == null || profileId.isNullOrEmpty()) {
+            return raw
+        }
+        try {
+            val res = JSONObject(raw)
+            val health = AiProfileHealth.getInstance()
+            val now = System.currentTimeMillis()
+            val pid = profileId.trim()
+            if (res.optBoolean("ok", false)) {
+                if (res.optBoolean("verifiedViaProbe", false)) {
+                    health.recordSuccess(pid, now)
+                } else {
+                    health.clearTransientIfNotExhausted(pid)
+                }
+            } else {
+                val status = res.optInt("status", 0)
+                if (status > 0) {
+                    val cfg = getConfig(context)
+                    val cdMs = maxOf(
+                        30L,
+                        cfg.optLong("failoverCooldownSeconds", AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong())
+                    ) * 1000L
+                    val err = res.optString("error", "")
+                    val decision = AiProfileHealth.classifyHttpFailure(status, err, null, cdMs, now)
+                    if (decision.shouldFailover) {
+                        health.recordFailure(pid, decision, now)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return raw
+    }
+
+    // -------------------------------------------------------------------------
+    // Capabilities Sync & Stable Slot Allocation
+    // -------------------------------------------------------------------------
+
+    private fun normalizeBaseUrlKey(rawBaseUrl: String?): String {
+        var s = rawBaseUrl?.trim()?.lowercase(Locale.US) ?: ""
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length - 1)
+        }
+        when {
+            s.endsWith("/chat/completions") -> s = s.substring(0, s.length - "/chat/completions".length)
+            s.endsWith("/messages") -> s = s.substring(0, s.length - "/messages".length)
+            s.endsWith("/models") -> s = s.substring(0, s.length - "/models".length)
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length - 1)
+        }
+        return s
+    }
+
+    @JvmOverloads
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun applyCapabilitiesToModelsArray(
+        profModels: JSONArray?,
+        byId: Map<String, JSONObject>?,
+        isManagedLocal: Boolean = false
+    ): Boolean {
+        if (profModels == null || byId == null) {
+            return false
+        }
+        var changed = false
+        for (i in 0 until profModels.length()) {
+            val pm = profModels.optJSONObject(i) ?: continue
+            val rawId = pm.optString("modelId", "").trim()
+            val fm = byId[rawId.lowercase(Locale.US)]
+            if (fm != null) {
+                val fe = fm.optJSONArray("supportedEfforts")
+                if (fe != null) {
+                    pm.put("supportedEfforts", JSONArray(fe.toString()))
+                    changed = true
+                } else if (!pm.has("supportedEfforts")) {
+                    pm.put("supportedEfforts", JSONArray())
+                    changed = true
+                }
+                val defEf = fm.optString("defaultEffort", "")
+                if (defEf.isNotEmpty()) {
+                    pm.put("defaultEffort", defEf)
+                }
+                if (fm.has("supportsThinking")) {
+                    pm.put("supportsThinking", fm.optBoolean("supportsThinking", false))
+                }
+                // For managedLocalLlm / local-huggingface profiles, NEVER overwrite configured
+                // maxTokens with meta.n_ctx_train from /v1/models; only trust live /props n_ctx.
+                val canUpdateCtx = !isManagedLocal || fm.optBoolean("liveServerCtx", false)
+                if (canUpdateCtx) {
+                    if (fm.optLong("maxTokens", 0L) > 0L) {
+                        pm.put("maxTokens", fm.optLong("maxTokens"))
+                    }
+                    if (fm.optLong("maxOutputTokens", 0L) > 0L) {
+                        pm.put("maxOutputTokens", fm.optLong("maxOutputTokens"))
+                    }
+                }
+            } else if (!pm.has("supportedEfforts")) {
+                pm.put("supportedEfforts", JSONArray())
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /**
+     * Synchronously ensures `supportedEfforts`/`defaultEffort` are populated from the
+     * provider's `/models` endpoint once per normalized baseUrl/protocol per process when any
+     * enabled model lacks effort metadata.
+     */
+    @JvmStatic
+    fun ensureCapabilitiesSynced(context: Context?, spec: AiProfileStore.ProfileSpec?): Boolean {
+        if (context == null || spec == null || spec.rawJson == null || spec.id.isEmpty()) {
+            return false
+        }
+        val mArr = spec.rawJson.optJSONArray("models")
+        if (mArr == null || mArr.length() == 0) {
+            return false
+        }
+        var missingMetadata = false
+        for (i in 0 until mArr.length()) {
+            val m = mArr.optJSONObject(i)
+            if (m != null && m.optBoolean("enabled", true) && !m.has("supportedEfforts")) {
+                missingMetadata = true
+                break
+            }
+        }
+        if (!missingMetadata) {
+            CAPABILITY_SYNCED_PROFILES.add(spec.id)
+            return false
+        }
+
+        val normUrl = normalizeBaseUrlKey(spec.baseUrl)
+        val proto = normalizeWireProtocol(spec.wireProtocol, spec.providerId)
+        val syncKey = if (normUrl.isEmpty()) spec.id else "$normUrl|$proto"
+
+        return try {
+            var byId = CACHED_MODEL_CAPABILITIES[syncKey]
+            if (byId == null) {
+                if (!CAPABILITY_SYNCED_PROFILES.add(syncKey)) {
+                    return false
+                }
+                val raw = fetchModelsFromProviderInternal(
+                    spec.providerId, spec.baseUrl, spec.apiKey, spec.wireProtocol, 4000, 5000
+                )
+                val res = JSONObject(raw)
+                if (!res.optBoolean("ok", false)) {
+                    return false
+                }
+                val fetched = res.optJSONArray("models")
+                if (fetched == null || fetched.length() == 0) {
+                    return false
+                }
+                val built = HashMap<String, JSONObject>(fetched.length() * 2)
+                for (i in 0 until fetched.length()) {
+                    val fm = fetched.optJSONObject(i) ?: continue
+                    val fid = fm.optString("modelId", "").trim()
+                    if (fid.isNotEmpty()) {
+                        built[fid.lowercase(Locale.US)] = fm
+                    }
+                }
+                if (built.isEmpty()) {
+                    return false
+                }
+                CACHED_MODEL_CAPABILITIES[syncKey] = built
+                byId = built
+            }
+
+            val specManagedLocal = CloudCodeHybridProxy.isManagedLocalProfile(spec)
+            val inPlaceUpdated = applyCapabilitiesToModelsArray(mArr, byId, specManagedLocal)
+
+            val appContext = context.applicationContext ?: context
+            var configChanged = false
+            synchronized(CONFIG_LOCK) {
+                val cfg = getConfig(appContext)
+                val profiles = cfg.optJSONArray("profiles")
+                if (profiles != null) {
+                    for (i in 0 until profiles.length()) {
+                        val p = profiles.optJSONObject(i) ?: continue
+                        val pid = p.optString("id", "")
+                        val pNorm = normalizeBaseUrlKey(p.optString("baseUrl", ""))
+                        if (spec.id == pid || (normUrl.isNotEmpty() && normUrl == pNorm)) {
+                            CAPABILITY_SYNCED_PROFILES.add(pid)
+                            val pmArr = p.optJSONArray("models")
+                            val pManagedLocal = CloudCodeHybridProxy.isManagedLocalProfileJson(p)
+                            if (applyCapabilitiesToModelsArray(pmArr, byId, pManagedLocal)) {
+                                configChanged = true
+                            }
+                        }
+                    }
+                }
+                if (configChanged) {
+                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    prefs.edit().putString(KEY_CONFIG_JSON, cfg.toString()).commit()
+                }
+            }
+            CAPABILITY_SYNCED_PROFILES.add(spec.id)
+            inPlaceUpdated
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Allocates a deterministic placeholder slot in `[BYOK_PLACEHOLDER_START, BYOK_PLACEHOLDER_MAX)`
+     * for a given BYOK model key, persisting across catalog refreshes so active conversations
+     * and Orchestrator prefs never shift slots.
+     */
+    @JvmStatic
+    fun allocateStableByokSlot(
+        context: Context?,
+        modelKey: String?,
+        activeKeys: Set<String>?
+    ): Int {
+        if (context == null || modelKey.isNullOrEmpty()) {
+            return AiProfileStore.BYOK_PLACEHOLDER_START
+        }
+        val app = context.applicationContext ?: context
+        synchronized(SLOT_MAP_LOCK) {
+            return try {
+                val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_SLOT_MAP_JSON, "{}")
+                val map = if (raw.isNullOrEmpty()) JSONObject() else JSONObject(raw)
+                val existing = map.optInt(modelKey, -1)
+                if (existing in AiProfileStore.BYOK_PLACEHOLDER_START until AiProfileStore.BYOK_PLACEHOLDER_MAX) {
+                    return existing
+                }
+
+                val used = HashSet<Int>()
+                val keys = map.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val slot = map.optInt(k, -1)
+                    if (slot in AiProfileStore.BYOK_PLACEHOLDER_START until AiProfileStore.BYOK_PLACEHOLDER_MAX) {
+                        used.add(slot)
+                    }
+                }
+
+                var chosen = -1
+                for (s in AiProfileStore.BYOK_PLACEHOLDER_START until AiProfileStore.BYOK_PLACEHOLDER_MAX) {
+                    if (!used.contains(s)) {
+                        chosen = s
+                        break
+                    }
+                }
+
+                // If all 150 slots were previously used, evict an inactive key first.
+                if (chosen < 0) {
+                    var victimKey: String? = null
+                    var victimSlot = -1
+                    val it = map.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        if (activeKeys == null || !activeKeys.contains(k)) {
+                            val s = map.optInt(k, -1)
+                            if (s in AiProfileStore.BYOK_PLACEHOLDER_START until AiProfileStore.BYOK_PLACEHOLDER_MAX) {
+                                victimKey = k
+                                victimSlot = s
+                                break
+                            }
+                        }
+                    }
+                    if (victimKey != null) {
+                        map.remove(victimKey)
+                        chosen = victimSlot
+                    } else {
+                        chosen = AiProfileStore.BYOK_PLACEHOLDER_START
+                    }
+                }
+
+                map.put(modelKey, chosen)
+                prefs.edit().putString(KEY_SLOT_MAP_JSON, map.toString()).apply()
+                chosen
+            } catch (_: Exception) {
+                AiProfileStore.BYOK_PLACEHOLDER_START
+            }
+        }
+    }
+
+    /**
+     * Reverse lookup of [allocateStableByokSlot]: maps a catalog placeholder enum such as
+     * `MODEL_PLACEHOLDER_M1520` back to its `agy-byok::` model key, or `null`.
+     */
+    @JvmStatic
+    fun resolveByokModelKeyForSlot(context: Context?, slot: Int): String? {
+        if (context == null || slot <= 0) {
+            return null
+        }
+        val app = context.applicationContext ?: context
+        synchronized(SLOT_MAP_LOCK) {
+            try {
+                val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_SLOT_MAP_JSON, "{}")
+                if (raw.isNullOrEmpty()) return null
+                val map = JSONObject(raw)
+                val keys = map.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (map.optInt(k, -1) == slot) {
+                        return k
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // Mode Resolution & Environment Injection
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    internal fun shouldUseHybridGoogleMode(hasOAuthToken: Boolean, pendingAddAccount: Boolean): Boolean =
+        hasOAuthToken || pendingAddAccount
+
+    @JvmStatic
+    internal fun shouldUseLocalGatewayMode(hasOAuthToken: Boolean, pendingAddAccount: Boolean): Boolean =
+        !shouldUseHybridGoogleMode(hasOAuthToken, pendingAddAccount)
+
+    @JvmStatic
+    fun isCoreRunningInGatewayMode(): Boolean = coreRunningInGatewayMode
+
+    @JvmStatic
+    internal fun shouldAdvertiseByokOrchestrator(byokEnabled: Boolean, usableProfileCount: Int): Boolean =
+        byokEnabled && usableProfileCount > 0
+
+    @JvmStatic
+    fun shouldUseLocalCloudCodeProxy(
+        hybridMode: Boolean,
+        byokEnabled: Boolean,
+        usableByokProfileCount: Int,
+        hasSwitchedAccountOverride: Boolean
+    ): Boolean = hybridMode && ((byokEnabled && usableByokProfileCount > 0) || hasSwitchedAccountOverride)
+
+    @JvmStatic
+    fun shouldUseLocalCloudCodeProxy(
+        context: Context?,
+        hasSwitchedAccountOverride: Boolean
+    ): Boolean {
+        if (context == null) return false
+        val app = context.applicationContext ?: context
+        val hybridMode = isHybridModeActive(app)
+        if (!hybridMode) return false
+        if (hasSwitchedAccountOverride) return true
+        val cfg = getConfig(app)
+        if (!cfg.optBoolean("enabled", false)) return false
+        val usable = filterUsableSpecs(AiProfileStore.extractSpecs(cfg))
+        return shouldUseLocalCloudCodeProxy(true, true, usable.size, false)
+    }
+
+    @JvmStatic
+    fun isHybridModeActive(context: Context?): Boolean {
+        if (context == null) return false
+        val app = context.applicationContext ?: context
+        return shouldUseHybridGoogleMode(
+            OAuthTokenStore.hasToken(app),
+            GoogleAccountManager.isPendingAddAccount(app)
+        )
+    }
+
+    @JvmStatic
+    fun isPureByokMode(context: Context?): Boolean =
+        !isHybridModeActive(context) && getConfig(context).optBoolean("enabled", false)
+
+    @JvmStatic
+    fun isMultiProviderMode(context: Context?): Boolean {
+        val cfg = getConfig(context)
+        return cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+    }
+
+    @JvmStatic
+    fun getUsableProfilesForHybrid(context: Context?): List<AiProfileStore.ProfileSpec> {
+        ensureHealthLoaded(context)
+        val cfg = getConfig(context)
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = filterUsableSpecs(allSpecs)
+        if (usable.isEmpty()) return usable
+        val activeId = cfg.optString("activeProfileId", "")
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+        if (!multiMode) {
+            val picked = AiProfileStore.selectFirstHealthyProfile(
+                usable, activeId, AiProfileHealth.getInstance(), System.currentTimeMillis()
+            )
+            return if (picked != null) Collections.singletonList(picked) else Collections.emptyList()
+        }
+        val active = resolveActiveSpec(usable, allSpecs, activeId)
+        val out = ArrayList<AiProfileStore.ProfileSpec>(usable.size)
+        if (active != null) {
+            out.add(active)
+        }
+        for (s in usable) {
+            if (active == null || active.id != s.id) {
+                out.add(s)
+            }
+        }
+        return out
+    }
+
+    @JvmStatic
+    fun runWithLaunchCloudCodeProxyMode(useLocalCloudCodeProxy: Boolean, action: Runnable?) {
+        if (action == null) return
+        val prev = LAUNCH_USE_LOCAL_PROXY_OVERRIDE.get()
+        LAUNCH_USE_LOCAL_PROXY_OVERRIDE.set(useLocalCloudCodeProxy)
+        try {
+            action.run()
+        } finally {
+            if (prev == null) {
+                LAUNCH_USE_LOCAL_PROXY_OVERRIDE.remove()
+            } else {
+                LAUNCH_USE_LOCAL_PROXY_OVERRIDE.set(prev)
+            }
+        }
+    }
+
+    @JvmStatic
+    internal fun getLaunchCloudCodeProxyModeOverride(): Boolean? =
+        LAUNCH_USE_LOCAL_PROXY_OVERRIDE.get()
+
+    /**
+     * Reads the per-boot gateway token published by `SystemGatewayServer` to
+     * `<filesDir>/logs/gateway.token`.
+     */
+    @JvmStatic
+    internal fun readPublishedGatewayToken(filesDir: File?): String? {
+        if (filesDir == null) return null
+        val tokenFile = File(File(filesDir, "logs"), "gateway.token")
+        if (!tokenFile.isFile) return null
+        return try {
+            FileInputStream(tokenFile).use { input ->
+                val baos = ByteArrayOutputStream(128)
+                val buf = ByteArray(128)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    baos.write(buf, 0, n)
+                    if (baos.size() > MAX_GATEWAY_TOKEN_FILE_BYTES) {
+                        return null
+                    }
+                }
+                val token = String(baos.toByteArray(), StandardCharsets.UTF_8).trim()
+                if (token.isEmpty()) null else token
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Builds the JSON object accepted by `AGY_LLM_GATEWAY_HEADERS` for the gateway token. */
+    @JvmStatic
+    internal fun buildGatewayAuthHeadersJson(token: String?): String? {
+        if (token == null) return null
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return null
+        for (i in 0 until trimmed.length) {
+            val c = trimmed[i]
+            if (c.code <= 0x20 || c.code == 0x7f) {
+                return null
+            }
+        }
+        return try {
+            JSONObject().put(GATEWAY_TOKEN_HEADER, trimmed).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Sets or removes `AGY_LLM_GATEWAY_HEADERS` depending on whether a safe token is available. */
+    @JvmStatic
+    internal fun applyGatewayAuthHeaders(env: MutableMap<String, String>?, gatewayToken: String?) {
+        if (env == null) return
+        val headers = buildGatewayAuthHeadersJson(gatewayToken)
+        if (!headers.isNullOrEmpty()) {
+            env["AGY_LLM_GATEWAY_HEADERS"] = headers
+        } else {
+            env.remove("AGY_LLM_GATEWAY_HEADERS")
+        }
+    }
+
+    /**
+     * Pure JVM-testable environment injection shared by every core launch branch.
+     * Returns the log message previously emitted inside the synchronized block.
+     */
+    @JvmStatic
+    internal fun applyEnvironmentState(
+        cfg: JSONObject?,
+        hybridMode: Boolean,
+        gwPort: Int,
+        gatewayToken: String?,
+        useLocalProxy: Boolean,
+        env: MutableMap<String, String>?
+    ): String {
+        if (env == null) return ""
+        env.remove("AGY_LLM_GATEWAY_MODELS")
+        env.remove("AGY_LLM_GATEWAY_EXTRA_MODELS")
+        env.remove("AGY_LLM_GATEWAY_TIER_PRO")
+        env.remove("AGY_LLM_GATEWAY_TIER_FLASH")
+        env.remove("AGY_LLM_GATEWAY_TIER_FLASH_LITE")
+        if (useLocalProxy) {
+            env["CLOUD_CODE_URL"] = "http://127.0.0.1:$gwPort/cloudcode"
+        } else {
+            env.remove("CLOUD_CODE_URL")
+        }
+        val enabled = cfg != null && cfg.optBoolean("enabled", false)
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = filterUsableSpecs(allSpecs)
+        return if (hybridMode) {
+            env.remove("AGY_LLM_GATEWAY_URL")
+            env.remove("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
+            env.remove("AGY_LLM_GATEWAY_API_KEY")
+            env.remove("AGY_LLM_GATEWAY_HEADERS")
+            env.remove("GEMINI_API_KEY")
+            if (useLocalProxy) {
+                "Configured Hybrid CloudCode Proxy at http://127.0.0.1:$gwPort" +
+                    "/cloudcode (BYOK coexistence=$enabled, usableProfiles=${usable.size})"
+            } else {
+                "Configured Direct Google HTTP/2 mode (bypassing local CloudCode proxy)"
+            }
+        } else if (!enabled || usable.isEmpty()) {
+            val setupUrl = "http://127.0.0.1:$gwPort/v1"
+            env["AGY_LLM_GATEWAY_URL"] = setupUrl
+            env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "openai"
+            env["AGY_LLM_GATEWAY_API_KEY"] = "agy-local-byok-setup"
+            applyGatewayAuthHeaders(env, gatewayToken)
+            env.remove("GEMINI_API_KEY")
+            "Configured No-Login BYOK Setup Gateway at $setupUrl (enabled=$enabled, usableProfiles=${usable.size})"
+        } else {
+            val activeSpec = resolveActiveSpec(usable, allSpecs, cfg!!.optString("activeProfileId", ""))
+            val autoFailover = cfg.optBoolean("autoFailover", true)
+            val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+                "multi" == cfg.optString("activeProvider", "")
+
+            if (AiProfileStore.shouldUseNativeGenAiGateway(usable, activeSpec, autoFailover, multiMode)) {
+                val localGenAiUrl = "http://127.0.0.1:$gwPort"
+                env["AGY_LLM_GATEWAY_URL"] = localGenAiUrl
+                env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "genai"
+                env["AGY_LLM_GATEWAY_API_KEY"] = "agy-local-genai-router"
+                applyGatewayAuthHeaders(env, gatewayToken)
+                if (activeSpec != null && activeSpec.apiKey.isNotEmpty()) {
+                    env["GEMINI_API_KEY"] = activeSpec.apiKey
+                } else {
+                    env.remove("GEMINI_API_KEY")
+                }
+                "Configured Native GenAI Gateway at $localGenAiUrl (active profile: ${activeSpec?.name ?: "none"})"
+            } else {
+                val localOpenAiUrl = "http://127.0.0.1:$gwPort/v1"
+                env["AGY_LLM_GATEWAY_URL"] = localOpenAiUrl
+                env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "openai"
+                env["AGY_LLM_GATEWAY_API_KEY"] = if (multiMode) "agy-local-multi-router" else "agy-local-router"
+                applyGatewayAuthHeaders(env, gatewayToken)
+                env.remove("GEMINI_API_KEY")
+                "Configured Local AI Failover Gateway at $localOpenAiUrl (profiles=${usable.size}, multi=$multiMode)"
+            }
+        }
+    }
+
+    @JvmStatic
+    fun applyEnvironment(context: Context?, env: MutableMap<String, String>?) {
+        applyEnvironmentInternal(context, env, LAUNCH_USE_LOCAL_PROXY_OVERRIDE.get())
+    }
+
+    @JvmStatic
+    fun applyEnvironment(
+        context: Context?,
+        env: MutableMap<String, String>?,
+        useLocalCloudCodeProxy: Boolean
+    ) {
+        applyEnvironmentInternal(context, env, useLocalCloudCodeProxy)
+    }
+
+    private fun applyEnvironmentInternal(
+        context: Context?,
+        env: MutableMap<String, String>?,
+        forcedUseLocalProxy: Boolean?
+    ) {
+        try {
+            val appContext = context?.applicationContext ?: context
+            ensureHealthLoaded(appContext)
+            val hybridMode = isHybridModeActive(appContext)
+            coreRunningInGatewayMode = !hybridMode
+            val resolvedUseLocalProxy: Boolean
+            synchronized(CONFIG_LOCK) {
+                val cfg = getConfig(appContext)
+                val gwPort = resolveGatewayPort(appContext)
+                val enabled = cfg.optBoolean("enabled", false)
+                val allSpecs = AiProfileStore.extractSpecs(cfg)
+                val usable = filterUsableSpecs(allSpecs)
+                val useLocalProxy = forcedUseLocalProxy ?: shouldUseLocalCloudCodeProxy(
+                    hybridMode,
+                    enabled,
+                    usable.size,
+                    CloudCodeHybridProxy.hasSwitchedAccountOverride()
+                )
+                resolvedUseLocalProxy = useLocalProxy
+                val filesDir = try {
+                    appContext?.filesDir
+                } catch (_: Throwable) {
+                    null
+                }
+                val gatewayToken = readPublishedGatewayToken(filesDir)
+                val logMessage = applyEnvironmentState(
+                    cfg, hybridMode, gwPort, gatewayToken, useLocalProxy, env
+                )
+                if (logMessage.isNotEmpty()) {
+                    logInfoSafe(logMessage)
+                }
+            }
+            // Record outside CONFIG_LOCK to preserve global lock order (CLOUD_CODE_URL_LOCK -> CONFIG_LOCK).
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(resolvedUseLocalProxy)
+        } catch (e: Exception) {
+            logWarnSafe("Failed to apply AI environment: ${e.message}")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Profile Filtering, Model Lists & Endpoint URL Resolution
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun filterUsableSpecs(allSpecs: List<AiProfileStore.ProfileSpec>?): List<AiProfileStore.ProfileSpec> {
+        val out = ArrayList<AiProfileStore.ProfileSpec>()
+        if (allSpecs != null) {
+            for (s in allSpecs) {
+                if (AiProfileStore.isUsableProfile(s)) {
+                    out.add(s)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun resolveActiveSpec(
+        usable: List<AiProfileStore.ProfileSpec>?,
+        allSpecs: List<AiProfileStore.ProfileSpec>?,
+        activeProfileId: String?
+    ): AiProfileStore.ProfileSpec? {
+        if (!usable.isNullOrEmpty()) {
+            if (!activeProfileId.isNullOrEmpty()) {
+                for (s in usable) {
+                    if (activeProfileId == s.id) return s
+                }
+            }
+            return usable[0]
+        }
+        if (!activeProfileId.isNullOrEmpty() && allSpecs != null) {
+            for (s in allSpecs) {
+                if (activeProfileId == s.id && s.enabled) return s
+            }
+        }
+        return if (!allSpecs.isNullOrEmpty()) allSpecs[0] else null
+    }
+
+    @JvmStatic
+    internal fun resolveOrchestratorModelId(
+        cfg: JSONObject?,
+        allSpecs: List<AiProfileStore.ProfileSpec>?,
+        usable: List<AiProfileStore.ProfileSpec>?
+    ): String? {
+        val activeId = cfg?.optString("activeProfileId", "") ?: ""
+        val active = resolveActiveSpec(usable, allSpecs, activeId)
+        if (active != null && active.enabledModelIds.isNotEmpty()) {
+            return active.enabledModelIds[0]
+        }
+        if (usable != null) {
+            for (s in usable) {
+                if (s.enabledModelIds.isNotEmpty()) {
+                    return s.enabledModelIds[0]
+                }
+            }
+        }
+        return null
+    }
+
+    @JvmStatic
+    internal fun extractGatewayGenAiModelFromPath(cleanPath: String?): String {
+        if (cleanPath == null) return ""
+        val idx = cleanPath.indexOf("/models/")
+        if (idx < 0) return ""
+        var rest = cleanPath.substring(idx + "/models/".length)
+        val qIdx = rest.indexOf('?')
+        if (qIdx >= 0) rest = rest.substring(0, qIdx)
+        val slashIdx = rest.indexOf('/')
+        if (slashIdx >= 0) rest = rest.substring(0, slashIdx)
+        val actionColon = findGenAiActionColon(rest)
+        if (actionColon >= 0) rest = rest.substring(0, actionColon)
+        return rest.trim()
+    }
+
+    @JvmStatic
+    internal fun rewriteGatewayGenAiModelInPath(cleanPath: String?, newModelId: String?): String? {
+        if (cleanPath == null || newModelId == null || newModelId.trim().isEmpty()) {
+            return cleanPath
+        }
+        val idx = cleanPath.indexOf("/models/")
+        if (idx < 0) return cleanPath
+        val modelStart = idx + "/models/".length
+        val qIdx = cleanPath.indexOf('?', modelStart)
+        val slashIdx = cleanPath.indexOf('/', modelStart)
+        var segmentEnd = cleanPath.length
+        if (qIdx in 0 until segmentEnd) segmentEnd = qIdx
+        if (slashIdx in 0 until segmentEnd) segmentEnd = slashIdx
+        val segment = cleanPath.substring(modelStart, segmentEnd)
+        val actionColon = findGenAiActionColon(segment)
+        val modelEnd = if (actionColon >= 0) modelStart + actionColon else segmentEnd
+        return cleanPath.substring(0, modelStart) + newModelId.trim() + cleanPath.substring(modelEnd)
+    }
+
+    private fun findGenAiActionColon(segment: String?): Int {
+        if (segment.isNullOrEmpty()) return -1
+        val lastColon = segment.lastIndexOf(':')
+        if (lastColon <= 0) return -1
+        // A trailing ':' belonging to the '::' profile separator is not an action delimiter.
+        if (segment[lastColon - 1] == ':') return -1
+        return lastColon
+    }
+
+    private fun normalizeWireProtocol(rawProtocol: String?, providerId: String?): String =
+        AiProfileStore.normalizeWireProtocol(rawProtocol, providerId)
+
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun appendProfileModels(
+        modelList: JSONArray,
+        spec: AiProfileStore.ProfileSpec?,
+        prefixWithProfileId: Boolean
+    ) {
+        val rawJson = spec?.rawJson ?: return
+        val mArr = rawJson.optJSONArray("models") ?: return
+        val isLocal = CloudCodeHybridProxy.isLocalProfile(spec)
+        val compactLocal = CloudCodeHybridProxy.shouldCompactLocalPrompt(spec)
+        for (i in 0 until mArr.length()) {
+            val m = mArr.optJSONObject(i)
+            if (m == null || !m.optBoolean("enabled", true)) continue
+            val rawId = m.optString("modelId", "").trim()
+            if (rawId.isEmpty()) continue
+            val disp = m.optString("displayName", rawId).trim()
+            val finalId = if (prefixWithProfileId) "${spec.id}::$rawId" else rawId
+            val finalDisp = if (prefixWithProfileId) "$disp [${spec.name}]" else disp
+            val realMaxTokens = m.optLong("maxTokens", if (isLocal) 8192L else 128000L)
+            val catalogMaxTokens = CloudCodeHybridProxy.resolveCatalogMaxTokens(
+                realMaxTokens, isLocal, compactLocal
+            )
+            val defaultMaxOut = if (isLocal) {
+                minOf(4096L, maxOf(512L, realMaxTokens / 2L))
+            } else {
+                16384L
+            }
+            modelList.put(
+                buildGatewayModelEntry(
+                    finalId,
+                    finalDisp,
+                    m.optBoolean("supportsThinking", false),
+                    catalogMaxTokens,
+                    capPublishedMaxOutputTokens(m.optLong("maxOutputTokens", defaultMaxOut), catalogMaxTokens)
+                )
+            )
+        }
+    }
+
+    /**
+     * `language_server` computes `MaxTokenLimit = contextWindow - 40000` and requires
+     * `MaxTokenLimit <= contextWindow - maxOutputTokens`, i.e. `maxOutputTokens <= 40000`.
+     * Every published/stored `maxOutputTokens` is therefore hard-capped at 32768 and never
+     * above the model's `maxTokens`; `<= 0` falls back to 16384.
+     */
+    @JvmStatic
+    internal fun capPublishedMaxOutputTokens(maxOutputTokens: Long, maxTokens: Long): Long {
+        val effectiveMaxTokens = if (maxTokens > 0L) maxTokens else 128000L
+        val desired = if (maxOutputTokens > 0L) maxOutputTokens else 16384L
+        return minOf(minOf(desired, effectiveMaxTokens), 32768L)
+    }
+
+    @Throws(Exception::class)
+    private fun buildGatewayModelEntry(
+        modelId: String,
+        displayName: String,
+        supportsThinking: Boolean,
+        maxTokens: Long,
+        maxOutputTokens: Long
+    ): JSONObject {
+        val entry = JSONObject()
+        entry.put("modelId", modelId)
+        entry.put("displayName", if (displayName.isEmpty()) modelId else displayName)
+        entry.put("supportsThinking", supportsThinking)
+        entry.put("maxTokens", if (maxTokens > 0L) maxTokens else 128000L)
+        entry.put("maxOutputTokens", capPublishedMaxOutputTokens(maxOutputTokens, maxTokens))
+        if (supportsThinking) {
+            entry.put("thinkingBudget", 16384L)
+        }
+        val mime = JSONObject().apply {
+            put("text/plain", true)
+            put("image/png", true)
+            put("image/jpeg", true)
+            put("image/webp", true)
+            put("application/pdf", true)
+        }
+        entry.put("supportedMimeTypes", mime)
+        return entry
+    }
+
+    @JvmStatic
+    fun resolveGatewayPort(context: Context?): Int {
+        if (context != null) {
+            try {
+                val pFile = File(context.filesDir, "logs/gateway.port")
+                if (pFile.isFile) {
+                    FileInputStream(pFile).use { fis ->
+                        val buf = ByteArray(32)
+                        val n = fis.read(buf)
+                        if (n > 0) {
+                            val parsed = String(buf, 0, n, StandardCharsets.UTF_8).trim().toInt()
+                            if (parsed > 0) return parsed
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return BuildConfig.GATEWAY_PORT
+    }
+
+    @JvmStatic
+    fun resolveModelsEndpointUrl(
+        rawBaseUrl: String?,
+        wireProtocol: String?,
+        providerId: String?
+    ): String {
+        var cleanUrl = rawBaseUrl?.trim() ?: ""
+        while (cleanUrl.endsWith("/")) {
+            cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1)
+        }
+        if (cleanUrl.endsWith("/chat/completions")) {
+            cleanUrl = cleanUrl.substring(0, cleanUrl.length - "/chat/completions".length)
+        } else if (cleanUrl.endsWith("/messages")) {
+            cleanUrl = cleanUrl.substring(0, cleanUrl.length - "/messages".length)
+        }
+        while (cleanUrl.endsWith("/")) {
+            cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1)
+        }
+        if (cleanUrl.endsWith("/models")) {
+            return cleanUrl
+        }
+        val proto = normalizeWireProtocol(wireProtocol, providerId)
+        if ("genai" == proto && !cleanUrl.endsWith("/openai")) {
+            return if (cleanUrl.endsWith("/v1beta")) {
+                "$cleanUrl/models?pageSize=100"
+            } else {
+                "$cleanUrl/v1beta/models?pageSize=100"
+            }
+        }
+        if (cleanUrl.endsWith("/v1") || cleanUrl.endsWith("/openai") ||
+            cleanUrl.endsWith("/v1beta") || cleanUrl.endsWith("/anthropic")
+        ) {
+            return "$cleanUrl/models"
+        }
+        return "$cleanUrl/v1/models"
+    }
+
+    @JvmStatic
+    fun resolveOpenAiChatUrl(
+        rawBaseUrl: String?,
+        providerId: String?,
+        wireProtocol: String?
+    ): String {
+        var baseUrl = rawBaseUrl?.trim() ?: ""
+        while (baseUrl.endsWith("/")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - 1)
+        }
+        if (baseUrl.endsWith("/chat/completions")) {
+            return baseUrl
+        }
+        if (baseUrl.endsWith("/messages")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - "/messages".length)
+        }
+        if (("gemini" == providerId || "genai" == wireProtocol) && !baseUrl.contains("/openai")) {
+            return if (baseUrl.endsWith("/v1beta")) {
+                "$baseUrl/openai/chat/completions"
+            } else {
+                "$baseUrl/v1beta/openai/chat/completions"
+            }
+        }
+        if (baseUrl.endsWith("/v1") || baseUrl.endsWith("/openai") || baseUrl.endsWith("/v1beta")) {
+            return "$baseUrl/chat/completions"
+        }
+        return "$baseUrl/v1/chat/completions"
+    }
+
+    @JvmStatic
+    fun resolveAnthropicMessagesUrl(rawBaseUrl: String?): String {
+        var baseUrl = rawBaseUrl?.trim() ?: ""
+        while (baseUrl.endsWith("/")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - 1)
+        }
+        if (baseUrl.endsWith("/messages")) {
+            return baseUrl
+        }
+        if (baseUrl.endsWith("/chat/completions")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length - "/chat/completions".length)
+        }
+        if (baseUrl.endsWith("/v1") || baseUrl.endsWith("/v1beta") || baseUrl.endsWith("/anthropic")) {
+            return "$baseUrl/messages"
+        }
+        return "$baseUrl/v1/messages"
+    }
+
+    // -------------------------------------------------------------------------
+    // Model Discovery & Endpoint Probing
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun fetchModelsFromProvider(
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?
+    ): String = fetchModelsFromProviderInternal(providerId, baseUrl, apiKey, wireProtocol, 10000, 15000)
+
+    private fun fetchModelsFromProviderInternal(
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): String {
+        val result = JSONObject()
+        var conn: HttpURLConnection? = null
+        try {
+            var cleanUrl = baseUrl?.trim() ?: ""
+            while (cleanUrl.endsWith("/")) {
+                cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1)
+            }
+            if (cleanUrl.isEmpty()) {
+                result.put("ok", false)
+                result.put("error", "Base URL cannot be empty")
+                return result.toString()
+            }
+
+            val proto = normalizeWireProtocol(wireProtocol, providerId)
+            val isGenAi = "genai" == proto && !cleanUrl.endsWith("/openai")
+            val isAnthropic = "anthropic" == proto ||
+                "anthropic".equals(providerId, ignoreCase = true) ||
+                "custom_anthropic".equals(providerId, ignoreCase = true)
+            val targetUrl = resolveModelsEndpointUrl(cleanUrl, proto, providerId)
+
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+            }
+
+            val key = apiKey?.trim() ?: ""
+            if (isGenAi) {
+                if (key.isNotEmpty()) {
+                    conn.setRequestProperty("x-goog-api-key", key)
+                }
+            } else if (isAnthropic) {
+                conn.setRequestProperty("anthropic-version", "2023-06-01")
+                if (key.isNotEmpty()) {
+                    conn.setRequestProperty("x-api-key", key)
+                    conn.setRequestProperty("Authorization", "Bearer $key")
+                }
+            } else if (key.isNotEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer $key")
+            }
+
+            val status = conn.responseCode
+            val streamIn = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = readStreamToString(streamIn)
+
+            if (status !in 200..299) {
+                if (status != 401 && status != 403) {
+                    if (isAnthropic) {
+                        val probe = probeAnthropicEndpoint(cleanUrl, key)
+                        if (probe.optBoolean("ok", false)) {
+                            return probe.toString()
+                        }
+                    } else if (!isGenAi && ("custom".equals(providerId, ignoreCase = true) || status == 404 || status == 405)) {
+                        val probe = probeOpenAiEndpoint(cleanUrl, key, providerId, proto)
+                        if (probe.optBoolean("ok", false)) {
+                            return probe.toString()
+                        }
+                    }
+                }
+                result.put("ok", false)
+                result.put("status", status)
+                result.put("error", "HTTP $status: ${formatHttpErrorPreview(body)}")
+                return result.toString()
+            }
+
+            val discovered = JSONArray()
+            val isLoopback = isLoopbackBaseUrl(cleanUrl)
+            val liveServerCtx = if (!isGenAi && !isAnthropic && isLoopback) {
+                fetchLlamaServerPropsContext(cleanUrl, key)
+            } else {
+                0L
+            }
+            val trimmedBody = body.trim()
+            if (trimmedBody.startsWith("[")) {
+                val rawArr = JSONArray(trimmedBody)
+                parseOpenAiOrAnthropicModelArray(rawArr, discovered, isAnthropic, isLoopback, liveServerCtx)
+            } else {
+                val json = JSONObject(if (trimmedBody.isEmpty()) "{}" else trimmedBody)
+                val modelsArr = json.optJSONArray("models")
+                val dataArr = json.optJSONArray("data")
+                if (json.has("models") && modelsArr != null) {
+                    // Gemini /v1beta/models format
+                    for (i in 0 until modelsArr.length()) {
+                        val item = modelsArr.optJSONObject(i) ?: continue
+                        var name = item.optString("name", item.optString("id", ""))
+                        if (name.startsWith("models/")) {
+                            name = name.substring("models/".length)
+                        }
+                        if (name.isEmpty() || isNonChatModel(name)) continue
+                        val methods = item.optJSONArray("supportedGenerationMethods")
+                        if (methods != null) {
+                            var supportsGen = false
+                            for (mIdx in 0 until methods.length()) {
+                                val method = methods.optString(mIdx, "")
+                                if ("generateContent" == method || "streamGenerateContent" == method) {
+                                    supportsGen = true
+                                    break
+                                }
+                            }
+                            if (!supportsGen) continue
+                        }
+                        val disp = item.optString("displayName", item.optString("display_name", name))
+                        val thinking = item.optBoolean("thinking", false) || isReasoningModelId(name)
+                        val mObj = JSONObject()
+                        mObj.put("modelId", name)
+                        mObj.put("displayName", disp)
+                        mObj.put("supportsThinking", thinking)
+                        mObj.put("enabled", true)
+                        val gInputLimit = item.optLong("inputTokenLimit", 1048576L)
+                        mObj.put("maxTokens", gInputLimit)
+                        mObj.put("maxOutputTokens", capPublishedMaxOutputTokens(
+                            item.optLong("outputTokenLimit", 65536L), gInputLimit
+                        ))
+                        val gEfforts = JSONArray()
+                        if (thinking) {
+                            val nLower = name.lowercase(Locale.US)
+                            if (nLower.contains("2.5") || nLower.contains("3") || nLower.contains("flash")) {
+                                gEfforts.put("none")
+                            }
+                            gEfforts.put("low")
+                            gEfforts.put("medium")
+                            gEfforts.put("high")
+                            mObj.put("defaultEffort", "medium")
+                        }
+                        mObj.put("supportedEfforts", gEfforts)
+                        discovered.put(mObj)
+                    }
+                } else if (json.has("data") && dataArr != null) {
+                    // OpenAI & Anthropic /v1/models format
+                    parseOpenAiOrAnthropicModelArray(dataArr, discovered, isAnthropic, isLoopback, liveServerCtx)
+                }
+            }
+
+            result.put("ok", true)
+            result.put("models", discovered)
+            return result.toString()
+        } catch (e: Exception) {
+            try {
+                result.put("ok", false)
+                result.put("error", e.message ?: e.toString())
+            } catch (_: Exception) {
+            }
+            return result.toString()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun extractEffortsFromModelJson(item: JSONObject?): List<String> {
+        if (item == null) return Collections.emptyList()
+        val caps = item.optJSONObject("capabilities")
+        val reasoningObj = item.optJSONObject("reasoning")
+        var src: JSONArray? = null
+        if (caps != null) {
+            src = caps.optJSONArray("efforts") ?: caps.optJSONArray("supported_efforts")
+        }
+        if (src == null && reasoningObj != null) {
+            src = reasoningObj.optJSONArray("supported_efforts") ?: reasoningObj.optJSONArray("efforts")
+        }
+        if (src == null) src = item.optJSONArray("supported_efforts")
+        if (src == null) src = item.optJSONArray("efforts")
+        if (src == null) src = item.optJSONArray("reasoning_efforts")
+        if (src == null || src.length() == 0) return Collections.emptyList()
+        val raw = ArrayList<String>(src.length())
+        for (i in 0 until src.length()) {
+            val v = src.optString(i, "").trim()
+            if (v.isNotEmpty()) raw.add(v)
+        }
+        return AiProfileStore.canonicalizeEfforts(raw)
+    }
+
+    private fun containsStringInJsonArray(arr: JSONArray?, targetLower: String?): Boolean {
+        if (arr == null || targetLower == null) return false
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim().lowercase(Locale.US)
+            if (targetLower == s) return true
+        }
+        return false
+    }
+
+    @JvmStatic
+    internal fun isLoopbackBaseUrl(baseUrl: String?): Boolean {
+        if (baseUrl == null) return false
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return false
+        val candidate = if (trimmed.contains("://")) trimmed else "http://$trimmed"
+        return try {
+            val u = URL(candidate)
+            val proto = u.protocol
+            if (!"http".equals(proto, ignoreCase = true) && !"https".equals(proto, ignoreCase = true)) {
+                return false
+            }
+            val host = u.host
+            if (host != null) {
+                val h = host.trim().lowercase(Locale.US)
+                "127.0.0.1" == h || "localhost" == h || "[::1]" == h || "::1" == h
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractOriginUrl(baseUrl: String?): String {
+        val raw = baseUrl?.trim() ?: ""
+        return try {
+            val u = URL(raw)
+            val port = u.port
+            "${u.protocol}://${u.host}${if (port >= 0) ":$port" else ""}"
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
+    @JvmStatic
+    internal fun inferLoopbackVisionModel(modelId: String?): Boolean {
+        if (modelId.isNullOrEmpty()) return false
+        val lower = modelId.lowercase(Locale.US)
+        // Tiny Gemma 3 variants (270M/1B) are text-only.
+        if (lower.contains("gemma-3-1b") || lower.contains("gemma-3-270m")) {
+            return false
+        }
+        val hasVlToken = lower == "vl" ||
+            lower.contains("-vl") ||
+            lower.contains("_vl") ||
+            lower.contains("/vl") ||
+            lower.startsWith("vl-") ||
+            lower.startsWith("vl_") ||
+            lower.contains("internvl") ||
+            lower.contains("glm-4v")
+        return hasVlToken ||
+            lower.contains("vision") ||
+            lower.contains("llava") ||
+            lower.contains("minicpm-v") ||
+            lower.contains("pixtral") ||
+            lower.contains("gemma-3") ||
+            lower.contains("gemma-4")
+    }
+
+    @JvmOverloads
+    @JvmStatic
+    internal fun fetchLlamaServerPropsContext(baseUrl: String?, apiKey: String? = null): Long {
+        if (!isLoopbackBaseUrl(baseUrl)) return 0L
+        var conn: HttpURLConnection? = null
+        return try {
+            val propsUrl = "${extractOriginUrl(baseUrl)}/props"
+            conn = (URL(propsUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2000
+                readTimeout = 3000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                if (!apiKey.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+                }
+            }
+            val status = conn.responseCode
+            if (status !in 200..299) return 0L
+            val body = readStreamToString(conn.inputStream, 1024 * 1024)
+            if (body.trim().isEmpty()) return 0L
+            val obj = JSONObject(body)
+            val dgs = obj.optJSONObject("default_generation_settings")
+            var ctx = dgs?.optLong("n_ctx", 0L) ?: 0L
+            if (ctx <= 0L) ctx = obj.optLong("n_ctx", 0L)
+            if (ctx > 0L) ctx else 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun firstPositiveLong(obj: JSONObject?, vararg keys: String): Long {
+        if (obj == null) return 0L
+        for (k in keys) {
+            val v = obj.optLong(k, 0L)
+            if (v > 0L) return v
+        }
+        return 0L
+    }
+
+    @JvmOverloads
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun parseOpenAiOrAnthropicModelArray(
+        arr: JSONArray?,
+        discovered: JSONArray,
+        isAnthropic: Boolean,
+        isLoopback: Boolean = false,
+        liveServerCtx: Long = 0L
+    ) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = item.optString("id", item.optString("modelId", "")).trim()
+            if (id.isEmpty() || isNonChatModel(id)) continue
+            var disp = item.optString(
+                "display_name",
+                item.optString("name", item.optString("displayName", id))
+            ).trim()
+            if (disp.isEmpty()) disp = id
+
+            val efforts = extractEffortsFromModelJson(item)
+            val caps = item.optJSONObject("capabilities")
+            val reasoningObj = item.optJSONObject("reasoning")
+            val supportedParams = item.optJSONArray("supported_parameters")
+
+            var apiDefault = caps?.optString("default_effort", "") ?: ""
+            if (apiDefault.isEmpty() && reasoningObj != null) {
+                apiDefault = reasoningObj.optString("default_effort", "")
+            }
+            if (apiDefault.isEmpty()) {
+                apiDefault = item.optString("default_effort", "")
+            }
+            val defEffort = AiProfileStore.pickDefaultEffort(efforts, apiDefault)
+
+            var hasNonNoneEffort = false
+            for (e in efforts) {
+                if ("none" != e) {
+                    hasNonNoneEffort = true
+                    break
+                }
+            }
+            val explicitCapNoReasoning = caps != null &&
+                caps.has("reasoning_text") &&
+                !caps.optBoolean("reasoning_text", false) &&
+                efforts.isEmpty()
+            val apiSupportsReasoning = hasNonNoneEffort ||
+                (caps != null && (caps.optBoolean("reasoning_text", false) || caps.optBoolean("reasoning", false))) ||
+                (reasoningObj != null && reasoningObj.optBoolean("mandatory", false)) ||
+                containsStringInJsonArray(supportedParams, "reasoning") ||
+                containsStringInJsonArray(supportedParams, "reasoning_effort")
+            val thinking = apiSupportsReasoning || (!explicitCapNoReasoning && isReasoningModelId(id))
+
+            val defaultCtx = if (isLoopback) {
+                8192L
+            } else if (isAnthropic || id.contains("claude")) {
+                200000L
+            } else {
+                128000L
+            }
+            var defaultOut = 16384L
+            if (id.contains("claude-sonnet-4") || id.contains("claude-3-7") || id.contains("claude-haiku-4")) {
+                defaultOut = 64000L
+            } else if (id.contains("claude-opus-4")) {
+                defaultOut = 32000L
+            } else if (id.contains("claude-3-5")) {
+                defaultOut = 8192L
+            }
+            val meta = item.optJSONObject("meta")
+            val maxTokens = when {
+                liveServerCtx > 0L -> liveServerCtx
+                item.optLong("n_ctx", 0L) > 0L -> item.optLong("n_ctx", 0L)
+                meta != null && meta.optLong("n_ctx_train", 0L) > 0L -> meta.optLong("n_ctx_train", 0L)
+                else -> firstPositiveLong(
+                    item,
+                    "context_window", "contextWindow", "max_context_window",
+                    "context_length", "max_context_length", "max_input_tokens", "maxTokens"
+                )
+            }
+            val effectiveMaxTokens = if (maxTokens > 0L) maxTokens else defaultCtx
+            val loopbackDefaultOut = minOf(4096L, maxOf(512L, effectiveMaxTokens / 2L))
+            val fallbackOut = if (isLoopback) loopbackDefaultOut else defaultOut
+            val rawMaxOut = firstPositiveLong(
+                item,
+                "max_output_tokens", "max_completion_tokens", "maxOutputTokens"
+            )
+            // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000 must fit), so hard-cap at 32768.
+            val effectiveMaxOut = minOf(minOf(if (rawMaxOut > 0L) rawMaxOut else fallbackOut, effectiveMaxTokens), 32768L)
+
+            val supportsImages = when {
+                item.has("supportsImages") -> item.optBoolean("supportsImages", false)
+                caps != null && caps.has("vision") -> caps.optBoolean("vision", false)
+                caps != null && caps.has("images") -> caps.optBoolean("images", false)
+                isLoopback -> inferLoopbackVisionModel(id)
+                else -> true
+            }
+
+            val mObj = JSONObject()
+            mObj.put("modelId", id)
+            mObj.put("displayName", disp)
+            mObj.put("supportsThinking", thinking)
+            mObj.put("supportsImages", supportsImages)
+            mObj.put("enabled", i < 15) // enable first 15 by default so catalog isn't flooded
+            mObj.put("maxTokens", effectiveMaxTokens)
+            mObj.put("maxOutputTokens", effectiveMaxOut)
+            if (liveServerCtx > 0L) {
+                mObj.put("liveServerCtx", true)
+            }
+            val effortsArr = JSONArray()
+            for (ef in efforts) {
+                effortsArr.put(ef)
+            }
+            mObj.put("supportedEfforts", effortsArr)
+            if (defEffort.isNotEmpty()) {
+                mObj.put("defaultEffort", defEffort)
+            }
+            discovered.put(mObj)
+        }
+    }
+
+    private fun isReasoningModelId(id: String?): Boolean {
+        if (id == null) return false
+        val lower = id.lowercase(Locale.US)
+        return lower.contains("o1") || lower.contains("o3") || lower.contains("o4") ||
+            lower.contains("reasoner") || lower.contains("-r1") || lower.contains("/r1") ||
+            lower.contains("qwq") || lower.contains("thinking") ||
+            lower.contains("claude-3-7") || lower.contains("claude-sonnet-4") ||
+            lower.contains("claude-opus-4") || lower.contains("claude-4") ||
+            lower.contains("gemini-2.5") || lower.contains("gemini-3") ||
+            lower.contains("grok-3-mini")
+    }
+
+    private fun probeAnthropicEndpoint(baseUrl: String, apiKey: String?): JSONObject {
+        val res = JSONObject()
+        var conn: HttpURLConnection? = null
+        try {
+            val messagesUrl = resolveAnthropicMessagesUrl(baseUrl)
+            val msgs = JSONArray().put(JSONObject().put("role", "user").put("content", "ping"))
+            val payload = JSONObject().apply {
+                put("model", "claude-sonnet-4-20250514")
+                put("max_tokens", 1)
+                put("messages", msgs)
+            }
+
+            val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+            conn = (URL(messagesUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                setRequestProperty("anthropic-version", "2023-06-01")
+                if (!apiKey.isNullOrEmpty()) {
+                    setRequestProperty("x-api-key", apiKey)
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+            }
+            conn.outputStream.use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+
+            val status = conn.responseCode
+            val streamIn = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = readStreamToString(streamIn)
+
+            val authOk = (status in 200..299) ||
+                (status == 400 && (body.contains("model") || body.contains("invalid_request_error") || body.contains("not_found")))
+            if (authOk) {
+                res.put("ok", true)
+                res.put("verifiedViaProbe", true)
+                res.put("models", buildDefaultAnthropicModelsArray())
+                return res
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
+        return res
+    }
+
+    @JvmOverloads
+    @JvmStatic
+    internal fun probeOpenAiEndpoint(
+        baseUrl: String?,
+        apiKey: String?,
+        providerId: String?,
+        wireProtocol: String?,
+        preferredModelId: String? = null
+    ): JSONObject {
+        val res = JSONObject()
+        val isLoopback = isLoopbackBaseUrl(baseUrl)
+        if (isLoopback) {
+            val origin = extractOriginUrl(baseUrl)
+            val healthPaths = arrayOf("/health", "/props")
+            for (path in healthPaths) {
+                var hConn: HttpURLConnection? = null
+                try {
+                    hConn = (URL(origin + path).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                        if (!apiKey.isNullOrBlank()) {
+                            setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+                        }
+                    }
+                    if (hConn.responseCode == 200) {
+                        try {
+                            hConn.inputStream?.close()
+                        } catch (_: Exception) {
+                        }
+                        res.put("ok", true)
+                        res.put("verifiedViaProbe", true)
+                        res.put("models", JSONArray())
+                        return res
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    hConn?.disconnect()
+                }
+            }
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val chatUrl = resolveOpenAiChatUrl(baseUrl, providerId, wireProtocol)
+            val probeModel = if (!preferredModelId.isNullOrBlank()) preferredModelId.trim() else "gpt-4o-mini"
+            val msgs = JSONArray().put(JSONObject().put("role", "user").put("content", "ping"))
+            val payload = JSONObject().apply {
+                put("model", probeModel)
+                put("max_tokens", 1)
+                put("messages", msgs)
+            }
+
+            val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+            conn = (URL(chatUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = if (isLoopback) 30000 else 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                if (!apiKey.isNullOrEmpty()) {
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+            }
+            conn.outputStream.use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+
+            val status = conn.responseCode
+            val streamIn = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = readStreamToString(streamIn)
+
+            val authOk = (status in 200..299) ||
+                (status == 400 && (body.contains("model") || body.contains("error"))) ||
+                (status == 404 && body.contains("model"))
+            if (authOk) {
+                res.put("ok", true)
+                res.put("verifiedViaProbe", true)
+                res.put("models", JSONArray())
+                return res
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
+        return res
+    }
+
+    private fun formatHttpErrorPreview(body: String?): String {
+        if (body == null || body.trim().isEmpty()) {
+            return "(empty error response)"
+        }
+        try {
+            val errJson = JSONObject(body)
+            val errObj = errJson.optJSONObject("error")
+            if (errObj != null) {
+                val msg = errObj.optString("message", "")
+                val type = errObj.optString("type", "")
+                if (msg.isNotEmpty()) {
+                    return if (type.isNotEmpty()) "$type: $msg" else msg
+                }
+            }
+            val topMsg = errJson.optString("message", errJson.optString("detail", ""))
+            if (topMsg.isNotEmpty()) {
+                return topMsg
+            }
+        } catch (_: Exception) {
+        }
+        val clean = WHITESPACE_PATTERN.matcher(body.trim()).replaceAll(" ")
+        return if (clean.length > 420) "${clean.substring(0, 420)}..." else clean
+    }
+
+    @JvmStatic
+    fun buildExhaustedPoolErrorMessage(
+        usable: List<AiProfileStore.ProfileSpec>?,
+        health: AiProfileHealth?,
+        nowMs: Long
+    ): String {
+        if (usable.isNullOrEmpty()) {
+            return BYOK_SETUP_ERROR
+        }
+        val ids = ArrayList<String>(usable.size)
+        for (s in usable) {
+            ids.add(s.id)
+        }
+        val earliestResetMs = health?.getEarliestHardBlockResetMs(ids, nowMs) ?: 0L
+        return if (earliestResetMs > 0L) {
+            "All ${usable.size} enabled API key profile(s) are exhausted or invalid " +
+                "(next reset in ${formatDurationHuman(earliestResetMs)}). " +
+                "Add a new key or reset status in AI Models & API Keys."
+        } else {
+            "All ${usable.size} enabled API key profile(s) are exhausted or invalid. " +
+                "Add a new key or reset status in AI Models & API Keys."
+        }
+    }
+
+    @JvmStatic
+    fun formatDurationHuman(ms: Long): String {
+        if (ms <= 0L) return "now"
+        val totalSec = maxOf(1L, (ms + 999L) / 1000L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        if (hours > 0L) {
+            return if (mins > 0L) "${hours}h ${mins}m" else "${hours}h"
+        }
+        if (mins > 0L) {
+            return if (secs > 0L) "${mins}m ${secs}s" else "${mins}m"
+        }
+        return "${secs}s"
+    }
+
+    // -------------------------------------------------------------------------
+    // Local Failover Routers (OpenAI / Anthropic / Native GenAI)
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun proxyChatCompletions(context: Context?, requestBody: String, clientOut: OutputStream) {
+        val trackedOut = CloudCodeHybridProxy.CommitTrackingOutputStream(clientOut)
+        try {
+            ensureHealthLoaded(context)
+            val baseReq = JSONObject(requestBody)
+            val requestedModel = baseReq.optString("model", "")
+            val cfg = getConfig(context)
+
+            val allSpecs = AiProfileStore.extractSpecs(cfg)
+            if (!cfg.optBoolean("enabled", false) || BYOK_SETUP_MODEL_ID == requestedModel || allSpecs.isEmpty()) {
+                writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                return
+            }
+
+            var preferredProfileId: String? = null
+            var preferredProviderId: String? = null
+            var baseModelId = requestedModel
+
+            // BYOK-only Hybrid Orchestrator: route the synthetic orchestrator model to a real key.
+            if (BYOK_ORCHESTRATOR_MODEL_ID == baseModelId) {
+                val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(allSpecs))
+                if (!orchModelId.isNullOrEmpty()) {
+                    baseModelId = orchModelId
+                } else {
+                    writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                    return
+                }
+            }
+
+            if (requestedModel.contains("::")) {
+                val idx = requestedModel.indexOf("::")
+                val prefix = requestedModel.substring(0, idx)
+                baseModelId = requestedModel.substring(idx + 2)
+                if (findSpecById(allSpecs, prefix) != null) {
+                    preferredProfileId = prefix
+                } else {
+                    preferredProviderId = prefix
+                }
+            }
+
+            val activeProfileId = cfg.optString("activeProfileId", "")
+            val autoFailover = cfg.optBoolean("autoFailover", true)
+            val cooldownMs = maxOf(
+                30L,
+                cfg.optLong("failoverCooldownSeconds", AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong())
+            ) * 1000L
+
+            val health = AiProfileHealth.getInstance()
+            val nowMs = System.currentTimeMillis()
+            val explicitLocalHf = CloudCodeHybridProxy.LOCAL_HF_PROFILE_ID == preferredProfileId
+            val usable = filterUsableSpecs(allSpecs)
+            val chain = if (explicitLocalHf) {
+                val localSpec = findSpecById(allSpecs, CloudCodeHybridProxy.LOCAL_HF_PROFILE_ID)
+                if (localSpec != null && localSpec.enabled) {
+                    Collections.singletonList(localSpec)
+                } else {
+                    Collections.emptyList()
+                }
+            } else {
+                AiProfileStore.buildCandidateChain(
+                    allSpecs, activeProfileId, preferredProfileId, preferredProviderId,
+                    autoFailover, health, nowMs
+                )
+            }
+
+            if (chain.isEmpty()) {
+                val errStatus = if (usable.isEmpty()) 400 else 429
+                writeHttpJsonError(trackedOut, errStatus, buildExhaustedPoolErrorMessage(usable, health, nowMs))
+                return
+            }
+
+            sanitizeOpenAiMessages(baseReq)
+            val primary = chain[0]
+            val configuredActive = findSpecById(allSpecs, activeProfileId)
+            val originProviderId = preferredProviderId ?: primary.providerId
+            val requestedIsReasoning = AiProfileStore.isReasoningModelId(baseModelId)
+
+            // Only serialize baseReq once when there are multiple failover candidates;
+            // on the common single-candidate path, mutate baseReq in place to avoid a 2x copy.
+            val baseReqSerialized = if (chain.size > 1) baseReq.toString() else null
+
+            val failureSummary = StringBuilder()
+            var lastReason = ""
+            var lastStatus = 502
+
+            for (i in chain.indices) {
+                val cand = chain[i]
+                val attemptReq = if (baseReqSerialized != null) JSONObject(baseReqSerialized) else baseReq
+                val actualModelId = AiProfileStore.resolveModelForProfile(
+                    cand, baseModelId, originProviderId, requestedIsReasoning
+                )
+                attemptReq.put("model", actualModelId)
+
+                val res = if ("anthropic" == cand.wireProtocol) {
+                    attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
+                } else {
+                    attemptOpenAiChat(context, cand, attemptReq, cooldownMs, trackedOut)
+                }
+
+                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                    health.recordSuccess(cand.id, System.currentTimeMillis())
+                    if (!explicitLocalHf && (i > 0 || cand.id != activeProfileId)) {
+                        val fromSpec = if (i > 0) primary else configuredActive
+                        val reason = if (lastReason.isNotEmpty()) {
+                            lastReason
+                        } else {
+                            "Previous active profile exhausted/blocked"
+                        }
+                        promoteActiveProfileOnFailover(context, fromSpec, cand, reason, actualModelId)
+                    }
+                    return
+                }
+                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) {
+                    return
+                }
+                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                    if (!trackedOut.isCommitted()) {
+                        writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                    }
+                    return
+                }
+
+                // FAILOVER_RETRYABLE
+                if (res.decision != null) {
+                    health.recordFailure(cand.id, res.decision, System.currentTimeMillis())
+                    lastReason = res.decision.shortReason ?: "HTTP ${res.httpStatus}"
+                } else {
+                    lastReason = "HTTP ${res.httpStatus}"
+                }
+                if (res.httpStatus > 0) lastStatus = res.httpStatus
+                if (failureSummary.isNotEmpty()) failureSummary.append("; ")
+                failureSummary.append(cand.name).append(": ").append(lastReason)
+                logWarnSafe("BYOK profile '${cand.name}' failed ($lastReason), trying next...")
+            }
+
+            if (!trackedOut.isCommitted()) {
+                writeHttpJsonError(
+                    trackedOut,
+                    lastStatus,
+                    "All ${chain.size} BYOK profile(s) failed: $failureSummary"
+                )
+            }
+        } catch (e: Exception) {
+            logWarnSafe("proxyChatCompletions error: ${e.message}")
+            if (!trackedOut.isCommitted()) {
+                try {
+                    writeHttpJsonError(trackedOut, 502, "Gateway proxy error: ${e.message}")
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    @JvmStatic
+    internal fun attemptOpenAiChat(
+        cand: AiProfileStore.ProfileSpec,
+        reqJson: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult = attemptOpenAiChat(null, cand, reqJson, cooldownMs, clientOut)
+
+    @JvmStatic
+    internal fun attemptOpenAiChat(
+        app: Context?,
+        cand: AiProfileStore.ProfileSpec,
+        reqJson: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        val isManagedLocal = CloudCodeHybridProxy.isManagedLocalProfile(cand)
+        val isLocalProfile = CloudCodeHybridProxy.isLocalProfile(cand)
+        val compactLocal = CloudCodeHybridProxy.shouldCompactLocalPrompt(cand)
+        val activeLoader = if (isManagedLocal) CloudCodeHybridProxy.getLocalModelLoader() else null
+        var requestGuardActive = false
+        try {
+            val actualModelId = reqJson.optString("model", "")
+            if (activeLoader != null) {
+                activeLoader.beginRequest()
+                requestGuardActive = true
+                if (!activeLoader.ensureLoaded(app, actualModelId, 90000)) {
+                    val errBody = CloudCodeHybridProxy.buildLoaderFailureErrorJson(actualModelId)
+                    return AttemptResult.retryable(
+                        AiProfileHealth.classifyHttpFailure(503, errBody, null, cooldownMs),
+                        503,
+                        errBody
+                    )
+                }
+            }
+            if (!CloudCodeHybridProxy.resolveModelSupportsImages(cand, actualModelId)) {
+                GeminiWireTranslator.stripUnsupportedMediaForTextOnlyModel(reqJson)
+            }
+            val liveLocalCtx = if (isLocalProfile) {
+                CloudCodeHybridProxy.resolveLiveLocalContextTokens(app, cand, actualModelId, activeLoader)
+            } else {
+                0
+            }
+            CloudCodeHybridProxy.clampLocalMaxTokens(reqJson, cand, actualModelId, liveLocalCtx)
+            if (compactLocal) {
+                GeminiWireTranslator.compactOpenAiRequestForLocal(
+                    reqJson,
+                    CloudCodeHybridProxy.resolveMaxLocalTools(cand),
+                    if (liveLocalCtx > 0) liveLocalCtx else 8192
+                )
+            }
+            val targetEndpoint = resolveOpenAiChatUrl(cand.baseUrl, cand.providerId, cand.wireProtocol)
+            val isStream = reqJson.optBoolean("stream", false)
+
+            val maxAttempts = if (isLocalProfile) 2 else 1
+            var currentCtxBudget = if (liveLocalCtx > 0) liveLocalCtx else 8192
+            var finalStatus = 200
+            var finalContentType = "application/json; charset=utf-8"
+            for (localAttempt in 0 until maxAttempts) {
+                val outBytes = reqJson.toString().toByteArray(StandardCharsets.UTF_8)
+
+                val c = URL(targetEndpoint).openConnection() as HttpURLConnection
+                conn = c
+                CloudCodeHybridProxy.applyKeepAliveSslFactory(c)
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(outBytes.size)
+                c.connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                c.readTimeout = if (isStream) {
+                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                } else {
+                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                }
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+
+                if (cand.apiKey.isNotEmpty()) {
+                    if ("anthropic" == cand.providerId || "custom_anthropic" == cand.providerId) {
+                        c.setRequestProperty("x-api-key", cand.apiKey)
+                        c.setRequestProperty("anthropic-version", "2023-06-01")
+                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    } else if ("openrouter" == cand.providerId) {
+                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                        c.setRequestProperty("HTTP-Referer", "https://paragrav.app")
+                        c.setRequestProperty("X-Title", "Paragrav Android")
+                    } else {
+                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    }
+                }
+
+                cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(c, it) }
+
+                c.outputStream.use { os ->
+                    os.write(outBytes)
+                    os.flush()
+                }
+
+                val status = c.responseCode
+                var contentType = c.contentType
+                if (contentType.isNullOrEmpty()) {
+                    contentType = "application/json; charset=utf-8"
+                }
+                if (status !in 200..299) {
+                    val errBody = readStreamToString(c.errorStream, 65536)
+                    if (status == 400 && isLocalProfile && localAttempt == 0) {
+                        val overflow = CloudCodeHybridProxy.parseContextOverflowError(status, errBody)
+                        if (overflow != null) {
+                            c.disconnect()
+                            conn = null
+                            val retryCtx = CloudCodeHybridProxy.computeTighterRetryContextBudget(
+                                overflow, currentCtxBudget
+                            )
+                            currentCtxBudget = retryCtx
+                            logWarnSafe(
+                                "Local OpenAI chat context overflow (n_ctx=${overflow.nCtx}" +
+                                    ", n_prompt=${overflow.nPromptTokens}); retrying once with tightened budget=$retryCtx"
+                            )
+                            CloudCodeHybridProxy.clampLocalMaxTokens(reqJson, cand, actualModelId, retryCtx)
+                            GeminiWireTranslator.compactOpenAiRequestForLocal(
+                                reqJson,
+                                CloudCodeHybridProxy.resolveMaxLocalTools(cand),
+                                retryCtx
+                            )
+                            continue
+                        }
+                    }
+                    val retryAfter = c.getHeaderField("Retry-After")
+                    val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                    if (decision.shouldFailover && !isManagedLocal) {
+                        return AttemptResult.retryable(decision, status, errBody)
+                    }
+                    return AttemptResult.terminal(status, contentType, errBody)
+                }
+                finalStatus = status
+                finalContentType = contentType
+                break
+            }
+
+            val activeConn = conn!!
+            activeConn.inputStream.use { streamIn ->
+                CloudCodeHybridProxy.writeChunkedStreamResponse(
+                    finalStatus, finalContentType, activeConn.contentEncoding, streamIn, clientOut
+                )
+            }
+            return AttemptResult.success()
+        } catch (err: OutOfMemoryError) {
+            return handleOpenAiAttemptCriticalError(clientOut, err)
+        } catch (err: StackOverflowError) {
+            return handleOpenAiAttemptCriticalError(clientOut, err)
+        } catch (e: Exception) {
+            if (clientOut.isCommitted()) {
+                return AttemptResult.committedError()
+            }
+            val decision = AiProfileHealth.classifyNetworkFailure(e, cooldownMs)
+            return AttemptResult.retryable(decision, 502, "")
+        } finally {
+            conn?.disconnect()
+            if (requestGuardActive && activeLoader != null) {
+                try {
+                    activeLoader.endRequest()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun handleOpenAiAttemptCriticalError(
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream,
+        err: Throwable
+    ): AttemptResult {
+        logWarnSafe("attemptOpenAiChat critical error: ${err.javaClass.simpleName}: ${err.message}")
+        if (clientOut.isCommitted()) {
+            return AttemptResult.committedError()
+        }
+        return AttemptResult.terminal(
+            503,
+            "application/json; charset=utf-8",
+            "{\"error\":{\"message\":\"Gateway resource limit exceeded (${err.javaClass.simpleName})\",\"code\":503}}"
+        )
+    }
+
+    @JvmStatic
+    fun proxyNativeAnthropicMessages(context: Context?, requestBody: String, clientOut: OutputStream) {
+        val trackedOut = CloudCodeHybridProxy.CommitTrackingOutputStream(clientOut)
+        try {
+            ensureHealthLoaded(context)
+            val baseReq = JSONObject(requestBody)
+            val cfg = getConfig(context)
+            if (!cfg.optBoolean("enabled", false)) {
+                writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                return
+            }
+            val allSpecs = AiProfileStore.extractSpecs(cfg)
+            val anthSpecs = ArrayList<AiProfileStore.ProfileSpec>()
+            for (s in allSpecs) {
+                if ("anthropic" == s.wireProtocol) {
+                    anthSpecs.add(s)
+                }
+            }
+            val activeProfileId = cfg.optString("activeProfileId", "")
+            val autoFailover = cfg.optBoolean("autoFailover", true)
+            val cooldownMs = maxOf(
+                30L,
+                cfg.optLong("failoverCooldownSeconds", AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong())
+            ) * 1000L
+
+            val requestedModel = baseReq.optString("model", "")
+            var baseModelId = requestedModel
+            var preferredProfileId: String? = null
+            var preferredProviderId: String? = null
+            if (BYOK_ORCHESTRATOR_MODEL_ID == baseModelId) {
+                val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(anthSpecs))
+                if (!orchModelId.isNullOrEmpty()) {
+                    baseModelId = orchModelId
+                } else {
+                    writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                    return
+                }
+            }
+            if (requestedModel.contains("::")) {
+                val idx = requestedModel.indexOf("::")
+                val prefix = requestedModel.substring(0, idx)
+                baseModelId = requestedModel.substring(idx + 2)
+                if (findSpecById(allSpecs, prefix) != null) {
+                    preferredProfileId = prefix
+                } else {
+                    preferredProviderId = prefix
+                }
+            }
+
+            val health = AiProfileHealth.getInstance()
+            val nowMs = System.currentTimeMillis()
+            val anthUsable = filterUsableSpecs(anthSpecs)
+            val chain = AiProfileStore.buildCandidateChain(
+                anthSpecs,
+                activeProfileId,
+                preferredProfileId,
+                preferredProviderId ?: "anthropic",
+                autoFailover,
+                health,
+                nowMs
+            )
+
+            if (chain.isEmpty()) {
+                val errStatus = if (anthUsable.isEmpty()) 400 else 429
+                writeHttpJsonError(
+                    trackedOut,
+                    errStatus,
+                    if (anthUsable.isEmpty()) "No Anthropic profile configured"
+                    else buildExhaustedPoolErrorMessage(anthUsable, health, nowMs)
+                )
+                return
+            }
+
+            val primary = chain[0]
+            val configuredActive = findSpecById(anthSpecs, activeProfileId)
+            val originProviderId = preferredProviderId ?: primary.providerId
+            val isReasoning = AiProfileStore.isReasoningModelId(baseModelId)
+            val baseReqSerialized = if (chain.size > 1) baseReq.toString() else null
+
+            val failureSummary = StringBuilder()
+            var lastReason = ""
+            var lastStatus = 502
+
+            for (i in chain.indices) {
+                val cand = chain[i]
+                val attemptReq = if (baseReqSerialized != null) JSONObject(baseReqSerialized) else baseReq
+                val targetModel = AiProfileStore.resolveModelForProfile(
+                    cand, baseModelId, originProviderId, isReasoning
+                )
+                if (targetModel.isNotEmpty()) {
+                    attemptReq.put("model", targetModel)
+                }
+
+                val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
+                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                    health.recordSuccess(cand.id, System.currentTimeMillis())
+                    if (i > 0 || cand.id != activeProfileId) {
+                        val fromSpec = if (i > 0) primary else configuredActive
+                        val reason = if (lastReason.isNotEmpty()) {
+                            lastReason
+                        } else {
+                            "Previous active profile exhausted/blocked"
+                        }
+                        promoteActiveProfileOnFailover(context, fromSpec, cand, reason, targetModel)
+                    }
+                    return
+                }
+                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
+                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                    if (!trackedOut.isCommitted()) {
+                        writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                    }
+                    return
+                }
+                if (res.decision != null) {
+                    health.recordFailure(cand.id, res.decision, System.currentTimeMillis())
+                    lastReason = res.decision.shortReason ?: "HTTP ${res.httpStatus}"
+                } else {
+                    lastReason = "HTTP ${res.httpStatus}"
+                }
+                if (res.httpStatus > 0) lastStatus = res.httpStatus
+                if (failureSummary.isNotEmpty()) failureSummary.append("; ")
+                failureSummary.append(cand.name).append(": ").append(lastReason)
+            }
+
+            if (!trackedOut.isCommitted()) {
+                writeHttpJsonError(trackedOut, lastStatus, "All Anthropic profile(s) failed: $failureSummary")
+            }
+        } catch (e: Exception) {
+            if (!trackedOut.isCommitted()) {
+                try {
+                    writeHttpJsonError(trackedOut, 502, "Anthropic proxy error: ${e.message}")
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun attemptNativeAnthropic(
+        cand: AiProfileStore.ProfileSpec,
+        reqJson: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            val baseUrl = if (cand.baseUrl.isEmpty()) "https://api.anthropic.com/v1" else cand.baseUrl
+            val targetEndpoint = resolveAnthropicMessagesUrl(baseUrl)
+            val outBytes = reqJson.toString().toByteArray(StandardCharsets.UTF_8)
+            val isStream = reqJson.optBoolean("stream", false)
+
+            conn = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                readTimeout = if (isStream) {
+                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                } else {
+                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                }
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                setRequestProperty("anthropic-version", "2023-06-01")
+                setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                if (cand.apiKey.isNotEmpty()) {
+                    setRequestProperty("x-api-key", cand.apiKey)
+                    setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                }
+            }
+            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
+
+            conn.outputStream.use { os ->
+                os.write(outBytes)
+                os.flush()
+            }
+            val status = conn.responseCode
+            var contentType = conn.contentType
+            if (contentType.isNullOrEmpty()) {
+                contentType = "application/json; charset=utf-8"
+            }
+
+            if (status !in 200..299) {
+                val errBody = readStreamToString(conn.errorStream)
+                val retryAfter = conn.getHeaderField("Retry-After")
+                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                if (decision.shouldFailover) {
+                    return AttemptResult.retryable(decision, status, errBody)
+                }
+                return AttemptResult.terminal(status, contentType, errBody)
+            }
+
+            conn.inputStream.use { streamIn ->
+                CloudCodeHybridProxy.writeChunkedStreamResponse(
+                    status, contentType, conn.contentEncoding, streamIn, clientOut
+                )
+            }
+            AttemptResult.success()
+        } catch (e: Exception) {
+            if (clientOut.isCommitted()) {
+                AttemptResult.committedError()
+            } else {
+                AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    @JvmStatic
+    fun proxyNativeGenAi(
+        context: Context?,
+        requestPath: String?,
+        requestBody: String?,
+        clientOut: OutputStream
+    ) {
+        val trackedOut = CloudCodeHybridProxy.CommitTrackingOutputStream(clientOut)
+        try {
+            ensureHealthLoaded(context)
+            val cfg = getConfig(context)
+            if (!cfg.optBoolean("enabled", false)) {
+                writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                return
+            }
+            val allSpecs = AiProfileStore.extractSpecs(cfg)
+            val genAiSpecs = ArrayList<AiProfileStore.ProfileSpec>()
+            for (s in allSpecs) {
+                if ("genai" == s.wireProtocol) {
+                    genAiSpecs.add(s)
+                }
+            }
+
+            val activeProfileId = cfg.optString("activeProfileId", "")
+            val autoFailover = cfg.optBoolean("autoFailover", true)
+            val cooldownMs = maxOf(
+                30L,
+                cfg.optLong("failoverCooldownSeconds", AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong())
+            ) * 1000L
+
+            val cleanPath = AiProfileStore.stripGenAiKeyQueryParam(requestPath)
+            val rawRequestedModel = extractGatewayGenAiModelFromPath(cleanPath)
+            var requestedModel = rawRequestedModel
+            var preferredProfileId: String? = null
+            var preferredProviderId: String? = null
+            if (rawRequestedModel.contains("::")) {
+                val idx = rawRequestedModel.indexOf("::")
+                val prefix = rawRequestedModel.substring(0, idx)
+                requestedModel = rawRequestedModel.substring(idx + 2)
+                if (findSpecById(genAiSpecs, prefix) != null || findSpecById(allSpecs, prefix) != null) {
+                    preferredProfileId = prefix
+                } else {
+                    preferredProviderId = prefix
+                }
+            }
+            if (BYOK_ORCHESTRATOR_MODEL_ID == requestedModel) {
+                val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(genAiSpecs))
+                if (!orchModelId.isNullOrEmpty()) {
+                    requestedModel = orchModelId
+                } else {
+                    writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                    return
+                }
+            }
+
+            val health = AiProfileHealth.getInstance()
+            val nowMs = System.currentTimeMillis()
+            val genAiUsable = filterUsableSpecs(genAiSpecs)
+            val chain = AiProfileStore.buildCandidateChain(
+                genAiSpecs, activeProfileId, preferredProfileId, preferredProviderId,
+                autoFailover, health, nowMs
+            )
+
+            if (chain.isEmpty()) {
+                val errStatus = if (genAiUsable.isEmpty()) 400 else 429
+                writeHttpJsonError(
+                    trackedOut,
+                    errStatus,
+                    if (genAiUsable.isEmpty()) "No Gemini (GenAI) profile configured"
+                    else buildExhaustedPoolErrorMessage(genAiUsable, health, nowMs)
+                )
+                return
+            }
+
+            val isReasoning = AiProfileStore.isReasoningModelId(requestedModel)
+            val primary = chain[0]
+            val configuredActive = findSpecById(genAiSpecs, activeProfileId)
+
+            val failureSummary = StringBuilder()
+            var lastReason = ""
+            var lastStatus = 502
+
+            for (i in chain.indices) {
+                val cand = chain[i]
+                var targetModel = requestedModel
+                var candPath = cleanPath
+                if (requestedModel.isNotEmpty()) {
+                    targetModel = AiProfileStore.resolveModelForProfile(
+                        cand, requestedModel, primary.providerId, isReasoning
+                    )
+                    candPath = rewriteGatewayGenAiModelInPath(cleanPath, targetModel) ?: cleanPath
+                }
+
+                val res = attemptNativeGenAi(cand, candPath, requestBody, cooldownMs, trackedOut)
+                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                    health.recordSuccess(cand.id, System.currentTimeMillis())
+                    if (i > 0 || cand.id != activeProfileId) {
+                        val fromSpec = if (i > 0) primary else configuredActive
+                        val reason = if (lastReason.isNotEmpty()) {
+                            lastReason
+                        } else {
+                            "Previous active profile exhausted/blocked"
+                        }
+                        promoteActiveProfileOnFailover(context, fromSpec, cand, reason, targetModel)
+                    }
+                    return
+                }
+                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
+                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                    if (!trackedOut.isCommitted()) {
+                        writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                    }
+                    return
+                }
+                if (res.decision != null) {
+                    health.recordFailure(cand.id, res.decision, System.currentTimeMillis())
+                    lastReason = res.decision.shortReason ?: "HTTP ${res.httpStatus}"
+                } else {
+                    lastReason = "HTTP ${res.httpStatus}"
+                }
+                if (res.httpStatus > 0) lastStatus = res.httpStatus
+                if (failureSummary.isNotEmpty()) failureSummary.append("; ")
+                failureSummary.append(cand.name).append(": ").append(lastReason)
+                logWarnSafe("GenAI profile '${cand.name}' failed ($lastReason), trying next...")
+            }
+
+            if (!trackedOut.isCommitted()) {
+                writeHttpJsonError(trackedOut, lastStatus, "All Gemini profile(s) failed: $failureSummary")
+            }
+        } catch (e: Exception) {
+            if (!trackedOut.isCommitted()) {
+                try {
+                    writeHttpJsonError(trackedOut, 502, "GenAI proxy error: ${e.message}")
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun attemptNativeGenAi(
+        cand: AiProfileStore.ProfileSpec,
+        cleanPath: String,
+        requestBody: String?,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            var baseUrl = if (cand.baseUrl.isEmpty()) {
+                "https://generativelanguage.googleapis.com"
+            } else {
+                cand.baseUrl
+            }
+            if (baseUrl.endsWith("/v1beta") && cleanPath.startsWith("/v1beta")) {
+                baseUrl = baseUrl.substring(0, baseUrl.length - "/v1beta".length)
+            }
+            val targetUrl = baseUrl + if (cleanPath.startsWith("/")) cleanPath else "/$cleanPath"
+            val outBytes = (requestBody ?: "").toByteArray(StandardCharsets.UTF_8)
+
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                readTimeout = CloudCodeHybridProxy.resolveReadTimeoutMs(cleanPath, false)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                if (cand.apiKey.isNotEmpty()) {
+                    setRequestProperty("x-goog-api-key", cand.apiKey)
+                }
+            }
+            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
+
+            conn.outputStream.use { os ->
+                os.write(outBytes)
+                os.flush()
+            }
+
+            val status = conn.responseCode
+            var contentType = conn.contentType
+            if (contentType.isNullOrEmpty()) {
+                contentType = "application/json; charset=utf-8"
+            }
+
+            if (status !in 200..299) {
+                val errBody = readStreamToString(conn.errorStream)
+                val retryAfter = conn.getHeaderField("Retry-After")
+                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                if (decision.shouldFailover) {
+                    return AttemptResult.retryable(decision, status, errBody)
+                }
+                return AttemptResult.terminal(status, contentType, errBody)
+            }
+
+            conn.inputStream.use { streamIn ->
+                CloudCodeHybridProxy.writeChunkedStreamResponse(
+                    status, contentType, conn.contentEncoding, streamIn, clientOut
+                )
+            }
+            AttemptResult.success()
+        } catch (e: Exception) {
+            if (clientOut.isCommitted()) {
+                AttemptResult.committedError()
+            } else {
+                AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun attemptAnthropicChatViaOpenAi(
+        cand: AiProfileStore.ProfileSpec,
+        actualModelId: String,
+        openAiReq: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            val isStream = openAiReq.optBoolean("stream", false)
+            val anthropicReq = convertOpenAiToAnthropicRequest(openAiReq, actualModelId, cand.rawJson)
+
+            val baseUrl = if (cand.baseUrl.isEmpty()) "https://api.anthropic.com/v1" else cand.baseUrl
+            val targetEndpoint = resolveAnthropicMessagesUrl(baseUrl)
+
+            val outBytes = anthropicReq.toString().toByteArray(StandardCharsets.UTF_8)
+            conn = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                readTimeout = if (isStream) {
+                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                } else {
+                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                }
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                setRequestProperty("anthropic-version", "2023-06-01")
+                setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                if (cand.apiKey.isNotEmpty()) {
+                    setRequestProperty("x-api-key", cand.apiKey)
+                    if (!targetEndpoint.contains("api.anthropic.com")) {
+                        setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    }
+                }
+            }
+            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
+
+            conn.outputStream.use { os ->
+                os.write(outBytes)
+                os.flush()
+            }
+
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                val errBody = readStreamToString(conn.errorStream)
+                val retryAfter = conn.getHeaderField("Retry-After")
+                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                if (decision.shouldFailover) {
+                    return AttemptResult.retryable(decision, status, errBody)
+                }
+                val inner = JSONObject().apply {
+                    put("message", "Anthropic endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
+                    put("type", "gateway_error")
+                }
+                val errJson = JSONObject().put("error", inner)
+                return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
+            }
+
+            val contentType = conn.contentType
+            val upstreamIsSse = contentType != null && contentType.lowercase(Locale.US).contains("text/event-stream")
+
+            if (isStream && upstreamIsSse) {
+                streamAnthropicSseToOpenAi(conn.inputStream, actualModelId, clientOut)
+            } else if (isStream) {
+                val jsonBody = readStreamToString(conn.inputStream)
+                writeAnthropicJsonAsOpenAiSse(jsonBody, actualModelId, clientOut)
+            } else {
+                val jsonBody = readStreamToString(conn.inputStream)
+                val openAiResp = convertAnthropicToOpenAiResponse(JSONObject(jsonBody), actualModelId)
+                val respBytes = openAiResp.toString().toByteArray(StandardCharsets.UTF_8)
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${respBytes.size}\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                clientOut.write(header.toByteArray(StandardCharsets.UTF_8))
+                clientOut.write(respBytes)
+                clientOut.flush()
+            }
+            AttemptResult.success()
+        } catch (e: Exception) {
+            logWarnSafe("attemptAnthropicChatViaOpenAi error (${cand.providerId}): ${e.message}")
+            if (clientOut.isCommitted()) {
+                AttemptResult.committedError()
+            } else {
+                AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    @JvmStatic
+    internal fun promoteActiveProfileOnFailover(
+        context: Context?,
+        from: AiProfileStore.ProfileSpec?,
+        to: AiProfileStore.ProfileSpec?,
+        reason: String?,
+        modelUsed: String?
+    ) {
+        if (context == null || to == null) return
+        try {
+            val appContext = context.applicationContext ?: context
+            ensureHealthLoaded(appContext)
+            val ev = JSONObject()
+            synchronized(CONFIG_LOCK) {
+                val cfg = getConfig(appContext)
+                cfg.put("activeProfileId", to.id)
+                if (!cfg.optBoolean("multiProviderMode", false)) {
+                    cfg.put("activeProvider", to.providerId)
+                }
+                AiProfileStore.syncLegacyProvidersFromProfiles(cfg)
+
+                val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_CONFIG_JSON, cfg.toString()).commit()
+            }
+
+            val nowMs = System.currentTimeMillis()
+            AiProfileHealth.getInstance().recordSwitchEvent(
+                AiProfileHealth.SwitchEvent(
+                    nowMs,
+                    from?.id ?: "",
+                    from?.name ?: "",
+                    to.id,
+                    to.name,
+                    reason,
+                    modelUsed
+                )
+            )
+
+            ev.put("timestampMs", nowMs)
+            ev.put("fromId", from?.id ?: "")
+            ev.put("fromName", from?.name ?: "")
+            ev.put("toId", to.id)
+            ev.put("toName", to.name)
+            ev.put("reason", reason ?: "")
+            ev.put("modelUsed", modelUsed ?: "")
+
+            val act = MainActivity.activeActivity
+            if (act != null) {
+                val showToast = (nowMs - lastSwitchToastMs) > 5000L
+                if (showToast) {
+                    lastSwitchToastMs = nowMs
+                }
+                val toastText = "Switched API profile: ${to.name}"
+                val evJson = ev.toString()
+                act.runOnUiThread {
+                    try {
+                        if (showToast) {
+                            Toast.makeText(act, toastText, Toast.LENGTH_SHORT).show()
+                        }
+                        val wv = act.getWebView()
+                        wv?.evaluateJavascript(
+                            "window.__onAgAiProfileSwitched && window.__onAgAiProfileSwitched($evJson);",
+                            null
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            logInfoSafe(
+                "Auto-failover switched active profile: ${from?.name ?: "?"} -> ${to.name} ($reason)"
+            )
+        } catch (e: Exception) {
+            logWarnSafe("promoteActiveProfileOnFailover error: ${e.message}")
+        }
+    }
+
+    private fun findSpecById(
+        list: List<AiProfileStore.ProfileSpec>?,
+        id: String?
+    ): AiProfileStore.ProfileSpec? {
+        if (list == null || id.isNullOrEmpty()) return null
+        for (s in list) {
+            if (id == s.id) return s
+        }
+        return null
+    }
+
+    @Throws(Exception::class)
+    private fun writeRawHttpResponse(
+        out: OutputStream,
+        status: Int,
+        contentType: String?,
+        body: String?
+    ) {
+        val ct = if (contentType.isNullOrEmpty()) "application/json; charset=utf-8" else contentType
+        val bytes = (body ?: "").toByteArray(StandardCharsets.UTF_8)
+        val header = "HTTP/1.1 $status ${if (status in 200..299) "OK" else "Error"}\r\n" +
+            "Content-Type: $ct\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(StandardCharsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun applyCustomHeaders(conn: HttpURLConnection?, extraHeaders: JSONObject?) {
+        if (conn == null || extraHeaders == null) return
+        val hKeys = extraHeaders.keys()
+        while (hKeys.hasNext()) {
+            val k = hKeys.next()
+            val v = extraHeaders.optString(k, "").trim()
+            if (k.trim().isNotEmpty() && v.isNotEmpty()) {
+                conn.setRequestProperty(k.trim(), v)
+            }
+        }
+    }
+
+    private fun sanitizeAnthropicToolId(rawId: String?): String {
+        val trimmed = rawId?.trim() ?: ""
+        if (trimmed.isEmpty()) {
+            return "toolu_${System.currentTimeMillis()}"
+        }
+        val sb = StringBuilder(trimmed.length)
+        for (i in 0 until trimmed.length) {
+            val c = trimmed[i]
+            val ok = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '_' || c == '-'
+            sb.append(if (ok) c else '_')
+        }
+        val cleaned = sb.toString()
+        return if (cleaned.isEmpty()) "toolu_0" else cleaned
+    }
+
+    // -------------------------------------------------------------------------
+    // OpenAI <-> Anthropic Translation (Pure BYOK Gateway)
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun convertOpenAiToAnthropicRequest(
+        openAiReq: JSONObject,
+        actualModelId: String?,
+        prov: JSONObject?
+    ): JSONObject {
+        val out = JSONObject()
+        val model = if (!actualModelId.isNullOrEmpty()) {
+            actualModelId
+        } else {
+            openAiReq.optString("model", "claude-sonnet-4-20250514")
+        }
+        out.put("model", model)
+        out.put("stream", openAiReq.optBoolean("stream", false))
+
+        var maxTokens = openAiReq.optInt("max_completion_tokens", openAiReq.optInt("max_tokens", 0))
+        if (maxTokens <= 0 && prov != null) {
+            val mArr = prov.optJSONArray("models")
+            if (mArr != null) {
+                for (i in 0 until mArr.length()) {
+                    val m = mArr.optJSONObject(i)
+                    if (m != null && model == m.optString("modelId")) {
+                        maxTokens = m.optLong("maxOutputTokens", 16384L).toInt()
+                        break
+                    }
+                }
+            }
+        }
+        if (maxTokens <= 0) {
+            maxTokens = 16384
+        }
+        out.put("max_tokens", maxTokens)
+
+        val systemBuilder = StringBuilder()
+        val rawMessages = openAiReq.optJSONArray("messages")
+        var anthropicMessages = JSONArray()
+
+        if (rawMessages != null) {
+            for (i in 0 until rawMessages.length()) {
+                val msg = rawMessages.optJSONObject(i) ?: continue
+                val role = msg.optString("role", "user")
+
+                if ("system" == role || "developer" == role) {
+                    val sysText = extractOpenAiTextContent(msg.opt("content"))
+                    if (sysText.isNotEmpty()) {
+                        if (systemBuilder.isNotEmpty()) systemBuilder.append("\n\n")
+                        systemBuilder.append(sysText)
+                    }
+                    continue
+                }
+
+                if ("tool" == role) {
+                    val toolCallId = sanitizeAnthropicToolId(msg.optString("tool_call_id", "call_0"))
+                    var toolContent = extractOpenAiTextContent(msg.opt("content"))
+                    if (toolContent.isEmpty()) toolContent = "(no output)"
+                    val toolResultBlock = JSONObject().apply {
+                        put("type", "tool_result")
+                        put("tool_use_id", toolCallId)
+                        put("content", toolContent)
+                    }
+                    val blocks = JSONArray().put(toolResultBlock)
+                    appendOrMergeAnthropicMessage(anthropicMessages, "user", blocks)
+                    continue
+                }
+
+                if ("assistant" == role) {
+                    val blocks = JSONArray()
+                    val text = extractOpenAiTextContent(msg.opt("content"))
+                    if (text.isNotEmpty()) {
+                        blocks.put(JSONObject().put("type", "text").put("text", text))
+                    }
+                    val toolCalls = msg.optJSONArray("tool_calls")
+                    if (toolCalls != null) {
+                        for (t in 0 until toolCalls.length()) {
+                            val tc = toolCalls.optJSONObject(t) ?: continue
+                            val fn = tc.optJSONObject("function") ?: continue
+                            val fnName = fn.optString("name", "").trim()
+                            if (fnName.isEmpty()) continue
+                            val tcId = sanitizeAnthropicToolId(tc.optString("id", "toolu_${i}_$t"))
+                            val rawArgs = fn.optString("arguments", "{}")
+                            val inputObj = try {
+                                JSONObject(rawArgs)
+                            } catch (_: Exception) {
+                                JSONObject()
+                            }
+                            blocks.put(
+                                JSONObject().apply {
+                                    put("type", "tool_use")
+                                    put("id", tcId)
+                                    put("name", fnName)
+                                    put("input", inputObj)
+                                }
+                            )
+                        }
+                    }
+                    if (blocks.length() > 0) {
+                        appendOrMergeAnthropicMessage(anthropicMessages, "assistant", blocks)
+                    }
+                    continue
+                }
+
+                val userBlocks = convertOpenAiUserContentToAnthropicBlocks(msg.opt("content"))
+                if (userBlocks.length() > 0) {
+                    appendOrMergeAnthropicMessage(anthropicMessages, "user", userBlocks)
+                }
+            }
+        }
+
+        // Anthropic requires at least one message and the first message must have role="user"
+        if (anthropicMessages.length() == 0) {
+            val blocks = JSONArray().put(JSONObject().put("type", "text").put("text", "Hello"))
+            anthropicMessages.put(JSONObject().put("role", "user").put("content", blocks))
+        } else if ("user" != anthropicMessages.optJSONObject(0)?.optString("role")) {
+            val shifted = JSONArray()
+            val blocks = JSONArray().put(JSONObject().put("type", "text").put("text", "Continue."))
+            shifted.put(JSONObject().put("role", "user").put("content", blocks))
+            for (i in 0 until anthropicMessages.length()) {
+                shifted.put(anthropicMessages.get(i))
+            }
+            anthropicMessages = shifted
+        }
+
+        if (systemBuilder.isNotEmpty()) {
+            out.put("system", systemBuilder.toString())
+        }
+        out.put("messages", anthropicMessages)
+
+        // Convert OpenAI tools -> Anthropic tools
+        val openAiTools = openAiReq.optJSONArray("tools")
+        if (openAiTools != null && openAiTools.length() > 0) {
+            val anthropicTools = JSONArray()
+            for (i in 0 until openAiTools.length()) {
+                val t = openAiTools.optJSONObject(i) ?: continue
+                val fn = t.optJSONObject("function") ?: continue
+                val name = fn.optString("name", "").trim()
+                if (name.isEmpty()) continue
+
+                val at = JSONObject().put("name", name)
+                val desc = fn.optString("description", "")
+                if (desc.isNotEmpty()) {
+                    at.put("description", desc)
+                }
+                val params = fn.optJSONObject("parameters")
+                if (params != null) {
+                    val schema = JSONObject(params.toString())
+                    if (!schema.has("type")) {
+                        schema.put("type", "object")
+                    }
+                    at.put("input_schema", schema)
+                } else {
+                    at.put(
+                        "input_schema",
+                        JSONObject().put("type", "object").put("properties", JSONObject())
+                    )
+                }
+                anthropicTools.put(at)
+            }
+            if (anthropicTools.length() > 0) {
+                out.put("tools", anthropicTools)
+
+                val tcObj = openAiReq.opt("tool_choice")
+                if (tcObj is String) {
+                    when {
+                        "auto".equals(tcObj, ignoreCase = true) ->
+                            out.put("tool_choice", JSONObject().put("type", "auto"))
+                        "required".equals(tcObj, ignoreCase = true) ->
+                            out.put("tool_choice", JSONObject().put("type", "any"))
+                        "none".equals(tcObj, ignoreCase = true) ->
+                            out.remove("tools")
+                    }
+                } else if (tcObj is JSONObject) {
+                    val fn = tcObj.optJSONObject("function")
+                    val fnName = fn?.optString("name", "") ?: ""
+                    if (fnName.isNotEmpty()) {
+                        out.put("tool_choice", JSONObject().put("type", "tool").put("name", fnName))
+                    }
+                }
+            }
+        }
+
+        if (openAiReq.has("temperature") && !openAiReq.isNull("temperature")) {
+            out.put("temperature", openAiReq.optDouble("temperature", 1.0))
+        }
+        if (openAiReq.has("top_p") && !openAiReq.isNull("top_p")) {
+            out.put("top_p", openAiReq.optDouble("top_p", 1.0))
+        }
+
+        return out
+    }
+
+    @Throws(Exception::class)
+    private fun appendOrMergeAnthropicMessage(messages: JSONArray, role: String, newBlocks: JSONArray?) {
+        if (newBlocks == null || newBlocks.length() == 0) return
+        if (messages.length() > 0) {
+            val last = messages.optJSONObject(messages.length() - 1)
+            if (last != null && role == last.optString("role")) {
+                val existing = last.optJSONArray("content") ?: JSONArray()
+                // Anthropic requires tool_result blocks in a user message to precede text blocks
+                if ("user" == role) {
+                    val toolResults = JSONArray()
+                    val others = JSONArray()
+                    for (i in 0 until existing.length()) {
+                        val b = existing.optJSONObject(i) ?: continue
+                        if ("tool_result" == b.optString("type")) toolResults.put(b) else others.put(b)
+                    }
+                    for (i in 0 until newBlocks.length()) {
+                        val b = newBlocks.optJSONObject(i) ?: continue
+                        if ("tool_result" == b.optString("type")) toolResults.put(b) else others.put(b)
+                    }
+                    val combined = JSONArray()
+                    for (i in 0 until toolResults.length()) combined.put(toolResults.get(i))
+                    for (i in 0 until others.length()) combined.put(others.get(i))
+                    last.put("content", combined)
+                } else {
+                    for (i in 0 until newBlocks.length()) {
+                        existing.put(newBlocks.get(i))
+                    }
+                    last.put("content", existing)
+                }
+                return
+            }
+        }
+        messages.put(JSONObject().put("role", role).put("content", newBlocks))
+    }
+
+    private fun extractOpenAiTextContent(contentObj: Any?): String {
+        if (contentObj == null || contentObj === JSONObject.NULL) return ""
+        if (contentObj is String) return contentObj
+        if (contentObj is JSONArray) {
+            val sb = StringBuilder()
+            for (i in 0 until contentObj.length()) {
+                val elem = contentObj.opt(i)
+                if (elem is String) {
+                    sb.append(elem)
+                } else if (elem is JSONObject) {
+                    val type = elem.optString("type", "text")
+                    if ("text" == type || elem.has("text")) {
+                        sb.append(elem.optString("text", ""))
+                    }
+                }
+            }
+            return sb.toString()
+        }
+        return contentObj.toString()
+    }
+
+    @Throws(Exception::class)
+    private fun convertOpenAiUserContentToAnthropicBlocks(contentObj: Any?): JSONArray {
+        val blocks = JSONArray()
+        if (contentObj == null || contentObj === JSONObject.NULL) {
+            blocks.put(JSONObject().put("type", "text").put("text", " "))
+            return blocks
+        }
+        if (contentObj is String) {
+            blocks.put(JSONObject().put("type", "text").put("text", if (contentObj.isEmpty()) " " else contentObj))
+            return blocks
+        }
+        if (contentObj is JSONArray) {
+            for (i in 0 until contentObj.length()) {
+                val part = contentObj.optJSONObject(i) ?: continue
+                val type = part.optString("type", "text")
+                if ("text" == type) {
+                    val text = part.optString("text", "")
+                    if (text.isNotEmpty()) {
+                        blocks.put(JSONObject().put("type", "text").put("text", text))
+                    }
+                } else if ("image_url" == type) {
+                    val imgUrlObj = part.optJSONObject("image_url")
+                    val url = imgUrlObj?.optString("url", "") ?: part.optString("image_url", "")
+                    if (url.startsWith("data:")) {
+                        val commaIdx = url.indexOf(',')
+                        if (commaIdx > 5) {
+                            val meta = url.substring(5, commaIdx)
+                            val data = url.substring(commaIdx + 1)
+                            val semiIdx = meta.indexOf(';')
+                            var mediaType = (if (semiIdx >= 0) meta.substring(0, semiIdx) else meta).trim()
+                            if (mediaType.isEmpty()) mediaType = "image/png"
+                            val src = JSONObject().apply {
+                                put("type", "base64")
+                                put("media_type", mediaType)
+                                put("data", data)
+                            }
+                            blocks.put(JSONObject().put("type", "image").put("source", src))
+                        }
+                    } else if (url.startsWith("http://") || url.startsWith("https://")) {
+                        val src = JSONObject().put("type", "url").put("url", url)
+                        blocks.put(JSONObject().put("type", "image").put("source", src))
+                    }
+                }
+            }
+        }
+        if (blocks.length() == 0) {
+            blocks.put(JSONObject().put("type", "text").put("text", " "))
+        }
+        return blocks
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun convertAnthropicToOpenAiResponse(anthResp: JSONObject, fallbackModel: String?): JSONObject {
+        val out = JSONObject()
+        out.put("id", anthResp.optString("id", "chatcmpl-${System.currentTimeMillis()}"))
+        out.put("object", "chat.completion")
+        out.put("created", System.currentTimeMillis() / 1000L)
+        out.put("model", anthResp.optString("model", fallbackModel ?: ""))
+
+        val textContent = StringBuilder()
+        val reasoningContent = StringBuilder()
+        val toolCalls = JSONArray()
+
+        val contentArr = anthResp.optJSONArray("content")
+        if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+                val block = contentArr.optJSONObject(i) ?: continue
+                when (block.optString("type", "")) {
+                    "text" -> textContent.append(block.optString("text", ""))
+                    "thinking" -> reasoningContent.append(block.optString("thinking", ""))
+                    "tool_use" -> {
+                        val input = block.optJSONObject("input")
+                        val fn = JSONObject().apply {
+                            put("name", block.optString("name", ""))
+                            put("arguments", input?.toString() ?: "{}")
+                        }
+                        toolCalls.put(
+                            JSONObject().apply {
+                                put("id", block.optString("id", "call_$i"))
+                                put("type", "function")
+                                put("function", fn)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        val message = JSONObject().apply {
+            put("role", "assistant")
+            if (textContent.isNotEmpty() || toolCalls.length() == 0) {
+                put("content", textContent.toString())
+            } else {
+                put("content", JSONObject.NULL)
+            }
+            if (reasoningContent.isNotEmpty()) {
+                put("reasoning_content", reasoningContent.toString())
+            }
+            if (toolCalls.length() > 0) {
+                put("tool_calls", toolCalls)
+            }
+        }
+
+        val stopReason = anthResp.optString("stop_reason", "end_turn")
+        val finishReason = when {
+            "tool_use" == stopReason || toolCalls.length() > 0 -> "tool_calls"
+            "max_tokens" == stopReason -> "length"
+            else -> "stop"
+        }
+
+        val choice = JSONObject().apply {
+            put("index", 0)
+            put("message", message)
+            put("finish_reason", finishReason)
+        }
+        out.put("choices", JSONArray().put(choice))
+
+        val usage = anthResp.optJSONObject("usage")
+        val inTok = usage?.optInt("input_tokens", 0) ?: 0
+        val outTok = usage?.optInt("output_tokens", 0) ?: 0
+        out.put(
+            "usage",
+            JSONObject().apply {
+                put("prompt_tokens", inTok)
+                put("completion_tokens", outTok)
+                put("total_tokens", inTok + outTok)
+            }
+        )
+
+        return out
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun streamAnthropicSseToOpenAi(
+        anthropicStream: InputStream?,
+        fallbackModel: String?,
+        clientOut: OutputStream
+    ) {
+        clientOut.write(SSE_HEADERS_BYTES)
+        clientOut.flush()
+
+        if (anthropicStream == null) {
+            CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+            CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+            return
+        }
+
+        var msgId = "chatcmpl-${System.currentTimeMillis()}"
+        var modelName = fallbackModel ?: ""
+        val created = System.currentTimeMillis() / 1000L
+        var currentToolCallIndex = -1
+        var inputTokens = 0
+        var outputTokens = 0
+        var sentRoleChunk = false
+
+        BufferedReader(
+            InputStreamReader(anthropicStream, StandardCharsets.UTF_8),
+            SSE_READER_BUF_CHARS
+        ).use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val dataStr = trimmed.substring(5).trim()
+                if (dataStr.isEmpty() || "[DONE]" == dataStr) continue
+                val ev = try {
+                    JSONObject(dataStr)
+                } catch (_: Exception) {
+                    continue
+                }
+                when (ev.optString("type", "")) {
+                    "message_start" -> {
+                        val msg = ev.optJSONObject("message")
+                        if (msg != null) {
+                            msgId = msg.optString("id", msgId)
+                            modelName = msg.optString("model", modelName)
+                            val usage = msg.optJSONObject("usage")
+                            if (usage != null) {
+                                inputTokens = usage.optInt("input_tokens", 0)
+                            }
+                        }
+                        if (!sentRoleChunk) {
+                            sentRoleChunk = true
+                            val delta = JSONObject().put("role", "assistant").put("content", "")
+                            writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                        }
+                    }
+
+                    "content_block_start" -> {
+                        val block = ev.optJSONObject("content_block")
+                        if (block != null && "tool_use" == block.optString("type")) {
+                            currentToolCallIndex++
+                            val fn = JSONObject()
+                                .put("name", block.optString("name", ""))
+                                .put("arguments", "")
+                            val tc = JSONObject().apply {
+                                put("index", currentToolCallIndex)
+                                put("id", block.optString("id", "call_$currentToolCallIndex"))
+                                put("type", "function")
+                                put("function", fn)
+                            }
+                            val delta = JSONObject()
+                            if (!sentRoleChunk) {
+                                sentRoleChunk = true
+                                delta.put("role", "assistant")
+                            }
+                            delta.put("tool_calls", JSONArray().put(tc))
+                            writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                        }
+                    }
+
+                    "content_block_delta" -> {
+                        val d = ev.optJSONObject("delta") ?: continue
+                        when (d.optString("type", "")) {
+                            "text_delta" -> {
+                                val text = d.optString("text", "")
+                                if (text.isNotEmpty()) {
+                                    val delta = JSONObject()
+                                    if (!sentRoleChunk) {
+                                        sentRoleChunk = true
+                                        delta.put("role", "assistant")
+                                    }
+                                    delta.put("content", text)
+                                    writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                                }
+                            }
+
+                            "thinking_delta" -> {
+                                val thinking = d.optString("thinking", "")
+                                if (thinking.isNotEmpty()) {
+                                    val delta = JSONObject()
+                                    if (!sentRoleChunk) {
+                                        sentRoleChunk = true
+                                        delta.put("role", "assistant")
+                                    }
+                                    delta.put("reasoning_content", thinking)
+                                    writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                                }
+                            }
+
+                            "input_json_delta" -> {
+                                val partialJson = d.optString("partial_json", "")
+                                if (partialJson.isNotEmpty()) {
+                                    val fn = JSONObject().put("arguments", partialJson)
+                                    val tc = JSONObject()
+                                        .put("index", maxOf(0, currentToolCallIndex))
+                                        .put("function", fn)
+                                    val delta = JSONObject().put("tool_calls", JSONArray().put(tc))
+                                    writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, null, null)
+                                }
+                            }
+                        }
+                    }
+
+                    "message_delta" -> {
+                        val d = ev.optJSONObject("delta")
+                        val u = ev.optJSONObject("usage")
+                        if (u != null) {
+                            outputTokens = u.optInt("output_tokens", outputTokens)
+                        }
+                        val stopReason = d?.optString("stop_reason", "end_turn") ?: "end_turn"
+                        val finishReason = when {
+                            "tool_use" == stopReason || currentToolCallIndex >= 0 -> "tool_calls"
+                            "max_tokens" == stopReason -> "length"
+                            else -> "stop"
+                        }
+                        val usageObj = JSONObject().apply {
+                            put("prompt_tokens", inputTokens)
+                            put("completion_tokens", outputTokens)
+                            put("total_tokens", inputTokens + outputTokens)
+                        }
+                        writeOpenAiSseChunk(clientOut, msgId, created, modelName, JSONObject(), finishReason, usageObj)
+                    }
+
+                    "error" -> {
+                        val errObj = ev.optJSONObject("error")
+                        val errMsg = errObj?.optString("message", "Anthropic stream error")
+                            ?: "Anthropic stream error"
+                        val delta = JSONObject().put("content", "\n\n[Anthropic Error: $errMsg]")
+                        writeOpenAiSseChunk(clientOut, msgId, created, modelName, delta, "stop", null)
+                    }
+                }
+            }
+        }
+
+        CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+        CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun writeAnthropicJsonAsOpenAiSse(
+        jsonBody: String,
+        fallbackModel: String?,
+        clientOut: OutputStream
+    ) {
+        val anthResp = JSONObject(jsonBody)
+        val oaiResp = convertAnthropicToOpenAiResponse(anthResp, fallbackModel)
+        clientOut.write(SSE_HEADERS_BYTES)
+        clientOut.flush()
+        val msgId = oaiResp.optString("id", "chatcmpl-${System.currentTimeMillis()}")
+        val created = oaiResp.optLong("created", System.currentTimeMillis() / 1000L)
+        val model = oaiResp.optString("model", fallbackModel ?: "")
+
+        val choices = oaiResp.optJSONArray("choices")
+        if (choices != null && choices.length() > 0) {
+            val c0 = choices.optJSONObject(0)
+            val msg = c0?.optJSONObject("message")
+            val finishReason = c0?.optString("finish_reason", "stop") ?: "stop"
+            if (msg != null) {
+                val delta = JSONObject().put("role", "assistant")
+                if (!msg.isNull("content")) {
+                    delta.put("content", msg.optString("content", ""))
+                }
+                if (msg.has("tool_calls")) {
+                    val tcs = msg.optJSONArray("tool_calls")
+                    if (tcs != null) {
+                        for (i in 0 until tcs.length()) {
+                            tcs.optJSONObject(i)?.put("index", i)
+                        }
+                        delta.put("tool_calls", tcs)
+                    }
+                }
+                writeOpenAiSseChunk(clientOut, msgId, created, model, delta, null, null)
+                writeOpenAiSseChunk(
+                    clientOut, msgId, created, model, JSONObject(), finishReason, oaiResp.optJSONObject("usage")
+                )
+            }
+        }
+        CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+        CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+    }
+
+    @Throws(Exception::class)
+    private fun writeOpenAiSseChunk(
+        clientOut: OutputStream,
+        id: String,
+        created: Long,
+        model: String,
+        delta: JSONObject?,
+        finishReason: String?,
+        usage: JSONObject?
+    ) {
+        val sb = StringBuilder(256)
+            .append("data: {\"id\":").append(JSONObject.quote(id))
+            .append(",\"object\":\"chat.completion.chunk\",\"created\":").append(created)
+            .append(",\"model\":").append(JSONObject.quote(model))
+            .append(",\"choices\":[{\"index\":0,\"delta\":")
+            .append((delta ?: JSONObject()).toString())
+            .append(",\"finish_reason\":")
+            .append(if (finishReason != null) JSONObject.quote(finishReason) else "null")
+            .append("}]")
+        if (usage != null) {
+            sb.append(",\"usage\":").append(usage.toString())
+        }
+        sb.append("}\n\n")
+        CloudCodeHybridProxy.writeHttpChunk(clientOut, sb.toString().toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun sanitizeOpenAiMessages(reqJson: JSONObject) {
+        GeminiWireTranslator.sanitizeOpenAiMessages(reqJson)
+    }
+
+    // -------------------------------------------------------------------------
+    // Local /v1/models & /v1beta/models Catalog Builders
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun buildLocalModelsListJson(context: Context?): String =
+        buildLocalModelsListJson(getConfig(context))
+
+    @JvmStatic
+    internal fun buildLocalModelsListJson(cfg: JSONObject?): String {
+        val root = JSONObject()
+        val data = JSONArray()
+        try {
+            root.put("object", "list")
+            root.put("data", data)
+            fillLocalModelsListJson(cfg, data)
+        } catch (_: Exception) {
+        }
+        return root.toString()
+    }
+
+    @Throws(Exception::class)
+    private fun fillLocalModelsListJson(cfg: JSONObject?, data: JSONArray) {
+        if (cfg == null) return
+        val enabled = cfg.optBoolean("enabled", false)
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        var usable = filterUsableSpecs(allSpecs)
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+        if (!enabled) {
+            usable = ArrayList()
+        }
+        if (shouldAdvertiseByokOrchestrator(enabled, usable.size)) {
+            data.put(
+                JSONObject().apply {
+                    put("id", BYOK_ORCHESTRATOR_MODEL_ID)
+                    put("object", "model")
+                    put("owned_by", "orchestrator")
+                }
+            )
+        }
+
+        if (multiMode) {
+            for (spec in usable) {
+                for (rawId in spec.enabledModelIds) {
+                    data.put(
+                        JSONObject().apply {
+                            put("id", "${spec.id}::$rawId")
+                            put("object", "model")
+                            put("owned_by", spec.providerId)
+                        }
+                    )
+                }
+            }
+        } else if (usable.isNotEmpty()) {
+            val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
+            if (activeSpec != null) {
+                for (rawId in activeSpec.enabledModelIds) {
+                    data.put(
+                        JSONObject().apply {
+                            put("id", rawId)
+                            put("object", "model")
+                            put("owned_by", activeSpec.providerId)
+                        }
+                    )
+                }
+            }
+        }
+        if (data.length() == 0) {
+            data.put(
+                JSONObject().apply {
+                    put("id", BYOK_SETUP_MODEL_ID)
+                    put("object", "model")
+                    put("owned_by", "byok")
+                }
+            )
+        }
+    }
+
+    @JvmStatic
+    fun buildLocalGenAiModelsListJson(context: Context?): String =
+        buildLocalGenAiModelsListJson(getConfig(context))
+
+    @JvmStatic
+    internal fun buildLocalGenAiModelsListJson(cfg: JSONObject?): String {
+        val root = JSONObject()
+        val models = JSONArray()
+        try {
+            root.put("models", models)
+            fillLocalGenAiModelsListJson(cfg, models)
+        } catch (_: Exception) {
+        }
+        return root.toString()
+    }
+
+    @Throws(Exception::class)
+    private fun fillLocalGenAiModelsListJson(cfg: JSONObject?, models: JSONArray) {
+        if (cfg == null || !cfg.optBoolean("enabled", false)) return
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = filterUsableSpecs(allSpecs)
+        val genAiUsable = ArrayList<AiProfileStore.ProfileSpec>()
+        for (s in usable) {
+            if ("genai" == s.wireProtocol) {
+                genAiUsable.add(s)
+            }
+        }
+        if (genAiUsable.isEmpty()) return
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+        if (shouldAdvertiseByokOrchestrator(true, genAiUsable.size)) {
+            val methods = JSONArray().put("generateContent").put("streamGenerateContent")
+            models.put(
+                JSONObject().apply {
+                    put("name", "models/$BYOK_ORCHESTRATOR_MODEL_ID")
+                    put("displayName", "Hybrid Orchestrator")
+                    put("inputTokenLimit", 1048576L)
+                    put("outputTokenLimit", 32768L)
+                    put("supportedGenerationMethods", methods)
+                }
+            )
+        }
+        val activeProfileId = cfg.optString("activeProfileId", "")
+        var activeSpec = resolveActiveSpec(genAiUsable, allSpecs, activeProfileId)
+        if (activeSpec == null || "genai" != activeSpec.wireProtocol) {
+            activeSpec = genAiUsable[0]
+        }
+        if (multiMode) {
+            for (spec in genAiUsable) {
+                appendGenAiProfileModels(models, spec, "${spec.id}::")
+            }
+        } else {
+            appendGenAiProfileModels(models, activeSpec, "")
+        }
+    }
+
+    @Throws(Exception::class)
+    private fun appendGenAiProfileModels(
+        models: JSONArray,
+        spec: AiProfileStore.ProfileSpec?,
+        prefix: String
+    ) {
+        val rawJson = spec?.rawJson ?: return
+        val mArr = rawJson.optJSONArray("models") ?: return
+        for (i in 0 until mArr.length()) {
+            val m = mArr.optJSONObject(i)
+            if (m == null || !m.optBoolean("enabled", true)) continue
+            var rawId = m.optString("modelId", "").trim()
+            if (rawId.isEmpty()) continue
+            if (rawId.startsWith("models/")) {
+                rawId = rawId.substring("models/".length)
+            }
+            if (rawId.isEmpty()) continue
+            val item = JSONObject()
+            item.put("name", "models/$prefix$rawId")
+            item.put("displayName", m.optString("displayName", rawId))
+            val pInputLimit = m.optLong("maxTokens", 1048576L)
+            item.put("inputTokenLimit", pInputLimit)
+            item.put("outputTokenLimit", capPublishedMaxOutputTokens(
+                m.optLong("maxOutputTokens", 65536L), pInputLimit
+            ))
+            val methods = JSONArray().put("generateContent").put("streamGenerateContent")
+            item.put("supportedGenerationMethods", methods)
+            models.put(item)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Audio Transcription (Gemini / Groq Whisper / OpenAI Whisper)
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun transcribeAudio(context: Context?, base64Audio: String?, mimeType: String?): String {
+        val res = JSONObject()
+        try {
+            if (base64Audio.isNullOrEmpty()) {
+                res.put("ok", false)
+                res.put("error", "Empty audio data")
+                return res.toString()
+            }
+            val cfg = getConfig(context)
+            val allSpecs = AiProfileStore.extractSpecs(cfg)
+            val health = AiProfileHealth.getInstance()
+            val nowMs = System.currentTimeMillis()
+            val resolvedMime = if (mimeType.isNullOrEmpty()) "audio/wav" else mimeType
+            val activeProfileId = cfg.optString("activeProfileId", "")
+
+            // 1. Try enabled healthy Gemini profiles first (then cooled-down if needed)
+            val geminiChain = AiProfileStore.buildCandidateChain(
+                filterByProvider(allSpecs, "gemini"),
+                activeProfileId, null, "gemini", true, health, nowMs
+            )
+            for (p in geminiChain) {
+                if (p.apiKey.isEmpty()) continue
+                val base = if (p.baseUrl.isEmpty()) "https://generativelanguage.googleapis.com" else p.baseUrl
+                val text = transcribeViaGemini(base, p.apiKey, base64Audio, resolvedMime)
+                if (text != null) {
+                    res.put("ok", true)
+                    res.put("text", text)
+                    return res.toString()
+                }
+            }
+
+            // 2. Try enabled Groq profiles
+            val groqChain = AiProfileStore.buildCandidateChain(
+                filterByProvider(allSpecs, "groq"),
+                activeProfileId, null, "groq", true, health, nowMs
+            )
+            for (p in groqChain) {
+                if (p.apiKey.isEmpty()) continue
+                val base = if (p.baseUrl.isEmpty()) "https://api.groq.com/openai/v1" else p.baseUrl
+                val text = transcribeViaWhisper(
+                    "$base/audio/transcriptions", p.apiKey, "whisper-large-v3-turbo", base64Audio, mimeType
+                )
+                if (text != null) {
+                    res.put("ok", true)
+                    res.put("text", text)
+                    return res.toString()
+                }
+            }
+
+            // 3. Try enabled OpenAI profiles
+            val openaiChain = AiProfileStore.buildCandidateChain(
+                filterByProvider(allSpecs, "openai"),
+                activeProfileId, null, "openai", true, health, nowMs
+            )
+            for (p in openaiChain) {
+                if (p.apiKey.isEmpty()) continue
+                val base = if (p.baseUrl.isEmpty()) "https://api.openai.com/v1" else p.baseUrl
+                val text = transcribeViaWhisper(
+                    "$base/audio/transcriptions", p.apiKey, "whisper-1", base64Audio, mimeType
+                )
+                if (text != null) {
+                    res.put("ok", true)
+                    res.put("text", text)
+                    return res.toString()
+                }
+            }
+
+            res.put("ok", false)
+            res.put(
+                "error",
+                "Device speech recognition is unavailable and no Gemini/Groq/OpenAI API key is configured."
+            )
+        } catch (e: Exception) {
+            try {
+                res.put("ok", false)
+                res.put("error", e.message ?: "Failed to transcribe audio")
+            } catch (_: Exception) {
+            }
+        }
+        return res.toString()
+    }
+
+    private fun filterByProvider(
+        allSpecs: List<AiProfileStore.ProfileSpec>?,
+        providerId: String
+    ): List<AiProfileStore.ProfileSpec> {
+        val out = ArrayList<AiProfileStore.ProfileSpec>()
+        if (allSpecs == null) return out
+        for (s in allSpecs) {
+            if (providerId.equals(s.providerId, ignoreCase = true)) {
+                out.add(s)
+            }
+        }
+        return out
+    }
+
+    private fun transcribeViaGemini(
+        baseUrl: String,
+        apiKey: String,
+        base64Audio: String,
+        mimeType: String
+    ): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val endpoint = if (baseUrl.endsWith("/v1beta")) {
+                "$baseUrl/models/gemini-2.5-flash:generateContent"
+            } else {
+                "$baseUrl/v1beta/models/gemini-2.5-flash:generateContent"
+            }
+            val semiIdx = mimeType.indexOf(';')
+            val cleanMime = (if (semiIdx >= 0) mimeType.substring(0, semiIdx) else mimeType).trim()
+            val inlineData = JSONObject().put("mimeType", cleanMime).put("data", base64Audio)
+            val parts = JSONArray()
+                .put(JSONObject().put("inlineData", inlineData))
+                .put(
+                    JSONObject().put(
+                        "text",
+                        "Transcribe the spoken words in this audio accurately. Output ONLY the raw transcribed text with no extra commentary, no markdown, and no quotes. If there is no speech, output an empty string."
+                    )
+                )
+            val payload = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+
+            val body = payload.toString().toByteArray(StandardCharsets.UTF_8)
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 30000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            conn.outputStream.use { os ->
+                os.write(body)
+                os.flush()
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val resp = readStreamToString(conn.inputStream)
+                val json = JSONObject(resp)
+                val cands = json.optJSONArray("candidates")
+                if (cands != null && cands.length() > 0) {
+                    val content = cands.optJSONObject(0)?.optJSONObject("content")
+                    val rParts = content?.optJSONArray("parts")
+                    if (rParts != null && rParts.length() > 0) {
+                        return rParts.optJSONObject(0)?.optString("text", "")?.trim()
+                    }
+                }
+            }
+            null
+        } catch (e: Exception) {
+            logWarnSafe("transcribeViaGemini failed: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun transcribeViaWhisper(
+        urlStr: String,
+        apiKey: String,
+        model: String,
+        base64Audio: String,
+        mimeType: String?
+    ): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val audioBytes = Base64.decode(base64Audio, Base64.DEFAULT)
+            val boundary = "----AgyVoiceBoundary${System.currentTimeMillis()}"
+            val ext = if (mimeType != null && mimeType.contains("webm")) "webm" else "wav"
+            val cleanMime = if (!mimeType.isNullOrEmpty()) {
+                val semiIdx = mimeType.indexOf(';')
+                (if (semiIdx >= 0) mimeType.substring(0, semiIdx) else mimeType).trim()
+            } else {
+                "audio/wav"
+            }
+
+            val baos = ByteArrayOutputStream(audioBytes.size + 512)
+            val part1 = "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"speech.$ext\"\r\n" +
+                "Content-Type: $cleanMime\r\n\r\n"
+            baos.write(part1.toByteArray(StandardCharsets.UTF_8))
+            baos.write(audioBytes)
+            val part2 = "\r\n--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+                "$model\r\n" +
+                "--$boundary--\r\n"
+            baos.write(part2.toByteArray(StandardCharsets.UTF_8))
+
+            val body = baos.toByteArray()
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 30000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            conn.outputStream.use { os ->
+                os.write(body)
+                os.flush()
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val resp = readStreamToString(conn.inputStream)
+                JSONObject(resp).optString("text", "").trim()
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            logWarnSafe("transcribeViaWhisper failed: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // HTTP & Stream Helpers
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    private fun writeHttpJsonError(out: OutputStream, status: Int, msg: String) {
+        val inner = JSONObject().put("message", msg).put("type", "gateway_error")
+        val err = JSONObject().put("error", inner)
+        val bytes = err.toString().toByteArray(StandardCharsets.UTF_8)
+        val header = "HTTP/1.1 $status Error\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(StandardCharsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun isNonChatModel(id: String): Boolean {
+        val lower = id.lowercase(Locale.US)
+        return lower.contains("embedding") || lower.contains("whisper") ||
+            lower.contains("tts") || lower.contains("moderation") ||
+            lower.contains("dall-e") || lower.contains("imagen") ||
+            lower.contains("text-embedding") || lower.contains("aqa")
+    }
+
+    @Throws(Exception::class)
+    private fun readStreamToString(input: InputStream?, maxBytes: Int = MAX_STREAM_READ_BYTES): String {
+        if (input == null) return ""
+        val limit = if (maxBytes > 0) maxBytes else MAX_STREAM_READ_BYTES
+        input.use { stream ->
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(IO_BUF_SIZE)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n == -1) break
+                if (n > limit - total) {
+                    throw IOException("Response body exceeds maximum size ($limit bytes)")
+                }
+                baos.write(buf, 0, n)
+                total += n
+            }
+            return String(baos.toByteArray(), StandardCharsets.UTF_8)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Provider Catalog (10 Built-in Providers)
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    private fun buildDefaultAnthropicModelsArray(): JSONArray {
+        val arr = JSONArray()
+        arr.put(makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L))
+        arr.put(makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L))
+        arr.put(makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L))
+        arr.put(makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L))
+        arr.put(makeModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, 200000L, 8192L))
+        return arr
+    }
+
+    private fun buildDefaultConfig(): JSONObject {
+        val root = JSONObject()
+        try {
+            root.put("enabled", false)
+            root.put("activeProvider", "gemini")
+
+            val providers = JSONObject()
+
+            // 1. Google Gemini API
+            providers.put(
+                "gemini",
+                makeProvider(
+                    "Google Gemini API",
+                    "Use an API Key from Google AI Studio (aistudio.google.com)",
+                    "https://generativelanguage.googleapis.com",
+                    "genai",
+                    arrayOf(
+                        makeModel("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576L, 65536L),
+                        makeModel("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576L, 65536L),
+                        makeModel("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576L, 65536L),
+                        makeModel("gemini-2.0-flash", "Gemini 2.0 Flash", false, true, 1048576L, 8192L)
+                    )
+                )
+            )
+
+            // 2. OpenAI
+            providers.put(
+                "openai",
+                makeProvider(
+                    "OpenAI",
+                    "GPT-4.1, GPT-4o, o3, and o4-mini using your OpenAI API Key",
+                    "https://api.openai.com/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("gpt-4.1", "GPT-4.1", false, true, 1047576L, 32768L),
+                        makeModel("gpt-4.1-mini", "GPT-4.1 Mini", false, true, 1047576L, 32768L),
+                        makeModel("gpt-4o", "GPT-4o", false, true, 128000L, 16384L),
+                        makeModel("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000L, 100000L),
+                        makeModel("o3", "OpenAI o3 (Reasoning)", true, true, 200000L, 100000L)
+                    )
+                )
+            )
+
+            // 3. Anthropic Claude (Native /v1/messages protocol)
+            providers.put(
+                "anthropic",
+                makeProvider(
+                    "Anthropic Claude",
+                    "Claude 4.5 / 4 Sonnet, Opus 4 & Claude 3.7 via Anthropic Messages API (/v1/messages)",
+                    "https://api.anthropic.com/v1",
+                    "anthropic",
+                    arrayOf(
+                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L),
+                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L),
+                        makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L),
+                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L),
+                        makeModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, 200000L, 8192L)
+                    )
+                )
+            )
+
+            // 4. Custom Anthropic Endpoint (Any Anthropic /v1/messages compatible proxy or provider)
+            providers.put(
+                "custom_anthropic",
+                makeProvider(
+                    "Custom Anthropic Endpoint",
+                    "Any Anthropic Messages API (/v1/messages) compatible endpoint, proxy, or relay (Claude Proxy, LiteLLM, Bedrock Gateway, Zhipu GLM, MiniMax, etc.)",
+                    "https://api.anthropic.com/v1",
+                    "anthropic",
+                    arrayOf(
+                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet (Custom)", true, true, 200000L, 64000L),
+                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet (Custom)", true, true, 200000L, 64000L),
+                        makeModel("claude-opus-4-20250514", "Claude 4 Opus (Custom)", true, true, 200000L, 32000L),
+                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet (Custom)", true, true, 200000L, 64000L)
+                    )
+                )
+            )
+
+            // 5. OpenRouter
+            providers.put(
+                "openrouter",
+                makeProvider(
+                    "OpenRouter (All AI Models)",
+                    "Access hundreds of AI models (Claude, Gemini, GPT, DeepSeek, Llama, Qwen) with a single API Key",
+                    "https://openrouter.ai/api/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("anthropic/claude-sonnet-4", "Claude 4 Sonnet (OpenRouter)", true, true, 200000L, 64000L),
+                        makeModel("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet (OpenRouter)", true, true, 200000L, 64000L),
+                        makeModel("google/gemini-2.5-pro-preview", "Gemini 2.5 Pro (OpenRouter)", true, true, 1048576L, 65536L),
+                        makeModel("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576L, 65536L),
+                        makeModel("openai/gpt-4.1", "GPT-4.1 (OpenRouter)", false, true, 1047576L, 32768L),
+                        makeModel("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000L, 32768L),
+                        makeModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000L, 16384L),
+                        makeModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000L, 16384L)
+                    )
+                )
+            )
+
+            // 6. DeepSeek
+            providers.put(
+                "deepseek",
+                makeProvider(
+                    "DeepSeek",
+                    "Official DeepSeek V3 (Chat) & DeepSeek R1 (Reasoner) API",
+                    "https://api.deepseek.com/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 64000L, 8192L),
+                        makeModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000L, 8192L)
+                    )
+                )
+            )
+
+            // 7. Groq Cloud
+            providers.put(
+                "groq",
+                makeProvider(
+                    "Groq Cloud",
+                    "Ultra-fast LPU inference for Llama 3.3, DeepSeek R1 Distill, and Qwen QwQ",
+                    "https://api.groq.com/openai/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, 128000L, 32768L),
+                        makeModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000L, 16384L),
+                        makeModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000L, 16384L),
+                        makeModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, 128000L, 8192L)
+                    )
+                )
+            )
+
+            // 8. xAI Grok
+            providers.put(
+                "xai",
+                makeProvider(
+                    "xAI (Grok)",
+                    "Grok 3 & Grok 3 Mini using your xAI API Key",
+                    "https://api.x.ai/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("grok-3-beta", "Grok 3", false, true, 131072L, 16384L),
+                        makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 16384L)
+                    )
+                )
+            )
+
+            // 9. Mistral AI
+            providers.put(
+                "mistral",
+                makeProvider(
+                    "Mistral AI / Codestral",
+                    "Codestral & Mistral Large using your Mistral API Key",
+                    "https://api.mistral.ai/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("codestral-latest", "Codestral (Coding)", false, true, 256000L, 16384L),
+                        makeModel("mistral-large-latest", "Mistral Large", false, true, 128000L, 16384L)
+                    )
+                )
+            )
+
+            // 10. Custom OpenAI / Anthropic / Gemini Compatible Endpoint
+            providers.put(
+                "custom",
+                makeProvider(
+                    "Custom Endpoint / Local LLM",
+                    "Any OpenAI-, Anthropic-, or Gemini-compatible endpoint (Ollama, vLLM, LiteLLM, Together, Fireworks, etc.)",
+                    "http://127.0.0.1:11434/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("qwen2.5-coder:7b", "Qwen 2.5 Coder 7B (Local)", false, true, 128000L, 8192L)
+                    )
+                )
+            )
+
+            root.put("providers", providers)
+        } catch (_: Exception) {
+        }
+        return root
+    }
+
+    @Throws(Exception::class)
+    private fun makeProvider(
+        name: String,
+        description: String,
+        baseUrl: String,
+        wireProtocol: String,
+        defaultModels: Array<JSONObject>
+    ): JSONObject {
+        val p = JSONObject()
+        p.put("name", name)
+        p.put("description", description)
+        p.put("apiKey", "")
+        p.put("baseUrl", baseUrl)
+        p.put("wireProtocol", wireProtocol)
+        p.put("customHeaders", JSONObject())
+        val arr = JSONArray()
+        for (m in defaultModels) {
+            arr.put(m)
+        }
+        p.put("models", arr)
+        return p
+    }
+
+    @Throws(Exception::class)
+    private fun makeModel(
+        modelId: String,
+        displayName: String,
+        supportsThinking: Boolean,
+        enabled: Boolean,
+        maxTokens: Long,
+        maxOutputTokens: Long
+    ): JSONObject {
+        val m = JSONObject()
+        m.put("modelId", modelId)
+        m.put("displayName", displayName)
+        m.put("supportsThinking", supportsThinking)
+        m.put("enabled", enabled)
+        m.put("maxTokens", maxTokens)
+        m.put("maxOutputTokens", capPublishedMaxOutputTokens(maxOutputTokens, maxTokens))
+        return m
+    }
+}

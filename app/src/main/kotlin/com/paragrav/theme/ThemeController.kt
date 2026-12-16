@@ -1,0 +1,120 @@
+package com.paragrav.theme
+
+import android.app.Activity
+import android.content.Context
+import com.paragrav.util.MainThreadPost
+
+/** Owns the persisted theme mode and resolved current context. */
+class ThemeController(context: Context) {
+
+    private val appContext: Context = context.applicationContext ?: context
+    private var currentContext: Context? = context
+    private var mode: Int = ThemePrefs.load(appContext)
+
+    fun updateContext(context: Context?) {
+        if (context != null) {
+            currentContext = context
+        }
+    }
+
+    fun mode(): Int = mode
+
+    fun setMode(newMode: Int) {
+        if (newMode < ThemeColors.MODE_SYSTEM || newMode > ThemeColors.MODE_LIGHT) {
+            return
+        }
+        mode = newMode
+        ThemePrefs.save(appContext, newMode)
+    }
+
+    /**
+     * Persist and apply an explicit "system"/"light"/"dark" choice (from the Web UI).
+     * Returns false for any other value. Also keeps the launcher in sync.
+     */
+    fun setTheme(theme: String?): Boolean {
+        when {
+            ThemeColors.THEME_LIGHT.equals(theme, ignoreCase = true) -> setMode(ThemeColors.MODE_LIGHT)
+            ThemeColors.THEME_DARK.equals(theme, ignoreCase = true) -> setMode(ThemeColors.MODE_DARK)
+            "system".equals(theme, ignoreCase = true) || "default".equals(theme, ignoreCase = true) ->
+                setMode(ThemeColors.MODE_SYSTEM)
+            else -> return false
+        }
+        // The bridge calls this on a WebView thread; window/bars must change on
+        // the main thread. Apply right away so status/nav bars and the window
+        // background track the Web UI without waiting for a resume.
+        val dark = isDark()
+        LauncherIconSwitcher.scheduleSwitch(dark)
+        val activity = currentContext as? Activity
+        if (activity != null) {
+            MainThreadPost.post { ActivityPainter.apply(activity, dark) }
+        }
+        return true
+    }
+
+    /**
+     * User explicitly selected a theme mode in Settings.
+     * Updates theme and schedules the launcher icon update without abruptly closing the app.
+     */
+    fun setThemeByUser(theme: String?): Boolean {
+        val changed = setTheme(theme)
+        LauncherIconSwitcher.scheduleSwitch(isDark())
+        return changed
+    }
+
+    /**
+     * Called when the Web UI paints a visual theme. The Web UI only reports the
+     * *resolved* "light"/"dark", never its "system" setting, so the mode is
+     * reconciled instead of overwritten: a visual equal to the OS theme means
+     * the UI follows the system; a mismatch means the user pinned a theme.
+     */
+    fun onVisualThemeChanged(visual: String?) {
+        if (!ThemeColors.THEME_DARK.equals(visual, ignoreCase = true) &&
+            !ThemeColors.THEME_LIGHT.equals(visual, ignoreCase = true)
+        ) {
+            return
+        }
+        val dark = ThemeColors.THEME_DARK.equals(visual, ignoreCase = true)
+        val systemDark = isSystemDark()
+        val reconciled = if (dark == systemDark) {
+            ThemeColors.MODE_SYSTEM
+        } else if (dark) {
+            ThemeColors.MODE_DARK
+        } else {
+            ThemeColors.MODE_LIGHT
+        }
+        if (reconciled != mode) {
+            setMode(reconciled)
+        }
+        LauncherIconSwitcher.scheduleSwitch(dark)
+        val activity = currentContext as? Activity
+        if (activity != null) {
+            MainThreadPost.post { ActivityPainter.apply(activity, dark) }
+        }
+    }
+
+    /** Raw OS dark-mode state (ignores the persisted in-app mode). */
+    fun isSystemDark(): Boolean = ThemeResolver.isSystemDark(currentContext ?: appContext)
+
+    /** Raw OS theme as a "light"/"dark" string. */
+    fun getSystemTheme(): String = if (isSystemDark()) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
+
+    /** Effective theme as a "light"/"dark" string (system mode is resolved). */
+    fun getTheme(): String = if (isDark()) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
+
+    fun isDark(): Boolean = isDark(currentContext ?: appContext)
+
+    fun isDark(context: Context?): Boolean =
+        ThemeResolver.isDark(mode, context ?: currentContext ?: appContext)
+
+    fun getBackgroundColor(): Int = if (isDark()) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+
+    fun getBackgroundHex(): String = if (isDark()) ThemeColors.BG_DARK_HEX else ThemeColors.BG_LIGHT_HEX
+
+    fun getForegroundHex(): String = if (isDark()) ThemeColors.FG_DARK_HEX else ThemeColors.FG_LIGHT_HEX
+
+    fun isLauncherDark(): Boolean = isDark()
+
+    fun applyLauncherIcon() {
+        LauncherIconSwitcher.apply(currentContext ?: appContext, isLauncherDark())
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "agy-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency event-driven background scheduler and task micro-daemon for Paragrav on Android"
+
+[dependencies]
+agy-common = { path = "../agy-common" }

@@ -1,0 +1,17 @@
+[package]
+name = "agy-core-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency core archive unpacker (RFC 1951/1952 DEFLATE/gzip + POSIX/GNU/PAX tar), ELF64 AArch64 validator, runtime bundle assembler, and SHA-256 manifest toolkit for Paragrav"
+
+[lib]
+name = "agy_core_kit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agy-core-kit"
+path = "src/main.rs"
+
+[dependencies]
+agy-common = { path = "../agy-common" }

@@ -1,0 +1,1148 @@
+package webpatch
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+)
+
+const (
+	// ByokValueMin and ByokValueMax define the BYOK custom-API-key placeholder enum
+	// range 2500..2649 (PLACEHOLDER_M1500..PLACEHOLDER_M1649). Value 2650
+	// (PLACEHOLDER_M1650) is the synthetic Hybrid Orchestrator row (audit V20).
+	ByokValueMin = 2500
+	ByokValueMax = 2649
+)
+
+func byokValueRangeJS(expr string) string {
+	return fmt.Sprintf(`(typeof %s.value==="number"&&%s.value>=%d&&%s.value<=%d)`, expr, expr, ByokValueMin, expr, ByokValueMax)
+}
+
+func submatchGroup(s string, idx []int, group int) string {
+	st, en := idx[2*group], idx[2*group+1]
+	if st < 0 || en < st {
+		return ""
+	}
+	return s[st:en]
+}
+
+// Compiled regexes for patches 1..12.
+var (
+	reAppearanceHookV211 = regexp.MustCompile(`(var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==3,\s*[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==2,\s*[A-Za-z0-9_$]+=[A-Za-z0-9_$]+=>\s*[A-Za-z0-9_$]+=>\{[^}]{0,400}\};)`)
+	reAppearanceHookV233 = MustCompileBackref(`([A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==3;(?:var\s+)?[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==2;)(?=return\s+[A-Za-z0-9_$]+\.createElement\([^,]+,null,\s*[A-Za-z0-9_$]+\.createElement\([^,]+,\{title:"Appearance")`, false)
+	reAppearanceTheme    = regexp.MustCompile(`(?s)([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{label:"Theme",.*?onSelect:[A-Za-z0-9_$]+\}\)`)
+	reRightElement       = regexp.MustCompile(`rightElement:`)
+	reSwitchPair         = regexp.MustCompile(`([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{label:[^}]+,rightElement:[A-Za-z0-9_$]+\.createElement\(([A-Za-z0-9_$]+),\{checked:`)
+
+	reVoiceExpV239 = MustCompileBackref(`([A-Za-z0-9_$]+)\|\|\(\1=([A-Za-z0-9_$]+)\(this\.stateProvider,([A-Za-z0-9_$]+)=>\(\3=\3\[([A-Za-z0-9_$]+)\]\)\?!\3\.disabled:!1\),this\.experimentEnabledProviders\.set\(\4,\1\)\)`, false)
+	reVoiceExpOld  = MustCompileBackref(`c\|\|\(c=([A-Za-z0-9_$]+)\(a\.stateProvider,([A-Za-z0-9_$]+)=>\(\2=\2\[b\]\)\?!\2\.disabled:!1\),a\.experimentEnabledProviders\.set\(b,c\)\)`, false)
+	reVoiceMicV241 = MustCompileBackref(`(var ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.length===0\|\|\3\.some\(([A-Za-z0-9_$]+)=>\4\.kind==="audioinput"\);\s*[A-Za-z0-9_$]+\.set\(d,\2\);)g\(\2\)(.*?\[d,a,b\]\);)return a&&c&&\(d===void 0\|\|f\)\};`, true)
+	reVoiceMicV239 = MustCompileBackref(`(var ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.length===0\|\|\3\.some\(([A-Za-z0-9_$]+)=>\4\.kind==="audioinput"\);)b\(\2\)(.*?\[c,g,d\]\);)return c&&f&&\(!g\|\|a\)\};`, true)
+	reVoiceRPCV233 = MustCompileBackref(`streamAudioTranscription:\(\.\.\.([A-Za-z0-9_$]+)\)=>\s*([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)=>\3\.streamAudioTranscription\(\.\.\.\1\)\),\s*sendAudioChunk:async\s+([A-Za-z0-9_$]+)=>\2\(async\s+([A-Za-z0-9_$]+)=>\5\.sendAudioChunk\(\4\)\),\s*endAudioSession:async\s+([A-Za-z0-9_$]+)=>\2\(async\s+([A-Za-z0-9_$]+)=>\7\.endAudioSession\(\6\)\),`, false)
+	reVoiceMicCtrl = regexp.MustCompile(`(async function [A-Za-z0-9_$]+\(a,b\)\{)(var c=e,d=e;try\{let f=typeof b==="string"\|\|b===void 0\?\{deviceId:b,autoGainControl:!1\}:b)`)
+
+	reTermSandboxV240 = regexp.MustCompile(`(\[[A-Za-z0-9_$]+\.ENABLE_TERMINAL_SANDBOX\]):!0,(\s*)(\[[A-Za-z0-9_$]+\.CASCADE_AUTO_EXECUTION_POLICY\]):([A-Za-z0-9_$]+)\.CascadeCommandsAutoExecution\.(?:PROCEED_IN_SANDBOX|AUTO)`)
+	reTermSandbox     = regexp.MustCompile(`enableTerminalSandbox:!0,(\s*)cascadeAutoExecutionPolicy:([A-Za-z0-9_$]+)\.CascadeCommandsAutoExecution\.(?:PROCEED_IN_SANDBOX|AUTO)`)
+	reSandboxMode     = regexp.MustCompile(`sandboxMode:!0,(\s*)autoExecutionPolicy:([A-Za-z0-9_$]+)\.CascadeCommandsAutoExecution\.(?:PROCEED_IN_SANDBOX|AUTO)`)
+
+	reMcpPlugins = MustCompileBackref(
+		`getAvailableCascadePlugins:async\s+([A-Za-z0-9_$]+)=>([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)=>\3\.getAvailableCascadePlugins\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\1\)\)\),\s*`+
+			`getBuildWithGooglePlugins:async\(\)=>\2\(([A-Za-z0-9_$]+)=>\6\.getBuildWithGooglePlugins\(\4\(([A-Za-z0-9_$]+),\s*\{\}\)\)\),\s*`+
+			`downloadBuildWithGooglePlugin:async\s+([A-Za-z0-9_$]+)=>\2\(async\s+([A-Za-z0-9_$]+)=>\s*\{var\s+([A-Za-z0-9_$]+)=\4\(([A-Za-z0-9_$]+)\);\10\.pluginId=\8\.uid;return\s+\9\.downloadBuildWithGooglePlugin\(\10\)\}\),\s*`+
+			`deletePlugin:async\s+([A-Za-z0-9_$]+)=>\2\(async\s+([A-Za-z0-9_$]+)=>\s*\{var\s+([A-Za-z0-9_$]+)=\4\(([A-Za-z0-9_$]+)\);\s*\14\.pluginId=\12\.pluginId;return\s+\13\.deletePlugin\(\14\)\}\)`,
+		false,
+	)
+
+	reVoiceWorklet = regexp.MustCompile(`([A-Za-z0-9_$]+)\.audioWorklet\.addModule\("data:application/javascript;base64,"\+btoa\(([A-Za-z0-9_$]+)\)\)`)
+	reVoiceGumV239 = MustCompileBackref(
+		`(async function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{var ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+;try\{)`+
+			`(var ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\3\);)`+
+			`if\(!\8\)\{\8=\{\.\.\.\2,deviceId:\{exact:"default"\}\};try\{return await \5\(navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\)\}catch\([A-Za-z0-9_$]+\)\{\6\(\);var [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;if\([A-Za-z0-9_$]+==="OverconstrainedError"\|\|[A-Za-z0-9_$]+==="NotFoundError"\)return navigator\.mediaDevices\.getUserMedia\(\{audio:\2\}\);if\([A-Za-z0-9_$]+!=="NotReadableError"&&[A-Za-z0-9_$]+!=="AbortError"\)throw [A-Za-z0-9_$]+;\6\(await \5\(new Promise\([A-Za-z0-9_$]+=>\{window\.setTimeout\([A-Za-z0-9_$]+,150\)\}\)\)\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;return navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\}\}`,
+		false,
+	)
+	reVoiceGumOld = MustCompileBackref(
+		`(async function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{var ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+;try\{)`+
+			`(let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\3\);)`+
+			`if\(!\8\)return navigator\.mediaDevices\.getUserMedia\(\{audio:\2\}\);`,
+		false,
+	)
+
+	reRemoteUIFlag    = MustCompileBackref(`(function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{)return\(\2=\2\.experiments\[\3\]\)\?!\2\.disabled:!1\}`, false)
+	reRemoteAllFlags  = MustCompileBackref(`(function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\)\{var ([A-Za-z0-9_$]+)=\2\.experiments;)return Object\.keys\(\3\)\.filter\(([A-Za-z0-9_$]+)=>!\3\[\4\]\?\.disabled\)\}`, false)
+	reMendelRetryV240 = MustCompileBackref(`(async function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{[^}]{0,260}?if\(!\(([A-Za-z0-9_$]+)===void 0\|\|[A-Za-z0-9_$]+<\3\.appliedFetchSeq\)\)\{\3\.appliedFetchSeq=[A-Za-z0-9_$]+;var [A-Za-z0-9_$]+=\3\.loaded;\3\.loaded=!0;\3\.flagOverrideSync\.retry\(\);[A-Za-z0-9_$]+===!0&&[A-Za-z0-9_$]+\(\3\.experiments,\4\)\|\|\3\.stateProvider\.setState\(\4\))(\}(?:\}(?:finally\{[A-Za-z0-9_$]+\(\)\})?\})?)`, false)
+	reMendelRetryOld  = MustCompileBackref(`(async function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{[^}]{0,260}?if\(([A-Za-z0-9_$]+)!==void 0\)\{var [A-Za-z0-9_$]+=\3\.loaded;\3\.loaded=!0;\3\.flagOverrideSync\.retry\(\);[A-Za-z0-9_$]+&&[A-Za-z0-9_$]+\(\3\.experiments,\4\)\|\|\3\.stateProvider\.setState\(\4\))(\}(?:\}(?:finally\{[A-Za-z0-9_$]+\(\)\})?\})?)`, false)
+	reCloudStreamV239 = MustCompileBackref(
+		`(function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)(?:,[A-Za-z0-9_$]+)?\)\{)`+
+			"([A-Za-z0-9_$]+\\(\\{abort:\\3,createStream:[A-Za-z0-9_$]+=>\\2\\.lsClient\\.projectUpdatesStream\\(\\{backend:\\4\\},\\{signal:[A-Za-z0-9_$]+\\}\\),onMessage:[A-Za-z0-9_$]+=>\\{[A-Za-z0-9_$]+\\.update\\.case===\"projectList\"\\?\\(\\6\\([A-Za-z0-9_$]+\\.update\\.value\\.projectIds\\),([A-Za-z0-9_$]+)\\(\\2\\)\\):[A-Za-z0-9_$]+\\.update\\.case===\"projectUpdatedId\"&&\\7&&\\7\\([A-Za-z0-9_$]+\\.update\\.value\\)\\},onError:[A-Za-z0-9_$]+=>\\{console\\.warn\\(`\\[ProjectUpdates\\] \\$\\{\\5\\} stream error:`,[A-Za-z0-9_$]+\\)(?:;return [A-Za-z0-9_$]+\\?\\.\\([A-Za-z0-9_$]+\\))?\\},onDisconnect:\\(\\)=>\\{console\\.warn\\(`\\[ProjectUpdates\\] \\$\\{\\5\\} disconnected`\\)\\}\\}\\))(\\})",
+		false,
+	)
+	reCloudStreamOld = MustCompileBackref(
+		`(function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{)([A-Za-z0-9_$]+\(\{abort:\3,createStream:[A-Za-z0-9_$]+=>\2\.lsClient\.projectUpdatesStream\(\{backend:2\},\{signal:[A-Za-z0-9_$]+\}\),onMessage:[A-Za-z0-9_$]+=>\{[A-Za-z0-9_$]+\.update\.case==="projectList"\?\(\2\.cloudProjectIds=[A-Za-z0-9_$]+\.update\.value\.projectIds,([A-Za-z0-9_$]+)\(\2\)\):[A-Za-z0-9_$]+\.update\.case==="projectUpdatedId"&&[A-Za-z0-9_$]+\(\2,[A-Za-z0-9_$]+\.update\.value\)\},onError:[A-Za-z0-9_$]+=>\{console\.warn\("\[ProjectUpdates\] Cloud stream error:",[A-Za-z0-9_$]+\)\},onDisconnect:\(\)=>\{console\.warn\("\[ProjectUpdates\] Cloud disconnected"\)\}\}\))(\})`,
+		false,
+	)
+	reGhRepo = MustCompileBackref(`(([A-Za-z0-9_$]+)\("github/repo"\)\.then\([A-Za-z0-9_$]+=>\{([A-Za-z0-9_$]+)\.current=!0;[^}]+\}\)\.catch\(\(\)=>\s*\{)\3\.current=!0;`, false)
+
+	reStreamResyncV235 = MustCompileBackref(
+		`(async function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{`+
+			`var ([A-Za-z0-9_$]+)=e,([A-Za-z0-9_$]+)=e;try\{let \{initialStepsSlice:[^}]+\}=[^,]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\3\),[^;]+;`+
+			`for\(;!\5\.signal\.aborted;\)\{if\([A-Za-z0-9_$]+\)\{[^}]+\}let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\(\);[A-Za-z0-9_$]+\?\.\([A-Za-z0-9_$]+\);let ([A-Za-z0-9_$]+)=1E3;)`+
+			`(try\{let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\([^.]+\.StreamAgentStateUpdatesRequestSchema,\s*\{[^}]+\}\)),([A-Za-z0-9_$]+)=\2\(\12,\{signal:\5\.signal\}\);var ([A-Za-z0-9_$]+)=!1;(for await\(let [A-Za-z0-9_$]+ of \7\(\13\)\)\{\8\(\);try\{)`+
+			`(.*?\[consumeAgentStateStream\] streamAgentStateUpdates error:.*?if\(!\14\)break\})`+
+			`\5\.signal\.aborted\|\|\8\(await \7\(([A-Za-z0-9_$]+)\(\10,\5\.signal\)\)\);`,
+		true,
+	)
+	reStreamResyncV234 = MustCompileBackref(
+		`(async function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{`+
+			`var ([A-Za-z0-9_$]+)=e,([A-Za-z0-9_$]+)=e;try\{let \{initialStepsSlice:[^}]+\}=[^,]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\3\),[A-Za-z0-9_$]+=[A-Za-z0-9_$]+,[A-Za-z0-9_$]+=0;`+
+			`for\(;!\5\.signal\.aborted;\)\{if\([A-Za-z0-9_$]+\)\{[^}]+\}let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\(\);[A-Za-z0-9_$]+\?\.\([A-Za-z0-9_$]+\);)`+
+			`(try\{let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\([^.]+\.StreamAgentStateUpdatesRequestSchema,\{[^}]+\}\)),([A-Za-z0-9_$]+)=\2\(\11,\{signal:\5\.signal\}\);(for await\(let [A-Za-z0-9_$]+ of \7\(\12\)\)\{\8\(\);try\{)`+
+			`(.*?\[consumeAgentStateStream\] streamAgentStateUpdates error:.*?if\(!([A-Za-z0-9_$]+)\)break\})`+
+			`\5\.signal\.aborted\|\|\8\(await \7\(new Promise\(([A-Za-z0-9_$]+)=>setTimeout\(\16,1E3\)\)\)\);`,
+		true,
+	)
+
+	reComposerPlus = regexp.MustCompile(`(?s)((?:"aria-label":"Add context"|"chat-composer-attach").*?[A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{side:[^,]+,align:[^,]+,)(finalFocus:[A-Za-z0-9_$]+\?[A-Za-z0-9_$]+:void 0)(,className:)`)
+
+	reDefaultProjOpen   = MustCompileBackref(`(let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.showInteractiveFolderPicker,\s*([A-Za-z0-9_$]+)=\3\.recordError,\s*)([A-Za-z0-9_$]+)=b\?[^;]+:"/"([,;])`, false)
+	reDefaultProjPicker = MustCompileBackref(`(\(\{isOpen:a,initialPath:b,onSelectFolder:c,onClose:d,fetchDirectoryContents:f,statPath:g,createDirectory:h\}\)=>\{)var \[k,l\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(b\),\[m,n\]=\(0,\2\.useState\)\(([A-Za-z0-9_$]+)\(b\)\),`, false)
+
+	// Mobile Project Settings constants and patterns.
+	MobileProjectSettingsMarker   = `/*__agMobileProjectSettingsPatch*/`
+	MobileProjectSettingsCases    = `case "Project General":case "Project Folders":case "Project Agent":`
+	mobileProjectSettingsSwitchRe = regexp.MustCompile(
+		`case "Project General":case "Project Folders":case "Project Agent":` +
+			`return [A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,null\);` +
+			`case "Provide Feedback":return [A-Za-z0-9_$]+\.createElement\(`,
+	)
+	reNewFuncDecl = regexp.MustCompile(`(?:^|[\n;}])function [A-Za-z0-9_$]+\(`)
+	reTec         = regexp.MustCompile(`(function [A-Za-z0-9_$]+\(a,b=!0\)\{)(if\([A-Za-z0-9_$]+\.includes\(a\)\)return ([A-Za-z0-9_$]+)\.createElement\([A-Za-z0-9_$]+,\{screen:a\}\);switch\(a\)\{case "Account":)`)
+	reUgc         = regexp.MustCompile(`function ([A-Za-z0-9_$]+)\(\)\{var a=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\),b=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\),c=[A-Za-z0-9_$]+\(\),d=[A-Za-z0-9_$]+\(\),\{logEvent:f\}=[A-Za-z0-9_$]+\(\),\[g,h\]=[A-Za-z0-9_$]+\("main"\)`)
+	reXecHdr      = MustCompileBackref(
+		`(var [A-Za-z0-9_$]+=\(\)=>\{var a=[A-Za-z0-9_$]+\(\),b=([A-Za-z0-9_$]+)\(\),c=([A-Za-z0-9_$]+)\(\)\.settings\.isScreenVisible\("Provide Feedback"\),\{sharedNavItems:d,globalScreens:f,workspaces:g,showWorkspacesSection:h\}=([A-Za-z0-9_$]+)\(\);`+
+			`c=\[\.\.\.d\.filter\(([A-Za-z0-9_$]+)=>\5!=="Account"\),\.\.\.f,\.\.\.\(c\?\["Provide Feedback"\]:\[\]\)\];`+
+			`var k=([A-Za-z0-9_$]+)\(!0\),l=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\),m=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\),\[n,p\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(void 0\),q=c\.includes\(l\)\|\|d\.includes\(l\);`+
+			`m===void 0&&n!==void 0\?p\(void 0\):m!==void 0&&m!==n&&q&&\(p\(m\),k\.path\[0\]!==l&&k\.replace\(\[l\]\)\);)`+
+			`l=k\.path\.length;q=l===0;var r=k\.path\[0\]\?\?k\.exiting\[0\],t=r\?\.startsWith\("workspace:"\),(?:\{navigateToScreen:u\}=\s*[A-Za-z0-9_$]+\(\),)?\s*v=\s*\(\)=>\{m!==void 0&&b\(([A-Za-z0-9_$]+)\(void 0\)\);k\.pop\(\)\}([,;])`,
+		false,
+	)
+	reXecWs   = MustCompileBackref(`h&&([A-Za-z0-9_$]+)\.createElement\(\1\.Fragment,null,\1\.createElement\(([A-Za-z0-9_$]+),\{text:(?:"Workspaces"|[A-Za-z0-9_$]+)\}\)`, false)
+	reSg      = MustCompileBackref(`(?:var |,)\s*([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.setActiveScreen,[^;]+,\s*([A-Za-z0-9_$]+)=\2\.navigateToProjectScreen,\s*([A-Za-z0-9_$]+)=\2\.setContextProjectId,[^;]+,\s*([A-Za-z0-9_$]+)=a=>a\.settingsScreen\.selectedProjectId,\s*([A-Za-z0-9_$]+)=a=>a\.settingsScreen\.contextProjectId`, false)
+	rePo      = MustCompileBackref(`([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),\{owningSidecar:[^;]+?([A-Za-z0-9_$]+)\(\1\.projectsStateProvider\)`, false)
+	reUec     = regexp.MustCompile("function ([A-Za-z0-9_$]+)\\(\\{text:a,label:b,onClick:c\\}\\)\\{return [A-Za-z0-9_$]+\\.createElement\\(\"button\",\\{type:\"button\",\"data-testid\":`settings-nav-item-\\$\\{a\\}`")
+	reLhc     = regexp.MustCompile(`[a-z]=([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\),[a-z]=([A-Za-z0-9_$]+)\([a-z]\.projectsStateProvider\),[a-z]=([A-Za-z0-9_$]+)\(\)`)
+	reEhc     = regexp.MustCompile(`function ([A-Za-z0-9_$]+)\(\)\{var a=[A-Za-z0-9_$]+\(\),b=[A-Za-z0-9_$]+\(a\.projectsStateProvider\)`)
+	reNavMid  = regexp.MustCompile(`(\{navigateToScreen:u\}=\s*[A-Za-z0-9_$]+\(\),)`)
+
+	reGoogleSyncFn = regexp.MustCompile(`async function ([A-Za-z0-9_$]+)\(\{agentService:a,store:b,`)
+	reGoogleReset  = regexp.MustCompile(`a\(([A-Za-z0-9_$]+)\.util\.resetApiState\(\)\),a\(([A-Za-z0-9_$]+)\.util\.resetApiState\(\)\)(?:,a\(([A-Za-z0-9_$]+)\.util\.resetApiState\(\)\))?`)
+)
+
+// PatchAppearance (1/26) injects Desktop Mode toggle into Appearance settings.
+func PatchAppearance(content string) (string, bool) {
+	if strings.Contains(content, "Desktop Mode") || strings.Contains(content, "ag_desktop_mode") {
+		fmt.Println("[web-patch] Desktop Mode toggle already present in main.js")
+		return content, false
+	}
+
+	v241HookTarget := `N=g!==3;var Q=g!==2,R=chrome.i18n.getMessage("8886642965462916654"),`
+	v241ThemeTarget := "a(jj.THEME_MODE)&&H.createElement(\"div\",{ref:b},H.createElement(EBc,\n{label:S,value:g,options:f,resolveOptionToDescription:TPe,resolveOptionToIconName:UPe,onSelect:m}))"
+	if strings.Contains(content, v241HookTarget) && strings.Contains(content, v241ThemeTarget) {
+		injectedHook := "var [isDesktop,setIsDesktop]=(0,H.useState)(()=>{" +
+			"try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();" +
+			"var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});" +
+			"var onDesktopToggle=(0,H.useCallback)(v=>{" +
+			"setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));" +
+			"if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);" +
+			v241HookTarget
+		injectedTheme := v241ThemeTarget +
+			`,H.createElement("div",{id:"appearance-desktop-mode",className:"w-full"},` +
+			`H.createElement(aCc,{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",checked:isDesktop,onCheckedChange:onDesktopToggle}))`
+		content = strings.Replace(content, v241HookTarget, injectedHook, 1)
+		content = strings.Replace(content, v241ThemeTarget, injectedTheme, 1)
+		fmt.Println("[web-patch] Successfully patched Desktop Mode into Appearance (v2.41.1 react=H, row=aCc)")
+		return content, true
+	}
+
+	themeIdx := strings.Index(content, `{label:"Theme"`)
+	var hookIdx []int
+	var themeIdxMatch []int
+	reactID := "D"
+	winStart := 0
+	var windowText string
+	if themeIdx != -1 {
+		winStart = themeIdx - 600
+		if winStart < 0 {
+			winStart = 0
+		}
+		winEnd := themeIdx + 500
+		if winEnd > len(content) {
+			winEnd = len(content)
+		}
+		windowText = content[winStart:winEnd]
+		hookIdx = reAppearanceHookV233.FindStringSubmatchIndex(windowText)
+		if hookIdx == nil {
+			hookIdx = reAppearanceHookV211.FindStringSubmatchIndex(windowText)
+		}
+		themeIdxMatch = reAppearanceTheme.FindStringSubmatchIndex(windowText)
+		if themeIdxMatch != nil {
+			reactID = submatchGroup(windowText, themeIdxMatch, 1)
+		}
+	}
+
+	if hookIdx == nil || themeIdxMatch == nil {
+		fmt.Fprintf(os.Stderr, "[web-patch] appearance patterns not matched: hook=%v, theme=%v\n", hookIdx != nil, themeIdxMatch != nil)
+		return content, false
+	}
+
+	origHook := submatchGroup(windowText, hookIdx, 1)
+	injectedHook := fmt.Sprintf("var [isDesktop,setIsDesktop]=(0,%s.useState)(()=>{", reactID) +
+		"try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();" +
+		"var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});" +
+		fmt.Sprintf("var onDesktopToggle=(0,%s.useCallback)(v=>{", reactID) +
+		"setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));" +
+		"if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);" +
+		origHook
+
+	itemComp := "bT"
+	switchComp := "eT"
+	if strings.Contains(content, "rightElement:") {
+		for _, m := range reRightElement.FindAllStringIndex(content, -1) {
+			rs := m[0] - 180
+			if rs < 0 {
+				rs = 0
+			}
+			reEnd := m[0] + 180
+			if reEnd > len(content) {
+				reEnd = len(content)
+			}
+			if sw := reSwitchPair.FindStringSubmatch(content[rs:reEnd]); sw != nil {
+				itemComp = sw[2]
+				switchComp = sw[3]
+				break
+			}
+		}
+	}
+
+	origTheme := windowText[themeIdxMatch[0]:themeIdxMatch[1]]
+	injectedTheme := origTheme +
+		fmt.Sprintf(`,%s.createElement(%s,{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",`, reactID, itemComp) +
+		fmt.Sprintf(`rightElement:%s.createElement(%s,{checked:isDesktop,onCheckedChange:onDesktopToggle})})`, reactID, switchComp)
+
+	hookAbsStart := winStart + hookIdx[2]
+	hookAbsEnd := winStart + hookIdx[3]
+	content = content[:hookAbsStart] + injectedHook + content[hookAbsEnd:]
+	content = strings.Replace(content, origTheme, injectedTheme, 1)
+	fmt.Printf("[web-patch] Successfully patched Desktop Mode into Appearance (react=%s, item=%s, switch=%s)\n", reactID, itemComp, switchComp)
+	return content, true
+}
+
+// PatchVoiceInput (2/26) patches default experiment flags and Android Voice-to-Text (__agVoiceBridge) hooks.
+func PatchVoiceInput(content string) (string, bool) {
+	if strings.Contains(content, "__agVoiceBridge") {
+		fmt.Println("[web-patch] Android Voice-to-Text (__agVoiceBridge) already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	if expAnc := strings.Index(content, "this.experimentEnabledProviders.set("); expAnc != -1 {
+		expWs := maxInt(0, expAnc-220)
+		expWe := minInt(len(content), expAnc+80)
+		expWin := content[expWs:expWe]
+		if m := reVoiceExpV239.FindStringSubmatchIndex(expWin); m != nil {
+			varID := submatchGroup(expWin, m, 1)
+			fnID := submatchGroup(expWin, m, 2)
+			argID := submatchGroup(expWin, m, 3)
+			keyID := submatchGroup(expWin, m, 4)
+			repl := fmt.Sprintf(
+				`%s||(%s=%s(this.stateProvider,%s=>(%s=%s[%s])?!%s.disabled:(%s==="enable-audio-transcription"||%s==="enable-remote-ai"||%s==="enable-github-decorator"||%s==="enable-voice-relay"||%s==="enable-i18n")),this.experimentEnabledProviders.set(%s,%s))`,
+				varID, varID, fnID, argID, argID, argID, keyID, argID, keyID, keyID, keyID, keyID, keyID, keyID, varID,
+			)
+			content = content[:expWs+m[0]] + repl + content[expWs+m[1]:]
+			modified = true
+		}
+	} else if expAnc2 := strings.Index(content, "a.experimentEnabledProviders.set("); expAnc2 != -1 {
+		expWs := maxInt(0, expAnc2-220)
+		expWe := minInt(len(content), expAnc2+80)
+		expWin := content[expWs:expWe]
+		if m := reVoiceExpOld.FindStringSubmatchIndex(expWin); m != nil {
+			fnID := submatchGroup(expWin, m, 1)
+			argID := submatchGroup(expWin, m, 2)
+			repl := fmt.Sprintf(
+				`c||(c=%s(a.stateProvider,%s=>(%s=%s[b])?!%s.disabled:(b==="enable-audio-transcription"||b==="enable-remote-ai"||b==="enable-github-decorator"||b==="enable-voice-relay"||b==="enable-i18n")),a.experimentEnabledProviders.set(b,c))`,
+				fnID, argID, argID, argID, argID,
+			)
+			content = content[:expWs+m[0]] + repl + content[expWs+m[1]:]
+			modified = true
+		}
+	}
+
+	if micAnc := strings.Index(content, "Error checking microphone availability:"); micAnc != -1 {
+		micWs := maxInt(0, micAnc-260)
+		micWe := minInt(len(content), micAnc+260)
+		micWin := content[micWs:micWe]
+		if m := reVoiceMicV241.FindStringSubmatchIndex(micWin); m != nil {
+			micDecl := submatchGroup(micWin, m, 1)
+			pVar := submatchGroup(micWin, m, 2)
+			micMid := submatchGroup(micWin, m, 5)
+			repl := fmt.Sprintf(
+				`%sg(%s||!!window.__agVoiceBridge?.hasMicrophone?.())%sreturn a&&((c&&(d===void 0||f))||!!window.__agVoiceBridge?.hasMicrophone?.())};`,
+				micDecl, pVar, micMid,
+			)
+			content = content[:micWs+m[0]] + repl + content[micWs+m[1]:]
+			modified = true
+		} else if m := reVoiceMicV239.FindStringSubmatchIndex(micWin); m != nil {
+			micDecl := submatchGroup(micWin, m, 1)
+			pVar := submatchGroup(micWin, m, 2)
+			micMid := submatchGroup(micWin, m, 5)
+			repl := fmt.Sprintf(
+				`%sb(%s||!!window.__agVoiceBridge?.hasMicrophone?.())%sreturn c&&((f&&(!g||a))||!!window.__agVoiceBridge?.hasMicrophone?.())};`,
+				micDecl, pVar, micMid,
+			)
+			content = content[:micWs+m[0]] + repl + content[micWs+m[1]:]
+			modified = true
+		}
+	} else {
+		micOrig := `var h=g(await f(navigator.mediaDevices.enumerateDevices())).some(k=>k.kind==="audioinput");b(h)}else b(!1)`
+		micRepl := `var h=g(await f(navigator.mediaDevices.enumerateDevices())).some(k=>k.kind==="audioinput");b(h||!!window.__agVoiceBridge?.hasMicrophone?.())}else b(!!window.__agVoiceBridge?.hasMicrophone?.())`
+		if strings.Contains(content, micOrig) {
+			content = strings.Replace(content, micOrig, micRepl, 1)
+			modified = true
+		}
+	}
+
+	if rpcAnc := strings.Index(content, "streamAudioTranscription:("); rpcAnc != -1 {
+		rpcWs := maxInt(0, rpcAnc-20)
+		rpcWe := minInt(len(content), rpcAnc+320)
+		rpcWin := content[rpcWs:rpcWe]
+		if m := reVoiceRPCV233.FindStringSubmatchIndex(rpcWin); m != nil {
+			u1 := submatchGroup(rpcWin, m, 1)
+			wrapFn := submatchGroup(rpcWin, m, 2)
+			v1 := submatchGroup(rpcWin, m, 3)
+			u2 := submatchGroup(rpcWin, m, 4)
+			v2 := submatchGroup(rpcWin, m, 5)
+			u3 := submatchGroup(rpcWin, m, 6)
+			v3 := submatchGroup(rpcWin, m, 7)
+			repl := fmt.Sprintf(
+				`streamAudioTranscription:(...%s)=>window.__agVoiceBridge?window.__agVoiceBridge.streamAudioTranscription(%s[0],%s[1],()=>%s(%s=>%s.streamAudioTranscription(...%s))):%s(%s=>%s.streamAudioTranscription(...%s)),`+
+					`sendAudioChunk:async %s=>window.__agVoiceBridge?window.__agVoiceBridge.sendAudioChunk(%s,()=>%s(async %s=>%s.sendAudioChunk(%s))):%s(async %s=>%s.sendAudioChunk(%s)),`+
+					`endAudioSession:async %s=>window.__agVoiceBridge?window.__agVoiceBridge.endAudioSession(%s,()=>%s(async %s=>%s.endAudioSession(%s))):%s(async %s=>%s.endAudioSession(%s)),`,
+				u1, u1, u1, wrapFn, v1, v1, u1, wrapFn, v1, v1, u1,
+				u2, u2, wrapFn, v2, v2, u2, wrapFn, v2, v2, u2,
+				u3, u3, wrapFn, v3, v3, u3, wrapFn, v3, v3, u3,
+			)
+			content = content[:rpcWs+m[0]] + repl + content[rpcWs+m[1]:]
+			modified = true
+		}
+	}
+
+	if ctrlAnc := strings.Index(content, "autoGainControl:!1"); ctrlAnc != -1 {
+		ctrlWs := maxInt(0, ctrlAnc-140)
+		ctrlWe := minInt(len(content), ctrlAnc+60)
+		ctrlWin := content[ctrlWs:ctrlWe]
+		if m := reVoiceMicCtrl.FindStringSubmatchIndex(ctrlWin); m != nil {
+			fnHdr := submatchGroup(ctrlWin, m, 1)
+			fnBody := submatchGroup(ctrlWin, m, 2)
+			bypass := `if(b&&typeof b==="object"&&b.createAudioContext&&window.__agVoiceBridge?.shouldUseNativeMic?.())` +
+				`return{ctx:null,stream:null,sampleRate:16E3,setDevice:()=>Promise.resolve(),reconnect:()=>Promise.resolve(),stop:()=>Promise.resolve()};`
+			content = content[:ctrlWs+m[0]] + fnHdr + bypass + fnBody + content[ctrlWs+m[1]:]
+			modified = true
+		}
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched Android Voice-to-Text (__agVoiceBridge) into main.js")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: voice input patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// PatchOnboardingLayout (3/26) patches responsive onboarding cards and non-sandboxed mobile terminal defaults.
+func PatchOnboardingLayout(content string) (string, bool) {
+	modified := false
+
+	cardPairs := [][2]string{
+		{
+			`className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-[480px] max-w-full max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-center gap-4 mb-4"`,
+			`className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-full max-w-[440px] box-border max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-center gap-4 mb-4"`,
+		},
+		{
+			`className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-[480px] max-w-full max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-stretch gap-4 mb-4"`,
+			`className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-full max-w-[440px] box-border max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-stretch gap-4 mb-4"`,
+		},
+		{
+			`className:"w-[480px] max-w-full min-h-0 max-h-full flex flex-col overflow-hidden p-6"`,
+			`className:"w-full max-w-[440px] box-border min-h-0 max-h-full flex flex-col overflow-hidden p-6"`,
+		},
+		{
+			`className:"w-[480px] max-w-full p-6"`,
+			`className:"w-full max-w-[440px] box-border p-6"`,
+		},
+	}
+	for _, pair := range cardPairs {
+		if strings.Contains(content, pair[0]) {
+			content = strings.ReplaceAll(content, pair[0], pair[1])
+			modified = true
+		}
+	}
+
+	if reTermSandboxV240.MatchString(content) {
+		content = reTermSandboxV240.ReplaceAllString(content, `${1}:!1,${2}${3}:${4}.CascadeCommandsAutoExecution.EAGER`)
+		modified = true
+	}
+	if reTermSandbox.MatchString(content) {
+		content = reTermSandbox.ReplaceAllString(content, `enableTerminalSandbox:!1,${1}cascadeAutoExecutionPolicy:${2}.CascadeCommandsAutoExecution.EAGER`)
+		modified = true
+	}
+	if reSandboxMode.MatchString(content) {
+		content = reSandboxMode.ReplaceAllString(content, `sandboxMode:!1,${1}autoExecutionPolicy:${2}.CascadeCommandsAutoExecution.EAGER`)
+		modified = true
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched responsive login & onboarding layout in main.js")
+	} else {
+		fmt.Println("[web-patch] Responsive login & onboarding layout already present in main.js")
+	}
+	return content, modified
+}
+
+// PatchMcpPluginsFallback (4/26) hooks MCP & Plugins RPCs with __agMcpPluginsFallback.
+func PatchMcpPluginsFallback(content string) (string, bool) {
+	if strings.Contains(content, "__agMcpPluginsFallback") {
+		fmt.Println("[web-patch] MCP & Plugins fallback already present in main.js")
+		return content, false
+	}
+
+	m := reMcpPlugins.FindStringSubmatchIndex(content)
+	if m == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: MCP & Plugins RPC patterns did not match in main.js")
+		return content, false
+	}
+
+	u1 := submatchGroup(content, m, 1)
+	fn := submatchGroup(content, m, 2)
+	v1 := submatchGroup(content, m, 3)
+	createFn := submatchGroup(content, m, 4)
+	tAvail := submatchGroup(content, m, 5)
+	u2 := submatchGroup(content, m, 6)
+	tBwg := submatchGroup(content, m, 7)
+	u3 := submatchGroup(content, m, 8)
+	v3 := submatchGroup(content, m, 9)
+	w3 := submatchGroup(content, m, 10)
+	tDl := submatchGroup(content, m, 11)
+	u4 := submatchGroup(content, m, 12)
+	v4 := submatchGroup(content, m, 13)
+	w4 := submatchGroup(content, m, 14)
+	tDel := submatchGroup(content, m, 15)
+
+	repl := fmt.Sprintf(
+		`getAvailableCascadePlugins:async %s=>{try{var r=await %s(%s=>%s.getAvailableCascadePlugins(%s(%s,%s)));if(r&&r.plugins&&r.plugins.length>0)return r}catch(_){}return window.__agMcpPluginsFallback?window.__agMcpPluginsFallback.getAvailableCascadePlugins(%s):{plugins:[]}},`+
+			`getBuildWithGooglePlugins:async()=>{try{var r=await %s(%s=>%s.getBuildWithGooglePlugins(%s(%s,{})));if(r&&r.plugins&&r.plugins.length>0)return r}catch(_){}return window.__agMcpPluginsFallback?window.__agMcpPluginsFallback.getBuildWithGooglePlugins():{plugins:[]}},`+
+			`downloadBuildWithGooglePlugin:async %s=>{try{return await %s(async %s=>{var %s=%s(%s);%s.pluginId=%s.uid;return %s.downloadBuildWithGooglePlugin(%s)})}catch(e){if(window.__agMcpPluginsFallback)return window.__agMcpPluginsFallback.installPluginLocally(%s.uid);throw e}},`+
+			`deletePlugin:async %s=>{try{return await %s(async %s=>{var %s=%s(%s);%s.pluginId=%s.pluginId;return %s.deletePlugin(%s)})}catch(e){if(window.__agMcpPluginsFallback)return window.__agMcpPluginsFallback.removePluginLocally(%s.pluginId);throw e}}`,
+		u1, fn, v1, v1, createFn, tAvail, u1, u1,
+		fn, u2, u2, createFn, tBwg,
+		u3, fn, v3, w3, createFn, tDl, w3, u3, v3, w3, u3,
+		u4, fn, v4, w4, createFn, tDel, w4, u4, v4, w4, u4,
+	)
+
+	content = content[:m[0]] + repl + content[m[1]:]
+	fmt.Println("[web-patch] Successfully patched MCP Store & Plugins fallback into main.js")
+	return content, true
+}
+
+// PatchVoiceModeWorklet (5/26) fixes Voice Mode AudioWorklet CSP failure and Android getUserMedia mic contention.
+func PatchVoiceModeWorklet(content string) (string, bool) {
+	if strings.Contains(content, "__agVoiceMicWorkletPatch") {
+		fmt.Println("[web-patch] Voice Mode AudioWorklet & mic fallback already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	if wAnc := strings.Index(content, `.audioWorklet.addModule("data:application/javascript;base64,"+btoa(`); wAnc != -1 {
+		wStart := maxInt(0, wAnc-40)
+		wEnd := minInt(len(content), wAnc+160)
+		wWin := content[wStart:wEnd]
+		if m := reVoiceWorklet.FindStringSubmatchIndex(wWin); m != nil {
+			ctxVar := submatchGroup(wWin, m, 1)
+			srcVar := submatchGroup(wWin, m, 2)
+			repl := fmt.Sprintf(
+				`(/*__agVoiceMicWorkletPatch*/async()=>{try{return await %s.audioWorklet.addModule("./audio_processor.js")}catch(_a){try{var _b=URL.createObjectURL(new Blob([%s],{type:"application/javascript"}));try{return await %s.audioWorklet.addModule(_b)}finally{URL.revokeObjectURL(_b)}}catch(_c){return %s.audioWorklet.addModule("data:application/javascript;base64,"+btoa(%s))}}})()`,
+				ctxVar, srcVar, ctxVar, ctxVar, srcVar,
+			)
+			content = content[:wStart+m[0]] + repl + content[wStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if gAnc := strings.Index(content, `return navigator.mediaDevices.getUserMedia({audio:`); gAnc != -1 {
+		gStart := maxInt(0, gAnc-260)
+		gEnd := minInt(len(content), gAnc+360)
+		gWin := content[gStart:gEnd]
+		if m := reVoiceGumV239.FindStringSubmatchIndex(gWin); m != nil {
+			hdr := submatchGroup(gWin, m, 1)
+			aArg := submatchGroup(gWin, m, 2)
+			cArg := submatchGroup(gWin, m, 4)
+			dVar := submatchGroup(gWin, m, 5)
+			fVar := submatchGroup(gWin, m, 6)
+			varG := submatchGroup(gWin, m, 7)
+			gVar := submatchGroup(gWin, m, 8)
+			errNameFn := submatchGroup(gWin, m, 9)
+			repl := fmt.Sprintf(
+				`%stry{window.Android?.cancelVoiceRecognition?.(window.__AG_NATIVE_BRIDGE_TOKEN__||"","")}catch(_){}%sif(!%s){try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:%s})))}catch(_e1){%s();var _n1=%s(_e1);if(%s?.()||_n1==="NotAllowedError"||_n1==="SecurityError")throw _e1;%s(await %s(new Promise(_r=>{window.setTimeout(_r,150)})));if(%s?.())throw _e1;try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:{echoCancellation:!0,noiseSuppression:!0}})))}catch(_e2){%s();var _n2=%s(_e2);if(%s?.()||_n2==="NotAllowedError"||_n2==="SecurityError")throw _e2;return navigator.mediaDevices.getUserMedia({audio:!0})}}}`,
+				hdr, varG, gVar, fVar, dVar, aArg, fVar, errNameFn, cArg, fVar, dVar, cArg, fVar, dVar, fVar, errNameFn, cArg,
+			)
+			content = content[:gStart+m[0]] + repl + content[gStart+m[1]:]
+			modified = true
+		} else if m := reVoiceGumOld.FindStringSubmatchIndex(gWin); m != nil {
+			hdr := submatchGroup(gWin, m, 1)
+			aArg := submatchGroup(gWin, m, 2)
+			cArg := submatchGroup(gWin, m, 4)
+			dVar := submatchGroup(gWin, m, 5)
+			fVar := submatchGroup(gWin, m, 6)
+			letG := submatchGroup(gWin, m, 7)
+			gVar := submatchGroup(gWin, m, 8)
+			repl := fmt.Sprintf(
+				`%stry{window.Android?.cancelVoiceRecognition?.(window.__AG_NATIVE_BRIDGE_TOKEN__||"","")}catch(_){}%sif(!%s){try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:%s})))}catch(_e1){%s();var _n1=_e1?.name;if(%s?.()||_n1==="NotAllowedError"||_n1==="SecurityError")throw _e1;%s(await %s(new Promise(_r=>{window.setTimeout(_r,150)})));if(%s?.())throw _e1;try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:{echoCancellation:!0,noiseSuppression:!0}})))}catch(_e2){%s();var _n2=_e2?.name;if(%s?.()||_n2==="NotAllowedError"||_n2==="SecurityError")throw _e2;return navigator.mediaDevices.getUserMedia({audio:!0})}}}`,
+				hdr, letG, gVar, fVar, dVar, aArg, fVar, cArg, fVar, dVar, cArg, fVar, dVar, fVar, cArg,
+			)
+			content = content[:gStart+m[0]] + repl + content[gStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched Voice Mode AudioWorklet & mic fallback into main.js")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Voice Mode AudioWorklet/mic patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// PatchRemoteProjectsStartup (6/26) ensures remote/GitHub projects and default flags load at startup.
+func PatchRemoteProjectsStartup(content string) (string, bool) {
+	if strings.Contains(content, "__agRemoteStartupPatch") {
+		fmt.Println("[web-patch] Remote projects startup patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	if uiAnc := strings.Index(content, ".experiments["); uiAnc != -1 {
+		uiStart := maxInt(0, uiAnc-80)
+		uiEnd := minInt(len(content), uiAnc+80)
+		uiWin := content[uiStart:uiEnd]
+		if m := reRemoteUIFlag.FindStringSubmatchIndex(uiWin); m != nil {
+			hdr := submatchGroup(uiWin, m, 1)
+			aVar := submatchGroup(uiWin, m, 2)
+			bVar := submatchGroup(uiWin, m, 3)
+			repl := fmt.Sprintf(
+				`%s/*__agRemoteStartupPatch*/var _x=%s.experiments[%s];return _x?!_x.disabled:(%s==="enable-audio-transcription"||%s==="enable-remote-ai"||%s==="enable-github-decorator"||%s==="enable-voice-relay"||%s==="enable-i18n")}`,
+				hdr, aVar, bVar, bVar, bVar, bVar, bVar, bVar,
+			)
+			content = content[:uiStart+m[0]] + repl + content[uiStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if afAnc := strings.Index(content, ".experiments;return Object.keys("); afAnc != -1 {
+		afStart := maxInt(0, afAnc-80)
+		afEnd := minInt(len(content), afAnc+120)
+		afWin := content[afStart:afEnd]
+		if m := reRemoteAllFlags.FindStringSubmatchIndex(afWin); m != nil {
+			hdr := submatchGroup(afWin, m, 1)
+			bVar := submatchGroup(afWin, m, 3)
+			cVar := submatchGroup(afWin, m, 4)
+			repl := fmt.Sprintf(
+				`%svar _k=Object.keys(%s).filter(%s=>!%s[%s]?.disabled);for(var _f of["enable-audio-transcription","enable-remote-ai","enable-github-decorator","enable-voice-relay","enable-i18n"])!%s[_f]&&!_k.includes(_f)&&_k.push(_f);return _k}`,
+				hdr, bVar, cVar, bVar, cVar, bVar,
+			)
+			content = content[:afStart+m[0]] + repl + content[afStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if mrAnc := strings.Index(content, "flagOverrideSync.retry()"); mrAnc != -1 {
+		mrStart := maxInt(0, mrAnc-300)
+		mrEnd := minInt(len(content), mrAnc+220)
+		mrWin := content[mrStart:mrEnd]
+		m := reMendelRetryV240.FindStringSubmatchIndex(mrWin)
+		if m == nil {
+			m = reMendelRetryOld.FindStringSubmatchIndex(mrWin)
+		}
+		if m != nil {
+			hdr := submatchGroup(mrWin, m, 1)
+			xlaFn := submatchGroup(mrWin, m, 2)
+			aVar := submatchGroup(mrWin, m, 3)
+			fVar := submatchGroup(mrWin, m, 4)
+			tail := submatchGroup(mrWin, m, 5)
+			repl := fmt.Sprintf(
+				`%s;Object.keys(%s).length===0&&!%s.__agMendelRetried&&(%s.__agMendelRetried=!0,setTimeout(()=>{%s(%s)},1500),setTimeout(()=>{%s(%s)},3500))%s`,
+				hdr, fVar, aVar, aVar, xlaFn, aVar, xlaFn, aVar, tail,
+			)
+			content = content[:mrStart+m[0]] + repl + content[mrStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if csAnc := strings.Index(content, "projectUpdatesStream({backend:c}"); csAnc != -1 {
+		csStart := maxInt(0, csAnc-120)
+		csEnd := minInt(len(content), csAnc+480)
+		csWin := content[csStart:csEnd]
+		if m := reCloudStreamV239.FindStringSubmatchIndex(csWin); m != nil {
+			hdr := submatchGroup(csWin, m, 1)
+			aVar := submatchGroup(csWin, m, 2)
+			bVar := submatchGroup(csWin, m, 3)
+			cVar := submatchGroup(csWin, m, 4)
+			fVar := submatchGroup(csWin, m, 6)
+			body := submatchGroup(csWin, m, 8)
+			n6Fn := submatchGroup(csWin, m, 9)
+			tail := submatchGroup(csWin, m, 10)
+			repl := fmt.Sprintf(
+				`%s%s;if(%s===2)(async()=>{for(var _i=0;_i<5&&!%s.signal.aborted;_i++){try{var _r=await %s.lsClient.listProjects({backend:2},{signal:%s.signal});if(%s.signal.aborted)break;if(_r?.projectIds?.length>0){if(JSON.stringify(_r.projectIds)!==JSON.stringify(%s.cloudProjectIds)){%s(_r.projectIds);%s(%s)}break}}catch(_){}await new Promise(_w=>setTimeout(_w,1200))}})()%s`,
+				hdr, body, cVar, bVar, aVar, bVar, bVar, aVar, fVar, n6Fn, aVar, tail,
+			)
+			content = content[:csStart+m[0]] + repl + content[csStart+m[1]:]
+			modified = true
+		}
+	} else if csAnc := strings.Index(content, "projectUpdatesStream({backend:2}"); csAnc != -1 {
+		csStart := maxInt(0, csAnc-120)
+		csEnd := minInt(len(content), csAnc+480)
+		csWin := content[csStart:csEnd]
+		if m := reCloudStreamOld.FindStringSubmatchIndex(csWin); m != nil {
+			hdr := submatchGroup(csWin, m, 1)
+			aVar := submatchGroup(csWin, m, 2)
+			bVar := submatchGroup(csWin, m, 3)
+			body := submatchGroup(csWin, m, 4)
+			u7Fn := submatchGroup(csWin, m, 5)
+			tail := submatchGroup(csWin, m, 6)
+			repl := fmt.Sprintf(
+				`%s%s;(async()=>{for(var _i=0;_i<5&&!%s.signal.aborted;_i++){try{var _r=await %s.lsClient.listProjects({backend:2},{signal:%s.signal});if(%s.signal.aborted)break;if(_r?.projectIds?.length>0){if(JSON.stringify(_r.projectIds)!==JSON.stringify(%s.cloudProjectIds)){%s.cloudProjectIds=_r.projectIds;%s(%s)}break}}catch(_){}await new Promise(_w=>setTimeout(_w,1200))}})()%s`,
+				hdr, body, bVar, aVar, bVar, bVar, aVar, aVar, u7Fn, aVar, tail,
+			)
+			content = content[:csStart+m[0]] + repl + content[csStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if ghAnc := strings.Index(content, `("github/repo").then(`); ghAnc != -1 {
+		ghStart := maxInt(0, ghAnc-40)
+		ghEnd := minInt(len(content), ghAnc+220)
+		ghWin := content[ghStart:ghEnd]
+		if m := reGhRepo.FindStringSubmatchIndex(ghWin); m != nil {
+			hdr := submatchGroup(ghWin, m, 1)
+			refVar := submatchGroup(ghWin, m, 3)
+			content = content[:ghStart+m[0]] + fmt.Sprintf(`%s%s.current=!1;`, hdr, refVar) + content[ghStart+m[1]:]
+			modified = true
+		}
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched remote projects startup in main.js")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: remote projects startup patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// PatchAgentStreamResync (7/26) adds resume/visibility/stall recovery to consumeAgentStateStream.
+func PatchAgentStreamResync(content string) (string, bool) {
+	if strings.Contains(content, "__agStreamResyncPatch") {
+		fmt.Println("[web-patch] Agent stream resync patch already present in main.js")
+		return content, false
+	}
+
+	anchor := strings.Index(content, `"[consumeAgentStateStream] streamAgentStateUpdates error:"`)
+	if anchor == -1 {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream anchor not found in main.js")
+		return content, false
+	}
+
+	winStart := maxInt(0, anchor-2500)
+	winEnd := minInt(len(content), anchor+600)
+	window := content[winStart:winEnd]
+
+	// v2.35.0+ layout (pda(a,b,c,d,f))
+	if m := reStreamResyncV235.FindStringSubmatchIndex(window); m != nil {
+		hdr := submatchGroup(window, m, 1)
+		aArg := submatchGroup(window, m, 2)
+		bArg := submatchGroup(window, m, 3)
+		dArg := submatchGroup(window, m, 5)
+		gVar := submatchGroup(window, m, 7)
+		hVar := submatchGroup(window, m, 8)
+		aState := submatchGroup(window, m, 9)
+		iVar := submatchGroup(window, m, 10)
+		reqTry := submatchGroup(window, m, 11)
+		jVar := submatchGroup(window, m, 12)
+		lStreamVar := submatchGroup(window, m, 13)
+		kFlag := submatchGroup(window, m, 14)
+		forHdr := submatchGroup(window, m, 15)
+		bodyToBreak := submatchGroup(window, m, 16)
+		mdaFn := submatchGroup(window, m, 17)
+
+		resetRe := regexp.MustCompile(regexp.QuoteMeta(kFlag) + `=!0,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=0`)
+		resetStmt := ""
+		if rm := resetRe.FindStringSubmatch(bodyToBreak); rm != nil {
+			resetStmt = fmt.Sprintf("%s=0;%s=0;%s=0", rm[1], rm[2], rm[3])
+		}
+		catchRe := regexp.MustCompile(
+			`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
+				regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;` +
+				regexp.QuoteMeta(kFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(kFlag) + `\)break\})$`,
+		)
+		if mc := catchRe.FindStringSubmatch(bodyToBreak); mc != nil {
+			tryTail := mc[1]
+			catchHdr := mc[2]
+			catchBody := mc[4]
+			catchTail := mc[5]
+			setup := `/*__agStreamResyncPatch*/` +
+				`var _ac=new AbortController(),_rs=!1,_lm=Date.now(),` +
+				`_wh=typeof document!=="undefined"&&document.hidden,` +
+				fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
+				fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ac.abort("agy_stream_resync")}},`, dArg) +
+				`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
+				`_oh=()=>{if(_wh||Date.now()-_lm>3E3)_wh=!1,_tr()},` +
+				fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
+				fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
+				`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
+				`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
+				fmt.Sprintf(`var _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, aState, aState, aState, aState) +
+				`try{`
+			cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);%s.signal.removeEventListener("abort",_oa);`, dArg) +
+				`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
+				`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
+				fmt.Sprintf(`%s.signal.aborted||%s(await %s(%s(_rs?50:%s,%s.signal)));`, dArg, hVar, gVar, mdaFn, iVar, dArg)
+			elseClause := ""
+			if resetStmt != "" {
+				elseClause = fmt.Sprintf("else{%s}", resetStmt)
+			}
+			repl := hdr + setup +
+				fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});var %s=!1;%s_lm=Date.now();`, reqTry, lStreamVar, aArg, jVar, kFlag, forHdr) +
+				fmt.Sprintf(`%s%sif(!_rs){%s}%s%s`, tryTail, catchHdr, catchBody, elseClause, catchTail) +
+				cleanup
+			newWindow := window[:m[0]] + repl + window[m[1]:]
+			content = content[:winStart] + newWindow + content[winEnd:]
+			fmt.Println("[web-patch] Successfully patched v2.35 consumeAgentStateStream (__agStreamResyncPatch)")
+			return content, true
+		}
+	}
+
+	// v2.34.0 fallback (kda)
+	m := reStreamResyncV234.FindStringSubmatchIndex(window)
+	if m == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream pattern did not match in main.js")
+		return content, false
+	}
+
+	hdr := submatchGroup(window, m, 1)
+	aArg := submatchGroup(window, m, 2)
+	bArg := submatchGroup(window, m, 3)
+	dArg := submatchGroup(window, m, 5)
+	gVar := submatchGroup(window, m, 7)
+	hVar := submatchGroup(window, m, 8)
+	zVar := submatchGroup(window, m, 9)
+	reqTry := submatchGroup(window, m, 10)
+	eVar := submatchGroup(window, m, 11)
+	gStreamVar := submatchGroup(window, m, 12)
+	forHdr := submatchGroup(window, m, 13)
+	bodyToBreak := submatchGroup(window, m, 14)
+	gFlag := submatchGroup(window, m, 15)
+	timerArg := submatchGroup(window, m, 16)
+
+	catchRe := regexp.MustCompile(
+		`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
+			regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;let ` +
+			regexp.QuoteMeta(gFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(gFlag) + `\)break\})$`,
+	)
+	mc := catchRe.FindStringSubmatch(bodyToBreak)
+	if mc == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream catch block did not match in main.js")
+		return content, false
+	}
+	tryTail := mc[1]
+	catchHdr := mc[2]
+	catchBody := mc[4]
+	catchTail := mc[5]
+
+	setup := `/*__agStreamResyncPatch*/` +
+		`var _ac=new AbortController(),_rs=!1,_lm=Date.now(),` +
+		`_wh=typeof document!=="undefined"&&document.hidden,` +
+		fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
+		fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ac.abort("agy_stream_resync")}},`, dArg) +
+		`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
+		`_oh=()=>{if(_wh||Date.now()-_lm>3E3)_wh=!1,_tr()},` +
+		fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
+		fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
+		`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
+		`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
+		fmt.Sprintf(`var _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, zVar, zVar, zVar, zVar) +
+		`try{`
+	cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);%s.signal.removeEventListener("abort",_oa);`, dArg) +
+		`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
+		`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
+		fmt.Sprintf(`%s.signal.aborted||%s(await %s(new Promise(%s=>setTimeout(%s,_rs?50:1E3))));`, dArg, hVar, gVar, timerArg, timerArg)
+	repl := hdr + setup +
+		fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});%s_lm=Date.now();`, reqTry, gStreamVar, aArg, eVar, forHdr) +
+		fmt.Sprintf(`%s%sif(!_rs){%s}%s`, tryTail, catchHdr, catchBody, catchTail) +
+		cleanup
+
+	newWindow := window[:m[0]] + repl + window[m[1]:]
+	content = content[:winStart] + newWindow + content[winEnd:]
+	fmt.Println("[web-patch] Successfully patched consumeAgentStateStream (__agStreamResyncPatch) into main.js")
+	return content, true
+}
+
+// PatchComposerPlusButton (8/26) prevents '+' Add context sheet dismissal from auto-focusing IME input.
+func PatchComposerPlusButton(content string) (string, bool) {
+	if strings.Contains(content, "__agComposerPlusPatch") {
+		fmt.Println("[web-patch] Composer '+' IME conflict patch already present in main.js")
+		return content, false
+	}
+
+	anchor := strings.Index(content, `"chat-composer-attach"`)
+	if anchor == -1 {
+		anchor = strings.Index(content, `"aria-label":"Add context"`)
+	}
+	if anchor == -1 {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Add context button anchor not found in main.js")
+		return content, false
+	}
+
+	winStart := maxInt(0, anchor-300)
+	winEnd := minInt(len(content), anchor+650)
+	win := content[winStart:winEnd]
+
+	m := reComposerPlus.FindStringSubmatchIndex(win)
+	if m == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Composer '+' finalFocus pattern did not match in main.js")
+		return content, false
+	}
+
+	newWin := win[:m[0]] + submatchGroup(win, m, 1) + `/*__agComposerPlusPatch*/finalFocus:!1` + submatchGroup(win, m, 3) + win[m[1]:]
+	if strings.Contains(newWin, `"aria-label":"Add context"`) &&
+		!strings.Contains(newWin, `type:"button","aria-label":"Add context"`) &&
+		!strings.Contains(newWin, `"type":"button","aria-label":"Add context"`) {
+		newWin = strings.Replace(newWin, `"aria-label":"Add context"`, `"type":"button","aria-label":"Add context"`, 1)
+	}
+	content = content[:winStart] + newWin + content[winEnd:]
+	fmt.Println("[web-patch] Successfully patched composer '+' menu IME conflict (__agComposerPlusPatch)")
+	return content, true
+}
+
+// PatchDefaultProjectDir (9/26) defaults new project folder picker to /storage/emulated/0.
+func PatchDefaultProjectDir(content string) (string, bool) {
+	if strings.Contains(content, "__agDefaultProjectDirPatch") {
+		fmt.Println("[web-patch] Default project directory patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	if m := reDefaultProjOpen.FindStringSubmatchIndex(content); m != nil {
+		prefix := submatchGroup(content, m, 1)
+		kVar := submatchGroup(content, m, 5)
+		sep := submatchGroup(content, m, 6)
+		repl := fmt.Sprintf(`%s/*__agDefaultProjectDirPatch*/%s="/storage/emulated/0"%s`, prefix, kVar, sep)
+		content = content[:m[0]] + repl + content[m[1]:]
+		modified = true
+	}
+
+	if m := reDefaultProjPicker.FindStringSubmatchIndex(content); m != nil {
+		hdr := submatchGroup(content, m, 1)
+		reactID := submatchGroup(content, m, 2)
+		fmtFn := submatchGroup(content, m, 3)
+		repl := fmt.Sprintf(
+			`%svar _agInit=(!b||b==="/"||/^\/data\/(data|user\/\d+)\//.test(b))?"/storage/emulated/0":b;var [k,l]=(0,%s.useState)(_agInit),[m,n]=(0,%s.useState)(%s(_agInit)),`,
+			hdr, reactID, reactID, fmtFn,
+		)
+		content = content[:m[0]] + repl + content[m[1]:]
+		modified = true
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched default project directory to /storage/emulated/0 (__agDefaultProjectDirPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: default project directory patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+func newFunctionBetween(content string, start, end int) bool {
+	if start < 0 || end < start || end > len(content) {
+		return false
+	}
+	return reNewFuncDecl.MatchString(content[start:end])
+}
+
+func mobileProjectSettingsSwitchAnchor(content string) (int, int) {
+	markerAt := strings.Index(content, MobileProjectSettingsMarker)
+	if markerAt == -1 {
+		return -1, -1
+	}
+	loc := mobileProjectSettingsSwitchRe.FindStringIndex(content[markerAt:])
+	if loc == nil {
+		return -1, -1
+	}
+	mStart := markerAt + loc[0]
+	if newFunctionBetween(content, markerAt, mStart) {
+		return -1, -1
+	}
+	relCase := strings.Index(content[mStart:], `case "Provide Feedback":`)
+	if relCase == -1 {
+		return mStart, -1
+	}
+	return mStart, mStart + relCase
+}
+
+// PatchMobileProjectSettings (10/26) wires Project Settings screens and Projects list into mobile Settings.
+func PatchMobileProjectSettings(content string) (string, bool) {
+	if strings.Contains(content, "__agMobileProjectSettingsPatch") {
+		fmt.Println("[web-patch] Mobile Project Settings patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	mTec := reTec.FindStringSubmatchIndex(content)
+	mUgc := reUgc.FindStringSubmatchIndex(content)
+	if mTec != nil && mUgc != nil {
+		tecHdr := submatchGroup(content, mTec, 1)
+		tecBody := submatchGroup(content, mTec, 2)
+		reactID := submatchGroup(content, mTec, 3)
+		ugcFn := submatchGroup(content, mUgc, 1)
+
+		tecRepl := fmt.Sprintf(
+			`%s%sif(typeof a==="string"&&a.startsWith("project:"))return %s.createElement(%s,null);%s`,
+			tecHdr, MobileProjectSettingsMarker, reactID, ugcFn, tecBody,
+		)
+		content = content[:mTec[0]] + tecRepl + content[mTec[1]:]
+
+		markerAt := strings.Index(content, MobileProjectSettingsMarker)
+		swTarget := fmt.Sprintf(`case "Provide Feedback":return %s.createElement(`, reactID)
+		swAnchor := -1
+		if markerAt != -1 {
+			if rel := strings.Index(content[markerAt:], swTarget); rel != -1 {
+				swAnchor = markerAt + rel
+			}
+		}
+		if markerAt != -1 && swAnchor != -1 && !newFunctionBetween(content, markerAt, swAnchor) {
+			content = content[:swAnchor] +
+				MobileProjectSettingsCases +
+				fmt.Sprintf(`return %s.createElement(%s,null);`, reactID, ugcFn) +
+				content[swAnchor:]
+			modified = true
+		} else {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: mobile Project Settings switch case anchor not found inside the settings screen switcher")
+		}
+		modified = true
+	}
+
+	// Re-locate mUgc after potential content length shift above.
+	mUgc = reUgc.FindStringSubmatchIndex(content)
+
+	xecAnchor := strings.Index(content, `isScreenVisible("Provide Feedback")`)
+	var mXecHdr, mXecWs []int
+	xecWs := 0
+	xecWe := len(content)
+	var xecWin string
+	if xecAnchor != -1 {
+		xecWs = maxInt(0, xecAnchor-200)
+		xecWe = minInt(len(content), xecAnchor+2400)
+		xecWin = content[xecWs:xecWe]
+		mXecHdr = reXecHdr.FindStringSubmatchIndex(xecWin)
+		mXecWs = reXecWs.FindStringSubmatchIndex(xecWin)
+	}
+
+	var sgM []string
+	if sgAnc := strings.Index(content, `a=>a.settingsScreen.selectedProjectId`); sgAnc != -1 {
+		sgWin := content[maxInt(0, sgAnc-600):minInt(len(content), sgAnc+120)]
+		sgM = reSg.FindStringSubmatch(sgWin)
+	}
+	var poM []string
+	if mUgc != nil {
+		poWin := content[mUgc[0]:minInt(len(content), mUgc[0]+600)]
+		poM = rePo.FindStringSubmatch(poWin)
+	}
+	var uecM []string
+	if uecAnc := strings.Index(content, "`settings-nav-item-${a}`"); uecAnc != -1 {
+		uecWin := content[maxInt(0, uecAnc-140):minInt(len(content), uecAnc+40)]
+		uecM = reUec.FindStringSubmatch(uecWin)
+	}
+	var lhcM []string
+	if lhcAnc := strings.Index(content, `"data-testid":"settings-sidebar"`); lhcAnc != -1 {
+		lhcWin := content[maxInt(0, lhcAnc-1800):lhcAnc]
+		lhcM = reLhc.FindStringSubmatch(lhcWin)
+	}
+	var ehcM []string
+	if ehcAnc := strings.Index(content, `f.project.sidecar&&d.add(f.project.id)`); ehcAnc != -1 {
+		ehcWin := content[maxInt(0, ehcAnc-220):minInt(len(content), ehcAnc+60)]
+		ehcM = reEhc.FindStringSubmatch(ehcWin)
+	}
+
+	if mXecHdr != nil && mXecWs != nil && sgM != nil && poM != nil && uecM != nil && lhcM != nil && ehcM != nil {
+		xecP1 := submatchGroup(xecWin, mXecHdr, 1)
+		lkFn := submatchGroup(xecWin, mXecHdr, 3)
+		reactID := submatchGroup(xecWin, mXecHdr, 9)
+		ogFn := submatchGroup(xecWin, mXecHdr, 10)
+		vSep := submatchGroup(xecWin, mXecHdr, 11)
+		vecFn := submatchGroup(xecWin, mXecWs, 2)
+
+		mgFn, pgFn, gbbFn, sgSel, tgSel := sgM[1], sgM[3], sgM[4], sgM[5], sgM[6]
+		poFn, elFn := poM[2], poM[3]
+		uecFn := uecM[1]
+		blFn, apSel, ghcFn := lhcM[1], lhcM[2], lhcM[4]
+		ehcFn := ehcM[1]
+
+		navMid := ""
+		if nm := reNavMid.FindStringSubmatch(xecWin[mXecHdr[0]:mXecHdr[1]]); nm != nil {
+			navMid = nm[1]
+		}
+
+		projHook := fmt.Sprintf(`var _agCtxPid=%s(%s);`, blFn, tgSel) +
+			fmt.Sprintf(`var _agSelPid=%s(%s);`, blFn, sgSel) +
+			`var _agPid=_agCtxPid||_agSelPid;` +
+			fmt.Sprintf(`var _agHideProjs=!!%s().get("settings")?.hideProjects;`, lkFn) +
+			fmt.Sprintf(`var _agApIds=%s(%s);`, blFn, apSel) +
+			fmt.Sprintf(`var _agProjRaw=%s(%s().projectsStateProvider);`, elFn, poFn) +
+			fmt.Sprintf(`var _agArchived=%s();`, ghcFn) +
+			fmt.Sprintf(`var _agSidecars=%s();`, ehcFn) +
+			fmt.Sprintf(`var [_agShowAll,_agSetShowAll]=(0,%s.useState)(!1);`, reactID) +
+			fmt.Sprintf(`var _agProjMap=(0,%s.useMemo)(function(){var _m=new Map();for(var _i=0,_arr=_agProjRaw||[];_i<_arr.length;_i++){var _it=_arr[_i];if(_it&&_it.project&&_it.project.id)_m.set(_it.project.id,_it.project)}return _m},[_agProjRaw]);`, reactID) +
+			fmt.Sprintf(`var _agProjs=(0,%s.useMemo)(function(){var _ids=_agApIds||[],_out=[];for(var _i=0;_i<_ids.length;_i++){var _id=_ids[_i];if(!_id||_id==="outside-of-project")continue;if(_agArchived&&_agArchived.has(_id))continue;if(_id!==_agPid&&_agSidecars&&_agSidecars.has(_id))continue;var _pr=_agProjMap.get(_id);if(_pr&&(_pr.isWorkspaceOnly||_pr.archived||(_id!==_agPid&&_pr.sidecar)))continue;_out.push({id:_id,name:(_pr&&_pr.name)||_id})}return _out},[_agApIds,_agArchived,_agSidecars,_agProjMap,_agPid]);`, reactID) +
+			`var _agVisProjs=_agShowAll||_agProjs.length<=3?_agProjs:_agProjs.slice(0,3);` +
+			`var _agIsProjScreen=l==="Project General"||l==="Project Folders"||l==="Project Agent";` +
+			fmt.Sprintf(`(0,%s.useEffect)(function(){if(_agPid&&_agIsProjScreen){var _pk="project:"+_agPid;if(k.path[0]!==_pk)k.replace([_pk])}},[_agPid,_agIsProjScreen]);`, reactID)
+
+		vNew := fmt.Sprintf(
+			`l=k.path.length;q=l===0;var r=k.path[0]??k.exiting[0],t=r?.startsWith("workspace:"),%sv=()=>{m!==void 0&&b(%s(void 0));if(r&&r.startsWith("project:"))b(%s("General"));k.pop()}%s`,
+			navMid, ogFn, mgFn, vSep,
+		)
+		projSection := fmt.Sprintf(
+			`!_agHideProjs&&_agProjs.length>0&&%s.createElement(%s.Fragment,null,%s.createElement(%s,{text:"Projects"}),`+
+				`_agVisProjs.map(function(x){var pid=x.id,pname=x.name;return %s.createElement(%s,{key:pid,text:"project-"+pid,label:pname,onClick:function(){b(%s(pid));b(%s({projectId:pid}));k.push("project:"+pid)}})}),`+
+				`_agProjs.length>3&&%s.createElement("button",{type:"button",className:"mx-1 px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground border-none bg-transparent text-left cursor-pointer outline-none select-none",onClick:function(){_agSetShowAll(function(s){return !s})}},_agShowAll?"Show Less":"Show All ("+_agProjs.length+")")),`,
+			reactID, reactID, reactID, vecFn, reactID, uecFn, gbbFn, pgFn, reactID,
+		)
+
+		newWin := xecWin[:mXecHdr[0]] + xecP1 + projHook + vNew +
+			xecWin[mXecHdr[1]:mXecWs[0]] + projSection + xecWin[mXecWs[0]:]
+		content = content[:xecWs] + newWin + content[xecWe:]
+		modified = true
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched mobile Project Settings (__agMobileProjectSettingsPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: mobile Project Settings patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// PatchRemoteAvatarSpacer (11/26) removes empty right-side avatarSpacer gap on Remote Control top bars.
+func PatchRemoteAvatarSpacer(content string) (string, bool) {
+	if strings.Contains(content, "__agRemoteAvatarSpacerPatch") {
+		fmt.Println("[web-patch] Remote Control avatarSpacer patch already present in main.js")
+		return content, false
+	}
+
+	target := `avatarSpacer:{feature:!0},browserSubagentGlicHost:`
+	repl := `/*__agRemoteAvatarSpacerPatch*/avatarSpacer:{feature:!1},browserSubagentGlicHost:`
+	if !strings.Contains(content, target) {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Remote Control avatarSpacer pattern did not match in main.js")
+		return content, false
+	}
+	content = strings.Replace(content, target, repl, 1)
+	fmt.Println("[web-patch] Successfully patched Remote Control avatarSpacer (__agRemoteAvatarSpacerPatch)")
+	return content, true
+}
+
+// PatchGoogleAccountsHooks (12/26) hooks userStatus sync and quota summary for Google Accounts.
+func PatchGoogleAccountsHooks(content string) (string, bool) {
+	if strings.Contains(content, "__agGoogleAccountsPatch") {
+		fmt.Println("[web-patch] Google Accounts quota hooks already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	usTarget := `let {userStatus:q}=m(await l(k?a.getUserStatus({forceRefresh:!0}):a.getUserStatus()));if(!f()){if(q){`
+	if usIdx := strings.Index(content, usTarget); usIdx != -1 {
+		fnWin := content[maxInt(0, usIdx-350):usIdx]
+		syncFn := "oBc"
+		if fm := reGoogleSyncFn.FindStringSubmatch(fnWin); fm != nil {
+			syncFn = fm[1]
+		}
+		resetWin := content[usIdx:minInt(len(content), usIdx+3500)]
+		resetCalls := "b.dispatch(gD.util.resetApiState());b.dispatch(aC.util.resetApiState());b.dispatch(XC.util.resetApiState());"
+		if rm := reGoogleReset.FindStringSubmatch(resetWin); rm != nil {
+			var b strings.Builder
+			for _, g := range rm[1:] {
+				if g != "" {
+					fmt.Fprintf(&b, "b.dispatch(%s.util.resetApiState());", g)
+				}
+			}
+			resetCalls = b.String()
+		}
+		usRepl := usTarget +
+			`/*__agGoogleAccountsPatch*/` +
+			`try{window.__agGoogleAccounts?.patchUserStatus?.(q)}catch(_){}` +
+			fmt.Sprintf(`var _agRefreshUs=()=>{try{return %s({agentService:a,store:b,geminiModelsOnly:c,onTelemetrySettingChanged:d,isDisposed:()=>!1,onStatusUnavailable:g,ifFetchFails:"keepStatus",forceRefresh:!0})}catch(_){}};`, syncFn) +
+			fmt.Sprintf(`var _agHelpers={resetCaches:()=>{try{%s}catch(_){}}};`, resetCalls) +
+			`window.__agUserStatusRefresh=()=>{try{_agHelpers.resetCaches();return _agRefreshUs()}catch(_){}};` +
+			`try{window.__agGoogleAccounts?.onUserStatus?.(q,b,a,_agRefreshUs,_agHelpers)}catch(_){}`
+		content = content[:usIdx] + usRepl + content[usIdx+len(usTarget):]
+		modified = true
+	}
+
+	pucTarget := `function rBc(){var a=ul(),b=tl(),c=(0,H.useContext)(Yy),d=vl(ql),f=Ld()?.core.authService,`
+	pucRepl := `function rBc(){var a=ul(),b=tl(),c=(0,H.useContext)(Yy),d=vl(ql),f=Ld()?.core.authService,` +
+		`_agCc=Ld()?.core.cloudCodeService;` +
+		`(0,H.useEffect)(()=>{if(_agCc&&typeof _agCc.retrieveUserQuotaSummary==="function")` +
+		`try{window.__agGoogleAccounts?.setQuotaFetcher?.(_agCc.retrieveUserQuotaSummary.bind(_agCc))}catch(_){}},[_agCc]);` +
+		`var `
+	if strings.Contains(content, pucTarget) {
+		content = strings.Replace(content, pucTarget, pucRepl, 1)
+		modified = true
+	}
+
+	ifbTarget := `if(!a)return OC;try{let {response:h,overageInfo:k}=g(await f(d===void 0?a(c):a(c,d)));return clb(h,k?.enabled)}`
+	ifbRepl := `if(!a)return OC;` +
+		`if(d===void 0)try{window.__agGoogleAccounts?.setQuotaFetcher?.(a)}catch(_){}` +
+		`try{let {response:h,overageInfo:k}=g(await f(d===void 0?a(c):a(c,d)));` +
+		`if(d===void 0)try{window.__agGoogleAccounts?.onQuotaSummary?.(h)}catch(_){}` +
+		`return clb(h,k?.enabled)}`
+	h9aTarget := `let {response:g}=f(await d(a(c)));return{groups:g?.groups??[],description:g?.description,isInitialized:!0}`
+	h9aRepl := `let {response:g}=f(await d(a(c)));try{window.__agGoogleAccounts?.onQuotaSummary?.(g)}catch(_){}return{groups:g?.groups??[],description:g?.description,isInitialized:!0}`
+	if strings.Contains(content, ifbTarget) {
+		content = strings.Replace(content, ifbTarget, ifbRepl, 1)
+		modified = true
+	} else if strings.Contains(content, h9aTarget) {
+		content = strings.Replace(content, h9aTarget, h9aRepl, 1)
+		modified = true
+	}
+
+	if modified && strings.Contains(content, "__agGoogleAccountsPatch") {
+		fmt.Println("[web-patch] Successfully patched Google Accounts quota hooks (__agGoogleAccountsPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Google Accounts quota hooks did not match in main.js")
+	}
+	return content, modified
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

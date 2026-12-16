@@ -1,0 +1,17 @@
+[package]
+name = "agy-patcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency modular AArch64 ELF binary patcher for Paragrav language_server on Android"
+
+[lib]
+name = "agy_patcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agy-patcher"
+path = "src/main.rs"
+
+[dependencies]
+agy-common = { path = "../agy-common" }

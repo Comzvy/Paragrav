@@ -1,0 +1,9 @@
+[package]
+name = "agy-fix-paths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency Android/Termux prefix and shebang rewriter for Paragrav"
+
+[dependencies]
+agy-common = { path = "../agy-common" }

@@ -1,0 +1,180 @@
+package com.paragrav.core
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.paragrav.ai.CloudCodeHybridProxy
+import com.paragrav.nativebridge.AgyNative
+import com.paragrav.runtime.RuntimeManager
+import com.paragrav.util.ProcessUtils
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+
+/** Installs (phase 1 + phase 2) then launches the patched core process. */
+object CoreLauncher {
+
+    private const val TAG = "CoreLauncher"
+
+    private fun isAllDigits(s: String): Boolean {
+        if (s.isEmpty()) return false
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c < '0' || c > '9') return false
+        }
+        return true
+    }
+
+    /** Terminate any leftover orphan core processes from previous sessions to prevent EADDRINUSE on fixed ports. */
+    @JvmStatic
+    fun killOrphanCoreProcesses() {
+        val myPid = android.os.Process.myPid()
+        if (AgyNative.isAvailable()) {
+            if (AgyNative.nativeKillOrphanCores(myPid)) {
+                ProcessUtils.sleep(200)
+            }
+            return
+        }
+        val procDir = File("/proc")
+        val entries = procDir.listFiles() ?: return
+        val buf = ByteArray(512)
+        var killedAny = false
+        for (entry in entries) {
+            val name = entry.name
+            if (!isAllDigits(name)) continue
+            try {
+                val pid = name.toInt()
+                if (pid == myPid) continue
+                val cmdlineFile = File(entry, "cmdline")
+                if (!cmdlineFile.canRead()) continue
+                val n = FileInputStream(cmdlineFile).use { fis -> fis.read(buf) }
+                if (n > 0) {
+                    val cmdline = String(buf, 0, n, StandardCharsets.ISO_8859_1)
+                    if (cmdline.contains("language_server") || cmdline.contains("liblanguage_server")) {
+                        Log.w(TAG, "Terminating orphan core process (PID $pid)")
+                        android.os.Process.sendSignal(pid, android.os.Process.SIGNAL_KILL)
+                        killedAny = true
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (killedAny) {
+            ProcessUtils.sleep(200)
+        }
+    }
+
+    /**
+     * Returns `true` if `port` falls inside Paragrav's (`45257..45272`) or legacy
+     * Antigravity's (`45157..45172`) reserved loopback service port blocks.
+     */
+    @JvmStatic
+    fun isReservedLoopbackPort(port: Int): Boolean =
+        (port in 45257..45272) || (port in 45157..45172)
+
+    @JvmStatic
+    internal fun canBindLoopbackPort(port: Int): Boolean {
+        if (port !in 1..65535) return false
+        return try {
+            ServerSocket().use { ss ->
+                ss.reuseAddress = false
+                ss.bind(InetSocketAddress("127.0.0.1", port), 1)
+                true
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    /**
+     * Probes `preferredPort` on `127.0.0.1` (`SO_REUSEADDR = false`); returns `preferredPort`
+     * when available, or selects a free OS-assigned loopback port outside reserved blocks
+     * (`45257..45272` and `45157..45172`, up to 16 attempts) when another UID/app holds it.
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun resolveAvailableHttpsPort(preferredPort: Int): Int {
+        if (preferredPort in 1..65535 && canBindLoopbackPort(preferredPort)) {
+            return preferredPort
+        }
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val heldRejected = ArrayList<ServerSocket>(4)
+        try {
+            for (attempt in 0 until 16) {
+                val candidateSocket = ServerSocket(0, 1, loopback)
+                val candidatePort = candidateSocket.localPort
+                if (candidatePort > 0 &&
+                    candidatePort != preferredPort &&
+                    !isReservedLoopbackPort(candidatePort)
+                ) {
+                    candidateSocket.close()
+                    return candidatePort
+                }
+                heldRejected.add(candidateSocket)
+            }
+            ServerSocket(0, 1, loopback).use { fallback ->
+                return fallback.localPort
+            }
+        } finally {
+            for (s in heldRejected) {
+                try {
+                    s.close()
+                } catch (_: IOException) {
+                }
+            }
+        }
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun launch(runtime: RuntimeManager, filesDir: File): Process {
+        // Pre-flight: kill any zombie/orphan core instances to release the fixed loopback port
+        killOrphanCoreProcesses()
+
+        // Phase 1 only: extract + verify the core (fail-closed, throws on
+        // corruption) and return. Never wait on the ~90 MB bionic env here.
+        runtime.installCore()
+        // Phase 2: env toolchain + bridges on a daemon thread, deferred
+        // by 3500ms to avoid peak disk I/O throttling during startup.
+        Handler(Looper.getMainLooper()).postDelayed({
+            runtime.installEnvInBackground()
+        }, 3500L)
+
+        // Probe preferred port right before building coreCommand so side-by-side apps under
+        // another UID occupying preferredPort transparently shift onto a free loopback port.
+        val preferredPort = runtime.getConfiguredHttpsPort()
+        val chosenPort = resolveAvailableHttpsPort(preferredPort)
+        if (chosenPort != preferredPort) {
+            Log.w(
+                TAG,
+                "Preferred core HTTPS port $preferredPort is occupied on 127.0.0.1; " +
+                    "falling back to 127.0.0.1:$chosenPort"
+            )
+        }
+        runtime.setActiveHttpsPort(chosenPort)
+        CoreRuntimeState.httpsPort = chosenPort
+
+        val useLocalCloudCodeProxy = CloudCodeHybridProxy.resolveAndRecordLaunchProxyMode(runtime.appContext())
+        val pb = ProcessBuilder(*runtime.coreCommand(useLocalCloudCodeProxy))
+        pb.directory(filesDir)
+        pb.redirectErrorStream(true)
+        runtime.applyEnvironment(pb, useLocalCloudCodeProxy)
+        val proc = pb.start()
+        val hubSecret = runtime.getHubAuthSecret()
+        if (hubSecret.isNotEmpty()) {
+            try {
+                val stdin = proc.outputStream
+                stdin.write((hubSecret + "\n").toByteArray(StandardCharsets.UTF_8))
+                stdin.flush()
+                // Keep stdin open: language_server monitors stdin for parent EOF.
+            } catch (e: IOException) {
+                Log.w(TAG, "Failed to write hub auth secret to core stdin", e)
+            }
+        }
+        return proc
+    }
+}

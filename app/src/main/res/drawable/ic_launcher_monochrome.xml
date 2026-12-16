@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 13+ themed adaptive-icon monochrome layer for Paragrav.
+  Rounded-cap open-bowl Pilcrow (¶) centered inside the 72dp safe zone
+  ([34..74] on the 108dp viewport) so all OEM launcher masks render cleanly.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M51.76,38.40L51.76,56.00L47.32,56.00C42.46,56.00 38.52,52.06 38.52,47.20C38.52,42.34 42.46,38.40 47.32,38.40ZM47.32,34.04C40.05,34.04 34.16,39.93 34.16,47.20C34.16,54.46 40.05,60.35 47.32,60.35L51.76,60.35L51.76,71.72C51.76,72.92 52.74,73.90 53.94,73.90C55.14,73.90 56.12,72.92 56.12,71.72L56.12,38.40L62.89,38.40L62.89,71.72C62.89,72.92 63.87,73.90 65.07,73.90C66.27,73.90 67.25,72.92 67.25,71.72L67.25,38.40L71.66,38.40C72.86,38.40 73.84,37.42 73.84,36.22C73.84,35.02 72.86,34.04 71.66,34.04Z" />
+</vector>

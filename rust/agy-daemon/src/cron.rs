@@ -1,0 +1,273 @@
+#[cfg(unix)]
+#[repr(C)]
+#[derive(Default)]
+struct Tm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: isize,
+    tm_zone: *const u8,
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LocalTime {
+    pub year: i32,
+    pub mon: i32,  // 1..=12
+    pub mday: i32, // 1..=31
+    pub hour: i32, // 0..=23
+    pub min: i32,  // 0..=59
+    pub sec: i32,  // 0..=59
+    pub wday: i32, // 0=Sun..=6=Sat
+}
+
+#[cfg(unix)]
+pub fn local_now(unix_secs: i64) -> LocalTime {
+    let mut tm = Tm::default();
+    unsafe {
+        localtime_r(&unix_secs, &mut tm);
+    }
+    LocalTime {
+        year: tm.tm_year + 1900,
+        mon: tm.tm_mon + 1,
+        mday: tm.tm_mday,
+        hour: tm.tm_hour,
+        min: tm.tm_min,
+        sec: tm.tm_sec,
+        wday: tm.tm_wday,
+    }
+}
+
+#[cfg(not(unix))]
+pub fn local_now(unix_secs: i64) -> LocalTime {
+    let clamped = unix_secs.max(0) as u64;
+    let (year, mon, mday, hour, min, sec) = agy_common::time::unix_secs_to_utc(clamped);
+    let days = unix_secs.div_euclid(86_400);
+    // 1970-01-01 was Thursday (4)
+    let wday = (days + 4).rem_euclid(7) as i32;
+    LocalTime {
+        year: year as i32,
+        mon: mon as i32,
+        mday: mday as i32,
+        hour: hour as i32,
+        min: min as i32,
+        sec: sec as i32,
+        wday,
+    }
+}
+
+pub fn format_timestamp(unix_secs: i64) -> String {
+    let lt = local_now(unix_secs);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        lt.year, lt.mon, lt.mday, lt.hour, lt.min, lt.sec
+    )
+}
+
+pub fn parse_duration(s: &str) -> Result<u64, String> {
+    let t = s.trim();
+    if let Some(v) = t.strip_suffix('h') {
+        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
+        return Ok((f * 3600.0) as u64);
+    }
+    if let Some(v) = t.strip_suffix('m') {
+        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
+        return Ok((f * 60.0) as u64);
+    }
+    if let Some(v) = t.strip_suffix('s') {
+        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
+        return Ok(f as u64);
+    }
+    t.parse::<u64>()
+        .map_err(|_| format!("invalid duration: {}", s))
+}
+
+#[inline]
+fn split_5_fields(expr: &str) -> Option<[&str; 5]> {
+    let mut it = expr.split_whitespace();
+    let f0 = it.next()?;
+    let f1 = it.next()?;
+    let f2 = it.next()?;
+    let f3 = it.next()?;
+    let f4 = it.next()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some([f0, f1, f2, f3, f4])
+}
+
+fn match_cron_field(val: i32, pattern: &str, min_val: i32) -> bool {
+    let pat = pattern.trim();
+    if pat == "*" {
+        return true;
+    }
+    for part in pat.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((base, step_str)) = part.split_once('/') {
+            let Ok(step) = step_str.parse::<i32>() else {
+                continue;
+            };
+            if step <= 0 {
+                continue;
+            }
+            if base == "*" {
+                if (val - min_val) % step == 0 {
+                    return true;
+                }
+            } else if let Ok(start) = base.parse::<i32>() {
+                if val >= start && (val - start) % step == 0 {
+                    return true;
+                }
+            }
+        } else if let Some((start_s, end_s)) = part.split_once('-') {
+            if let (Ok(start), Ok(end)) = (start_s.parse::<i32>(), end_s.parse::<i32>()) {
+                if val >= start && val <= end {
+                    return true;
+                }
+            }
+        } else if let Ok(exact) = part.parse::<i32>() {
+            if val == exact {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn matches_cron(expr: &str, lt: LocalTime) -> bool {
+    let Some(fields) = split_5_fields(expr) else {
+        return false;
+    };
+    match_cron_field(lt.min, fields[0], 0)
+        && match_cron_field(lt.hour, fields[1], 0)
+        && match_cron_field(lt.mday, fields[2], 1)
+        && match_cron_field(lt.mon, fields[3], 1)
+        && match_cron_field(lt.wday, fields[4], 0)
+}
+
+fn field_has_any_match(pattern: &str, min_val: i32, max_val: i32) -> bool {
+    (min_val..=max_val).any(|v| match_cron_field(v, pattern, min_val))
+}
+
+/// Computes the earliest Unix timestamp (in seconds, aligned to minute `:00`)
+/// strictly after `after_unix_secs` (starting at the next minute boundary)
+/// that matches the 5-field cron expression `expr`.
+///
+/// Returns `None` if `expr` is malformed or has no match within 4 years.
+pub fn next_match_unix_secs(expr: &str, after_unix_secs: i64) -> Option<i64> {
+    let fields = split_5_fields(expr)?;
+    if !field_has_any_match(fields[0], 0, 59)
+        || !field_has_any_match(fields[1], 0, 23)
+        || !field_has_any_match(fields[2], 1, 31)
+        || !field_has_any_match(fields[3], 1, 12)
+        || !field_has_any_match(fields[4], 0, 6)
+    {
+        return None;
+    }
+
+    let start_t = (after_unix_secs.div_euclid(60) + 1) * 60;
+    let max_t = start_t.saturating_add(4 * 366 * 86_400);
+    let mut t = start_t;
+    let mut steps = 0usize;
+    const MAX_STEPS: usize = 10_000;
+
+    while t <= max_t && steps < MAX_STEPS {
+        steps += 1;
+        let lt = local_now(t);
+        if !match_cron_field(lt.mon, fields[3], 1)
+            || !match_cron_field(lt.mday, fields[2], 1)
+            || !match_cron_field(lt.wday, fields[4], 0)
+        {
+            // Advance safely toward the next day without skipping 00:xx on DST spring-forward.
+            if lt.hour < 22 {
+                let mins_to_22 = (22 - lt.hour) * 60 - lt.min;
+                t = t.saturating_add((mins_to_22.max(1) as i64) * 60);
+            } else {
+                t = t.saturating_add(((60 - lt.min).max(1) as i64) * 60);
+            }
+            continue;
+        }
+        if !match_cron_field(lt.hour, fields[1], 0) {
+            t = t.saturating_add(((60 - lt.min).max(1) as i64) * 60);
+            continue;
+        }
+        if !match_cron_field(lt.min, fields[0], 0) {
+            t = t.saturating_add(60);
+            continue;
+        }
+        return Some(t);
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_now, matches_cron, next_match_unix_secs, parse_duration, LocalTime};
+
+    #[test]
+    fn duration_parsing() {
+        assert_eq!(parse_duration("4h").unwrap(), 14400);
+        assert_eq!(parse_duration("30m").unwrap(), 1800);
+        assert_eq!(parse_duration("15s").unwrap(), 15);
+        assert_eq!(parse_duration("60").unwrap(), 60);
+    }
+
+    #[test]
+    fn cron_matching() {
+        let dt = LocalTime {
+            year: 2026,
+            mon: 11,
+            mday: 29,
+            hour: 3,
+            min: 15,
+            sec: 0,
+            wday: 0,
+        };
+        assert!(matches_cron("*/5 3 * * 0", dt));
+        assert!(matches_cron("15 1-5 29 11 *", dt));
+        assert!(!matches_cron("0 3 * * *", dt));
+    }
+
+    #[test]
+    fn next_match_finds_exact_next_minute_and_rejects_invalid() {
+        let base: i64 = 1_796_000_017; // mid-minute
+        let every_min = next_match_unix_secs("* * * * *", base).unwrap();
+        assert_eq!(every_min, (base / 60 + 1) * 60);
+        assert!(matches_cron("* * * * *", local_now(every_min)));
+
+        let every_5 = next_match_unix_secs("*/5 * * * *", base).unwrap();
+        assert!(every_5 > base);
+        assert_eq!(every_5 % 60, 0);
+        let lt5 = local_now(every_5);
+        assert!(matches_cron("*/5 * * * *", lt5));
+        let mut probe = (base / 60 + 1) * 60;
+        while probe < every_5 {
+            assert!(!matches_cron("*/5 * * * *", local_now(probe)));
+            probe += 60;
+        }
+
+        let daily = next_match_unix_secs("0 3 * * *", base).unwrap();
+        assert!(daily > base);
+        assert!(daily - base <= 25 * 3600);
+        let ltd = local_now(daily);
+        assert_eq!((ltd.hour, ltd.min), (3, 0));
+
+        assert_eq!(next_match_unix_secs("bad", base), None);
+        assert_eq!(next_match_unix_secs("60 * * * *", base), None);
+        assert_eq!(next_match_unix_secs("0 0 31 2 *", base), None);
+    }
+}

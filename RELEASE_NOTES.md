@@ -1,8 +1,24 @@
 # Release Notes — Paragrav for Android (Kotlin · Rust · Go)
 
-> **Paragrav Polyglot Edition (`v2.41.1` / `versionCode 50`):** Engineered in **Kotlin** (zero-bloat Android host), **Rust** (9 zero-dependency ARMv8.0-A & ELF crates including `#![no_std]` `liblse-compat`, `agy-patcher`, and `agy-core-kit`), and **Go** (7 zero-dependency `module agy` CLI/service binaries producing `dist/paragrav.apk` and replacing legacy Python/Bash/AWK/Node tooling) with stock dark/light/system theme parity, custom Pilcrow (`¶`) iconography, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and 1:1 finger-tracking touchscreen gestures, maintaining 100% feature, port, wire, and security parity. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav Polyglot Edition (`v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`):** Engineered in **Kotlin** (zero-bloat Android host), **Rust** (9 zero-dependency ARMv8.0-A & ELF crates including `#![no_std]` `liblse-compat`, `agy-patcher`, and `agy-core-kit`), and **Go** (7 zero-dependency `module agy` CLI/service binaries producing `dist/paragrav.apk` and replacing legacy Python/Bash/AWK/Node tooling) with stock dark/light/system theme parity, custom Pilcrow (`¶`) iconography, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and 1:1 finger-tracking touchscreen gestures, maintaining 100% feature, port, wire, and security parity. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official `v2.38.3+` APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance-v2383)) and published on [GitHub Releases](https://github.com/Comzvy/antigravity-arm64-android/releases); upgrading from `<= v2.38.2` requires a one-time clean install (`agy-upgrade backup` → uninstall → install `v2.38.4+` → `agy-upgrade restore`).
+
+## v1.0.0
+
+First standalone Paragrav release `v1.0.0` (`versionCode 1`, upstream `language_server` `v2.41.1` / `2.41.1-6030960702128128`). Because `versionCode` resets to `1` for Paragrav `v1.0.0`, users with an earlier test build (`versionCode 50`) installed should uninstall first before installing `v1.0.0`.
+
+- **Swarm Plugin & Automatic Node.js Provisioning (`env/seed-packages.txt`, `SeedPackageInstaller`, `ShellBridgeInstaller`, `EnvInstallScheduler`, `NetworkMonitorHolder`, `agy-pkg`):**
+  - Added `nodejs` to `env/seed-packages.txt` so `$PREFIX/bin/node` is automatically provisioned after env installation (and retried automatically on network recovery via `NetworkMonitorHolder` -> `EnvInstallScheduler.retryPendingSeedsAsync`).
+  - Fixed `SeedPackageInstaller` binary resolution (`nodejs*` -> `node`, `python` -> `python3`), wired `SystemGatewayServer` proxy environment (`HTTP_PROXY`/`HTTPS_PROXY`) into `pkg` runs, and coordinated concurrent installs via an atomic lock (`var/lib/pkg/.pkg-seed.lock`) with stale-PID recovery.
+  - Materialized an on-demand `runtime/bin/node` bridge (`BRIDGE_FORMAT = 8`) so the Swarm sidecar (`swarm_board`) never fails with `exec: "node": executable file not found in $PATH`; it fast-paths straight to `$PREFIX/bin/node` when installed or auto-installs `nodejs` with installer output isolated to `stderr`.
+  - Added `$PREFIX/etc/resolv.conf` fallback DNS resolution in pure-Go `agy-pkg` (for Android hosts lacking `/etc/resolv.conf`) and `unset GODEBUG` in generated package bridges.
+- **Side-Panel Translucent Dark Backdrop Fix (`web/src/patches/web_optimizations/touch-gestures.js`):**
+  - Fixed the persistent `bg-black/25` dark overlay remaining stuck over the workbench after swiping closed the permanently-mounted `[data-testid="side-panel-popover"]` (e.g. Swarm side panel).
+  - Preserved React's closed inline styles (`transform: translateX(100%)`, `opacity: 0`, `pointerEvents: none`) for `side-panel`, added `isDrawerActuallyOpen()` guards against spring-back races, flushed interrupted close timers, guarded `keepMounted` sheet dismissals, and added self-healing stale-backdrop reconciliation on `touchstart`.
+- **Tests & Binary Refresh:** Added `SeedPackageInstallerTest`, Go resolver/bridge tests in `pkgmgr_test.go`, rebuilt `env/overlay/bin/agy-pkg` (`GOARM64=v8.0`) and all Rust ARMv8.0-A (`-lse`) binaries / `libagy_native.so` at `1.0.0`.
+
+---
 
 ## v2.41.1
 

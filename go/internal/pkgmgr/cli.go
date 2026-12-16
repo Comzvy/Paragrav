@@ -104,7 +104,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 	if err := cfg.EnsureDirs(); err != nil {
 		return err
 	}
-	client := buildHTTPClient(cfg.PkgCert, 10*time.Second)
+	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 10*time.Second)
 	relPath := fmt.Sprintf("%s/binary-%s/Packages.gz", cfg.Component, cfg.Arch)
 	got := 0
 

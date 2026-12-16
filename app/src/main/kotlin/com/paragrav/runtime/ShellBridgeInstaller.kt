@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import android.util.Log
 import com.paragrav.install.EnvInstaller
+import com.paragrav.install.EnvPaths
 import com.paragrav.util.ShellQuote
 import java.io.File
 import java.io.FileInputStream
@@ -35,7 +36,7 @@ object ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private const val BRIDGE_MARKER = ".agy-bridges"
-    private const val BRIDGE_FORMAT = 7
+    private const val BRIDGE_FORMAT = 8
 
     private const val FALLBACK_SHELL_SCRIPT =
         "#!/system/bin/sh\n# AGY fallback shell\nexec /system/bin/sh \"\$@\"\n"
@@ -84,6 +85,13 @@ object ShellBridgeInstaller {
         if (!sh.isFile) {
             writeScript(sh, FALLBACK_SHELL_SCRIPT)
         }
+        val prefix = if (context != null) {
+            EnvInstaller.prefix(context)
+        } else {
+            File(bin.parentFile?.parentFile ?: bin, EnvPaths.PREFIX_DIR)
+        }
+        val appId = context?.packageName ?: "com.paragrav"
+        writeNodeBridge(File(bin, "node"), buildBridgeCommonBody(prefix, appId))
         writeTorchShims(bin, context)
     }
 
@@ -167,6 +175,7 @@ object ShellBridgeInstaller {
         val commonHeader = buildBridgeCommonBody(prefix, appId)
         writeBridge(File(bin, "bash"), commonHeader, "bash")
         writeBridge(File(bin, "sh"), commonHeader, "bash")
+        writeNodeBridge(File(bin, "node"), commonHeader)
 
         val prefixTools = File(prefix, "bin").listFiles()
         val toolCount = countFiles(prefixTools)
@@ -179,6 +188,7 @@ object ShellBridgeInstaller {
                 if (toolFile.isFile) {
                     val name = toolFile.name
                     if ("rish" == name
+                        || "node" == name
                         || isOpenUrlShim(name)
                         || isProtectedRuntimeBinary(name)
                     ) {
@@ -282,6 +292,111 @@ object ShellBridgeInstaller {
             .append("export PREFIX TERMUX__PREFIX TERMUX__ROOTFS TERMUX_APP__DATA_DIR AGY_APPLICATION_ID\n")
             .append(BRIDGE_ENV_BODY)
             .toString()
+    }
+
+    /**
+     * Writes `runtime/bin/node` (0755). Fast-paths straight to `exec "$PREFIX/bin/node"`
+     * when installed; if missing (e.g. first launch before `SeedPackageInstaller` completes
+     * or upgrading an existing prefix without Node.js), coordinates on the shared
+     * `.pkg-seed.lock` and auto-installs `nodejs` via `pkg` so built-in Node.js sidecar
+     * plugins like Swarm start without `exec: "node": executable file not found in $PATH`.
+     */
+    @JvmStatic
+    internal fun buildNodeBridgeScript(prefix: File, appId: String): String =
+        buildNodeBridgeScript(buildBridgeCommonBody(prefix, appId))
+
+    private fun buildNodeBridgeScript(commonBody: String): String {
+        val sb = StringBuilder(commonBody.length + 1800)
+        sb.append("#!/system/bin/sh\n")
+        sb.append("# AGY bridge -> bionic \$PREFIX/bin/node (auto-provisions nodejs if missing)\n")
+        sb.append(commonBody)
+        sb.append("if [ -x \"\$PREFIX/bin/node\" ]; then\n")
+        sb.append("  exec \"\$PREFIX/bin/node\" \"\$@\"\n")
+        sb.append("fi\n")
+        sb.append("_i=0\n")
+        sb.append("while [ ! -x \"\$PREFIX/bin/node\" ] && [ ! -x \"\$PREFIX/bin/pkg\" ] && [ \"\$_i\" -lt 25 ]; do\n")
+        sb.append("  sleep 1\n")
+        sb.append("  _i=\$((_i + 1))\n")
+        sb.append("done\n")
+        sb.append("if [ -x \"\$PREFIX/bin/node\" ]; then\n")
+        sb.append("  exec \"\$PREFIX/bin/node\" \"\$@\"\n")
+        sb.append("fi\n")
+        sb.append("if [ -x \"\$PREFIX/bin/pkg\" ]; then\n")
+        sb.append("  _lock=\"\$PREFIX/var/lib/pkg/.pkg-seed.lock\"\n")
+        sb.append("  mkdir -p \"\$PREFIX/var/lib/pkg\" 2>/dev/null || true\n")
+        sb.append("  _got=0\n")
+        sb.append("  _w=0\n")
+        sb.append("  while [ \"\$_w\" -lt 120 ]; do\n")
+        sb.append("    if [ -x \"\$PREFIX/bin/node\" ]; then\n")
+        sb.append("      exec \"\$PREFIX/bin/node\" \"\$@\"\n")
+        sb.append("    fi\n")
+        sb.append("    if mkdir \"\$_lock\" 2>/dev/null; then\n")
+        sb.append("      echo \"\$\$\" > \"\$_lock/pid\" 2>/dev/null || true\n")
+        sb.append("      _got=1\n")
+        sb.append("      break\n")
+        sb.append("    fi\n")
+        sb.append("    if [ -f \"\$_lock/pid\" ]; then\n")
+        sb.append("      read -r _opid < \"\$_lock/pid\" 2>/dev/null || _opid=\"\"\n")
+        sb.append("      case \"\$_opid\" in\n")
+        sb.append("        ''|*[!0-9]*) ;;\n")
+        sb.append("        *)\n")
+        sb.append("          if [ ! -d \"/proc/\$_opid\" ]; then\n")
+        sb.append("            rm -f \"\$_lock/pid\" 2>/dev/null || true\n")
+        sb.append("            rmdir \"\$_lock\" 2>/dev/null || true\n")
+        sb.append("            continue\n")
+        sb.append("          fi\n")
+        sb.append("          ;;\n")
+        sb.append("      esac\n")
+        sb.append("    fi\n")
+        sb.append("    sleep 1\n")
+        sb.append("    _w=\$((_w + 1))\n")
+        sb.append("  done\n")
+        sb.append("  if [ \"\$_got\" -eq 1 ]; then\n")
+        sb.append("    trap 'rm -f \"\$_lock/pid\" 2>/dev/null || true; rmdir \"\$_lock\" 2>/dev/null || true' EXIT INT TERM HUP\n")
+        sb.append("    if [ ! -x \"\$PREFIX/bin/node\" ]; then\n")
+        sb.append("      (\n")
+        sb.append("        if [ -z \"\${HTTP_PROXY:-}\" ] && [ -z \"\${HTTPS_PROXY:-}\" ] && [ -f \"\$TERMUX_APP__DATA_DIR/logs/gateway.port\" ]; then\n")
+        sb.append("          read -r _gw < \"\$TERMUX_APP__DATA_DIR/logs/gateway.port\" 2>/dev/null || _gw=\"\"\n")
+        sb.append("          case \"\$_gw\" in\n")
+        sb.append("            ''|*[!0-9]*) _gw=\"\" ;;\n")
+        sb.append("          esac\n")
+        sb.append("          if [ -n \"\$_gw\" ]; then\n")
+        sb.append("            export HTTP_PROXY=\"http://127.0.0.1:\$_gw\"\n")
+        sb.append("            export http_proxy=\"\$HTTP_PROXY\"\n")
+        sb.append("            export HTTPS_PROXY=\"\$HTTP_PROXY\"\n")
+        sb.append("            export https_proxy=\"\$HTTP_PROXY\"\n")
+        sb.append("            export NO_PROXY=\"\${NO_PROXY:-127.0.0.1,localhost,::1}\"\n")
+        sb.append("            export no_proxy=\"\$NO_PROXY\"\n")
+        sb.append("          fi\n")
+        sb.append("        fi\n")
+        sb.append("        echo \"[paragrav] Installing Node.js for Swarm/plugin runtime...\" >&2\n")
+        sb.append("        _has_idx=0\n")
+        sb.append("        for _f in \"\$PREFIX/var/lib/pkg/index\"/*.tsv; do\n")
+        sb.append("          if [ -f \"\$_f\" ]; then _has_idx=1; break; fi\n")
+        sb.append("        done\n")
+        sb.append("        if [ \"\$_has_idx\" -eq 0 ]; then\n")
+        sb.append("          \"\$PREFIX/bin/pkg\" update >&2 || true\n")
+        sb.append("        fi\n")
+        sb.append("        \"\$PREFIX/bin/pkg\" install nodejs >&2 || {\n")
+        sb.append("          \"\$PREFIX/bin/pkg\" update >&2 && \"\$PREFIX/bin/pkg\" install nodejs >&2\n")
+        sb.append("        }\n")
+        sb.append("      ) || true\n")
+        sb.append("    fi\n")
+        sb.append("    rm -f \"\$_lock/pid\" 2>/dev/null || true\n")
+        sb.append("    rmdir \"\$_lock\" 2>/dev/null || true\n")
+        sb.append("    trap - EXIT INT TERM HUP\n")
+        sb.append("  fi\n")
+        sb.append("fi\n")
+        sb.append("if [ -x \"\$PREFIX/bin/node\" ]; then\n")
+        sb.append("  exec \"\$PREFIX/bin/node\" \"\$@\"\n")
+        sb.append("fi\n")
+        sb.append("echo \"node is not installed yet (required by Swarm). Connect to the internet or run 'pkg update && pkg install nodejs' in the terminal, then retry.\" >&2\n")
+        sb.append("exit 127\n")
+        return sb.toString()
+    }
+
+    private fun writeNodeBridge(bridge: File, commonBody: String) {
+        writeScript(bridge, buildNodeBridgeScript(commonBody))
     }
 
     /**

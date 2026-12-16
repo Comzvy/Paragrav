@@ -1,6 +1,6 @@
 # Paragrav for Android — Polyglot Architecture & Contracts
 
-This document is the authoritative architectural contract for **Paragrav** (`c:\Project\Paragrav`, `v2.41.1` / `versionCode 50`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and stock dark/light/system theme parity, custom Pilcrow (`¶`) iconography, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen ergonomics.
+This document is the authoritative architectural contract for **Paragrav** (`c:\Project\Paragrav`, `v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and stock dark/light/system theme parity, custom Pilcrow (`¶`) iconography, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen ergonomics.
 
 ---
 

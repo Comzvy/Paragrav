@@ -3,6 +3,7 @@ package com.paragrav.install
 import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
+import com.paragrav.ai.AiModelManager
 import com.paragrav.util.AtomicFileWriter
 import java.io.File
 import java.io.FileInputStream
@@ -20,6 +21,44 @@ object SeedPackageInstaller {
     private val RETRY_BACKOFF_MS: Long = TimeUnit.HOURS.toMillis(6)
     private const val COMMAND_TIMEOUT_MINUTES: Long = 20L
     private const val STATE_NAME = ".agy-env-seeds.properties"
+    internal const val LOCK_REL_PATH = "var/lib/pkg/.pkg-seed.lock"
+    private val LOCK_STALE_MS: Long = TimeUnit.MINUTES.toMillis(25)
+    private const val LOCK_WAIT_MS: Long = 90_000L
+
+    /** Maps Termux package names to the primary binary installed in `$PREFIX/bin`. */
+    @JvmStatic
+    internal fun resolveExecutableName(packageName: String): String = when (packageName) {
+        "python" -> "python3"
+        "nodejs", "nodejs-lts", "nodejs-current" -> "node"
+        else -> packageName
+    }
+
+    /** Configures loopback SystemGateway proxy vars so pure-Go `agy-pkg` uses Android DNS. */
+    @JvmStatic
+    internal fun applyProxyEnv(env: MutableMap<String, String>, gatewayPort: Int) {
+        if (gatewayPort !in 1..65535) return
+        val proxyUrl = "http://127.0.0.1:$gatewayPort"
+        val noProxy = "127.0.0.1,localhost,::1"
+        if (env["HTTP_PROXY"].isNullOrBlank()) env["HTTP_PROXY"] = proxyUrl
+        if (env["http_proxy"].isNullOrBlank()) env["http_proxy"] = proxyUrl
+        if (env["HTTPS_PROXY"].isNullOrBlank()) env["HTTPS_PROXY"] = proxyUrl
+        if (env["https_proxy"].isNullOrBlank()) env["https_proxy"] = proxyUrl
+        if (env["NO_PROXY"].isNullOrBlank()) env["NO_PROXY"] = noProxy
+        if (env["no_proxy"].isNullOrBlank()) env["no_proxy"] = noProxy
+    }
+
+    /** Fast filesystem check for whether any default seed package is not yet present in `$PREFIX/bin`. */
+    @JvmStatic
+    fun hasPendingSeeds(prefix: File, packages: List<String>?): Boolean {
+        if (packages.isNullOrEmpty()) return false
+        for (packageName in packages) {
+            val binary = File(prefix, "bin/${resolveExecutableName(packageName)}")
+            if (!binary.isFile) {
+                return true
+            }
+        }
+        return false
+    }
 
     /**
      * Installs missing default packages without making the core depend on network
@@ -40,9 +79,16 @@ object SeedPackageInstaller {
 
         var changed = false
         var updated = false
+        var stateDirty = false
         for (packageName in packages) {
             if (isPackageAvailable(context, prefix, packageName, logFile)) {
-                state.setProperty("$packageName.status", "ready")
+                if (state.getProperty("$packageName.status") != "ready" ||
+                    state.containsKey("$packageName.lastAttempt")
+                ) {
+                    state.setProperty("$packageName.status", "ready")
+                    state.remove("$packageName.lastAttempt")
+                    stateDirty = true
+                }
                 continue
             }
             val lastAttempt = parseLong(state.getProperty("$packageName.lastAttempt"))
@@ -54,32 +100,55 @@ object SeedPackageInstaller {
             if (!hasNetwork(context)) {
                 state.setProperty("$packageName.status", "pending-network")
                 writeState(stateFile, state)
+                stateDirty = false
                 Log.i(TAG, "$packageName is a default seed; waiting for a network connection")
                 continue
             }
 
-            if (!updated) {
-                if (!runPkg(context, prefix, "update")) {
-                    Log.w(TAG, "pkg update failed; aborting seed package installation")
-                    break
+            if (!acquireSeedLock(prefix)) {
+                Log.i(TAG, "$packageName install skipped: another pkg seed install is active")
+                continue
+            }
+            try {
+                // Re-check inside lock in case on-demand runtime/bin/node already installed it.
+                if (isPackageAvailable(context, prefix, packageName, logFile)) {
+                    state.setProperty("$packageName.status", "ready")
+                    state.remove("$packageName.lastAttempt")
+                    writeState(stateFile, state)
+                    stateDirty = false
+                    changed = true
+                    continue
                 }
-                updated = true
-            }
 
-            state.setProperty("$packageName.lastAttempt", now.toString())
-            state.setProperty("$packageName.status", "installing")
-            writeState(stateFile, state)
-            val installed = runPkg(context, prefix, "install", packageName) &&
-                isPackageAvailable(context, prefix, packageName, logFile)
-            if (installed) {
-                state.setProperty("$packageName.status", "ready")
-                state.remove("$packageName.lastAttempt")
-                changed = true
-                Log.i(TAG, "default package installed: $packageName")
-            } else {
-                state.setProperty("$packageName.status", "pending-retry")
-                Log.w(TAG, "default package not ready: $packageName; see $logFile")
+                if (!updated) {
+                    if (!runPkg(context, prefix, "update")) {
+                        Log.w(TAG, "pkg update failed; aborting seed package installation")
+                        break
+                    }
+                    updated = true
+                }
+
+                state.setProperty("$packageName.lastAttempt", now.toString())
+                state.setProperty("$packageName.status", "installing")
+                writeState(stateFile, state)
+                stateDirty = false
+                val installed = runPkg(context, prefix, "install", packageName) &&
+                    isPackageAvailable(context, prefix, packageName, logFile)
+                if (installed) {
+                    state.setProperty("$packageName.status", "ready")
+                    state.remove("$packageName.lastAttempt")
+                    changed = true
+                    Log.i(TAG, "default package installed: $packageName")
+                } else {
+                    state.setProperty("$packageName.status", "pending-retry")
+                    Log.w(TAG, "default package not ready: $packageName; see $logFile")
+                }
+                writeState(stateFile, state)
+            } finally {
+                releaseSeedLock(prefix)
             }
+        }
+        if (stateDirty) {
             writeState(stateFile, state)
         }
         return changed
@@ -127,6 +196,7 @@ object SeedPackageInstaller {
             env["GIT_SSL_CAINFO"] = certPem
             env["AGY_APPLICATION_ID"] = context.packageName
             env["LANG"] = "C.UTF-8"
+            applyProxyEnv(env, AiModelManager.resolveGatewayPort(context))
             process = builder.start()
             if (!process.waitFor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
                 process.destroyForcibly()
@@ -152,7 +222,7 @@ object SeedPackageInstaller {
         packageName: String,
         logFile: File
     ): Boolean {
-        val executable = if ("python" == packageName) "python3" else packageName
+        val executable = resolveExecutableName(packageName)
         val binary = File(prefix, "bin/$executable")
         if (!binary.isFile) {
             return false
@@ -228,6 +298,75 @@ object SeedPackageInstaller {
             value.toLong()
         } catch (_: NumberFormatException) {
             0L
+        }
+    }
+
+    private fun acquireSeedLock(prefix: File): Boolean {
+        val lockDir = File(prefix, LOCK_REL_PATH)
+        lockDir.parentFile?.mkdirs()
+        val deadline = System.currentTimeMillis() + LOCK_WAIT_MS
+        while (true) {
+            if (lockDir.mkdir()) {
+                writeLockOwnerPid(lockDir)
+                return true
+            }
+            if (isStaleLock(lockDir)) {
+                deleteLockDir(lockDir)
+                if (lockDir.mkdir()) {
+                    writeLockOwnerPid(lockDir)
+                    return true
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return false
+            }
+            try {
+                Thread.sleep(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+    }
+
+    private fun releaseSeedLock(prefix: File) {
+        deleteLockDir(File(prefix, LOCK_REL_PATH))
+    }
+
+    private fun writeLockOwnerPid(lockDir: File) {
+        try {
+            val pid = android.os.Process.myPid()
+            AtomicFileWriter.writeText(File(lockDir, "pid"), "$pid\n")
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun isStaleLock(lockDir: File): Boolean {
+        if (!lockDir.exists()) return false
+        val pidFile = File(lockDir, "pid")
+        if (pidFile.isFile) {
+            val pidText = try {
+                FileInputStream(pidFile).use { String(it.readBytes(), StandardCharsets.UTF_8).trim() }
+            } catch (_: Exception) {
+                ""
+            }
+            val pid = pidText.toIntOrNull()
+            if (pid != null && pid > 0) {
+                val procEntry = File("/proc/$pid")
+                if (!procEntry.exists()) {
+                    return true
+                }
+            }
+        }
+        val ageMs = System.currentTimeMillis() - lockDir.lastModified()
+        return ageMs > LOCK_STALE_MS
+    }
+
+    private fun deleteLockDir(lockDir: File) {
+        try {
+            File(lockDir, "pid").delete()
+            lockDir.delete()
+        } catch (_: Throwable) {
         }
     }
 

@@ -1,0 +1,3 @@
+# Default packages installed asynchronously after the Bionic prefix boots.
+# Required for built-in Node.js sidecar UI plugins (e.g. Swarm).
+nodejs

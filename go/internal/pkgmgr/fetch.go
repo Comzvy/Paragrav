@@ -2,6 +2,7 @@ package pkgmgr
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -68,7 +69,84 @@ func ParseReleaseSHA256File(path, relPath string) (string, error) {
 	return ParseReleaseSHA256(f, relPath), nil
 }
 
-func buildHTTPClient(certPath string, connectTimeout time.Duration) *http.Client {
+// parseResolvConfNameservers extracts unique valid IP nameservers from the first readable resolv.conf path.
+func parseResolvConfNameservers(paths ...string) []string {
+	seen := make(map[string]struct{})
+	var servers []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "nameserver" {
+				ip := net.ParseIP(fields[1])
+				if ip == nil {
+					continue
+				}
+				norm := ip.String()
+				if _, dup := seen[norm]; !dup {
+					seen[norm] = struct{}{}
+					servers = append(servers, norm)
+				}
+			}
+		}
+		f.Close()
+		if len(servers) > 0 {
+			return servers
+		}
+	}
+	return servers
+}
+
+// buildFallbackResolver returns a pure-Go DNS resolver backed by $PREFIX/etc/resolv.conf
+// when /etc/resolv.conf is absent (Android), or nil when the host already has /etc/resolv.conf.
+func buildFallbackResolver(prefix string, connectTimeout time.Duration) *net.Resolver {
+	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
+		return nil
+	}
+	var candidates []string
+	if prefix != "" {
+		candidates = append(candidates,
+			filepath.Join(prefix, "etc", "resolv.conf"),
+			filepath.Join(prefix, "..", "etc", "resolv.conf"),
+		)
+	}
+	servers := parseResolvConfNameservers(candidates...)
+	if len(servers) == 0 {
+		servers = []string{"1.1.1.1", "8.8.8.8"}
+	}
+	dnsTimeout := connectTimeout
+	if dnsTimeout <= 0 || dnsTimeout > 5*time.Second {
+		dnsTimeout = 5 * time.Second
+	}
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := &net.Dialer{Timeout: dnsTimeout}
+			var lastErr error
+			for _, srv := range servers {
+				conn, err := d.DialContext(ctx, network, net.JoinHostPort(srv, "53"))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
+
+func buildHTTPClient(certPath, prefix string, connectTimeout time.Duration) *http.Client {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if certPath != "" {
 		if pemData, err := os.ReadFile(certPath); err == nil && len(pemData) > 0 {
@@ -78,12 +156,14 @@ func buildHTTPClient(certPath string, connectTimeout time.Duration) *http.Client
 			}
 		}
 	}
+	dialer := &net.Dialer{
+		Timeout:   connectTimeout,
+		KeepAlive: 30 * time.Second,
+		Resolver:  buildFallbackResolver(prefix, connectTimeout),
+	}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   connectTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
 		TLSClientConfig:       tlsCfg,
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: connectTimeout * 2,
@@ -183,7 +263,7 @@ func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int
 	}
 	fmt.Fprintf(stdout, "Get:%d %s%s\n", getIdx, url, szStr)
 
-	client := buildHTTPClient(cfg.PkgCert, 20*time.Second)
+	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 20*time.Second)
 	partPath := outPath + ".part"
 	have, err := downloadToFile(client, url, partPath, 3)
 	if err != nil {

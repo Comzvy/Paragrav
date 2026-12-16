@@ -1,5 +1,6 @@
 package com.paragrav.runtime
 
+import android.content.Context
 import android.util.Log
 import com.paragrav.install.EnvBundleManifest
 import com.paragrav.install.EnvInstaller
@@ -14,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object EnvInstallScheduler {
 
     private const val TAG = "EnvInstallScheduler"
+    private val seedRetryInFlight = AtomicBoolean(false)
 
     @JvmStatic
     fun schedule(rm: RuntimeManager, started: AtomicBoolean) {
@@ -26,6 +28,8 @@ object EnvInstallScheduler {
                 val preSync = OverlaySync.syncIfNeeded(rm.appContext())
                 val fresh = EnvInstaller.install(rm.appContext())
                 val postSync = if (fresh) OverlaySync.syncIfNeeded(rm.appContext()) else OverlaySync.SyncResult.NO_OP
+                // Ensure $PREFIX/etc/resolv.conf has live Android DNS before pkg runs.
+                NetworkConfigWriter.write(rm.appContext())
                 val manifest = EnvBundleManifest.load(rm.appContext().assets)
                 val seeded = SeedPackageInstaller.installDefaults(
                     rm.appContext(),
@@ -46,6 +50,44 @@ object EnvInstallScheduler {
                 Log.e(TAG, "env install failed; core continues without bionic tools: $reason", e)
             }
         }, "EnvInstallThread")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    /**
+     * Retries missing default seed packages (e.g. `nodejs` after an offline launch)
+     * once network connectivity becomes available. No-op if all seeds are already present.
+     */
+    @JvmStatic
+    fun retryPendingSeedsAsync(context: Context?) {
+        val app = context?.applicationContext ?: context ?: return
+        if (!EnvInstaller.isInstalled(app)) return
+        val prefix = EnvInstaller.prefix(app)
+        val manifest = try {
+            EnvBundleManifest.load(app.assets)
+        } catch (_: Throwable) {
+            return
+        }
+        if (!SeedPackageInstaller.hasPendingSeeds(prefix, manifest.seedPackages)) {
+            return
+        }
+        if (!seedRetryInFlight.compareAndSet(false, true)) {
+            return
+        }
+        val thread = Thread({
+            try {
+                val seeded = SeedPackageInstaller.installDefaults(app, prefix, manifest.seedPackages)
+                if (seeded) {
+                    ShellBridgeInstaller.install(RuntimeManager(app), true)
+                    Log.i(TAG, "pending seed packages installed after network change; bridges refreshed")
+                }
+            } catch (e: Throwable) {
+                val reason = e.message ?: e.javaClass.simpleName
+                Log.w(TAG, "pending seed retry failed: $reason")
+            } finally {
+                seedRetryInFlight.set(false)
+            }
+        }, "EnvSeedRetryThread")
         thread.isDaemon = true
         thread.start()
     }

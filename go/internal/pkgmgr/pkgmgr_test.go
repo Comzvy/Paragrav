@@ -451,7 +451,7 @@ func TestBridgeCreateInjectionGuardAndPrefixRewrite(t *testing.T) {
 
 	BridgeCreate(prefix, []string{"bin/new_bin", "bin/evil$(touch pwned)", "bin/bad;cmd", "bin/.."}, &bytes.Buffer{})
 	bridgeFile := filepath.Join(tmp, "runtime", "bin", "new_bin")
-	if data, err := os.ReadFile(bridgeFile); err != nil || !strings.Contains(string(data), "exec '"+filepath.Join(prefix, "bin", "new_bin")+"' \"$@\"") {
+	if data, err := os.ReadFile(bridgeFile); err != nil || !strings.Contains(string(data), "exec '"+filepath.Join(prefix, "bin", "new_bin")+"' \"$@\"") || !strings.Contains(string(data), "unset GODEBUG") {
 		t.Fatalf("unexpected bridge file: err=%v, data=%q", err, string(data))
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "runtime", "bin", "bad;cmd")); !os.IsNotExist(err) {
@@ -466,5 +466,33 @@ func TestBridgeCreateInjectionGuardAndPrefixRewrite(t *testing.T) {
 	gotElf, _ := os.ReadFile(filepath.Join(prefix, "bin", "elf_bin"))
 	if !strings.Contains(string(gotElf), "/data/data/com.termux/files/usr") {
 		t.Fatalf("ELF binary should not have been rewritten")
+	}
+}
+
+func TestParseResolvConfNameservers(t *testing.T) {
+	tmp := t.TempDir()
+	resolvPath := filepath.Join(tmp, "resolv.conf")
+	content := strings.Join([]string{
+		"# generated",
+		"options timeout:1 attempts:1",
+		"nameserver 9.9.9.9",
+		"nameserver not-an-ip",
+		"nameserver 1.1.1.1",
+		"nameserver 9.9.9.9",
+		"nameserver 2606:4700:4700::1111",
+	}, "\n") + "\n"
+	if err := os.WriteFile(resolvPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := parseResolvConfNameservers(filepath.Join(tmp, "missing.conf"), resolvPath)
+	want := []string{"9.9.9.9", "1.1.1.1", "2606:4700:4700::1111"}
+	if len(got) != len(want) {
+		t.Fatalf("parseResolvConfNameservers() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("nameserver[%d] = %q, want %q", i, got[i], want[i])
+		}
 	}
 }

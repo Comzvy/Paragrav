@@ -158,6 +158,7 @@ else
 fi
 export LD_LIBRARY_PATH="$PREFIX/lib"
 export PATH="$PREFIX/bin:/system/bin"
+unset GODEBUG
 export OPENSSL_CONF="$PREFIX/etc/tls/openssl.cnf"
 export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
 exec %s "$@"

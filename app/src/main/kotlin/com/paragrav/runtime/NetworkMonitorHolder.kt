@@ -15,6 +15,7 @@ class NetworkMonitorHolder(context: Context) {
         val m = monitor ?: NetworkMonitor(appContext, object : NetworkMonitor.Listener {
             override fun onNetworkChanged() {
                 NetworkConfigWriter.write(appContext)
+                EnvInstallScheduler.retryPendingSeedsAsync(appContext)
             }
         }).also { monitor = it }
         m.register()

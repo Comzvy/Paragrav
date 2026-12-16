@@ -265,8 +265,14 @@ function installTouchGestures(global, doc) {
     if (!wrapper) return null;
     var kids = wrapper.children;
     if (!kids || kids.length < 2) return null;
-    var backdrop = kids[0];
-    var panel = kids[1];
+    var backdrop = null;
+    try {
+      backdrop = wrapper.querySelector('[data-testid="side-panel-popover-backdrop"]');
+    } catch (_) {}
+    if (!backdrop) backdrop = kids[0];
+    var panel = (backdrop && backdrop.nextElementSibling) || kids[1];
+    if (!backdrop || !panel || panel === backdrop) return null;
+    if (panel.style && panel.style.visibility === 'hidden') return null;
     if (!isElementPointerAuto(backdrop) && !isElementPointerAuto(panel)) return null;
     return {
       kind: 'side-panel',
@@ -313,12 +319,40 @@ function installTouchGestures(global, doc) {
   // =========================================================================
   var drawerDrag = null;
   var drawerSettleTimer = 0;
+  var drawerRestoreTimer = 0;
+  var pendingDrawerSettle = null;
 
-  function cancelPendingDrawerSettle() {
+  function clearDrawerTimers() {
     if (drawerSettleTimer) {
       clearTimeout(drawerSettleTimer);
       drawerSettleTimer = 0;
     }
+    if (drawerRestoreTimer) {
+      clearTimeout(drawerRestoreTimer);
+      drawerRestoreTimer = 0;
+    }
+  }
+
+  function flushOtherDrawerSettle(targetDrawerEl) {
+    var pending = pendingDrawerSettle;
+    if (!pending) return;
+    if (targetDrawerEl && pending.drawerEl === targetDrawerEl) return;
+    pendingDrawerSettle = null;
+    clearDrawerTimers();
+    if (typeof pending.flush === 'function') {
+      try { pending.flush(); } catch (_) {}
+    }
+  }
+
+  function cancelSameDrawerSettle(drawerEl) {
+    var pending = pendingDrawerSettle;
+    if (!pending || pending.drawerEl !== drawerEl) return;
+    pendingDrawerSettle = null;
+    clearDrawerTimers();
+  }
+
+  function isDrawerClosingSettle(drawerEl) {
+    return Boolean(pendingDrawerSettle && pendingDrawerSettle.drawerEl === drawerEl && pendingDrawerSettle.isClosing);
   }
 
   function clearDrawerDragClasses() {
@@ -329,29 +363,86 @@ function installTouchGestures(global, doc) {
     } catch (_) {}
   }
 
+  function isDrawerActuallyOpen(info) {
+    if (!info || !info.drawer) return false;
+    try {
+      if (info.drawer.isConnected === false) return false;
+      if (info.kind === 'sidebar') {
+        return info.drawer.getAttribute('aria-hidden') === 'false';
+      }
+      if (info.kind === 'side-panel') {
+        if (info.drawer.style && info.drawer.style.visibility === 'hidden') return false;
+        if (info.backdrop && info.backdrop.style && info.backdrop.style.pointerEvents === 'none') return false;
+        return true;
+      }
+      if (info.kind === 'settings') {
+        return Boolean(info.backdrop && info.backdrop.isConnected !== false);
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function restoreDrawerInlineStyles(info, keepOpen) {
     if (!info) return;
     try {
+      // Never force a dark backdrop back to opacity:1 or strip React's inline
+      // opacity:0 when the underlying React drawer/panel state is already closed.
+      var openState = Boolean(keepOpen) && isDrawerActuallyOpen(info);
+      var origDrawerTrans = typeof info.origDrawerTransition === 'string' ? info.origDrawerTransition : '';
+      var origBackdropTrans = typeof info.origBackdropTransition === 'string' ? info.origBackdropTransition : '';
+
       if (info.drawer && info.drawer.style) {
         info.drawer.style.willChange = '';
         if (info.kind === 'sidebar') {
-          info.drawer.style.transition = '';
-          info.drawer.style.transform = keepOpen ? 'translateX(0)' : 'translateX(-100%)';
-          info.drawer.style.pointerEvents = keepOpen ? 'auto' : 'none';
+          info.drawer.style.transition = origDrawerTrans;
+          info.drawer.style.transform = openState ? 'translateX(0)' : 'translateX(-100%)';
+          info.drawer.style.pointerEvents = openState ? 'auto' : 'none';
+        } else if (info.kind === 'side-panel') {
+          info.drawer.style.transition = origDrawerTrans;
+          info.drawer.style.transform = openState ? 'translateX(0%)' : 'translateX(100%)';
+          info.drawer.style.pointerEvents = openState ? 'auto' : 'none';
         } else {
-          info.drawer.style.transition = '';
+          info.drawer.style.transition = origDrawerTrans;
           info.drawer.style.transform = '';
         }
       }
       if (info.backdrop && info.backdrop.style) {
         info.backdrop.style.willChange = '';
-        if (info.kind === 'sidebar') {
-          info.backdrop.style.transition = '';
-          info.backdrop.style.opacity = keepOpen ? '1' : '0';
-          info.backdrop.style.pointerEvents = keepOpen ? 'auto' : 'none';
+        if (info.kind === 'sidebar' || info.kind === 'side-panel') {
+          info.backdrop.style.transition = origBackdropTrans;
+          info.backdrop.style.opacity = openState ? '1' : '0';
+          info.backdrop.style.pointerEvents = openState ? 'auto' : 'none';
         } else {
-          info.backdrop.style.transition = '';
-          info.backdrop.style.opacity = '';
+          info.backdrop.style.transition = origBackdropTrans;
+          info.backdrop.style.opacity = openState ? '' : '0';
+        }
+      }
+    } catch (_) {}
+  }
+
+  function reconcileStaleDrawerBackdrops() {
+    if (drawerDrag || drawerSettleTimer || drawerRestoreTimer) return;
+    try {
+      var spWrapper = doc.querySelector('[data-testid="side-panel-popover"]');
+      if (spWrapper && spWrapper.children && spWrapper.children.length >= 2) {
+        var spBackdrop = spWrapper.querySelector('[data-testid="side-panel-popover-backdrop"]') || spWrapper.children[0];
+        var spPanel = (spBackdrop && spBackdrop.nextElementSibling) || spWrapper.children[1];
+        if (spBackdrop && spPanel && spPanel !== spBackdrop &&
+            spPanel.style && spPanel.style.visibility === 'hidden' &&
+            spBackdrop.style && spBackdrop.style.pointerEvents === 'none' &&
+            spBackdrop.style.opacity !== '0') {
+          spBackdrop.style.opacity = '0';
+        }
+      }
+    } catch (_) {}
+    try {
+      var sbBackdrop = doc.querySelector('[data-testid="sidebar-popover-backdrop"]');
+      if (sbBackdrop) {
+        var sbDrawer = sbBackdrop.nextElementSibling;
+        if (sbDrawer && sbDrawer.getAttribute && sbDrawer.getAttribute('aria-hidden') === 'true' &&
+            sbBackdrop.style && sbBackdrop.style.pointerEvents === 'none' &&
+            sbBackdrop.style.opacity !== '0') {
+          sbBackdrop.style.opacity = '0';
         }
       }
     } catch (_) {}
@@ -370,7 +461,8 @@ function installTouchGestures(global, doc) {
     // 1a. If right side panel is open, allow rightward drag to close it 1:1
     var rightPanel = detectOpenRightPanel();
     if (rightPanel && !isExcludedFromDrawerSwipe(target, rightPanel.drawer)) {
-      cancelPendingDrawerSettle();
+      if (isDrawerClosingSettle(rightPanel.drawer)) return;
+      flushOtherDrawerSettle(rightPanel.drawer);
       var rpWidth = Math.max(240, (rightPanel.drawer.getBoundingClientRect && rightPanel.drawer.getBoundingClientRect().width) || (global.innerWidth * 0.9) || 320);
       drawerDrag = {
         info: rightPanel,
@@ -393,7 +485,8 @@ function installTouchGestures(global, doc) {
 
     if (left.isOpen) {
       if (isExcludedFromDrawerSwipe(target, left.drawer)) return;
-      cancelPendingDrawerSettle();
+      if (isDrawerClosingSettle(left.drawer)) return;
+      flushOtherDrawerSettle(left.drawer);
       var openW = Math.max(220, (left.drawer.getBoundingClientRect && left.drawer.getBoundingClientRect().width) || 280);
       drawerDrag = {
         info: left,
@@ -415,7 +508,7 @@ function installTouchGestures(global, doc) {
     if (hasOpenCustomModal()) return;
     if (isExcludedFromDrawerSwipe(target, null)) return;
 
-    cancelPendingDrawerSettle();
+    flushOtherDrawerSettle(left.drawer);
     var closedW = Math.max(220, (left.drawer.getBoundingClientRect && left.drawer.getBoundingClientRect().width) || Math.min(300, (global.innerWidth || 360) * 0.85));
     drawerDrag = {
       info: left,
@@ -451,6 +544,7 @@ function installTouchGestures(global, doc) {
       var rightDir = wantsRight ? (dx > 0) : (dx < 0);
 
       if (rightDir && absDx > absDy * AXIS_RATIO) {
+        cancelSameDrawerSettle(drawerDrag.info.drawer);
         drawerDrag.locked = true;
         // Re-zero origin at lock point for buttery 1:1 tracking without jump
         drawerDrag.startX = touch.clientX;
@@ -460,6 +554,12 @@ function installTouchGestures(global, doc) {
 
         var dStyle = drawerDrag.info.drawer.style;
         var bStyle = drawerDrag.info.backdrop.style;
+        if (typeof drawerDrag.info.origDrawerTransition !== 'string') {
+          drawerDrag.info.origDrawerTransition = dStyle.transition === 'none' ? '' : (dStyle.transition || '');
+        }
+        if (typeof drawerDrag.info.origBackdropTransition !== 'string') {
+          drawerDrag.info.origBackdropTransition = bStyle.transition === 'none' ? '' : (bStyle.transition || '');
+        }
         dStyle.transition = 'none';
         bStyle.transition = 'none';
         dStyle.willChange = 'transform';
@@ -540,31 +640,66 @@ function installTouchGestures(global, doc) {
     drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + SPRING_EASE) : 'none';
     backdropEl.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + SPRING_EASE) : 'none';
 
+    function scheduleDrawerCommit(triggerAction, keepOpenAfter) {
+      var done = false;
+      function runAction() {
+        if (done) return;
+        done = true;
+        drawerSettleTimer = 0;
+        try {
+          drawerEl.style.transition = 'none';
+          backdropEl.style.transition = 'none';
+          triggerAction();
+        } catch (_) {}
+        drawerRestoreTimer = setTimeout(function () {
+          drawerRestoreTimer = 0;
+          pendingDrawerSettle = null;
+          restoreDrawerInlineStyles(d.info, keepOpenAfter);
+        }, 32);
+      }
+      pendingDrawerSettle = {
+        drawerEl: drawerEl,
+        isClosing: !keepOpenAfter,
+        flush: function () {
+          if (!done) {
+            done = true;
+            try { triggerAction(); } catch (_) {}
+          }
+          restoreDrawerInlineStyles(d.info, keepOpenAfter);
+        }
+      };
+      drawerSettleTimer = setTimeout(runAction, dur + 16);
+    }
+
+    function scheduleDrawerRevert(keepOpenAfter) {
+      pendingDrawerSettle = {
+        drawerEl: drawerEl,
+        isClosing: false,
+        flush: function () {
+          restoreDrawerInlineStyles(d.info, keepOpenAfter);
+        }
+      };
+      drawerSettleTimer = setTimeout(function () {
+        drawerSettleTimer = 0;
+        pendingDrawerSettle = null;
+        restoreDrawerInlineStyles(d.info, keepOpenAfter);
+      }, dur + 16);
+    }
+
     if (d.mode === 'open-left') {
       if (shouldCommit) {
         drawerEl.style.transform = 'translate3d(0px, 0, 0)';
         backdropEl.style.opacity = '1';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          try {
-            drawerEl.style.transition = 'none';
-            backdropEl.style.transition = 'none';
-            var stillClosed = drawerEl.getAttribute('aria-hidden') === 'true';
-            if (stillClosed && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
-              d.info.toggleBtn.click();
-            }
-          } catch (_) {}
-          setTimeout(function () {
-            restoreDrawerInlineStyles(d.info, true);
-          }, 32);
-        }, dur + 16);
+        scheduleDrawerCommit(function () {
+          var stillClosed = drawerEl.getAttribute('aria-hidden') === 'true';
+          if (stillClosed && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
+            d.info.toggleBtn.click();
+          }
+        }, true);
       } else {
         drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
         backdropEl.style.opacity = '0';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          restoreDrawerInlineStyles(d.info, false);
-        }, dur + 16);
+        scheduleDrawerRevert(false);
       }
       return;
     }
@@ -573,26 +708,15 @@ function installTouchGestures(global, doc) {
       if (shouldCommit) {
         drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
         backdropEl.style.opacity = '0';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          try {
-            drawerEl.style.transition = 'none';
-            backdropEl.style.transition = 'none';
-            if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
-              backdropEl.click();
-            }
-          } catch (_) {}
-          setTimeout(function () {
-            restoreDrawerInlineStyles(d.info, false);
-          }, 32);
-        }, dur + 16);
+        scheduleDrawerCommit(function () {
+          if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
+            backdropEl.click();
+          }
+        }, false);
       } else {
         drawerEl.style.transform = 'translate3d(0px, 0, 0)';
         backdropEl.style.opacity = '1';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          restoreDrawerInlineStyles(d.info, true);
-        }, dur + 16);
+        scheduleDrawerRevert(true);
       }
       return;
     }
@@ -601,26 +725,15 @@ function installTouchGestures(global, doc) {
       if (shouldCommit) {
         drawerEl.style.transform = 'translate3d(100%, 0, 0)';
         backdropEl.style.opacity = '0';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          try {
-            drawerEl.style.transition = 'none';
-            backdropEl.style.transition = 'none';
-            if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
-              backdropEl.click();
-            }
-          } catch (_) {}
-          setTimeout(function () {
-            restoreDrawerInlineStyles(d.info, false);
-          }, 32);
-        }, dur + 16);
+        scheduleDrawerCommit(function () {
+          if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
+            backdropEl.click();
+          }
+        }, false);
       } else {
         drawerEl.style.transform = 'translate3d(0px, 0, 0)';
         backdropEl.style.opacity = '1';
-        drawerSettleTimer = setTimeout(function () {
-          drawerSettleTimer = 0;
-          restoreDrawerInlineStyles(d.info, true);
-        }, dur + 16);
+        scheduleDrawerRevert(true);
       }
     }
   }
@@ -642,9 +755,10 @@ function installTouchGestures(global, doc) {
     if (!sheet || sheet.nodeType !== 1) return true;
     // Already handled by __agAttachSwipeDismiss
     if (sheet.getAttribute && sheet.getAttribute('data-agy-swipe-managed') === '1') return true;
-    // Left mobile sidebar drawer
+    // Left mobile sidebar drawer & right side panel popover
     var prev = sheet.previousElementSibling;
-    if (prev && prev.getAttribute && prev.getAttribute('data-testid') === 'sidebar-popover-backdrop') return true;
+    var prevTid = prev && prev.getAttribute ? prev.getAttribute('data-testid') : '';
+    if (prevTid === 'sidebar-popover-backdrop' || prevTid === 'side-panel-popover-backdrop') return true;
     // Settings mobile drawer
     var tid = sheet.getAttribute ? (sheet.getAttribute('data-testid') || '') : '';
     if (tid === 'settings-menu-drawer' || tid === 'media-modal' || tid === 'agy-media-zoom-lightbox') return true;
@@ -894,13 +1008,31 @@ function installTouchGestures(global, doc) {
         dismissGenericSheet(s.sheet, s.backdrop);
         setTimeout(function () {
           try {
+            var sheetStillOpen = Boolean(
+              s.sheet &&
+              s.sheet.isConnected !== false &&
+              !(s.sheet.hasAttribute && s.sheet.hasAttribute('data-closed')) &&
+              !(s.sheet.getAttribute && s.sheet.getAttribute('aria-hidden') === 'true') &&
+              !(s.sheet.style && s.sheet.style.visibility === 'hidden')
+            );
             s.sheet.style.transition = s.origTransition;
             s.sheet.style.transform = s.origTransform;
             s.sheet.style.opacity = '';
             s.sheet.style.willChange = '';
             if (s.backdrop && !s.backdrop.contains(s.sheet)) {
               s.backdrop.style.transition = s.origBackdropTransition;
-              s.backdrop.style.opacity = s.origBackdropOpacity;
+              var backdropClosed = Boolean(
+                s.backdrop.isConnected === false ||
+                (s.backdrop.hasAttribute && s.backdrop.hasAttribute('data-closed')) ||
+                (s.backdrop.style && s.backdrop.style.pointerEvents === 'none')
+              );
+              if (sheetStillOpen && !backdropClosed) {
+                s.backdrop.style.opacity = s.origBackdropOpacity;
+              } else if (s.backdrop.style && s.backdrop.style.pointerEvents === 'none') {
+                s.backdrop.style.opacity = '0';
+              } else if (s.origBackdropOpacity === '') {
+                s.backdrop.style.opacity = '';
+              }
             }
           } catch (_) {}
         }, 60);
@@ -944,6 +1076,7 @@ function installTouchGestures(global, doc) {
 
   function onTouchStart(ev) {
     try {
+      reconcileStaleDrawerBackdrops();
       onDrawerTouchStart(ev);
       if (!drawerDrag) {
         onSheetTouchStart(ev);
@@ -997,6 +1130,9 @@ function installTouchGestures(global, doc) {
     computeSettleDurationMs: computeSettleDurationMs,
     isExcludedFromDrawerSwipe: isExcludedFromDrawerSwipe,
     detectLeftDrawer: detectLeftDrawer,
+    detectOpenRightPanel: detectOpenRightPanel,
+    restoreDrawerInlineStyles: restoreDrawerInlineStyles,
+    reconcileStaleDrawerBackdrops: reconcileStaleDrawerBackdrops,
     fireTouchHaptic: fireTouchHaptic
   };
 

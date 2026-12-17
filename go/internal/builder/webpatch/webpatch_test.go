@@ -1,6 +1,8 @@
 package webpatch
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -146,13 +148,17 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		t.Fatalf("PatchDefaultPreferences must be idempotent")
 	}
 
-	// Test PatchParagravBranding preserves upstream .mp3 & quota strings while rebranding UI display literals and SVG brand marks
+	// Test PatchParagravBranding preserves upstream .mp3 & quota strings while rebranding UI display literals, SVG brand marks, and logo sizing
 	brandSrc := `function PGe(){return LGe().split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}` +
 		`;var DU=ZB("app.name","Antigravity");ZB("app.description","Google Antigravity - Experience liftoff");` +
 		`var s={cascadeDone:"/antigravityCascadeDone.mp3",actionRequired:"/antigravityActionRequired.mp3",q:b==="Antigravity Starter Quota"};` +
 		`var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 96 96",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("g",{clipPath:` + "`url(#${b}clip0_6153_71)`" + `},H.createElement("path",{d:"M0 0"}),H.createElement("clipPath",{id:` + "`${b}clip0_6153_71`" + `},H.createElement("rect",{width:"96",height:"96",fill:"white"})))))};` +
 		`var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 180 180",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z",fill:"currentColor"}));` +
-		`var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"14 15 178 178",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2723 130.83 20.3794 170.484C5.50927 185.354 21.6186 189.071 31.532 181.636C69.9465 155.614 67.4682 109.764 103.404 109.764C139.341 109.764 136.862 155.614 175.277 181.636Z",fill:"currentColor"}));`
+		`var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"14 15 178 178",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2723 130.83 20.3794 170.484C5.50927 185.354 21.6186 189.071 31.532 181.636C69.9465 155.614 67.4682 109.764 103.404 109.764C139.341 109.764 136.862 155.614 175.277 181.636Z",fill:"currentColor"}));` +
+		`H.createElement("div",{ref:m,className:"w-12 h-12 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",className:"relative w-full h-full"}));` +
+		`H.createElement(u8a,{className:"!h-[18px] !w-[18px] shrink-0 mx-2"});` +
+		`H.createElement("span",{"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(Ay,{size:18}):null);` +
+		`H.createElement("button",{"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(Ay,{size:24}));`
 	branded, brandMod := PatchParagravBranding(brandSrc)
 	if !brandMod || !strings.Contains(branded, "__agParagravBrandPatch") || !strings.Contains(branded, `ZB("app.name","Paragrav")`) {
 		t.Fatalf("PatchParagravBranding failed: %s", branded)
@@ -163,8 +169,15 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 	if strings.Count(branded, paragravLogoPath) != 3 ||
 		strings.Count(branded, paragravLogoMidBotPath) != 3 ||
 		strings.Count(branded, paragravLogoBotPath) != 3 ||
+		strings.Count(branded, `viewBox:"`+paragravLogoViewBox+`"`) != 3 ||
 		!strings.Contains(branded, "pg_grad_t") {
-		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with Paragrav wing emblem: %s", branded)
+		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with tightened Paragrav wing emblem: %s", branded)
+	}
+	if !strings.Contains(branded, `className:"w-14 h-14 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) ||
+		!strings.Contains(branded, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"20px",height:"20px"}})`) ||
+		!strings.Contains(branded, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(Ay,{size:20}):`) ||
+		!strings.Contains(branded, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(Ay,{size:26})`) {
+		t.Fatalf("PatchParagravBranding did not apply UI logo size bumps: %s", branded)
 	}
 	if strings.Contains(branded, "M11.09 5.68") {
 		t.Fatalf("PatchParagravBranding left legacy Pilcrow SVG path: %s", branded)
@@ -174,5 +187,70 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 	}
 	if _, brandMod2 := PatchParagravBranding(branded); brandMod2 {
 		t.Fatalf("PatchParagravBranding must be idempotent")
+	}
+
+	// Test PatchHybridModels & PatchContextQuotaIndicator use "Local" display labels (never "Local HF")
+	// while keeping internal testids / bridge contracts intact.
+	hybridSrc := `var XZd=({upgrade:a}={})=>{var {groups:b,refreshModels:c,customModels:d,onAddCustomModel:f,onEditCustomModel:g,showCustomModelHeader:h,bestOfNConfig:k,isModelListLoading:l,emptyMessage:m}=qV(),` +
+		`n=k?.isBestOfNEnabled??!1,p=a!==void 0&&!n,{available:q,locked:r}=H.useMemo(()=>p?UZd(b):{available:b,locked:[]},[p,b]);` +
+		"if(l)return H.createElement(vZd,{refreshModels:c});var t=b.some(y=>y.options.length>0),u=chrome.i18n.getMessage(\"8895648895441360863\"),v=chrome.i18n.getMessage(\"8494656798977736743\"),x=chrome.i18n.getMessage(\"5939862093425408963\");\n" +
+		`a=H.createElement(H.Fragment,null,H.createElement("div",{"data-testid":"model-selector-header",className:"flex items-center justify-between gap-2 text-sm px-2 pb-1 text-muted-foreground font-medium"},H.createElement("span",null,n?u:v),t&&H.createElement(OZd,{deferMenuFocus:!0})),` +
+		`t?q.map(y=>y.options.length>0&&H.createElement(TZd,{key:y.groupName,group:y})):` +
+		"H.createElement(\"div\",{\"data-testid\":\"model-selector-empty\",className:\"flex flex-col items-center gap-3 px-2 py-4\"},H.createElement(\"span\",{className:\"text-sm opacity-50 text-center\"},\nm??x),H.createElement(uZd,{refreshModels:c})),"
+	hybPatched, hybMod := PatchHybridModels(hybridSrc)
+	if !hybMod || !strings.Contains(hybPatched, `"data-testid":"local-hf-section-header"`) ||
+		!strings.Contains(hybPatched, `group:{groupName:"Local",options:_localHfOpts}`) ||
+		!strings.Contains(hybPatched, `className:"inline-flex items-center gap-1.5 min-w-0"},"Local",`) ||
+		!strings.Contains(hybPatched, `tagDescription:"Local models run offline on Android and are unavailable on Cloud Remote."`) ||
+		strings.Contains(hybPatched, "Local HF") {
+		t.Fatalf("PatchHybridModels did not emit clean Local display labels: %s", hybPatched)
+	}
+
+	ctxSrc := `function EVd(a){a=LH(a);return wl(a,{selector:zVd,equalityFn:AVd})};` +
+		`contextUsageIndicator:rwa&&d?H.createElement(GVd,{conversationId:d}):void 0,` +
+		`function GVd({conversationId:a}){var b=EVd(a),c=pk().get("inputComponent")?.showModelUsage===!0,d=iH();` +
+		`a=BV(a);d=d?a:void 0;var [f,g]=(0,H.useState)(!1),h=DVd();a=(0,H.useCallback)(p=>{p&&h();g(p)},[h]);if(!b)return null;` +
+		`var k=Math.round(b.usedFraction*100),l=String(k),m=b.usedFraction>=.8,n=chrome.i18n.getMessage("4258947925331040149",[l]);` +
+		`l=chrome.i18n.getMessage("3770515900952177614",[l]);return H.createElement(ES,{open:f,onOpenChange:a,placement:"top-end"},` +
+		"H.createElement(FS,{asChild:!0},H.createElement(LG,\n{variant:\"ghost\",size:\"icon-lg\"," +
+		`"data-testid":"context-usage-indicator","aria-label":b.compactedSinceLastCall?n:l,` +
+		`className:wj("rounded-full",m?"text-warning":"text-muted-foreground")},` +
+		`H.createElement(HVd,{fraction:b.usedFraction}))),H.createElement(GS,{className:"w-80 !p-0",scrollable:!0},` +
+		`H.createElement(IVd,{summary:b,percent:k}),c&&H.createElement("div",{className:"border-t border-border px-1 py-2"},` +
+		`H.createElement(nV.Provider,{value:d},H.createElement(bHc,null)))))}` +
+		`function ES({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=H.useState(b),q=a!==void 0,r=q?a:n,t=wK()&&!m,` +
+		`b?.store("contextUsageIndicatorEnabled",String(c)),f(await d(W9(a,{contextUsageIndicatorEnabled:c})))`
+	ctxPatched, ctxMod := PatchContextQuotaIndicator(ctxSrc)
+	if !ctxMod || !strings.Contains(ctxPatched, `_isLocalHf?"Local":"Custom API Key"`) ||
+		!strings.Contains(ctxPatched, `_isLocalHf?"Local":"BYOK"`) ||
+		strings.Contains(ctxPatched, "Local HF") {
+		t.Fatalf("PatchContextQuotaIndicator did not emit clean Local display labels: %s", ctxPatched)
+	}
+}
+
+func TestLocalLabelsAgainstRealMainJS(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+
+	patched, mod1 := PatchHybridModels(content)
+	if !mod1 {
+		t.Fatalf("PatchHybridModels did not modify real web/main.js")
+	}
+	patched, mod2 := PatchContextQuotaIndicator(patched)
+	if !mod2 {
+		t.Fatalf("PatchContextQuotaIndicator did not modify real web/main.js")
+	}
+	if strings.Contains(patched, "Local HF") {
+		t.Fatalf("real web/main.js still contains 'Local HF' after PatchHybridModels + PatchContextQuotaIndicator")
+	}
+	if !strings.Contains(patched, `group:{groupName:"Local",options:_localHfOpts}`) ||
+		!strings.Contains(patched, `"data-testid":"local-hf-section-header"`) ||
+		!strings.Contains(patched, `_isLocalHf?"Local":"Custom API Key"`) ||
+		!strings.Contains(patched, `_isLocalHf?"Local":"BYOK"`) {
+		t.Fatalf("expected 'Local' display labels and intact internal IDs in patched web/main.js")
 	}
 }

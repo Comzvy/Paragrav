@@ -1,6 +1,8 @@
 package com.paragrav.core
 
+import android.app.Notification
 import android.app.NotificationManager
+import android.os.Build
 import org.junit.Test
 
 /**
@@ -62,6 +64,59 @@ class ForegroundNotificationTest {
         ensureChannel.isAccessible = true
         ensureChannel.invoke(null, null)
         passed++
+    }
+
+    @Suppress("DEPRECATION")
+    private fun testStatusBarVisibilityAndSafeRankingHints() {
+        assertTrue(
+            "channel importance stays strictly above IMPORTANCE_LOW so hideSilentStatusBar never suppresses icon",
+            ForegroundNotification.CHANNEL_IMPORTANCE > NotificationManager.IMPORTANCE_LOW
+        )
+        assertTrue(
+            "channel importance stays strictly above IMPORTANCE_MIN",
+            ForegroundNotification.CHANNEL_IMPORTANCE > NotificationManager.IMPORTANCE_MIN
+        )
+
+        // Regression guard: Android 16/17 NotificationManagerService enforces NOTIFICATION_MAX_AGE_AT_POST
+        // (14 days) and silently rejects notifications whose `when` is backdated (e.g. LOW_RANK_WHEN_MS = 1L)
+        // with "Ignored enqueue for old 1 notification" / numTooOld++.
+        val hasBackdatedWhenField = ForegroundNotification::class.java.declaredFields.any {
+            it.name == "LOW_RANK_WHEN_MS"
+        }
+        assertTrue(
+            "no backdated LOW_RANK_WHEN_MS constant exists to trigger Android 16/17 numTooOld drop",
+            !hasBackdatedWhenField
+        )
+
+        assertEq(
+            "LOW_RANK_SORT_KEY sorts after normal notification sort keys",
+            "zzzz_core_status",
+            ForegroundNotification.LOW_RANK_SORT_KEY
+        )
+        assertTrue(
+            "LOW_RANK_SORT_KEY sorts lexicographically after typical alert keys",
+            ForegroundNotification.LOW_RANK_SORT_KEY > "agent_alert_0001"
+        )
+
+        val checkedSdks = intArrayOf(
+            Build.VERSION_CODES.N,
+            Build.VERSION_CODES.N_MR1,
+            Build.VERSION_CODES.O,
+            34,
+            37
+        )
+        for (sdk in checkedSdks) {
+            val priority = ForegroundNotification.resolveNotificationPriority(sdk)
+            assertEq(
+                "API $sdk uses PRIORITY_DEFAULT to guarantee status bar icon visibility",
+                Notification.PRIORITY_DEFAULT,
+                priority
+            )
+            assertTrue(
+                "API $sdk never uses status-bar-suppressing PRIORITY_MIN",
+                priority > Notification.PRIORITY_MIN
+            )
+        }
     }
 
     private fun testCoreServerEnsureNotificationVisibleGuards() {
@@ -239,6 +294,7 @@ class ForegroundNotificationTest {
     fun runSuite() {
         passed = 0
         testChannelMigrationAndImportance()
+        testStatusBarVisibilityAndSafeRankingHints()
         testParagravRunningTitleAndStatusResolution()
         testCoreServerEnsureNotificationVisibleGuards()
         println("ForegroundNotificationTest: $passed assertions passed")

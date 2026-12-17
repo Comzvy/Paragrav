@@ -39,6 +39,7 @@ var GEMINI_CLASSES = {
   COMPOSER_HAS_TEXT: 'agy-gem-composer-has-text',
   DRAWER_OPEN: 'agy-gem-drawer-open',
   DRAWER_PUSHING: 'agy-gem-drawer-pushing',
+  DRAWER_ANIMATING: 'agy-gem-drawer-animating',
   SETTINGS_OPEN: 'agy-gem-settings-open',
   SETTINGS_CARD: 'agy-gem-settings-card',
   POPOVER_CARD: 'agy-gem-popover-card',

@@ -891,7 +891,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     if (isSaving) return;
 
     // Reconcile fresh managed local profiles (e.g. written by LocalLlmManager.syncAiProfile)
-    // so saving Profiles/Edit never overwrites downloaded Local HF models or flags with a stale snapshot.
+    // so saving Profiles/Edit never overwrites downloaded Local models or flags with a stale snapshot.
     syncManagedLocalProfilesFromFresh(cfg, loadAiConfig());
 
     var validProfiles = cfg.profiles.filter(isProfileUsable);
@@ -993,7 +993,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       { id: 'profiles', label: 'Profiles (' + cfg.profiles.length + ')' },
       { id: 'edit', label: 'Edit', title: 'Edit Profile' },
       { id: 'orchestrator', label: 'Orchestrator' },
-      { id: 'local', label: 'Local HF' }
+      { id: 'local', label: 'Local' }
     ];
 
     tabDefs.forEach(function (td) {
@@ -1601,7 +1601,7 @@ function openAiModelsModal(initialProvider, initialTab) {
         if (targets.length === 0) {
           var hasManagedLocal = cfg.profiles.some(function (p) { return p && p.enabled !== false && isManagedLocalProfile(p); });
           setStatus('err', hasManagedLocal
-            ? 'No enabled cloud/API profiles to test (Local HF is managed in the Local HF tab).'
+            ? 'No enabled cloud/API profiles to test (Local models are managed in the Local tab).'
             : 'No enabled profiles with an API key or Base URL to test.');
           return;
         }
@@ -1876,7 +1876,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       var enCb = document.createElement('input');
       enCb.type = 'checkbox';
       enCb.checked = p.enabled !== false;
-      enCb.title = isManagedLocal ? 'Enable Local HF models' : 'Include in auto-failover pool';
+      enCb.title = isManagedLocal ? 'Enable Local models' : 'Include in auto-failover pool';
       enCb.addEventListener('click', function (ev) { ev.stopPropagation(); });
       enCb.addEventListener('change', function (ev) {
         p.enabled = ev.target.checked;
@@ -1905,7 +1905,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       var subEl = document.createElement('div');
       subEl.className = 'agy-ai-prof-sub';
       subEl.textContent = isManagedLocal
-        ? 'Local HF • Managed by Local HF tab'
+        ? 'Local • Managed by Local tab'
         : (provMeta.shortName + ' • ' + maskApiKey(p.apiKey));
       subEl.title = subEl.textContent;
 
@@ -1956,8 +1956,8 @@ function openAiModelsModal(initialProvider, initialTab) {
         manageLocalBtn.type = 'button';
         manageLocalBtn.className = 'agy-ai-btn agy-ai-btn-sm';
         manageLocalBtn.setAttribute('data-agy-manage-local-hf', '1');
-        manageLocalBtn.textContent = 'Local HF';
-        manageLocalBtn.title = 'Manage downloaded GGUF models and local engine settings in the Local HF tab';
+        manageLocalBtn.textContent = 'Local';
+        manageLocalBtn.title = 'Manage downloaded GGUF models and local engine settings in the Local tab';
         manageLocalBtn.addEventListener('click', function (ev) {
           ev.stopPropagation();
           activeTab = 'local';
@@ -2477,17 +2477,17 @@ function openAiModelsModal(initialProvider, initialTab) {
       managedSec.setAttribute('data-agy-managed-local-edit-guard', '1');
       var mLbl = document.createElement('div');
       mLbl.className = 'agy-ai-label';
-      mLbl.textContent = 'Managed by Local HF Tab';
+      mLbl.textContent = 'Managed by Local Tab';
       var mHint = document.createElement('div');
       mHint.className = 'agy-ai-hint';
-      mHint.textContent = 'This profile is automatically synced by the local llama.cpp runtime. Manage models, context window, reasoning budget, and tool limits in the Local HF tab to avoid corrupting local settings.';
+      mHint.textContent = 'This profile is automatically synced by the local llama.cpp runtime. Manage models, context window, reasoning budget, and tool limits in the Local tab to avoid corrupting local settings.';
       var mBtnRow = document.createElement('div');
       mBtnRow.className = 'agy-ai-row';
       var openLocalBtn = document.createElement('button');
       openLocalBtn.type = 'button';
       openLocalBtn.className = 'agy-ai-btn agy-ai-btn-primary';
       openLocalBtn.setAttribute('data-agy-open-local-hf-tab', '1');
-      openLocalBtn.textContent = 'Open Local HF Tab';
+      openLocalBtn.textContent = 'Open Local Tab';
       openLocalBtn.addEventListener('click', function () {
         activeTab = 'local';
         statusMsg = '';

@@ -9,7 +9,7 @@ import (
 
 var reTerminalNotFound = regexp.MustCompile(`if\(([A-Za-z0-9_$]+)\(h\)===9\)\{a\.onDataEmitter\.fire\("\\r\\n\\u001b\[33mThis chat's environment is paused\. Open a new terminal to resume it\.\\u001b\[0m\\r\\n"\);\n?a\.vmStopped=!0;a\.onVmStoppedEmitter\.fire\(\);a\.dispose\(\);break\}`)
 
-// PatchHybridModels (13/26) separates Custom API Key / Local HF models into their own
+// PatchHybridModels (13/26) separates Custom API Key / Local models into their own
 // Model Picker sections and disables BYOK on Cloud Remote (keeping Local and Paired Remote Desktop enabled).
 func PatchHybridModels(content string) (string, bool) {
 	if strings.Contains(content, "__agHybridModelsPatch") && strings.Contains(content, "__agCloudRemoteByokFilterPatch") {
@@ -71,7 +71,7 @@ func PatchHybridModels(content string) (string, bool) {
 		)
 	}
 
-	// 2. Model Picker dropdown (XZd): separate Google Account, Local HF, and Custom API Key sections.
+	// 2. Model Picker dropdown (XZd): separate Google Account, Local, and Custom API Key sections.
 	cmdTarget := `var XZd=({upgrade:a}={})=>{var {groups:b,refreshModels:c,customModels:d,onAddCustomModel:f,onEditCustomModel:g,showCustomModelHeader:h,bestOfNConfig:k,isModelListLoading:l,emptyMessage:m}=qV(),` +
 		`n=k?.isBestOfNEnabled??!1,p=a!==void 0&&!n,{available:q,locked:r}=H.useMemo(()=>p?UZd(b):{available:b,locked:[]},[p,b]);` +
 		"if(l)return H.createElement(vZd,{refreshModels:c});var t=b.some(y=>y.options.length>0),u=chrome.i18n.getMessage(\"8895648895441360863\"),v=chrome.i18n.getMessage(\"8494656798977736743\"),x=chrome.i18n.getMessage(\"5939862093425408963\");\n" +
@@ -90,7 +90,7 @@ func PatchHybridModels(content string) (string, bool) {
 		byokValueRangeJS("o") +
 		`||_agByokOnly));` +
 		`var _gGroups=[],_byokOpts=[],_localHfOpts=[];` +
-		`q.forEach(w=>{var _go=[];(w.options||[]).forEach(o=>{if(_isLocalHf(o)){_localHfOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Local HF models run offline on Android and are unavailable on Cloud Remote."}:o)}else if(_isByok(o)){_byokOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Custom API Key (BYOK) models run locally on Android or via Paired Remote Desktop and are unavailable on Cloud Remote."}:o)}else{_go.push(o)}});if(_go.length>0)_gGroups.push({...w,options:_go})});` +
+		`q.forEach(w=>{var _go=[];(w.options||[]).forEach(o=>{if(_isLocalHf(o)){_localHfOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Local models run offline on Android and are unavailable on Cloud Remote."}:o)}else if(_isByok(o)){_byokOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Custom API Key (BYOK) models run locally on Android or via Paired Remote Desktop and are unavailable on Cloud Remote."}:o)}else{_go.push(o)}});if(_go.length>0)_gGroups.push({...w,options:_go})});` +
 		`var _agCanRemoteByok=_agRemote&&!_agCloud&&typeof window.__agRemoteDesktop?.openByokSettings==="function";` +
 		"var t=_gGroups.length>0||_byokOpts.length>0||_localHfOpts.length>0,u=chrome.i18n.getMessage(\"8895648895441360863\"),v=chrome.i18n.getMessage(\"8494656798977736743\"),x=chrome.i18n.getMessage(\"5939862093425408963\");\n" +
 		`a=H.createElement(H.Fragment,null,` +
@@ -100,9 +100,9 @@ func PatchHybridModels(content string) (string, bool) {
 		`!n&&_localHfOpts.length>0&&H.createElement(H.Fragment,null,` +
 		`_gGroups.length>0&&H.createElement(QK,{className:"shrink-0 !mx-0"}),` +
 		`H.createElement("div",{"data-testid":"local-hf-section-header",className:"flex items-center justify-between gap-2 px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground"},` +
-		`H.createElement("span",{className:"inline-flex items-center gap-1.5 min-w-0"},"Local HF",_agCloud&&H.createElement("span",{"data-testid":"local-hf-cloud-disabled-badge",className:"text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground"},"Local / Desktop only")),` +
+		`H.createElement("span",{className:"inline-flex items-center gap-1.5 min-w-0"},"Local",_agCloud&&H.createElement("span",{"data-testid":"local-hf-cloud-disabled-badge",className:"text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground"},"Local / Desktop only")),` +
 		`H.createElement("button",{type:"button","data-testid":"local-hf-manage-btn",className:"text-xs text-primary hover:underline cursor-pointer bg-transparent border-0 p-0 shrink-0",onClick:ev=>{ev.stopPropagation();window.__agOpenAiModelsModal?.(null,"local")}},"Manage")),` +
-		`H.createElement(TZd,{key:"agy-local-hf-section",group:{groupName:"Local HF",options:_localHfOpts}})),` +
+		`H.createElement(TZd,{key:"agy-local-hf-section",group:{groupName:"Local",options:_localHfOpts}})),` +
 		`!n&&(_byokOpts.length>0||window.__agAiModels||_agCanRemoteByok)&&H.createElement(H.Fragment,null,` +
 		`(_gGroups.length>0||_localHfOpts.length>0)&&H.createElement(QK,{className:"shrink-0 !mx-0"}),` +
 		`H.createElement("div",{"data-testid":"byok-section-header",className:"flex items-center justify-between gap-2 px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground"},` +

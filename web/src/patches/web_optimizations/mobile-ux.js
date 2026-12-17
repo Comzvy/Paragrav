@@ -59,27 +59,31 @@ function installSwipeSheetStyles(doc) {
     '  background: transparent !important;',
     '  background-color: transparent !important;',
     '}',
-    '[data-agy-swipe-backdrop="1"]::before {',
-    '  content: "";',
+    '.agy-swipe-scrim {',
     '  position: absolute;',
     '  top: 0; right: 0; bottom: 0; left: 0; inset: 0;',
     '  z-index: -1;',
     '  pointer-events: none;',
-    '  background: var(--agy-swipe-scrim, var(--scrim, rgba(0, 0, 0, 0.21)));',
-    '  opacity: var(--agy-swipe-scrim-opacity, 1);',
-    '  transform: translate3d(0, 0, 0);',
+    '  background: var(--scrim, rgba(0, 0, 0, 0.21));',
+    '  opacity: 1;',
+    '  contain: strict;',
     '}',
-    '[data-agy-swipe-backdrop="1"][data-agy-swipe-entering="1"]::before {',
-    '  animation: agyBackdropFadeIn 220ms cubic-bezier(0.2, 0, 0, 1) both;',
+    '.agy-swipe-scrim[data-agy-swipe-entering="1"] {',
+    '  will-change: opacity;',
+    '  animation: agyBackdropFadeIn 220ms cubic-bezier(0.05, 0.7, 0.1, 1.0) both;',
     '}',
-    '[data-agy-swipe-backdrop="1"][data-agy-swipe-scrim-transition="1"]::before {',
-    '  transition: opacity var(--agy-swipe-scrim-dur, 200ms) var(--agy-swipe-scrim-ease, cubic-bezier(0.2, 0, 0, 1));',
+    '.agy-swipe-scrim[data-agy-swipe-active="1"] {',
+    '  will-change: opacity;',
     '}',
     '[data-agy-swipe-managed="1"] {',
     '  transform: translate3d(0, 0, 0);',
     '  opacity: 1;',
+    '  contain: layout style;',
     '  backface-visibility: hidden;',
     '  -webkit-backface-visibility: hidden;',
+    '}',
+    '[data-agy-swipe-managed="1"][data-agy-swipe-active="1"] {',
+    '  will-change: transform;',
     '}',
     '.agy-sheet-handle {',
     '  display: flex; align-items: center; justify-content: center;',
@@ -91,15 +95,15 @@ function installSwipeSheetStyles(doc) {
     '.agy-sheet-handle-pill {',
     '  width: 40px; height: 4px; border-radius: 999px;',
     '  background: var(--border, rgba(128,128,128,0.45));',
-    '  transition: background 150ms ease, width 150ms cubic-bezier(0.2, 0, 0, 1);',
+    '  transition: background-color 140ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);',
     '}',
     '.agy-sheet-handle:active .agy-sheet-handle-pill {',
-    '  width: 48px;',
+    '  transform: scaleX(1.2);',
     '  background: var(--muted-foreground, rgba(128,128,128,0.72));',
     '}',
     '@media (hover: hover) {',
     '  .agy-sheet-handle:hover .agy-sheet-handle-pill {',
-    '    width: 48px;',
+    '    transform: scaleX(1.2);',
     '    background: var(--muted-foreground, rgba(128,128,128,0.72));',
     '  }',
     '}',
@@ -108,7 +112,7 @@ function installSwipeSheetStyles(doc) {
     '}',
     '@media (prefers-reduced-motion: reduce) {',
     '  .agy-sheet-handle-pill { transition: none !important; }',
-    '  [data-agy-swipe-backdrop="1"]::before { animation: none !important; transition: none !important; }',
+    '  .agy-swipe-scrim { animation: none !important; transition: none !important; }',
     '}'
   ].join('\n');
   (doc.head || doc.documentElement).appendChild(style);
@@ -133,13 +137,30 @@ function installSwipeDismissHelper(global, doc) {
     var startX = 0;
     var startY = 0;
     var currentDy = 0;
+    var cachedHeight = 420;
+    var cachedScrollEl = null;
     var crossedThreshold = false;
     var samples = [];
-    var SHEET_ENTER_MS = 330;
-    var SHEET_ENTER_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
-    var SHEET_EXIT_MS = 200;
+    var dragRafId = 0;
+    var pendingDy = null;
+    var pendingScrimOpacity = null;
+    var hasPaintedDrag = false;
+    var enterCleanupTimer = 0;
+    var settleCleanupTimer = 0;
+    var settleEndListener = null;
+    var SHEET_ENTER_MS = 260;
+    var SHEET_ENTER_EASE = 'cubic-bezier(0.05, 0.7, 0.1, 1.0)';
+    var SHEET_EXIT_MS = 190;
     var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
     var SHEET_SPRING_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+
+    function setSchedulerMotion(active, maxMs) {
+      try {
+        if (global.__agDomScheduler && typeof global.__agDomScheduler.setMotionActive === 'function') {
+          global.__agDomScheduler.setMotionActive(active, 'swipe-sheet', maxMs);
+        }
+      } catch (_) {}
+    }
 
     function isDarkSurface() {
       try {
@@ -165,16 +186,61 @@ function installSwipeDismissHelper(global, doc) {
       return 'var(--scrim, rgba(0, 0, 0, ' + getBaseScrimAlpha().toFixed(2) + '))';
     }
 
-    function setBackdropVar(name, val) {
+    // Dedicated zero-child leaf scrim element: animating opacity on this leaf
+    // stays 100% on the GPU compositor without triggering full-subtree custom
+    // property style recalculations across the sheet's DOM descendants.
+    var scrimEl = null;
+    try {
+      if (doc && typeof doc.createElement === 'function' && backdrop && typeof backdrop.insertBefore === 'function') {
+        scrimEl = doc.createElement('div');
+        scrimEl.className = 'agy-swipe-scrim';
+        scrimEl.setAttribute('data-agy', 'swipe-scrim');
+        scrimEl.setAttribute('aria-hidden', 'true');
+        scrimEl.style.background = getScrimBackground();
+        scrimEl.style.opacity = '1';
+        backdrop.insertBefore(scrimEl, backdrop.firstChild || null);
+      }
+    } catch (_) {
+      scrimEl = null;
+    }
+
+    function setActiveWillChange(active) {
       try {
-        if (backdrop && backdrop.style && typeof backdrop.style.setProperty === 'function') {
-          backdrop.style.setProperty(name, String(val));
+        if (active) {
+          sheet.setAttribute('data-agy-swipe-active', '1');
+          if (scrimEl) scrimEl.setAttribute('data-agy-swipe-active', '1');
+        } else {
+          sheet.removeAttribute('data-agy-swipe-active');
+          if (scrimEl) scrimEl.removeAttribute('data-agy-swipe-active');
         }
       } catch (_) {}
     }
 
+    function cancelDragRaf() {
+      if (dragRafId && typeof global.cancelAnimationFrame === 'function') {
+        try { global.cancelAnimationFrame(dragRafId); } catch (_) {}
+      }
+      dragRafId = 0;
+    }
+
+    function clearSettleListener() {
+      if (settleCleanupTimer) {
+        clearTimeout(settleCleanupTimer);
+        settleCleanupTimer = 0;
+      }
+      if (settleEndListener) {
+        try { sheet.removeEventListener('transitionend', settleEndListener); } catch (_) {}
+        settleEndListener = null;
+      }
+    }
+
     function clearBackdropEntering() {
+      if (enterCleanupTimer) {
+        clearTimeout(enterCleanupTimer);
+        enterCleanupTimer = 0;
+      }
       try {
+        if (scrimEl) scrimEl.removeAttribute('data-agy-swipe-entering');
         if (backdrop && typeof backdrop.removeAttribute === 'function') {
           backdrop.removeAttribute('data-agy-swipe-entering');
         }
@@ -182,7 +248,17 @@ function installSwipeDismissHelper(global, doc) {
     }
 
     function clearVisualAttrs() {
+      cancelDragRaf();
+      clearSettleListener();
+      clearBackdropEntering();
+      setActiveWillChange(false);
+      setSchedulerMotion(false);
       try { sheet.removeAttribute('data-agy-swipe-managed'); } catch (_) {}
+      try {
+        if (scrimEl && scrimEl.parentNode) {
+          scrimEl.parentNode.removeChild(scrimEl);
+        }
+      } catch (_) {}
       try {
         if (backdrop && typeof backdrop.removeAttribute === 'function') {
           backdrop.removeAttribute('data-agy-swipe-backdrop');
@@ -200,16 +276,34 @@ function installSwipeDismissHelper(global, doc) {
     if (backdrop && backdrop.style) {
       backdrop.style.isolation = 'isolate';
     }
-    setBackdropVar('--agy-swipe-scrim', getScrimBackground());
-    setBackdropVar('--agy-swipe-scrim-opacity', '1');
     if (isReducedMotionPreferred(global)) {
       clearBackdropEntering();
-      if (backdrop && backdrop.style) backdrop.style.animation = 'none';
+      if (scrimEl && scrimEl.style) {
+        scrimEl.style.animation = 'none';
+        scrimEl.style.opacity = '1';
+      }
       sheet.style.animation = 'none';
       sheet.style.transform = 'translate3d(0, 0, 0)';
     } else {
-      try { backdrop.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
+      setActiveWillChange(true);
+      if (scrimEl) {
+        try { scrimEl.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
+      }
       sheet.style.animation = 'agySheetSlideUp ' + SHEET_ENTER_MS + 'ms ' + SHEET_ENTER_EASE + ' both';
+      var onEnterDone = function () {
+        if (enterCleanupTimer) {
+          clearTimeout(enterCleanupTimer);
+          enterCleanupTimer = 0;
+        }
+        try { sheet.removeEventListener('animationend', onEnterDone); } catch (_) {}
+        clearBackdropEntering();
+        if (!activeDrag && !closed) {
+          sheet.style.animation = 'none';
+          setActiveWillChange(false);
+        }
+      };
+      try { sheet.addEventListener('animationend', onEnterDone); } catch (_) {}
+      enterCleanupTimer = setTimeout(onEnterDone, SHEET_ENTER_MS + 60);
     }
 
     function pushVelSample(y, now) {
@@ -235,15 +329,15 @@ function installSwipeDismissHelper(global, doc) {
 
     function computeSettleMs(remainingPx, vel) {
       if (isReducedMotionPreferred(global)) return 0;
-      var speed = Math.max(0.75, Math.abs(vel) * 1.15);
-      return Math.max(160, Math.min(350, Math.round(Math.abs(remainingPx) / speed)));
+      var speed = Math.max(0.85, Math.abs(vel) * 1.2);
+      return Math.max(130, Math.min(280, Math.round(Math.abs(remainingPx) / speed)));
     }
 
     function computeExitMs(remainingPx, vel) {
       if (isReducedMotionPreferred(global)) return 0;
       if (currentDy <= 0) return SHEET_EXIT_MS;
-      var speed = Math.max(1.1, Math.abs(vel) * 1.25);
-      return Math.max(120, Math.min(SHEET_EXIT_MS, Math.round(Math.abs(remainingPx) / speed)));
+      var speed = Math.max(1.2, Math.abs(vel) * 1.3);
+      return Math.max(110, Math.min(SHEET_EXIT_MS, Math.round(Math.abs(remainingPx) / speed)));
     }
 
     function canDismiss() {
@@ -317,52 +411,121 @@ function installSwipeDismissHelper(global, doc) {
       doc.removeEventListener('keydown', onKeyDown);
     }
 
+    function flushDragFrame() {
+      dragRafId = 0;
+      if (pendingDy === null) return;
+      var dyVal = pendingDy;
+      var opVal = pendingScrimOpacity;
+      pendingDy = null;
+      pendingScrimOpacity = null;
+      sheet.style.transform = 'translate3d(0, ' + dyVal.toFixed(1) + 'px, 0)';
+      if (scrimEl && scrimEl.style && opVal !== null) {
+        scrimEl.style.opacity = opVal.toFixed(3);
+      }
+      hasPaintedDrag = true;
+    }
+
+    function scheduleDragFrame(dyVal, scrimOpacity) {
+      pendingDy = dyVal;
+      pendingScrimOpacity = scrimOpacity;
+      if (typeof global.requestAnimationFrame === 'function') {
+        if (!dragRafId) {
+          dragRafId = global.requestAnimationFrame(flushDragFrame);
+        }
+      } else {
+        flushDragFrame();
+      }
+    }
+
     function dismissAnimated(releaseVelY) {
       if (closed) return;
       closed = true;
+      cancelDragRaf();
+      clearSettleListener();
       cleanup(true);
       sheet.style.animation = 'none';
       clearBackdropEntering();
       if (isReducedMotionPreferred(global)) {
         sheet.style.transition = 'none';
-        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
-        setBackdropVar('--agy-swipe-scrim-opacity', '0');
+        if (scrimEl && scrimEl.style) {
+          scrimEl.style.transition = 'none';
+          scrimEl.style.opacity = '0';
+        }
         clearVisualAttrs();
         try { onClose(); } catch (_) {}
         return;
       }
-      var h = Math.max(200, sheet.offsetHeight || 420);
+      setActiveWillChange(true);
+      setSchedulerMotion(true, SHEET_EXIT_MS + 60);
+      var h = cachedHeight || Math.max(200, sheet.offsetHeight || 420);
       var remaining = Math.max(60, h - Math.max(0, currentDy));
       var dur = computeExitMs(remaining, typeof releaseVelY === 'number' ? releaseVelY : 0.9);
-      setBackdropVar('--agy-swipe-scrim-dur', dur + 'ms');
-      setBackdropVar('--agy-swipe-scrim-ease', SHEET_EXIT_EASE);
-      try { backdrop.setAttribute('data-agy-swipe-scrim-transition', '1'); } catch (_) {}
-      try { void backdrop.offsetWidth; } catch (_) {}
-      setBackdropVar('--agy-swipe-scrim-opacity', '0');
+      if (scrimEl && scrimEl.style) {
+        scrimEl.style.transition = 'opacity ' + dur + 'ms ' + SHEET_EXIT_EASE;
+        scrimEl.style.opacity = '0';
+      }
       sheet.style.transition = 'transform ' + dur + 'ms ' + SHEET_EXIT_EASE;
       sheet.style.transform = 'translate3d(0, 100%, 0)';
-      setTimeout(function () {
+      var done = false;
+      function finishDismiss() {
+        if (done) return;
+        done = true;
+        clearSettleListener();
         clearVisualAttrs();
         try { onClose(); } catch (_) {}
-      }, dur);
+      }
+      settleEndListener = function (ev) {
+        if (ev && ev.target !== sheet) return;
+        if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+        finishDismiss();
+      };
+      try { sheet.addEventListener('transitionend', settleEndListener); } catch (_) {}
+      settleCleanupTimer = setTimeout(finishDismiss, dur + 40);
     }
 
     function springBack(releaseVelY) {
+      clearSettleListener();
       sheet.style.animation = 'none';
       clearBackdropEntering();
       if (isReducedMotionPreferred(global)) {
         sheet.style.transition = 'none';
-        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
-      } else {
-        var dur = computeSettleMs(Math.max(80, Math.abs(currentDy)), typeof releaseVelY === 'number' ? releaseVelY : 0.45);
-        sheet.style.transition = 'transform ' + dur + 'ms ' + SHEET_SPRING_EASE;
-        setBackdropVar('--agy-swipe-scrim-dur', dur + 'ms');
-        setBackdropVar('--agy-swipe-scrim-ease', SHEET_SPRING_EASE);
-        try { backdrop.setAttribute('data-agy-swipe-scrim-transition', '1'); } catch (_) {}
+        if (scrimEl && scrimEl.style) {
+          scrimEl.style.transition = 'none';
+          scrimEl.style.opacity = '1';
+        }
+        sheet.style.transform = 'translate3d(0, 0px, 0)';
+        setActiveWillChange(false);
+        setSchedulerMotion(false);
+        currentDy = 0;
+        return;
+      }
+      var dur = computeSettleMs(Math.max(80, Math.abs(currentDy)), typeof releaseVelY === 'number' ? releaseVelY : 0.45);
+      setActiveWillChange(true);
+      setSchedulerMotion(true, dur + 40);
+      sheet.style.transition = 'transform ' + dur + 'ms ' + SHEET_SPRING_EASE;
+      if (scrimEl && scrimEl.style) {
+        scrimEl.style.transition = 'opacity ' + dur + 'ms ' + SHEET_SPRING_EASE;
+        scrimEl.style.opacity = '1';
       }
       sheet.style.transform = 'translate3d(0, 0px, 0)';
-      setBackdropVar('--agy-swipe-scrim-opacity', '1');
       currentDy = 0;
+      var done = false;
+      function finishSpring() {
+        if (done) return;
+        done = true;
+        clearSettleListener();
+        if (!activeDrag && !closed) {
+          setActiveWillChange(false);
+          setSchedulerMotion(false);
+        }
+      }
+      settleEndListener = function (ev) {
+        if (ev && ev.target !== sheet) return;
+        if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+        finishSpring();
+      };
+      try { sheet.addEventListener('transitionend', settleEndListener); } catch (_) {}
+      settleCleanupTimer = setTimeout(finishSpring, dur + 40);
     }
 
     function beginTracking(clientX, clientY, target, isMouse) {
@@ -386,6 +549,15 @@ function installSwipeDismissHelper(global, doc) {
         fromHandle = false;
       }
 
+      // Measure height ONCE before any style write to eliminate forced layouts in touchmove.
+      cachedHeight = Math.max(200, sheet.offsetHeight || 420);
+      cachedScrollEl = scrollEl;
+      clearSettleListener();
+      cancelDragRaf();
+      pendingDy = null;
+      pendingScrimOpacity = null;
+      hasPaintedDrag = false;
+
       tracking = true;
       activeDrag = fromHandle;
       startX = clientX;
@@ -395,10 +567,15 @@ function installSwipeDismissHelper(global, doc) {
       samples = [];
       pushVelSample(clientY, agyNowMs());
       if (activeDrag) {
+        setActiveWillChange(true);
+        setSchedulerMotion(true, 2000);
         sheet.style.animation = 'none';
         sheet.style.transition = 'none';
         clearBackdropEntering();
-        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
+        if (scrimEl && scrimEl.style) {
+          scrimEl.style.animation = 'none';
+          scrimEl.style.transition = 'none';
+        }
       }
       return true;
     }
@@ -413,8 +590,7 @@ function installSwipeDismissHelper(global, doc) {
           tracking = false;
           return;
         }
-        var scrollEl = getScrollEl();
-        if (hasScrolledAncestor(ev && ev.target) || (scrollEl && scrollEl.scrollTop > 1)) {
+        if (hasScrolledAncestor(ev && ev.target) || (cachedScrollEl && cachedScrollEl.scrollTop > 1)) {
           tracking = false;
           return;
         }
@@ -422,10 +598,15 @@ function installSwipeDismissHelper(global, doc) {
           activeDrag = true;
           startY = clientY;
           dy = 0;
+          setActiveWillChange(true);
+          setSchedulerMotion(true, 2000);
           sheet.style.animation = 'none';
           sheet.style.transition = 'none';
           clearBackdropEntering();
-          try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
+          if (scrimEl && scrimEl.style) {
+            scrimEl.style.animation = 'none';
+            scrimEl.style.transition = 'none';
+          }
           samples = [];
           pushVelSample(clientY, agyNowMs());
         } else if (dy < -8 || Math.abs(dx) > 10) {
@@ -451,14 +632,13 @@ function installSwipeDismissHelper(global, doc) {
         effectiveDy = 32 * agyTanh(dy / 110);
       }
       currentDy = effectiveDy;
-      sheet.style.transform = 'translate3d(0, ' + effectiveDy.toFixed(1) + 'px, 0)';
 
-      var h = Math.max(200, sheet.offsetHeight || 420);
+      var h = cachedHeight;
       var positiveDy = Math.max(0, effectiveDy);
       var progress = Math.min(1, positiveDy / h);
-      // Scrub backdrop scrim smoothly from 1.0 -> 0.25 (scrim pseudo-element ONLY; sheet stays 100% opaque)
+      // Scrub leaf scrim smoothly from 1.0 -> 0.25 (zero sheet subtree style invalidation)
       var scrimScale = 1 - progress * 0.75;
-      setBackdropVar('--agy-swipe-scrim-opacity', scrimScale.toFixed(3));
+      scheduleDragFrame(effectiveDy, scrimScale);
 
       var threshold = Math.min(96, h * 0.28);
       if (!crossedThreshold && canDismiss() && positiveDy >= threshold) {
@@ -474,9 +654,17 @@ function installSwipeDismissHelper(global, doc) {
       tracking = false;
       if (!activeDrag) return;
       activeDrag = false;
+      cancelDragRaf();
+      if (!hasPaintedDrag && pendingDy !== null) {
+        flushDragFrame();
+        try { void sheet.offsetHeight; } catch (_) {}
+      } else {
+        pendingDy = null;
+        pendingScrimOpacity = null;
+      }
 
       var velY = readVelocityY(agyNowMs());
-      var h = Math.max(200, sheet.offsetHeight || 420);
+      var h = cachedHeight;
       var shouldDismiss = !isCancel && canDismiss() && (
         currentDy > 96 ||
         currentDy > h * 0.28 ||

@@ -685,7 +685,7 @@ class AndroidBridge {
                         }
                     },
                 )
-                state.put("restarting", startRes.optBoolean("starting", false))
+                applyLocalLlmAutoRestartResult(state, startRes)
             }
             state.toString()
         } catch (_: JSONException) {
@@ -1688,6 +1688,35 @@ class AndroidBridge {
                 "light".equals(normalized, ignoreCase = true) ->
                     HapticFeedbackConstants.KEYBOARD_TAP
                 else -> HapticFeedbackConstants.KEYBOARD_TAP
+            }
+        }
+
+        @JvmStatic
+        internal fun applyLocalLlmAutoRestartResult(state: JSONObject, startRes: JSONObject?) {
+            if (startRes == null) {
+                state.put("restarting", false)
+                return
+            }
+            val restarting = startRes.optBoolean("starting", false)
+            val alreadyRunning = startRes.optBoolean("alreadyRunning", false)
+            state.put("restarting", restarting)
+            if (alreadyRunning) {
+                state.put("alreadyRunning", true)
+                state.put("restartRequired", false)
+                val freshStatus = startRes.optJSONObject("status")
+                if (freshStatus != null) {
+                    val prevServer = state.optJSONObject("server")
+                    val recentLog = prevServer?.optString("recentLog", "") ?: ""
+                    val npuName = prevServer?.optString("npuName", "") ?: ""
+                    val merged = JSONObject(freshStatus.toString())
+                    if (recentLog.isNotEmpty() && !merged.has("recentLog")) {
+                        merged.put("recentLog", recentLog)
+                    }
+                    if (merged.optString("npuName", "").isEmpty() && npuName.isNotEmpty()) {
+                        merged.put("npuName", npuName)
+                    }
+                    state.put("server", merged)
+                }
             }
         }
 

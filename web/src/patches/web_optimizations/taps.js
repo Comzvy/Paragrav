@@ -290,10 +290,10 @@ function installTaps(doc) {
       'button,[role="button"],[role="tab"],[role="menuitem"]{',
       '  user-select:none;',
       '  -webkit-user-select:none;',
-      '  transition:transform 140ms ease-out,opacity 140ms ease-out,box-shadow 140ms ease-out;',
+      '  transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out;',
       '}',
       'a[href],summary{',
-      '  transition:transform 140ms ease-out,opacity 140ms ease-out,box-shadow 140ms ease-out;',
+      '  transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out;',
       '}',
       'button.agy-touch-pressed:not(:disabled),',
       '[role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
@@ -301,35 +301,15 @@ function installTaps(doc) {
       '[role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
       'a[href].agy-touch-pressed,',
       'summary.agy-touch-pressed {',
-      '  transition:transform 75ms ease-out,opacity 75ms ease-out,box-shadow 75ms ease-out;',
-      '  transform:scale(0.97);',
-      '  box-shadow:inset 0 0 0 999px var(--gem-press-ripple, rgba(0, 0, 0, 0.10));',
-      '}',
-      'html.dark button.agy-touch-pressed:not(:disabled),',
-      'html.dark [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'html.dark [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'html.dark [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'html.dark a[href].agy-touch-pressed,',
-      'html.dark summary.agy-touch-pressed,',
-      'body.dark button.agy-touch-pressed:not(:disabled),',
-      'body.dark [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.dark [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.dark [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.dark a[href].agy-touch-pressed,',
-      'body.dark summary.agy-touch-pressed,',
-      'body.theme-dark button.agy-touch-pressed:not(:disabled),',
-      'body.theme-dark [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.theme-dark [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.theme-dark [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'body.theme-dark a[href].agy-touch-pressed,',
-      'body.theme-dark summary.agy-touch-pressed {',
-      '  box-shadow:inset 0 0 0 999px var(--gem-press-ripple, rgba(255, 255, 255, 0.10));',
+      '  transition:transform 65ms ease-out,opacity 65ms ease-out;',
+      '  transform:scale3d(0.97, 0.97, 1);',
+      '  opacity:0.78;',
       '}',
       '@media (hover: hover) {',
       '  button:active:not(:disabled):not(.agy-touch-drag-canceled),',
       '  [role="button"]:active:not([aria-disabled="true"]):not(.agy-touch-drag-canceled){',
-      '    transition:transform 75ms ease-out,opacity 75ms ease-out,box-shadow 75ms ease-out;',
-      '    transform:scale(0.97);',
+      '    transition:transform 65ms ease-out,opacity 65ms ease-out;',
+      '    transform:scale3d(0.97, 0.97, 1);',
       '  }',
       '  ::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,0.45);}',
       '}',
@@ -458,7 +438,9 @@ function installTaps(doc) {
         var rawTarget = ev.target && ev.target.nodeType === 1 ? ev.target : (ev.target && ev.target.parentElement);
 
         clearPressedFeedback(false);
-        if (rawTarget && typeof rawTarget.closest === 'function') {
+        var rootCls = doc.documentElement && doc.documentElement.classList;
+        var gestureDragging = Boolean(rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging')));
+        if (!gestureDragging && rawTarget && typeof rawTarget.closest === 'function') {
           var pressable = rawTarget.closest('button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary');
           if (pressable && !pressable.disabled && pressable.getAttribute('aria-disabled') !== 'true' && pressable.classList) {
             pressable.classList.remove('agy-touch-drag-canceled');

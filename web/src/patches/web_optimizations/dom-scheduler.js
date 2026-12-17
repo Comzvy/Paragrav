@@ -74,6 +74,7 @@ var UPSTREAM_DECORATOR_CLASSES = {
   'agy-gem-composer-has-text': 1,
   'agy-gem-drawer-open': 1,
   'agy-gem-drawer-pushing': 1,
+  'agy-gem-drawer-animating': 1,
   'agy-gem-settings-open': 1,
   'agy-gem-settings-card': 1,
   'agy-gem-settings-shell': 1,
@@ -85,6 +86,7 @@ var UPSTREAM_DECORATOR_CLASSES = {
   'agy-gem-settings-drawer': 1,
   'agy-gem-settings-drawer-open': 1,
   'agy-gem-settings-drawer-pushing': 1,
+  'agy-gem-settings-drawer-animating': 1,
   'agy-gem-settings-drawer-closing': 1,
   'agy-gem-right-host': 1,
   'agy-gem-right-main': 1,
@@ -121,7 +123,9 @@ var UPSTREAM_DECORATOR_ATTRS = {
   'data-agy-swipe-managed': 1,
   'data-agy-swipe-backdrop': 1,
   'data-agy-swipe-entering': 1,
-  'data-agy-swipe-scrim-transition': 1
+  'data-agy-swipe-scrim-transition': 1,
+  'data-agy-swipe-active': 1,
+  'data-agy-sheet-dragging': 1
 };
 
 var IGNORED_TAGS = {
@@ -956,9 +960,12 @@ function installDomScheduler(global, doc) {
     batchesSeen: 0,
     batchesIgnoredAsStreaming: 0,
     dispatches: 0,
-    fastPathRuns: 0
+    fastPathRuns: 0,
+    deferredDuringMotion: 0
   };
   var inSettingsFastPath = false;
+  var motionTokens = {};
+  var motionResumeTimer = 0;
 
   function runSettingsFastPath() {
     if (inSettingsFastPath) return;
@@ -1006,6 +1013,92 @@ function installDomScheduler(global, doc) {
     return doc && doc.visibilityState === 'hidden';
   }
 
+  function clearMotionResumeTimer() {
+    if (motionResumeTimer) {
+      if (typeof global.clearTimeout === 'function') {
+        global.clearTimeout(motionResumeTimer);
+      } else if (typeof clearTimeout === 'function') {
+        clearTimeout(motionResumeTimer);
+      }
+      motionResumeTimer = 0;
+    }
+  }
+
+  function hasActiveMotionToken() {
+    var now = getNow();
+    var active = false;
+    for (var k in motionTokens) {
+      if (!Object.prototype.hasOwnProperty.call(motionTokens, k)) continue;
+      if (motionTokens[k] > now) {
+        active = true;
+      } else {
+        delete motionTokens[k];
+      }
+    }
+    return active;
+  }
+
+  function isMotionPaused() {
+    if (hasActiveMotionToken()) return true;
+    try {
+      var rootCls = doc && doc.documentElement && doc.documentElement.classList;
+      if (rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging'))) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function flushDeferredAfterMotion() {
+    clearMotionResumeTimer();
+    if (isMotionPaused()) return;
+    for (var i = 0; i < subscriberOrder.length; i++) {
+      var sub = subscribers[subscriberOrder[i]];
+      if (sub && !sub.removed && sub.dirtyDuringMotion) {
+        sub.dirtyDuringMotion = false;
+        var pending = sub.pendingContexts;
+        sub.pendingContexts = {};
+        if (!hasAnyKey(pending)) pending = detectActiveContexts(doc);
+        scheduleSubscriber(sub, pending);
+      }
+    }
+  }
+
+  function armMotionExpiryTimer() {
+    clearMotionResumeTimer();
+    var now = getNow();
+    var maxExpiry = 0;
+    for (var k in motionTokens) {
+      if (!Object.prototype.hasOwnProperty.call(motionTokens, k)) continue;
+      if (motionTokens[k] > maxExpiry) maxExpiry = motionTokens[k];
+    }
+    if (maxExpiry <= now) {
+      flushDeferredAfterMotion();
+      return;
+    }
+    var waitMs = Math.max(16, maxExpiry - now + 12);
+    motionResumeTimer = setTimer(function () {
+      motionResumeTimer = 0;
+      flushDeferredAfterMotion();
+    }, waitMs);
+  }
+
+  function setMotionActive(active, key, maxMs) {
+    var tokenKey = key ? String(key) : 'default';
+    if (active) {
+      var ttl = typeof maxMs === 'number' && maxMs > 0 ? Math.min(2000, Math.max(60, maxMs)) : 380;
+      motionTokens[tokenKey] = getNow() + ttl;
+      armMotionExpiryTimer();
+    } else {
+      delete motionTokens[tokenKey];
+      if (!isMotionPaused()) {
+        flushDeferredAfterMotion();
+      } else {
+        armMotionExpiryTimer();
+      }
+    }
+  }
+
   function matchesContexts(sub, contexts) {
     if (!sub.contexts || sub.contexts.length === 0) return true;
     for (var i = 0; i < sub.contexts.length; i++) {
@@ -1018,6 +1111,12 @@ function installDomScheduler(global, doc) {
     if (!sub || sub.removed) return;
     if (isHidden() && !sub.runWhileHidden) {
       sub.dirtyWhileHidden = true;
+      mergeContextFlags(sub.pendingContexts, contexts);
+      return;
+    }
+    if (reason !== 'start' && isMotionPaused()) {
+      stats.deferredDuringMotion++;
+      sub.dirtyDuringMotion = true;
       mergeContextFlags(sub.pendingContexts, contexts);
       return;
     }
@@ -1042,6 +1141,14 @@ function installDomScheduler(global, doc) {
     if (isHidden() && !sub.runWhileHidden) {
       sub.dirtyWhileHidden = true;
       mergeContextFlags(sub.pendingContexts, contexts);
+      return;
+    }
+    if (isMotionPaused()) {
+      stats.deferredDuringMotion++;
+      sub.dirtyDuringMotion = true;
+      mergeContextFlags(sub.pendingContexts, contexts);
+      clearSubTimer(sub);
+      sub.burstStartedAt = 0;
       return;
     }
     if (typeof sub.predicate === 'function') {
@@ -1385,6 +1492,7 @@ function installDomScheduler(global, doc) {
       burstStartedAt: 0,
       pendingContexts: {},
       dirtyWhileHidden: false,
+      dirtyDuringMotion: false,
       needsStartRun: false,
       removed: false
     };
@@ -1443,6 +1551,8 @@ function installDomScheduler(global, doc) {
   }
 
   function destroy() {
+    clearMotionResumeTimer();
+    motionTokens = {};
     var ids = subscriberOrder.slice();
     for (var i = 0; i < ids.length; i++) {
       unsubscribe(ids[i]);
@@ -1463,7 +1573,8 @@ function installDomScheduler(global, doc) {
       batchesSeen: stats.batchesSeen,
       batchesIgnoredAsStreaming: stats.batchesIgnoredAsStreaming,
       dispatches: stats.dispatches,
-      fastPathRuns: stats.fastPathRuns
+      fastPathRuns: stats.fastPathRuns,
+      deferredDuringMotion: stats.deferredDuringMotion
     };
   }
 
@@ -1474,6 +1585,8 @@ function installDomScheduler(global, doc) {
     notify: notify,
     destroy: destroy,
     getStats: getStats,
+    setMotionActive: setMotionActive,
+    isMotionPaused: isMotionPaused,
     isChatStreamNode: isChatStreamNode,
     isOwnInjectedNode: isOwnInjectedNode,
     getDirectText: getDirectText,

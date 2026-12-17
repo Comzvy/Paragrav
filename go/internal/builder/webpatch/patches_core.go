@@ -562,14 +562,16 @@ func PatchVoiceModeWorklet(content string) (string, bool) {
 	return content, modified
 }
 
-// PatchRemoteProjectsStartup (6/26) ensures remote/GitHub projects and default flags load at startup.
+// PatchRemoteProjectsStartup (6/26) ensures remote/GitHub projects and default flags load at startup,
+// and ensures sidebar Group By persistence cannot drift across Mendel/cloud/port changes.
 func PatchRemoteProjectsStartup(content string) (string, bool) {
+	content, gbMod := PatchGroupByPersistence(content)
 	if strings.Contains(content, "__agRemoteStartupPatch") {
 		fmt.Println("[web-patch] Remote projects startup patch already present in main.js")
-		return content, false
+		return content, gbMod
 	}
 
-	modified := false
+	modified := gbMod
 
 	if uiAnc := strings.Index(content, ".experiments["); uiAnc != -1 {
 		uiStart := maxInt(0, uiAnc-80)
@@ -1170,6 +1172,137 @@ func PatchGoogleAccountsHooks(content string) (string, bool) {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Google Accounts quota hooks did not match in main.js")
 	}
 	return content, modified
+}
+
+// GroupByPersistMarker uniquely identifies the sidebar Group By persistence patch in main.js.
+const GroupByPersistMarker = `/*__agGroupByPersistPatch*/`
+
+// PatchGroupByPersistence ensures the sidebar "Group By" mode (project, repo,
+// location/Environment, status, none) is durably persisted and NEVER drifts or
+// resets on its own across:
+//  1. Async Mendel `enable-sidebar-redesign` resolution (`pdd()` no longer flips
+//     unpersisted defaults or auto-writes `"status"` when `g0()` turns true, nor
+//     depends on `sidebar_collapsed_sections`).
+//  2. `cloudEnabledProvider` startup (`new Ii(!1)`) / offline / auth-refresh /
+//     BYOK / Local HF flickers (`fje()` and `Rhe()`/`Xge()` no longer silently
+//     downgrade `"repo"` or `"location"` to `"project"` or hide those options).
+//  3. Async Mendel `enable-sidebar-inbox-mode-default` rollout (`Ied()` no longer
+//     auto-enables `sidebar_inbox_mode="true"` to hijack Group By to `"status"`).
+//  4. Core fallback loopback port switches (`CoreLauncher` ephemeral port changing
+//     origin `https://127.0.0.1:<port>/` and isolating `localStorage`): `ucd()`
+//     synchronously mirrors selections with monotonic timestamps to both
+//     origin `localStorage` and a host-scoped (port-independent) `127.0.0.1`
+//     cookie, hydrating the newest explicit user choice on Frame 0.
+func PatchGroupByPersistence(content string) (string, bool) {
+	if strings.Contains(content, "__agGroupByPersistPatch") {
+		fmt.Println("[web-patch] Sidebar Group By persistence patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	// 1. Replace tcd/ucd with port-independent durable localStorage + cookie persistence.
+	ucdTarget := `function tcd(a){return a?"projectsGroupByInternal":"projectsGroupBy"}function ucd(a,b){a=tcd(a);var c=(0,H.useCallback)(d=>d==="recency"?"none":d==="environment"?"project":typeof d==="string"&&["project","repo","location","status","none"].includes(d)?d:b,[b]);return tk(a,fcd,c,b)}`
+	ucdRepl := GroupByPersistMarker +
+		`var _agGBValid=new Set(["project","repo","location","status","none"]),_agGBLastTs=0;` +
+		`function _agGBNorm(v){if(v==="recency")return"none";if(v==="environment")return"project";return typeof v==="string"&&_agGBValid.has(v)?v:null}` +
+		`function _agGBParseRec(raw){if(typeof raw!=="string"||!raw)return null;var i=raw.indexOf("|");if(i===-1){var n=_agGBNorm(raw);return n?{v:n,ts:0}:null}var n=_agGBNorm(raw.slice(0,i)),ts=Number(raw.slice(i+1));return n?{v:n,ts:Number.isFinite(ts)&&ts>0?ts:0}:null}` +
+		`function _agGBReadCookie(name){try{if(typeof document==="undefined"||typeof document.cookie!=="string")return null;var pfx=name+"=",parts=document.cookie.split(";");for(var i=0;i<parts.length;i++){var p=parts[i].trim();if(p.indexOf(pfx)===0)return decodeURIComponent(p.slice(pfx.length))}}catch(_){}return null}` +
+		`function _agGBWriteCookie(name,val){try{if(typeof document==="undefined")return;var sec=typeof location!=="undefined"&&location.protocol==="https:"?"; Secure":"";document.cookie=name+"="+encodeURIComponent(val)+"; path=/; max-age=315360000; SameSite=Lax"+sec}catch(_){}}` +
+		`function _agGBRead(key,svc){var recKey="__pg_groupby_v1_"+key,ckKey="pg_groupby_"+key,ls=null;try{if(typeof window!=="undefined"&&window.localStorage)ls=window.localStorage}catch(_){}var lsRec=null,lsRaw=null,svcRaw=null,ckRec=null;try{lsRec=_agGBParseRec(ls&&ls.getItem(recKey))}catch(_){}try{lsRaw=_agGBNorm(ls&&ls.getItem(key))}catch(_){}try{svcRaw=_agGBNorm(svc&&typeof svc.get==="function"?svc.get(key):null)}catch(_){}try{ckRec=_agGBParseRec(_agGBReadCookie(ckKey))}catch(_){}var best=null;if(lsRec&&ckRec){best=ckRec.ts>lsRec.ts?ckRec:lsRec}else if(ckRec){best=ckRec}else if(lsRec){best=lsRec}else if(svcRaw){best={v:svcRaw,ts:0}}else if(lsRaw){best={v:lsRaw,ts:0}}if(!best)return null;if(best.ts>_agGBLastTs)_agGBLastTs=best.ts;var rec=best.v+"|"+best.ts;if(ls){try{var needLs=!lsRaw||(ckRec&&(!lsRec||ckRec.ts>lsRec.ts));if(needLs&&ls.getItem(key)!==best.v)ls.setItem(key,best.v);if(!lsRec||lsRec.v!==best.v||lsRec.ts<best.ts)ls.setItem(recKey,rec)}catch(_){}}if(!ckRec||ckRec.v!==best.v||ckRec.ts<best.ts){_agGBWriteCookie(ckKey,rec)}return best.v}` +
+		`function _agGBWrite(key,val){var norm=_agGBNorm(val);if(!norm)return null;var ts=Math.max(Date.now(),_agGBLastTs+1);_agGBLastTs=ts;var recKey="__pg_groupby_v1_"+key,ckKey="pg_groupby_"+key,rec=norm+"|"+ts;try{if(typeof window!=="undefined"&&window.localStorage){window.localStorage.setItem(key,norm);window.localStorage.setItem(recKey,rec)}}catch(_){}_agGBWriteCookie(ckKey,rec);return norm}` +
+		`function tcd(a){return a?"projectsGroupByInternal":"projectsGroupBy"}` +
+		`function ucd(a,b){a=tcd(a);var s=Ld()?.core.storageService,saved=_agGBRead(a,s),d0=saved??b,c=(0,H.useCallback)(d=>_agGBNorm(d)??d0,[d0]),[v,setV]=tk(a,fcd,c,d0),vRef=(0,H.useRef)(v);vRef.current=v;(0,H.useEffect)(()=>{if(saved&&s&&_agGBNorm(s.get(a))!==saved){try{s.store(a,saved)}catch(_){}}},[a,s,saved]);var setP=(0,H.useCallback)(next=>{var nv=typeof next==="function"?next(vRef.current):next,norm=_agGBNorm(nv);if(!norm)return;vRef.current=norm;_agGBWrite(a,norm);setV(norm)},[a,setV]);return[v,setP]}`
+	if strings.Contains(content, ucdTarget) {
+		content = strings.Replace(content, ucdTarget, ucdRepl, 1)
+		modified = true
+	}
+
+	// 2. Replace pdd so default is deterministic and never flips on Mendel sidebarRedesign or collapsed sections.
+	pddTarget := `var pdd=()=>{var {product:a}=uJ(),b=g0(),c=Ld()?.core.storageService,d=tcd(a.isGoogleInternal),[f]=(0,H.useState)(()=>rqa()?"none":i0(c?.get("sidebar_collapsed_sections")).some(odd)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=ucd(a.isGoogleInternal,g),l=(0,H.useRef)(!1);(0,H.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`
+	pddRepl := `var pdd=()=>{var {product:a}=uJ(),g=rqa()?"none":"project";return ucd(a.isGoogleInternal,g)};`
+	if strings.Contains(content, pddTarget) {
+		content = strings.Replace(content, pddTarget, pddRepl, 1)
+		modified = true
+	}
+
+	// 3. Prevent Ied() one-time NUX rollout from auto-enabling sidebar_inbox_mode and hijacking Group By to "status".
+	iedTarget := `if(h&&(k=g,c.get("sidebar_inbox_mode_default_override_v1")!=="1"))try{c.store("sidebar_inbox_mode_default_override_v1","1"),c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true"),k=!0}catch{k=g}`
+	iedRepl := `if(h&&(k=g,c.get("sidebar_inbox_mode_default_override_v1")!=="1"))try{c.store("sidebar_inbox_mode_default_override_v1","1")}catch{}`
+	if strings.Contains(content, iedTarget) {
+		content = strings.Replace(content, iedTarget, iedRepl, 1)
+		modified = true
+	}
+
+	// 4. Prevent fje() from downgrading saved "repo"/"location" to "project" when cloudEnabledProvider is false.
+	fjeJTarget := `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=g||E||G!=="repo"&&G!=="location"?G:"project",L=g0(),`
+	fjeJRepl := `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=G,L=g0(),`
+	if strings.Contains(content, fjeJTarget) {
+		content = strings.Replace(content, fjeJTarget, fjeJRepl, 1)
+		modified = true
+	}
+
+	// 5. Commit persistence F(Hb) before telemetry D(...) so logging errors can never block saving.
+	fjeAaTarget := `aa=H.useCallback(Hb=>{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}});F(Hb)},[F,G,D])`
+	fjeAaRepl := `aa=H.useCallback(Hb=>{F(Hb);try{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}})}catch(_){}},[F,G,D])`
+	if strings.Contains(content, fjeAaTarget) {
+		content = strings.Replace(content, fjeAaTarget, fjeAaRepl, 1)
+		modified = true
+	}
+
+	// 6. Prevent Rhe() from coercing "repo"/"location" display value M to "project" or hiding those options.
+	rheMTarget := `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":K||b!=="repo"&&b!=="location"?b:"project";`
+	rheMRepl := `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":b;`
+	if strings.Contains(content, rheMTarget) {
+		content = strings.Replace(content, rheMTarget, rheMRepl, 1)
+		modified = true
+	}
+	rheNTarget := `N=[{value:"project",label:t},...(K?[{value:"repo",label:N},{value:"location",label:Q}]:[]),{value:"status",label:R},{value:"none",label:S}];`
+	rheNRepl := `N=[{value:"project",label:t},{value:"repo",label:N},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`
+	if strings.Contains(content, rheNTarget) {
+		content = strings.Replace(content, rheNTarget, rheNRepl, 1)
+		modified = true
+	}
+
+	// 7. Keep all 5 Group By options consistently present in Xge() as well.
+	xgePTarget := `P=["project",...(t||K?["repo","location"]:[]),"status","none"];`
+	xgePRepl := `P=["project","repo","location","status","none"];`
+	if strings.Contains(content, xgePTarget) {
+		content = strings.Replace(content, xgePTarget, xgePRepl, 1)
+		modified = true
+	}
+
+	if modified && strings.Contains(content, "__agGroupByPersistPatch") {
+		fmt.Println("[web-patch] Successfully patched sidebar Group By persistence (__agGroupByPersistPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: sidebar Group By persistence patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// VerifyGroupByPersistence verifies all required sidebar Group By persistence
+// sub-patches are present in patched main.js content, returning any failed check names.
+func VerifyGroupByPersistence(content string) []string {
+	checks := []struct {
+		name string
+		ok   bool
+	}{
+		{"groupby_persist:marker", strings.Contains(content, "__agGroupByPersistPatch")},
+		{"groupby_persist:ucd_sync_cookie", strings.Contains(content, `function _agGBRead(key,svc)`) && strings.Contains(content, `function _agGBWrite(key,val)`) && strings.Contains(content, `pg_groupby_`)},
+		{"groupby_persist:pdd_deterministic", strings.Contains(content, `var pdd=()=>{var {product:a}=uJ(),g=rqa()?"none":"project";return ucd(a.isGoogleInternal,g)};`)},
+		{"groupby_persist:ied_no_force_inbox", !strings.Contains(content, `c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true")`)},
+		{"groupby_persist:fje_no_cloud_downgrade", strings.Contains(content, `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=G,L=g0(),`)},
+		{"groupby_persist:fje_persist_before_log", strings.Contains(content, `aa=H.useCallback(Hb=>{F(Hb);try{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}})}catch(_){}},[F,G,D])`)},
+		{"groupby_persist:rhe_no_downgrade", strings.Contains(content, `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `N=[{value:"project",label:t},{value:"repo",label:N},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`)},
+		{"groupby_persist:xge_all_options", strings.Contains(content, `P=["project","repo","location","status","none"];`)},
+	}
+	var failed []string
+	for _, c := range checks {
+		if !c.ok {
+			failed = append(failed, c.name)
+		}
+	}
+	return failed
 }
 
 func minInt(a, b int) int {

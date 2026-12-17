@@ -114,11 +114,16 @@ object LocalModelStore {
         fun isAllowed(url: String): Boolean
     }
 
-    class DeviceResources(
+    class DeviceResources @JvmOverloads constructor(
         @JvmField val totalRamMb: Long,
         @JvmField val availRamMb: Long,
         @JvmField val freeStorageMb: Long,
-        @JvmField val cpuCores: Int
+        @JvmField val cpuCores: Int,
+        @JvmField val npuDetected: Boolean = false,
+        @JvmField val npuName: String = "NPU",
+        @JvmField val npuVendor: String = "unknown",
+        @JvmField val npuKind: String = "none",
+        @JvmField val socModel: String = ""
     ) {
         fun toJson(): JSONObject {
             val obj = JSONObject()
@@ -127,6 +132,11 @@ object LocalModelStore {
                 obj.put("availRamMb", availRamMb)
                 obj.put("freeStorageMb", freeStorageMb)
                 obj.put("cpuCores", cpuCores)
+                obj.put("npuDetected", npuDetected)
+                obj.put("npuName", npuName)
+                obj.put("npuVendor", npuVendor)
+                obj.put("npuKind", npuKind)
+                obj.put("socModel", socModel)
             } catch (_: Exception) {
             }
             return obj
@@ -312,7 +322,18 @@ object LocalModelStore {
             }
         }
 
-        return DeviceResources(totalRamMb, availRamMb, freeStorageMb, cpuCores)
+        val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+        return DeviceResources(
+            totalRamMb = totalRamMb,
+            availRamMb = availRamMb,
+            freeStorageMb = freeStorageMb,
+            cpuCores = cpuCores,
+            npuDetected = npuHw.detected,
+            npuName = npuHw.name,
+            npuVendor = npuHw.vendor,
+            npuKind = npuHw.kind,
+            socModel = npuHw.socModel
+        )
     }
 
     /**
@@ -485,7 +506,7 @@ object LocalModelStore {
             cfg.put("reasoningBudget", reasoningBudget)
 
             var backend = cfg.optString("backend", DEFAULT_BACKEND).trim().lowercase(Locale.US)
-            if ("cpu" != backend && "vulkan" != backend && "opencl" != backend) {
+            if (!isValidBackend(backend)) {
                 backend = DEFAULT_BACKEND
             }
             cfg.put("backend", backend)
@@ -574,6 +595,12 @@ object LocalModelStore {
         } catch (_: Exception) {
         }
         return out
+    }
+
+    @JvmStatic
+    fun isValidBackend(backend: String?): Boolean {
+        val norm = backend?.trim()?.lowercase(Locale.US) ?: return false
+        return norm == "cpu" || norm == "vulkan" || norm == "opencl" || norm == "npu"
     }
 
     @JvmStatic

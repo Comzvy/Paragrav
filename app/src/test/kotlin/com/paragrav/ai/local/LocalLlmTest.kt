@@ -471,6 +471,7 @@ class LocalLlmTest {
         assertEquals("fresh user activeProfileId set to local-huggingface", LocalLlmManager.LOCAL_PROFILE_ID, built.optString("activeProfileId"))
 
         val rawLocalProf = built.getJSONArray("profiles").getJSONObject(0)
+        assertEquals("managed local profile display name uses Local label", "Local (llama.cpp)", rawLocalProf.optString("name"))
         val normProf = AiProfileStore.normalizeProfileJson(rawLocalProf, JSONObject(), 0)
         assertTrue("normalizeProfileJson preserves managedLocalLlm", normProf.optBoolean("managedLocalLlm", false))
         assertTrue("normalizeProfileJson preserves compactLocalPrompt", normProf.optBoolean("compactLocalPrompt", false))
@@ -812,7 +813,7 @@ class LocalLlmTest {
 
         val strippedLocal = JSONObject()
             .put("id", LocalLlmManager.LOCAL_PROFILE_ID)
-            .put("name", "Local HF")
+            .put("name", "Local")
             .put("providerId", "custom")
             .put("baseUrl", "http://127.0.0.1:45272/v1")
             .put("wireProtocol", "openai")
@@ -904,6 +905,293 @@ class LocalLlmTest {
         }
     }
 
+    @Throws(Exception::class)
+    private fun testNpuHardwareDetectionAndPersistence() {
+        // 1. Google Tensor G3 / Pixel 8a -> Google TPU
+        val pixelSignals = LocalAcceleratorDetector.DeviceHardwareSignals(
+            socManufacturer = "Google",
+            socModel = "Tensor G3",
+            hardware = "akita",
+            board = "akita",
+            platform = "zuma",
+            deviceManufacturer = "Google",
+            deviceModel = "Pixel 8a",
+            sdkInt = 35,
+            presentFiles = setOf("/vendor/lib64/libedgetpu_client.google.so")
+        )
+        val googleTpu = LocalAcceleratorDetector.classifyHardwareNpu(pixelSignals)
+        assertTrue("Google Tensor G3 detected", googleTpu.detected)
+        assertEquals("Google Tensor G3 name", "Google TPU", googleTpu.name)
+        assertEquals("Google Tensor G3 vendor", "google", googleTpu.vendor)
+        assertEquals("Google Tensor G3 kind", "tpu", googleTpu.kind)
+        assertEquals("Google Tensor G3 socModel", "Tensor G3", googleTpu.socModel)
+        assertTrue("Google Tensor G3 nnapiAvailable", googleTpu.nnapiAvailable)
+
+        // Google Tensor codename only (gs101 / gs201 / zumapro / laguna)
+        val gs101 = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(platform = "gs101", sdkInt = 34)
+        )
+        assertTrue("gs101 detected", gs101.detected)
+        assertEquals("gs101 maps to Google TPU", "Google TPU", gs101.name)
+
+        // 2. Qualcomm Hexagon
+        val qcom = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(
+                socManufacturer = "QTI",
+                socModel = "SM8650",
+                platform = "pineapple",
+                sdkInt = 34,
+                presentFiles = setOf("/vendor/lib64/libQnnHtp.so")
+            )
+        )
+        assertTrue("Qualcomm detected", qcom.detected)
+        assertEquals("Qualcomm name", "Qualcomm Hexagon", qcom.name)
+        assertEquals("Qualcomm kind", "htp", qcom.kind)
+
+        // 3. MediaTek APU
+        val mtk = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(
+                socManufacturer = "MediaTek",
+                socModel = "Dimensity 9300",
+                platform = "mt6989",
+                sdkInt = 34
+            )
+        )
+        assertTrue("MediaTek detected", mtk.detected)
+        assertEquals("MediaTek name", "MediaTek APU", mtk.name)
+        assertEquals("MediaTek kind", "apu", mtk.kind)
+
+        // 4. Samsung Exynos NPU
+        val samsung = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(
+                socManufacturer = "Samsung",
+                socModel = "Exynos 2400",
+                platform = "s5e9945",
+                sdkInt = 34
+            )
+        )
+        assertTrue("Samsung detected", samsung.detected)
+        assertEquals("Samsung name", "Samsung NPU", samsung.name)
+
+        // 5. Generic Android NNAPI fallback on API 27+
+        val genericNnapi = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(
+                socManufacturer = "Acme",
+                socModel = "GenericARM",
+                sdkInt = 34
+            )
+        )
+        assertTrue("Generic API 34 NNAPI detected", genericNnapi.detected)
+        assertEquals("Generic API 34 name", "Android NNAPI", genericNnapi.name)
+        assertEquals("Generic API 34 kind", "nnapi", genericNnapi.kind)
+
+        // 6. Unknown / pre-NNAPI device
+        val noNpu = LocalAcceleratorDetector.classifyHardwareNpu(
+            LocalAcceleratorDetector.DeviceHardwareSignals(sdkInt = 26)
+        )
+        assertFalse("API 26 unknown device not detected", noNpu.detected)
+        assertEquals("unknown device kind none", "none", noNpu.kind)
+
+        // 7. Config persistence for "npu" + backwards compatibility
+        val filesDir = createTempDir("local-llm-npu-cfg-")
+        try {
+            val initial = LocalModelStore.loadConfig(filesDir, 8192)
+            assertEquals("backwards compatible default backend stays cpu", "cpu", initial.optString("backend"))
+            assertTrue("npu isValidBackend", LocalModelStore.isValidBackend("npu"))
+            assertTrue("NPU uppercase isValidBackend", LocalModelStore.isValidBackend("NPU"))
+            assertFalse("bogus backend rejected", LocalModelStore.isValidBackend("bogus-xpu"))
+
+            val updated = LocalModelStore.updateSettings(filesDir, JSONObject().put("backend", "npu"), 8192)
+            assertEquals("updateSettings persists npu", "npu", updated.optString("backend"))
+            val reloaded = LocalModelStore.loadConfig(filesDir, 8192)
+            assertEquals("loadConfig reloads npu", "npu", reloaded.optString("backend"))
+            val redacted = LocalModelStore.toRedactedSettingsJson(reloaded)
+            assertEquals("redacted settings exposes npu", "npu", redacted.optString("backend"))
+
+            // Invalid backend resets safely to cpu
+            val invalid = LocalModelStore.updateSettings(filesDir, JSONObject().put("backend", "invalid-npu"), 8192)
+            assertEquals("invalid backend falls back to cpu", "cpu", invalid.optString("backend"))
+
+            // Pre-install chosen backend is persisted after runtime install succeeds
+            assertTrue("persistInstalledBackend saves npu", LocalLlmManager.persistInstalledBackend(filesDir, "npu", 8192))
+            assertEquals("persisted npu survives reload", "npu", LocalModelStore.loadConfig(filesDir, 8192).optString("backend"))
+            assertFalse("persistInstalledBackend ignores invalid backend", LocalLlmManager.persistInstalledBackend(filesDir, "bogus", 8192))
+            assertEquals("invalid install backend preserves npu", "npu", LocalModelStore.loadConfig(filesDir, 8192).optString("backend"))
+        } finally {
+            deleteRecursive(filesDir)
+        }
+
+        // 8. AndroidBridge auto-restart reconciliation when alreadyRunning=true (e.g. npu->cpu fallback switched to cpu)
+        val staleState = JSONObject()
+            .put("ok", true)
+            .put("restartRequired", true)
+            .put(
+                "server",
+                JSONObject()
+                    .put("state", "running")
+                    .put("running", true)
+                    .put("loadedBackend", "cpu")
+                    .put("requestedBackend", "npu")
+                    .put("npuName", "Google TPU")
+                    .put("fallbackReason", "NPU (Google TPU) requested -> falling back to CPU")
+                    .put("recentLog", "old log tail\n")
+            )
+        val alreadyRunningRes = JSONObject()
+            .put("ok", true)
+            .put("alreadyRunning", true)
+            .put(
+                "status",
+                JSONObject()
+                    .put("state", "running")
+                    .put("running", true)
+                    .put("loadedBackend", "cpu")
+                    .put("requestedBackend", "cpu")
+                    .put("npuActive", false)
+                    .put("npuName", "")
+                    .put("fallbackReason", "")
+            )
+        AndroidBridge.applyLocalLlmAutoRestartResult(staleState, alreadyRunningRes)
+        assertFalse("alreadyRunning clears restartRequired", staleState.optBoolean("restartRequired", true))
+        assertFalse("alreadyRunning sets restarting=false", staleState.optBoolean("restarting", true))
+        assertTrue("alreadyRunning flag propagated", staleState.optBoolean("alreadyRunning", false))
+        val refreshedSrv = staleState.getJSONObject("server")
+        assertEquals("server.requestedBackend refreshed to cpu", "cpu", refreshedSrv.optString("requestedBackend"))
+        assertEquals("server.fallbackReason cleared", "", refreshedSrv.optString("fallbackReason"))
+        assertEquals("server.recentLog preserved", "old log tail\n", refreshedSrv.optString("recentLog"))
+        assertEquals("server.npuName preserved", "Google TPU", refreshedSrv.optString("npuName"))
+
+        val restartingState = JSONObject().put("ok", true).put("restartRequired", true)
+        AndroidBridge.applyLocalLlmAutoRestartResult(restartingState, JSONObject().put("ok", true).put("starting", true))
+        assertTrue("starting=true sets restarting=true", restartingState.optBoolean("restarting", false))
+        assertTrue("starting=true keeps restartRequired=true", restartingState.optBoolean("restartRequired", false))
+    }
+
+    @Throws(Exception::class)
+    private fun testNpuDeviceParsingLaunchPlanAndFallback() {
+        // 1. Parse `llama-server --list-devices` outputs
+        val noneDevs = LocalAcceleratorDetector.parseListDevicesOutput("Available devices:\n  (none)\n")
+        assertEquals("empty (none) device list", 0, noneDevs.size)
+
+        val mixedOutput = """
+            ggml_vulkan: Found 1 Vulkan devices:
+            ggml_vulkan: 0 = Mali-G715
+            Available devices:
+              Vulkan0: Mali-G715 (4096 MiB, 4096 MiB free)
+              HTP0: Qualcomm Hexagon HTP (8192 MiB, 8192 MiB free)
+              OpenCL0: Adreno (TM) 750 (6144 MiB, 6144 MiB free)
+        """.trimIndent()
+        val parsedMixed = LocalAcceleratorDetector.parseListDevicesOutput(mixedOutput)
+        assertEquals("parsed 3 devices", 3, parsedMixed.size)
+        assertEquals("Vulkan0 category", "vulkan", parsedMixed[0].category)
+        assertEquals("HTP0 category", "npu", parsedMixed[1].category)
+        assertEquals("OpenCL0 category", "opencl", parsedMixed[2].category)
+
+        val tpuOutput = "Available devices:\n  TPU0: Google TPU EdgeTPU Delegate\n"
+        val parsedTpu = LocalAcceleratorDetector.parseListDevicesOutput(tpuOutput)
+        assertEquals("parsed TPU0", 1, parsedTpu.size)
+        assertEquals("TPU0 category npu", "npu", parsedTpu[0].category)
+
+        // 2. Native NPU device available -> launches with --device HTP0 and -ngl 99
+        val qcomHw = LocalAcceleratorDetector.NpuHardwareInfo(
+            detected = true, name = "Qualcomm Hexagon", vendor = "qualcomm",
+            kind = "htp", socModel = "SM8650", nnapiAvailable = true
+        )
+        val probeWithHtp = LocalAcceleratorDetector.RuntimeDeviceProbeResult(
+            probed = true,
+            devices = parsedMixed,
+            hasNpuBackendLib = true,
+            hasVulkanBackendLib = true,
+            hasOpenClBackendLib = true
+        )
+        val nativePlan = LocalLlmManager.resolveBackendLaunchPlan("npu", qcomHw, probeWithHtp)
+        assertEquals("native NPU effectiveBackend", "npu", nativePlan.effectiveBackend)
+        assertEquals("native NPU deviceArg", "HTP0", nativePlan.deviceArg)
+        assertTrue("native NPU active", nativePlan.npuActive)
+        assertFalse("native NPU no fallback", nativePlan.fallbackUsed)
+        assertEquals("native NPU fallbackReason empty", "", nativePlan.fallbackReason)
+        assertEquals("native NPU offloadLayers 99", 99, nativePlan.offloadLayers)
+
+        val nativeCmd = LocalLlmManager.buildServerCommand(
+            "/data/usr/bin/llama-server", 45272, "/data/local_models/m.gguf", "qwen3-4b",
+            8192, 4, "q8_0", nativePlan.effectiveBackend, 0, nativePlan.deviceArg
+        )
+        assertTrue("native NPU cmd has --device", nativeCmd.contains("--device"))
+        assertEquals("native NPU --device HTP0", "HTP0", nativeCmd[nativeCmd.indexOf("--device") + 1])
+        assertEquals("native NPU -ngl 99", "99", nativeCmd[nativeCmd.indexOf("-ngl") + 1])
+
+        // 3. Google TPU hardware detected, no native NPU ggml backend, no GPU -> graceful CPU fallback
+        val googleHw = LocalAcceleratorDetector.NpuHardwareInfo(
+            detected = true, name = "Google TPU", vendor = "google",
+            kind = "tpu", socModel = "Tensor G3", nnapiAvailable = true
+        )
+        val probeCpuOnly = LocalAcceleratorDetector.RuntimeDeviceProbeResult(
+            probed = true,
+            devices = emptyList(),
+            hasNpuBackendLib = false,
+            hasVulkanBackendLib = false,
+            hasOpenClBackendLib = false
+        )
+        val cpuFallbackPlan = LocalLlmManager.resolveBackendLaunchPlan("npu", googleHw, probeCpuOnly)
+        assertEquals("Google TPU CPU fallback effectiveBackend", "cpu", cpuFallbackPlan.effectiveBackend)
+        assertEquals("Google TPU CPU fallback deviceArg empty", "", cpuFallbackPlan.deviceArg)
+        assertFalse("Google TPU CPU fallback npuActive false", cpuFallbackPlan.npuActive)
+        assertTrue("Google TPU CPU fallback used", cpuFallbackPlan.fallbackUsed)
+        assertEquals("Google TPU npuName preserved", "Google TPU", cpuFallbackPlan.npuName)
+        assertTrue(
+            "fallbackReason mentions Google TPU and CPU",
+            cpuFallbackPlan.fallbackReason.contains("Google TPU") && cpuFallbackPlan.fallbackReason.contains("CPU")
+        )
+
+        val cpuFallbackCmd = LocalLlmManager.buildServerCommand(
+            "/data/usr/bin/llama-server", 45272, "/data/local_models/m.gguf", "qwen3-4b",
+            8192, 4, "q8_0", cpuFallbackPlan.effectiveBackend, 0, cpuFallbackPlan.deviceArg
+        )
+        assertFalse("CPU fallback omits --device", cpuFallbackCmd.contains("--device"))
+        assertEquals("CPU fallback -ngl 0", "0", cpuFallbackCmd[cpuFallbackCmd.indexOf("-ngl") + 1])
+
+        // 4. Google TPU hardware detected, no native NPU backend, Vulkan available -> falls back to Vulkan
+        val probeVulkanOnly = LocalAcceleratorDetector.RuntimeDeviceProbeResult(
+            probed = true,
+            devices = listOf(LocalAcceleratorDetector.RuntimeDevice("Vulkan0", "Mali-G715", "vulkan")),
+            hasNpuBackendLib = false,
+            hasVulkanBackendLib = true,
+            hasOpenClBackendLib = false
+        )
+        val vkFallbackPlan = LocalLlmManager.resolveBackendLaunchPlan("npu", googleHw, probeVulkanOnly)
+        assertEquals("Google TPU Vulkan fallback effectiveBackend", "vulkan", vkFallbackPlan.effectiveBackend)
+        assertEquals("Google TPU Vulkan fallback deviceArg", "Vulkan0", vkFallbackPlan.deviceArg)
+        assertFalse("Google TPU Vulkan fallback npuActive false", vkFallbackPlan.npuActive)
+        assertTrue("Google TPU Vulkan fallback used", vkFallbackPlan.fallbackUsed)
+        assertTrue(
+            "Vulkan fallbackReason mentions Google TPU and VULKAN",
+            vkFallbackPlan.fallbackReason.contains("Google TPU") && vkFallbackPlan.fallbackReason.contains("VULKAN")
+        )
+
+        // 5. Fallback anti-loop backend compatibility checks
+        assertTrue("npu request compatible with cpu fallback from npu", LocalLlmManager.isBackendCompatibleWithRunning("npu", "cpu", "npu"))
+        assertTrue("npu request compatible with vulkan fallback from npu", LocalLlmManager.isBackendCompatibleWithRunning("npu", "vulkan", "npu"))
+        assertTrue("npu request compatible with opencl fallback from npu", LocalLlmManager.isBackendCompatibleWithRunning("npu", "opencl", "npu"))
+        assertTrue("npu request compatible with native npu", LocalLlmManager.isBackendCompatibleWithRunning("npu", "npu", "npu"))
+        assertFalse("npu request NOT compatible with plain cpu run", LocalLlmManager.isBackendCompatibleWithRunning("npu", "cpu", "cpu"))
+        assertFalse("cpu request NOT compatible with vulkan fallback from npu", LocalLlmManager.isBackendCompatibleWithRunning("cpu", "vulkan", "npu"))
+
+        // 6. Runtime install command for npu installs safe base llama-cpp without broken package names
+        val npuInstallCmd = LocalLlmManager.buildRuntimeInstallCommand("npu")
+        assertEquals(
+            "npu install command uses valid base llama-cpp packages",
+            "pkg update && pkg install openssl libcurl curl libc++ llama-cpp",
+            npuInstallCmd
+        )
+
+        // 7. Runtime NPU JSON snapshot
+        val npuJson = LocalAcceleratorDetector.buildRuntimeNpuJson(googleHw, probeCpuOnly, "cpu")
+        assertTrue("runtime.npu hardwareDetected", npuJson.optBoolean("hardwareDetected"))
+        assertEquals("runtime.npu name", "Google TPU", npuJson.optString("name"))
+        assertFalse("runtime.npu nativeSupported false on CPU-only probe", npuJson.optBoolean("nativeSupported"))
+        assertEquals("runtime.npu fallbackBackend cpu", "cpu", npuJson.optString("fallbackBackend"))
+        assertTrue("runtime.npu statusMessage mentions Google TPU", npuJson.optString("statusMessage").contains("Google TPU"))
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -920,6 +1208,8 @@ class LocalLlmTest {
         testPropsCapAndBridgeJsEscaping()
         testPreflightRamGuardReuseAndProfileDurability()
         testRuntimeInstallCommandLinkerParsingAndLogOffset()
+        testNpuHardwareDetectionAndPersistence()
+        testNpuDeviceParsingLaunchPlanAndFallback()
         println("LocalLlmTest: $passed assertions passed.")
     }
 

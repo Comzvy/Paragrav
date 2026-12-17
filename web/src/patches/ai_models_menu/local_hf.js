@@ -42,6 +42,7 @@ var localHfState = {
   settingsDraft: null,
   settingsTokenClear: false,
   settingsSaving: false,
+  acceleratorSaving: false,
   localStatusMsg: '',
   localStatusType: '',
   reqCounter: 0,
@@ -152,11 +153,90 @@ function normalizeCompatibility(rawCompat, fileMb, totalRamMb, availRamMb) {
 
 function getDeviceInfo(data) {
   var d = (data && data.device && typeof data.device === 'object') ? data.device : {};
+  var rtNpu = (data && data.runtime && data.runtime.npu && typeof data.runtime.npu === 'object')
+    ? data.runtime.npu
+    : {};
   return {
     totalRamMb: Number(data && data.totalRamMb !== undefined ? data.totalRamMb : (d.totalRamMb || 0)),
     availRamMb: Number(data && data.availRamMb !== undefined ? data.availRamMb : (d.availRamMb || 0)),
-    freeStorageMb: Number(data && data.freeStorageMb !== undefined ? data.freeStorageMb : (d.freeStorageMb || 0))
+    freeStorageMb: Number(data && data.freeStorageMb !== undefined ? data.freeStorageMb : (d.freeStorageMb || 0)),
+    cpuCores: Number(d.cpuCores || 0),
+    npuDetected: Boolean(d.npuDetected !== undefined ? d.npuDetected : rtNpu.hardwareDetected),
+    npuName: String(d.npuName || rtNpu.name || ''),
+    npuVendor: String(d.npuVendor || rtNpu.vendor || ''),
+    npuKind: String(d.npuKind || rtNpu.kind || ''),
+    socModel: String(d.socModel || rtNpu.socModel || '')
   };
+}
+
+function getNpuInfo(data) {
+  var dev = getDeviceInfo(data);
+  var rt = (data && data.runtime && typeof data.runtime === 'object') ? data.runtime : {};
+  var rtNpu = (rt.npu && typeof rt.npu === 'object') ? rt.npu : {};
+  var backends = (rt.backends && typeof rt.backends === 'object') ? rt.backends : {};
+  var hardwareDetected = Boolean(
+    rtNpu.hardwareDetected !== undefined ? rtNpu.hardwareDetected : dev.npuDetected
+  );
+  var name = String(rtNpu.name || dev.npuName || 'NPU');
+  var vendor = String(rtNpu.vendor || dev.npuVendor || 'unknown');
+  var kind = String(rtNpu.kind || dev.npuKind || 'none');
+  var socModel = String(rtNpu.socModel || dev.socModel || '');
+  var deviceId = String(rtNpu.deviceId || '');
+  var deviceDescription = String(rtNpu.deviceDescription || '');
+  var nativeSupported = Boolean(
+    rtNpu.nativeSupported !== undefined ? rtNpu.nativeSupported : (backends.npu || deviceId)
+  );
+  var fallbackBackend = String(
+    rtNpu.fallbackBackend || (backends.vulkan ? 'vulkan' : (backends.opencl ? 'opencl' : 'cpu'))
+  ).toLowerCase();
+  var statusMessage = String(rtNpu.statusMessage || '');
+  if (!statusMessage) {
+    if (nativeSupported && deviceId) {
+      statusMessage = name + ' native NPU backend ready (' + deviceId + ').';
+    } else if (hardwareDetected) {
+      statusMessage = name + ' detected; current llama.cpp runtime has no native ' + name + ' backend and will fall back to ' + fallbackBackend.toUpperCase() + '.';
+    } else {
+      statusMessage = 'No dedicated NPU detected; selecting NPU will fall back cleanly to ' + fallbackBackend.toUpperCase() + '.';
+    }
+  }
+  return {
+    hardwareDetected: hardwareDetected,
+    name: name,
+    vendor: vendor,
+    kind: kind,
+    socModel: socModel,
+    nativeSupported: nativeSupported,
+    deviceId: deviceId,
+    deviceDescription: deviceDescription,
+    fallbackBackend: fallbackBackend,
+    statusMessage: statusMessage
+  };
+}
+
+function formatBackendLabel(backend, npuInfo) {
+  var b = String(backend || 'cpu').trim().toLowerCase();
+  if (b === 'vulkan') return 'Vulkan';
+  if (b === 'opencl') return 'OpenCL';
+  if (b === 'npu') {
+    if (npuInfo && npuInfo.hardwareDetected && npuInfo.name && npuInfo.name !== 'NPU') {
+      return 'NPU (' + npuInfo.name + ')';
+    }
+    return 'NPU';
+  }
+  return 'CPU';
+}
+
+function getNpuOptionSubtitle(npuInfo) {
+  if (!npuInfo) {
+    return 'Neural accelerator offload (falls back safely if unsupported by runtime)';
+  }
+  if (npuInfo.nativeSupported) {
+    return npuInfo.name + ' native offload ready' + (npuInfo.deviceId ? (' (' + npuInfo.deviceId + ')') : '');
+  }
+  if (npuInfo.hardwareDetected) {
+    return npuInfo.name + ' detected · falls back to ' + npuInfo.fallbackBackend.toUpperCase() + ' if native backend unavailable';
+  }
+  return 'No NPU detected · falls back cleanly to ' + npuInfo.fallbackBackend.toUpperCase();
 }
 
 function getSettingsFromState(data) {
@@ -224,12 +304,12 @@ function getRuntimeInfo(data) {
   var installing = (data && data.runtimeInstalling !== undefined)
     ? Boolean(data.runtimeInstalling)
     : Boolean(rt.installing);
-  var availableBackends = ['cpu', 'vulkan', 'opencl'];
+  var availableBackends = ['cpu', 'vulkan', 'opencl', 'npu'];
   if (data && Array.isArray(data.availableBackends) && data.availableBackends.length > 0) {
     availableBackends = data.availableBackends;
   } else if (rt.backends && typeof rt.backends === 'object') {
     var list = [];
-    ['cpu', 'vulkan', 'opencl'].forEach(function (b) {
+    ['cpu', 'vulkan', 'opencl', 'npu'].forEach(function (b) {
       if (rt.backends[b]) list.push(b);
     });
     availableBackends = list.length > 0 ? list : ['cpu'];
@@ -238,6 +318,7 @@ function getRuntimeInfo(data) {
     installed: installed,
     installing: installing,
     availableBackends: availableBackends,
+    npu: getNpuInfo(data),
     needsRepair: Boolean(rt.needsRepair),
     linkerError: String(rt.linkerError || '')
   };
@@ -324,6 +405,11 @@ function getServerInfo(data) {
     activeModelName: activeModelName,
     activeContextSize: activeContextSize,
     loadedBackend: String(srv.loadedBackend || (data && data.loadedBackend) || ''),
+    requestedBackend: String(srv.requestedBackend || (data && data.requestedBackend) || ''),
+    activeDevice: String(srv.activeDevice || ''),
+    npuActive: Boolean(srv.npuActive),
+    npuName: String(srv.npuName || ''),
+    fallbackReason: String(srv.fallbackReason || ''),
     lastError: String(srv.lastError || (data && data.lastError) || '')
   };
 }
@@ -812,6 +898,10 @@ function handleLocalLlmEvent(rawEvent) {
       localHfState.installRenderTimer = null;
     }
     localHfState.runtimeInstalling = false;
+    if (ev.backend) {
+      localHfState.selectedBackend = String(ev.backend).trim().toLowerCase() || localHfState.selectedBackend;
+    }
+    localHfState.settingsDraft = null;
     localHfState.runtimeStatusMsg = 'llama.cpp installed successfully.';
     localHfState.runtimeStatusErr = false;
     setLocalStatus('ok', 'llama.cpp runtime is ready.');
@@ -844,10 +934,14 @@ function handleLocalLlmEvent(rawEvent) {
       state: 'starting',
       running: false,
       loadedModelId: startModelId,
-      loadedBackend: rtMode
+      loadedBackend: rtMode,
+      requestedBackend: rtMode,
+      npuActive: false,
+      fallbackReason: ''
     }, startModelId);
     var startName = resolveModelDisplayName(localHfState.data, startModelId) || 'local model';
-    setLocalStatus('ok', 'Starting ' + startName + (rtMode ? (' (' + rtMode + ')') : '') + '...');
+    var startModeLabel = rtMode ? formatBackendLabel(rtMode, getNpuInfo(localHfState.data)) : '';
+    setLocalStatus('ok', 'Starting ' + startName + (startModeLabel ? (' (' + startModeLabel + ')') : '') + '...');
     scheduleServerStartWatchdog(startModelId);
     if (modalOpen) rerenderLocalHf();
     return;
@@ -875,7 +969,14 @@ function handleLocalLlmEvent(rawEvent) {
         lastError: ''
       }, startedModelId);
     }
-    setLocalStatus('ok', 'Local model server is running.');
+    if (ev.status && ev.status.npuActive) {
+      var npuTag = String(ev.status.npuName || ev.status.activeDevice || 'NPU');
+      setLocalStatus('ok', 'Local model server running on NPU (' + npuTag + ').');
+    } else if (ev.status && ev.status.fallbackReason) {
+      setLocalStatus('ok', 'Local model server running (' + String(ev.status.fallbackReason) + ').');
+    } else {
+      setLocalStatus('ok', 'Local model server is running.');
+    }
     notifyLocalModelCatalogChanged();
     if (modalOpen) fetchLocalLlmState(false);
     return;
@@ -1056,10 +1157,21 @@ function createHfBadge(text, variant) {
   return span;
 }
 
-function buildBackendPickerItems(availBackends) {
+function buildBackendPickerItems(availBackends, npuInfo) {
   var avail = Array.isArray(availBackends) ? availBackends : ['cpu'];
-  return ['cpu', 'vulkan', 'opencl'].map(function (b) {
+  return ['cpu', 'vulkan', 'opencl', 'npu'].map(function (b) {
     var isOpt = avail.indexOf(b) === -1 && b !== 'cpu';
+    if (b === 'npu') {
+      var npuBadge = (npuInfo && npuInfo.nativeSupported)
+        ? 'Native'
+        : ((npuInfo && npuInfo.hardwareDetected) ? 'Fallback' : 'Optional');
+      return {
+        value: 'npu',
+        label: formatBackendLabel('npu', npuInfo),
+        badge: npuBadge,
+        sub: getNpuOptionSubtitle(npuInfo)
+      };
+    }
     var sub = b === 'cpu'
       ? 'Compatible with all ARM64 devices (recommended default)'
       : (b === 'vulkan'
@@ -1067,14 +1179,14 @@ function buildBackendPickerItems(availBackends) {
         : (isOpt ? 'Optional GPU acceleration via OpenCL (Adreno / Mali devices)' : 'GPU acceleration via OpenCL'));
     return {
       value: b,
-      label: b.toUpperCase() + (isOpt ? ' (optional)' : ''),
+      label: formatBackendLabel(b, npuInfo) + (isOpt ? ' (optional)' : ''),
       sub: sub
     };
   });
 }
 
-function createBackendPickerButton(availBackends, ariaLabel, subtitleText) {
-  var items = buildBackendPickerItems(availBackends);
+function createBackendPickerButton(availBackends, ariaLabel, subtitleText, npuInfo) {
+  var items = buildBackendPickerItems(availBackends, npuInfo);
   var curVal = String(localHfState.selectedBackend || 'cpu').toLowerCase();
   var curObj = items.find(function (o) { return o.value === curVal; }) || items[0];
   var btn = createPickerButton({
@@ -1098,6 +1210,117 @@ function createBackendPickerButton(availBackends, ariaLabel, subtitleText) {
   btn.setAttribute('aria-label', ariaLabel || 'Inference Backend');
   btn.setAttribute('data-picker-title', ariaLabel || 'Inference Backend');
   return btn;
+}
+
+function selectLocalAccelerator(mode) {
+  var nextMode = String(mode || 'cpu').trim().toLowerCase();
+  if (localHfState.acceleratorSaving || localHfState.serverStarting) return;
+  var curSettings = getSettingsFromState(localHfState.data);
+  if (curSettings.backend === nextMode && localHfState.selectedBackend === nextMode) {
+    return;
+  }
+  var prevSelected = localHfState.selectedBackend;
+  var prevDraftBackend = localHfState.settingsDraft ? localHfState.settingsDraft.backend : null;
+  var srvNow = getServerInfo(localHfState.data);
+  var npuInfo = getNpuInfo(localHfState.data);
+  localHfState.selectedBackend = nextMode;
+  if (localHfState.settingsDraft) {
+    localHfState.settingsDraft.backend = nextMode;
+  }
+  localHfState.acceleratorSaving = true;
+  var payload = {
+    backend: nextMode,
+    autoRestart: Boolean(srvNow.running && srvNow.activeModelId)
+  };
+  var res = callLocalBridge('saveLocalLlmSettings', JSON.stringify(payload));
+  localHfState.acceleratorSaving = false;
+  var parsedRes = parseJsonSafe(res.value);
+  if (!res.available) {
+    localHfState.selectedBackend = prevSelected;
+    if (localHfState.settingsDraft && prevDraftBackend !== null) localHfState.settingsDraft.backend = prevDraftBackend;
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+  } else if (res.error) {
+    localHfState.selectedBackend = prevSelected;
+    if (localHfState.settingsDraft && prevDraftBackend !== null) localHfState.settingsDraft.backend = prevDraftBackend;
+    setLocalStatus('err', 'Failed to switch accelerator: ' + res.error);
+  } else if (parsedRes && parsedRes.ok === false) {
+    localHfState.selectedBackend = prevSelected;
+    if (localHfState.settingsDraft && prevDraftBackend !== null) localHfState.settingsDraft.backend = prevDraftBackend;
+    setLocalStatus('err', 'Failed to switch accelerator: ' + String(parsedRes.error || 'Unknown error'));
+  } else {
+    if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
+      localHfState.data.settings.backend = nextMode;
+    }
+    if (parsedRes && (parsedRes.restarting === true || parsedRes.starting === true)) {
+      var rModelId = String(parsedRes.modelId || srvNow.activeModelId || '');
+      localHfState.serverStarting = true;
+      localHfState.restartRequired = false;
+      localHfState.startingModelId = rModelId;
+      applyServerStatusSnapshot({
+        state: 'starting',
+        running: false,
+        loadedModelId: rModelId,
+        requestedBackend: nextMode,
+        npuActive: false,
+        fallbackReason: ''
+      }, rModelId);
+      setLocalStatus('ok', 'Switching to ' + formatBackendLabel(nextMode, npuInfo) + ' and restarting local server...');
+      scheduleServerStartWatchdog(rModelId);
+      notifyLocalModelCatalogChanged();
+      rerenderLocalHf();
+      return;
+    }
+    if (parsedRes && parsedRes.alreadyRunning === true) {
+      localHfState.restartRequired = false;
+      if (parsedRes.server && typeof parsedRes.server === 'object') {
+        applyServerStatusSnapshot(parsedRes.server, srvNow.activeModelId);
+      }
+      setLocalStatus('ok', 'Accelerator set to ' + formatBackendLabel(nextMode, npuInfo) + '.');
+      fetchLocalLlmState(false);
+      return;
+    }
+    if (parsedRes && parsedRes.restartRequired === true) {
+      localHfState.restartRequired = true;
+      setLocalStatus('ok', 'Accelerator set to ' + formatBackendLabel(nextMode, npuInfo) + '. Tap Reload on the active model to apply.');
+    } else {
+      localHfState.restartRequired = false;
+      setLocalStatus('ok', 'Accelerator set to ' + formatBackendLabel(nextMode, npuInfo) + '.');
+    }
+    fetchLocalLlmState(false);
+    return;
+  }
+  rerenderLocalHf();
+}
+
+function buildNpuBannerDescriptor(selectedBackend, srv, npuInfo) {
+  var reqIsNpu = selectedBackend === 'npu' || srv.requestedBackend === 'npu';
+  if (srv.running && srv.npuActive) {
+    var devLabel = srv.activeDevice ? (' · device ' + srv.activeDevice) : '';
+    var name = srv.npuName || npuInfo.name || 'NPU';
+    return {
+      cls: 'native',
+      text: 'NPU Active: ' + name + devLabel + ' — offloading model layers to NPU.'
+    };
+  }
+  if (srv.running && srv.fallbackReason) {
+    return {
+      cls: 'fallback',
+      text: srv.fallbackReason
+    };
+  }
+  if (!reqIsNpu) {
+    return null;
+  }
+  if (npuInfo.nativeSupported) {
+    return {
+      cls: 'ready',
+      text: npuInfo.statusMessage
+    };
+  }
+  return {
+    cls: 'fallback',
+    text: npuInfo.statusMessage
+  };
 }
 
 function renderEngineSection(body, data) {
@@ -1165,6 +1388,33 @@ function renderEngineSection(body, data) {
   storageHint.className = 'agy-ai-hint';
   storageHint.textContent = 'Free Storage: ' + formatGb(dev.freeStorageMb);
   metrics.appendChild(storageHint);
+
+  var npuInfo = rt.npu || getNpuInfo(data);
+  var curSettings = getSettingsFromState(data);
+  var activePrefBackend = String(curSettings.backend || localHfState.selectedBackend || 'cpu').toLowerCase();
+
+  var npuRow = document.createElement('div');
+  npuRow.className = 'agy-hf-hw-row';
+  npuRow.setAttribute('data-agy-hf-npu-info', '1');
+  var npuLabel = document.createElement('span');
+  npuLabel.className = 'agy-ai-hint';
+  if (npuInfo.hardwareDetected) {
+    var socSuffix = (npuInfo.socModel && npuInfo.name.toLowerCase().indexOf(npuInfo.socModel.toLowerCase()) === -1)
+      ? (' (' + npuInfo.socModel + ')')
+      : '';
+    npuLabel.textContent = 'NPU: ' + npuInfo.name + socSuffix;
+  } else {
+    npuLabel.textContent = 'NPU: Not detected';
+  }
+  npuRow.appendChild(npuLabel);
+  if (npuInfo.nativeSupported) {
+    npuRow.appendChild(createHfBadge(npuInfo.deviceId ? ('Native · ' + npuInfo.deviceId) : 'Native Ready', 'fit'));
+  } else if (npuInfo.hardwareDetected) {
+    npuRow.appendChild(createHfBadge('Detected', activePrefBackend === 'npu' ? 'accent' : 'muted'));
+  } else {
+    npuRow.appendChild(createHfBadge('Unavailable', 'muted'));
+  }
+  metrics.appendChild(npuRow);
   card.appendChild(metrics);
 
   if (!runtimeInstalled) {
@@ -1179,7 +1429,8 @@ function renderEngineSection(body, data) {
     var backendBtn = createBackendPickerButton(
       rt.availableBackends,
       'Inference Backend',
-      'Choose the compute backend for installing llama.cpp'
+      'Choose the compute backend for installing llama.cpp',
+      npuInfo
     );
     installRow.appendChild(backendBtn);
 
@@ -1194,6 +1445,14 @@ function renderEngineSection(body, data) {
     });
     installRow.appendChild(installBtn);
     card.appendChild(installRow);
+
+    if (String(localHfState.selectedBackend || '').toLowerCase() === 'npu') {
+      var preInstallNpuNote = document.createElement('div');
+      preInstallNpuNote.className = 'agy-hf-npu-banner ' + (npuInfo.nativeSupported ? 'ready' : 'fallback');
+      preInstallNpuNote.setAttribute('data-agy-hf-npu-status', '1');
+      preInstallNpuNote.textContent = npuInfo.statusMessage;
+      card.appendChild(preInstallNpuNote);
+    }
 
     if (localHfState.runtimeStatusMsg) {
       var rMsg = document.createElement('div');
@@ -1224,7 +1483,15 @@ function renderEngineSection(body, data) {
     if (isStarting) {
       mText.textContent = 'Starting: ' + (activeModelLabel || 'local model') + '...';
     } else if (srv.running && activeModelId) {
-      mText.textContent = 'Active Model: ' + activeModelLabel + (activeCtx > 0 ? (' · n_ctx ' + activeCtx) : '');
+      var activeBackendTag = '';
+      if (srv.npuActive) {
+        activeBackendTag = ' · NPU (' + (srv.activeDevice || srv.npuName || npuInfo.name || 'NPU') + ')';
+      } else if (srv.loadedBackend) {
+        activeBackendTag = ' · ' + srv.loadedBackend.toUpperCase();
+      }
+      mText.textContent = 'Active Model: ' + activeModelLabel
+        + (activeCtx > 0 ? (' · n_ctx ' + activeCtx) : '')
+        + activeBackendTag;
     } else if (serverStatus === 'error' && srv.lastError) {
       mText.textContent = 'Last Error: ' + srv.lastError;
     } else if (activeModelId) {
@@ -1277,6 +1544,80 @@ function renderEngineSection(body, data) {
     }
     card.appendChild(srvInfo);
 
+    // Quick Compute Accelerator selector (CPU / Vulkan / OpenCL / NPU)
+    var accelBlock = document.createElement('div');
+    accelBlock.className = 'agy-hf-accel-block';
+    accelBlock.setAttribute('data-agy-hf-accel-selector', '1');
+
+    var accelHead = document.createElement('div');
+    accelHead.className = 'agy-hf-accel-head';
+    var accelLabel = document.createElement('span');
+    accelLabel.className = 'agy-ai-hint';
+    accelLabel.textContent = 'Compute Accelerator';
+    accelHead.appendChild(accelLabel);
+
+    if (srv.running) {
+      if (srv.npuActive) {
+        accelHead.appendChild(createHfBadge('Active: NPU' + (srv.activeDevice ? (' · ' + srv.activeDevice) : ''), 'fit'));
+      } else if (srv.requestedBackend && srv.loadedBackend && srv.requestedBackend !== srv.loadedBackend) {
+        accelHead.appendChild(createHfBadge(
+          srv.requestedBackend.toUpperCase() + ' -> ' + srv.loadedBackend.toUpperCase() + ' Fallback',
+          'tight'
+        ));
+      } else if (srv.loadedBackend) {
+        accelHead.appendChild(createHfBadge('Active: ' + srv.loadedBackend.toUpperCase(), 'accent'));
+      }
+    }
+    accelBlock.appendChild(accelHead);
+
+    var accelGrid = document.createElement('div');
+    accelGrid.className = 'agy-hf-accel-grid';
+    var npuShortSub = npuInfo.hardwareDetected ? npuInfo.name : 'Fallback';
+    var accelChoices = [
+      { value: 'cpu', name: 'CPU', sub: 'ARM64' },
+      { value: 'vulkan', name: 'Vulkan', sub: rt.availableBackends.indexOf('vulkan') !== -1 ? 'GPU Ready' : 'GPU' },
+      { value: 'opencl', name: 'OpenCL', sub: rt.availableBackends.indexOf('opencl') !== -1 ? 'GPU Ready' : 'GPU' },
+      { value: 'npu', name: 'NPU', sub: npuShortSub }
+    ];
+    accelChoices.forEach(function (opt) {
+      var isSel = activePrefBackend === opt.value;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+      btn.setAttribute('data-agy-hf-accel', opt.value);
+      btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      btn.disabled = localHfState.acceleratorSaving || isStarting;
+      if (opt.value === 'npu') {
+        btn.title = getNpuOptionSubtitle(npuInfo);
+      }
+
+      var nEl = document.createElement('span');
+      nEl.className = 'agy-hf-accel-name';
+      nEl.textContent = opt.name;
+      btn.appendChild(nEl);
+
+      var sEl = document.createElement('span');
+      sEl.className = 'agy-hf-accel-sub';
+      sEl.textContent = opt.sub;
+      btn.appendChild(sEl);
+
+      btn.addEventListener('click', function () {
+        selectLocalAccelerator(opt.value);
+      });
+      accelGrid.appendChild(btn);
+    });
+    accelBlock.appendChild(accelGrid);
+
+    var npuBanner = buildNpuBannerDescriptor(activePrefBackend, srv, npuInfo);
+    if (npuBanner) {
+      var bannerEl = document.createElement('div');
+      bannerEl.className = 'agy-hf-npu-banner ' + npuBanner.cls;
+      bannerEl.setAttribute('data-agy-hf-npu-status', '1');
+      bannerEl.textContent = npuBanner.text;
+      accelBlock.appendChild(bannerEl);
+    }
+    card.appendChild(accelBlock);
+
     var recentLog = (data && data.recentLog)
       ? String(data.recentLog)
       : (data && data.server && data.server.recentLog ? String(data.server.recentLog) : '');
@@ -1298,7 +1639,8 @@ function renderEngineSection(body, data) {
       var repairBackendBtn = createBackendPickerButton(
         rt.availableBackends,
         'Repair Backend',
-        'Choose the compute backend to install or repair'
+        'Choose the compute backend to install or repair',
+        npuInfo
       );
       repairRow.appendChild(repairBackendBtn);
 
@@ -2119,16 +2461,41 @@ function renderSettingsSection(body, data) {
     draft.maxLocalTools = Number(v);
   }, 'Limit tool definitions sent to keep prompt processing fast');
 
+  var rtInfo = getRuntimeInfo(data);
+  var npuInfo = rtInfo.npu || getNpuInfo(data);
+  var availBackends = rtInfo.availableBackends || ['cpu'];
   addSelectField('Backend', 'data-agy-hf-backend', [
-    { value: 'cpu', label: 'CPU' },
-    { value: 'vulkan', label: 'Vulkan' },
-    { value: 'opencl', label: 'OpenCL' }
+    { value: 'cpu', label: 'CPU', sub: 'Compatible with all ARM64 devices (default)' },
+    {
+      value: 'vulkan',
+      label: 'Vulkan',
+      sub: availBackends.indexOf('vulkan') !== -1 ? 'GPU acceleration via Vulkan' : 'GPU acceleration via Vulkan (optional backend)'
+    },
+    {
+      value: 'opencl',
+      label: 'OpenCL',
+      sub: availBackends.indexOf('opencl') !== -1 ? 'GPU acceleration via OpenCL' : 'GPU acceleration via OpenCL (optional backend)'
+    },
+    {
+      value: 'npu',
+      label: formatBackendLabel('npu', npuInfo),
+      sub: getNpuOptionSubtitle(npuInfo)
+    }
   ], draft.backend, function (v) {
     draft.backend = v;
+    localHfState.selectedBackend = String(v || 'cpu');
     rerenderLocalHf();
   }, 'Compute backend used when starting local llama-server');
 
-  if (getRuntimeInfo(data).installed) {
+  if (String(draft.backend || '').toLowerCase() === 'npu') {
+    var npuHint = document.createElement('div');
+    npuHint.className = 'agy-hf-npu-banner ' + (npuInfo.nativeSupported ? 'ready' : 'fallback');
+    npuHint.setAttribute('data-agy-hf-npu-settings-hint', '1');
+    npuHint.textContent = npuInfo.statusMessage;
+    card.appendChild(npuHint);
+  }
+
+  if (rtInfo.installed) {
     var rtPkgWrap = document.createElement('div');
     rtPkgWrap.className = 'agy-hf-field';
     var rtPkgLbl = document.createElement('label');
@@ -2143,7 +2510,9 @@ function renderSettingsSection(body, data) {
     reinstallBtn.className = 'agy-ai-btn agy-ai-btn-sm';
     reinstallBtn.setAttribute('data-agy-hf-reinstall-runtime', '1');
     reinstallBtn.disabled = localHfState.runtimeInstalling;
-    var targetBackendLabel = String(draft.backend || 'cpu').toUpperCase();
+    var targetBackendLabel = String(draft.backend || 'cpu').toLowerCase() === 'npu'
+      ? 'NPU'
+      : String(draft.backend || 'cpu').toUpperCase();
     reinstallBtn.textContent = localHfState.runtimeInstalling
       ? 'Updating Runtime...'
       : ('Update / Install ' + targetBackendLabel + ' Runtime');
@@ -2261,6 +2630,10 @@ function renderSettingsSection(body, data) {
       setLocalStatus('err', 'Failed to save settings: ' + String(parsedRes.error || 'Unknown error'));
     } else {
       draft.hfToken = '';
+      localHfState.selectedBackend = payload.backend;
+      if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
+        localHfState.data.settings.backend = payload.backend;
+      }
       localHfState.settingsTokenClear = false;
       localHfState.settingsDraft = null;
       if (parsedRes && (parsedRes.restarting === true || parsedRes.starting === true)) {
@@ -2273,6 +2646,16 @@ function renderSettingsSection(body, data) {
         scheduleServerStartWatchdog(rModelId);
         notifyLocalModelCatalogChanged();
         rerenderLocalHf();
+        return;
+      }
+      if (parsedRes && parsedRes.alreadyRunning === true) {
+        localHfState.restartRequired = false;
+        if (parsedRes.server && typeof parsedRes.server === 'object') {
+          applyServerStatusSnapshot(parsedRes.server, srvNow.activeModelId);
+        }
+        setLocalStatus('ok', 'Local engine settings saved.');
+        notifyLocalModelCatalogChanged();
+        fetchLocalLlmState(false);
         return;
       }
       if (parsedRes && parsedRes.restartRequired === true) {
@@ -2310,7 +2693,7 @@ function renderLocalHfTab(body, ctx) {
     notice.className = 'agy-ai-section';
     var nTitle = document.createElement('div');
     nTitle.className = 'agy-ai-label';
-    nTitle.textContent = 'Local Hugging Face Models';
+    nTitle.textContent = 'Local Models';
     var nMsg = document.createElement('div');
     nMsg.className = 'agy-ai-hint';
     nMsg.textContent = 'The native Android local LLM bridge is unavailable in this environment. Open Paragrav on Android to install llama.cpp and download GGUF models.';
@@ -2347,6 +2730,7 @@ function cleanupLocalHfTab() {
   localHfState.settingsTokenClear = false;
   localHfState.serverStarting = false;
   localHfState.serverStopping = false;
+  localHfState.acceleratorSaving = false;
   localHfState.restartRequired = false;
   localHfState.startingModelId = '';
   localHfState.deletingModels = {};

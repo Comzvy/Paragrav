@@ -15,6 +15,7 @@ installGpu(doc);
 installDomScheduler(global, doc);
 installMobileUx(global, doc);
 installTouchGestures(global, doc);
+installSearchClear(global, doc);
 
-global.__agWebOptimizations = { installed: true, touchGestures: true };
+global.__agWebOptimizations = { installed: true, touchGestures: true, searchClear: true };
 

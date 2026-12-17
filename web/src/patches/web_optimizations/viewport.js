@@ -9,8 +9,16 @@ function installViewport(global, doc) {
     if (!rootEl) return;
 
     var maxSeenHeight = global.innerHeight || 0;
+    var lastVvh = -1;
+    var lastKbInset = -1;
+    var lastKbOpen = null;
+    var lastDesktop = null;
+    var lastOrientation = '';
+    var lastNarrow = null;
+    var viewportRaf = 0;
 
     function updateViewportMetrics() {
+      viewportRaf = 0;
       var vv = global.visualViewport;
       var vvh = vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0);
       var vw = vv && vv.width ? Math.round(vv.width) : (global.innerWidth || 0);
@@ -21,12 +29,22 @@ function installViewport(global, doc) {
       var kbInset = Math.max(0, (maxSeenHeight || winH) - vvh);
       var kbOpen = kbInset > 110;
 
-      rootEl.style.setProperty('--agy-vvh', vvh + 'px');
-      rootEl.style.setProperty('--agy-kb-inset', kbInset + 'px');
-      if (kbOpen) {
-        rootEl.setAttribute('data-agy-kb-open', 'true');
-      } else {
-        rootEl.removeAttribute('data-agy-kb-open');
+      if (vvh !== lastVvh) {
+        lastVvh = vvh;
+        rootEl.style.setProperty('--agy-vvh', vvh + 'px');
+      }
+      if (kbInset !== lastKbInset) {
+        lastKbInset = kbInset;
+        rootEl.style.setProperty('--agy-kb-inset', kbInset + 'px');
+      }
+      var kbChanged = kbOpen !== lastKbOpen;
+      if (kbChanged) {
+        lastKbOpen = kbOpen;
+        if (kbOpen) {
+          rootEl.setAttribute('data-agy-kb-open', 'true');
+        } else {
+          rootEl.removeAttribute('data-agy-kb-open');
+        }
       }
 
       var isDesktop = true;
@@ -38,22 +56,31 @@ function installViewport(global, doc) {
           isDesktop = savedDesktop === null ? true : savedDesktop === 'true';
         }
       } catch (_) {}
-      if (isDesktop) {
-        rootEl.setAttribute('data-agy-desktop-mode', 'true');
-      } else {
-        rootEl.removeAttribute('data-agy-desktop-mode');
+      if (isDesktop !== lastDesktop) {
+        lastDesktop = isDesktop;
+        if (isDesktop) {
+          rootEl.setAttribute('data-agy-desktop-mode', 'true');
+        } else {
+          rootEl.removeAttribute('data-agy-desktop-mode');
+        }
       }
 
-      var isPortrait = vvh >= vw;
+      var orientation = vvh >= vw ? 'portrait' : 'landscape';
+      if (orientation !== lastOrientation) {
+        lastOrientation = orientation;
+        rootEl.setAttribute('data-agy-orientation', orientation);
+      }
       var isNarrow = vw > 0 && vw < 768;
-      rootEl.setAttribute('data-agy-orientation', isPortrait ? 'portrait' : 'landscape');
-      if (isNarrow) {
-        rootEl.setAttribute('data-agy-narrow', 'true');
-      } else {
-        rootEl.removeAttribute('data-agy-narrow');
+      if (isNarrow !== lastNarrow) {
+        lastNarrow = isNarrow;
+        if (isNarrow) {
+          rootEl.setAttribute('data-agy-narrow', 'true');
+        } else {
+          rootEl.removeAttribute('data-agy-narrow');
+        }
       }
 
-      if (kbOpen && doc.activeElement) {
+      if (kbOpen && kbChanged && doc.activeElement) {
         var tag = (doc.activeElement.tagName || '').toLowerCase();
         var isEditable = tag === 'textarea' || tag === 'input' || doc.activeElement.isContentEditable;
         if (isEditable && typeof doc.activeElement.scrollIntoView === 'function') {
@@ -66,13 +93,22 @@ function installViewport(global, doc) {
       }
     }
 
+    function scheduleViewportUpdate() {
+      if (viewportRaf) return;
+      if (typeof global.requestAnimationFrame === 'function') {
+        viewportRaf = global.requestAnimationFrame(updateViewportMetrics);
+      } else {
+        updateViewportMetrics();
+      }
+    }
+
     updateViewportMetrics();
 
     if (global.visualViewport) {
-      global.visualViewport.addEventListener('resize', updateViewportMetrics, { passive: true });
-      global.visualViewport.addEventListener('scroll', updateViewportMetrics, { passive: true });
+      global.visualViewport.addEventListener('resize', scheduleViewportUpdate, { passive: true });
+      global.visualViewport.addEventListener('scroll', scheduleViewportUpdate, { passive: true });
     }
-    global.addEventListener('resize', updateViewportMetrics, { passive: true });
+    global.addEventListener('resize', scheduleViewportUpdate, { passive: true });
     global.addEventListener('orientationchange', function () {
       maxSeenHeight = 0;
       setTimeout(updateViewportMetrics, 150);

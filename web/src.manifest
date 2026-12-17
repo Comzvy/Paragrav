@@ -32,6 +32,7 @@ src/patches/web_optimizations/gpu.js
 src/patches/web_optimizations/dom-scheduler.js
 src/patches/web_optimizations/mobile-ux.js
 src/patches/web_optimizations/touch-gestures.js
+src/patches/web_optimizations/search-clear.js
 src/patches/web_optimizations/public-api.js
 
 bundle iife patches/touch_model_menu.js

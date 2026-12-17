@@ -31,9 +31,25 @@ function installTouchGestures(global, doc) {
   var SHEET_COMMIT_RATIO = 0.28;
   var SHEET_COMMIT_VELOCITY = 0.45; // px/ms
   var VELOCITY_WINDOW_MS = 80;
+  var DRAWER_PARALLAX_RATIO = 0.12;
+  var ENTER_EASE = 'cubic-bezier(0.05, 0.7, 0.1, 1.0)';
   var EMPHASIZED_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
   var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
   var SPRING_EASE = EMPHASIZED_EASE;
+
+  function setSchedulerMotion(active, key, maxMs) {
+    try {
+      if (global.__agDomScheduler && typeof global.__agDomScheduler.setMotionActive === 'function') {
+        global.__agDomScheduler.setMotionActive(active, key, maxMs);
+      }
+    } catch (_) {}
+  }
+
+  function computeDrawerParallaxPx(kind, openProgress, width) {
+    var clamped = Math.max(0, Math.min(1, openProgress));
+    var offset = (1 - clamped) * width * DRAWER_PARALLAX_RATIO;
+    return kind === 'side-panel' ? offset : -offset;
+  }
 
   function nowMs() {
     if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -66,19 +82,19 @@ function installTouchGestures(global, doc) {
 
   function computeSettleDurationMs(remainingPx, velocityPxPerMs) {
     if (prefersReducedMotion()) return 0;
-    var speed = Math.max(0.75, Math.abs(velocityPxPerMs || 0) * 1.15);
+    var speed = Math.max(0.95, Math.abs(velocityPxPerMs || 0) * 1.2);
     var ms = Math.round(Math.abs(remainingPx) / speed);
-    if (ms < 160) return 160;
-    if (ms > 350) return 350;
+    if (ms < 130) return 130;
+    if (ms > 280) return 280;
     return ms;
   }
 
   function computeSheetExitDurationMs(remainingPx, velocityPxPerMs) {
     if (prefersReducedMotion()) return 0;
-    var speed = Math.max(1.1, Math.abs(velocityPxPerMs || 0) * 1.25);
+    var speed = Math.max(1.2, Math.abs(velocityPxPerMs || 0) * 1.3);
     var ms = Math.round(Math.abs(remainingPx) / speed);
-    if (ms < 120) return 120;
-    if (ms > 200) return 200;
+    if (ms < 110) return 110;
+    if (ms > 190) return 190;
     return ms;
   }
 
@@ -661,6 +677,9 @@ function installTouchGestures(global, doc) {
       '  .agy-shell.agy-gem-drawer-pushing .agy-sheet {',
       '    z-index: 55 !important;',
       '    background: var(--background) !important;',
+      '    will-change: transform;',
+      '    backface-visibility: hidden;',
+      '    -webkit-backface-visibility: hidden;',
       '  }',
       '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] {',
       '    background: transparent !important;',
@@ -669,11 +688,17 @@ function installTouchGestures(global, doc) {
       '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] {',
       '    visibility: visible !important;',
       '    animation: none !important;',
+      '    will-change: transform;',
+      '    backface-visibility: hidden;',
+      '    -webkit-backface-visibility: hidden;',
       '  }',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-pane,',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-header {',
       '    z-index: 55 !important;',
       '    background-color: var(--background) !important;',
+      '    will-change: transform;',
+      '    backface-visibility: hidden;',
+      '    -webkit-backface-visibility: hidden;',
       '  }',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-menu-btn {',
       '    z-index: 56 !important;',
@@ -689,10 +714,14 @@ function installTouchGestures(global, doc) {
       '  body.agy-gem-settings-drawer-pushing .settings-modal-container div.surface-opaque.z-50 {',
       '    animation: none !important;',
       '    transition: none !important;',
+      '    will-change: transform;',
       '  }',
       '  .agy-gem-right-host.agy-gem-right-pushing .agy-gem-right-main {',
       '    z-index: 55 !important;',
       '    background-color: var(--background) !important;',
+      '    will-change: transform;',
+      '    backface-visibility: hidden;',
+      '    -webkit-backface-visibility: hidden;',
       '  }',
       '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover"] > div:first-child {',
       '    background: transparent !important;',
@@ -701,10 +730,18 @@ function installTouchGestures(global, doc) {
       '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover"] > div:nth-child(2) {',
       '    transition: none !important;',
       '    visibility: visible !important;',
+      '    will-change: transform;',
+      '    backface-visibility: hidden;',
+      '    -webkit-backface-visibility: hidden;',
       '  }',
       '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover-content"] {',
       '    width: 100% !important;',
       '  }',
+      '}',
+      '[data-agy-sheet-dragging="1"] {',
+      '  will-change: transform;',
+      '  backface-visibility: hidden;',
+      '  -webkit-backface-visibility: hidden;',
       '}',
       '@media (pointer: coarse) {',
       '  [data-testid="bottom-sheet-grabber"] {',
@@ -724,6 +761,7 @@ function installTouchGestures(global, doc) {
   var drawerDrag = null;
   var drawerSettleTimer = 0;
   var drawerRestoreTimer = 0;
+  var drawerSettleEndCleanup = null;
   var pendingDrawerSettle = null;
 
   function clearDrawerTimers() {
@@ -735,6 +773,18 @@ function installTouchGestures(global, doc) {
       clearTimeout(drawerRestoreTimer);
       drawerRestoreTimer = 0;
     }
+    if (drawerSettleEndCleanup) {
+      var clean = drawerSettleEndCleanup;
+      drawerSettleEndCleanup = null;
+      try { clean(); } catch (_) {}
+    }
+  }
+
+  function cancelDrawerDragRaf(d) {
+    if (d && d.rafId && typeof global.cancelAnimationFrame === 'function') {
+      try { global.cancelAnimationFrame(d.rafId); } catch (_) {}
+    }
+    if (d) d.rafId = 0;
   }
 
   function flushOtherDrawerSettle(targetDrawerEl) {
@@ -849,6 +899,7 @@ function installTouchGestures(global, doc) {
       mainSheet.style.opacity = '';
       mainSheet.style.zIndex = '';
       mainSheet.style.pointerEvents = '';
+      mainSheet.style.willChange = '';
     } catch (_) {}
   }
 
@@ -945,10 +996,19 @@ function installTouchGestures(global, doc) {
       syncDrawerOpenClasses(info, openState);
       clearPushTargetsInlineStyles(info);
       setPushDrawerClasses(info, false);
+      try {
+        var animCls = info.kind === 'settings'
+          ? 'agy-gem-settings-drawer-animating'
+          : (info.kind === 'side-panel' ? 'agy-gem-right-animating' : 'agy-gem-drawer-animating');
+        var animShell = (info && info.shell) || findShellElement(info);
+        if (animShell && animShell.classList) animShell.classList.remove(animCls);
+        if (doc.body && doc.body.classList) doc.body.classList.remove(animCls);
+      } catch (_) {}
 
       if (info.drawer && info.drawer.style) {
         info.drawer.style.opacity = '';
         info.drawer.style.animation = '';
+        info.drawer.style.willChange = '';
         if (info.kind === 'sidebar') {
           info.drawer.style.visibility = '';
           info.drawer.style.transition = origDrawerTrans;
@@ -981,6 +1041,7 @@ function installTouchGestures(global, doc) {
           info.backdrop.style.opacity = info.isPush ? '0' : (openState ? '' : '0');
         }
       }
+      setSchedulerMotion(false, 'drawer-drag');
       if (global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
         try { global.__agGeminiUi.syncState(); } catch (_) {}
       }
@@ -1284,6 +1345,7 @@ function installTouchGestures(global, doc) {
           latest.drawer.style.transition = 'none';
           latest.drawer.style.animation = 'none';
           latest.drawer.style.visibility = 'visible';
+          latest.drawer.style.opacity = '1';
           latest.drawer.style.pointerEvents = 'auto';
         }
         if (latest.backdrop && latest.backdrop.style) {
@@ -1295,15 +1357,51 @@ function installTouchGestures(global, doc) {
       }
     }
     if (d.info.drawer && d.info.drawer.style) {
-      var s = 0.97 + 0.03 * openProgress;
-      var o = 0.92 + 0.08 * openProgress;
-      d.info.drawer.style.animation = 'none';
-      d.info.drawer.style.transition = 'none';
-      d.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + s.toFixed(4) + ')';
-      d.info.drawer.style.opacity = o.toFixed(3);
+      var px = computeDrawerParallaxPx('settings', openProgress, d.width);
+      d.info.drawer.style.transform = 'translate3d(' + px.toFixed(1) + 'px, 0, 0)';
     }
-    if (d.info.backdrop && d.info.backdrop.style) {
-      d.info.backdrop.style.opacity = '0';
+  }
+
+  function flushDrawerDragFrame(d) {
+    if (!d) return;
+    d.rafId = 0;
+    var frame = d.pendingFrame;
+    if (!frame) return;
+    d.pendingFrame = null;
+    if (frame.isPush) {
+      applyPushTargetsTransform(frame.targets, frame.dragXpx);
+      if (d.info.kind === 'settings') {
+        syncSettingsDrawerNodesDuringDrag(d, frame.openProgress);
+      } else if (d.info.drawer && d.info.drawer.style) {
+        var parallaxPx = computeDrawerParallaxPx(d.info.kind, frame.openProgress, d.width);
+        d.info.drawer.style.transform = 'translate3d(' + parallaxPx.toFixed(1) + 'px, 0, 0)';
+      }
+    } else {
+      if (d.info.drawer && d.info.drawer.style) {
+        d.info.drawer.style.transform = 'translate3d(' + frame.tx.toFixed(1) + 'px, 0, 0)';
+      }
+      if (d.info.backdrop && d.info.backdrop.style) {
+        d.info.backdrop.style.opacity = frame.backdropOpacity.toFixed(3);
+      }
+    }
+    d.hasPaintedFrame = true;
+  }
+
+  function scheduleDrawerDragFrame(d, frame) {
+    d.pendingFrame = frame;
+    if (typeof global.requestAnimationFrame === 'function') {
+      if (!d.rafId) {
+        var dragRef = d;
+        d.rafId = global.requestAnimationFrame(function () {
+          if (drawerDrag !== dragRef) {
+            dragRef.rafId = 0;
+            return;
+          }
+          flushDrawerDragFrame(dragRef);
+        });
+      }
+    } else {
+      flushDrawerDragFrame(d);
     }
   }
 
@@ -1357,11 +1455,16 @@ function installTouchGestures(global, doc) {
           cancelSameDrawerSettle(drawerDrag.info.drawer);
         }
         drawerDrag.locked = true;
+        drawerDrag.rafId = 0;
+        drawerDrag.pendingFrame = null;
+        drawerDrag.hasPaintedFrame = false;
+        drawerDrag.targets = drawerDrag.isPush ? getPushTargets(drawerDrag.info) : [];
         // Re-zero origin at lock point for buttery 1:1 tracking without jump
         drawerDrag.startX = touch.clientX;
         dx = 0;
         drawerDrag.tracker.reset();
         drawerDrag.tracker.push(0, nowMs());
+        setSchedulerMotion(true, 'drawer-drag', 2000);
 
         var dStyle = drawerDrag.info.drawer && drawerDrag.info.drawer.style ? drawerDrag.info.drawer.style : null;
         var bStyle = drawerDrag.info.backdrop && drawerDrag.info.backdrop.style ? drawerDrag.info.backdrop.style : null;
@@ -1378,19 +1481,17 @@ function installTouchGestures(global, doc) {
           bStyle.transition = 'none';
         }
 
-        if (drawerDrag.isPush && getPushTargets(drawerDrag.info).length > 0) {
-          var targets = getPushTargets(drawerDrag.info);
+        if (drawerDrag.isPush && drawerDrag.targets.length > 0) {
+          var targets = drawerDrag.targets;
           var wasDrawerAlreadyOpen = isDrawerActuallyOpen(drawerDrag.info);
+          var initOpenProgress = (drawerDrag.mode === 'close-left' || drawerDrag.mode === 'close-right') ? 1 : 0;
           if (dStyle) {
             dStyle.visibility = 'visible';
             dStyle.pointerEvents = 'auto';
             dStyle.animation = 'none';
-            if (drawerDrag.info.kind === 'sidebar') {
-              var initScale = drawerDrag.mode === 'close-left' ? 1 : 0.97;
-              var initOpacity = drawerDrag.mode === 'close-left' ? 1 : 0.92;
-              dStyle.transform = 'translate3d(0, 0, 0) scale(' + initScale + ')';
-              dStyle.opacity = String(initOpacity);
-            }
+            dStyle.opacity = '1';
+            var initParallax = computeDrawerParallaxPx(drawerDrag.info.kind, initOpenProgress, drawerDrag.width);
+            dStyle.transform = 'translate3d(' + initParallax.toFixed(1) + 'px, 0, 0)';
           }
           setPushDrawerClasses(drawerDrag.info, true);
           preparePushTargetsForDrag(targets);
@@ -1433,13 +1534,12 @@ function installTouchGestures(global, doc) {
               global.requestAnimationFrame(function () {
                 if (drawerDrag === lockedDragRefR && lockedDragRefR.locked && lockedDragRefR.info.drawer && lockedDragRefR.info.drawer.style) {
                   var p = lockedDragRefR.progress;
-                  var ds = 0.97 + 0.03 * p;
-                  var dop = 0.92 + 0.08 * p;
+                  var rPx = computeDrawerParallaxPx('side-panel', p, lockedDragRefR.width);
                   markDrawerSettled(lockedDragRefR.info.drawer, true);
                   lockedDragRefR.info.drawer.style.transition = 'none';
                   lockedDragRefR.info.drawer.style.visibility = 'visible';
-                  lockedDragRefR.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + ds.toFixed(4) + ')';
-                  lockedDragRefR.info.drawer.style.opacity = dop.toFixed(3);
+                  lockedDragRefR.info.drawer.style.opacity = '1';
+                  lockedDragRefR.info.drawer.style.transform = 'translate3d(' + rPx.toFixed(1) + 'px, 0, 0)';
                   if (lockedDragRefR.info.backdrop && lockedDragRefR.info.backdrop.style) {
                     lockedDragRefR.info.backdrop.style.opacity = '0';
                   }
@@ -1483,9 +1583,7 @@ function installTouchGestures(global, doc) {
 
     var width = drawerDrag.width;
     var progress = 0;
-    var tx = 0;
-    var backdropOpacity = 0;
-    var targetsNow = getPushTargets(drawerDrag.info);
+    var targetsNow = drawerDrag.targets || getPushTargets(drawerDrag.info);
 
     if (drawerDrag.isPush && targetsNow.length > 0) {
       var openProgress = 0;
@@ -1515,24 +1613,16 @@ function installTouchGestures(global, doc) {
         dragXpx = -(openProgress * width);
         drawerDrag.tracker.push(clampedRightClose, nowMs());
       }
-      var drawerScale = 0.97 + 0.03 * openProgress;
-      var drawerOpacity = 0.92 + 0.08 * openProgress;
       drawerDrag.progress = progress;
-      applyPushTargetsTransform(targetsNow, dragXpx);
-      if (drawerDrag.info.kind === 'settings') {
-        syncSettingsDrawerNodesDuringDrag(drawerDrag, openProgress);
-      } else {
-        if (drawerDrag.info.drawer && drawerDrag.info.drawer.style) {
-          drawerDrag.info.drawer.style.transition = 'none';
-          drawerDrag.info.drawer.style.visibility = 'visible';
-          drawerDrag.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + drawerScale.toFixed(4) + ')';
-          drawerDrag.info.drawer.style.opacity = drawerOpacity.toFixed(3);
-        }
-        if (drawerDrag.info.backdrop && drawerDrag.info.backdrop.style) {
-          drawerDrag.info.backdrop.style.opacity = '0';
-        }
-      }
+      scheduleDrawerDragFrame(drawerDrag, {
+        isPush: true,
+        targets: targetsNow,
+        dragXpx: dragXpx,
+        openProgress: openProgress
+      });
     } else {
+      var tx = 0;
+      var backdropOpacity = 0;
       if (drawerDrag.mode === 'open-left') {
         var clampedOpen = Math.max(0, Math.min(width, dx));
         progress = clampedOpen / width;
@@ -1554,12 +1644,11 @@ function installTouchGestures(global, doc) {
       }
 
       drawerDrag.progress = progress;
-      if (drawerDrag.info.drawer && drawerDrag.info.drawer.style) {
-        drawerDrag.info.drawer.style.transform = 'translate3d(' + tx.toFixed(1) + 'px, 0, 0)';
-      }
-      if (drawerDrag.info.backdrop && drawerDrag.info.backdrop.style) {
-        drawerDrag.info.backdrop.style.opacity = backdropOpacity.toFixed(3);
-      }
+      scheduleDrawerDragFrame(drawerDrag, {
+        isPush: false,
+        tx: tx,
+        backdropOpacity: backdropOpacity
+      });
     }
 
     if (!drawerDrag.hapticFired && progress >= DRAWER_COMMIT_PROGRESS) {
@@ -1572,9 +1661,21 @@ function installTouchGestures(global, doc) {
     if (!drawerDrag) return;
     var d = drawerDrag;
     drawerDrag = null;
+    cancelDrawerDragRaf(d);
     clearDrawerDragClasses();
 
     if (!d.locked) return;
+
+    // Only flush + reflow in the rare 1-frame flick case where rAF never painted once.
+    if (!d.hasPaintedFrame && d.pendingFrame) {
+      flushDrawerDragFrame(d);
+      try {
+        var reflowEl = (d.targets && d.targets[0]) || d.info.drawer;
+        if (reflowEl) void reflowEl.offsetWidth;
+      } catch (_) {}
+    } else {
+      d.pendingFrame = null;
+    }
 
     if (d.info.kind === 'settings' && (!d.info.drawer || d.info.drawer.isConnected === false)) {
       var latestSp = findSettingsPartsLocal();
@@ -1592,32 +1693,52 @@ function installTouchGestures(global, doc) {
     }
     var width = d.width;
     var remainingPx = shouldCommit ? (width * (1 - d.progress)) : (width * d.progress);
-    var dur = computeSettleDurationMs(remainingPx, vel);
+    var dur = remainingPx < 1 ? 0 : computeSettleDurationMs(remainingPx, vel);
+    var isOpeningFinal = (d.mode === 'open-left' || d.mode === 'open-right') ? shouldCommit : !shouldCommit;
+    var settleEase = isOpeningFinal ? ENTER_EASE : EMPHASIZED_EASE;
 
     var drawerEl = d.info.drawer;
     var backdropEl = d.info.backdrop;
-    var targets = d.isPush ? getPushTargets(d.info) : [];
+    var targets = d.isPush ? (d.targets || getPushTargets(d.info)) : [];
     var hasPushTargets = targets.length > 0;
-
-    try { if (drawerEl) void drawerEl.offsetWidth; else if (targets[0]) void targets[0].offsetWidth; } catch (_) {}
+    var primaryAnimEl = hasPushTargets ? targets[0] : drawerEl;
+    setSchedulerMotion(true, 'drawer-drag', dur + 120);
 
     if (hasPushTargets) {
-      applyPushTargetsTransition(targets, dur > 0 ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none');
+      applyPushTargetsTransition(targets, dur > 0 ? ('transform ' + dur + 'ms ' + settleEase) : 'none');
       if (drawerEl && drawerEl.style) {
-        drawerEl.style.transition = dur > 0
-          ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE + ', opacity ' + dur + 'ms ' + EMPHASIZED_EASE)
-          : 'none';
+        drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + settleEase) : 'none';
       }
       if (backdropEl && backdropEl.style) {
         backdropEl.style.transition = 'none';
       }
     } else {
       if (drawerEl && drawerEl.style) {
-        drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none';
+        drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + settleEase) : 'none';
       }
       if (backdropEl && backdropEl.style) {
-        backdropEl.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none';
+        backdropEl.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + settleEase) : 'none';
       }
+    }
+
+    function armSettleComplete(callback) {
+      clearDrawerTimers();
+      if (dur <= 0) {
+        callback();
+        return;
+      }
+      if (primaryAnimEl && typeof primaryAnimEl.addEventListener === 'function') {
+        var onEnd = function (ev) {
+          if (ev && ev.target !== primaryAnimEl) return;
+          if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+          callback();
+        };
+        primaryAnimEl.addEventListener('transitionend', onEnd);
+        drawerSettleEndCleanup = function () {
+          try { primaryAnimEl.removeEventListener('transitionend', onEnd); } catch (_) {}
+        };
+      }
+      drawerSettleTimer = setTimeout(callback, dur + 48);
     }
 
     function clickSettingsCloseBackdrop() {
@@ -1652,7 +1773,7 @@ function installTouchGestures(global, doc) {
       function runAction() {
         if (done) return;
         done = true;
-        drawerSettleTimer = 0;
+        clearDrawerTimers();
         try {
           if (drawerEl && drawerEl.style) drawerEl.style.transition = 'none';
           if (backdropEl && backdropEl.style) backdropEl.style.transition = 'none';
@@ -1676,7 +1797,7 @@ function installTouchGestures(global, doc) {
           restoreDrawerInlineStyles(d.info, keepOpenAfter);
         }
       };
-      drawerSettleTimer = setTimeout(runAction, dur + 16);
+      armSettleComplete(runAction);
     }
 
     function scheduleDrawerRevert(keepOpenAfter, revertAction) {
@@ -1684,7 +1805,7 @@ function installTouchGestures(global, doc) {
       function runRevert() {
         if (done) return;
         done = true;
-        drawerSettleTimer = 0;
+        clearDrawerTimers();
         if (typeof revertAction === 'function') {
           try {
             if (drawerEl && drawerEl.style) drawerEl.style.transition = 'none';
@@ -1715,15 +1836,18 @@ function installTouchGestures(global, doc) {
           restoreDrawerInlineStyles(d.info, keepOpenAfter);
         }
       };
-      drawerSettleTimer = setTimeout(runRevert, dur + 16);
+      armSettleComplete(runRevert);
     }
+
+    var closedParallaxLeftPx = computeDrawerParallaxPx('sidebar', 0, width).toFixed(1) + 'px';
+    var closedParallaxRightPx = computeDrawerParallaxPx('side-panel', 0, width).toFixed(1) + 'px';
 
     if (d.mode === 'open-left') {
       if (shouldCommit) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, width);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.transform = 'translate3d(0px, 0, 0)';
             drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
@@ -1750,8 +1874,8 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, 0);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
-            drawerEl.style.opacity = '0.92';
+            drawerEl.style.transform = 'translate3d(' + closedParallaxLeftPx + ', 0, 0)';
+            drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
         } else {
@@ -1768,8 +1892,8 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, 0);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
-            drawerEl.style.opacity = '0.92';
+            drawerEl.style.transform = 'translate3d(' + closedParallaxLeftPx + ', 0, 0)';
+            drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
         } else {
@@ -1789,7 +1913,7 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, width);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.transform = 'translate3d(0px, 0, 0)';
             drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
@@ -1807,7 +1931,7 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, -width);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.transform = 'translate3d(0px, 0, 0)';
             drawerEl.style.opacity = '1';
             drawerEl.style.visibility = 'visible';
           }
@@ -1825,8 +1949,8 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, 0);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
-            drawerEl.style.opacity = '0.92';
+            drawerEl.style.transform = 'translate3d(' + closedParallaxRightPx + ', 0, 0)';
+            drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
         } else {
@@ -1843,8 +1967,8 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, 0);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
-            drawerEl.style.opacity = '0.92';
+            drawerEl.style.transform = 'translate3d(' + closedParallaxRightPx + ', 0, 0)';
+            drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
         } else {
@@ -1856,7 +1980,7 @@ function installTouchGestures(global, doc) {
         if (hasPushTargets) {
           applyPushTargetsTransform(targets, -width);
           if (drawerEl && drawerEl.style) {
-            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.transform = 'translate3d(0px, 0, 0)';
             drawerEl.style.opacity = '1';
           }
           if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
@@ -2035,6 +2159,10 @@ function installTouchGestures(global, doc) {
       locked: false,
       currentDy: 0,
       hapticFired: false,
+      rafId: 0,
+      pendingDy: null,
+      pendingBackdropOpacity: null,
+      hasPaintedFrame: false,
       origTransition: sheet.style.transition || '',
       origTransform: sheet.style.transform || '',
       origBackdropOpacity: '',
@@ -2046,6 +2174,40 @@ function installTouchGestures(global, doc) {
       sheetDrag.origBackdropTransition = sheetDrag.backdrop.style.transition || '';
     }
     sheetDrag.tracker.push(touch.clientY, nowMs());
+  }
+
+  function flushSheetDragFrame(s) {
+    if (!s) return;
+    s.rafId = 0;
+    if (s.pendingDy === null) return;
+    var dyVal = s.pendingDy;
+    var bOp = s.pendingBackdropOpacity;
+    s.pendingDy = null;
+    s.pendingBackdropOpacity = null;
+    s.sheet.style.transform = 'translate3d(0, ' + dyVal.toFixed(1) + 'px, 0)';
+    if (bOp !== null && s.backdrop && !s.backdrop.contains(s.sheet)) {
+      s.backdrop.style.opacity = bOp.toFixed(3);
+    }
+    s.hasPaintedFrame = true;
+  }
+
+  function scheduleSheetDragFrame(s, dyVal, bOp) {
+    s.pendingDy = dyVal;
+    s.pendingBackdropOpacity = bOp;
+    if (typeof global.requestAnimationFrame === 'function') {
+      if (!s.rafId) {
+        var sRef = s;
+        s.rafId = global.requestAnimationFrame(function () {
+          if (sheetDrag !== sRef) {
+            sRef.rafId = 0;
+            return;
+          }
+          flushSheetDragFrame(sRef);
+        });
+      }
+    } else {
+      flushSheetDragFrame(s);
+    }
   }
 
   function onSheetTouchMove(ev) {
@@ -2079,6 +2241,8 @@ function installTouchGestures(global, doc) {
         dy = 0;
         sheetDrag.tracker.reset();
         sheetDrag.tracker.push(touch.clientY, nowMs());
+        setSchedulerMotion(true, 'generic-sheet-drag', 2000);
+        try { sheetDrag.sheet.setAttribute('data-agy-sheet-dragging', '1'); } catch (_) {}
         sheetDrag.sheet.style.transition = 'none';
         if (sheetDrag.backdrop && !sheetDrag.backdrop.contains(sheetDrag.sheet)) {
           sheetDrag.backdrop.style.transition = 'none';
@@ -2100,13 +2264,10 @@ function installTouchGestures(global, doc) {
 
     var effectiveDy = dy < 0 ? rubberBandUp(dy) : dy;
     sheetDrag.currentDy = effectiveDy;
-    sheetDrag.sheet.style.transform = 'translate3d(0, ' + effectiveDy.toFixed(1) + 'px, 0)';
 
     var progress = Math.min(1, Math.max(0, effectiveDy) / sheetDrag.height);
-    if (sheetDrag.backdrop && !sheetDrag.backdrop.contains(sheetDrag.sheet)) {
-      // Scrub dedicated sibling backdrop opacity 1 -> 0.25
-      sheetDrag.backdrop.style.opacity = (1 - progress * 0.75).toFixed(3);
-    }
+    var bOp = (sheetDrag.backdrop && !sheetDrag.backdrop.contains(sheetDrag.sheet)) ? (1 - progress * 0.75) : null;
+    scheduleSheetDragFrame(sheetDrag, effectiveDy, bOp);
 
     var threshold = Math.min(SHEET_COMMIT_PX, sheetDrag.height * SHEET_COMMIT_RATIO);
     if (!sheetDrag.hapticFired && effectiveDy >= threshold) {
@@ -2119,6 +2280,10 @@ function installTouchGestures(global, doc) {
     if (!sheetDrag) return;
     var s = sheetDrag;
     sheetDrag = null;
+    if (s.rafId && typeof global.cancelAnimationFrame === 'function') {
+      try { global.cancelAnimationFrame(s.rafId); } catch (_) {}
+      s.rafId = 0;
+    }
     try {
       if (doc.documentElement && doc.documentElement.classList) {
         doc.documentElement.classList.remove('agy-sheet-dragging');
@@ -2127,6 +2292,14 @@ function installTouchGestures(global, doc) {
 
     if (!s.locked) return;
 
+    if (!s.hasPaintedFrame && s.pendingDy !== null) {
+      flushSheetDragFrame(s);
+      try { void s.sheet.offsetWidth; } catch (_) {}
+    } else {
+      s.pendingDy = null;
+      s.pendingBackdropOpacity = null;
+    }
+
     var velY = s.tracker.velocity(nowMs());
     var shouldDismiss = !isCancel && (
       s.currentDy > SHEET_COMMIT_PX ||
@@ -2134,18 +2307,43 @@ function installTouchGestures(global, doc) {
       (velY > SHEET_COMMIT_VELOCITY && s.currentDy > 20)
     );
 
+    function armSheetSettle(durMs, onDone) {
+      var finished = false;
+      var timer = 0;
+      var onEnd = function (ev) {
+        if (ev && ev.target !== s.sheet) return;
+        if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+        finish();
+      };
+      function finish() {
+        if (finished) return;
+        finished = true;
+        if (timer) { clearTimeout(timer); timer = 0; }
+        try { s.sheet.removeEventListener('transitionend', onEnd); } catch (_) {}
+        try { s.sheet.removeAttribute('data-agy-sheet-dragging'); } catch (_) {}
+        setSchedulerMotion(false, 'generic-sheet-drag');
+        onDone();
+      }
+      if (durMs <= 0) {
+        finish();
+        return;
+      }
+      try { s.sheet.addEventListener('transitionend', onEnd); } catch (_) {}
+      timer = setTimeout(finish, durMs + 48);
+    }
+
     if (shouldDismiss) {
       fireTouchHaptic('light');
       var remaining = Math.max(60, s.height - Math.max(0, s.currentDy));
       var dur = computeSheetExitDurationMs(remaining, velY);
-      try { void s.sheet.offsetWidth; } catch (_) {}
+      setSchedulerMotion(true, 'generic-sheet-drag', dur + 100);
       s.sheet.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + SHEET_EXIT_EASE) : 'none';
       s.sheet.style.transform = 'translate3d(0, 100%, 0)';
       if (s.backdrop && !s.backdrop.contains(s.sheet)) {
         s.backdrop.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + SHEET_EXIT_EASE) : 'none';
         s.backdrop.style.opacity = '0';
       }
-      setTimeout(function () {
+      armSheetSettle(dur, function () {
         dismissGenericSheet(s.sheet, s.backdrop);
         setTimeout(function () {
           try {
@@ -2175,18 +2373,18 @@ function installTouchGestures(global, doc) {
               }
             }
           } catch (_) {}
-        }, 60);
-      }, dur);
+        }, 48);
+      });
     } else {
       var backDur = computeSettleDurationMs(Math.max(80, Math.abs(s.currentDy)), velY);
-      try { void s.sheet.offsetWidth; } catch (_) {}
+      setSchedulerMotion(true, 'generic-sheet-drag', backDur + 100);
       s.sheet.style.transition = backDur > 0 ? ('transform ' + backDur + 'ms ' + SPRING_EASE) : 'none';
       s.sheet.style.transform = 'translate3d(0, 0px, 0)';
       if (s.backdrop && !s.backdrop.contains(s.sheet)) {
-        s.backdrop.style.transition = backDur > 0 ? ('opacity ' + backDur + 'ms ease') : 'none';
+        s.backdrop.style.transition = backDur > 0 ? ('opacity ' + backDur + 'ms ' + SPRING_EASE) : 'none';
         s.backdrop.style.opacity = s.origBackdropOpacity || '1';
       }
-      setTimeout(function () {
+      armSheetSettle(backDur, function () {
         try {
           s.sheet.style.transition = s.origTransition;
           s.sheet.style.transform = s.origTransform;
@@ -2195,7 +2393,7 @@ function installTouchGestures(global, doc) {
             s.backdrop.style.opacity = s.origBackdropOpacity;
           }
         } catch (_) {}
-      }, backDur + 20);
+      });
     }
   }
 

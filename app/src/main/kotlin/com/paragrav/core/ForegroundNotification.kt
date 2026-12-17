@@ -29,6 +29,21 @@ object ForegroundNotification {
     const val CHANNEL_ID = "core_status_channel"
     internal const val LEGACY_CHANNEL_ID = "core_channel"
     internal const val CHANNEL_IMPORTANCE = NotificationManager.IMPORTANCE_DEFAULT
+
+    /**
+     * Intra-group sort key (`"zzzz_core_status"`) that keeps the persistent foreground service
+     * card ordered beneath any Paragrav agent alert notifications when Android auto-groups
+     * notifications, without affecting enqueue acceptance or status bar visibility.
+     *
+     * Note: Do NOT override `Notification.Builder.setWhen(...)` with a backdated/epoch timestamp
+     * (such as `1L`). Android 16/17 `NotificationManagerService` enforces
+     * `NOTIFICATION_MAX_AGE_AT_POST` (14 days) and silently drops stale `when` notifications
+     * before enqueue (`Ignored enqueue for old <when> notification` / `numTooOld++`), removing
+     * the notification from both the status bar and shade. Keeping the default current timestamp
+     * with `setShowWhen(false)` matches Antigravity (`com.agy`) and keeps the status bar icon
+     * visible while hiding the timestamp text.
+     */
+    internal const val LOW_RANK_SORT_KEY = "zzzz_core_status"
     internal const val DEFAULT_APP_NAME = "Paragrav"
     internal const val RUNNING_SUFFIX = "Running"
     private const val REQ_OPEN_APP = 1001
@@ -102,6 +117,22 @@ object ForegroundNotification {
 
     @JvmStatic
     internal fun resolveCurrentContent(): NotificationContent = resolveContent(currentStatus)
+
+    /**
+     * Resolves the notification priority for [build] and pure-JVM regression tests.
+     *
+     * Always returns [Notification.PRIORITY_DEFAULT] (`0`) across all API levels (matching
+     * Antigravity's `pri=0`) so neither pre-O SystemUI nor OEM/listener implementations ever
+     * treat the foreground service notification as ambient or suppress its status bar icon
+     * (as [Notification.PRIORITY_MIN] `-2` can). On API 26+, [CHANNEL_IMPORTANCE]
+     * ([NotificationManager.IMPORTANCE_DEFAULT]) governs status bar visibility and `setPriority`
+     * is only applied pre-O where it is non-deprecated.
+     */
+    @Suppress("DEPRECATION")
+    @JvmStatic
+    @JvmOverloads
+    internal fun resolveNotificationPriority(sdkInt: Int = Build.VERSION.SDK_INT): Int =
+        Notification.PRIORITY_DEFAULT
 
     @JvmStatic
     fun start(service: Service) {
@@ -293,6 +324,7 @@ object ForegroundNotification {
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            .setSortKey(LOW_RANK_SORT_KEY)
             .setLocalOnly(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -303,7 +335,7 @@ object ForegroundNotification {
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            builder.setPriority(Notification.PRIORITY_DEFAULT)
+            builder.setPriority(resolveNotificationPriority())
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

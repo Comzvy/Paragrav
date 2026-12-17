@@ -431,7 +431,7 @@ class AiFailoverTest {
         val health = AiProfileHealth()
         val now = 2_000_000L
         val localHf = makeProfile(
-            "local-huggingface", "Local HF", "custom", "", "openai",
+            "local-huggingface", "Local", "custom", "", "openai",
             true, 0, Collections.singletonList("qwen3-1.7b"), Collections.emptyList()
         )
         val cloudOpenAi = makeProfile(
@@ -453,7 +453,7 @@ class AiFailoverTest {
         assertEq("explicit local-huggingface never includes cloud profile", "local-huggingface", localChain[0].id)
 
         val disabledLocal = makeProfile(
-            "local-huggingface", "Local HF", "custom", "", "openai",
+            "local-huggingface", "Local", "custom", "", "openai",
             false, 0, Collections.singletonList("qwen3-1.7b"), Collections.emptyList()
         )
         val disabledChain = CloudCodeHybridProxy.selectByokCandidateChain(

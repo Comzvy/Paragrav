@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -50,7 +51,7 @@ object LocalLlmManager {
     const val DEFAULT_BATCH_SIZE = 512
     const val DEFAULT_UBATCH_SIZE = 256
     const val LOCAL_PROFILE_ID = "local-huggingface"
-    const val LOCAL_PROFILE_NAME = "Local Hugging Face (llama.cpp)"
+    const val LOCAL_PROFILE_NAME = "Local (llama.cpp)"
 
     private val SERVER_LOCK = Any()
     private val INSTALLING = AtomicBoolean(false)
@@ -90,6 +91,10 @@ object LocalLlmManager {
     @Volatile private var loadedModelId: String = ""
     @Volatile private var loadedBackend: String = ""
     @Volatile private var requestedBackendLoaded: String = ""
+    @Volatile private var loadedDeviceId: String = ""
+    @Volatile private var loadedNpuActive: Boolean = false
+    @Volatile private var loadedNpuName: String = ""
+    @Volatile private var lastFallbackReason: String = ""
     @Volatile private var activePort: Int = LocalModelStore.DEFAULT_PORT
     @Volatile private var effectiveContextSize: Int = 0
     @Volatile private var requestedContextSize: Int = 0
@@ -120,6 +125,18 @@ object LocalLlmManager {
         @JvmField val warning: String = warning ?: ""
         @JvmField val error: String = error ?: ""
     }
+
+    internal data class BackendLaunchPlan(
+        val requestedBackend: String,
+        val effectiveBackend: String,
+        val deviceArg: String,
+        val offloadLayers: Int,
+        val npuActive: Boolean,
+        val npuName: String,
+        val fallbackUsed: Boolean,
+        val fallbackReason: String,
+        val extraEnv: Map<String, String>
+    )
 
     private fun safeLogW(msg: String) {
         try {
@@ -317,13 +334,137 @@ object LocalLlmManager {
         val libDir = File(getPrefixDir(ctx), "lib")
         val vulkan = File(libDir, "libggml-vulkan.so").isFile
         val opencl = File(libDir, "libggml-opencl.so").isFile
+        val probe = LocalAcceleratorDetector.probeRuntimeDevices(ctx)
+        val npu = probe.nativeNpuSupported
         try {
             out.put("cpu", true)
-            out.put("vulkan", vulkan)
-            out.put("opencl", opencl)
+            out.put("vulkan", vulkan || probe.preferredVulkanDevice != null)
+            out.put("opencl", opencl || probe.preferredOpenClDevice != null)
+            out.put("npu", npu)
         } catch (_: Exception) {
         }
         return out
+    }
+
+    @JvmStatic
+    internal fun resolveNpuFallbackBackend(probe: LocalAcceleratorDetector.RuntimeDeviceProbeResult): String {
+        if (probe.preferredVulkanDevice != null || probe.hasVulkanBackendLib) {
+            return "vulkan"
+        }
+        if (probe.preferredOpenClDevice != null || probe.hasOpenClBackendLib) {
+            return "opencl"
+        }
+        return "cpu"
+    }
+
+    /**
+     * Resolves the requested accelerator (`cpu` | `vulkan` | `opencl` | `npu`) into a concrete
+     * launch plan with exact `--device` selection when native NPU/GPU devices exist, or a safe
+     * graceful fallback when the runtime binary does not expose a native NPU backend.
+     */
+    @JvmStatic
+    internal fun resolveBackendLaunchPlan(
+        requestedBackend: String?,
+        hw: LocalAcceleratorDetector.NpuHardwareInfo,
+        probe: LocalAcceleratorDetector.RuntimeDeviceProbeResult
+    ): BackendLaunchPlan {
+        val req = normalizeRuntimeMode(requestedBackend).ifEmpty { LocalModelStore.DEFAULT_BACKEND }
+        val hwName = if (hw.detected && hw.name.isNotBlank()) hw.name else "NPU"
+
+        if (isNpuBackend(req)) {
+            val npuDev = probe.preferredNpuDevice
+            if (npuDev != null) {
+                val extraEnv = LinkedHashMap<String, String>()
+                val lowerId = npuDev.id.lowercase(Locale.US)
+                val lowerDesc = npuDev.description.lowercase(Locale.US)
+                if (lowerId.startsWith("htp") || lowerId.startsWith("hexagon") || lowerId.startsWith("qnn") ||
+                    lowerDesc.contains("hexagon") || lowerDesc.contains("qnn")
+                ) {
+                    extraEnv["GGML_HEXAGON_NPU"] = "1"
+                    val dspDirs = listOf("/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/system/lib/rfsa/adsp")
+                        .filter { path ->
+                            try {
+                                File(path).isDirectory
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        }
+                    if (dspDirs.isNotEmpty()) {
+                        extraEnv["ADSP_LIBRARY_PATH"] = dspDirs.joinToString(";")
+                    }
+                } else {
+                    extraEnv["GGML_NNAPI_ENABLE"] = "1"
+                    extraEnv["ANDROID_NNAPI_PREFER_NPU"] = "1"
+                }
+                return BackendLaunchPlan(
+                    requestedBackend = "npu",
+                    effectiveBackend = "npu",
+                    deviceArg = npuDev.id,
+                    offloadLayers = 99,
+                    npuActive = true,
+                    npuName = if (hw.detected) hwName else npuDev.description.ifBlank { npuDev.id },
+                    fallbackUsed = false,
+                    fallbackReason = "",
+                    extraEnv = extraEnv
+                )
+            }
+
+            val fallback = resolveNpuFallbackBackend(probe)
+            val fallbackDevice = when (fallback) {
+                "vulkan" -> probe.preferredVulkanDevice?.id ?: ""
+                "opencl" -> probe.preferredOpenClDevice?.id ?: ""
+                else -> ""
+            }
+            val fallbackLabel = fallback.uppercase(Locale.US)
+            val reason = if (hw.detected) {
+                val missingKind = if (hw.kind == "tpu" || hw.kind == "nnapi") "${hwName}/NNAPI" else hwName
+                "NPU ($hwName) requested; runtime binary has no native $missingKind backend -> falling back to $fallbackLabel"
+            } else {
+                "NPU requested; no NPU hardware or native NPU runtime backend detected -> falling back to $fallbackLabel"
+            }
+            return BackendLaunchPlan(
+                requestedBackend = "npu",
+                effectiveBackend = fallback,
+                deviceArg = fallbackDevice,
+                offloadLayers = if (isGpuBackend(fallback)) 99 else 0,
+                npuActive = false,
+                npuName = hwName,
+                fallbackUsed = true,
+                fallbackReason = reason,
+                extraEnv = emptyMap()
+            )
+        }
+
+        if (isGpuBackend(req)) {
+            val gpuDev = when (req) {
+                "vulkan" -> probe.preferredVulkanDevice?.id ?: ""
+                "opencl" -> probe.preferredOpenClDevice?.id ?: ""
+                else -> ""
+            }
+            return BackendLaunchPlan(
+                requestedBackend = req,
+                effectiveBackend = req,
+                deviceArg = gpuDev,
+                offloadLayers = 99,
+                npuActive = false,
+                npuName = hwName,
+                fallbackUsed = false,
+                fallbackReason = "",
+                extraEnv = emptyMap()
+            )
+        }
+
+        return BackendLaunchPlan(
+            requestedBackend = "cpu",
+            effectiveBackend = "cpu",
+            deviceArg = "",
+            offloadLayers = 0,
+            npuActive = false,
+            npuName = hwName,
+            fallbackUsed = false,
+            fallbackReason = "",
+            extraEnv = emptyMap()
+        )
     }
 
     @JvmStatic
@@ -399,8 +540,34 @@ object LocalLlmManager {
         backend: String?,
         reasoningBudget: Int
     ): List<String> {
+        return buildServerCommand(
+            binaryPath, port, modelPath, modelId,
+            contextSize, threads, kvCacheQuant, backend, reasoningBudget, null
+        )
+    }
+
+    /**
+     * Builds the canonical `llama-server` argv list with optional explicit `--device` offload target
+     * for NPU (Hexagon/QNN/NNAPI/TPU) or GPU backends.
+     */
+    @JvmStatic
+    fun buildServerCommand(
+        binaryPath: String,
+        port: Int,
+        modelPath: String,
+        modelId: String,
+        contextSize: Int,
+        threads: Int,
+        kvCacheQuant: String,
+        backend: String?,
+        reasoningBudget: Int,
+        deviceId: String?
+    ): List<String> {
         val clampedBudget = clampReasoningBudget(reasoningBudget)
-        val cmd = ArrayList<String>(34)
+        val cleanDevice = deviceId?.trim().orEmpty()
+        val hasSafeDevice = LocalAcceleratorDetector.isSafeDeviceId(cleanDevice)
+        val offload = isGpuBackend(backend) || (isNpuBackend(backend) && hasSafeDevice)
+        val cmd = ArrayList<String>(36)
         cmd.add(binaryPath)
         cmd.add("--host")
         cmd.add("127.0.0.1")
@@ -431,8 +598,12 @@ object LocalLlmManager {
         cmd.add(kvCacheQuant)
         cmd.add("--flash-attn")
         cmd.add("auto")
+        if (hasSafeDevice && offload) {
+            cmd.add("--device")
+            cmd.add(cleanDevice)
+        }
         cmd.add("-ngl")
-        cmd.add(if (isGpuBackend(backend)) "99" else "0")
+        cmd.add(if (offload) "99" else "0")
         cmd.add("--reasoning-budget")
         cmd.add(clampedBudget.toString())
         return cmd
@@ -537,7 +708,7 @@ object LocalLlmManager {
 
     /**
      * Checks whether a running server's backend satisfies `requestedBackend`,
-     * accounting for a previous GPU->CPU fallback so requests do not loop restarting.
+     * accounting for a previous GPU->CPU or NPU->GPU/CPU fallback so requests do not loop restarting.
      */
     @JvmStatic
     internal fun isBackendCompatibleWithRunning(
@@ -554,7 +725,15 @@ object LocalLlmManager {
         if (req == loaded) {
             return true
         }
-        return prevReq.isNotEmpty() && req == prevReq && "cpu" == loaded
+        if (prevReq.isNotEmpty() && req == prevReq) {
+            if ("cpu" == loaded) {
+                return true
+            }
+            if ("npu" == req && ("vulkan" == loaded || "opencl" == loaded)) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -625,12 +804,19 @@ object LocalLlmManager {
         return "vulkan" == b || "opencl" == b
     }
 
+    private fun isNpuBackend(backend: String?): Boolean {
+        if (backend == null) {
+            return false
+        }
+        return "npu" == backend.trim().lowercase(Locale.US)
+    }
+
     private fun normalizeRuntimeMode(runtimeMode: String?): String {
         return runtimeMode?.trim()?.lowercase(Locale.US) ?: ""
     }
 
     private fun isSupportedRuntimeMode(mode: String?): Boolean {
-        return "cpu" == mode || "vulkan" == mode || "opencl" == mode
+        return "cpu" == mode || "vulkan" == mode || "opencl" == mode || "npu" == mode
     }
 
     private fun clampContextSize(ctxSize: Int): Int {
@@ -649,6 +835,10 @@ object LocalLlmManager {
                 loadedModelId = ""
                 loadedBackend = ""
                 requestedBackendLoaded = ""
+                loadedDeviceId = ""
+                loadedNpuActive = false
+                loadedNpuName = ""
+                lastFallbackReason = ""
                 effectiveContextSize = 0
                 requestedContextSize = 0
                 loadedThreads = 0
@@ -661,6 +851,10 @@ object LocalLlmManager {
             server.put("loadedModelId", loadedModelId)
             server.put("loadedBackend", loadedBackend)
             server.put("requestedBackend", requestedBackendLoaded)
+            server.put("activeDevice", loadedDeviceId)
+            server.put("npuActive", loadedNpuActive)
+            server.put("npuName", loadedNpuName)
+            server.put("fallbackReason", lastFallbackReason)
             server.put("effectiveContextSize", effectiveContextSize)
             server.put("reasoningBudget", loadedReasoningBudget)
             server.put("inFlightRequests", maxOf(0, IN_FLIGHT_REQUESTS.get()))
@@ -719,11 +913,21 @@ object LocalLlmManager {
             val res = LocalModelStore.readDeviceResources(ctx)
             val cfg = LocalModelStore.loadConfig(ctx)
             val downloaded = LocalModelStore.getDownloadedModels(ctx)
+            val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+            val probe = LocalAcceleratorDetector.probeRuntimeDevices(ctx)
+            val fallbackBackend = resolveNpuFallbackBackend(probe)
+            val backendsObj = JSONObject()
+            backendsObj.put("cpu", true)
+            backendsObj.put("vulkan", probe.hasVulkanBackendLib || probe.preferredVulkanDevice != null)
+            backendsObj.put("opencl", probe.hasOpenClBackendLib || probe.preferredOpenClDevice != null)
+            backendsObj.put("npu", probe.nativeNpuSupported)
+
             val runtime = JSONObject()
             runtime.put("installed", isRuntimeInstalled(ctx))
             runtime.put("installing", INSTALLING.get())
             runtime.put("binaryPath", getLlamaServerBinary(ctx).absolutePath)
-            runtime.put("backends", getAvailableBackends(ctx))
+            runtime.put("backends", backendsObj)
+            runtime.put("npu", LocalAcceleratorDetector.buildRuntimeNpuJson(npuHw, probe, fallbackBackend))
 
             val recentLog = readRecentLogTail(ctx, RECENT_LOG_TAIL_BYTES)
             var activeLinkerErr = if ("error" == serverState) extractLinkerError(lastError) else ""
@@ -737,6 +941,9 @@ object LocalLlmManager {
             runtime.put("needsRepair", activeLinkerErr.isNotEmpty())
 
             val serverObj = getStatusJsonObject()
+            if (serverObj.optString("npuName", "").isEmpty() && npuHw.name.isNotEmpty()) {
+                serverObj.put("npuName", npuHw.name)
+            }
             serverObj.put("recentLog", recentLog)
 
             state.put("ok", true)
@@ -854,6 +1061,18 @@ object LocalLlmManager {
     }
 
     @JvmStatic
+    internal fun persistInstalledBackend(filesDir: File, backend: String?, totalRamMb: Long): Boolean {
+        val norm = backend?.trim()?.lowercase(Locale.US) ?: return false
+        if (!LocalModelStore.isValidBackend(norm)) {
+            return false
+        }
+        val patch = JSONObject()
+        patch.put("backend", norm)
+        LocalModelStore.updateSettings(filesDir, patch, totalRamMb)
+        return true
+    }
+
+    @JvmStatic
     fun installRuntimeAsync(ctx: Context, backend: String?, emitter: EventEmitter?) {
         if (!INSTALLING.compareAndSet(false, true)) {
             emitEvent(emitter, "install_error", "Runtime installation is already in progress.")
@@ -868,6 +1087,21 @@ object LocalLlmManager {
                     stopServer()
                 }
                 runPkgRuntimeInstall(ctx, normBackend, emitter, 0L)
+                if (LocalModelStore.isValidBackend(normBackend)) {
+                    val res = LocalModelStore.readDeviceResources(ctx)
+                    persistInstalledBackend(ctx.filesDir, normBackend, res.totalRamMb)
+                }
+                LocalAcceleratorDetector.invalidateCache()
+                if (isNpuBackend(normBackend)) {
+                    val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+                    val probe = LocalAcceleratorDetector.probeRuntimeDevices(ctx, forceRefresh = true)
+                    val fb = resolveNpuFallbackBackend(probe)
+                    emitEvent(
+                        emitter,
+                        "install_log",
+                        LocalAcceleratorDetector.buildNpuStatusMessage(npuHw, probe, fb)
+                    )
+                }
                 if ("error" == serverState && extractLinkerError(lastError).isNotEmpty()) {
                     lastError = ""
                     serverState = "stopped"
@@ -1021,6 +1255,11 @@ object LocalLlmManager {
                 ctxMatches &&
                 paramsMatch
             ) {
+                if (targetBackend == loadedBackend && requestedBackendLoaded != targetBackend) {
+                    requestedBackendLoaded = targetBackend
+                    loadedNpuActive = isNpuBackend(loadedBackend)
+                    lastFallbackReason = ""
+                }
                 lastActivityMs = System.currentTimeMillis()
                 result.put("ok", true)
                 result.put("alreadyRunning", true)
@@ -1208,6 +1447,11 @@ object LocalLlmManager {
                         port, activePort, ctxMatches, launchParamsMatch, inFlight, healthOk, reuseMatchingLoadedModel
                     )
                 ) {
+                    if (!reuseMatchingLoadedModel && requestedBackend == loadedBackend && requestedBackendLoaded != requestedBackend) {
+                        requestedBackendLoaded = requestedBackend
+                        loadedNpuActive = isNpuBackend(loadedBackend)
+                        lastFallbackReason = ""
+                    }
                     lastActivityMs = System.currentTimeMillis()
                     result.put("ok", true)
                     result.put("alreadyRunning", true)
@@ -1269,11 +1513,27 @@ object LocalLlmManager {
                 lastError = ""
                 activePort = port
 
+                val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+                val deviceProbe = LocalAcceleratorDetector.probeRuntimeDevices(ctx, forceRefresh = true)
+                val launchPlan = resolveBackendLaunchPlan(requestedBackend, npuHw, deviceProbe)
+                var usedBackend = launchPlan.effectiveBackend
+                var usedDeviceId = launchPlan.deviceArg
+                var usedNpuActive = launchPlan.npuActive
+                var usedFallbackReason = launchPlan.fallbackReason
+
+                if (launchPlan.fallbackUsed && launchPlan.fallbackReason.isNotEmpty()) {
+                    safeLogW(launchPlan.fallbackReason)
+                    appendDiagnosticLog(ctx, launchPlan.fallbackReason)
+                } else if (launchPlan.npuActive) {
+                    val npuMsg = "Starting llama-server on NPU (${launchPlan.npuName}) using device=${launchPlan.deviceArg}"
+                    safeLogI(npuMsg)
+                    appendDiagnosticLog(ctx, npuMsg)
+                }
+
                 var started = launchAndWaitHealthyLocked(
                     ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                    requestedBackend, reasoningBudget, timeoutMs
+                    usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv
                 )
-                var usedBackend = requestedBackend
 
                 if (!started && extractLinkerError(lastError).isNotEmpty()) {
                     val originalLinkerErr = extractLinkerError(lastError)
@@ -1281,29 +1541,60 @@ object LocalLlmManager {
                         try {
                             safeLogW("Detected llama-server linker failure; attempting automatic pkg runtime repair...")
                             stopServerLocked()
-                            runPkgRuntimeInstall(ctx, requestedBackend, null, 120_000L)
+                            runPkgRuntimeInstall(ctx, usedBackend, null, 120_000L)
+                            LocalAcceleratorDetector.invalidateCache()
                             lastError = ""
                             started = launchAndWaitHealthyLocked(
                                 ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                                requestedBackend, reasoningBudget, timeoutMs
+                                usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv
                             )
                         } catch (repairErr: Exception) {
                             safeLogW("Automatic llama-server runtime repair failed: ${repairErr.message}")
                             lastError = "llama-server missing shared library ($originalLinkerErr). " +
-                                "Connect to the internet and tap Repair / Update Runtime in Local HF."
+                                "Connect to the internet and tap Repair / Update Runtime in Local."
                         } finally {
                             INSTALLING.set(false)
                         }
                     }
                 }
 
-                if (!started && extractLinkerError(lastError).isEmpty() && isGpuBackend(requestedBackend)) {
-                    safeLogW("llama-server failed to start with backend=$requestedBackend, falling back to cpu")
+                if (!started && extractLinkerError(lastError).isEmpty() && isNpuBackend(usedBackend)) {
+                    val secondaryBackend = resolveNpuFallbackBackend(deviceProbe)
+                    val secondaryDevice = when (secondaryBackend) {
+                        "vulkan" -> deviceProbe.preferredVulkanDevice?.id ?: ""
+                        "opencl" -> deviceProbe.preferredOpenClDevice?.id ?: ""
+                        else -> ""
+                    }
+                    val npuFailMsg = "NPU (${launchPlan.npuName}) failed to start on ${usedDeviceId.ifEmpty { "npu" }} -> falling back to ${secondaryBackend.uppercase(Locale.US)}"
+                    safeLogW(npuFailMsg)
+                    appendDiagnosticLog(ctx, npuFailMsg)
                     stopServerLocked()
-                    usedBackend = "cpu"
+                    usedBackend = secondaryBackend
+                    usedDeviceId = secondaryDevice
+                    usedNpuActive = false
+                    usedFallbackReason = npuFailMsg
                     started = launchAndWaitHealthyLocked(
                         ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                        "cpu", reasoningBudget, timeoutMs
+                        usedBackend, reasoningBudget, timeoutMs, usedDeviceId, emptyMap()
+                    )
+                }
+
+                if (!started && extractLinkerError(lastError).isEmpty() && isGpuBackend(usedBackend)) {
+                    val gpuFailMsg = if (isNpuBackend(requestedBackend)) {
+                        "NPU (${launchPlan.npuName}) fallback to ${usedBackend.uppercase(Locale.US)} failed -> falling back to CPU"
+                    } else {
+                        "${usedBackend.uppercase(Locale.US)} backend failed to start -> falling back to CPU"
+                    }
+                    safeLogW(gpuFailMsg)
+                    appendDiagnosticLog(ctx, gpuFailMsg)
+                    stopServerLocked()
+                    usedBackend = "cpu"
+                    usedDeviceId = ""
+                    usedNpuActive = false
+                    usedFallbackReason = gpuFailMsg
+                    started = launchAndWaitHealthyLocked(
+                        ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
+                        "cpu", reasoningBudget, timeoutMs, "", emptyMap()
                     )
                 }
 
@@ -1321,6 +1612,10 @@ object LocalLlmManager {
                 loadedModelId = targetId
                 loadedBackend = usedBackend
                 requestedBackendLoaded = requestedBackend
+                loadedDeviceId = usedDeviceId
+                loadedNpuActive = usedNpuActive
+                loadedNpuName = launchPlan.npuName
+                lastFallbackReason = usedFallbackReason
                 loadedThreads = threads
                 loadedKvQuant = kvQuant
                 loadedReasoningBudget = reasoningBudget
@@ -1341,14 +1636,22 @@ object LocalLlmManager {
 
                 result.put("ok", true)
                 result.put("modelId", targetId)
+                result.put("requestedBackend", requestedBackend)
                 result.put("backend", usedBackend)
+                result.put("activeDevice", usedDeviceId)
+                result.put("npuActive", usedNpuActive)
+                result.put("npuName", launchPlan.npuName)
+                result.put("fallbackUsed", usedBackend != requestedBackend)
+                if (usedFallbackReason.isNotEmpty()) {
+                    result.put("fallbackReason", usedFallbackReason)
+                }
                 result.put("port", port)
                 result.put("effectiveContextSize", effectiveContextSize)
                 result.put("contextClamped", preflight.clamped)
                 if (lastPreflightWarning.isNotEmpty()) {
                     result.put("warning", lastPreflightWarning)
                 }
-                result.put("fallbackToCpu", isGpuBackend(requestedBackend) && "cpu" == usedBackend)
+                result.put("fallbackToCpu", (isGpuBackend(requestedBackend) || isNpuBackend(requestedBackend)) && "cpu" == usedBackend)
                 result.put("status", getStatusJsonObject())
                 return result
             } catch (e: Exception) {
@@ -1364,6 +1667,19 @@ object LocalLlmManager {
         }
     }
 
+    private fun appendDiagnosticLog(ctx: Context, message: String) {
+        if (message.isBlank()) return
+        try {
+            val logFile = getLogFile(ctx)
+            rotateLogIfNeeded(logFile)
+            FileOutputStream(logFile, true).use { fos ->
+                fos.write(("[LocalLlmManager] $message\n").toByteArray(StandardCharsets.UTF_8))
+                fos.flush()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     @Throws(IOException::class)
     private fun launchAndWaitHealthyLocked(
         ctx: Context,
@@ -1375,7 +1691,9 @@ object LocalLlmManager {
         kvQuant: String,
         backend: String,
         reasoningBudget: Int,
-        timeoutMs: Int
+        timeoutMs: Int,
+        deviceId: String = "",
+        extraEnv: Map<String, String> = emptyMap()
     ): Boolean {
         val prefixDir = getPrefixDir(ctx)
         val binary = getLlamaServerBinary(ctx)
@@ -1388,7 +1706,8 @@ object LocalLlmManager {
             threads,
             kvQuant,
             backend,
-            reasoningBudget
+            reasoningBudget,
+            deviceId
         )
 
         val logFile = getLogFile(ctx)
@@ -1400,6 +1719,9 @@ object LocalLlmManager {
         env["HOME"] = ctx.filesDir.absolutePath
         env["PREFIX"] = prefixDir.absolutePath
         env["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+        for ((k, v) in extraEnv) {
+            env[k] = v
+        }
         pb.directory(ctx.filesDir)
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
@@ -1524,6 +1846,10 @@ object LocalLlmManager {
         loadedModelId = ""
         loadedBackend = ""
         requestedBackendLoaded = ""
+        loadedDeviceId = ""
+        loadedNpuActive = false
+        loadedNpuName = ""
+        lastFallbackReason = ""
         effectiveContextSize = 0
         requestedContextSize = 0
         loadedThreads = 0

@@ -1662,14 +1662,14 @@ class HybridProxyTest {
             try {
                 val staleRawProfile = JSONObject()
                     .put("id", "local-huggingface")
-                    .put("name", "Local HF")
+                    .put("name", "Local")
                     .put("providerId", "custom")
                     .put("baseUrl", "http://127.0.0.1:$port/v1")
                     .put("wireProtocol", "openai")
                     .put("enabled", true)
                     .put("models", JSONArray().put(JSONObject().put("modelId", "qwen3-1.7b").put("enabled", true).put("maxTokens", 16384L)))
                 val staleSpec = AiProfileStore.ProfileSpec(
-                    "local-huggingface", "Local HF", "custom", "",
+                    "local-huggingface", "Local", "custom", "",
                     "http://127.0.0.1:$port/v1", "openai", true, 0, false,
                     Collections.singletonList("qwen3-1.7b"),
                     Collections.singletonList("qwen3-1.7b"),
@@ -1785,7 +1785,7 @@ class HybridProxyTest {
     private fun testPureByokCatalogFloorAndCapabilitiesSyncGuard() {
         val rawProf = JSONObject()
             .put("id", "local-huggingface")
-            .put("name", "Local HF")
+            .put("name", "Local")
             .put("providerId", "custom")
             .put("baseUrl", "http://127.0.0.1:45272/v1")
             .put("wireProtocol", "openai")
@@ -1798,7 +1798,7 @@ class HybridProxyTest {
                 )
             )
         val spec = AiProfileStore.ProfileSpec(
-            "local-huggingface", "Local HF", "custom", "",
+            "local-huggingface", "Local", "custom", "",
             "http://127.0.0.1:45272/v1", "openai", true, 0, false,
             Collections.singletonList("qwen3-1.7b"),
             Collections.singletonList("qwen3-1.7b"),

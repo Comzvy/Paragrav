@@ -22,6 +22,12 @@ var _gemSettingsGhostEl = null;
 var _gemPendingSettingsGhost = null;
 var _gemSuppressSettingsGhostUntil = 0;
 var _gemRightAnimTimer = 0;
+var _gemRightAnimCleanup = null;
+var _gemLeftAnimTimer = 0;
+var _gemLeftAnimCleanup = null;
+var _gemSettingsAnimTimer = 0;
+var _gemSettingsAnimCleanup = null;
+var _gemLastLeftOpen = false;
 var _gemLastRightOpen = false;
 var _gemLastSettingsDrawerOpen = false;
 
@@ -35,6 +41,7 @@ var SIDEBAR_CLASSES = {
   SETTINGS_DRAWER: 'agy-gem-settings-drawer',
   SETTINGS_DRAWER_OPEN: 'agy-gem-settings-drawer-open',
   SETTINGS_DRAWER_PUSHING: 'agy-gem-settings-drawer-pushing',
+  SETTINGS_DRAWER_ANIMATING: 'agy-gem-settings-drawer-animating',
   SETTINGS_DRAWER_CLOSING: 'agy-gem-settings-drawer-closing',
   SETTINGS_GHOST: 'agy-gem-settings-ghost',
   RIGHT_HOST: 'agy-gem-right-host',
@@ -77,6 +84,7 @@ function getGeminiClassesSafe() {
     COMPOSER_HAS_TEXT: 'agy-gem-composer-has-text',
     DRAWER_OPEN: 'agy-gem-drawer-open',
     DRAWER_PUSHING: 'agy-gem-drawer-pushing',
+    DRAWER_ANIMATING: 'agy-gem-drawer-animating',
     SETTINGS_OPEN: 'agy-gem-settings-open',
     SETTINGS_CARD: 'agy-gem-settings-card',
     POPOVER_CARD: 'agy-gem-popover-card',
@@ -510,7 +518,7 @@ function mountSettingsCloseGhost(doc, shell, modalContainer, ghostInfo) {
     _gemSettingsGhostTimer = setTimeout(function () {
       _gemSettingsGhostTimer = 0;
       clearSettingsCloseGhost(doc);
-    }, 380);
+    }, 260);
   } catch (_) {
     clearSettingsCloseGhost(doc);
   }
@@ -562,25 +570,243 @@ function findRightSidebarParts(doc) {
   };
 }
 
-function armRightCloseAnimation(doc, host) {
-  if (!doc || !isPortraitSidebarViewport()) return;
+function setSchedulerMotion(active, key, maxMs) {
+  try {
+    if (typeof window !== 'undefined' &&
+        window.__agDomScheduler &&
+        typeof window.__agDomScheduler.setMotionActive === 'function') {
+      window.__agDomScheduler.setMotionActive(active, key, maxMs);
+    }
+  } catch (_) {}
+}
+
+function clearLeftDrawerAnimating(doc) {
+  if (_gemLeftAnimTimer) {
+    clearTimeout(_gemLeftAnimTimer);
+    _gemLeftAnimTimer = 0;
+  }
+  if (_gemLeftAnimCleanup) {
+    var clean = _gemLeftAnimCleanup;
+    _gemLeftAnimCleanup = null;
+    try { clean(); } catch (_) {}
+  }
+  var animCls = getGeminiClassesSafe().DRAWER_ANIMATING || 'agy-gem-drawer-animating';
+  try {
+    if (doc && doc.body) gemToggleClass(doc.body, animCls, false);
+    var shell = doc ? doc.querySelector('.agy-shell') : null;
+    if (shell) gemToggleClass(shell, animCls, false);
+  } catch (_) {}
+  setSchedulerMotion(false, 'left-drawer');
+}
+
+function armLeftDrawerAnimating(doc, fallbackMs, pauseScheduler, onSettled) {
+  if (!doc) return;
+  if (_gemLeftAnimTimer) {
+    clearTimeout(_gemLeftAnimTimer);
+    _gemLeftAnimTimer = 0;
+  }
+  if (_gemLeftAnimCleanup) {
+    var prevClean = _gemLeftAnimCleanup;
+    _gemLeftAnimCleanup = null;
+    try { prevClean(); } catch (_) {}
+  }
+  var animCls = getGeminiClassesSafe().DRAWER_ANIMATING || 'agy-gem-drawer-animating';
+  var shell = null;
+  var sheet = null;
+  try {
+    shell = doc.querySelector('.agy-shell');
+    sheet = (shell && shell.querySelector('.agy-sheet')) || doc.querySelector('.agy-sheet');
+  } catch (_) {}
+  if (shell) gemToggleClass(shell, animCls, true);
+  if (doc.body) gemToggleClass(doc.body, animCls, true);
+
+  var ms = typeof fallbackMs === 'number' && fallbackMs > 0 ? fallbackMs : 320;
+  if (pauseScheduler) {
+    setSchedulerMotion(true, 'left-drawer', ms);
+  }
+
+  var finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    clearLeftDrawerAnimating(doc);
+    if (typeof onSettled === 'function') {
+      try { onSettled(); } catch (_) {}
+    }
+  }
+
+  if (sheet && typeof sheet.addEventListener === 'function' && pauseScheduler) {
+    var onEnd = function (ev) {
+      if (ev && ev.target !== sheet) return;
+      if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+      finish();
+    };
+    sheet.addEventListener('transitionend', onEnd);
+    _gemLeftAnimCleanup = function () {
+      try { sheet.removeEventListener('transitionend', onEnd); } catch (_) {}
+    };
+  }
+  _gemLeftAnimTimer = setTimeout(finish, ms);
+}
+
+function clearSettingsDrawerAnimating(doc) {
+  if (_gemSettingsAnimTimer) {
+    clearTimeout(_gemSettingsAnimTimer);
+    _gemSettingsAnimTimer = 0;
+  }
+  if (_gemSettingsAnimCleanup) {
+    var clean = _gemSettingsAnimCleanup;
+    _gemSettingsAnimCleanup = null;
+    try { clean(); } catch (_) {}
+  }
+  try {
+    if (doc && doc.body) gemToggleClass(doc.body, SIDEBAR_CLASSES.SETTINGS_DRAWER_ANIMATING, false);
+    var shells = doc ? doc.querySelectorAll('.' + SIDEBAR_CLASSES.SETTINGS_DRAWER_ANIMATING) : [];
+    for (var i = 0; i < shells.length; i++) {
+      gemToggleClass(shells[i], SIDEBAR_CLASSES.SETTINGS_DRAWER_ANIMATING, false);
+    }
+  } catch (_) {}
+  setSchedulerMotion(false, 'settings-drawer');
+}
+
+function armSettingsDrawerAnimating(doc, shell, pane, fallbackMs, pauseScheduler) {
+  if (!doc) return;
+  if (_gemSettingsAnimTimer) {
+    clearTimeout(_gemSettingsAnimTimer);
+    _gemSettingsAnimTimer = 0;
+  }
+  if (_gemSettingsAnimCleanup) {
+    var prevClean = _gemSettingsAnimCleanup;
+    _gemSettingsAnimCleanup = null;
+    try { prevClean(); } catch (_) {}
+  }
+  if (shell) gemToggleClass(shell, SIDEBAR_CLASSES.SETTINGS_DRAWER_ANIMATING, true);
+  if (doc.body) gemToggleClass(doc.body, SIDEBAR_CLASSES.SETTINGS_DRAWER_ANIMATING, true);
+  var ms = typeof fallbackMs === 'number' && fallbackMs > 0 ? fallbackMs : 320;
+  if (pauseScheduler) {
+    setSchedulerMotion(true, 'settings-drawer', ms);
+  }
+  var finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    clearSettingsDrawerAnimating(doc);
+  }
+  if (pane && typeof pane.addEventListener === 'function' && pauseScheduler) {
+    var onEnd = function (ev) {
+      if (ev && ev.target !== pane) return;
+      if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+      finish();
+    };
+    pane.addEventListener('transitionend', onEnd);
+    _gemSettingsAnimCleanup = function () {
+      try { pane.removeEventListener('transitionend', onEnd); } catch (_) {}
+    };
+  }
+  _gemSettingsAnimTimer = setTimeout(finish, ms);
+}
+
+function clearRightCloseAnimation(doc, host) {
   if (_gemRightAnimTimer) {
     clearTimeout(_gemRightAnimTimer);
     _gemRightAnimTimer = 0;
   }
+  if (_gemRightAnimCleanup) {
+    var clean = _gemRightAnimCleanup;
+    _gemRightAnimCleanup = null;
+    try { clean(); } catch (_) {}
+  }
+  try {
+    if (host) gemToggleClass(host, SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
+    if (doc && doc.body) gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
+    var leftovers = doc ? doc.querySelectorAll('.' + SIDEBAR_CLASSES.RIGHT_ANIMATING) : [];
+    for (var i = 0; i < leftovers.length; i++) {
+      gemToggleClass(leftovers[i], SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
+    }
+  } catch (_) {}
+  setSchedulerMotion(false, 'right-drawer');
+}
+
+function armRightCloseAnimation(doc, host, fallbackMs, pauseScheduler) {
+  if (!doc) return;
+  if (_gemRightAnimTimer) {
+    clearTimeout(_gemRightAnimTimer);
+    _gemRightAnimTimer = 0;
+  }
+  if (_gemRightAnimCleanup) {
+    var prevClean = _gemRightAnimCleanup;
+    _gemRightAnimCleanup = null;
+    try { prevClean(); } catch (_) {}
+  }
   if (host) gemToggleClass(host, SIDEBAR_CLASSES.RIGHT_ANIMATING, true);
   if (doc.body) gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_ANIMATING, true);
-  _gemRightAnimTimer = setTimeout(function () {
-    _gemRightAnimTimer = 0;
+  var ms = typeof fallbackMs === 'number' && fallbackMs > 0 ? fallbackMs : 300;
+  if (pauseScheduler) {
+    setSchedulerMotion(true, 'right-drawer', ms);
+  }
+  var finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    clearRightCloseAnimation(doc, host);
+  }
+  var mainEl = null;
+  try {
+    mainEl = host && host.querySelector ? host.querySelector('.' + SIDEBAR_CLASSES.RIGHT_MAIN) : null;
+  } catch (_) {}
+  if (mainEl && typeof mainEl.addEventListener === 'function' && pauseScheduler) {
+    var onEnd = function (ev) {
+      if (ev && ev.target !== mainEl) return;
+      if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+      finish();
+    };
+    mainEl.addEventListener('transitionend', onEnd);
+    _gemRightAnimCleanup = function () {
+      try { mainEl.removeEventListener('transitionend', onEnd); } catch (_) {}
+    };
+  }
+  _gemRightAnimTimer = setTimeout(finish, ms);
+}
+
+function syncLeftDrawerFast(doc) {
+  if (!doc || !doc.body) return false;
+  var classes = getGeminiClassesSafe();
+  if (doc.body.classList && doc.body.classList.contains(classes.DRAWER_PUSHING)) {
+    return false;
+  }
+  var drawerOpen = isSidebarDrawerOpen(doc);
+  var shell = null;
+  try {
+    shell = doc.querySelector('.agy-shell');
+  } catch (_) {}
+  var prevOpen = Boolean(
+    (shell && shell.classList && shell.classList.contains(classes.DRAWER_OPEN)) ||
+    (doc.body.classList && doc.body.classList.contains(classes.DRAWER_OPEN))
+  );
+  if (drawerOpen === prevOpen && drawerOpen === _gemLastLeftOpen) {
+    return false;
+  }
+  _gemLastLeftOpen = drawerOpen;
+  if (!gemPrefersReducedMotion()) {
+    armLeftDrawerAnimating(doc, drawerOpen ? 320 : 270, true, function () {
+      syncGeminiDomState(doc);
+    });
+  }
+  gemToggleClass(doc.body, classes.DRAWER_OPEN, drawerOpen);
+  if (shell) {
+    gemToggleClass(shell, classes.DRAWER_OPEN, drawerOpen);
+  }
+  if (!drawerOpen) {
     try {
-      if (host) gemToggleClass(host, SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
-      if (doc.body) gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
-      var leftovers = doc.querySelectorAll('.' + SIDEBAR_CLASSES.RIGHT_ANIMATING);
-      for (var i = 0; i < leftovers.length; i++) {
-        gemToggleClass(leftovers[i], SIDEBAR_CLASSES.RIGHT_ANIMATING, false);
+      var sbBackdrop = doc.querySelector('[data-testid="sidebar-popover-backdrop"]');
+      var sbDrawer = sbBackdrop && sbBackdrop.nextElementSibling;
+      if (sbDrawer && typeof sbDrawer.removeAttribute === 'function') {
+        sbDrawer.removeAttribute('data-agy-drawer-settled');
+        sbDrawer.removeAttribute('data-agy-drawer-reveal');
       }
     } catch (_) {}
-  }, 390);
+  }
+  return true;
 }
 
 function syncRightTabStripState(doc) {
@@ -749,25 +975,33 @@ function syncGeminiDomState(docArg) {
   }
 
   // 2. Push-drawer open state (.agy-gem-drawer-open)
-  var drawerOpen = isSidebarDrawerOpen(doc);
-  var shell = null;
-  try {
-    shell = doc.querySelector('.agy-shell');
-  } catch (_) {}
-
-  gemToggleClass(doc.body, classes.DRAWER_OPEN, drawerOpen);
-  if (shell) {
-    gemToggleClass(shell, classes.DRAWER_OPEN, drawerOpen);
-  }
-  if (!drawerOpen) {
+  // Never fight touch-gestures while user is actively dragging the drawer.
+  var isLeftPushing = Boolean(doc.body.classList && doc.body.classList.contains(classes.DRAWER_PUSHING));
+  if (!isLeftPushing) {
+    var drawerOpen = isSidebarDrawerOpen(doc);
+    var shell = null;
     try {
-      var sbBackdrop = doc.querySelector('[data-testid="sidebar-popover-backdrop"]');
-      var sbDrawer = sbBackdrop && sbBackdrop.nextElementSibling;
-      if (sbDrawer && typeof sbDrawer.removeAttribute === 'function') {
-        sbDrawer.removeAttribute('data-agy-drawer-settled');
-        sbDrawer.removeAttribute('data-agy-drawer-reveal');
-      }
+      shell = doc.querySelector('.agy-shell');
     } catch (_) {}
+
+    if (drawerOpen !== _gemLastLeftOpen && !gemPrefersReducedMotion()) {
+      armLeftDrawerAnimating(doc, drawerOpen ? 320 : 270, false, null);
+    }
+    _gemLastLeftOpen = drawerOpen;
+    gemToggleClass(doc.body, classes.DRAWER_OPEN, drawerOpen);
+    if (shell) {
+      gemToggleClass(shell, classes.DRAWER_OPEN, drawerOpen);
+    }
+    if (!drawerOpen) {
+      try {
+        var sbBackdrop = doc.querySelector('[data-testid="sidebar-popover-backdrop"]');
+        var sbDrawer = sbBackdrop && sbBackdrop.nextElementSibling;
+        if (sbDrawer && typeof sbDrawer.removeAttribute === 'function') {
+          sbDrawer.removeAttribute('data-agy-drawer-settled');
+          sbDrawer.removeAttribute('data-agy-drawer-reveal');
+        }
+      } catch (_) {}
+    }
   }
 
   // Ensure circular Settings FAB always preserves accessible name for TalkBack/uiautomator
@@ -801,8 +1035,8 @@ function syncGeminiDomState(docArg) {
         } catch (_) {}
       }
     }
-    if (_gemLastRightOpen && !rightOpen) {
-      armRightCloseAnimation(doc, rightParts.host);
+    if (_gemLastRightOpen !== rightOpen && !gemPrefersReducedMotion()) {
+      armRightCloseAnimation(doc, rightParts.host, rightOpen ? 320 : 270, false);
     }
     if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
   }
@@ -1033,6 +1267,43 @@ function installGeminiDomHooks(docArg) {
     try { scheduleEditorInputSync(ev && ev.target); } catch (_) {}
   }, { capture: true, passive: true });
 
+  // Pre-warm GPU compositor layers on pointerdown (~60-100ms BEFORE click fires)
+  // so frame 0 of sidebar/drawer transitions glides immediately without raster stalls.
+  doc.addEventListener('pointerdown', function (ev) {
+    try {
+      if (gemPrefersReducedMotion()) return;
+      var t = ev && ev.target;
+      if (!t) return;
+      if (gemSafeClosest(
+        t,
+        '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
+        '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
+        '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] a, ' +
+        '[data-testid="conversation-row-history"], .agy-sidebar-row'
+      )) {
+        armLeftDrawerAnimating(doc, 420, false, null);
+        return;
+      }
+      if (gemSafeClosest(
+        t,
+        '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
+      )) {
+        var rPartsDown = findRightSidebarParts(doc);
+        if (rPartsDown && rPartsDown.host) {
+          armRightCloseAnimation(doc, rPartsDown.host, 420, false);
+        }
+        return;
+      }
+      var spDown = findSettingsLayoutParts(doc);
+      if (spDown && spDown.shell && (
+        (spDown.menuBtn && (t === spDown.menuBtn || spDown.menuBtn.contains(t))) ||
+        gemSafeClosest(t, '[data-testid="open-settings-menu-btn"], .' + SIDEBAR_CLASSES.SETTINGS_MENU_BTN)
+      )) {
+        armSettingsDrawerAnimating(doc, spDown.shell, spDown.pane, 420, false);
+      }
+    } catch (_) {}
+  }, { capture: true, passive: true });
+
   // Delegated click listener for New-Chat Halftone Wave & instant drawer/settings sync
   doc.addEventListener('click', function (ev) {
     try {
@@ -1108,13 +1379,9 @@ function installGeminiDomHooks(docArg) {
       );
       if (auxToggleOrBackdrop) {
         var rPartsClick = findRightSidebarParts(doc);
-        if (rPartsClick && rPartsClick.isOpen) {
-          armRightCloseAnimation(doc, rPartsClick.host);
+        if (rPartsClick && rPartsClick.host) {
+          armRightCloseAnimation(doc, rPartsClick.host, rPartsClick.isOpen ? 270 : 320, true);
         }
-        if (typeof Promise === 'function') {
-          Promise.resolve().then(function () { syncGeminiDomState(doc); });
-        }
-        scheduleQuickDomSync(doc);
         return;
       }
 
@@ -1126,10 +1393,6 @@ function installGeminiDomHooks(docArg) {
         '[data-testid="conversation-row-history"], .agy-sidebar-row'
       );
       if (sidebarTrigger) {
-        if (typeof Promise === 'function') {
-          Promise.resolve().then(function () { syncGeminiDomState(doc); });
-        }
-        scheduleQuickDomSync(doc);
         return;
       }
 
@@ -1144,8 +1407,8 @@ function installGeminiDomHooks(docArg) {
     } catch (_) {}
   }, { capture: true, passive: true });
 
-  // Bubble-phase post-React click sync for left sidebar toggle/close & Settings menu/FAB open
-  // (runs AFTER React's bubble handler commits DOM, eliminating 1-frame open/close lag)
+  // Bubble-phase post-React click sync for left/right sidebar toggle/close & Settings menu/FAB open
+  // Uses O(1) fast-path toggle (avoiding 6x redundant full DOM scans mid-animation).
   doc.addEventListener('click', function (ev) {
     try {
       var t = ev && ev.target;
@@ -1160,10 +1423,47 @@ function installGeminiDomHooks(docArg) {
         )
       );
       if (clickedSidebarToggleOrClose) {
-        syncGeminiDomState(doc);
+        if (!syncLeftDrawerFast(doc)) {
+          if (typeof Promise === 'function') {
+            Promise.resolve().then(function () {
+              if (!syncLeftDrawerFast(doc) && typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(function () {
+                  if (!syncLeftDrawerFast(doc)) {
+                    syncGeminiDomState(doc);
+                  }
+                });
+              }
+            });
+          } else {
+            scheduleQuickDomSync(doc);
+          }
+        }
+        if (!gemSafeClosest(t, '[data-testid="settings-button"]')) {
+          return;
+        }
+      }
+      var clickedAuxToggle = Boolean(
+        gemSafeClosest(
+          t,
+          '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
+        )
+      );
+      if (clickedAuxToggle) {
+        var rPartsBubble = findRightSidebarParts(doc);
+        if (rPartsBubble && rPartsBubble.host) {
+          var nextRightOpen = Boolean(rPartsBubble.isOpen);
+          if (nextRightOpen !== _gemLastRightOpen) {
+            _gemLastRightOpen = nextRightOpen;
+            armRightCloseAnimation(doc, rPartsBubble.host, nextRightOpen ? 320 : 270, true);
+            gemToggleClass(rPartsBubble.host, SIDEBAR_CLASSES.RIGHT_OPEN, nextRightOpen);
+            gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_OPEN, nextRightOpen);
+            return;
+          }
+        }
         if (typeof Promise === 'function') {
           Promise.resolve().then(function () { syncGeminiDomState(doc); });
         }
+        return;
       }
       var sp = findSettingsLayoutParts(doc);
       var clickedSettingsMenu = Boolean(
@@ -1171,6 +1471,9 @@ function installGeminiDomHooks(docArg) {
         gemSafeClosest(t, '[data-testid="open-settings-menu-btn"], .' + SIDEBAR_CLASSES.SETTINGS_MENU_BTN)
       );
       if (clickedSettingsMenu || gemSafeClosest(t, '[data-testid="settings-button"]')) {
+        if (sp && sp.shell) {
+          armSettingsDrawerAnimating(doc, sp.shell, sp.pane, 320, true);
+        }
         syncSettingsLayoutState(doc);
         if (typeof Promise === 'function') {
           Promise.resolve().then(function () { syncSettingsLayoutState(doc); });
@@ -1269,7 +1572,7 @@ function installGeminiDomHooks(docArg) {
         var targetDoc = d || doc;
         var rp = findRightSidebarParts(targetDoc);
         if (rp && rp.host) {
-          armRightCloseAnimation(targetDoc, rp.host);
+          armRightCloseAnimation(targetDoc, rp.host, 270, true);
         }
       },
       syncNow: function (d) { return syncGeminiDomState(d || doc); }

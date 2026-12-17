@@ -159,7 +159,7 @@ class SystemGatewayServer {
                     logWarn("gateway.token is unreadable; every authenticated gateway route will be rejected")
                 }
                 val pFile = File(logsDir, "gateway.port")
-                AtomicFileWriter.writeText(pFile, "$boundPort\n")
+                AtomicFileWriter.writeTextIfChanged(pFile, "$boundPort\n")
             }
         } catch (t: Throwable) {
             logWarn("Failed to publish gateway state files: ${t.message}")

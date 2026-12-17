@@ -31,12 +31,12 @@ object NetworkConfigWriter {
             resolv.append("nameserver ").append(ip).append('\n')
         }
         val resolvText = resolv.toString()
-        AtomicFileWriter.writeText(File(etc, "resolv.conf"), resolvText)
-        AtomicFileWriter.writeText(File(etc, "hosts"), "127.0.0.1 localhost\n")
+        AtomicFileWriter.writeTextIfChanged(File(etc, "resolv.conf"), resolvText)
+        AtomicFileWriter.writeTextIfChanged(File(etc, "hosts"), "127.0.0.1 localhost\n")
 
         val prefixEtc = File(filesDir, "${EnvPaths.PREFIX_DIR}/etc")
         if (prefixEtc.isDirectory) {
-            AtomicFileWriter.writeText(File(prefixEtc, "resolv.conf"), resolvText)
+            AtomicFileWriter.writeTextIfChanged(File(prefixEtc, "resolv.conf"), resolvText)
         }
     }
 }

@@ -30,8 +30,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Supervises the local `llama-server` binary under `$PREFIX/bin/llama-server`,
- * handles `pkg` installation, GPU->CPU fallback, health/props probing, idle auto-unload,
+ * Supervises dual local inference backends:
+ * - `llama-server` (`$PREFIX/bin/llama-server`) for `.gguf` models
+ * - Official Google AI Edge LiteRT-LM (`LiteRtLmEngineHost` + loopback `LiteRtLmHttpServer`)
+ *   for `.litertlm` / `.litert` models with NPU (Google Tensor / Qualcomm Hexagon / MediaTek APU)
+ *   -> GPU -> CPU automatic fallback
+ *
+ * Handles runtime installation, health/props probing, idle auto-unload, memory pressure shedding,
  * and synchronization of the `local-huggingface` profile in [AiModelManager].
  */
 object LocalLlmManager {
@@ -88,7 +93,10 @@ object LocalLlmManager {
     )
 
     @Volatile private var serverProcess: Process? = null
+    @Volatile private var liteRtHttpServer: LiteRtLmHttpServer? = null
     @Volatile private var loadedModelId: String = ""
+    @Volatile private var loadedEngine: String = "" // "" | llama.cpp | litert-lm
+    @Volatile private var loadedFormat: String = "" // "" | gguf | litertlm | litert
     @Volatile private var loadedBackend: String = ""
     @Volatile private var requestedBackendLoaded: String = ""
     @Volatile private var loadedDeviceId: String = ""
@@ -335,9 +343,14 @@ object LocalLlmManager {
         val vulkan = File(libDir, "libggml-vulkan.so").isFile
         val opencl = File(libDir, "libggml-opencl.so").isFile
         val probe = LocalAcceleratorDetector.probeRuntimeDevices(ctx)
-        val npu = probe.nativeNpuSupported
+        val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+        val liteRtNpu = LiteRtLmRuntimeStore.isInstalled(ctx) &&
+            LiteRtLmRuntimeStore.hasNpuDispatchForVendor(ctx, npuHw.vendor)
+        val liteRtGpu = LiteRtLmRuntimeStore.hasGpuAccelerator(ctx)
+        val npu = probe.nativeNpuSupported || liteRtNpu
         try {
             out.put("cpu", true)
+            out.put("gpu", liteRtGpu || vulkan || opencl || probe.preferredVulkanDevice != null || probe.preferredOpenClDevice != null)
             out.put("vulkan", vulkan || probe.preferredVulkanDevice != null)
             out.put("opencl", opencl || probe.preferredOpenClDevice != null)
             out.put("npu", npu)
@@ -436,6 +449,38 @@ object LocalLlmManager {
         }
 
         if (isGpuBackend(req)) {
+            if (req == "gpu") {
+                val mapped = resolveNpuFallbackBackend(probe)
+                if (mapped == "cpu") {
+                    return BackendLaunchPlan(
+                        requestedBackend = "gpu",
+                        effectiveBackend = "cpu",
+                        deviceArg = "",
+                        offloadLayers = 0,
+                        npuActive = false,
+                        npuName = hwName,
+                        fallbackUsed = true,
+                        fallbackReason = "GPU requested; no Vulkan/OpenCL llama.cpp backend installed -> falling back to CPU",
+                        extraEnv = emptyMap()
+                    )
+                }
+                val mappedDev = when (mapped) {
+                    "vulkan" -> probe.preferredVulkanDevice?.id ?: ""
+                    "opencl" -> probe.preferredOpenClDevice?.id ?: ""
+                    else -> ""
+                }
+                return BackendLaunchPlan(
+                    requestedBackend = "gpu",
+                    effectiveBackend = mapped,
+                    deviceArg = mappedDev,
+                    offloadLayers = 99,
+                    npuActive = false,
+                    npuName = hwName,
+                    fallbackUsed = false,
+                    fallbackReason = "",
+                    extraEnv = emptyMap()
+                )
+            }
             val gpuDev = when (req) {
                 "vulkan" -> probe.preferredVulkanDevice?.id ?: ""
                 "opencl" -> probe.preferredOpenClDevice?.id ?: ""
@@ -725,11 +770,17 @@ object LocalLlmManager {
         if (req == loaded) {
             return true
         }
+        if (isGpuBackend(req) && loaded == "gpu") {
+            return true
+        }
         if (prevReq.isNotEmpty() && req == prevReq) {
             if ("cpu" == loaded) {
                 return true
             }
-            if ("npu" == req && ("vulkan" == loaded || "opencl" == loaded)) {
+            if ("npu" == req && ("vulkan" == loaded || "opencl" == loaded || "gpu" == loaded)) {
+                return true
+            }
+            if ("gpu" == req && ("vulkan" == loaded || "opencl" == loaded)) {
                 return true
             }
         }
@@ -801,7 +852,7 @@ object LocalLlmManager {
             return false
         }
         val b = backend.trim().lowercase(Locale.US)
-        return "vulkan" == b || "opencl" == b
+        return "vulkan" == b || "opencl" == b || "gpu" == b
     }
 
     private fun isNpuBackend(backend: String?): Boolean {
@@ -816,7 +867,7 @@ object LocalLlmManager {
     }
 
     private fun isSupportedRuntimeMode(mode: String?): Boolean {
-        return "cpu" == mode || "vulkan" == mode || "opencl" == mode || "npu" == mode
+        return "cpu" == mode || "vulkan" == mode || "opencl" == mode || "npu" == mode || "gpu" == mode
     }
 
     private fun clampContextSize(ctxSize: Int): Int {
@@ -833,6 +884,8 @@ object LocalLlmManager {
             if (!running && "running" == serverState) {
                 serverState = "stopped"
                 loadedModelId = ""
+                loadedEngine = ""
+                loadedFormat = ""
                 loadedBackend = ""
                 requestedBackendLoaded = ""
                 loadedDeviceId = ""
@@ -849,6 +902,8 @@ object LocalLlmManager {
             server.put("port", activePort)
             server.put("baseUrl", "http://127.0.0.1:$activePort/v1")
             server.put("loadedModelId", loadedModelId)
+            server.put("engine", loadedEngine)
+            server.put("loadedFormat", loadedFormat)
             server.put("loadedBackend", loadedBackend)
             server.put("requestedBackend", requestedBackendLoaded)
             server.put("activeDevice", loadedDeviceId)
@@ -916,18 +971,37 @@ object LocalLlmManager {
             val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
             val probe = LocalAcceleratorDetector.probeRuntimeDevices(ctx)
             val fallbackBackend = resolveNpuFallbackBackend(probe)
+            val liteRtStatus = LiteRtLmRuntimeStore.getStatusJson(ctx, npuHw)
+            val liteRtInstalled = liteRtStatus.optBoolean("installed", false)
+            val liteRtNpuReady = liteRtStatus.optBoolean("npuReady", false)
+            val liteRtGpuReady = liteRtStatus.optBoolean("gpuReady", false)
             val backendsObj = JSONObject()
             backendsObj.put("cpu", true)
+            backendsObj.put(
+                "gpu",
+                liteRtGpuReady || probe.hasVulkanBackendLib || probe.preferredVulkanDevice != null ||
+                    probe.hasOpenClBackendLib || probe.preferredOpenClDevice != null
+            )
             backendsObj.put("vulkan", probe.hasVulkanBackendLib || probe.preferredVulkanDevice != null)
             backendsObj.put("opencl", probe.hasOpenClBackendLib || probe.preferredOpenClDevice != null)
-            backendsObj.put("npu", probe.nativeNpuSupported)
+            backendsObj.put("npu", probe.nativeNpuSupported || liteRtNpuReady)
 
             val runtime = JSONObject()
             runtime.put("installed", isRuntimeInstalled(ctx))
             runtime.put("installing", INSTALLING.get())
             runtime.put("binaryPath", getLlamaServerBinary(ctx).absolutePath)
             runtime.put("backends", backendsObj)
-            runtime.put("npu", LocalAcceleratorDetector.buildRuntimeNpuJson(npuHw, probe, fallbackBackend))
+            runtime.put("litert", liteRtStatus)
+            runtime.put(
+                "npu",
+                LocalAcceleratorDetector.buildRuntimeNpuJson(
+                    npuHw,
+                    probe,
+                    fallbackBackend,
+                    liteRtInstalled,
+                    liteRtNpuReady
+                )
+            )
 
             val recentLog = readRecentLogTail(ctx, RECENT_LOG_TAIL_BYTES)
             var activeLinkerErr = if ("error" == serverState) extractLinkerError(lastError) else ""
@@ -1121,6 +1195,26 @@ object LocalLlmManager {
     }
 
     /**
+     * Downloads and verifies the official Google AI Edge LiteRT-LM ARM64 native runtime +
+     * Google Tensor / Qualcomm Hexagon / MediaTek NeuroPilot NPU runtime plugins asynchronously.
+     */
+    @JvmStatic
+    fun installLiteRtRuntimeAsync(ctx: Context, emitter: EventEmitter?) {
+        val appCtx = ctx.applicationContext ?: ctx
+        LIFECYCLE_EXECUTOR.execute {
+            try {
+                if (isProcessAlive() && loadedEngine == LocalModelFormat.ENGINE_LITERT_LM) {
+                    emitEvent(emitter, "litert_install_log", "Unloading active LiteRT-LM model before runtime update...")
+                    stopServer()
+                }
+                LiteRtLmRuntimeStore.installRuntimeSync(appCtx, emitter)
+            } catch (e: Exception) {
+                emitEvent(emitter, "litert_install_error", e.message ?: "LiteRT-LM install failed")
+            }
+        }
+    }
+
+    /**
      * Ensures the requested local model is loaded and healthy on `127.0.0.1`.
      * Used by [CloudCodeHybridProxy] for lazy on-demand startup.
      */
@@ -1188,11 +1282,6 @@ object LocalLlmManager {
                 result.put("error", "Local LLM server startup is already in progress.")
                 return result
             }
-            if (!isRuntimeInstalled(ctx)) {
-                result.put("ok", false)
-                result.put("error", "llama-server is not installed. Install it from Local Models settings.")
-                return result
-            }
 
             val cfg = LocalModelStore.loadConfig(ctx)
             val targetId = if (!modelId.isNullOrBlank()) {
@@ -1206,9 +1295,45 @@ object LocalLlmManager {
                 return result
             }
 
+            val record = LocalModelStore.findDownloadedModel(ctx, targetId)
+            if (record == null) {
+                result.put("ok", false)
+                result.put("error", "Model not found on disk: $targetId")
+                return result
+            }
+            val format = LocalModelStore.resolveFormatForRecord(record)
+            val modelFile = LocalModelStore.resolveModelFile(ctx, record)
+            if (modelFile == null || !modelFile.isFile) {
+                result.put("ok", false)
+                result.put("error", "Model file not found on disk: $targetId")
+                return result
+            }
+            if (format.isLiteRt) {
+                if (!LiteRtLmRuntimeStore.isInstalled(ctx)) {
+                    result.put("ok", false)
+                    result.put("error", "LiteRT-LM runtime is not installed. Tap 'Install LiteRT-LM' in Local Models settings.")
+                    return result
+                }
+            } else {
+                if (!isRuntimeInstalled(ctx)) {
+                    result.put("ok", false)
+                    result.put("error", "llama-server is not installed. Install it from Local Models settings.")
+                    return result
+                }
+            }
+            if (!LocalModelStore.isValidModelHeader(modelFile, format)) {
+                result.put("ok", false)
+                result.put("error", "Model file is corrupted (invalid ${format.displayLabel} header): ${modelFile.name}")
+                return result
+            }
+
             val reqMode = normalizeRuntimeMode(runtimeMode)
             val targetBackend = if (reqMode.isEmpty()) {
-                normalizeRuntimeMode(cfg.optString("backend", LocalModelStore.DEFAULT_BACKEND))
+                if (format.isLiteRt) {
+                    normalizeRuntimeMode(cfg.optString("liteRtBackend", LocalModelStore.DEFAULT_LITERT_BACKEND))
+                } else {
+                    normalizeRuntimeMode(cfg.optString("backend", LocalModelStore.DEFAULT_BACKEND))
+                }
             } else if (isSupportedRuntimeMode(reqMode)) {
                 reqMode
             } else {
@@ -1228,19 +1353,6 @@ object LocalLlmManager {
             val reasoningBudget = clampReasoningBudget(
                 cfg.optInt("reasoningBudget", LocalModelStore.DEFAULT_REASONING_BUDGET)
             )
-
-            val record = LocalModelStore.findDownloadedModel(ctx, targetId)
-            if (record == null) {
-                result.put("ok", false)
-                result.put("error", "Model not found on disk: $targetId")
-                return result
-            }
-            val modelFile = LocalModelStore.getModelFile(ctx, targetId)
-            if (!LocalModelStore.isValidGgufHeader(modelFile)) {
-                result.put("ok", false)
-                result.put("error", "Model file is corrupted (invalid GGUF header): ${modelFile.name}")
-                return result
-            }
 
             val ctxMatches = (effectiveContextSize == targetCtx) ||
                 (requestedContextSize > 0 && requestedContextSize == targetCtx)
@@ -1385,13 +1497,6 @@ object LocalLlmManager {
                     result.put("error", lastError)
                     return result
                 }
-                if (!isRuntimeInstalled(ctx)) {
-                    lastError = "llama-server is not installed. Install it from Local Models settings."
-                    serverState = "error"
-                    result.put("ok", false)
-                    result.put("error", lastError)
-                    return result
-                }
                 val cfg = LocalModelStore.loadConfig(ctx)
                 val targetId = if (!modelId.isNullOrBlank()) {
                     modelId.trim()
@@ -1403,9 +1508,26 @@ object LocalLlmManager {
                 }
                 val record = LocalModelStore.findDownloadedModel(ctx, targetId)
                     ?: throw IOException("Model not found on disk: $targetId")
-                val modelFile = LocalModelStore.getModelFile(ctx, targetId)
-                if (!LocalModelStore.isValidGgufHeader(modelFile)) {
-                    throw IOException("Model file is corrupted (invalid GGUF header): ${modelFile.name}")
+                val format = LocalModelStore.resolveFormatForRecord(record)
+                val modelFile = LocalModelStore.resolveModelFile(ctx, record)
+                    ?: throw IOException("Model file not found on disk: $targetId")
+                if (format.isLiteRt) {
+                    if (!LiteRtLmRuntimeStore.isInstalled(ctx)) {
+                        lastError = "LiteRT-LM runtime is not installed. Tap 'Install LiteRT-LM' in Local Models settings."
+                        serverState = "error"
+                        result.put("ok", false)
+                        result.put("error", lastError)
+                        return result
+                    }
+                } else if (!isRuntimeInstalled(ctx)) {
+                    lastError = "llama-server is not installed. Install it from Local Models settings."
+                    serverState = "error"
+                    result.put("ok", false)
+                    result.put("error", lastError)
+                    return result
+                }
+                if (!LocalModelStore.isValidModelHeader(modelFile, format)) {
+                    throw IOException("Model file is corrupted (invalid ${format.displayLabel} header): ${modelFile.name}")
                 }
                 // keep reference to record check clear
                 if (record.length() < 0) {
@@ -1425,7 +1547,11 @@ object LocalLlmManager {
                 )
                 val reqMode = normalizeRuntimeMode(runtimeMode)
                 val requestedBackend = if (reqMode.isEmpty()) {
-                    cfg.optString("backend", LocalModelStore.DEFAULT_BACKEND)
+                    if (format.isLiteRt) {
+                        cfg.optString("liteRtBackend", LocalModelStore.DEFAULT_LITERT_BACKEND)
+                    } else {
+                        cfg.optString("backend", LocalModelStore.DEFAULT_BACKEND)
+                    }
                 } else if (isSupportedRuntimeMode(reqMode)) {
                     reqMode
                 } else {
@@ -1512,6 +1638,118 @@ object LocalLlmManager {
                 serverState = "starting"
                 lastError = ""
                 activePort = port
+
+                if (format.isLiteRt) {
+                    appendDiagnosticLog(
+                        ctx,
+                        "Loading LiteRT-LM model=$targetId (${format.id}) requestedBackend=$requestedBackend ctx=$ctxSize file=${modelFile.name}"
+                    )
+                    val loadRes = LiteRtLmEngineHost.loadModel(
+                        ctx = ctx,
+                        modelId = targetId,
+                        modelFile = modelFile,
+                        format = format,
+                        requestedBackend = requestedBackend,
+                        contextSize = ctxSize,
+                        threads = threads,
+                        reasoningBudget = reasoningBudget
+                    )
+                    if (!loadRes.ok) {
+                        stopServerLocked()
+                        serverState = "error"
+                        lastError = loadRes.error.ifBlank { "LiteRT-LM failed to initialize model." }
+                        appendDiagnosticLog(ctx, "LiteRT-LM load failed: $lastError")
+                        result.put("ok", false)
+                        result.put("error", lastError)
+                        return result
+                    }
+
+                    val httpServer = LiteRtLmHttpServer(
+                        port = port,
+                        modelIdProvider = { targetId },
+                        contextSizeProvider = {
+                            if (effectiveContextSize > 0) effectiveContextSize else loadRes.effectiveContextSize
+                        },
+                        reasoningBudgetProvider = { loadedReasoningBudget }
+                    )
+                    try {
+                        httpServer.start()
+                    } catch (bindErr: Exception) {
+                        LiteRtLmEngineHost.unloadModel()
+                        serverState = "error"
+                        lastError = "Failed to bind local LiteRT-LM HTTP bridge on 127.0.0.1:$port: ${bindErr.message}"
+                        appendDiagnosticLog(ctx, lastError)
+                        result.put("ok", false)
+                        result.put("error", lastError)
+                        return result
+                    }
+                    liteRtHttpServer = httpServer
+
+                    val healthy = probeHealth(port, 3_000)
+                    if (!healthy) {
+                        stopServerLocked()
+                        serverState = "error"
+                        lastError = "LiteRT-LM loopback HTTP bridge did not pass /health on port $port"
+                        result.put("ok", false)
+                        result.put("error", lastError)
+                        return result
+                    }
+
+                    loadedModelId = targetId
+                    loadedEngine = LocalModelFormat.ENGINE_LITERT_LM
+                    loadedFormat = format.id
+                    loadedBackend = loadRes.effectiveBackend
+                    requestedBackendLoaded = loadRes.requestedBackend
+                    loadedDeviceId = loadRes.deviceLabel
+                    loadedNpuActive = loadRes.npuActive
+                    loadedNpuName = loadRes.npuName
+                    lastFallbackReason = loadRes.fallbackReason
+                    loadedThreads = threads
+                    loadedKvQuant = kvQuant
+                    loadedReasoningBudget = reasoningBudget
+                    requestedContextSize = originalRequestedCtx
+                    effectiveContextSize = loadRes.effectiveContextSize
+                    serverState = "running"
+                    startedAtMs = System.currentTimeMillis()
+                    lastActivityMs = startedAtMs
+
+                    appendDiagnosticLog(
+                        ctx,
+                        "LiteRT-LM ready: model=$targetId backend=${loadRes.effectiveBackend} device=${loadRes.deviceLabel} " +
+                            "npuActive=${loadRes.npuActive} ctx=${loadRes.effectiveContextSize}" +
+                            if (loadRes.fallbackReason.isNotEmpty()) " (${loadRes.fallbackReason})" else ""
+                    )
+
+                    val patch = JSONObject()
+                    patch.put("activeModelId", targetId)
+                    LocalModelStore.updateSettings(ctx, patch)
+
+                    ensureIdleWatcherStarted()
+                    syncAiProfile(ctx)
+
+                    result.put("ok", true)
+                    result.put("modelId", targetId)
+                    result.put("engine", LocalModelFormat.ENGINE_LITERT_LM)
+                    result.put("format", format.id)
+                    result.put("requestedBackend", loadRes.requestedBackend)
+                    result.put("backend", loadRes.effectiveBackend)
+                    result.put("activeDevice", loadRes.deviceLabel)
+                    result.put("npuActive", loadRes.npuActive)
+                    result.put("npuName", loadRes.npuName)
+                    result.put("fallbackUsed", loadRes.effectiveBackend != loadRes.requestedBackend)
+                    if (loadRes.fallbackReason.isNotEmpty()) {
+                        result.put("fallbackReason", loadRes.fallbackReason)
+                    }
+                    result.put("port", port)
+                    result.put("effectiveContextSize", effectiveContextSize)
+                    result.put("contextClamped", preflight.clamped)
+                    if (lastPreflightWarning.isNotEmpty()) {
+                        result.put("warning", lastPreflightWarning)
+                    }
+                    result.put("fallbackToCpu", (isGpuBackend(requestedBackend) || isNpuBackend(requestedBackend)) && "cpu" == loadRes.effectiveBackend)
+                    result.put("status", getStatusJsonObject())
+                    return result
+                }
 
                 val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
                 val deviceProbe = LocalAcceleratorDetector.probeRuntimeDevices(ctx, forceRefresh = true)
@@ -1610,6 +1848,8 @@ object LocalLlmManager {
                 }
 
                 loadedModelId = targetId
+                loadedEngine = LocalModelFormat.ENGINE_LLAMA_CPP
+                loadedFormat = format.id
                 loadedBackend = usedBackend
                 requestedBackendLoaded = requestedBackend
                 loadedDeviceId = usedDeviceId
@@ -1636,6 +1876,8 @@ object LocalLlmManager {
 
                 result.put("ok", true)
                 result.put("modelId", targetId)
+                result.put("engine", LocalModelFormat.ENGINE_LLAMA_CPP)
+                result.put("format", format.id)
                 result.put("requestedBackend", requestedBackend)
                 result.put("backend", usedBackend)
                 result.put("activeDevice", usedDeviceId)
@@ -1843,7 +2085,23 @@ object LocalLlmManager {
                 destroyForciblyCompat(proc)
             }
         }
+        val http = liteRtHttpServer
+        liteRtHttpServer = null
+        if (http != null) {
+            try {
+                http.stop()
+            } catch (_: Throwable) {
+            }
+        }
+        if (LiteRtLmEngineHost.isEngineLoaded()) {
+            try {
+                LiteRtLmEngineHost.unloadModel()
+            } catch (_: Throwable) {
+            }
+        }
         loadedModelId = ""
+        loadedEngine = ""
+        loadedFormat = ""
         loadedBackend = ""
         requestedBackendLoaded = ""
         loadedDeviceId = ""
@@ -1861,7 +2119,11 @@ object LocalLlmManager {
 
     private fun isProcessAlive(): Boolean {
         val proc = serverProcess
-        return proc != null && isAlive(proc)
+        if (proc != null && isAlive(proc)) {
+            return true
+        }
+        val http = liteRtHttpServer
+        return http != null && http.isRunning() && LiteRtLmEngineHost.isEngineLoaded()
     }
 
     private fun isAlive(proc: Process): Boolean {

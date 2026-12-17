@@ -5,17 +5,21 @@ import android.net.Uri
 import android.util.Log
 import android.webkit.WebResourceResponse
 import com.paragrav.BuildConfig
+import com.paragrav.core.CoreReadyProbe
+import com.paragrav.core.CoreRuntimeState
 import com.paragrav.util.MimeTypes
 import com.paragrav.util.TrustedCoreOrigin
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Arrays
 import java.util.HashMap
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Serves extracted web assets from `filesDir/web` for trusted loopback
@@ -34,6 +38,138 @@ import java.util.Locale
  * rather than `*`.
  */
 class LocalAssetServer {
+
+    @Volatile
+    private var cachedFilesPath: String? = null
+
+    @Volatile
+    private var cachedCanonicalWeb: String? = null
+
+    /**
+     * Streams bytes `0 .. (totalBytes - 1)` immediately so Chromium's background
+     * script streamer downloads and parses `generated/main.js` in parallel with
+     * `language_server` boot, gating ONLY the final byte on core readiness.
+     */
+    internal class CoreReadyGatedInputStream(
+        private val delegate: InputStream,
+        private val totalBytes: Long,
+        private val awaitReady: (isCancelled: () -> Boolean) -> CoreRuntimeState.ReadyWaitOutcome,
+        private val onCloseWake: () -> Unit = { CoreRuntimeState.wakeWaiters() },
+        private val onPreloadFailed: () -> Unit = {},
+    ) : InputStream() {
+
+        @Volatile
+        private var bytesDelivered: Long = 0L
+
+        @Volatile
+        private var gatePassed: Boolean = false
+
+        @Volatile
+        private var eofReached: Boolean = false
+
+        @Volatile
+        private var closed: Boolean = false
+
+        private val failureNotified = AtomicBoolean(false)
+
+        private fun notifyPreloadFailedOnce() {
+            if (failureNotified.compareAndSet(false, true)) {
+                try {
+                    onPreloadFailed()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        @Throws(IOException::class)
+        private fun ensureGatePassed() {
+            if (gatePassed) return
+            if (closed) {
+                notifyPreloadFailedOnce()
+                throw IOException("gated asset stream closed")
+            }
+            val outcome = awaitReady { closed }
+            if (outcome != CoreRuntimeState.ReadyWaitOutcome.READY) {
+                notifyPreloadFailedOnce()
+                throw IOException("core not ready for main.js execution ($outcome)")
+            }
+            gatePassed = true
+        }
+
+        @Throws(IOException::class)
+        override fun read(): Int {
+            val single = ByteArray(1)
+            val n = read(single, 0, 1)
+            return if (n == -1) -1 else (single[0].toInt() and 0xFF)
+        }
+
+        @Throws(IOException::class)
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (closed) {
+                if (!gatePassed || (!eofReached && bytesDelivered < totalBytes)) {
+                    notifyPreloadFailedOnce()
+                }
+                throw IOException("gated asset stream closed")
+            }
+            try {
+                if (!gatePassed) {
+                    val beforeFinal = (totalBytes - 1L) - bytesDelivered
+                    if (beforeFinal > 0L) {
+                        val maxChunk = minOf(len.toLong(), beforeFinal).toInt()
+                        val n = delegate.read(b, off, maxChunk)
+                        if (n > 0) {
+                            bytesDelivered += n
+                            return n
+                        }
+                        // Unexpected early EOF: still honor core-ready gate before signaling EOF.
+                        ensureGatePassed()
+                        eofReached = true
+                        return -1
+                    }
+                    ensureGatePassed()
+                }
+                val n = delegate.read(b, off, len)
+                if (n > 0) {
+                    bytesDelivered += n
+                } else if (n == -1) {
+                    eofReached = true
+                }
+                return n
+            } catch (e: IOException) {
+                if (!gatePassed || (!eofReached && bytesDelivered < totalBytes)) {
+                    notifyPreloadFailedOnce()
+                }
+                throw e
+            }
+        }
+
+        @Throws(IOException::class)
+        override fun close() {
+            closed = true
+            if (!gatePassed || (!eofReached && bytesDelivered < totalBytes)) {
+                notifyPreloadFailedOnce()
+            }
+            try {
+                onCloseWake()
+            } catch (_: Throwable) {
+            }
+            delegate.close()
+        }
+    }
+
+    private fun resolveCanonicalWebPath(webDir: File): String {
+        val rawPath = webDir.path
+        val prevRaw = cachedFilesPath
+        val prevCanon = cachedCanonicalWeb
+        if (prevRaw == rawPath && prevCanon != null) {
+            return prevCanon
+        }
+        val canon = webDir.canonicalPath
+        cachedFilesPath = rawPath
+        cachedCanonicalWeb = canon
+        return canon
+    }
 
     fun intercept(context: Context, uri: Uri?, method: String?, enginePort: Int): WebResourceResponse? {
         if (uri == null || !"GET".equals(method, ignoreCase = true)) {
@@ -56,7 +192,7 @@ class LocalAssetServer {
         val webDir = File(context.filesDir, "web")
         val target = File(webDir, relPath)
         try {
-            val canonicalWeb = webDir.canonicalPath
+            val canonicalWeb = resolveCanonicalWebPath(webDir)
             val canonicalTarget = target.canonicalPath
             if (!canonicalTarget.startsWith(canonicalWeb + File.separator) &&
                 canonicalTarget != canonicalWeb
@@ -67,13 +203,39 @@ class LocalAssetServer {
             return null
         }
         if (target.isFile && target.canRead()) {
+            val gateLaunchGen = resolveMainBundleGateLaunchGen(path)
             try {
                 val mime = MimeTypes.getMimeType(target.name)
                 val encoding = if (MimeTypes.isTextMime(mime)) "UTF-8" else null
-                val headers = buildResponseHeaders(path, uri.query, target.length(), enginePort)
-                val bis: InputStream = BufferedInputStream(FileInputStream(target), 64 * 1024)
-                return WebResourceResponse(mime, encoding, 200, "OK", headers, bis)
+                val fileLen = target.length()
+                val headers = buildResponseHeaders(path, uri.query, fileLen, enginePort)
+                val bufSize = if (fileLen >= LARGE_ASSET_THRESHOLD_BYTES) {
+                    LARGE_ASSET_BUFFER_BYTES
+                } else {
+                    SMALL_ASSET_BUFFER_BYTES
+                }
+                val rawStream: InputStream = BufferedInputStream(FileInputStream(target), bufSize)
+                val responseStream: InputStream = if (gateLaunchGen > 0) {
+                    CoreReadyGatedInputStream(
+                        delegate = rawStream,
+                        totalBytes = fileLen,
+                        awaitReady = { isCancelled ->
+                            CoreRuntimeState.awaitReadyForLaunchGeneration(
+                                gateLaunchGen,
+                                CoreReadyProbe.READY_TIMEOUT_MS,
+                                isCancelled,
+                            )
+                        },
+                        onPreloadFailed = { CoreRuntimeState.markPreloadFailed(gateLaunchGen) },
+                    )
+                } else {
+                    rawStream
+                }
+                return WebResourceResponse(mime, encoding, 200, "OK", headers, responseStream)
             } catch (e: Exception) {
+                if (gateLaunchGen > 0) {
+                    CoreRuntimeState.markPreloadFailed(gateLaunchGen)
+                }
                 Log.w(TAG, "intercept failed for $path", e)
             }
         }
@@ -82,10 +244,48 @@ class LocalAssetServer {
 
     companion object {
         private const val TAG = "WebViewHost"
+        private const val SMALL_ASSET_BUFFER_BYTES = 64 * 1024
+        private const val LARGE_ASSET_BUFFER_BYTES = 256 * 1024
+        private const val LARGE_ASSET_THRESHOLD_BYTES = 256L * 1024L
 
         const val CACHE_CONTROL_IMMUTABLE = "public, max-age=31536000, immutable"
         const val CACHE_CONTROL_NO_STORE = "no-cache, no-store, must-revalidate"
         const val VERSION_QUERY_PARAM = "v"
+
+        @Volatile
+        private var cachedApkLastUpdateTime: Long = -1L
+
+        @JvmStatic
+        internal fun resolveMainBundleGateLaunchGen(path: String?): Int {
+            if ("/generated/main.js" != path) return 0
+            if (CoreRuntimeState.serverUrl != null || CoreRuntimeState.restarting) return 0
+            val activeGen = CoreRuntimeState.activeLaunchGeneration
+            return if (activeGen > 0) activeGen else 0
+        }
+
+        @JvmStatic
+        internal fun shouldGateMainBundleForCoreReady(path: String?): Boolean =
+            resolveMainBundleGateLaunchGen(path) > 0
+
+        @JvmStatic
+        internal fun resolveCachedApkLastUpdateTime(context: Context?): Long {
+            val existing = cachedApkLastUpdateTime
+            if (existing >= 0L) {
+                return existing
+            }
+            if (context == null) {
+                return 0L
+            }
+            return try {
+                @Suppress("DEPRECATION")
+                val pi = context.packageManager.getPackageInfo(context.packageName, 0)
+                val ts = pi?.lastUpdateTime ?: 0L
+                cachedApkLastUpdateTime = ts
+                ts
+            } catch (_: Throwable) {
+                0L
+            }
+        }
 
         private val FINGERPRINT_FILES = arrayOf(
             ".web_installed",
@@ -156,14 +356,7 @@ class LocalAssetServer {
                     }
                 } catch (_: Throwable) {
                 }
-                try {
-                    @Suppress("DEPRECATION")
-                    val pi = context.packageManager.getPackageInfo(context.packageName, 0)
-                    if (pi != null) {
-                        apkLastUpdateTime = pi.lastUpdateTime
-                    }
-                } catch (_: Throwable) {
-                }
+                apkLastUpdateTime = resolveCachedApkLastUpdateTime(context)
             }
             return computeAssetVersion(webDir, BuildConfig.APP_VERSION_CODE, apkLastUpdateTime)
         }

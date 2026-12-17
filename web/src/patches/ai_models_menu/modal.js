@@ -122,13 +122,34 @@ function openOptionSheet(config) {
   var query = '';
   var sInput = null;
   if (config.searchable || totalItems >= 8) {
+    pSheet.setAttribute('data-agy-picker-searchable', '1');
     sInput = document.createElement('input');
     sInput.type = 'text';
     sInput.className = 'agy-picker-search';
     sInput.placeholder = config.searchPlaceholder || 'Filter options...';
+    sInput.autocomplete = 'off';
+    sInput.spellcheck = false;
+    sInput.setAttribute('autocorrect', 'off');
+    sInput.setAttribute('autocapitalize', 'off');
+    sInput.setAttribute('enterkeyhint', 'search');
     sInput.addEventListener('input', function (e) {
       query = (e.target.value || '').trim().toLowerCase();
       renderList();
+    });
+    sInput.addEventListener('keydown', function (e) {
+      if (e && (e.key === 'Escape' || e.keyCode === 27) && !e.isComposing && sInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        sInput.value = '';
+        query = '';
+        renderList();
+        try {
+          if (window.__agSearchClear && typeof window.__agSearchClear.syncInput === 'function') {
+            window.__agSearchClear.syncInput(sInput);
+          }
+        } catch (_) {}
+      }
     });
   }
 
@@ -2854,161 +2875,183 @@ function openAiModelsModal(initialProvider, initialTab) {
     modHeaderRow.appendChild(headerActions);
     modSec.appendChild(modHeaderRow);
 
+    var modList = document.createElement('div');
+    modList.className = 'agy-ai-models-list';
+
+    function renderModelListItems() {
+      while (modList.firstChild) {
+        modList.removeChild(modList.firstChild);
+      }
+      var qLower = (modelFilterQuery || '').trim().toLowerCase();
+      allModels.forEach(function (m, idx) {
+        if (!m) return;
+        if (qLower) {
+          var hay = ((m.displayName || '') + ' ' + (m.modelId || '')).toLowerCase();
+          if (hay.indexOf(qLower) === -1) return;
+        }
+        var item = document.createElement('div');
+        item.className = 'agy-ai-model-item';
+
+        var left = document.createElement('div');
+        left.className = 'agy-ai-model-left';
+
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = m.enabled !== false;
+        cb.addEventListener('change', function (e) {
+          m.enabled = e.target.checked;
+          profilesDirty = true;
+          render();
+        });
+
+        var info = document.createElement('div');
+        info.className = 'agy-ai-model-info';
+        var mName = document.createElement('div');
+        mName.className = 'agy-ai-model-name';
+        mName.textContent = m.displayName || m.modelId;
+        mName.title = m.displayName || m.modelId || '';
+        var mId = document.createElement('div');
+        mId.className = 'agy-ai-model-id';
+        var ctxLabel = formatTokenCount(m.maxTokens);
+        var effortsText = (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0)
+          ? ('Efforts: ' + m.supportedEfforts.map(formatEffortLabelJs).join(', '))
+          : '';
+        var mIdTxt = document.createElement('bdi');
+        mIdTxt.className = 'agy-ai-model-id-txt';
+        mIdTxt.textContent = m.modelId || '';
+        mId.appendChild(mIdTxt);
+        mId.title = m.modelId || '';
+        info.appendChild(mName);
+        info.appendChild(mId);
+        var mMeta = document.createElement('div');
+        mMeta.className = 'agy-ai-model-meta';
+        var mMetaText = [ctxLabel, effortsText].filter(Boolean).join(' • ');
+        mMeta.textContent = mMetaText;
+        mMeta.title = mMetaText;
+        info.appendChild(mMeta);
+
+        var ctxEditor = document.createElement('div');
+        ctxEditor.className = 'agy-ai-ctx-editor';
+        var ctxLbl = document.createElement('span');
+        ctxLbl.className = 'agy-ai-ctx-label';
+        ctxLbl.textContent = 'Max ctx';
+        var ctxInput = document.createElement('input');
+        ctxInput.type = 'text';
+        ctxInput.inputMode = 'numeric';
+        ctxInput.className = 'agy-ai-ctx-input';
+        ctxInput.placeholder = 'e.g. 128000';
+        ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
+        var updateCtxHint = function (val) {
+          var eff = val > 40000 ? (val - 40000) : 0;
+          ctxInput.title = 'Manual maxTokens / context window (effective limit = maxTokens - 40000' +
+            (eff > 0 ? ': ' + eff : '') + ')';
+        };
+        updateCtxHint(m.maxTokens);
+        ctxInput.addEventListener('input', function (e) {
+          var rawVal = e.target.value;
+          var parsed = parseMaxCtxInput(rawVal);
+          if (parsed > 0) {
+            if (m.maxTokens !== parsed) {
+              m.maxTokens = parsed;
+              profilesDirty = true;
+            }
+            ctxInput.className = 'agy-ai-ctx-input';
+            updateCtxHint(parsed);
+            var liveMeta = [formatTokenCount(m.maxTokens), effortsText].filter(Boolean).join(' • ');
+            mMeta.textContent = liveMeta;
+            mMeta.title = liveMeta;
+          } else {
+            ctxInput.className = 'agy-ai-ctx-input invalid';
+          }
+        });
+        var restoreCtxInput = function () {
+          var cur = parseMaxCtxInput(ctxInput.value);
+          if (!cur) {
+            ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
+            ctxInput.className = 'agy-ai-ctx-input';
+            updateCtxHint(m.maxTokens);
+          }
+        };
+        ctxInput.addEventListener('blur', restoreCtxInput);
+        ctxInput.addEventListener('change', restoreCtxInput);
+        ctxEditor.appendChild(ctxLbl);
+        ctxEditor.appendChild(ctxInput);
+        info.appendChild(ctxEditor);
+
+        left.appendChild(cb);
+        left.appendChild(info);
+
+        var right = document.createElement('div');
+        right.className = 'agy-ai-row';
+        right.style.flexWrap = 'nowrap';
+        right.style.width = 'auto';
+
+        var thinkTag = document.createElement('span');
+        thinkTag.className = 'agy-ai-tag' + (m.supportsThinking ? '' : ' off');
+        thinkTag.textContent = 'Thinking';
+        thinkTag.title = 'Click to toggle Thinking/Reasoning support for this model';
+        thinkTag.addEventListener('click', function () {
+          m.supportsThinking = !m.supportsThinking;
+          profilesDirty = true;
+          render();
+        });
+
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        delBtn.textContent = 'Remove';
+        delBtn.addEventListener('click', function () {
+          curProf.models.splice(idx, 1);
+          profilesDirty = true;
+          render();
+        });
+
+        right.appendChild(thinkTag);
+        right.appendChild(delBtn);
+
+        item.appendChild(left);
+        item.appendChild(right);
+        modList.appendChild(item);
+      });
+    }
+
     if (allModels.length > 5) {
       var filterInput = document.createElement('input');
       filterInput.type = 'text';
       filterInput.className = 'agy-ai-input agy-ai-filter-input';
       filterInput.placeholder = 'Filter models...';
       filterInput.value = modelFilterQuery;
+      filterInput.autocomplete = 'off';
+      filterInput.spellcheck = false;
+      filterInput.setAttribute('autocorrect', 'off');
+      filterInput.setAttribute('autocapitalize', 'off');
+      filterInput.setAttribute('enterkeyhint', 'search');
       filterInput.setAttribute('data-agy-model-filter', '1');
       filterInput.addEventListener('input', function (e) {
-        var curPos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : null;
-        modelFilterQuery = e.target.value || '';
-        render();
-        var refocused = shell.querySelector('[data-agy-model-filter]');
-        if (refocused) {
-          refocused.focus();
-          var nextPos = curPos !== null ? Math.min(curPos, modelFilterQuery.length) : modelFilterQuery.length;
-          try { refocused.setSelectionRange(nextPos, nextPos); } catch (_) {}
+        modelFilterQuery = (e && e.target && typeof e.target.value === 'string') ? e.target.value : '';
+        renderModelListItems();
+      });
+      filterInput.addEventListener('keydown', function (e) {
+        if (e && (e.key === 'Escape' || e.keyCode === 27) && !e.isComposing && modelFilterQuery) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+          modelFilterQuery = '';
+          filterInput.value = '';
+          renderModelListItems();
+          try {
+            if (window.__agSearchClear && typeof window.__agSearchClear.syncInput === 'function') {
+              window.__agSearchClear.syncInput(filterInput);
+            }
+          } catch (_) {}
+        } else if (e && (e.key === 'Enter' || e.keyCode === 13) && !e.isComposing) {
+          e.preventDefault();
         }
       });
       modSec.appendChild(filterInput);
     }
 
-    var modList = document.createElement('div');
-    modList.className = 'agy-ai-models-list';
-
-    var qLower = (modelFilterQuery || '').trim().toLowerCase();
-    allModels.forEach(function (m, idx) {
-      if (!m) return;
-      if (qLower) {
-        var hay = ((m.displayName || '') + ' ' + (m.modelId || '')).toLowerCase();
-        if (hay.indexOf(qLower) === -1) return;
-      }
-      var item = document.createElement('div');
-      item.className = 'agy-ai-model-item';
-
-      var left = document.createElement('div');
-      left.className = 'agy-ai-model-left';
-
-      var cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = m.enabled !== false;
-      cb.addEventListener('change', function (e) {
-        m.enabled = e.target.checked;
-        profilesDirty = true;
-        render();
-      });
-
-      var info = document.createElement('div');
-      info.className = 'agy-ai-model-info';
-      var mName = document.createElement('div');
-      mName.className = 'agy-ai-model-name';
-      mName.textContent = m.displayName || m.modelId;
-      mName.title = m.displayName || m.modelId || '';
-      var mId = document.createElement('div');
-      mId.className = 'agy-ai-model-id';
-      var ctxLabel = formatTokenCount(m.maxTokens);
-      var effortsText = (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0)
-        ? ('Efforts: ' + m.supportedEfforts.map(formatEffortLabelJs).join(', '))
-        : '';
-      var mIdTxt = document.createElement('bdi');
-      mIdTxt.className = 'agy-ai-model-id-txt';
-      mIdTxt.textContent = m.modelId || '';
-      mId.appendChild(mIdTxt);
-      mId.title = m.modelId || '';
-      info.appendChild(mName);
-      info.appendChild(mId);
-      var mMeta = document.createElement('div');
-      mMeta.className = 'agy-ai-model-meta';
-      var mMetaText = [ctxLabel, effortsText].filter(Boolean).join(' • ');
-      mMeta.textContent = mMetaText;
-      mMeta.title = mMetaText;
-      info.appendChild(mMeta);
-
-      var ctxEditor = document.createElement('div');
-      ctxEditor.className = 'agy-ai-ctx-editor';
-      var ctxLbl = document.createElement('span');
-      ctxLbl.className = 'agy-ai-ctx-label';
-      ctxLbl.textContent = 'Max ctx';
-      var ctxInput = document.createElement('input');
-      ctxInput.type = 'text';
-      ctxInput.inputMode = 'numeric';
-      ctxInput.className = 'agy-ai-ctx-input';
-      ctxInput.placeholder = 'e.g. 128000';
-      ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
-      var updateCtxHint = function (val) {
-        var eff = val > 40000 ? (val - 40000) : 0;
-        ctxInput.title = 'Manual maxTokens / context window (effective limit = maxTokens - 40000' +
-          (eff > 0 ? ': ' + eff : '') + ')';
-      };
-      updateCtxHint(m.maxTokens);
-      ctxInput.addEventListener('input', function (e) {
-        var rawVal = e.target.value;
-        var parsed = parseMaxCtxInput(rawVal);
-        if (parsed > 0) {
-          if (m.maxTokens !== parsed) {
-            m.maxTokens = parsed;
-            profilesDirty = true;
-          }
-          ctxInput.className = 'agy-ai-ctx-input';
-          updateCtxHint(parsed);
-          var liveMeta = [formatTokenCount(m.maxTokens), effortsText].filter(Boolean).join(' • ');
-          mMeta.textContent = liveMeta;
-          mMeta.title = liveMeta;
-        } else {
-          ctxInput.className = 'agy-ai-ctx-input invalid';
-        }
-      });
-      var restoreCtxInput = function () {
-        var cur = parseMaxCtxInput(ctxInput.value);
-        if (!cur) {
-          ctxInput.value = m.maxTokens > 0 ? String(m.maxTokens) : '';
-          ctxInput.className = 'agy-ai-ctx-input';
-          updateCtxHint(m.maxTokens);
-        }
-      };
-      ctxInput.addEventListener('blur', restoreCtxInput);
-      ctxInput.addEventListener('change', restoreCtxInput);
-      ctxEditor.appendChild(ctxLbl);
-      ctxEditor.appendChild(ctxInput);
-      info.appendChild(ctxEditor);
-
-      left.appendChild(cb);
-      left.appendChild(info);
-
-      var right = document.createElement('div');
-      right.className = 'agy-ai-row';
-      right.style.flexWrap = 'nowrap';
-      right.style.width = 'auto';
-
-      var thinkTag = document.createElement('span');
-      thinkTag.className = 'agy-ai-tag' + (m.supportsThinking ? '' : ' off');
-      thinkTag.textContent = 'Thinking';
-      thinkTag.title = 'Click to toggle Thinking/Reasoning support for this model';
-      thinkTag.addEventListener('click', function () {
-        m.supportsThinking = !m.supportsThinking;
-        profilesDirty = true;
-        render();
-      });
-
-      var delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'agy-ai-btn agy-ai-btn-sm';
-      delBtn.textContent = 'Remove';
-      delBtn.addEventListener('click', function () {
-        curProf.models.splice(idx, 1);
-        profilesDirty = true;
-        render();
-      });
-
-      right.appendChild(thinkTag);
-      right.appendChild(delBtn);
-
-      item.appendChild(left);
-      item.appendChild(right);
-      modList.appendChild(item);
-    });
+    renderModelListItems();
     modSec.appendChild(modList);
 
     var addRow = document.createElement('div');

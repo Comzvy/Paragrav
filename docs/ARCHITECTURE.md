@@ -33,7 +33,7 @@ flowchart LR
   UI["Kotlin Android Host (com.paragrav)\nWebViewHost · AndroidBridge · Stock Theme & TouchMotion · SidecarAuthProxy"]
   CORE["Core Server (https://127.0.0.1:45257)\nPatched language_server + glibc + Rust liblse_compat.so"]
   GW["System & AI Gateway (http://127.0.0.1:45260)\nSystemGatewayServer · LoopbackHttpProxy · CloudCodeHybridProxy · BYOK"]
-  LLM["Local HF GGUF (http://127.0.0.1:45272)\nManaged $PREFIX/bin/llama-server"]
+  LLM["Local AI (http://127.0.0.1:45272)\nLiteRT-LM NPU/GPU/CPU (.litertlm/.litert) + llama-server (.gguf)"]
   REM["Remote Relay (http://127.0.0.1:45262)\nRemoteRelayServer · $rpc Cloud Relay · RemoteByokLanServer"]
   CDP["Agent Browser CDP (http://127.0.0.1:45270)\nIsolated :browser WebView · DevToolsActivePort"]
   BIONIC["Bionic $PREFIX (ARMv8.0-A)\nPTY Bash · Go agy-pkg/agy-env/agy-bus/agy-runner · Rust agy-daemon/notify/fix-paths/upgrade"]
@@ -51,12 +51,12 @@ flowchart LR
 
 | Service | Standard Port | Dev Port | Fallbacks / Constraints | Owner |
 | :--- | :---: | :---: | :--- | :--- |
-| Core (`language_server`) | `45257` | `45258` | Dynamic loopback fallback if occupied (avoiding `45258..45272` & legacy `45157..45172`) + 120ms process-alive ready guard; standalone runner uses `45259` | `kotlin-core` / `go-platform` |
+| Core (`language_server`) | `45257` | `45258` | Dynamic loopback fallback if occupied (avoiding `45258..45272` & legacy `45157..45172`) + 25ms process-alive ready guard + parallel WebView preload; standalone runner uses `45259` | `kotlin-core` / `go-platform` |
 | System & AI Gateway | `45260` | `45261` | Fallbacks `45266`, `45268`, `0`; NEVER collides with `45262`/`45264` | `kotlin-ai-gw` |
 | Remote Desktop Relay | `45262` | `45262` | Fallback `45264`, `0` | `kotlin-ai-gw` |
 | Desktop BYOK Companion Proxy | `45269` | `45269` | Loopback `127.0.0.1:45269` (`--port 0` ephemeral in tests) | `go-platform` / `kotlin-ai-gw` |
 | Agent Browser CDP Router | `45270` | `45271` | `GATEWAY_PORT + 10`; external Chrome priority `9222` | `kotlin-ai-gw` |
-| Local HF `llama-server` | `45272` | `45272` | Configurable in `~/.gemini/config/local_llm_config.json` | `kotlin-ai-gw` |
+| Local AI (`LiteRT-LM` / `llama-server`) | `45272` | `45272` | Configurable in `~/.gemini/config/local_llm_config.json`; supports `.litertlm`/`.litert` (NPU->GPU->CPU) & `.gguf` | `kotlin-ai-gw` |
 | Remote Desktop BYOK LAN Server | `0.0.0.0:0` | `0.0.0.0:0` | Opt-in Mode B only; per-session 64-hex constant-time path token | `kotlin-ai-gw` |
 
 ### 2.2 Non-Negotiable Security & Platform Invariants
@@ -65,7 +65,7 @@ flowchart LR
 2. **Loopback Isolation:** Core, Gateway, Remote Relay, CDP Router, and Local LLM bind strictly to `127.0.0.1`.
 3. **Gateway Auth & SSRF:** Per-boot `0600` 256-bit hex `logs/gateway.token` checked in constant time (`MessageDigest.isEqual`) on `/gateway*`, `/v1*`, `/v1beta*`, `/models*`, `/chat/completions*`, `/messages*`; non-empty browser `Origin` returns `403`; `LoopbackHttpProxy` enforces SSRF checks across every resolved IP (IPv4 + IPv6).
 4. **Env-Only Core CSRF:** Core CSRF token passes solely via `ANTIGRAVITY_SERVER_CSRF_TOKEN` (never CLI args).
-5. **Token-Gated JS Bridges:** All mutating methods on `window.Android` (80 stock methods + 1 non-overloaded `performTouchHaptic(kind)` gesture haptic hook = 81; zero overloaded method names) and `window.AgyRemoteBridge` (12 methods) validate the per-session 64-hex token in constant time (with `performTouchHaptic` strictly allowlisting short haptic kind tokens on the UI thread).
+5. **Token-Gated JS Bridges:** All mutating methods on `window.Android` (80 stock methods + 1 `performTouchHaptic(kind)` gesture haptic hook + 5 Local AI LiteRT-LM/storage methods = 86; zero overloaded method names) and `window.AgyRemoteBridge` (12 methods) validate the per-session 64-hex token in constant time (with `performTouchHaptic` strictly allowlisting short haptic kind tokens on the UI thread).
 6. **Zero Secret Leaks & Sensitive Path Denylist:** `AppFileProvider.isSensitivePath` blocks `shared_prefs/`, `.gemini/agy-google-accounts.json`, `jetski-standalone-oauth-token*`, `.gemini/config/mcp_config.json`, `.gemini/config/local_llm_config.json`, `.gemini/antigravity-app`, `agy-backups/`, `.bash_history`, `logs/gateway.token`, `logs/agent_browser.state`, `logs/*.log`, `DevToolsActivePort`.
 7. **ELF Page Alignment & ARMv8.0-A Hygiene:**
    - Bionic Rust/JNI (`aarch64-linux-android`): `PT_LOAD` aligned to `0x4000` (16 KiB), 0 ARMv8.1+ LSE atomics, `PT_GNU_RELRO` + `BIND_NOW`, non-exec `PT_GNU_STACK`, 0 `DT_RPATH`/`DT_RUNPATH`, Bionic-only `NEEDED` (`libc.so`, `libdl.so`, `libm.so`, `liblog.so`).
@@ -145,9 +145,11 @@ flowchart LR
   - `@JvmStatic` `setLocalModelLoader(LocalModelLoader?)`, `hasSwitchedAccountOverride(): Boolean`, `clearSwitchedAccountOverride()`, `invalidateCoreCaches(Context): TransitionResult`, `shouldRestartCoreAfterFailedTransition(Context, TransitionResult?): Boolean`.
 - **`com.paragrav.ai.local.LocalLlmManager`**:
   - Nested `interface EventEmitter { fun onEvent(event: JSONObject?) }`
-  - `@JvmStatic` `ensureModelLoadedForRequest(Context, String?, Int): Boolean`, `beginRequest()`, `endRequest()`, `getLoadedModelId(): String`, `getEffectiveContextSize(String?): Int`, `isServerRunning(): Boolean`, `getStateJson(Context): JSONObject`, `installRuntimeAsync(Context, String?, EventEmitter)`, `startServerAsync(Context, String?, String?, Int, EventEmitter): JSONObject`, `stopServer()`, `syncAiProfile(Context)`, `updateIdleTimeoutSec(Int)`, `trimMemoryAsync(Int)`, `onLowMemoryAsync()`.
-- **`com.paragrav.ai.local.LocalModelStore`**: `DEFAULT_PORT`, `DEFAULT_IDLE_TIMEOUT_SEC`, `DEFAULT_REASONING_BUDGET`, nested `class DeviceResources` (`totalRamMb`, `availRamMb`, `freeStorageMb`), nested `interface DownloadListener`, `@JvmStatic` `getHfToken(Context): String`, `readDeviceResources(Context): DeviceResources`, `downloadModelAsync(Context, JSONObject, DownloadListener)`, `cancelDownload(String?): Boolean`, `isSafeModelId(String?): Boolean`, `deleteModel(Context, String): Boolean`, `loadConfig(Context): JSONObject`, `updateSettings(Context, JSONObject): JSONObject`.
-- **`com.paragrav.ai.local.HuggingFaceCatalog`**: `@JvmStatic` `searchModels(String?, String?): JSONObject`, `listRepoGgufFiles(String?, String?, Long, Long, Long): JSONObject`.
+  - `@JvmStatic` `ensureModelLoadedForRequest(Context, String?, Int): Boolean`, `beginRequest()`, `endRequest()`, `getLoadedModelId(): String`, `getEffectiveContextSize(String?): Int`, `isServerRunning(): Boolean`, `getStateJson(Context): JSONObject`, `installRuntimeAsync(Context, String?, EventEmitter)`, `installLiteRtRuntimeAsync(Context, EventEmitter)`, `startServerAsync(Context, String?, String?, Int, EventEmitter): JSONObject`, `stopServer()`, `syncAiProfile(Context)`, `updateIdleTimeoutSec(Int)`, `trimMemoryAsync(Int)`, `onLowMemoryAsync()`.
+- **`com.paragrav.ai.local.LiteRtLmRuntimeStore` / `LiteRtLmEngineHost` / `LiteRtLmHttpServer` / `LocalModelFormat`**:
+  - On-demand SHA-256-verified official Google Maven ARM64 LiteRT-LM (`0.20.1` + LiteRT `2.4.1` + Google Tensor / Qualcomm Hexagon / MediaTek NeuroPilot NPU runtimes) under `$HOME/litert_runtime/lib/`, zero-dependency Kotlin JNI bindings (`com.google.ai.edge.litertlm.LiteRtLmJni`), NPU -> GPU -> CPU fallback, zero-copy `.litert` symlink bridging, and loopback `127.0.0.1` OpenAI-compatible HTTP/SSE server.
+- **`com.paragrav.ai.local.LocalModelStore`**: `DEFAULT_PORT`, `DEFAULT_IDLE_TIMEOUT_SEC`, `DEFAULT_REASONING_BUDGET`, `DEFAULT_LITERT_BACKEND`, nested `class DeviceResources`, nested `interface DownloadListener`, nested `data class DeleteModelResult`, `@JvmStatic` `getHfToken(Context): String`, `readDeviceResources(Context): DeviceResources`, `downloadModelAsync(Context, JSONObject, DownloadListener)`, `cancelDownload(String?): Boolean`, `registerExternalModelFile(Context, String?, String?, String?): JSONObject`, `importModelFromContentUri(Context, Uri, DownloadListener?): JSONObject`, `scanExternalStorageForModels(Context): JSONObject`, `isSafeModelId(String?): Boolean`, `deleteModel(Context, String): Boolean`, `deleteModelDetailed(Context, String?): DeleteModelResult` (never deletes user files in `/storage/emulated/0/...`), `loadConfig(Context): JSONObject`, `updateSettings(Context, JSONObject): JSONObject`.
+- **`com.paragrav.ai.local.HuggingFaceCatalog`**: `@JvmStatic` `searchModels(String?, String?, String?): JSONObject`, `listRepoModelFiles(String?, String?, Long, Long, Long): JSONObject`, `listRepoGgufFiles(String?, String?, Long, Long, Long): JSONObject`.
 - **`com.paragrav.gateway.SystemGatewayServer`**: `SystemGatewayServer(Context, LogRingBuffer, Int)`, `start()`, `stop()`, `isReady(): Boolean`, `getPort(): Int`.
 - **`com.paragrav.browser.AgentBrowserCdpRouter`**: `AgentBrowserCdpRouter(Context)`, `start()`, `stop()`, `getPort(): Int`, `getStatusJson(): JSONObject`.
 - **`com.paragrav.browser.AgentBrowserActivity`**: Android `Activity` (`:browser` process).

@@ -60,7 +60,9 @@ class AgentBrowserCdpRouter(context: Context) : CdpLoopbackProxyCore.BackendReso
     fun start() {
         try {
             val port = core.start()
-            Log.i(TAG, "CDP router listening on http://127.0.0.1:$port")
+            if (port > 0) {
+                Log.i(TAG, "CDP router listening on http://127.0.0.1:$port")
+            }
         } catch (e: IOException) {
             Log.w(TAG, "Failed to start CDP router: ${e.message}")
         }

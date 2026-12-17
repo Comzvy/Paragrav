@@ -437,14 +437,6 @@ function openCatalogueModal(initialTab) {
     render();
   }
 
-  if (typeof window.__agAttachSwipeDismiss === 'function') {
-    swipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeCatalogueModal, {
-      scrollSelector: '.agy-cat-body',
-      headerSelector: '.agy-cat-header',
-      handleEl: handle
-    });
-  }
-
   var storeUnsub = null;
   function attachStoreSubscription() {
     if (storeUnsub) {
@@ -620,7 +612,8 @@ function openCatalogueModal(initialTab) {
         } else {
           activeTab = 'plugins';
           selectedFilterKey = 'all';
-          searchQuery = item.viaPlugin;
+          setSearchQueryProgrammatically(item.viaPlugin);
+          pendingResetBodyScroll = true;
           render();
         }
       });
@@ -1257,7 +1250,8 @@ function openCatalogueModal(initialTab) {
           } else {
             activeTab = 'plugins';
             selectedFilterKey = 'all';
-            searchQuery = item.viaPluginId || item.viaPlugin;
+            setSearchQueryProgrammatically(item.viaPluginId || item.viaPlugin);
+            pendingResetBodyScroll = true;
             render();
           }
         });
@@ -1563,12 +1557,14 @@ function openCatalogueModal(initialTab) {
   function openCatalogueFilterSheet() {
     closeCatalogueFilterSheet({ restoreFocus: false });
 
+    var blurredEditable = false;
     try {
       var ae = document.activeElement;
       if (ae && ae !== document.body && typeof ae.blur === 'function') {
         var tag = (ae.tagName || '').toLowerCase();
         if (tag === 'input' || tag === 'textarea' || tag === 'select') {
           ae.blur();
+          blurredEditable = true;
         }
       }
     } catch (_) {}
@@ -1619,14 +1615,6 @@ function openCatalogueModal(initialTab) {
       closeCatalogueFilterSheet({ restoreFocus: false });
     }
 
-    if (typeof window.__agAttachSwipeDismiss === 'function') {
-      filterSwipe = window.__agAttachSwipeDismiss(filterBackdrop, filterSheet, finishFilterClose, {
-        scrollSelector: '.agy-cat-filter-list',
-        headerSelector: '.agy-cat-filter-header',
-        handleEl: filterHandle
-      });
-    }
-
     function onKeyDown(ev) {
       if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && activeCatalogueFilterBackdrop === filterBackdrop) {
         ev.preventDefault();
@@ -1662,65 +1650,378 @@ function openCatalogueModal(initialTab) {
 
     renderFilterSheetOptions(filterList, true);
     document.body.appendChild(filterBackdrop);
+    if (typeof window.__agAttachSwipeDismiss === 'function') {
+      filterSwipe = window.__agAttachSwipeDismiss(filterBackdrop, filterSheet, finishFilterClose, {
+        scrollSelector: '.agy-cat-filter-list',
+        headerSelector: '.agy-cat-filter-header',
+        handleEl: filterHandle
+      });
+    }
     var fBtn = modal.querySelector('[data-agy-cat-filter-btn]');
     if (fBtn) fBtn.setAttribute('aria-expanded', 'true');
-    if (typeof filterSheet.focus === 'function') {
+    if (!blurredEditable && typeof filterSheet.focus === 'function') {
       try { filterSheet.focus({ preventScroll: true }); } catch (_) {
         try { filterSheet.focus(); } catch (__) {}
       }
     }
   }
 
-  function render() {
-    if (!isModalSessionActive()) return;
-    var bodyEl = modal.querySelector('.agy-cat-body');
-    var prevScroll = bodyEl ? bodyEl.scrollTop : 0;
-    var activeFocusId = '';
-    var activeSelStart = null;
-    var activeSelEnd = null;
+  // Persistent modal chrome & search bar: NEVER torn down across keystrokes or
+  // background store/MCP refreshes so Android IME composition & focus stay rock-solid.
+  var cachedStore = null;
+  var cachedItems = [];
+  var lastCardsRenderSig = '';
+  var mountedCustomMcpTransport = '';
+
+  function syncSearchClearForInput(inp) {
     try {
-      var ae = document.activeElement;
-      if (ae && typeof ae.getAttribute === 'function' && (!modal.contains || modal.contains(ae))) {
-        var fid = ae.getAttribute('data-agy-focus-id');
-        if (fid && /^[a-zA-Z0-9_.:-]+$/.test(fid)) {
-          activeFocusId = fid;
-          if (typeof ae.selectionStart === 'number') activeSelStart = ae.selectionStart;
-          if (typeof ae.selectionEnd === 'number') activeSelEnd = ae.selectionEnd;
-        }
+      if (inp && window.__agSearchClear && typeof window.__agSearchClear.syncInput === 'function') {
+        window.__agSearchClear.syncInput(inp);
       }
     } catch (_) {}
+  }
 
-    var store = getCustomizationsStore();
-    var synced = buildSyncedCatalogueState();
-    var items;
-    if (activeTab === 'installed') {
-      items = synced.installedPlugins.concat(synced.installedSkills, synced.installedMcps);
-    } else if (activeTab === 'plugins') {
-      items = synced.plugins;
-    } else if (activeTab === 'skills') {
-      items = synced.skills;
-    } else {
-      items = synced.mcps;
+  function setSearchQueryProgrammatically(val) {
+    searchQuery = String(val || '');
+    if (searchInput && searchInput.value !== searchQuery) {
+      searchInput.value = searchQuery;
     }
+    syncSearchClearForInput(searchInput);
+  }
 
-    var filterChips = buildCatalogueFilterChips(activeTab, items);
-    var hasSelectedChip = false;
-    var activeFilterObj = null;
-    for (var fc = 0; fc < filterChips.length; fc++) {
-      if (filterChips[fc].key === selectedFilterKey) {
-        hasSelectedChip = true;
-        if (filterChips[fc].key !== 'all') {
-          activeFilterObj = filterChips[fc];
-        }
-        break;
+  // Header (persistent)
+  var header = document.createElement('div');
+  header.className = 'agy-cat-header';
+  var titleWrap = document.createElement('div');
+  titleWrap.style.minWidth = '0';
+  titleWrap.style.flex = '1';
+  var h2 = document.createElement('h2');
+  h2.className = 'agy-cat-title';
+  h2.textContent = 'Skills, Plugins & MCP Catalogue';
+  var sub = document.createElement('div');
+  sub.className = 'agy-cat-subtitle';
+  titleWrap.appendChild(h2);
+  titleWrap.appendChild(sub);
+  header.appendChild(titleWrap);
+  shell.appendChild(header);
+
+  // Body (persistent)
+  var body = document.createElement('div');
+  body.className = 'agy-cat-body';
+
+  // Tabs (persistent 4 buttons: Installed, Plugins, Skills, MCP)
+  var tabs = document.createElement('div');
+  tabs.className = 'agy-cat-tabs';
+  var tabIds = ['installed', 'plugins', 'skills', 'mcp'];
+  var tabButtonsById = {};
+  tabIds.forEach(function (tabId) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'agy-cat-tab';
+    btn.setAttribute('data-agy-cat-tab', tabId);
+    btn.addEventListener('click', function () {
+      if (activeTab === tabId) return;
+      closeCatalogueFilterSheet({ restoreFocus: false });
+      activeTab = tabId;
+      selectedFilterKey = 'all';
+      openMcpConfigId = '';
+      pendingResetBodyScroll = true;
+      if (tabId === 'mcp' || tabId === 'installed') {
+        fetchLiveMcpStates();
+      }
+      render(true);
+    });
+    tabButtonsById[tabId] = btn;
+    tabs.appendChild(btn);
+  });
+  body.appendChild(tabs);
+
+  // Status banner (persistent, toggled in place)
+  var statusEl = document.createElement('div');
+  statusEl.className = 'agy-cat-status info';
+  statusEl.style.display = 'none';
+  body.appendChild(statusEl);
+
+  // Search bar + filter button row (persistent — input NEVER unmounts while modal is open)
+  var searchRow = document.createElement('div');
+  searchRow.className = 'agy-cat-search-row';
+  var searchBox = document.createElement('div');
+  searchBox.className = 'agy-cat-search-box';
+  var searchIcon = document.createElement('span');
+  searchIcon.className = 'agy-cat-search-icon';
+  searchIcon.appendChild(createCatalogueSvg(15, 15, '0 0 24 24', [
+    { tag: 'circle', attrs: { cx: '11', cy: '11', r: '7', stroke: 'currentColor', 'stroke-width': '2' } },
+    { tag: 'path', attrs: { d: 'M20 20l-3.5-3.5', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } }
+  ]));
+  var searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'agy-cat-input agy-cat-search-input';
+  searchInput.value = searchQuery;
+  searchInput.autocomplete = 'off';
+  searchInput.spellcheck = false;
+  searchInput.setAttribute('autocorrect', 'off');
+  searchInput.setAttribute('autocapitalize', 'off');
+  searchInput.setAttribute('enterkeyhint', 'search');
+  searchInput.setAttribute('aria-label', 'Search catalogue');
+  searchInput.setAttribute('data-agy-cat-search', '1');
+  searchInput.setAttribute('data-agy-focus-id', 'search');
+  searchInput.addEventListener('input', function (e) {
+    var nextVal = (e && e.target && typeof e.target.value === 'string') ? e.target.value : '';
+    if (nextVal === searchQuery) return;
+    searchQuery = nextVal;
+    renderCardsList(cachedItems, cachedStore, true);
+  });
+  searchInput.addEventListener('keydown', function (e) {
+    if (!e) return;
+    if ((e.key === 'Escape' || e.keyCode === 27) && !e.isComposing && searchQuery) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') {
+        e.stopImmediatePropagation();
+      }
+      setSearchQueryProgrammatically('');
+      renderCardsList(cachedItems, cachedStore, true);
+    } else if ((e.key === 'Enter' || e.keyCode === 13) && !e.isComposing) {
+      e.preventDefault();
+    }
+  });
+  searchBox.appendChild(searchIcon);
+  searchBox.appendChild(searchInput);
+
+  var filterBtn = document.createElement('button');
+  filterBtn.type = 'button';
+  filterBtn.className = 'agy-cat-filter-btn';
+  filterBtn.setAttribute('data-agy-cat-filter-btn', '1');
+  filterBtn.setAttribute('data-agy-focus-id', 'cat-filter-btn');
+  filterBtn.setAttribute('aria-label', 'Filter by category');
+  filterBtn.setAttribute('aria-haspopup', 'dialog');
+  filterBtn.setAttribute('aria-expanded', 'false');
+  filterBtn.appendChild(createCatalogueSvg(18, 18, '0 0 24 24', [
+    { tag: 'path', attrs: { d: 'M4 7h16', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } },
+    { tag: 'path', attrs: { d: 'M7 12h10', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } },
+    { tag: 'path', attrs: { d: 'M10 17h4', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } }
+  ]));
+  var filterDot = document.createElement('span');
+  filterDot.className = 'agy-cat-filter-dot';
+  filterDot.style.display = 'none';
+  filterBtn.appendChild(filterDot);
+  filterBtn.addEventListener('click', function () {
+    openCatalogueFilterSheet();
+  });
+
+  searchRow.appendChild(searchBox);
+  searchRow.appendChild(filterBtn);
+  body.appendChild(searchRow);
+
+  // Active filter pill row (persistent, toggled in place)
+  var activeFilterRow = document.createElement('div');
+  activeFilterRow.className = 'agy-cat-active-filter-row';
+  activeFilterRow.style.display = 'none';
+  var activePill = document.createElement('div');
+  activePill.className = 'agy-cat-active-filter-pill';
+  activePill.setAttribute('data-agy-cat-active-filter', '1');
+  var activeLabelBtn = document.createElement('button');
+  activeLabelBtn.type = 'button';
+  activeLabelBtn.className = 'agy-cat-active-filter-label';
+  activeLabelBtn.addEventListener('click', function () {
+    openCatalogueFilterSheet();
+  });
+  var activeClearBtn = document.createElement('button');
+  activeClearBtn.type = 'button';
+  activeClearBtn.className = 'agy-cat-active-filter-clear';
+  activeClearBtn.setAttribute('data-agy-cat-filter-clear', '1');
+  activeClearBtn.setAttribute('aria-label', 'Clear filter');
+  activeClearBtn.textContent = '×';
+  activeClearBtn.addEventListener('click', function () {
+    selectedFilterKey = 'all';
+    pendingResetBodyScroll = true;
+    safeRender();
+  });
+  activePill.appendChild(activeLabelBtn);
+  activePill.appendChild(activeClearBtn);
+  activeFilterRow.appendChild(activePill);
+  body.appendChild(activeFilterRow);
+
+  // Custom GitHub URL install row (persistent on plugins/skills tabs so typing never blurs)
+  var customRow = document.createElement('div');
+  customRow.className = 'agy-cat-row';
+  customRow.style.flexWrap = 'nowrap';
+  customRow.style.display = 'none';
+  var urlInput = document.createElement('input');
+  urlInput.type = 'text';
+  urlInput.className = 'agy-cat-input';
+  urlInput.placeholder = 'GitHub repo URL...';
+  urlInput.value = customRepoUrl;
+  urlInput.setAttribute('data-agy-focus-id', 'custom-url');
+  urlInput.addEventListener('input', function (e) {
+    customRepoUrl = (e && e.target && typeof e.target.value === 'string') ? e.target.value : '';
+  });
+  var urlBtn = document.createElement('button');
+  urlBtn.type = 'button';
+  urlBtn.className = 'agy-cat-btn agy-cat-btn-primary';
+  urlBtn.textContent = 'Install URL';
+  urlBtn.addEventListener('click', function () {
+    var check = validateCatalogueRepoUrl(customRepoUrl, '');
+    if (!check.ok) {
+      catalogueStatus = { type: 'err', message: check.error || 'Invalid repository URL.' };
+      render();
+      return;
+    }
+    var detectedCat = detectCatalogueCategory({
+      id: check.id,
+      name: check.name,
+      repoUrl: check.url,
+      subPath: check.subPath
+    });
+    var res = installCatalogueItemViaBridge({
+      id: check.id,
+      name: check.name,
+      description: 'Custom ' + (activeTab === 'plugins' ? 'plugin' : 'skill') + ' from ' + check.url,
+      category: detectedCat,
+      isPlugin: activeTab === 'plugins',
+      repoUrl: check.url,
+      subPath: check.subPath
+    });
+    if (!res.ok) {
+      catalogueStatus = { type: 'err', message: res.error || 'Failed starting installation' };
+      render();
+    } else {
+      customRepoUrl = '';
+      urlInput.value = '';
+      catalogueJobsInFlight[(activeTab === 'plugins' ? 'plugin:' : 'skill:') + check.id] = true;
+      catalogueStatus = { type: 'info', message: 'Installing ' + check.name + '...' };
+      render();
+    }
+  });
+  customRow.appendChild(urlInput);
+  customRow.appendChild(urlBtn);
+  body.appendChild(customRow);
+
+  // MCP controls & custom form slot (persistent on mcp tab)
+  var mcpCtrlRow = document.createElement('div');
+  mcpCtrlRow.className = 'agy-cat-row';
+  mcpCtrlRow.style.justifyContent = 'space-between';
+  mcpCtrlRow.style.display = 'none';
+
+  var addCustomMcpBtn = document.createElement('button');
+  addCustomMcpBtn.type = 'button';
+  addCustomMcpBtn.className = 'agy-cat-btn agy-cat-btn-primary';
+  addCustomMcpBtn.setAttribute('data-agy-toggle-custom-mcp', '1');
+  addCustomMcpBtn.addEventListener('click', function () {
+    showCustomMcpForm = !showCustomMcpForm;
+    render();
+  });
+
+  var refreshMcpBtn = document.createElement('button');
+  refreshMcpBtn.type = 'button';
+  refreshMcpBtn.className = 'agy-cat-btn';
+  refreshMcpBtn.textContent = 'Sync Live Status';
+  refreshMcpBtn.addEventListener('click', function () {
+    catalogueStatus = { type: 'info', message: 'Refreshing live MCP server states...' };
+    render();
+    fetchLiveMcpStates().then(function (r) {
+      if (r && r.ok) {
+        catalogueStatus = { type: 'ok', message: 'Synced ' + r.states.length + ' live MCP server state(s).' };
+      } else {
+        catalogueStatus = { type: 'info', message: 'Showing saved mcp_config.json entries (Core RPC unavailable).' };
+      }
+      safeRender();
+    }).catch(function () {
+      catalogueStatus = { type: 'info', message: 'Showing saved mcp_config.json entries (Core RPC unavailable).' };
+      safeRender();
+    });
+  });
+
+  mcpCtrlRow.appendChild(addCustomMcpBtn);
+  mcpCtrlRow.appendChild(refreshMcpBtn);
+  body.appendChild(mcpCtrlRow);
+
+  var customMcpFormSlot = document.createElement('div');
+  customMcpFormSlot.style.display = 'none';
+  body.appendChild(customMcpFormSlot);
+
+  // Cards list container (persistent; only its children update on search/data change)
+  var list = document.createElement('div');
+  list.className = 'agy-cat-list';
+  body.appendChild(list);
+  shell.appendChild(body);
+
+  // Footer (persistent)
+  var footer = document.createElement('div');
+  footer.className = 'agy-cat-footer';
+  var countHint = document.createElement('div');
+  countHint.className = 'agy-cat-subtitle';
+  var footerBtns = document.createElement('div');
+  footerBtns.className = 'agy-cat-row';
+
+  var openInstBtn = document.createElement('button');
+  openInstBtn.type = 'button';
+  openInstBtn.className = 'agy-cat-btn';
+  openInstBtn.textContent = 'Open Installed Tab';
+  openInstBtn.style.display = 'none';
+  openInstBtn.addEventListener('click', function () {
+    var stNow = getCustomizationsStore();
+    closeCatalogueModal();
+    if (stNow && typeof stNow.navigateToInstalled === 'function') {
+      stNow.navigateToInstalled();
+    }
+  });
+  footerBtns.appendChild(openInstBtn);
+
+  var reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.className = 'agy-cat-btn agy-cat-btn-primary';
+  reloadBtn.textContent = 'Reload Core';
+  reloadBtn.style.display = 'none';
+  reloadBtn.addEventListener('click', function () {
+    if (restartCoreViaBridge()) {
+      catalogueChangesMade = false;
+      catalogueStatus = { type: 'ok', message: 'Core Engine restarting to index updated skills, plugins & MCP...' };
+      render();
+    }
+  });
+  footerBtns.appendChild(reloadBtn);
+
+  footer.appendChild(countHint);
+  footer.appendChild(footerBtns);
+  shell.appendChild(footer);
+
+  function computeCardsSignature(filtered, qLower, store) {
+    var parts = [
+      activeTab,
+      selectedFilterKey,
+      qLower,
+      openMcpConfigId,
+      (store && typeof store.togglePlugin === 'function') ? 'T1' : 'T0',
+      (store && typeof store.navigateToPlugin === 'function') ? 'N1' : 'N0',
+      String(filtered.length)
+    ];
+    for (var k in catalogueJobsInFlight) {
+      if (Object.prototype.hasOwnProperty.call(catalogueJobsInFlight, k) && catalogueJobsInFlight[k]) {
+        parts.push('job:' + k);
       }
     }
-    if (!hasSelectedChip) {
-      selectedFilterKey = 'all';
-      activeFilterObj = null;
+    for (var i = 0; i < filtered.length; i++) {
+      var it = filtered[i];
+      parts.push([
+        it.id || it.name || '',
+        it.isPlugin ? 'P' : (it.isMcp ? 'M' : 'S'),
+        it.isInstalled ? '1' : '0',
+        it.isBuiltin ? '1' : '0',
+        it.disabled ? '1' : '0',
+        it.forceDisabled ? '1' : '0',
+        it.viaPlugin || '',
+        it.liveStatus || '',
+        it.liveError || '',
+        it.needsAuth ? '1' : '0',
+        it.hasAuthToken ? '1' : '0',
+        it.isDiskConfigured ? '1' : '0'
+      ].join(':'));
     }
-    currentFilterChips = filterChips;
+    return parts.join('|');
+  }
 
+  function renderCardsList(items, store, forceRebuild) {
     var qLower = searchQuery.trim().toLowerCase();
     var filtered = items.filter(function (it) {
       if (!matchesCatalogueFilter(it, selectedFilterKey)) return false;
@@ -1743,270 +2044,31 @@ function openCatalogueModal(initialTab) {
       return true;
     });
 
-    clearElementChildren(shell);
-
-    // Header
-    var header = document.createElement('div');
-    header.className = 'agy-cat-header';
-    var titleWrap = document.createElement('div');
-    titleWrap.style.minWidth = '0';
-    titleWrap.style.flex = '1';
-    var h2 = document.createElement('h2');
-    h2.className = 'agy-cat-title';
-    h2.textContent = 'Skills, Plugins & MCP Catalogue';
-    var sub = document.createElement('div');
-    sub.className = 'agy-cat-subtitle';
-    sub.textContent = (synced.hasLiveStore || synced.hasLiveMcpStates)
-      ? 'Synced with Customizations -> Installed (' + synced.counts.installedPlugins + ' plugins, ' + synced.counts.installedSkills + ' skills, ' + synced.counts.installedMcps + ' MCP)'
-      : 'Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config';
-    titleWrap.appendChild(h2);
-    titleWrap.appendChild(sub);
-
-    header.appendChild(titleWrap);
-    shell.appendChild(header);
-
-    // Body
-    var body = document.createElement('div');
-    body.className = 'agy-cat-body';
-
-    // Tabs (4 tabs: Installed, Plugins, Skills, MCP)
-    var tabs = document.createElement('div');
-    tabs.className = 'agy-cat-tabs';
-
-    var tabDefs = [
-      { id: 'installed', label: 'Installed (' + synced.counts.totalInstalled + ')' },
-      { id: 'plugins', label: 'Plugins (' + synced.plugins.length + ')' },
-      { id: 'skills', label: 'Skills (' + synced.skills.length + ')' },
-      { id: 'mcp', label: 'MCP (' + synced.mcps.length + ')' }
-    ];
-    tabDefs.forEach(function (td) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'agy-cat-tab' + (activeTab === td.id ? ' active' : '');
-      btn.setAttribute('data-agy-cat-tab', td.id);
-      btn.textContent = td.label;
-      btn.addEventListener('click', function () {
-        if (activeTab === td.id) return;
-        closeCatalogueFilterSheet({ restoreFocus: false });
-        activeTab = td.id;
-        selectedFilterKey = 'all';
-        openMcpConfigId = '';
-        pendingResetBodyScroll = true;
-        if (td.id === 'mcp' || td.id === 'installed') {
-          fetchLiveMcpStates();
-        }
-        render();
-      });
-      tabs.appendChild(btn);
-    });
-    body.appendChild(tabs);
-
-    if (catalogueStatus.message) {
-      var st = document.createElement('div');
-      st.className = 'agy-cat-status ' + (catalogueStatus.type || 'info');
-      st.textContent = catalogueStatus.message;
-      body.appendChild(st);
+    var nextSig = computeCardsSignature(filtered, qLower, store);
+    if (!forceRebuild && list.firstChild && nextSig === lastCardsRenderSig) {
+      return;
     }
 
-    // Search bar + filter button row
-    var searchRow = document.createElement('div');
-    searchRow.className = 'agy-cat-search-row';
-    var searchBox = document.createElement('div');
-    searchBox.className = 'agy-cat-search-box';
-    var searchIcon = document.createElement('span');
-    searchIcon.className = 'agy-cat-search-icon';
-    searchIcon.appendChild(createCatalogueSvg(15, 15, '0 0 24 24', [
-      { tag: 'circle', attrs: { cx: '11', cy: '11', r: '7', stroke: 'currentColor', 'stroke-width': '2' } },
-      { tag: 'path', attrs: { d: 'M20 20l-3.5-3.5', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } }
-    ]));
-    var searchInput = document.createElement('input');
-    searchInput.type = 'text';
-    searchInput.className = 'agy-cat-input agy-cat-search-input';
-    searchInput.placeholder = activeTab === 'mcp'
-      ? 'Search MCP servers...'
-      : (activeTab === 'installed'
-          ? 'Search installed...'
-          : (activeTab === 'plugins' ? 'Search plugins...' : 'Search skills...'));
-    searchInput.value = searchQuery;
-    searchInput.setAttribute('data-agy-cat-search', '1');
-    searchInput.setAttribute('data-agy-focus-id', 'search');
-    searchInput.addEventListener('input', function (e) {
-      var curPos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : null;
-      searchQuery = e.target.value || '';
-      render();
-      var refocused = modal.querySelector('[data-agy-cat-search]');
-      if (refocused && typeof refocused.focus === 'function') {
-        if (document.activeElement !== refocused) {
-          refocused.focus();
+    // Preserve focus only if an input inside the cards list itself (e.g. inline MCP form) is focused.
+    // Search bar & GitHub URL bar live outside `list`, so they are NEVER detached or blurred!
+    var listFocusId = '';
+    var listSelStart = null;
+    var listSelEnd = null;
+    try {
+      var ae = document.activeElement;
+      if (ae && list.contains && list.contains(ae) && typeof ae.getAttribute === 'function') {
+        var fid = ae.getAttribute('data-agy-focus-id');
+        if (fid && /^[a-zA-Z0-9_.:-]+$/.test(fid)) {
+          listFocusId = fid;
+          if (typeof ae.selectionStart === 'number') listSelStart = ae.selectionStart;
+          if (typeof ae.selectionEnd === 'number') listSelEnd = ae.selectionEnd;
         }
-        var nextPos = curPos !== null ? Math.min(curPos, searchQuery.length) : searchQuery.length;
-        try { refocused.setSelectionRange(nextPos, nextPos); } catch (_) {}
       }
-    });
-    searchBox.appendChild(searchIcon);
-    searchBox.appendChild(searchInput);
+    } catch (_) {}
 
-    var filterBtn = document.createElement('button');
-    filterBtn.type = 'button';
-    filterBtn.className = 'agy-cat-filter-btn' + (activeFilterObj ? ' active' : '');
-    filterBtn.setAttribute('data-agy-cat-filter-btn', '1');
-    filterBtn.setAttribute('data-agy-focus-id', 'cat-filter-btn');
-    filterBtn.setAttribute('aria-label', 'Filter by category');
-    filterBtn.setAttribute('aria-haspopup', 'dialog');
-    filterBtn.setAttribute('aria-expanded', activeCatalogueFilterBackdrop ? 'true' : 'false');
-    filterBtn.title = activeFilterObj ? activeFilterObj.label : 'Filter by category';
-    filterBtn.appendChild(createCatalogueSvg(18, 18, '0 0 24 24', [
-      { tag: 'path', attrs: { d: 'M4 7h16', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } },
-      { tag: 'path', attrs: { d: 'M7 12h10', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } },
-      { tag: 'path', attrs: { d: 'M10 17h4', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' } }
-    ]));
-    if (activeFilterObj) {
-      var filterDot = document.createElement('span');
-      filterDot.className = 'agy-cat-filter-dot';
-      filterBtn.appendChild(filterDot);
-    }
-    filterBtn.addEventListener('click', function () {
-      openCatalogueFilterSheet();
-    });
+    lastCardsRenderSig = nextSig;
+    clearElementChildren(list);
 
-    searchRow.appendChild(searchBox);
-    searchRow.appendChild(filterBtn);
-    body.appendChild(searchRow);
-
-    if (activeFilterObj) {
-      var activeFilterRow = document.createElement('div');
-      activeFilterRow.className = 'agy-cat-active-filter-row';
-      var activePill = document.createElement('div');
-      activePill.className = 'agy-cat-active-filter-pill';
-      activePill.setAttribute('data-agy-cat-active-filter', '1');
-
-      var activeLabelBtn = document.createElement('button');
-      activeLabelBtn.type = 'button';
-      activeLabelBtn.className = 'agy-cat-active-filter-label';
-      activeLabelBtn.textContent = activeFilterObj.label + ' (' + activeFilterObj.count + ')';
-      activeLabelBtn.title = activeLabelBtn.textContent;
-      activeLabelBtn.addEventListener('click', function () {
-        openCatalogueFilterSheet();
-      });
-
-      var activeClearBtn = document.createElement('button');
-      activeClearBtn.type = 'button';
-      activeClearBtn.className = 'agy-cat-active-filter-clear';
-      activeClearBtn.setAttribute('data-agy-cat-filter-clear', '1');
-      activeClearBtn.setAttribute('aria-label', 'Clear filter');
-      activeClearBtn.textContent = '×';
-      activeClearBtn.addEventListener('click', function () {
-        selectedFilterKey = 'all';
-        pendingResetBodyScroll = true;
-        safeRender();
-      });
-
-      activePill.appendChild(activeLabelBtn);
-      activePill.appendChild(activeClearBtn);
-      activeFilterRow.appendChild(activePill);
-      body.appendChild(activeFilterRow);
-    }
-
-    if (activeTab === 'plugins' || activeTab === 'skills') {
-      // Custom GitHub URL install row
-      var customRow = document.createElement('div');
-      customRow.className = 'agy-cat-row';
-      customRow.style.flexWrap = 'nowrap';
-      var urlInput = document.createElement('input');
-      urlInput.type = 'text';
-      urlInput.className = 'agy-cat-input';
-      urlInput.placeholder = 'GitHub repo URL...';
-      urlInput.value = customRepoUrl;
-      urlInput.setAttribute('data-agy-focus-id', 'custom-url');
-      urlInput.addEventListener('input', function (e) {
-        customRepoUrl = e.target.value || '';
-      });
-      var urlBtn = document.createElement('button');
-      urlBtn.type = 'button';
-      urlBtn.className = 'agy-cat-btn agy-cat-btn-primary';
-      urlBtn.textContent = 'Install URL';
-      urlBtn.addEventListener('click', function () {
-        var check = validateCatalogueRepoUrl(customRepoUrl, '');
-        if (!check.ok) {
-          catalogueStatus = { type: 'err', message: check.error || 'Invalid repository URL.' };
-          render();
-          return;
-        }
-        var detectedCat = detectCatalogueCategory({
-          id: check.id,
-          name: check.name,
-          repoUrl: check.url,
-          subPath: check.subPath
-        });
-        var res = installCatalogueItemViaBridge({
-          id: check.id,
-          name: check.name,
-          description: 'Custom ' + (activeTab === 'plugins' ? 'plugin' : 'skill') + ' from ' + check.url,
-          category: detectedCat,
-          isPlugin: activeTab === 'plugins',
-          repoUrl: check.url,
-          subPath: check.subPath
-        });
-        if (!res.ok) {
-          catalogueStatus = { type: 'err', message: res.error || 'Failed starting installation' };
-          render();
-        } else {
-          customRepoUrl = '';
-          catalogueJobsInFlight[(activeTab === 'plugins' ? 'plugin:' : 'skill:') + check.id] = true;
-          catalogueStatus = { type: 'info', message: 'Installing ' + check.name + '...' };
-          render();
-        }
-      });
-      customRow.appendChild(urlInput);
-      customRow.appendChild(urlBtn);
-      body.appendChild(customRow);
-    } else if (activeTab === 'mcp') {
-      var mcpCtrlRow = document.createElement('div');
-      mcpCtrlRow.className = 'agy-cat-row';
-      mcpCtrlRow.style.justifyContent = 'space-between';
-
-      var addCustomMcpBtn = document.createElement('button');
-      addCustomMcpBtn.type = 'button';
-      addCustomMcpBtn.className = 'agy-cat-btn ' + (showCustomMcpForm ? '' : 'agy-cat-btn-primary');
-      addCustomMcpBtn.setAttribute('data-agy-toggle-custom-mcp', '1');
-      addCustomMcpBtn.textContent = showCustomMcpForm ? 'Hide Custom MCP Form' : '+ Custom MCP';
-      addCustomMcpBtn.addEventListener('click', function () {
-        showCustomMcpForm = !showCustomMcpForm;
-        render();
-      });
-
-      var refreshMcpBtn = document.createElement('button');
-      refreshMcpBtn.type = 'button';
-      refreshMcpBtn.className = 'agy-cat-btn';
-      refreshMcpBtn.textContent = 'Sync Live Status';
-      refreshMcpBtn.addEventListener('click', function () {
-        catalogueStatus = { type: 'info', message: 'Refreshing live MCP server states...' };
-        render();
-        fetchLiveMcpStates().then(function (r) {
-          if (r && r.ok) {
-            catalogueStatus = { type: 'ok', message: 'Synced ' + r.states.length + ' live MCP server state(s).' };
-          } else {
-            catalogueStatus = { type: 'info', message: 'Showing saved mcp_config.json entries (Core RPC unavailable).' };
-          }
-          safeRender();
-        }).catch(function () {
-          catalogueStatus = { type: 'info', message: 'Showing saved mcp_config.json entries (Core RPC unavailable).' };
-          safeRender();
-        });
-      });
-
-      mcpCtrlRow.appendChild(addCustomMcpBtn);
-      mcpCtrlRow.appendChild(refreshMcpBtn);
-      body.appendChild(mcpCtrlRow);
-
-      if (showCustomMcpForm) {
-        body.appendChild(renderCustomMcpForm());
-      }
-    }
-
-    // Cards list
-    var list = document.createElement('div');
-    list.className = 'agy-cat-list';
     if (filtered.length === 0) {
       var empty = document.createElement('div');
       empty.className = 'agy-cat-desc';
@@ -2046,75 +2108,183 @@ function openCatalogueModal(initialTab) {
         list.appendChild(renderItemCard(item, store));
       });
     }
-    body.appendChild(list);
-    shell.appendChild(body);
-    if (pendingResetBodyScroll) {
-      pendingResetBodyScroll = false;
-      body.scrollTop = 0;
-    } else if (prevScroll > 0) {
-      body.scrollTop = prevScroll;
-    }
 
-    // Footer
-    var footer = document.createElement('div');
-    footer.className = 'agy-cat-footer';
-
-    var countHint = document.createElement('div');
-    countHint.className = 'agy-cat-subtitle';
-    countHint.textContent = 'Synced: ' + synced.counts.installedPlugins + ' plugin(s), ' + synced.counts.installedSkills + ' skill(s), ' + synced.counts.installedMcps + ' MCP';
-
-    var footerBtns = document.createElement('div');
-    footerBtns.className = 'agy-cat-row';
-
-    if (store && typeof store.navigateToInstalled === 'function') {
-      var openInstBtn = document.createElement('button');
-      openInstBtn.type = 'button';
-      openInstBtn.className = 'agy-cat-btn';
-      openInstBtn.textContent = 'Open Installed Tab';
-      openInstBtn.addEventListener('click', function () {
-        closeCatalogueModal();
-        store.navigateToInstalled();
-      });
-      footerBtns.appendChild(openInstBtn);
-    }
-
-    if (catalogueChangesMade) {
-      var reloadBtn = document.createElement('button');
-      reloadBtn.type = 'button';
-      reloadBtn.className = 'agy-cat-btn agy-cat-btn-primary';
-      reloadBtn.textContent = 'Reload Core';
-      reloadBtn.addEventListener('click', function () {
-        if (restartCoreViaBridge()) {
-          catalogueChangesMade = false;
-          catalogueStatus = { type: 'ok', message: 'Core Engine restarting to index updated skills, plugins & MCP...' };
-          render();
-        }
-      });
-      footerBtns.appendChild(reloadBtn);
-    }
-
-    footer.appendChild(countHint);
-    footer.appendChild(footerBtns);
-    shell.appendChild(footer);
-
-    if (typeof activeCatalogueFilterRender === 'function') {
-      activeCatalogueFilterRender();
-    }
-
-    if (activeFocusId && !activeCatalogueFilterBackdrop) {
+    if (listFocusId && !activeCatalogueFilterBackdrop) {
       try {
-        var restoreEl = modal.querySelector('[data-agy-focus-id="' + activeFocusId + '"]');
+        var restoreEl = list.querySelector('[data-agy-focus-id="' + listFocusId + '"]');
         if (restoreEl && typeof restoreEl.focus === 'function') {
-          restoreEl.focus();
-          if (activeSelStart !== null && typeof restoreEl.setSelectionRange === 'function') {
-            restoreEl.setSelectionRange(activeSelStart, activeSelEnd !== null ? activeSelEnd : activeSelStart);
+          try { restoreEl.focus({ preventScroll: true }); } catch (_) { restoreEl.focus(); }
+          if (listSelStart !== null && typeof restoreEl.setSelectionRange === 'function') {
+            restoreEl.setSelectionRange(listSelStart, listSelEnd !== null ? listSelEnd : listSelStart);
           }
         }
       } catch (_) {}
     }
   }
 
+  function render(forceListRebuild) {
+    if (!isModalSessionActive()) return;
+
+    var store = getCustomizationsStore();
+    var synced = buildSyncedCatalogueState();
+    var items;
+    if (activeTab === 'installed') {
+      items = synced.installedPlugins.concat(synced.installedSkills, synced.installedMcps);
+    } else if (activeTab === 'plugins') {
+      items = synced.plugins;
+    } else if (activeTab === 'skills') {
+      items = synced.skills;
+    } else {
+      items = synced.mcps;
+    }
+    cachedStore = store;
+    cachedItems = items;
+
+    var filterChips = buildCatalogueFilterChips(activeTab, items);
+    var hasSelectedChip = false;
+    var activeFilterObj = null;
+    for (var fc = 0; fc < filterChips.length; fc++) {
+      if (filterChips[fc].key === selectedFilterKey) {
+        hasSelectedChip = true;
+        if (filterChips[fc].key !== 'all') {
+          activeFilterObj = filterChips[fc];
+        }
+        break;
+      }
+    }
+    if (!hasSelectedChip) {
+      selectedFilterKey = 'all';
+      activeFilterObj = null;
+    }
+    currentFilterChips = filterChips;
+
+    // Header subtitle (in-place)
+    sub.textContent = (synced.hasLiveStore || synced.hasLiveMcpStates)
+      ? 'Synced with Customizations -> Installed (' + synced.counts.installedPlugins + ' plugins, ' + synced.counts.installedSkills + ' skills, ' + synced.counts.installedMcps + ' MCP)'
+      : 'Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config';
+
+    // Tabs (in-place)
+    var tabLabels = {
+      installed: 'Installed (' + synced.counts.totalInstalled + ')',
+      plugins: 'Plugins (' + synced.plugins.length + ')',
+      skills: 'Skills (' + synced.skills.length + ')',
+      mcp: 'MCP (' + synced.mcps.length + ')'
+    };
+    for (var t = 0; t < tabIds.length; t++) {
+      var tid = tabIds[t];
+      var tBtn = tabButtonsById[tid];
+      if (!tBtn) continue;
+      var nextCls = 'agy-cat-tab' + (activeTab === tid ? ' active' : '');
+      if (tBtn.className !== nextCls) tBtn.className = nextCls;
+      if (tBtn.textContent !== tabLabels[tid]) tBtn.textContent = tabLabels[tid];
+    }
+
+    // Status banner (in-place)
+    if (catalogueStatus.message) {
+      statusEl.className = 'agy-cat-status ' + (catalogueStatus.type || 'info');
+      statusEl.textContent = catalogueStatus.message;
+      statusEl.style.display = '';
+    } else {
+      statusEl.style.display = 'none';
+    }
+
+    // Search input placeholder & non-intrusive value sync (never disturbs active typing/IME)
+    var nextPlaceholder = activeTab === 'mcp'
+      ? 'Search MCP servers...'
+      : (activeTab === 'installed'
+          ? 'Search installed...'
+          : (activeTab === 'plugins' ? 'Search plugins...' : 'Search skills...'));
+    if (searchInput.placeholder !== nextPlaceholder) {
+      searchInput.placeholder = nextPlaceholder;
+    }
+    if (document.activeElement !== searchInput && searchInput.value !== searchQuery) {
+      searchInput.value = searchQuery;
+      syncSearchClearForInput(searchInput);
+    }
+
+    // Filter button state (in-place)
+    filterBtn.className = 'agy-cat-filter-btn' + (activeFilterObj ? ' active' : '');
+    filterBtn.setAttribute('aria-expanded', activeCatalogueFilterBackdrop ? 'true' : 'false');
+    filterBtn.title = activeFilterObj ? activeFilterObj.label : 'Filter by category';
+    filterDot.style.display = activeFilterObj ? '' : 'none';
+
+    // Active filter pill (in-place)
+    if (activeFilterObj) {
+      var pillText = activeFilterObj.label + ' (' + activeFilterObj.count + ')';
+      activeLabelBtn.textContent = pillText;
+      activeLabelBtn.title = pillText;
+      activeFilterRow.style.display = '';
+    } else {
+      activeFilterRow.style.display = 'none';
+    }
+
+    // Tab-specific controls (in-place)
+    if (activeTab === 'plugins' || activeTab === 'skills') {
+      customRow.style.display = '';
+      if (document.activeElement !== urlInput && urlInput.value !== customRepoUrl) {
+        urlInput.value = customRepoUrl;
+      }
+      mcpCtrlRow.style.display = 'none';
+      customMcpFormSlot.style.display = 'none';
+      if (customMcpFormSlot.firstChild) {
+        clearElementChildren(customMcpFormSlot);
+        mountedCustomMcpTransport = '';
+      }
+    } else if (activeTab === 'mcp') {
+      customRow.style.display = 'none';
+      mcpCtrlRow.style.display = '';
+      addCustomMcpBtn.className = 'agy-cat-btn ' + (showCustomMcpForm ? '' : 'agy-cat-btn-primary');
+      addCustomMcpBtn.textContent = showCustomMcpForm ? 'Hide Custom MCP Form' : '+ Custom MCP';
+      if (showCustomMcpForm) {
+        customMcpFormSlot.style.display = '';
+        if (!customMcpFormSlot.firstChild || mountedCustomMcpTransport !== customMcpDraft.transport) {
+          clearElementChildren(customMcpFormSlot);
+          customMcpFormSlot.appendChild(renderCustomMcpForm());
+          mountedCustomMcpTransport = customMcpDraft.transport;
+        }
+      } else {
+        customMcpFormSlot.style.display = 'none';
+        if (customMcpFormSlot.firstChild) {
+          clearElementChildren(customMcpFormSlot);
+          mountedCustomMcpTransport = '';
+        }
+      }
+    } else {
+      customRow.style.display = 'none';
+      mcpCtrlRow.style.display = 'none';
+      customMcpFormSlot.style.display = 'none';
+      if (customMcpFormSlot.firstChild) {
+        clearElementChildren(customMcpFormSlot);
+        mountedCustomMcpTransport = '';
+      }
+    }
+
+    // Cards list (rebuilt only when filtered cards/state actually change)
+    renderCardsList(items, store, Boolean(forceListRebuild));
+
+    if (pendingResetBodyScroll) {
+      pendingResetBodyScroll = false;
+      body.scrollTop = 0;
+    }
+
+    // Footer (in-place)
+    countHint.textContent = 'Synced: ' + synced.counts.installedPlugins + ' plugin(s), ' + synced.counts.installedSkills + ' skill(s), ' + synced.counts.installedMcps + ' MCP';
+    openInstBtn.style.display = (store && typeof store.navigateToInstalled === 'function') ? '' : 'none';
+    reloadBtn.style.display = catalogueChangesMade ? '' : 'none';
+
+    if (typeof activeCatalogueFilterRender === 'function') {
+      activeCatalogueFilterRender();
+    }
+  }
+
   activeCatalogueRender = render;
+  render(true);
   document.body.appendChild(backdrop);
-  render();
+  if (typeof window.__agAttachSwipeDismiss === 'function') {
+    swipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeCatalogueModal, {
+      scrollSelector: '.agy-cat-body',
+      headerSelector: '.agy-cat-header',
+      handleEl: handle
+    });
+  }
 }

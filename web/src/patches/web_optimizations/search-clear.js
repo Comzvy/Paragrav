@@ -141,6 +141,7 @@ function installSearchClear(global, doc) {
   var pendingClickSyncRaf = 0;
   var pendingMotionPollTimer = 0;
   var scanDirtyDuringMotion = false;
+  var repositionDirtyDuringMotion = false;
   var clearsPerformed = 0;
 
   var domListeners = [];
@@ -335,20 +336,20 @@ function installSearchClear(global, doc) {
       'input[' + ENHANCED_ATTR + '="1"][' + PAD_ATTR + '="1"][' + DIR_ATTR + '="rtl"][' + SPINNER_ATTR + '="1"] {',
       '  padding-left: ' + PAD_SPINNER + 'px !important;',
       '}',
-      '.agy-sc-btn {',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"] {',
       '  position: absolute;',
       '  top: 0;',
       '  bottom: 0;',
       '  right: 4px;',
       '  margin-top: auto;',
       '  margin-bottom: auto;',
-      '  width: 28px;',
-      '  height: 28px;',
-      '  min-width: 28px;',
-      '  min-height: 28px;',
-      '  padding: 0;',
+      '  width: 28px !important;',
+      '  height: 28px !important;',
+      '  min-width: 28px !important;',
+      '  min-height: 28px !important;',
+      '  padding: 0 !important;',
       '  border: none;',
-      '  border-radius: 9999px;',
+      '  border-radius: 9999px !important;',
       '  background: transparent;',
       '  color: var(--muted-foreground, #706e6c);',
       '  display: inline-flex;',
@@ -364,25 +365,26 @@ function installSearchClear(global, doc) {
       '  -webkit-tap-highlight-color: transparent;',
       '  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 110ms ease;',
       '}',
-      '.agy-sc-btn[data-agy-sc-hidden="1"] {',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-hidden="1"] {',
       '  display: none !important;',
+      '  visibility: hidden !important;',
       '  pointer-events: none !important;',
       '}',
-      '.agy-sc-btn[data-agy-sc-compact="1"] {',
-      '  width: 24px;',
-      '  height: 24px;',
-      '  min-width: 24px;',
-      '  min-height: 24px;',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-compact="1"] {',
+      '  width: 24px !important;',
+      '  height: 24px !important;',
+      '  min-width: 24px !important;',
+      '  min-height: 24px !important;',
       '  right: 2px;',
       '}',
-      '.agy-sc-btn[data-agy-sc-spinner="1"] {',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-spinner="1"] {',
       '  right: 28px;',
       '}',
-      '.agy-sc-btn[data-agy-sc-dir="rtl"] {',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-dir="rtl"] {',
       '  right: auto;',
       '  left: 4px;',
       '}',
-      '.agy-sc-btn[data-agy-sc-dir="rtl"][data-agy-sc-spinner="1"] {',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-dir="rtl"][data-agy-sc-spinner="1"] {',
       '  left: 28px;',
       '}',
       'html.dark .agy-sc-btn,',
@@ -421,16 +423,19 @@ function installSearchClear(global, doc) {
       '  outline: 2px solid var(--primary, #3185ff);',
       '  outline-offset: -2px;',
       '}',
-      '.agy-sc-icon {',
-      '  width: 14px;',
-      '  height: 14px;',
-      '  display: block;',
-      '  pointer-events: none;',
-      '  flex-shrink: 0;',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"] .agy-sc-icon {',
+      '  position: static !important;',
+      '  left: auto !important;',
+      '  right: auto !important;',
+      '  width: 14px !important;',
+      '  height: 14px !important;',
+      '  display: block !important;',
+      '  pointer-events: none !important;',
+      '  flex-shrink: 0 !important;',
       '}',
-      '.agy-sc-btn[data-agy-sc-compact="1"] .agy-sc-icon {',
-      '  width: 13px;',
-      '  height: 13px;',
+      'button.agy-sc-btn[data-agy="' + BTN_VAL + '"][data-agy-sc-compact="1"] .agy-sc-icon {',
+      '  width: 13px !important;',
+      '  height: 13px !important;',
       '}',
       '@media (prefers-reduced-motion: reduce) {',
       '  .agy-sc-btn { transition: none !important; }',
@@ -822,6 +827,14 @@ function installSearchClear(global, doc) {
       input.value = '';
     }
 
+    // Reset selection to (0, 0) immediately so Android IME cleanly drops any
+    // active composing span before input/change listeners observe the empty value.
+    try {
+      if (typeof input.setSelectionRange === 'function') {
+        input.setSelectionRange(0, 0);
+      }
+    } catch (_) {}
+
     // Ensure React 16/17/18 _valueTracker always observes the transition prevValue -> ''
     try {
       var tracker = input._valueTracker;
@@ -898,6 +911,8 @@ function installSearchClear(global, doc) {
     btn.setAttribute('title', 'Clear search');
     btn.setAttribute('tabindex', '-1');
     btn.setAttribute('data-agy-sc-hidden', '1');
+    btn.setAttribute('data-agy-no-swipe-dismiss', '1');
+    btn.setAttribute('data-agy-no-drawer-swipe', '1');
 
     var svgNS = 'http://www.w3.org/2000/svg';
     if (typeof doc.createElementNS === 'function') {
@@ -1017,6 +1032,7 @@ function installSearchClear(global, doc) {
 
     if (!useCoords) {
       // Pure CSS-anchored inside tight wrapper (zero transform, zero JS geometry drift)
+      entry.zeroSizeRetries = 0;
       btn.style.left = '';
       btn.style.top = '';
       btn.style.bottom = '';
@@ -1060,6 +1076,7 @@ function installSearchClear(global, doc) {
     }
 
     if (leftPx !== null && topPx !== null) {
+      entry.zeroSizeRetries = 0;
       if (leftPx < 0) leftPx = 0;
       btn.style.right = 'auto';
       btn.style.bottom = 'auto';
@@ -1075,6 +1092,12 @@ function installSearchClear(global, doc) {
       btn.style.right = '';
       btn.style.marginTop = '';
       btn.style.marginBottom = '';
+      if (inWidth <= 0 || inHeight <= 0) {
+        entry.zeroSizeRetries = (entry.zeroSizeRetries || 0) + 1;
+        if (entry.zeroSizeRetries <= 3) {
+          scheduleReposition();
+        }
+      }
     }
   }
 
@@ -1175,7 +1198,8 @@ function installSearchClear(global, doc) {
       btn: btn,
       active: false,
       coordAnchored: false,
-      observingResize: false
+      observingResize: false,
+      zeroSizeRetries: 0
     };
     if (entriesMap) entriesMap.set(input, entry);
     trackedList.push(entry);
@@ -1186,6 +1210,7 @@ function installSearchClear(global, doc) {
     if (!entry || !entry.input || !entry.btn) return;
     if (visible) {
       entry.active = true;
+      entry.zeroSizeRetries = 0;
       entry.btn.removeAttribute('data-agy-sc-hidden');
       entry.input.setAttribute(ACTIVE_ATTR, '1');
       positionEntry(entry);
@@ -1196,7 +1221,14 @@ function installSearchClear(global, doc) {
       }
     } else {
       entry.active = false;
+      entry.zeroSizeRetries = 0;
       entry.btn.setAttribute('data-agy-sc-hidden', '1');
+      if (entry.btn.classList) {
+        try {
+          entry.btn.classList.remove('agy-touch-pressed');
+          entry.btn.classList.remove('agy-touch-drag-canceled');
+        } catch (_) {}
+      }
       entry.input.removeAttribute(ACTIVE_ATTR);
       entry.input.removeAttribute(PAD_ATTR);
       entry.input.removeAttribute(COMPACT_ATTR);
@@ -1254,12 +1286,16 @@ function installSearchClear(global, doc) {
 
   function repositionAll() {
     if (destroyed || trackedList.length === 0) return;
-    if (isMotionPaused()) return;
+    if (isMotionPaused()) {
+      repositionDirtyDuringMotion = true;
+      scheduleDeferredMotionResume();
+      return;
+    }
     pruneDetached();
     for (var i = 0; i < trackedList.length; i++) {
       var entry = trackedList[i];
       if (entry && entry.active) {
-        if (hasUpstreamClearButton(entry.input) || !String(entry.input.value || '').length || entry.input.disabled || entry.input.readOnly) {
+        if (hasUpstreamClearButton(entry.input) || !String(entry.input.value || '').length || entry.input.disabled || entry.input.readOnly || isElementHidden(entry.input)) {
           setEntryVisible(entry, false);
         } else {
           positionEntry(entry);
@@ -1319,6 +1355,10 @@ function installSearchClear(global, doc) {
       if (scanDirtyDuringMotion) {
         scanDirtyDuringMotion = false;
         scanRoot(doc);
+      }
+      if (repositionDirtyDuringMotion) {
+        repositionDirtyDuringMotion = false;
+        repositionAll();
       }
     }, 120);
   }

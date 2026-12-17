@@ -20,6 +20,7 @@ import java.lang.reflect.Proxy
 object SplashAnim31 {
 
     private const val DISMISSED_TAG = "agy.splash.dismissed"
+    internal const val EXIT_DURATION_MS = 120L
 
     @JvmStatic
     internal fun markDismissed(splashView: View?, dismissed: Boolean) {
@@ -57,6 +58,12 @@ object SplashAnim31 {
 
     private fun animateExit(provider: Any?, dotSplash: View?) {
         try {
+            // If the web UI already finished rendering before the OS splash exit fired,
+            // drop the system splash immediately with zero animation lag.
+            if (isDismissed(dotSplash)) {
+                reflectVoid(provider, "remove")
+                return
+            }
             var icon: View? = null
             if (provider != null) {
                 icon = reflectView(provider, "getView")
@@ -67,9 +74,9 @@ object SplashAnim31 {
             if (icon != null) {
                 icon.animate()
                     .alpha(0f)
-                    .scaleX(0.85f)
-                    .scaleY(0.85f)
-                    .setDuration(280L)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .setDuration(EXIT_DURATION_MS)
                     .setInterpolator(DecelerateInterpolator())
                     .withEndAction { reflectVoid(provider, "remove") }
                     .start()
@@ -83,7 +90,7 @@ object SplashAnim31 {
                 dotSplash.alpha = 0f
                 dotSplash.animate()
                     .alpha(1f)
-                    .setDuration(280L)
+                    .setDuration(EXIT_DURATION_MS)
                     .start()
             }
         } catch (_: Throwable) {

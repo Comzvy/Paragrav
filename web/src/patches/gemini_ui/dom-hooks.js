@@ -1274,7 +1274,8 @@ function installGeminiDomHooks(docArg) {
       if (gemPrefersReducedMotion()) return;
       var t = ev && ev.target;
       if (!t) return;
-      if (gemSafeClosest(
+      if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
+      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -1309,6 +1310,7 @@ function installGeminiDomHooks(docArg) {
     try {
       var t = ev && ev.target;
       if (!t) return;
+      if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
       var newChatBtn = gemSafeClosest(
         t,
         '[data-testid="new-conversation-button"], [data-testid="app-icon-new-conversation-button"]'
@@ -1341,7 +1343,7 @@ function installGeminiDomHooks(docArg) {
                 t,
                 '[data-testid^="settings-nav-item-"], [data-testid="settings-search-results"] [role="option"], button'
               )
-            ) && !gemSafeClosest(t, '[data-testid="settings-search-input"]')
+            ) && !gemSafeClosest(t, '[data-testid="settings-search-input"], .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]')
           );
 
           if (isSettingsCloseTrigger) {
@@ -1385,7 +1387,7 @@ function installGeminiDomHooks(docArg) {
         return;
       }
 
-      var sidebarTrigger = gemSafeClosest(
+      var sidebarTrigger = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -1413,7 +1415,8 @@ function installGeminiDomHooks(docArg) {
     try {
       var t = ev && ev.target;
       if (!t) return;
-      var clickedSidebarToggleOrClose = Boolean(
+      if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
+      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && Boolean(
         gemSafeClosest(
           t,
           '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +

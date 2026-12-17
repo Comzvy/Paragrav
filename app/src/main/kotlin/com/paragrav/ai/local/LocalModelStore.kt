@@ -2,10 +2,16 @@ package com.paragrav.ai.local
 
 import android.app.ActivityManager
 import android.content.Context
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.StatFs
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import com.paragrav.util.AppFileProvider
+import com.paragrav.util.DocumentsContractHelper
+import com.paragrav.util.PathSafety
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -16,13 +22,13 @@ import java.io.FileOutputStream
 import java.io.FileReader
 import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
@@ -34,8 +40,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 
 /**
- * Local GGUF model storage, atomic 0600 config persistence (with hfToken redaction),
- * device resource inspection, and resumable Hugging Face downloader.
+ * Local model storage & registry for `.gguf`, `.litertlm`, and `.litert` models:
+ * - Atomic 0600 config persistence (with hfToken redaction)
+ * - Resumable Hugging Face downloads with format-aware header verification
+ * - Zero-copy internal-storage linking (`/storage/emulated/0/...`) + SAF import fallback
+ * - Strict deletion safety: removing a linked internal-storage model NEVER deletes the user's file!
  */
 object LocalModelStore {
 
@@ -54,6 +63,11 @@ object LocalModelStore {
     const val DEFAULT_REASONING_BUDGET = 0
     const val DEFAULT_KV_CACHE_QUANT = "q8_0"
     const val DEFAULT_BACKEND = "cpu"
+    const val DEFAULT_LITERT_BACKEND = "npu"
+
+    const val SOURCE_HUGGINGFACE = "huggingface"
+    const val SOURCE_LOCAL_STORAGE = "local_storage"
+    const val SOURCE_IMPORTED_COPY = "imported_copy"
 
     private val NON_SLUG_PATTERN: Pattern = Pattern.compile("[^a-z0-9._-]+")
     private val MULTI_DOT_PATTERN: Pattern = Pattern.compile("\\.{2,}")
@@ -92,7 +106,6 @@ object LocalModelStore {
         try {
             Log.w(TAG, msg)
         } catch (_: Throwable) {
-            // Pure-JVM unit tests use android.jar stubs where android.util.Log throws RuntimeException("Stub!").
         }
     }
 
@@ -113,6 +126,14 @@ object LocalModelStore {
     internal fun interface RedirectValidator {
         fun isAllowed(url: String): Boolean
     }
+
+    data class DeleteModelResult(
+        @JvmField val ok: Boolean,
+        @JvmField val removedFromRegistry: Boolean,
+        @JvmField val deletedManagedFile: Boolean,
+        @JvmField val preservedExternalFile: Boolean,
+        @JvmField val externalPath: String = ""
+    )
 
     class DeviceResources @JvmOverloads constructor(
         @JvmField val totalRamMb: Long,
@@ -185,7 +206,7 @@ object LocalModelStore {
     }
 
     /**
-     * Generates a safe filesystem/model slug from repoId and filename.
+     * Generates a safe filesystem/model slug from repoId and filename (`.gguf`, `.litertlm`, `.litert`).
      * Rejects path traversal attempts.
      */
     @JvmStatic
@@ -193,14 +214,31 @@ object LocalModelStore {
         if (!HuggingFaceCatalog.validateRepoId(repoId)) {
             throw IllegalArgumentException("Invalid repoId: $repoId")
         }
-        if (!HuggingFaceCatalog.validateGgufFilename(filename)) {
-            throw IllegalArgumentException("Invalid GGUF filename: $filename")
+        if (!HuggingFaceCatalog.validateModelFilename(filename)) {
+            throw IllegalArgumentException("Invalid model filename: $filename")
         }
-        var base = filename!!.trim()
-        if (base.lowercase(Locale.US).endsWith(".gguf")) {
-            base = base.substring(0, base.length - 5)
-        }
+        val fmt = LocalModelFormat.fromFilename(filename)
+            ?: throw IllegalArgumentException("Unsupported model format: $filename")
+        val base = LocalModelFormat.stripExtension(filename!!.trim().replace('/', '-'))
         val raw = "${repoId!!.trim()}--$base".lowercase(Locale.US)
+        val suffix = if (fmt == LocalModelFormat.GGUF) "" else "-${fmt.id}"
+        return sanitizeSlug(raw + suffix)
+    }
+
+    /**
+     * Generates a safe deterministic model slug for a local-storage model file.
+     */
+    @JvmStatic
+    fun makeExternalModelId(canonicalPath: String, filename: String): String {
+        val fmt = LocalModelFormat.fromFilename(filename)
+            ?: throw IllegalArgumentException("Unsupported model format: $filename")
+        val base = LocalModelFormat.stripExtension(filename.trim())
+        val shortHash = sha256Hex(canonicalPath.toByteArray(StandardCharsets.UTF_8)).take(8)
+        val raw = "local--$base-${fmt.id}-$shortHash".lowercase(Locale.US)
+        return sanitizeSlug(raw)
+    }
+
+    private fun sanitizeSlug(raw: String): String {
         var slug = NON_SLUG_PATTERN.matcher(raw).replaceAll("-")
         slug = MULTI_DOT_PATTERN.matcher(slug).replaceAll(".")
         slug = MULTI_DASH_PATTERN.matcher(slug).replaceAll("-")
@@ -212,6 +250,18 @@ object LocalModelStore {
             slug = slug.substring(0, 140)
         }
         return slug
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val chars = "0123456789abcdef".toCharArray()
+        val out = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            out[i * 2] = chars[v ushr 4]
+            out[i * 2 + 1] = chars[v and 0x0F]
+        }
+        return String(out)
     }
 
     @JvmStatic
@@ -230,39 +280,84 @@ object LocalModelStore {
     }
 
     @JvmStatic
-    fun getModelFile(context: Context, modelId: String?): File = getModelFile(context.filesDir, modelId)
+    @JvmOverloads
+    fun getModelFile(context: Context, modelId: String?, format: LocalModelFormat = LocalModelFormat.GGUF): File =
+        getModelFile(context.filesDir, modelId, format)
 
     @JvmStatic
-    internal fun getModelFile(filesDir: File, modelId: String?): File {
+    @JvmOverloads
+    internal fun getModelFile(
+        filesDir: File,
+        modelId: String?,
+        format: LocalModelFormat = LocalModelFormat.GGUF
+    ): File {
         if (!isSafeModelId(modelId)) {
             throw IllegalArgumentException("Unsafe modelId: $modelId")
         }
-        return File(getModelsDir(filesDir), "${modelId!!.trim()}.gguf")
+        return File(getModelsDir(filesDir), "${modelId!!.trim()}${format.extension}")
     }
 
     @JvmStatic
-    fun isValidGgufHeader(file: File?): Boolean {
-        if (file == null || !file.isFile || file.length() < 4L) {
-            return false
-        }
-        return try {
-            FileInputStream(file).use { fis ->
-                val magic = ByteArray(4)
-                var read = 0
-                while (read < 4) {
-                    val n = fis.read(magic, read, 4 - read)
-                    if (n < 0) return false
-                    read += n
-                }
-                magic[0] == 'G'.code.toByte() &&
-                    magic[1] == 'G'.code.toByte() &&
-                    magic[2] == 'U'.code.toByte() &&
-                    magic[3] == 'F'.code.toByte()
-            }
-        } catch (_: IOException) {
-            false
-        }
+    fun resolveFormatForRecord(record: JSONObject?): LocalModelFormat {
+        if (record == null) return LocalModelFormat.GGUF
+        val fmtId = record.optString("format", "")
+        val filename = record.optString("filename", record.optString("filePath", ""))
+        return LocalModelFormat.fromFileOrRecord(filename, fmtId)
     }
+
+    @JvmStatic
+    fun isExternalLinkedRecord(record: JSONObject?): Boolean {
+        if (record == null) return false
+        val src = record.optString("source", SOURCE_HUGGINGFACE).trim().lowercase(Locale.US)
+        if (src == SOURCE_LOCAL_STORAGE) return true
+        if (record.has("managedFile") && !record.optBoolean("managedFile", true)) return true
+        return false
+    }
+
+    /**
+     * Resolves the on-disk file for a registered model record (supporting both managed
+     * app-private downloads and zero-copy linked external-storage models).
+     */
+    @JvmStatic
+    fun resolveModelFile(context: Context, record: JSONObject?): File? =
+        resolveModelFile(context.filesDir, record)
+
+    @JvmStatic
+    internal fun resolveModelFile(filesDir: File, record: JSONObject?): File? {
+        if (record == null) return null
+        val id = record.optString("id", "").trim()
+        if (!isSafeModelId(id)) return null
+        val fmt = resolveFormatForRecord(record)
+
+        if (isExternalLinkedRecord(record)) {
+            val extPath = record.optString("externalPath", record.optString("filePath", "")).trim()
+            if (extPath.isEmpty()) return null
+            val f = File(extPath)
+            return if (f.isFile && f.length() > 0L) f else null
+        }
+
+        val primary = getModelFile(filesDir, id, fmt)
+        if (primary.isFile && primary.length() > 0L) {
+            return primary
+        }
+        // Fallback across known extensions if a legacy record omitted `format`
+        for (candidateFmt in LocalModelFormat.values()) {
+            if (candidateFmt == fmt) continue
+            val cand = getModelFile(filesDir, id, candidateFmt)
+            if (cand.isFile && cand.length() > 0L) {
+                return cand
+            }
+        }
+        return null
+    }
+
+    @JvmStatic
+    fun isValidGgufHeader(file: File?): Boolean =
+        LocalModelFormat.isValidModelHeader(file, LocalModelFormat.GGUF)
+
+    @JvmStatic
+    fun isValidModelHeader(file: File?, format: LocalModelFormat): Boolean =
+        LocalModelFormat.isValidModelHeader(file, format)
 
     @JvmStatic
     fun readDeviceResources(context: Context?): DeviceResources {
@@ -336,10 +431,6 @@ object LocalModelStore {
         )
     }
 
-    /**
-     * Reads `MemTotal`, `MemAvailable`, `MemFree`, and `SwapFree` in a single pass
-     * over `/proc/meminfo` with zero regex splits.
-     */
     internal fun readProcMemInfoSnapshot(): ProcMemInfo {
         var totalKb = 0L
         var availKb = 0L
@@ -377,13 +468,8 @@ object LocalModelStore {
         return ProcMemInfo(totalKb / 1024L, resolvedAvailKb / 1024L, swapFreeKb / 1024L)
     }
 
-    /**
-     * Reads `SwapFree` (in MB) from `/proc/meminfo`, or `0` if unavailable.
-     */
     @JvmStatic
-    fun readSwapFreeMb(): Long {
-        return readProcMemInfoSnapshot().swapFreeMb
-    }
+    fun readSwapFreeMb(): Long = readProcMemInfoSnapshot().swapFreeMb
 
     private fun parseMemInfoKb(line: String): Long {
         val len = line.length
@@ -426,7 +512,6 @@ object LocalModelStore {
                         cfg = JSONObject(raw)
                     }
                 } catch (e: Exception) {
-                    // Never log e.getMessage(): JSONTokener.syntaxError embeds raw file content including hfToken.
                     safeLogW("Failed to parse local_llm_config.json (${e.javaClass.simpleName}), using defaults.")
                     cfg = JSONObject()
                 }
@@ -466,6 +551,7 @@ object LocalModelStore {
             if (!cfg.has("threads")) cfg.put("threads", defaultThreads())
             if (!cfg.has("kvCacheQuant")) cfg.put("kvCacheQuant", DEFAULT_KV_CACHE_QUANT)
             if (!cfg.has("backend")) cfg.put("backend", DEFAULT_BACKEND)
+            if (!cfg.has("liteRtBackend")) cfg.put("liteRtBackend", DEFAULT_LITERT_BACKEND)
             if (!cfg.has("idleTimeoutSec")) cfg.put("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC)
             if (!cfg.has("compactLocalPrompt")) cfg.put("compactLocalPrompt", true)
             if (!cfg.has("maxLocalTools")) cfg.put("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS)
@@ -476,7 +562,6 @@ object LocalModelStore {
                 cfg.put("models", JSONArray())
             }
 
-            // Clamp numeric bounds safely
             var port = cfg.optInt("port", DEFAULT_PORT)
             if (port < 1024 || port > 65535) port = DEFAULT_PORT
             cfg.put("port", port)
@@ -511,6 +596,12 @@ object LocalModelStore {
             }
             cfg.put("backend", backend)
 
+            var liteRtBackend = cfg.optString("liteRtBackend", DEFAULT_LITERT_BACKEND).trim().lowercase(Locale.US)
+            if (!isValidLiteRtBackend(liteRtBackend)) {
+                liteRtBackend = DEFAULT_LITERT_BACKEND
+            }
+            cfg.put("liteRtBackend", liteRtBackend)
+
             var kv = cfg.optString("kvCacheQuant", DEFAULT_KV_CACHE_QUANT).trim().lowercase(Locale.US)
             if ("f16" != kv && "q8_0" != kv && "q4_0" != kv) {
                 kv = DEFAULT_KV_CACHE_QUANT
@@ -521,10 +612,6 @@ object LocalModelStore {
         return cfg
     }
 
-    /**
-     * Updates settings while preserving an existing hfToken on blank input
-     * unless `clearHfToken: true` is explicitly provided.
-     */
     @JvmStatic
     fun updateSettings(context: Context, patch: JSONObject?): JSONObject {
         val res = readDeviceResources(context)
@@ -544,6 +631,9 @@ object LocalModelStore {
                 if (patch.has("threads")) cfg.put("threads", patch.optInt("threads", cfg.optInt("threads")))
                 if (patch.has("kvCacheQuant")) cfg.put("kvCacheQuant", patch.optString("kvCacheQuant", DEFAULT_KV_CACHE_QUANT))
                 if (patch.has("backend")) cfg.put("backend", patch.optString("backend", DEFAULT_BACKEND))
+                if (patch.has("liteRtBackend")) {
+                    cfg.put("liteRtBackend", patch.optString("liteRtBackend", DEFAULT_LITERT_BACKEND))
+                }
                 if (patch.has("idleTimeoutSec")) cfg.put("idleTimeoutSec", patch.optInt("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC))
                 if (patch.has("compactLocalPrompt")) cfg.put("compactLocalPrompt", patch.optBoolean("compactLocalPrompt", true))
                 if (patch.has("maxLocalTools")) cfg.put("maxLocalTools", patch.optInt("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS))
@@ -570,9 +660,6 @@ object LocalModelStore {
         }
     }
 
-    /**
-     * Returns a redacted settings JSON object with `hasHfToken` only — never exposes `hfToken`.
-     */
     @JvmStatic
     fun toRedactedSettingsJson(cfg: JSONObject?): JSONObject {
         val out = JSONObject()
@@ -585,6 +672,7 @@ object LocalModelStore {
             out.put("threads", cfg.optInt("threads", defaultThreads()))
             out.put("kvCacheQuant", cfg.optString("kvCacheQuant", DEFAULT_KV_CACHE_QUANT))
             out.put("backend", cfg.optString("backend", DEFAULT_BACKEND))
+            out.put("liteRtBackend", cfg.optString("liteRtBackend", DEFAULT_LITERT_BACKEND))
             out.put("idleTimeoutSec", cfg.optInt("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC))
             out.put("compactLocalPrompt", cfg.optBoolean("compactLocalPrompt", true))
             out.put("maxLocalTools", cfg.optInt("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS))
@@ -600,7 +688,13 @@ object LocalModelStore {
     @JvmStatic
     fun isValidBackend(backend: String?): Boolean {
         val norm = backend?.trim()?.lowercase(Locale.US) ?: return false
-        return norm == "cpu" || norm == "vulkan" || norm == "opencl" || norm == "npu"
+        return norm == "cpu" || norm == "vulkan" || norm == "opencl" || norm == "npu" || norm == "gpu"
+    }
+
+    @JvmStatic
+    fun isValidLiteRtBackend(backend: String?): Boolean {
+        val norm = backend?.trim()?.lowercase(Locale.US) ?: return false
+        return norm == "npu" || norm == "gpu" || norm == "cpu"
     }
 
     @JvmStatic
@@ -628,11 +722,23 @@ object LocalModelStore {
             if (!isSafeModelId(modelId)) {
                 continue
             }
-            val f = getModelFile(filesDir, modelId)
+            val f = resolveModelFile(filesDir, m) ?: continue
             if (f.isFile && f.length() > 0L) {
                 try {
                     val copy = JSONObject(m.toString())
+                    val fmt = LocalModelFormat.fromFilename(f.name) ?: resolveFormatForRecord(m)
+                    val isLinked = isExternalLinkedRecord(m)
+                    val source = m.optString("source", if (isLinked) SOURCE_LOCAL_STORAGE else SOURCE_HUGGINGFACE)
+                    val targetHint = LocalModelFormat.parseArtifactTargetHint(
+                        m.optString("filename", f.name),
+                        fmt
+                    )
                     copy.put("filePath", f.absolutePath)
+                    copy.put("format", fmt.id)
+                    copy.put("engine", fmt.engine)
+                    copy.put("source", source)
+                    copy.put("managedFile", !isLinked)
+                    copy.put("targetLabel", targetHint.targetLabel)
                     copy.put("sizeBytes", f.length())
                     copy.put("sizeMb", maxOf(1L, (f.length() + MB - 1) / MB))
                     valid.put(copy)
@@ -645,11 +751,16 @@ object LocalModelStore {
 
     @JvmStatic
     fun findDownloadedModel(context: Context, modelId: String?): JSONObject? {
+        return findDownloadedModel(context.filesDir, modelId, readDeviceResources(context).totalRamMb)
+    }
+
+    @JvmStatic
+    internal fun findDownloadedModel(filesDir: File, modelId: String?, totalRamMb: Long): JSONObject? {
         if (!isSafeModelId(modelId)) {
             return null
         }
         val cleanId = modelId!!.trim()
-        val models = getDownloadedModels(context)
+        val models = getDownloadedModels(filesDir, totalRamMb)
         for (i in 0 until models.length()) {
             val m = models.optJSONObject(i)
             if (m != null && cleanId == m.optString("id", "")) {
@@ -704,39 +815,481 @@ object LocalModelStore {
         }
     }
 
+    /**
+     * Registers an existing `.gguf`, `.litertlm`, or `.litert` model file already stored on
+     * internal/shared storage (`/storage/emulated/0/...`) WITHOUT copying the multi-GB file.
+     *
+     * Records `source = "local_storage"` and `managedFile = false` so removing this model from
+     * Paragrav NEVER deletes the user's file on disk.
+     */
+    @JvmStatic
+    fun registerExternalModelFile(
+        context: Context,
+        filePath: String?,
+        contentUri: String? = null,
+        displayNameOverride: String? = null
+    ): JSONObject {
+        val appDataDir = try {
+            context.applicationInfo?.dataDir?.let { File(it) }
+        } catch (_: Throwable) {
+            null
+        }
+        val allowedRoots = ArrayList<File>()
+        try {
+            Environment.getExternalStorageDirectory()?.let { allowedRoots.add(it) }
+        } catch (_: Throwable) {
+        }
+        allowedRoots.add(File("/storage/emulated/0"))
+        allowedRoots.add(File("/sdcard"))
+        try {
+            context.getExternalFilesDir(null)?.let { allowedRoots.add(it) }
+        } catch (_: Throwable) {
+        }
+        val res = readDeviceResources(context)
+        return registerExternalModelFileInternal(
+            filesDir = context.filesDir,
+            appDataDir = appDataDir,
+            allowedExternalRoots = allowedRoots,
+            totalRamMb = res.totalRamMb,
+            filePath = filePath,
+            contentUri = contentUri,
+            displayNameOverride = displayNameOverride
+        )
+    }
+
+    @JvmStatic
+    internal fun registerExternalModelFileInternal(
+        filesDir: File,
+        appDataDir: File?,
+        allowedExternalRoots: List<File>,
+        totalRamMb: Long,
+        filePath: String?,
+        contentUri: String? = null,
+        displayNameOverride: String? = null
+    ): JSONObject {
+        val out = JSONObject()
+        try {
+            val rawPath = filePath?.trim().orEmpty()
+            if (rawPath.isEmpty()) {
+                return out.put("ok", false).put("error", "Model file path is empty.")
+            }
+            val rawFile = File(rawPath)
+            if (!rawFile.exists() || !rawFile.isFile) {
+                return out.put("ok", false).put("error", "Model file not found: $rawPath")
+            }
+            val canonFile = rawFile.canonicalFile
+            if (!canonFile.canRead() || canonFile.length() <= 0L) {
+                return out.put("ok", false).put("error", "Cannot read model file (check storage permissions): ${canonFile.name}")
+            }
+
+            if (AppFileProvider.isSensitivePath(canonFile.path, filesDir, appDataDir)) {
+                return out.put("ok", false).put("error", "Refused to open app-private sensitive file.")
+            }
+            val insideAllowed = allowedExternalRoots.any { root ->
+                try {
+                    PathSafety.isInside(root.canonicalFile, canonFile)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            if (!insideAllowed) {
+                return out.put("ok", false).put(
+                    "error",
+                    "Selected model must reside in internal/shared storage (e.g. /storage/emulated/0/...)."
+                )
+            }
+
+            val fmt = LocalModelFormat.fromFilename(canonFile.name)
+                ?: return out.put("ok", false).put(
+                    "error",
+                    "Unsupported file type '${canonFile.name}'. Supported formats: .litertlm, .litert, .gguf."
+                )
+
+            if (!LocalModelFormat.isValidModelHeader(canonFile, fmt)) {
+                return out.put("ok", false).put(
+                    "error",
+                    "File '${canonFile.name}' failed ${fmt.displayLabel} header validation (corrupted or mismatched format)."
+                )
+            }
+
+            val modelId = makeExternalModelId(canonFile.path, canonFile.name)
+            val baseDisplay = displayNameOverride?.trim().orEmpty().ifEmpty {
+                LocalModelFormat.stripExtension(canonFile.name)
+            }
+            val targetHint = LocalModelFormat.parseArtifactTargetHint(canonFile.name, fmt)
+
+            val record = JSONObject().apply {
+                put("id", modelId)
+                put("repoId", "local-storage")
+                put("filename", canonFile.name)
+                put("displayName", baseDisplay)
+                put("filePath", canonFile.path)
+                put("externalPath", canonFile.path)
+                put("contentUri", contentUri?.trim().orEmpty())
+                put("source", SOURCE_LOCAL_STORAGE)
+                put("managedFile", false)
+                put("format", fmt.id)
+                put("engine", fmt.engine)
+                put("targetLabel", targetHint.targetLabel)
+                put("sizeBytes", canonFile.length())
+                put("sizeMb", maxOf(1L, (canonFile.length() + MB - 1) / MB))
+                put("quantization", HuggingFaceCatalog.extractQuantizationTag(canonFile.name))
+                put("supportsThinking", HuggingFaceCatalog.inferThinkingSupport(baseDisplay, canonFile.name))
+                put("supportsImages", HuggingFaceCatalog.inferVisionSupport(baseDisplay, canonFile.name))
+                put("importedAt", System.currentTimeMillis())
+            }
+
+            upsertDownloadedModel(filesDir, record, totalRamMb)
+
+            out.put("ok", true)
+            out.put("linkedZeroCopy", true)
+            out.put("modelId", modelId)
+            out.put("model", record)
+            return out
+        } catch (e: Exception) {
+            return out.put("ok", false).put("error", e.message ?: "Failed to register local model")
+        }
+    }
+
+    /**
+     * Imports a user-picked SAF content URI (`.litertlm`, `.litert`, `.gguf`):
+     * - First attempts zero-copy direct path resolution into `/storage/emulated/0/...` so
+     *   multi-GB models are never duplicated unnecessarily.
+     * - Only falls back to streaming a managed copy into `local_models/` when the SAF provider
+     *   does not expose a directly readable filesystem path.
+     */
+    @JvmStatic
+    fun importModelFromContentUri(
+        context: Context,
+        uri: Uri,
+        listener: DownloadListener? = null
+    ): JSONObject {
+        val displayName = DocumentsContractHelper.queryDisplayName(context, uri)
+        val resolvedPath = DocumentsContractHelper.resolveDocumentUriToPath(context, uri)
+
+        if (!resolvedPath.isNullOrBlank()) {
+            val f = File(resolvedPath)
+            if (f.isFile && f.canRead() && LocalModelFormat.fromFilename(f.name) != null) {
+                val linked = registerExternalModelFile(
+                    context = context,
+                    filePath = resolvedPath,
+                    contentUri = uri.toString(),
+                    displayNameOverride = LocalModelFormat.stripExtension(
+                        if (displayName.isNotBlank()) displayName else f.name
+                    )
+                )
+                if (linked.optBoolean("ok", false)) {
+                    val rec = linked.optJSONObject("model")
+                    if (rec != null) {
+                        listener?.onComplete(linked.optString("modelId", ""), rec)
+                    }
+                    return linked
+                }
+            }
+        }
+
+        val effectiveFilename = if (displayName.isNotBlank()) displayName else "imported-model"
+        val fmt = LocalModelFormat.fromFilename(effectiveFilename)
+        if (fmt == null) {
+            val err = "Unsupported file '$effectiveFilename'. Select a .litertlm, .litert, or .gguf model."
+            listener?.onError("", err, false)
+            return JSONObject().put("ok", false).put("error", err)
+        }
+
+        val modelId = makeExternalModelId(uri.toString(), effectiveFilename)
+        val targetFile = getModelFile(context, modelId, fmt)
+        val partFile = File(targetFile.absolutePath + ".part")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Unable to open selected file stream.")
+            var copied = 0L
+            val startMs = System.currentTimeMillis()
+            var lastEmitMs = 0L
+            input.use { stream ->
+                FileOutputStream(partFile).use { fos ->
+                    val buf = ByteArray(128 * 1024)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n == -1) break
+                        fos.write(buf, 0, n)
+                        copied += n
+                        val now = System.currentTimeMillis()
+                        if (listener != null && now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                            val elapsedSec = maxOf(0.001, (now - startMs) / 1000.0)
+                            listener.onProgress(modelId, copied, -1L, copied / elapsedSec)
+                            lastEmitMs = now
+                        }
+                    }
+                    fos.flush()
+                }
+            }
+            if (!LocalModelFormat.isValidModelHeader(partFile, fmt)) {
+                partFile.delete()
+                val err = "Imported file '$effectiveFilename' is not a valid ${fmt.displayLabel} binary."
+                listener?.onError(modelId, err, false)
+                return JSONObject().put("ok", false).put("error", err)
+            }
+            moveAtomically(partFile, targetFile)
+
+            val baseDisplay = LocalModelFormat.stripExtension(effectiveFilename)
+            val targetHint = LocalModelFormat.parseArtifactTargetHint(effectiveFilename, fmt)
+            val record = JSONObject().apply {
+                put("id", modelId)
+                put("repoId", "imported")
+                put("filename", effectiveFilename)
+                put("displayName", baseDisplay)
+                put("filePath", targetFile.absolutePath)
+                put("contentUri", uri.toString())
+                put("source", SOURCE_IMPORTED_COPY)
+                put("managedFile", true)
+                put("format", fmt.id)
+                put("engine", fmt.engine)
+                put("targetLabel", targetHint.targetLabel)
+                put("sizeBytes", targetFile.length())
+                put("sizeMb", maxOf(1L, (targetFile.length() + MB - 1) / MB))
+                put("quantization", HuggingFaceCatalog.extractQuantizationTag(effectiveFilename))
+                put("supportsThinking", HuggingFaceCatalog.inferThinkingSupport(baseDisplay, effectiveFilename))
+                put("supportsImages", HuggingFaceCatalog.inferVisionSupport(baseDisplay, effectiveFilename))
+                put("importedAt", System.currentTimeMillis())
+            }
+            upsertDownloadedModel(context, record)
+            listener?.onComplete(modelId, record)
+            return JSONObject().apply {
+                put("ok", true)
+                put("linkedZeroCopy", false)
+                put("modelId", modelId)
+                put("model", record)
+            }
+        } catch (e: Exception) {
+            partFile.delete()
+            val err = e.message ?: "Failed to import model file"
+            listener?.onError(modelId, err, false)
+            return JSONObject().put("ok", false).put("error", err)
+        }
+    }
+
+    /**
+     * Scans common internal-storage directories (`/storage/emulated/0/Download`, `Documents`,
+     * `Models`, `LLM`, `AI`, etc.) up to bounded depth for existing `.litertlm`, `.litert`,
+     * and `.gguf` files so users can one-tap open/link models already on their device.
+     */
+    @JvmStatic
+    fun scanExternalStorageForModels(context: Context): JSONObject {
+        val baseDir = try {
+            Environment.getExternalStorageDirectory()
+        } catch (_: Throwable) {
+            File("/storage/emulated/0")
+        }
+        val dev = readDeviceResources(context)
+        val registeredPaths = collectRegisteredCanonicalPaths(context.filesDir, dev.totalRamMb)
+        return scanExternalStorageForModelsInternal(
+            baseStorageDir = baseDir,
+            registeredCanonicalPaths = registeredPaths,
+            totalRamMb = dev.totalRamMb,
+            availRamMb = dev.availRamMb,
+            freeStorageMb = dev.freeStorageMb
+        )
+    }
+
+    private fun collectRegisteredCanonicalPaths(filesDir: File, totalRamMb: Long): Set<String> {
+        val out = HashSet<String>()
+        val arr = getDownloadedModels(filesDir, totalRamMb)
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val p = m.optString("externalPath", m.optString("filePath", "")).trim()
+            if (p.isNotEmpty()) {
+                try {
+                    out.add(File(p).canonicalPath)
+                } catch (_: Throwable) {
+                    out.add(p)
+                }
+            }
+        }
+        return out
+    }
+
+    @JvmStatic
+    internal fun scanExternalStorageForModelsInternal(
+        baseStorageDir: File?,
+        registeredCanonicalPaths: Set<String>,
+        totalRamMb: Long,
+        availRamMb: Long,
+        freeStorageMb: Long,
+        maxDepth: Int = 3,
+        maxResults: Int = 60
+    ): JSONObject {
+        val result = JSONObject()
+        val found = ArrayList<JSONObject>()
+        val seen = HashSet<String>()
+        if (baseStorageDir == null || !baseStorageDir.isDirectory) {
+            return result.put("ok", true).put("files", JSONArray()).put("scannedRoot", "")
+        }
+
+        val candidateDirs = listOf(
+            File(baseStorageDir, "Download"),
+            File(baseStorageDir, "Downloads"),
+            File(baseStorageDir, "Documents"),
+            File(baseStorageDir, "Models"),
+            File(baseStorageDir, "models"),
+            File(baseStorageDir, "LLM"),
+            File(baseStorageDir, "AI"),
+            File(baseStorageDir, "LiteRT"),
+            File(baseStorageDir, "GGUF")
+        )
+
+        fun scanDir(dir: File, depth: Int) {
+            if (depth > maxDepth || found.size >= maxResults || !dir.isDirectory || !dir.canRead()) return
+            val nameLower = dir.name.lowercase(Locale.US)
+            if (depth > 0 && (nameLower.startsWith(".") || nameLower == "android" || nameLower == "dcim" ||
+                    nameLower == "pictures" || nameLower == "movies" || nameLower == "music" ||
+                    nameLower == "node_modules" || nameLower == ".git")
+            ) {
+                return
+            }
+            val children = try {
+                dir.listFiles()
+            } catch (_: Throwable) {
+                null
+            } ?: return
+
+            for (child in children) {
+                if (found.size >= maxResults) return
+                if (child.isDirectory) {
+                    scanDir(child, depth + 1)
+                } else if (child.isFile && child.length() > 1024L && child.canRead()) {
+                    val fmt = LocalModelFormat.fromFilename(child.name) ?: continue
+                    val canonPath = try {
+                        child.canonicalPath
+                    } catch (_: Throwable) {
+                        child.absolutePath
+                    }
+                    if (!seen.add(canonPath)) continue
+                    if (!LocalModelFormat.isValidModelHeader(child, fmt)) continue
+                    val targetHint = LocalModelFormat.parseArtifactTargetHint(child.name, fmt)
+                    val item = JSONObject().apply {
+                        put("path", canonPath)
+                        put("filename", child.name)
+                        put("displayName", LocalModelFormat.stripExtension(child.name))
+                        put("parentDir", child.parentFile?.name ?: "")
+                        put("format", fmt.id)
+                        put("engine", fmt.engine)
+                        put("targetLabel", targetHint.targetLabel)
+                        put("quantization", HuggingFaceCatalog.extractQuantizationTag(child.name))
+                        put("sizeBytes", child.length())
+                        put("sizeMb", maxOf(1L, (child.length() + MB - 1) / MB))
+                        put("alreadyAdded", registeredCanonicalPaths.contains(canonPath))
+                        put(
+                            "compatibility",
+                            HuggingFaceCatalog.computeCompatibility(
+                                child.length(), totalRamMb, availRamMb, freeStorageMb
+                            )
+                        )
+                    }
+                    found.add(item)
+                }
+            }
+        }
+
+        // Check top-level files directly under /storage/emulated/0 (depth 0 only)
+        try {
+            baseStorageDir.listFiles()?.forEach { child ->
+                if (found.size < maxResults && child.isFile && child.length() > 1024L && child.canRead()) {
+                    val fmt = LocalModelFormat.fromFilename(child.name) ?: return@forEach
+                    val canonPath = try { child.canonicalPath } catch (_: Throwable) { child.absolutePath }
+                    if (seen.add(canonPath) && LocalModelFormat.isValidModelHeader(child, fmt)) {
+                        val targetHint = LocalModelFormat.parseArtifactTargetHint(child.name, fmt)
+                        found.add(JSONObject().apply {
+                            put("path", canonPath)
+                            put("filename", child.name)
+                            put("displayName", LocalModelFormat.stripExtension(child.name))
+                            put("parentDir", baseStorageDir.name)
+                            put("format", fmt.id)
+                            put("engine", fmt.engine)
+                            put("targetLabel", targetHint.targetLabel)
+                            put("quantization", HuggingFaceCatalog.extractQuantizationTag(child.name))
+                            put("sizeBytes", child.length())
+                            put("sizeMb", maxOf(1L, (child.length() + MB - 1) / MB))
+                            put("alreadyAdded", registeredCanonicalPaths.contains(canonPath))
+                            put(
+                                "compatibility",
+                                HuggingFaceCatalog.computeCompatibility(
+                                    child.length(), totalRamMb, availRamMb, freeStorageMb
+                                )
+                            )
+                        })
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        for (sub in candidateDirs) {
+            if (sub.isDirectory) {
+                scanDir(sub, 0)
+            }
+        }
+
+        found.sortWith(Comparator { a, b ->
+            val aLite = a.optString("format") != "gguf"
+            val bLite = b.optString("format") != "gguf"
+            if (aLite != bLite) if (aLite) -1 else 1
+            else a.optString("filename").compareTo(b.optString("filename"), ignoreCase = true)
+        })
+
+        val arr = JSONArray()
+        for (item in found) arr.put(item)
+        result.put("ok", true)
+        result.put("scannedRoot", baseStorageDir.absolutePath)
+        result.put("files", arr)
+        return result
+    }
+
     @JvmStatic
     fun deleteModel(context: Context, modelId: String?): Boolean {
         val res = readDeviceResources(context)
-        return deleteModel(context.filesDir, modelId, res.totalRamMb)
+        return deleteModelDetailed(context.filesDir, modelId, res.totalRamMb).ok
+    }
+
+    @JvmStatic
+    fun deleteModelDetailed(context: Context, modelId: String?): DeleteModelResult {
+        val res = readDeviceResources(context)
+        return deleteModelDetailed(context.filesDir, modelId, res.totalRamMb)
     }
 
     @JvmStatic
     internal fun deleteModel(filesDir: File, modelId: String?, totalRamMb: Long): Boolean {
+        return deleteModelDetailed(filesDir, modelId, totalRamMb).ok
+    }
+
+    /**
+     * CRITICAL SAFETY:
+     * - For externally linked models (`source == "local_storage"` or `managedFile == false`),
+     *   ONLY removes the registry entry and any temporary `.litert` symlink under `litert_runtime/links/`.
+     *   NEVER deletes the user's original file in `/storage/emulated/0/...`!
+     * - For app-managed files (`source == "huggingface"` or `source == "imported_copy"`),
+     *   ONLY deletes files whose canonical path is strictly inside `getModelsDir(filesDir)` and not a symlink.
+     */
+    @JvmStatic
+    internal fun deleteModelDetailed(filesDir: File, modelId: String?, totalRamMb: Long): DeleteModelResult {
         if (!isSafeModelId(modelId)) {
-            return false
+            return DeleteModelResult(false, false, false, false)
         }
         val cleanId = modelId!!.trim()
         cancelDownload(cleanId)
-        val modelFile = getModelFile(filesDir, cleanId)
-        val partFile = File(modelFile.absolutePath + ".part")
-        var deletedAny = false
-        if (modelFile.exists()) {
-            deletedAny = modelFile.delete() || deletedAny
-        }
-        if (partFile.exists()) {
-            deletedAny = partFile.delete() || deletedAny
-        }
+
+        var existingRecord: JSONObject? = null
+        var removed = false
         synchronized(CONFIG_LOCK) {
             val cfg = loadConfig(filesDir, totalRamMb)
             val oldArr = cfg.optJSONArray("models")
             val newArr = JSONArray()
             var nextActive = ""
-            var removed = false
             if (oldArr != null) {
                 for (i in 0 until oldArr.length()) {
                     val m = oldArr.optJSONObject(i) ?: continue
                     val mid = m.optString("id", "")
                     if (cleanId == mid) {
+                        existingRecord = m
                         removed = true
                     } else {
                         newArr.put(m)
@@ -754,7 +1307,89 @@ object LocalModelStore {
             } catch (_: Exception) {
             }
             saveConfig(filesDir, cfg, totalRamMb)
-            return deletedAny || removed
+        }
+
+        // Clean up any tiny .litert symlink under litert_runtime/links (never deletes symlink target)
+        cleanupLiteRtSymlinks(filesDir, cleanId)
+
+        val rec = existingRecord
+        if (rec != null && isExternalLinkedRecord(rec)) {
+            val extPath = rec.optString("externalPath", rec.optString("filePath", ""))
+            return DeleteModelResult(
+                ok = removed,
+                removedFromRegistry = removed,
+                deletedManagedFile = false,
+                preservedExternalFile = true,
+                externalPath = extPath
+            )
+        }
+
+        val modelsDirCanon = try {
+            getModelsDir(filesDir).canonicalFile
+        } catch (_: IOException) {
+            getModelsDir(filesDir)
+        }
+        var deletedAny = false
+        for (fmt in LocalModelFormat.values()) {
+            val modelFile = getModelFile(filesDir, cleanId, fmt)
+            val partFile = File(modelFile.absolutePath + ".part")
+            if (safeDeleteManagedChild(modelsDirCanon, modelFile)) {
+                deletedAny = true
+            }
+            if (safeDeleteManagedChild(modelsDirCanon, partFile)) {
+                deletedAny = true
+            }
+        }
+
+        return DeleteModelResult(
+            ok = deletedAny || removed,
+            removedFromRegistry = removed,
+            deletedManagedFile = deletedAny,
+            preservedExternalFile = false
+        )
+    }
+
+    private fun safeDeleteManagedChild(modelsDirCanon: File, candidate: File): Boolean {
+        if (!candidate.exists()) return false
+        if (isSymbolicLink(candidate)) return false
+        return try {
+            if (!PathSafety.isInside(modelsDirCanon, candidate.canonicalFile)) {
+                false
+            } else {
+                candidate.delete()
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun cleanupLiteRtSymlinks(filesDir: File, modelId: String) {
+        val linkDir = File(LiteRtLmRuntimeStore.getRuntimeDir(filesDir), "links")
+        if (!linkDir.isDirectory) return
+        val safeId = modelId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        for (ext in arrayOf(".litertlm", ".task")) {
+            val link = File(linkDir, "$safeId$ext")
+            try {
+                if (isSymbolicLink(link)) {
+                    link.delete()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun isSymbolicLink(f: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                val st = Os.lstat(f.path)
+                if (st != null) return OsConstants.S_ISLNK(st.st_mode)
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            Files.isSymbolicLink(f.toPath())
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -784,6 +1419,11 @@ object LocalModelStore {
     fun downloadModelAsync(context: Context, spec: JSONObject?, listener: DownloadListener?) {
         val repoId = spec?.optString("repoId", "")?.trim() ?: ""
         val filename = spec?.optString("filename", "")?.trim() ?: ""
+        val fmt = LocalModelFormat.fromFilename(filename)
+        if (fmt == null) {
+            listener?.onError("", "Unsupported model file format: $filename", false)
+            return
+        }
         val modelId: String = try {
             makeLocalModelId(repoId, filename)
         } catch (e: IllegalArgumentException) {
@@ -799,7 +1439,7 @@ object LocalModelStore {
         }
 
         val hfToken = getHfToken(context)
-        val targetFile = getModelFile(context, modelId)
+        val targetFile = getModelFile(context, modelId, fmt)
         val downloadUrl = HuggingFaceCatalog.buildDownloadUrl(repoId, filename)
 
         DOWNLOAD_EXECUTOR.execute {
@@ -822,6 +1462,7 @@ object LocalModelStore {
                                 p.put("modelId", modelId)
                                 p.put("repoId", repoId)
                                 p.put("filename", filename)
+                                p.put("format", fmt.id)
                                 p.put("downloadedBytes", downloaded)
                                 p.put("totalBytes", total)
                                 p.put("bytesPerSec", bps)
@@ -833,9 +1474,11 @@ object LocalModelStore {
 
                         override fun onComplete(ignored: String, rec: JSONObject) {}
                         override fun onError(ignored: String, error: String?, cancelled: Boolean) {}
-                    }
+                    },
+                    fmt
                 )
 
+                val targetHint = LocalModelFormat.parseArtifactTargetHint(filename, fmt)
                 val record = JSONObject()
                 record.put("id", modelId)
                 record.put("repoId", repoId)
@@ -843,10 +1486,15 @@ object LocalModelStore {
                 var displayName = spec?.optString("displayName", "")?.trim() ?: ""
                 if (displayName.isEmpty()) {
                     val curated = HuggingFaceCatalog.findCuratedByRepo(repoId)
-                    displayName = curated?.displayName ?: filename.replace(".gguf", "")
+                    displayName = curated?.displayName ?: LocalModelFormat.stripExtension(filename.substringAfterLast('/'))
                 }
                 record.put("displayName", displayName)
                 record.put("filePath", targetFile.absolutePath)
+                record.put("source", SOURCE_HUGGINGFACE)
+                record.put("managedFile", true)
+                record.put("format", fmt.id)
+                record.put("engine", fmt.engine)
+                record.put("targetLabel", targetHint.targetLabel)
                 record.put("sizeBytes", if (totalBytes > 0L) totalBytes else targetFile.length())
                 record.put("sizeMb", maxOf(1L, (targetFile.length() + MB - 1) / MB))
                 record.put("quantization", HuggingFaceCatalog.extractQuantizationTag(filename))
@@ -885,9 +1533,11 @@ object LocalModelStore {
 
     /**
      * Resumable download into `targetFile + ".part"` with manual redirect allowlisting,
-     * Authorization header stripping on cross-host redirects, GGUF magic verification, and atomic rename.
+     * Authorization header stripping on cross-host redirects, format-aware binary magic
+     * verification (GGUF / LITERTLM / LITERT), and atomic rename.
      */
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
     internal fun downloadToFile(
         initialUrl: String,
@@ -895,7 +1545,8 @@ object LocalModelStore {
         hfToken: String?,
         cancelFlag: AtomicBoolean?,
         validator: RedirectValidator?,
-        progressListener: DownloadListener?
+        progressListener: DownloadListener?,
+        format: LocalModelFormat = LocalModelFormat.fromFilename(targetFile.name) ?: LocalModelFormat.GGUF
     ): Long {
         val parent = targetFile.parentFile
         if (parent != null && !parent.exists()) {
@@ -956,7 +1607,6 @@ object LocalModelStore {
                     }
                     val nextHost = extractHostLower(nextUrl)
                     if (initialHost == null || initialHost != nextHost) {
-                        // Never leak HF Bearer token to third-party/CDN hosts.
                         sendAuth = false
                     }
                     currentUrl = nextUrl
@@ -971,8 +1621,7 @@ object LocalModelStore {
                 )
             }
             if (responseCode == 416 && offset > 0L) {
-                // Assume partial file is already complete; verify GGUF header below.
-                if (isValidGgufHeader(partFile)) {
+                if (isValidModelHeader(partFile, format)) {
                     moveAtomically(partFile, targetFile)
                     return targetFile.length()
                 } else {
@@ -1036,9 +1685,9 @@ object LocalModelStore {
                 }
             }
 
-            if (!isValidGgufHeader(partFile)) {
+            if (!isValidModelHeader(partFile, format)) {
                 partFile.delete()
-                throw IOException("Downloaded file is not a valid GGUF binary (bad magic header).")
+                throw IOException("Downloaded file is not a valid ${format.displayLabel} binary (bad magic header).")
             }
 
             moveAtomically(partFile, targetFile)
@@ -1074,9 +1723,6 @@ object LocalModelStore {
         }
     }
 
-    /**
-     * Atomically writes sensitive file contents with 0600 permissions applied BEFORE writing bytes.
-     */
     @JvmStatic
     @Throws(IOException::class)
     internal fun writeAtomicPrivateFile(target: File, data: ByteArray) {
@@ -1117,7 +1763,6 @@ object LocalModelStore {
                 Os.chmod(file.absolutePath, MODE_0600)
                 applied = true
             } catch (_: Throwable) {
-                // Pure-JVM unit tests lack android.system.Os implementation.
             }
         }
         if (!applied) {
@@ -1150,9 +1795,6 @@ object LocalModelStore {
 
     @Throws(IOException::class)
     private fun moveAtomically(src: File, dest: File) {
-        // Prefer POSIX atomic rename (API 21+) on Android before touching java.nio.file (API 26+).
-        // Guard on SDK_INT >= 21 so AGP mockable android.jar (isReturnDefaultValues=true, SDK_INT==0)
-        // does not silently no-op Os.rename during JVM unit tests.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             try {
                 Os.rename(src.absolutePath, dest.absolutePath)
@@ -1160,7 +1802,6 @@ object LocalModelStore {
                     return
                 }
             } catch (_: Throwable) {
-                // Cross-mount moves fall back below.
             }
         }
         if ((Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) &&

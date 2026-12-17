@@ -32,6 +32,7 @@ import com.paragrav.remote.RemoteDesktopManager
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.shell.ShizukuBridge
 import com.paragrav.theme.ThemeManager
+import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.touch.TouchHapticsPrefs
@@ -65,7 +66,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Native-only getters below are intentionally unannotated.
  *
  * Exposes all 80 stock `@JavascriptInterface` methods + `performTouchHaptic`
- * (81 total, 0 overloads).
+ * + 5 Local AI (LiteRT-LM NPU & local-storage) methods (86 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -95,6 +96,9 @@ class AndroidBridge {
     @Volatile
     private var touchHapticsEnabled: Boolean = true
 
+    @Volatile
+    private var keepScreenOnEnabled: Boolean = false
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -104,6 +108,7 @@ class AndroidBridge {
         val appCtx = context.applicationContext ?: context
         this.appContext = appCtx
         this.touchHapticsEnabled = TouchHapticsPrefs.isEnabled(appCtx)
+        this.keepScreenOnEnabled = KeepScreenOnPrefs.isEnabled(appCtx)
         val tb = ThemeBridge(theme)
         val eng = EngineBridge(runtime)
         this.themeBridge = tb
@@ -408,10 +413,10 @@ class AndroidBridge {
     }
 
     // -------------------------------------------------------------------------
-    // Local LLM / Hugging Face (11 methods)
+    // Local LLM / Hugging Face / LiteRT-LM NPU (16 methods)
     // -------------------------------------------------------------------------
 
-    /** Returns redacted Local Hugging Face / llama.cpp state JSON (never exposes raw hfToken). */
+    /** Returns redacted Local AI (llama.cpp + LiteRT-LM NPU) state JSON (never exposes raw hfToken). */
     @JavascriptInterface
     fun getLocalLlmState(token: String?): String {
         if (!matchesNativeBridgeToken(token)) return UNAUTHORIZED_JSON
@@ -435,14 +440,40 @@ class AndroidBridge {
         )
     }
 
-    /** Searches Hugging Face Hub GGUF repositories asynchronously. */
+    /** Installs/verifies official Google LiteRT-LM ARM64 + NPU native libraries and streams events to WebView. */
+    @JavascriptInterface
+    fun installLiteRtRuntime(token: String?) {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return
+        LocalLlmManager.installLiteRtRuntimeAsync(
+            ctx,
+            object : LocalLlmManager.EventEmitter {
+                override fun onEvent(event: JSONObject?) {
+                    emitLocalLlmEvent(event?.toString() ?: "{}")
+                }
+            },
+        )
+    }
+
+    /** Searches Hugging Face Hub repositories (GGUF + LiteRT-LM) asynchronously. */
     @JavascriptInterface
     fun searchHuggingFaceModels(token: String?, requestId: String?, query: String?) {
+        searchHuggingFaceModelsWithFormat(token, requestId, query, "all")
+    }
+
+    /** Searches Hugging Face Hub repositories filtered by format (`all` | `litert` | `gguf`) asynchronously. */
+    @JavascriptInterface
+    fun searchHuggingFaceModelsWithFormat(
+        token: String?,
+        requestId: String?,
+        query: String?,
+        format: String?,
+    ) {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return
         bridgeExecutor.execute {
             val hfToken = LocalModelStore.getHfToken(ctx)
-            val res = HuggingFaceCatalog.searchModels(query, hfToken)
+            val res = HuggingFaceCatalog.searchModels(query, hfToken, format)
             dispatchWebJs(
                 "window.__onAgLocalLlmSearchResult && window.__onAgLocalLlmSearchResult(" +
                     escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: "")) +
@@ -451,7 +482,44 @@ class AndroidBridge {
         }
     }
 
-    /** Lists GGUF files in a Hugging Face repository with compatibility metadata asynchronously. */
+    /** Launches Android's native file picker to open a `.litertlm`, `.litert`, or `.gguf` file from storage. */
+    @JavascriptInterface
+    fun openLocalModelFilePicker(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        if (act.isFinishing || act.isDestroyed) return false
+        act.runOnUiThread { act.launchLocalModelFilePicker() }
+        return true
+    }
+
+    /** Scans common internal-storage folders (`/storage/emulated/0/...`) for `.litertlm`, `.litert`, and `.gguf` files. */
+    @JavascriptInterface
+    fun scanExternalLocalModels(token: String?, requestId: String?) {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return
+        bridgeExecutor.execute {
+            val res = LocalModelStore.scanExternalStorageForModels(ctx)
+            dispatchWebJs(
+                "window.__onAgLocalLlmScanResult && window.__onAgLocalLlmScanResult(" +
+                    escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: "")) +
+                    ", " + escapeJsonForEvaluateJavascript(res.toString()) + ");",
+            )
+        }
+    }
+
+    /** Registers an existing `.litertlm`, `.litert`, or `.gguf` file on internal storage zero-copy. */
+    @JavascriptInterface
+    fun importLocalModelPath(token: String?, filePath: String?): String {
+        if (!matchesNativeBridgeToken(token)) return UNAUTHORIZED_JSON
+        val ctx = appContext ?: return NO_CONTEXT_JSON
+        val res = LocalModelStore.registerExternalModelFile(ctx, filePath)
+        if (res.optBoolean("ok", false)) {
+            LocalLlmManager.syncAiProfile(ctx)
+        }
+        return res.toString()
+    }
+
+    /** Lists model files (`.litertlm`, `.litert`, `.gguf`) in a Hugging Face repository with compatibility metadata. */
     @JavascriptInterface
     fun listHuggingFaceRepoFiles(token: String?, requestId: String?, repoId: String?) {
         val ctx = appContext
@@ -459,7 +527,7 @@ class AndroidBridge {
         bridgeExecutor.execute {
             val hfToken = LocalModelStore.getHfToken(ctx)
             val dev = LocalModelStore.readDeviceResources(ctx)
-            val res = HuggingFaceCatalog.listRepoGgufFiles(
+            val res = HuggingFaceCatalog.listRepoModelFiles(
                 repoId, hfToken, dev.totalRamMb, dev.availRamMb, dev.freeStorageMb,
             )
             dispatchWebJs(
@@ -551,14 +619,18 @@ class AndroidBridge {
                     LocalLlmManager.stopServer()
                     emitLocalLlmEvent("{\"type\":\"server_stopped\",\"ok\":true}")
                 }
-                val deleted = LocalModelStore.deleteModel(ctx, cleanId)
+                val deleteRes = LocalModelStore.deleteModelDetailed(ctx, cleanId)
                 LocalLlmManager.syncAiProfile(ctx)
                 val ev = JSONObject()
                 ev.put("type", "model_deleted")
-                ev.put("ok", deleted)
+                ev.put("ok", deleteRes.ok)
                 ev.put("modelId", cleanId)
-                if (!deleted) {
-                    ev.put("error", "Model file not found or could not be deleted")
+                ev.put("preservedExternalFile", deleteRes.preservedExternalFile)
+                if (deleteRes.externalPath.isNotEmpty()) {
+                    ev.put("externalPath", deleteRes.externalPath)
+                }
+                if (!deleteRes.ok) {
+                    ev.put("error", "Model file not found or could not be removed")
                 }
                 emitLocalLlmEvent(ev.toString())
             } catch (e: Throwable) {
@@ -668,7 +740,9 @@ class AndroidBridge {
                     !prevCfg.optString("kvCacheQuant", "")
                         .equals(updatedCfg.optString("kvCacheQuant", ""), ignoreCase = true) ||
                     !prevCfg.optString("backend", "")
-                        .equals(updatedCfg.optString("backend", ""), ignoreCase = true)
+                        .equals(updatedCfg.optString("backend", ""), ignoreCase = true) ||
+                    !prevCfg.optString("liteRtBackend", "")
+                        .equals(updatedCfg.optString("liteRtBackend", ""), ignoreCase = true)
             val restartRequired = wasRunning && launchParamChanged
 
             val state = LocalLlmManager.getStateJson(ctx)
@@ -1143,6 +1217,15 @@ class AndroidBridge {
     /** Native-only (unannotated) reader for the persisted touch haptics toggle. */
     fun isTouchHapticsEnabled(): Boolean = touchHapticsEnabled
 
+    /** Native-only (unannotated) reader for the persisted keep-screen-on toggle. */
+    fun isKeepScreenOnEnabled(): Boolean = keepScreenOnEnabled
+
+    private fun applyKeepScreenOnEnabled(enabled: Boolean) {
+        keepScreenOnEnabled = enabled
+        KeepScreenOnPrefs.setEnabled(appContext, enabled)
+        ui.setKeepScreenOn(enabled)
+    }
+
     private fun applyTouchHapticsEnabled(enabled: Boolean) {
         touchHapticsEnabled = enabled
         TouchHapticsPrefs.setEnabled(appContext, enabled)
@@ -1162,6 +1245,11 @@ class AndroidBridge {
         val prefDirective = parseTouchHapticsPrefDirective(type)
         if (prefDirective != null) {
             applyTouchHapticsEnabled(prefDirective)
+            return
+        }
+        val keepScreenOnDirective = parseKeepScreenOnPrefDirective(type)
+        if (keepScreenOnDirective != null) {
+            applyKeepScreenOnEnabled(keepScreenOnDirective)
             return
         }
         if (!touchHapticsEnabled) return
@@ -1639,6 +1727,8 @@ class AndroidBridge {
         internal const val MAX_TOUCH_HAPTIC_KIND_CHARS = 32
         internal const val HAPTIC_PREF_ON = "__pref:touch_haptics=1"
         internal const val HAPTIC_PREF_OFF = "__pref:touch_haptics=0"
+        internal const val KEEP_SCREEN_ON_PREF_ON = "__pref:keep_screen_on=1"
+        internal const val KEEP_SCREEN_ON_PREF_OFF = "__pref:keep_screen_on=0"
 
         /**
          * Parses a token-gated touch-haptics preference sync directive passed through
@@ -1654,6 +1744,24 @@ class AndroidBridge {
                     "__pref:touch_haptics=true".equals(normalized, ignoreCase = true) -> true
                 HAPTIC_PREF_OFF.equals(normalized, ignoreCase = true) ||
                     "__pref:touch_haptics=false".equals(normalized, ignoreCase = true) -> false
+                else -> null
+            }
+        }
+
+        /**
+         * Parses a token-gated keep-screen-on preference sync directive passed through
+         * [performHapticFeedback] so [MainActivity]'s `FLAG_KEEP_SCREEN_ON` stays in sync
+         * with the WebView Settings toggle without adding new `@JavascriptInterface` methods.
+         */
+        @JvmStatic
+        internal fun parseKeepScreenOnPrefDirective(type: String?): Boolean? {
+            if (type == null || type.length > MAX_TOUCH_HAPTIC_KIND_CHARS) return null
+            val normalized = type.trim()
+            return when {
+                KEEP_SCREEN_ON_PREF_ON.equals(normalized, ignoreCase = true) ||
+                    "__pref:keep_screen_on=true".equals(normalized, ignoreCase = true) -> true
+                KEEP_SCREEN_ON_PREF_OFF.equals(normalized, ignoreCase = true) ||
+                    "__pref:keep_screen_on=false".equals(normalized, ignoreCase = true) -> false
                 else -> null
             }
         }

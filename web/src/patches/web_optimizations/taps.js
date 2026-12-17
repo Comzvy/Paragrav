@@ -1,8 +1,8 @@
 /**
  * patches/web_optimizations/taps.js - eliminate 300ms double-tap delay, refine
  * touch targets/scrollbars, add immediate drag-cancellable tactile press feedback,
- * smooth focus scroll for mobile keyboards, wire native Android haptics with a
- * persisted Settings -> General "Touch Vibration" toggle and global JS API.
+ * smooth focus scroll for mobile keyboards, wire native Android haptics &
+ * Keep Screen On preferences with persisted Settings -> General toggles and global JS APIs.
  */
 'use strict';
 
@@ -11,6 +11,10 @@ var NATIVE_HAPTIC_PREF_ON = '__pref:touch_haptics=1';
 var NATIVE_HAPTIC_PREF_OFF = '__pref:touch_haptics=0';
 var HAPTICS_SECTION_ATTR = 'data-agy-haptics-setting';
 
+var KEEP_SCREEN_ON_STORAGE_KEY = 'paragrav.keepScreenOn';
+var NATIVE_KEEP_SCREEN_ON_PREF_ON = '__pref:keep_screen_on=1';
+var NATIVE_KEEP_SCREEN_ON_PREF_OFF = '__pref:keep_screen_on=0';
+
 var rawPerformTouchHaptic = null;
 var rawPerformTouchHapticHost = null;
 var rawPerformHapticFeedback = null;
@@ -18,6 +22,7 @@ var rawPerformHapticFeedbackHost = null;
 var rawNavigatorVibrate = null;
 var hapticsWrappersInstalled = false;
 var touchHapticsEnabled = readInitialTouchHapticsEnabled();
+var keepScreenOnEnabled = readInitialKeepScreenOnEnabled();
 
 function parseTouchHapticsBool(val) {
   if (val === false || val === 'false' || val === '0' || val === 0) return false;
@@ -51,13 +56,43 @@ function isTouchHapticsEnabled() {
   return touchHapticsEnabled !== false;
 }
 
+function readInitialKeepScreenOnEnabled() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.__AG_KEEP_SCREEN_ON__ === 'boolean') {
+      var nativeInitial = window.__AG_KEEP_SCREEN_ON__;
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(KEEP_SCREEN_ON_STORAGE_KEY, nativeInitial ? 'true' : 'false');
+        }
+      } catch (_) {}
+      return nativeInitial;
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      var stored = window.localStorage.getItem(KEEP_SCREEN_ON_STORAGE_KEY);
+      var parsedStored = parseTouchHapticsBool(stored);
+      if (parsedStored !== null) return parsedStored;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function isKeepScreenOnEnabled() {
+  return keepScreenOnEnabled === true;
+}
+
 function isNativeHapticPrefDirective(type) {
   if (typeof type !== 'string') return false;
   var s = type.trim().toLowerCase();
   return s === NATIVE_HAPTIC_PREF_ON ||
     s === NATIVE_HAPTIC_PREF_OFF ||
     s === '__pref:touch_haptics=true' ||
-    s === '__pref:touch_haptics=false';
+    s === '__pref:touch_haptics=false' ||
+    s === NATIVE_KEEP_SCREEN_ON_PREF_ON ||
+    s === NATIVE_KEEP_SCREEN_ON_PREF_OFF ||
+    s === '__pref:keep_screen_on=true' ||
+    s === '__pref:keep_screen_on=false';
 }
 
 function getNativeBridgeTokenSafe() {
@@ -103,6 +138,25 @@ function syncNativeTouchHapticsPref(enabled) {
     var token = getNativeBridgeTokenSafe();
     if (!token) return false;
     var directive = enabled ? NATIVE_HAPTIC_PREF_ON : NATIVE_HAPTIC_PREF_OFF;
+    if (rawPerformHapticFeedback && rawPerformHapticFeedbackHost) {
+      rawPerformHapticFeedback.call(rawPerformHapticFeedbackHost, token, directive);
+      return true;
+    }
+    var bridge = (typeof window !== 'undefined') ? (window.Android || window.AndroidBridge) : null;
+    if (bridge && typeof bridge.performHapticFeedback === 'function') {
+      bridge.performHapticFeedback(token, directive);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function syncNativeKeepScreenOnPref(enabled) {
+  try {
+    captureRawHapticMethods();
+    var token = getNativeBridgeTokenSafe();
+    if (!token) return false;
+    var directive = enabled ? NATIVE_KEEP_SCREEN_ON_PREF_ON : NATIVE_KEEP_SCREEN_ON_PREF_OFF;
     if (rawPerformHapticFeedback && rawPerformHapticFeedbackHost) {
       rawPerformHapticFeedback.call(rawPerformHapticFeedbackHost, token, directive);
       return true;
@@ -265,12 +319,42 @@ function setTouchHapticsEnabled(enabled, opts) {
   return next;
 }
 
+function dispatchKeepScreenOnChanged(next, prev) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ag-keep-screen-on-changed', {
+        detail: { enabled: next, previous: prev }
+      }));
+    }
+  } catch (_) {}
+}
+
+function setKeepScreenOnEnabled(enabled) {
+  var next = Boolean(enabled);
+  var prev = isKeepScreenOnEnabled();
+  keepScreenOnEnabled = next;
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_KEEP_SCREEN_ON__ = next;
+      if (window.localStorage) {
+        window.localStorage.setItem(KEEP_SCREEN_ON_STORAGE_KEY, next ? 'true' : 'false');
+      }
+    }
+  } catch (_) {}
+
+  syncNativeKeepScreenOnPref(next);
+  dispatchKeepScreenOnChanged(next, prev);
+  return next;
+}
+
 function exposeTouchHapticsApi() {
   try {
     if (typeof window === 'undefined') return;
     window.__agTouchHapticsEnabled = isTouchHapticsEnabled;
     window.__agSetTouchHapticsEnabled = setTouchHapticsEnabled;
     window.__agTriggerTouchHaptic = triggerTouchHaptic;
+    window.__agKeepScreenOnEnabled = isKeepScreenOnEnabled;
+    window.__agSetKeepScreenOnEnabled = setKeepScreenOnEnabled;
   } catch (_) {}
 }
 
@@ -279,6 +363,7 @@ function installTaps(doc) {
     installHapticGuards();
     exposeTouchHapticsApi();
     var initialSynced = syncNativeTouchHapticsPref(isTouchHapticsEnabled());
+    var initialKeepScreenOnSynced = syncNativeKeepScreenOnPref(isKeepScreenOnEnabled());
 
     var style = doc.createElement('style');
     style.setAttribute('data-agy', 'web-optimizations');
@@ -315,6 +400,64 @@ function installTaps(doc) {
       '}',
       '.agy-touch-drag-canceled {',
       '  transform:none !important;',
+      '}',
+      '[data-agy-swipe-managed="1"] button,',
+      '[data-agy-swipe-managed="1"] [role="button"],',
+      '[data-agy-swipe-managed="1"] [role="tab"],',
+      '[data-agy-swipe-managed="1"] [role="menuitem"],',
+      '[data-agy-swipe-managed="1"] a[href],',
+      '[data-agy-swipe-managed="1"] summary,',
+      '[data-agy-swipe-backdrop="1"] button,',
+      '[data-agy-swipe-backdrop="1"] [role="button"],',
+      '[data-agy-swipe-backdrop="1"] [role="tab"],',
+      '[data-agy-swipe-backdrop="1"] [role="menuitem"],',
+      '[data-agy-swipe-backdrop="1"] a[href],',
+      '[data-agy-swipe-backdrop="1"] summary,',
+      '[data-bottom-sheet-popup] button,',
+      '[data-bottom-sheet-popup] [role="button"],',
+      '[data-bottom-sheet-popup] [role="tab"],',
+      '[data-bottom-sheet-popup] [role="menuitem"],',
+      '[data-bottom-sheet-popup] a[href],',
+      '[data-bottom-sheet-popup] summary,',
+      '[data-popover-popup] button,',
+      '[data-popover-popup] [role="button"],',
+      '[data-popover-popup] [role="tab"],',
+      '[data-popover-popup] [role="menuitem"],',
+      '[data-popover-popup] a[href],',
+      '[data-popover-popup] summary {',
+      '  transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
+      '}',
+      '[data-agy-swipe-managed="1"] .agy-touch-pressed,',
+      '[data-agy-swipe-managed="1"] button:active,',
+      '[data-agy-swipe-managed="1"] [role="button"]:active,',
+      '[data-agy-swipe-managed="1"] [role="tab"]:active,',
+      '[data-agy-swipe-managed="1"] [role="menuitem"]:active,',
+      '[data-agy-swipe-managed="1"] a[href]:active,',
+      '[data-agy-swipe-managed="1"] summary:active,',
+      '[data-agy-swipe-backdrop="1"] .agy-touch-pressed,',
+      '[data-agy-swipe-backdrop="1"] button:active,',
+      '[data-agy-swipe-backdrop="1"] [role="button"]:active,',
+      '[data-agy-swipe-backdrop="1"] [role="tab"]:active,',
+      '[data-agy-swipe-backdrop="1"] [role="menuitem"]:active,',
+      '[data-agy-swipe-backdrop="1"] a[href]:active,',
+      '[data-agy-swipe-backdrop="1"] summary:active,',
+      '[data-bottom-sheet-popup] .agy-touch-pressed,',
+      '[data-bottom-sheet-popup] button:active,',
+      '[data-bottom-sheet-popup] [role="button"]:active,',
+      '[data-bottom-sheet-popup] [role="tab"]:active,',
+      '[data-bottom-sheet-popup] [role="menuitem"]:active,',
+      '[data-bottom-sheet-popup] a[href]:active,',
+      '[data-bottom-sheet-popup] summary:active,',
+      '[data-popover-popup] .agy-touch-pressed,',
+      '[data-popover-popup] button:active,',
+      '[data-popover-popup] [role="button"]:active,',
+      '[data-popover-popup] [role="tab"]:active,',
+      '[data-popover-popup] [role="menuitem"]:active,',
+      '[data-popover-popup] a[href]:active,',
+      '[data-popover-popup] summary:active {',
+      '  transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
+      '  transform:none !important;',
+      '  opacity:1 !important;',
       '}',
       '@media (prefers-reduced-motion: reduce) {',
       '  button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary{ transition:none; }',
@@ -577,6 +720,11 @@ function installTaps(doc) {
           focusScrollTimer = 0;
           try {
             if (doc.activeElement === el && el.isConnected !== false) {
+              if (typeof window !== 'undefined' &&
+                  typeof window.__agIsElementVisibleInViewport === 'function' &&
+                  window.__agIsElementVisibleInViewport(el)) {
+                return;
+              }
               el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             }
           } catch (_) {}
@@ -584,27 +732,40 @@ function installTaps(doc) {
       } catch (_) {}
     }, { passive: true, capture: true });
 
-    // Keep Touch Vibration preference synced across storage events
+    // Keep Touch Vibration & Keep Screen On preferences synced across storage events
     try {
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('storage', function (ev) {
-          if (!ev || ev.key !== TOUCH_HAPTICS_STORAGE_KEY) return;
-          var prev = isTouchHapticsEnabled();
-          var parsed = parseTouchHapticsBool(ev.newValue);
-          if (parsed === null) parsed = true;
-          touchHapticsEnabled = parsed;
-          try { window.__AG_TOUCH_HAPTICS_ENABLED__ = parsed; } catch (_) {}
-          syncNativeTouchHapticsPref(parsed);
-          dispatchTouchHapticsChanged(parsed, prev);
+          if (!ev) return;
+          if (ev.key === TOUCH_HAPTICS_STORAGE_KEY) {
+            var prev = isTouchHapticsEnabled();
+            var parsed = parseTouchHapticsBool(ev.newValue);
+            if (parsed === null) parsed = true;
+            touchHapticsEnabled = parsed;
+            try { window.__AG_TOUCH_HAPTICS_ENABLED__ = parsed; } catch (_) {}
+            syncNativeTouchHapticsPref(parsed);
+            dispatchTouchHapticsChanged(parsed, prev);
+          } else if (ev.key === KEEP_SCREEN_ON_STORAGE_KEY) {
+            var prevKeep = isKeepScreenOnEnabled();
+            var parsedKeep = parseTouchHapticsBool(ev.newValue);
+            if (parsedKeep === null) parsedKeep = false;
+            keepScreenOnEnabled = parsedKeep;
+            try { window.__AG_KEEP_SCREEN_ON__ = parsedKeep; } catch (_) {}
+            syncNativeKeepScreenOnPref(parsedKeep);
+            dispatchKeepScreenOnChanged(parsedKeep, prevKeep);
+          }
         });
       }
     } catch (_) {}
 
-    // Ensure native Kotlin haptics preference stays synced once the bridge token is ready
-    // (the Settings -> General "Touch Vibration" toggle itself is rendered natively by React).
+    // Ensure native Kotlin haptics & keep-screen-on preferences stay synced once the bridge
+    // token is ready (Settings -> General toggles themselves are rendered natively by React).
     function ensureInitialNativeHapticsSync() {
       if (!initialSynced) {
         initialSynced = syncNativeTouchHapticsPref(isTouchHapticsEnabled());
+      }
+      if (!initialKeepScreenOnSynced) {
+        initialKeepScreenOnSynced = syncNativeKeepScreenOnPref(isKeepScreenOnEnabled());
       }
     }
 

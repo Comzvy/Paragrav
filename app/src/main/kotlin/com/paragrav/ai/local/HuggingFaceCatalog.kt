@@ -14,12 +14,13 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.ArrayList
 import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.regex.Pattern
 
 /**
- * Curated Android ARM64 GGUF catalog, strict Hugging Face URL/filename validation,
- * device compatibility estimation, and live HF Hub API queries.
+ * Curated Android ARM64 GGUF & LiteRT-LM (NPU) catalog, strict Hugging Face URL/filename
+ * validation, device compatibility estimation, and live multi-format HF Hub API queries.
  */
 object HuggingFaceCatalog {
 
@@ -38,7 +39,9 @@ object HuggingFaceCatalog {
     private val GGUF_FILENAME_PATTERN: Pattern =
         Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,180}\\.gguf$", Pattern.CASE_INSENSITIVE)
     private val QUANT_PATTERN: Pattern =
-        Pattern.compile("(?i)(?:^|[-_.])(IQ[1-4]_[A-Z0-9]+|Q[2-8]_[A-Z0-9_]+|F16|F32|BF16|MXFP4)(?:$|[-_.])")
+        Pattern.compile(
+            "(?i)(?:^|[-_.])(IQ[1-4]_[A-Z0-9]+|Q[2-8]_[A-Z0-9_]+|Q[48]|DYNAMIC_INT[48]|DYN_INT[48]|INT[48]|WI[48]B\\d+|F16|F32|FP16|FP32|BF16|MXFP4|DYNAMIC)(?:$|[-_.])"
+        )
     private val IPV4_PATTERN: Pattern =
         Pattern.compile("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")
 
@@ -60,7 +63,7 @@ object HuggingFaceCatalog {
         ".amazonaws.com"
     )
 
-    class CatalogEntry(
+    class CatalogEntry @JvmOverloads constructor(
         @JvmField val repoId: String,
         @JvmField val filename: String,
         @JvmField val displayName: String,
@@ -70,12 +73,14 @@ object HuggingFaceCatalog {
         @JvmField val thinking: Boolean,
         @JvmField val vision: Boolean,
         @JvmField val recommended: Boolean,
-        @JvmField val quantization: String
+        @JvmField val quantization: String,
+        @JvmField val format: LocalModelFormat = LocalModelFormat.fromFilename(filename) ?: LocalModelFormat.GGUF
     ) {
         fun toJson(totalRamMb: Long, availRamMb: Long, freeStorageMb: Long): JSONObject {
             val obj = JSONObject()
             try {
                 val fileBytes = sizeMb * MB
+                val targetHint = LocalModelFormat.parseArtifactTargetHint(filename, format)
                 obj.put("id", repoId)
                 obj.put("repoId", repoId)
                 obj.put("filename", filename)
@@ -86,6 +91,13 @@ object HuggingFaceCatalog {
                 obj.put("minRamMb", minRamMb)
                 obj.put("thinking", thinking)
                 obj.put("vision", vision)
+                obj.put("format", format.id)
+                obj.put("engine", format.engine)
+                obj.put("npuReady", format.isLiteRt)
+                obj.put("targetLabel", targetHint.targetLabel)
+                obj.put("targetVendor", targetHint.targetVendor)
+                obj.put("acceleratorHint", targetHint.acceleratorHint)
+                obj.put("androidCompatible", targetHint.androidCompatible)
                 val compat = computeCompatibility(fileBytes, totalRamMb, availRamMb, freeStorageMb)
                 val safeRecommended = recommended && "compatible" == compat.optString("level", "")
                 obj.put("recommended", safeRecommended)
@@ -100,54 +112,91 @@ object HuggingFaceCatalog {
 
     private val CURATED_CATALOG: List<CatalogEntry> = Collections.unmodifiableList(
         listOf(
+            // Curated LiteRT-LM NPU-ready models (official Google AI Edge litert-community, ungated)
+            CatalogEntry(
+                "litert-community/gemma-4-E2B-it-litert-lm",
+                "gemma-4-E2B-it.litertlm",
+                "Gemma 4 E2B (LiteRT NPU)",
+                "Google AI Edge LiteRT-LM model with NPU, GPU, and CPU support (inspect repo for SoC-specific NPU builds).",
+                2366L, 6144L, true, false, true, "INT4", LocalModelFormat.LITERTLM
+            ),
+            CatalogEntry(
+                "litert-community/Qwen3-0.6B",
+                "Qwen3-0.6B.litertlm",
+                "Qwen3 0.6B (LiteRT NPU)",
+                "Ultra-fast compact LiteRT-LM reasoning model for NPU, GPU, and CPU on any 4 GB+ phone.",
+                585L, 3072L, true, false, true, "INT8", LocalModelFormat.LITERTLM
+            ),
+            CatalogEntry(
+                "litert-community/Qwen2.5-1.5B-Instruct",
+                "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+                "Qwen2.5 1.5B (LiteRT NPU)",
+                "Fast LiteRT-LM chat & coding assistant with 4K KV cache for NPU/GPU/CPU.",
+                1523L, 4096L, false, false, false, "Q8", LocalModelFormat.LITERTLM
+            ),
+            CatalogEntry(
+                "litert-community/DeepSeek-R1-Distill-Qwen-1.5B",
+                "DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm",
+                "DeepSeek R1 Qwen 1.5B (LiteRT)",
+                "Distilled chain-of-thought reasoning model packaged for LiteRT-LM NPU/GPU/CPU.",
+                1748L, 6144L, true, false, false, "Q8", LocalModelFormat.LITERTLM
+            ),
+            CatalogEntry(
+                "litert-community/gemma-4-E4B-it-litert-lm",
+                "gemma-4-E4B-it.litertlm",
+                "Gemma 4 E4B (LiteRT NPU)",
+                "Higher-capability Gemma 4 LiteRT-LM model for 8 GB+ devices with NPU/GPU/CPU.",
+                3324L, 8192L, true, false, false, "INT4", LocalModelFormat.LITERTLM
+            ),
+            // Curated GGUF models (llama.cpp)
             CatalogEntry(
                 "unsloth/Qwen3-1.7B-GGUF",
                 "Qwen3-1.7B-Q4_K_M.gguf",
                 "Qwen3 1.7B",
                 "Fast lightweight reasoning model ideal for 4 GB+ phones.",
-                1110L, 4096L, true, false, false, "Q4_K_M"
+                1110L, 4096L, true, false, false, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "unsloth/Qwen3-4B-GGUF",
                 "Qwen3-4B-Q4_K_M.gguf",
                 "Qwen3 4B",
                 "Best overall balance of reasoning, coding, and memory usage.",
-                2500L, 6144L, true, false, true, "Q4_K_M"
+                2500L, 6144L, true, false, true, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF",
                 "Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf",
                 "Qwen2.5 Coder 3B",
                 "Compact coding specialist tuned for tool calls and edits.",
-                1930L, 6144L, false, false, false, "Q4_K_M"
+                1930L, 6144L, false, false, false, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "unsloth/gemma-3-4b-it-GGUF",
                 "gemma-3-4b-it-Q4_K_M.gguf",
                 "Gemma 3 4B Instruct",
                 "Strong general assistant with clean instruction following.",
-                2490L, 8192L, false, false, false, "Q4_K_M"
+                2490L, 8192L, false, false, false, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "bartowski/Llama-3.2-3B-Instruct-GGUF",
                 "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
                 "Llama 3.2 3B Instruct",
                 "Responsive everyday chat and summarization model.",
-                2020L, 6144L, false, false, false, "Q4_K_M"
+                2020L, 6144L, false, false, false, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
                 "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
                 "Qwen2.5 Coder 7B",
                 "High-quality code generation for 12 GB+ devices.",
-                4680L, 12288L, false, false, false, "Q4_K_M"
+                4680L, 12288L, false, false, false, "Q4_K_M", LocalModelFormat.GGUF
             ),
             CatalogEntry(
                 "unsloth/Qwen3-8B-GGUF",
                 "Qwen3-8B-Q4_K_M.gguf",
                 "Qwen3 8B",
                 "Top local reasoning quality for flagship 12 GB+ phones.",
-                5030L, 12288L, true, false, false, "Q4_K_M"
+                5030L, 12288L, true, false, false, "Q4_K_M", LocalModelFormat.GGUF
             )
         )
     )
@@ -190,6 +239,9 @@ object HuggingFaceCatalog {
         return REPO_ID_PATTERN.matcher(s).matches()
     }
 
+    /**
+     * Strictly validates a single-segment `.gguf` filename (no path separators).
+     */
     @JvmStatic
     fun validateGgufFilename(filename: String?): Boolean {
         if (filename == null) {
@@ -202,15 +254,29 @@ object HuggingFaceCatalog {
         return GGUF_FILENAME_PATTERN.matcher(s).matches()
     }
 
+    /**
+     * Validates a Hugging Face model artifact filename/path in `.gguf`, `.litertlm`, or `.litert` format.
+     */
+    @JvmStatic
+    fun validateModelFilename(filename: String?): Boolean {
+        return LocalModelFormat.isValidHfModelPath(filename)
+    }
+
+    @JvmStatic
+    fun validateLiteRtFilename(filename: String?): Boolean {
+        return LocalModelFormat.isValidLiteRtFilename(filename)
+    }
+
     @JvmStatic
     fun buildDownloadUrl(repoId: String?, filename: String?): String {
         if (!validateRepoId(repoId)) {
             throw IllegalArgumentException("Invalid Hugging Face repo ID: $repoId")
         }
-        if (!validateGgufFilename(filename)) {
-            throw IllegalArgumentException("Invalid GGUF filename: $filename")
+        if (!validateModelFilename(filename)) {
+            throw IllegalArgumentException("Invalid local model filename: $filename")
         }
-        return "https://huggingface.co/${repoId!!.trim()}/resolve/main/${filename!!.trim()}?download=true"
+        val cleanPath = filename!!.trim()
+        return "https://huggingface.co/${repoId!!.trim()}/resolve/main/$cleanPath?download=true"
     }
 
     /**
@@ -269,7 +335,6 @@ object HuggingFaceCatalog {
         if (IPV4_PATTERN.matcher(h).matches()) {
             return false
         }
-        // Reject raw numeric hosts or loopback/private literals if somehow parsed.
         try {
             if (isDisallowedIpLiteral(h)) {
                 return false
@@ -295,7 +360,6 @@ object HuggingFaceCatalog {
     }
 
     private fun isDisallowedIpLiteral(host: String): Boolean {
-        // Only inspect hosts that look like numeric IP literals without doing DNS lookups.
         var allNumericOrDot = true
         for (i in 0 until host.length) {
             val c = host[i]
@@ -324,16 +388,25 @@ object HuggingFaceCatalog {
         if (filename.isNullOrBlank()) {
             return "UNKNOWN"
         }
-        var base = filename.trim()
-        if (base.lowercase(Locale.US).endsWith(".gguf")) {
-            base = base.substring(0, base.length - 5)
-        }
+        val base = LocalModelFormat.stripExtension(filename.substringAfterLast('/').trim())
         val m = QUANT_PATTERN.matcher(base)
         var found: String? = null
         while (m.find()) {
             found = m.group(1)
         }
-        return found?.uppercase(Locale.US) ?: "UNKNOWN"
+        if (found != null) {
+            val upper = found.uppercase(Locale.US)
+            return when (upper) {
+                "DYNAMIC_INT4" -> "DYN_INT4"
+                "DYNAMIC_INT8" -> "DYN_INT8"
+                else -> upper
+            }
+        }
+        val fmt = LocalModelFormat.fromFilename(filename)
+        if (fmt != null && fmt.isLiteRt) {
+            return "LITERT"
+        }
+        return "UNKNOWN"
     }
 
     @JvmStatic
@@ -344,7 +417,7 @@ object HuggingFaceCatalog {
         }
         val s = "${repoId ?: ""} ${filename ?: ""}".lowercase(Locale.US)
         return s.contains("qwen3") || s.contains("r1") || s.contains("thinking") ||
-            s.contains("reasoning") || s.contains("qwq")
+            s.contains("reasoning") || s.contains("qwq") || s.contains("gemma-4")
     }
 
     @JvmStatic
@@ -359,8 +432,8 @@ object HuggingFaceCatalog {
     }
 
     /**
-     * Estimates memory footprint including GGUF weights, KV cache (for default device context),
-     * and llama.cpp runtime/compute buffers, plus realistic live MemAvailable and storage checks.
+     * Estimates memory footprint including model weights, KV cache (for default device context),
+     * and runtime/compute buffers, plus realistic live MemAvailable and storage checks.
      */
     @JvmStatic
     fun computeCompatibility(fileBytes: Long, totalRamMb: Long, availRamMb: Long, freeStorageMb: Long): JSONObject {
@@ -389,8 +462,6 @@ object HuggingFaceCatalog {
             val requiredStorageMb = fileMb + 512L
             val storageOk = freeStorageMb <= 0L || freeStorageMb >= requiredStorageMb
 
-            // Realistic MemAvailable ceiling: exceeding live MemAvailable by more than ~1 GB (or 45%)
-            // risks Android lmkd SIGKILL of com.paragrav on mobile devices.
             val availHardCeilingMb = if (availRamMb > 0L) {
                 maxOf(availRamMb + 1024L, Math.round(availRamMb * 1.45))
             } else {
@@ -432,36 +503,114 @@ object HuggingFaceCatalog {
     }
 
     @JvmStatic
+    fun normalizeSearchFormatFilter(formatFilter: String?): String {
+        return when (formatFilter?.trim()?.lowercase(Locale.US)) {
+            "litert", "litertlm", "litert-lm", "npu" -> "litert"
+            "gguf" -> "gguf"
+            else -> "all"
+        }
+    }
+
+    @JvmStatic
+    internal fun buildSearchUrls(query: String?, formatFilter: String?): List<Pair<String, String>> {
+        val q = query?.trim() ?: ""
+        val normFmt = normalizeSearchFormatFilter(formatFilter)
+        val encoded = if (q.isNotEmpty()) "&search=" + URLEncoder.encode(q, "UTF-8") else ""
+        val urls = ArrayList<Pair<String, String>>(3)
+        if (normFmt == "litert" || normFmt == "all") {
+            val limit = if (normFmt == "litert") 25 else 15
+            urls.add("litert-lm" to "https://huggingface.co/api/models?filter=litert-lm&sort=downloads&direction=-1&limit=$limit$encoded")
+            if (normFmt == "litert" && q.isNotEmpty()) {
+                urls.add("litert" to "https://huggingface.co/api/models?filter=litert&sort=downloads&direction=-1&limit=10$encoded")
+            }
+        }
+        if (normFmt == "gguf" || normFmt == "all") {
+            val limit = if (normFmt == "gguf") 25 else 18
+            urls.add("gguf" to "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=$limit$encoded")
+        }
+        return urls
+    }
+
+    @JvmStatic
     fun searchModels(query: String?, hfToken: String?): JSONObject {
+        return searchModels(query, hfToken, "all")
+    }
+
+    @JvmStatic
+    fun searchModels(query: String?, hfToken: String?, formatFilter: String?): JSONObject {
         val result = JSONObject()
+        val normFmt = normalizeSearchFormatFilter(formatFilter)
         try {
             val q = query?.trim() ?: ""
-            val urlBuilder = StringBuilder("https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=25")
-            if (q.isNotEmpty()) {
-                urlBuilder.append("&search=").append(URLEncoder.encode(q, "UTF-8"))
-            }
-            val body = fetchHubJson(urlBuilder.toString(), hfToken)
-            val raw = JSONArray(body)
-            val models = JSONArray()
-            for (i in 0 until raw.length()) {
-                val item = raw.optJSONObject(i) ?: continue
-                val id = item.optString("id", item.optString("modelId", "")).trim()
-                if (!validateRepoId(id)) {
-                    continue
+            val merged = LinkedHashMap<String, JSONObject>()
+            var lastError: Exception? = null
+            var anySucceeded = false
+
+            // Direct owner/repo lookup when user pastes an exact Hugging Face repo ID
+            if (validateRepoId(q)) {
+                try {
+                    val repoBody = fetchHubJson("https://huggingface.co/api/models/$q", hfToken)
+                    val repoItem = JSONObject(repoBody)
+                    val parsed = parseSearchRepoItem(repoItem, "")
+                    if (parsed != null) {
+                        merged[parsed.optString("repoId")] = parsed
+                        anySucceeded = true
+                    }
+                } catch (_: Exception) {
                 }
-                val m = JSONObject()
-                m.put("repoId", id)
-                m.put("id", id)
-                m.put("downloads", item.optLong("downloads", 0L))
-                m.put("likes", item.optLong("likes", 0L))
-                m.put("gated", item.optBoolean("gated", false))
-                m.put("private", item.optBoolean("private", false))
-                m.put("lastModified", item.optString("lastModified", ""))
-                m.put("curated", findCuratedByRepo(id) != null)
+            }
+
+            for ((sourceTag, url) in buildSearchUrls(q, normFmt)) {
+                try {
+                    val body = fetchHubJson(url, hfToken)
+                    val raw = JSONArray(body)
+                    anySucceeded = true
+                    for (i in 0 until raw.length()) {
+                        val item = raw.optJSONObject(i) ?: continue
+                        val m = parseSearchRepoItem(item, sourceTag) ?: continue
+                        val id = m.optString("repoId")
+                        val existing = merged[id]
+                        if (existing == null) {
+                            merged[id] = m
+                        } else {
+                            // Merge format tags if repo appears under multiple HF filters
+                            if (m.optBoolean("npuReady", false)) {
+                                existing.put("npuReady", true)
+                            }
+                            val existingFmt = existing.optString("formatHint", "")
+                            val nextFmt = m.optString("formatHint", "")
+                            if (existingFmt.isEmpty() && nextFmt.isNotEmpty()) {
+                                existing.put("formatHint", nextFmt)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+
+            if (!anySucceeded && lastError != null) {
+                throw lastError
+            }
+
+            val sorted = ArrayList(merged.values)
+            sorted.sortWith(Comparator { a, b ->
+                val exactA = validateRepoId(q) && a.optString("repoId").equals(q, ignoreCase = true)
+                val exactB = validateRepoId(q) && b.optString("repoId").equals(q, ignoreCase = true)
+                if (exactA != exactB) {
+                    if (exactA) -1 else 1
+                } else {
+                    b.optLong("downloads", 0L).compareTo(a.optLong("downloads", 0L))
+                }
+            })
+
+            val models = JSONArray()
+            for (m in sorted) {
                 models.put(m)
             }
             result.put("ok", true)
             result.put("query", q)
+            result.put("format", normFmt)
             result.put("models", models)
         } catch (e: Exception) {
             try {
@@ -479,8 +628,62 @@ object HuggingFaceCatalog {
         return result
     }
 
+    internal fun parseSearchRepoItem(item: JSONObject, sourceTag: String): JSONObject? {
+        val id = item.optString("id", item.optString("modelId", "")).trim()
+        if (!validateRepoId(id)) {
+            return null
+        }
+        val libName = item.optString("library_name", "").trim().lowercase(Locale.US)
+        val tagsArr = item.optJSONArray("tags")
+        var hasLiteRtTag = libName == "litert-lm" || libName == "litert" || sourceTag == "litert-lm" || sourceTag == "litert"
+        var hasGgufTag = libName == "gguf" || sourceTag == "gguf"
+        if (tagsArr != null) {
+            for (j in 0 until tagsArr.length()) {
+                val t = tagsArr.optString(j, "").trim().lowercase(Locale.US)
+                if (t == "litert-lm" || t == "litertlm" || t == "litert") hasLiteRtTag = true
+                if (t == "gguf") hasGgufTag = true
+            }
+        }
+        if (id.lowercase(Locale.US).startsWith("litert-community/") || id.lowercase(Locale.US).contains("litert")) {
+            hasLiteRtTag = true
+        }
+        val formatHint = when {
+            hasLiteRtTag && hasGgufTag -> "multi"
+            hasLiteRtTag -> "litertlm"
+            hasGgufTag -> "gguf"
+            else -> ""
+        }
+        val m = JSONObject()
+        m.put("repoId", id)
+        m.put("id", id)
+        m.put("downloads", item.optLong("downloads", 0L))
+        m.put("likes", item.optLong("likes", 0L))
+        m.put("gated", item.optBoolean("gated", false))
+        m.put("private", item.optBoolean("private", false))
+        m.put("lastModified", item.optString("lastModified", ""))
+        m.put("libraryName", libName)
+        m.put("formatHint", formatHint)
+        m.put("npuReady", hasLiteRtTag)
+        m.put("curated", findCuratedByRepo(id) != null)
+        return m
+    }
+
+    /**
+     * Lists all supported local model files (`.litertlm`, `.litert`, `.gguf`) in a Hugging Face repo.
+     * Kept under the existing `listRepoGgufFiles` name for bridge compatibility while also
+     * exposed as [listRepoModelFiles].
+     */
     @JvmStatic
     fun listRepoGgufFiles(
+        repoId: String?,
+        hfToken: String?,
+        totalRamMb: Long,
+        availRamMb: Long,
+        freeStorageMb: Long
+    ): JSONObject = listRepoModelFiles(repoId, hfToken, totalRamMb, availRamMb, freeStorageMb)
+
+    @JvmStatic
+    fun listRepoModelFiles(
         repoId: String?,
         hfToken: String?,
         totalRamMb: Long,
@@ -499,60 +702,8 @@ object HuggingFaceCatalog {
             val apiUrl = "https://huggingface.co/api/models/$cleanRepo?blobs=true"
             val body = fetchHubJson(apiUrl, hfToken)
             val repo = JSONObject(body)
-            val siblings = repo.optJSONArray("siblings")
-            val parsed = ArrayList<JSONObject>()
-            if (siblings != null) {
-                for (i in 0 until siblings.length()) {
-                    val sib = siblings.optJSONObject(i) ?: continue
-                    val rfilename = sib.optString("rfilename", "").trim()
-                    if (!validateGgufFilename(rfilename)) {
-                        continue
-                    }
-                    // Skip multimodal projector helper files from primary model selection.
-                    if (rfilename.lowercase(Locale.US).startsWith("mmproj")) {
-                        continue
-                    }
-                    var sizeBytes = sib.optLong("size", -1L)
-                    if (sizeBytes <= 0L) {
-                        val lfs = sib.optJSONObject("lfs")
-                        if (lfs != null) {
-                            sizeBytes = lfs.optLong("size", 0L)
-                        }
-                    }
-                    val sizeMb = if (sizeBytes > 0L) maxOf(1L, (sizeBytes + MB - 1) / MB) else 0L
-                    val fObj = JSONObject()
-                    fObj.put("repoId", cleanRepo)
-                    fObj.put("filename", rfilename)
-                    fObj.put("sizeBytes", maxOf(0L, sizeBytes))
-                    fObj.put("sizeMb", sizeMb)
-                    fObj.put("quantization", extractQuantizationTag(rfilename))
-                    fObj.put("thinking", inferThinkingSupport(cleanRepo, rfilename))
-                    fObj.put("vision", inferVisionSupport(cleanRepo, rfilename))
-                    fObj.put("downloadUrl", buildDownloadUrl(cleanRepo, rfilename))
-                    fObj.put(
-                        "compatibility",
-                        computeCompatibility(maxOf(0L, sizeBytes), totalRamMb, availRamMb, freeStorageMb)
-                    )
-                    parsed.add(fObj)
-                }
-            }
-            parsed.sortWith(Comparator { a, b ->
-                val aq4 = "Q4_K_M" == a.optString("quantization", "")
-                val bq4 = "Q4_K_M" == b.optString("quantization", "")
-                if (aq4 != bq4) {
-                    if (aq4) -1 else 1
-                } else {
-                    a.optLong("sizeBytes", 0L).compareTo(b.optLong("sizeBytes", 0L))
-                }
-            })
-            val files = JSONArray()
-            for (f in parsed) {
-                files.put(f)
-            }
-            result.put("ok", true)
-            result.put("repoId", cleanRepo)
-            result.put("gated", repo.optBoolean("gated", false))
-            result.put("files", files)
+            val npuVendor = LocalAcceleratorDetector.detectHardwareNpu().vendor
+            return parseRepoModelFilesJson(cleanRepo, repo, totalRamMb, availRamMb, freeStorageMb, npuVendor)
         } catch (e: Exception) {
             try {
                 result.put("ok", false)
@@ -567,6 +718,101 @@ object HuggingFaceCatalog {
             }
         }
         return result
+    }
+
+    @JvmStatic
+    internal fun parseRepoModelFilesJson(
+        cleanRepo: String,
+        repo: JSONObject,
+        totalRamMb: Long,
+        availRamMb: Long,
+        freeStorageMb: Long,
+        deviceNpuVendor: String = ""
+    ): JSONObject {
+        val result = JSONObject()
+        val siblings = repo.optJSONArray("siblings")
+        val parsed = ArrayList<JSONObject>()
+        if (siblings != null) {
+            for (i in 0 until siblings.length()) {
+                val sib = siblings.optJSONObject(i) ?: continue
+                val rfilename = sib.optString("rfilename", "").trim()
+                if (!validateModelFilename(rfilename)) {
+                    continue
+                }
+                val baseNameLower = rfilename.substringAfterLast('/').lowercase(Locale.US)
+                // Skip multimodal projector helper files from primary model selection.
+                if (baseNameLower.startsWith("mmproj")) {
+                    continue
+                }
+                val fmt = LocalModelFormat.fromFilename(rfilename) ?: continue
+                val targetHint = LocalModelFormat.parseArtifactTargetHint(rfilename, fmt)
+                var sizeBytes = sib.optLong("size", -1L)
+                if (sizeBytes <= 0L) {
+                    val lfs = sib.optJSONObject("lfs")
+                    if (lfs != null) {
+                        sizeBytes = lfs.optLong("size", 0L)
+                    }
+                }
+                val sizeMb = if (sizeBytes > 0L) maxOf(1L, (sizeBytes + MB - 1) / MB) else 0L
+                val fObj = JSONObject()
+                fObj.put("repoId", cleanRepo)
+                fObj.put("filename", rfilename)
+                fObj.put("format", fmt.id)
+                fObj.put("engine", fmt.engine)
+                fObj.put("npuReady", fmt.isLiteRt && targetHint.androidCompatible)
+                fObj.put("targetLabel", targetHint.targetLabel)
+                fObj.put("targetVendor", targetHint.targetVendor)
+                fObj.put("acceleratorHint", targetHint.acceleratorHint)
+                fObj.put("androidCompatible", targetHint.androidCompatible)
+                fObj.put("sizeBytes", maxOf(0L, sizeBytes))
+                fObj.put("sizeMb", sizeMb)
+                fObj.put("quantization", extractQuantizationTag(rfilename))
+                fObj.put("thinking", inferThinkingSupport(cleanRepo, rfilename))
+                fObj.put("vision", inferVisionSupport(cleanRepo, rfilename))
+                fObj.put("downloadUrl", buildDownloadUrl(cleanRepo, rfilename))
+                fObj.put(
+                    "compatibility",
+                    computeCompatibility(maxOf(0L, sizeBytes), totalRamMb, availRamMb, freeStorageMb)
+                )
+                parsed.add(fObj)
+            }
+        }
+        val normVendor = deviceNpuVendor.trim().lowercase(Locale.US)
+        parsed.sortWith(Comparator { a, b ->
+            val rankA = computeFileSortRank(a, normVendor)
+            val rankB = computeFileSortRank(b, normVendor)
+            if (rankA != rankB) {
+                rankA.compareTo(rankB)
+            } else {
+                a.optLong("sizeBytes", 0L).compareTo(b.optLong("sizeBytes", 0L))
+            }
+        })
+        val files = JSONArray()
+        for (f in parsed) {
+            files.put(f)
+        }
+        result.put("ok", true)
+        result.put("repoId", cleanRepo)
+        result.put("gated", repo.optBoolean("gated", false))
+        result.put("files", files)
+        return result
+    }
+
+    private fun computeFileSortRank(f: JSONObject, deviceNpuVendor: String): Int {
+        val androidCompat = f.optBoolean("androidCompatible", true)
+        if (!androidCompat) return 50
+        val fmt = f.optString("format", "gguf")
+        val targetVendor = f.optString("targetVendor", "any")
+        val quant = f.optString("quantization", "")
+        if (fmt == "litertlm" || fmt == "litert") {
+            return when {
+                deviceNpuVendor.isNotEmpty() && targetVendor == deviceNpuVendor -> 0
+                targetVendor == "any" && f.optString("acceleratorHint") == "npu" -> 1
+                targetVendor == "any" -> 2
+                else -> 10
+            }
+        }
+        return if (quant == "Q4_K_M") 3 else 5
     }
 
     @Throws(IOException::class)
@@ -626,7 +872,6 @@ object HuggingFaceCatalog {
                     }
                     val nextHost = extractHostLower(nextUrl)
                     if (initialHost == null || initialHost != nextHost) {
-                        // Never leak HF Bearer token to third-party/CDN hosts.
                         sendAuth = false
                     }
                     currentUrl = nextUrl

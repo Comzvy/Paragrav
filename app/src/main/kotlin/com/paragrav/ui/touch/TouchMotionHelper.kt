@@ -5,9 +5,12 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.webkit.WebView
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -17,8 +20,8 @@ import kotlin.math.roundToLong
  */
 object TouchMotionHelper {
 
-    private val PRESS_INTERPOLATOR = DecelerateInterpolator(1.6f)
-    private val RELEASE_INTERPOLATOR = DecelerateInterpolator(2.0f)
+    private val PRESS_INTERPOLATOR: DecelerateInterpolator by lazy { DecelerateInterpolator(1.6f) }
+    private val RELEASE_INTERPOLATOR: DecelerateInterpolator by lazy { DecelerateInterpolator(2.0f) }
 
     /**
      * Smooth asymptotic rubber-band overscroll resistance curve.
@@ -165,13 +168,156 @@ object TouchMotionHelper {
     }
 
     /**
+     * Resolved pixel padding for an edge-to-edge root container hosting a full-screen
+     * [WebView] (combining system bars, display cutout, and IME bottom inset).
+     */
+    data class EdgePadding(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    )
+
+    private val installedEdgeToEdgeRoots = java.util.WeakHashMap<View, Boolean>()
+
+    /**
+     * Pure-JVM computation of edge-to-edge container padding from system bars,
+     * display cutout, and IME bottom insets (all edges clamped to `>= 0`).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun computeEdgeToEdgePadding(
+        sysLeft: Int,
+        sysTop: Int,
+        sysRight: Int,
+        sysBottom: Int,
+        cutoutLeft: Int,
+        cutoutTop: Int,
+        cutoutRight: Int,
+        imeBottom: Int,
+        cutoutBottom: Int = 0,
+    ): EdgePadding = EdgePadding(
+        left = maxOf(0, sysLeft, cutoutLeft),
+        top = maxOf(0, sysTop, cutoutTop),
+        right = maxOf(0, sysRight, cutoutRight),
+        bottom = maxOf(0, sysBottom, cutoutBottom, imeBottom),
+    )
+
+    /**
+     * Pure-JVM decision on whether an IME `WindowInsetsAnimation` should be
+     * tracked for asymmetric open-deferral:
+     * - `durationMillis > 0L`: standard animated IME slide -> track (`true`).
+     * - `durationMillis < 0L`: interactive / gesture-driven IME transition -> track (`true`).
+     * - `durationMillis == 0L`: Accessibility "Remove animations" / animator scale 0
+     *   (no slide animation; some OEMs omit `onEnd`) -> skip deferral (`false`).
+     */
+    @JvmStatic
+    fun shouldTrackImeAnimation(durationMillis: Long): Boolean = durationMillis != 0L
+
+    /**
+     * Pure-JVM IME bottom-inset deferral decision for full-screen `WebView` containers.
+     *
+     * Always returns `false`: under `setDecorFitsSystemWindows(false)` +
+     * `SOFT_INPUT_ADJUST_NOTHING` on API 30+, both IME open and IME close apply
+     * edge-to-edge padding immediately in a single pass inside `onApplyWindowInsets`
+     * so `WebView` never suffers a delayed 280ms resize flash on `WindowInsetsAnimation.onEnd`.
+     */
+    @JvmStatic
+    fun shouldDeferImeBottomInset(
+        imeAnimationRunning: Boolean,
+        currentBottomPx: Int,
+        targetBottomPx: Int,
+    ): Boolean = false
+
+    /**
+     * Installs synchronized edge-to-edge + asymmetric IME inset padding for a full-screen
+     * `WebView` host on API 30+ (and safe `adjustResize` cooperation on API 24–29).
+     * Idempotent per `rootView`.
+     */
+    @JvmStatic
+    fun installWebViewEdgeToEdgeImeInsets(
+        window: Window?,
+        rootView: View?,
+        webView: WebView?,
+    ) {
+        if (webView != null && webView.translationY != 0f) {
+            webView.translationY = 0f
+        }
+        if (rootView == null) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window != null) {
+            val alreadyInstalled = synchronized(installedEdgeToEdgeRoots) {
+                if (installedEdgeToEdgeRoots[rootView] == true) {
+                    true
+                } else {
+                    installedEdgeToEdgeRoots[rootView] = true
+                    false
+                }
+            }
+            if (!alreadyInstalled) {
+                Api30.installEdgeToEdgeImeInsets(window, rootView)
+            }
+            return
+        }
+        if (webView != null) {
+            installImeInsetAnimation(rootView, webView)
+        }
+    }
+
+    /**
+     * Decides whether a `WindowInsetsAnimation` should apply vertical `translationY`
+     * to `targetView`.
+     *
+     * Full-screen `WebView` instances under `adjustResize` + `interactive-widget=resizes-content`
+     * must NEVER be vertically translated during IME open/close/height transitions: shifting a
+     * resized hardware-composited `WebView` tears its bottom edge away from the keyboard,
+     * exposing blank window-background voids and hard-clipping `position: fixed` modal footers.
+     * Similarly, any top-anchored (`topPx <= 0`) container would shift off the top/bottom edges.
+     * Only genuinely bottom-anchored native views (`!isWebView && topPx > 0`) should slide.
+     */
+    @JvmStatic
+    fun shouldTranslateForImeAnimation(
+        isWebView: Boolean,
+        topPx: Int,
+        startBottomPx: Int,
+        endBottomPx: Int,
+    ): Boolean {
+        if (isWebView) {
+            return false
+        }
+        if (topPx <= 0) {
+            return false
+        }
+        return startBottomPx != endBottomPx
+    }
+
+    /**
      * Installs smooth 1:1 IME/keyboard inset slide tracking on API 30+ via
      * `WindowInsetsAnimation.Callback`, cooperating with `adjustResize` without
      * double-padding the target view, with a clean API 24–29 fallback.
+     *
+     * For full-screen `WebView` targets, keeps `translationY == 0f` so Chromium's
+     * own `adjustResize` + `interactive-widget=resizes-content` viewport layout
+     * never clips fixed footers or exposes background voids above the keyboard.
      */
     @JvmStatic
     fun installImeInsetAnimation(rootView: View?, targetView: View?) {
         if (rootView == null || targetView == null) {
+            return
+        }
+        if (targetView is WebView) {
+            targetView.translationY = 0f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Api30.clear(rootView)
+            }
+            rootView.setOnApplyWindowInsetsListener { v, insets ->
+                if (targetView.translationY != 0f) {
+                    targetView.translationY = 0f
+                }
+                v.onApplyWindowInsets(insets)
+            }
+            rootView.requestApplyInsets()
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -188,6 +334,74 @@ object TouchMotionHelper {
 
     /** Isolated API 30+ helper so API 24–29 ART verification never resolves WindowInsetsAnimation. */
     private object Api30 {
+        fun clear(rootView: View) {
+            try {
+                rootView.setWindowInsetsAnimationCallback(null)
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun installEdgeToEdgeImeInsets(window: Window, rootView: View) {
+            try {
+                window.setDecorFitsSystemWindows(false)
+                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+
+                fun extractPadding(insets: WindowInsets): EdgePadding {
+                    val sys = insets.getInsets(WindowInsets.Type.systemBars())
+                    val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+                    val ime = insets.getInsets(WindowInsets.Type.ime())
+                    return computeEdgeToEdgePadding(
+                        sysLeft = sys.left,
+                        sysTop = sys.top,
+                        sysRight = sys.right,
+                        sysBottom = sys.bottom,
+                        cutoutLeft = cutout.left,
+                        cutoutTop = cutout.top,
+                        cutoutRight = cutout.right,
+                        imeBottom = ime.bottom,
+                        cutoutBottom = cutout.bottom,
+                    )
+                }
+
+                fun applyPaddingIfChanged(left: Int, top: Int, right: Int, bottom: Int) {
+                    if (rootView.paddingLeft != left ||
+                        rootView.paddingTop != top ||
+                        rootView.paddingRight != right ||
+                        rootView.paddingBottom != bottom
+                    ) {
+                        rootView.setPadding(left, top, right, bottom)
+                    }
+                }
+
+                rootView.addOnAttachStateChangeListener(
+                    object : View.OnAttachStateChangeListener {
+                        override fun onViewAttachedToWindow(v: View) {
+                            v.requestApplyInsets()
+                        }
+
+                        override fun onViewDetachedFromWindow(v: View) {
+                        }
+                    },
+                )
+
+                rootView.setWindowInsetsAnimationCallback(null)
+                rootView.setOnApplyWindowInsetsListener { _, insets ->
+                    val p = extractPadding(insets)
+                    applyPaddingIfChanged(p.left, p.top, p.right, p.bottom)
+                    WindowInsets.CONSUMED
+                }
+
+                rootView.requestApplyInsets()
+            } catch (_: Throwable) {
+                try {
+                    window.setDecorFitsSystemWindows(true)
+                    @Suppress("DEPRECATION")
+                    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         fun install(rootView: View, targetView: View) {
             try {
                 var startBottom = 0
@@ -199,6 +413,7 @@ object TouchMotionHelper {
                         override fun onPrepare(animation: WindowInsetsAnimation) {
                             if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {
                                 startBottom = targetView.bottom
+                                startDeltaY = 0f
                                 activeImeAnim = true
                             }
                         }
@@ -209,9 +424,18 @@ object TouchMotionHelper {
                         ): WindowInsetsAnimation.Bounds {
                             if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {
                                 val endBottom = targetView.bottom
-                                startDeltaY = (startBottom - endBottom).toFloat()
-                                if (startDeltaY != 0f) {
+                                if (shouldTranslateForImeAnimation(
+                                        isWebView = targetView is WebView,
+                                        topPx = targetView.top,
+                                        startBottomPx = startBottom,
+                                        endBottomPx = endBottom,
+                                    )
+                                ) {
+                                    startDeltaY = (startBottom - endBottom).toFloat()
                                     targetView.translationY = startDeltaY
+                                } else {
+                                    startDeltaY = 0f
+                                    targetView.translationY = 0f
                                 }
                             }
                             return bounds

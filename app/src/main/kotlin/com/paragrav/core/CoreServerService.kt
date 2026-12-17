@@ -40,6 +40,8 @@ class CoreServerService : Service() {
     @Volatile private var browserCdpRouter: AgentBrowserCdpRouter? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cleanedUp = AtomicBoolean(false)
+    private val daemonScheduled = AtomicBoolean(false)
+    @Volatile private var lastNotificationPostedAtMs: Long = 0L
 
     /**
      * Guards the publish+launch of the core supervisor against a concurrent teardown, so a Stop
@@ -61,6 +63,7 @@ class CoreServerService : Service() {
         // startForeground() lands well inside the 5 s ForegroundServiceDidNotStartInTime
         // budget instead of queueing behind the gateway bind (up to 2 s) and CDP start.
         ForegroundNotification.start(this, ForegroundNotification.defaultRunningTitle())
+        lastNotificationPostedAtMs = WakeLockHolder.monotonicNowMs()
 
         val holder = WakeLockHolder()
         holder.bind(this)
@@ -87,12 +90,11 @@ class CoreServerService : Service() {
                 " projects=${rm.getProjectsDir().absolutePath}" +
                 " runtime=${rm.getRuntimeDir().absolutePath}"
         )
+        CoreRuntimeState.resetFirstUiPaintForSession()
         CoreRuntimeState.httpsPort = rm.getHttpsPort()
         CoreRuntimeState.csrfToken = rm.getCsrfToken()
         CoreRuntimeState.hubAuthSecret = rm.getHubAuthSecret()
-        CoreRuntimeState.restarting = false
-        CoreRuntimeState.lastError = null
-        CoreRuntimeState.serverUrl = null
+        CoreRuntimeState.markStopped()
 
         startCorePipelineAsync()
         CloudCodeHybridProxy.setLocalModelLoader(object : CloudCodeHybridProxy.LocalModelLoader {
@@ -151,7 +153,23 @@ class CoreServerService : Service() {
 
                     val cdp = AgentBrowserCdpRouter(this@CoreServerService)
                     browserCdpRouter = cdp
-                    cdp.start()
+                    // Start CDP router off the critical path so DevToolsActivePort fsyncs
+                    // never delay language_server launch. CdpLoopbackProxyCore rejects start()
+                    // once stop() has run, and the post-start lifecycleLock check closes any
+                    // teardown race without holding lifecycleLock during startup I/O.
+                    Thread({
+                        if (!isShuttingDown() && browserCdpRouter === cdp) {
+                            cdp.start()
+                        }
+                        synchronized(lifecycleLock) {
+                            if (isShuttingDown() || browserCdpRouter !== cdp) {
+                                cdp.stop()
+                            }
+                        }
+                    }, "AgyCdpStarter").apply {
+                        isDaemon = true
+                        start()
+                    }
 
                     val watcher = OpenUrlWatcher(this@CoreServerService)
                     watcher.start()
@@ -175,7 +193,7 @@ class CoreServerService : Service() {
                         // Not a user-initiated stop. Release whatever this pipeline already
                         // bound, then surface the failure.
                         releasePartialStartup()
-                        CoreRuntimeState.lastError = "core startup failed: $t"
+                        CoreRuntimeState.markCoreError("core startup failed: $t", false)
                         ForegroundNotification.update(
                             this@CoreServerService,
                             "Core failed to start — open app to retry"
@@ -185,7 +203,7 @@ class CoreServerService : Service() {
                 }
             }
             if (isShuttingDown()) return@Thread
-            startBackgroundDaemon()
+            scheduleBackgroundDaemonAfterFirstPaint()
         }, "AgyCoreStartup")
         starter.isDaemon = true
         starter.start()
@@ -228,11 +246,24 @@ class CoreServerService : Service() {
     /** True once the service has begun shutting down, so late startup steps bail out. */
     private fun isShuttingDown(): Boolean = destroyed || stoppingByUser || cleanedUp.get()
 
+    private fun scheduleBackgroundDaemonAfterFirstPaint() {
+        val launchOnce = Runnable {
+            if (destroyed || stoppingByUser) return@Runnable
+            if (daemonScheduled.compareAndSet(false, true)) {
+                startBackgroundDaemon()
+            }
+        }
+        // Defer OverlaySync + agy-daemon spawn until after first interactive paint
+        // (with a 5s fallback for headless/background service boots).
+        CoreRuntimeState.runAfterFirstPaint {
+            mainHandler.postDelayed(launchOnce, 600L)
+        }
+        mainHandler.postDelayed(launchOnce, 5000L)
+    }
+
     private fun startBackgroundDaemon() {
         Thread({
             try {
-                // Give runtime environment a brief moment to stabilize
-                Thread.sleep(1500L)
                 if (destroyed || stoppingByUser) return@Thread
                 val sync = OverlaySync.syncIfNeeded(this)
                 val pendingRestart = OverlaySync.consumePendingDaemonRestart()
@@ -280,11 +311,8 @@ class CoreServerService : Service() {
     private fun onSupervisorTerminated() {
         mainHandler.post {
             if (destroyed || stoppingByUser) return@post
-            CoreRuntimeState.serverUrl = null
-            CoreRuntimeState.restarting = false
-            if (CoreRuntimeState.lastError == null) {
-                CoreRuntimeState.lastError = "core supervisor stopped unexpectedly"
-            }
+            val err = CoreRuntimeState.lastError ?: "core supervisor stopped unexpectedly"
+            CoreRuntimeState.markCoreError(err, false)
             wakeLock?.releaseAll()
             runtime?.stopNetworkMonitor()
             openUrlWatcher?.stop()
@@ -320,9 +348,7 @@ class CoreServerService : Service() {
         openUrlWatcher?.stop()
         wakeLock?.shutdown()
         runtime?.stopNetworkMonitor()
-        CoreRuntimeState.serverUrl = null
-        CoreRuntimeState.lastError = null
-        CoreRuntimeState.restarting = false
+        CoreRuntimeState.markStopped()
     }
 
     private fun handleStopApp() {
@@ -378,11 +404,18 @@ class CoreServerService : Service() {
         if (ACTION_REPOST_NOTIFICATION == action) {
             if (!destroyed && !stoppingByUser) {
                 ForegroundNotification.repostIfActive(this)
+                lastNotificationPostedAtMs = WakeLockHolder.monotonicNowMs()
             }
             return START_STICKY
         }
         if (!destroyed && !stoppingByUser) {
-            ForegroundNotification.repostIfActive(this)
+            val now = WakeLockHolder.monotonicNowMs()
+            val isInitialStartRightAfterOnCreate =
+                startId == 1 && (now - lastNotificationPostedAtMs) < NOTIFICATION_REPOST_DEBOUNCE_MS
+            if (!isInitialStartRightAfterOnCreate) {
+                ForegroundNotification.repostIfActive(this)
+                lastNotificationPostedAtMs = now
+            }
         }
         return START_STICKY
     }
@@ -426,6 +459,9 @@ class CoreServerService : Service() {
 
         /** Brief delay after `onTaskRemoved` so `MainActivity.onDestroy` clears `activeActivity` first. */
         internal const val TASK_REMOVED_ICON_SYNC_DELAY_MS = 350L
+
+        /** Skip redundant foreground notification repost/IPC checks right after startup post. */
+        private const val NOTIFICATION_REPOST_DEBOUNCE_MS = 1500L
 
         /** Pure-JVM guard: only sync launcher icon on task removal when no MainActivity is live. */
         @JvmStatic
@@ -491,8 +527,7 @@ class CoreServerService : Service() {
                 return true
             }
             if (context != null) {
-                CoreRuntimeState.restarting = true
-                CoreRuntimeState.serverUrl = null
+                CoreRuntimeState.markCoreRestarting()
                 CoreServiceLauncher.start(context.applicationContext)
                 MainActivity.notifyCoreRestarting()
                 return true
@@ -587,9 +622,14 @@ class CoreServerService : Service() {
         fun ensureNotificationVisible() {
             val svc = activeService
             if (svc == null || svc.destroyed || svc.stoppingByUser) return
+            val now = WakeLockHolder.monotonicNowMs()
+            if (now - svc.lastNotificationPostedAtMs < NOTIFICATION_REPOST_DEBOUNCE_MS) {
+                return
+            }
             svc.mainHandler.post {
                 if (!svc.destroyed && !svc.stoppingByUser) {
                     ForegroundNotification.ensureVisible(svc)
+                    svc.lastNotificationPostedAtMs = WakeLockHolder.monotonicNowMs()
                 }
             }
         }

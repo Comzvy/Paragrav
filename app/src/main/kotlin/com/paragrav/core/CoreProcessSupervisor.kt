@@ -64,8 +64,7 @@ class CoreProcessSupervisor(
         if (stopping) return
         Log.i(TAG, "Intentional core restart requested to apply new configuration")
         restartRequested = true
-        CoreRuntimeState.restarting = true
-        CoreRuntimeState.serverUrl = null
+        CoreRuntimeState.markCoreRestarting()
         terminateProcessOnly(process)
         val w = worker
         if (w == null || !w.isAlive) {
@@ -122,12 +121,13 @@ class CoreProcessSupervisor(
                         destroy(proc)
                         continue
                     }
-                    CoreRuntimeState.restarting = false
                     // Ready timeout / launch death is fatal: no blind auto-restart.
                     if (CoreRuntimeState.lastError == null) {
-                        CoreRuntimeState.lastError =
-                            "core did not become ready within ${CoreReadyProbe.READY_TIMEOUT_MS}ms"
-                        CoreLogWriter.writeLine(log, CoreRuntimeState.lastError)
+                        val err = "core did not become ready within ${CoreReadyProbe.READY_TIMEOUT_MS}ms"
+                        CoreRuntimeState.markCoreError(err, false)
+                        CoreLogWriter.writeLine(log, err)
+                    } else {
+                        CoreRuntimeState.markCoreError(CoreRuntimeState.lastError, false)
                     }
                     destroy(proc)
                     break
@@ -143,8 +143,7 @@ class CoreProcessSupervisor(
                 if (restartRequested) {
                     restartRequested = false
                     attempt = 0
-                    CoreRuntimeState.serverUrl = null
-                    CoreRuntimeState.restarting = true
+                    CoreRuntimeState.markCoreRestarting()
                     CoreLogWriter.writePreRedactedLine(
                         log, "core restarting intentionally for configuration reload"
                     )
@@ -159,27 +158,27 @@ class CoreProcessSupervisor(
                 attempt++
                 val tail = getLastLinesFromLog(appContext.filesDir, 15)
                 if (attempt > CoreRestartPolicy.MAX_RESTARTS) {
-                    CoreRuntimeState.restarting = false
-                    CoreRuntimeState.lastError = "core crashed ${CoreRestartPolicy.MAX_RESTARTS}" +
+                    val fatalMsg = "core crashed ${CoreRestartPolicy.MAX_RESTARTS}" +
                         " times; giving up (last exit code $code)" +
                         if (tail.isEmpty()) "" else "\n--- core.log tail ---\n$tail"
-                    CoreLogWriter.writeLine(log, CoreRuntimeState.lastError)
+                    CoreRuntimeState.markCoreError(fatalMsg, false)
+                    CoreLogWriter.writeLine(log, fatalMsg)
                     CrashRecorder.recordCrash(
                         appContext, code, System.currentTimeMillis() - readyAt,
-                        CoreRuntimeState.lastError, logBuffer
+                        fatalMsg, logBuffer
                     )
                     break
                 }
                 val delay = CoreRestartPolicy.delayFor(attempt)
-                CoreRuntimeState.restarting = true
-                CoreRuntimeState.lastError = "core exited unexpectedly (code $code)" +
+                val transientMsg = "core exited unexpectedly (code $code)" +
                     "; restarting in ${delay / 1000}s (attempt $attempt/${CoreRestartPolicy.MAX_RESTARTS})" +
                     if (tail.isEmpty()) "" else "\n--- core.log tail ---\n$tail"
-                Log.w(TAG, CoreRuntimeState.lastError ?: "")
-                CoreLogWriter.writeLine(log, CoreRuntimeState.lastError)
+                CoreRuntimeState.markCoreError(transientMsg, true)
+                Log.w(TAG, transientMsg)
+                CoreLogWriter.writeLine(log, transientMsg)
                 CrashRecorder.recordCrash(
                     appContext, code, System.currentTimeMillis() - readyAt,
-                    CoreRuntimeState.lastError, logBuffer
+                    transientMsg, logBuffer
                 )
                 CoreLogWriter.closeQuietly(log)
                 log = null
@@ -187,9 +186,9 @@ class CoreProcessSupervisor(
             } catch (e: Exception) {
                 if (stopping) break
                 Log.e(TAG, "core start failed", e)
-                CoreRuntimeState.restarting = false
-                CoreRuntimeState.lastError = ErrorText.describe(e)
-                CoreLogWriter.writeLine(log, "core start failed: ${CoreRuntimeState.lastError}")
+                val failMsg = ErrorText.describe(e)
+                CoreRuntimeState.markCoreError(failMsg, false)
+                CoreLogWriter.writeLine(log, "core start failed: $failMsg")
                 // install/launch failure: fail-closed, user retries from the splash.
                 break
             } finally {
@@ -202,13 +201,16 @@ class CoreProcessSupervisor(
         val start = System.currentTimeMillis()
         val csrf = runtime.getCsrfToken()
         val port = CoreRuntimeState.httpsPort
-        while (System.currentTimeMillis() - start < CoreReadyProbe.READY_TIMEOUT_MS) {
+        CoreReadyProbe.prewarmExpectedCert(appContext)
+        while (true) {
+            val elapsed = System.currentTimeMillis() - start
+            if (elapsed >= CoreReadyProbe.READY_TIMEOUT_MS) break
             if (stopping || restartRequested) return false
             if (!ProcessUtils.isAlive(proc)) {
                 return recordPrematureExitBeforeReady(proc, log)
             }
-            if (CoreReadyProbe.probeOnce(appContext, port)) {
-                // Re-verify our own spawned core process is still alive after 120ms so a foreign
+            if (CoreReadyProbe.probeOnce(appContext, port, elapsed)) {
+                // Re-verify our own spawned core process is still alive so a foreign
                 // UID process occupying `port` can never trigger a false-positive `core ready`.
                 if (!confirmReadyProcessAlive(READY_CONFIRM_ALIVE_DELAY_MS) {
                         !stopping && !restartRequested && ProcessUtils.isAlive(proc)
@@ -217,10 +219,7 @@ class CoreProcessSupervisor(
                     if (stopping || restartRequested) return false
                     return recordPrematureExitBeforeReady(proc, log)
                 }
-                CoreRuntimeState.lastError = null
-                CoreRuntimeState.restarting = false
-                CoreRuntimeState.readyGeneration++
-                CoreRuntimeState.serverUrl = CoreUrl.startUrl(port, csrf)
+                CoreRuntimeState.markCoreReady(CoreUrl.startUrl(port, csrf))
                 val readyStatus = "core ready on 127.0.0.1:$port"
                 Log.i(TAG, readyStatus)
                 CoreLogWriter.writePreRedactedLine(log, readyStatus)
@@ -234,10 +233,10 @@ class CoreProcessSupervisor(
         val code = ProcessUtils.exitCode(proc)
         ProcessUtils.sleep(200)
         val lastLogs = getLastLinesFromLog(appContext.filesDir, 10)
-        CoreRuntimeState.lastError =
-            "core process exited before it became ready (exit code $code)" +
-                if (lastLogs.isEmpty()) "" else "\n--- core.log tail ---\n$lastLogs"
-        CoreLogWriter.writeLine(log, CoreRuntimeState.lastError)
+        val err = "core process exited before it became ready (exit code $code)" +
+            if (lastLogs.isEmpty()) "" else "\n--- core.log tail ---\n$lastLogs"
+        CoreRuntimeState.markCoreError(err, false)
+        CoreLogWriter.writeLine(log, err)
         return false
     }
 
@@ -271,7 +270,7 @@ class CoreProcessSupervisor(
 
     companion object {
         private const val TAG = "CoreProcessSupervisor"
-        internal const val READY_CONFIRM_ALIVE_DELAY_MS = 120L
+        internal const val READY_CONFIRM_ALIVE_DELAY_MS = 25L
 
         @JvmStatic
         internal fun confirmReadyProcessAlive(delayMs: Long, isStillAlive: () -> Boolean): Boolean {

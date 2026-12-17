@@ -17,6 +17,36 @@ function installViewport(global, doc) {
     var lastNarrow = null;
     var viewportRaf = 0;
 
+    function isElementVisibleInViewport(el, vvhHint) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      try {
+        var r = el.getBoundingClientRect();
+        if (!r || r.height <= 0 || r.width <= 0) return false;
+        var vv = global.visualViewport;
+        var limitH = (typeof vvhHint === 'number' && vvhHint > 0)
+          ? vvhHint
+          : (vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0));
+        if (limitH <= 0) return false;
+        if (r.top < 8 || r.bottom > limitH - 8) return false;
+        var cur = el.parentElement;
+        while (cur && cur !== doc.body && cur !== doc.documentElement) {
+          if (cur.scrollHeight > cur.clientHeight + 2 && typeof cur.getBoundingClientRect === 'function') {
+            var pr = cur.getBoundingClientRect();
+            if (pr && pr.height > 0 && (r.top < pr.top + 4 || r.bottom > pr.bottom - 4)) {
+              return false;
+            }
+            break;
+          }
+          cur = cur.parentElement;
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    global.__agIsElementVisibleInViewport = isElementVisibleInViewport;
+
     function updateViewportMetrics() {
       viewportRaf = 0;
       var vv = global.visualViewport;
@@ -81,16 +111,34 @@ function installViewport(global, doc) {
       }
 
       if (kbOpen && kbChanged && doc.activeElement) {
-        var tag = (doc.activeElement.tagName || '').toLowerCase();
-        var isEditable = tag === 'textarea' || tag === 'input' || doc.activeElement.isContentEditable;
-        if (isEditable && typeof doc.activeElement.scrollIntoView === 'function') {
-          setTimeout(function () {
+        var activeTarget = doc.activeElement;
+        var tag = (activeTarget.tagName || '').toLowerCase();
+        var isEditable = tag === 'textarea' || tag === 'input' || activeTarget.isContentEditable;
+        if (isEditable && typeof activeTarget.scrollIntoView === 'function') {
+          var scrollIfObscured = function () {
             try {
-              doc.activeElement.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              if (doc.activeElement === activeTarget &&
+                  activeTarget.isConnected !== false &&
+                  !isElementVisibleInViewport(activeTarget, lastVvh)) {
+                activeTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              }
             } catch (_) {}
-          }, 60);
+          };
+          if (typeof global.requestAnimationFrame === 'function') {
+            global.requestAnimationFrame(scrollIfObscured);
+          } else {
+            setTimeout(scrollIfObscured, 16);
+          }
         }
       }
+    }
+
+    function updateViewportImmediate() {
+      if (viewportRaf && typeof global.cancelAnimationFrame === 'function') {
+        try { global.cancelAnimationFrame(viewportRaf); } catch (_) {}
+        viewportRaf = 0;
+      }
+      updateViewportMetrics();
     }
 
     function scheduleViewportUpdate() {
@@ -105,10 +153,10 @@ function installViewport(global, doc) {
     updateViewportMetrics();
 
     if (global.visualViewport) {
-      global.visualViewport.addEventListener('resize', scheduleViewportUpdate, { passive: true });
+      global.visualViewport.addEventListener('resize', updateViewportImmediate, { passive: true });
       global.visualViewport.addEventListener('scroll', scheduleViewportUpdate, { passive: true });
     }
-    global.addEventListener('resize', scheduleViewportUpdate, { passive: true });
+    global.addEventListener('resize', updateViewportImmediate, { passive: true });
     global.addEventListener('orientationchange', function () {
       maxSeenHeight = 0;
       setTimeout(updateViewportMetrics, 150);

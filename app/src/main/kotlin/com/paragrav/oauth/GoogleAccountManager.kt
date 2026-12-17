@@ -16,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Thread-safe persistent multi-account Google OAuth vault and automatic quota
@@ -33,6 +34,7 @@ object GoogleAccountManager {
 
     private val LOCK = Any()
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val asyncSyncInFlight = AtomicBoolean(false)
     private var cachedState: GoogleAccountPool.PoolState? = null
     private var lastExhaustedToastMs: Long = 0L
 
@@ -60,7 +62,8 @@ object GoogleAccountManager {
     /**
      * Imports or refreshes the active `jetski-standalone-oauth-token` into
      * the vault. Completes any pending "Add Google Account" flow if a valid token
-     * is now on disk.
+     * is now on disk. Skips disk write + `fsync()` when the active account token
+     * is already identical and healthy.
      */
     @JvmStatic
     fun syncActiveTokenFromDisk(context: Context?) {
@@ -75,9 +78,18 @@ object GoogleAccountManager {
             if (!GoogleAccountPool.isValidTokenJson(diskToken)) {
                 return
             }
-            val now = System.currentTimeMillis()
             val wasPending = state.pendingAddAccount
             val prevActiveId = state.activeAccountId
+            if (!wasPending && prevActiveId.isNotEmpty()) {
+                val active = GoogleAccountPool.findById(state, prevActiveId)
+                if (active != null &&
+                    active.tokenJson == diskToken &&
+                    active.status != GoogleAccountPool.STATUS_AUTH_ERROR
+                ) {
+                    return
+                }
+            }
+            val now = System.currentTimeMillis()
 
             val entry = GoogleAccountPool.upsertToken(state, diskToken, "", now, true)
             if (entry != null) {
@@ -98,6 +110,28 @@ object GoogleAccountManager {
         if (newEmailToast != null) {
             showToast(app, newEmailToast)
         }
+    }
+
+    /**
+     * Runs [syncActiveTokenFromDisk] on a coalesced daemon thread so `Activity.onResume()`
+     * never blocks the main UI thread on vault disk I/O or lock contention.
+     */
+    @JvmStatic
+    fun syncActiveTokenFromDiskAsync(context: Context?) {
+        val app = context?.applicationContext ?: context ?: return
+        if (!asyncSyncInFlight.compareAndSet(false, true)) {
+            return
+        }
+        val t = Thread({
+            try {
+                syncActiveTokenFromDisk(app)
+            } catch (_: Throwable) {
+            } finally {
+                asyncSyncInFlight.set(false)
+            }
+        }, "AgyTokenSync")
+        t.isDaemon = true
+        t.start()
     }
 
     @JvmStatic

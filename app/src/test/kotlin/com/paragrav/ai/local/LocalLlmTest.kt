@@ -78,7 +78,9 @@ class LocalLlmTest {
 
     private fun testCatalogAndValidation() {
         val catalog = HuggingFaceCatalog.getCuratedCatalog()
-        assertEquals("curated catalog size", 7, catalog.size)
+        assertEquals("curated catalog size (5 LiteRT-LM NPU + 7 GGUF)", 12, catalog.size)
+        assertEquals("curated LiteRT-LM count", 5, catalog.count { it.format.isLiteRt })
+        assertEquals("curated GGUF count", 7, catalog.count { it.format == LocalModelFormat.GGUF })
 
         val qwen4b = HuggingFaceCatalog.findCuratedByRepo("unsloth/Qwen3-4B-GGUF")
         assertTrue("Qwen3-4B curated present", qwen4b != null)
@@ -191,6 +193,7 @@ class LocalLlmTest {
             assertEquals("default ctx 8GB", 8192, initial.optInt("contextSize"))
             assertEquals("default kv", "q8_0", initial.optString("kvCacheQuant"))
             assertEquals("default backend", "cpu", initial.optString("backend"))
+            assertEquals("default liteRtBackend", "npu", initial.optString("liteRtBackend"))
             assertEquals("default idle", 300, initial.optInt("idleTimeoutSec"))
             assertTrue("default compactLocalPrompt", initial.optBoolean("compactLocalPrompt"))
             assertEquals("default maxLocalTools", 24, initial.optInt("maxLocalTools"))

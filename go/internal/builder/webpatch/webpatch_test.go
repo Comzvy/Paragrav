@@ -78,6 +78,20 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		t.Fatalf("PatchTouchHapticsSetting must be idempotent")
 	}
 
+	// Test PatchKeepScreenOnSetting (chained after PatchTouchHapticsSetting + standalone + idempotency)
+	kPatched, kMod := PatchKeepScreenOnSetting(hPatched)
+	if !kMod || !strings.Contains(kPatched, "__agKeepScreenOnSettingPatch") || !strings.Contains(kPatched, `"Keep Screen On"`) ||
+		strings.Count(kPatched, `,_agHapticsSection,`) != 2 || strings.Count(kPatched, `,_agScreenSection,`) != 2 {
+		t.Fatalf("PatchKeepScreenOnSetting (chained) failed: %s", kPatched)
+	}
+	if _, kMod2 := PatchKeepScreenOnSetting(kPatched); kMod2 {
+		t.Fatalf("PatchKeepScreenOnSetting must be idempotent")
+	}
+	kStandalone, kModStandalone := PatchKeepScreenOnSetting(hapticsSrc)
+	if !kModStandalone || !strings.Contains(kStandalone, "__agKeepScreenOnSettingPatch") || strings.Count(kStandalone, `,_agScreenSection,`) != 2 {
+		t.Fatalf("PatchKeepScreenOnSetting (standalone) failed: %s", kStandalone)
+	}
+
 	// Test PatchOnboardingLayout (all 4 card variants + sandbox defaults)
 	onbSrc := `className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-[480px] max-w-full max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-stretch gap-4 mb-4"` +
 		`;[E.ENABLE_TERMINAL_SANDBOX]:!0,[E.CASCADE_AUTO_EXECUTION_POLICY]:X.CascadeCommandsAutoExecution.PROCEED_IN_SANDBOX` +
@@ -173,8 +187,8 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		!strings.Contains(branded, "pg_grad_t") {
 		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with tightened Paragrav wing emblem: %s", branded)
 	}
-	if !strings.Contains(branded, `className:"w-14 h-14 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) ||
-		!strings.Contains(branded, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"20px",height:"20px"}})`) ||
+	if !strings.Contains(branded, `className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) ||
+		!strings.Contains(branded, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) ||
 		!strings.Contains(branded, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(Ay,{size:20}):`) ||
 		!strings.Contains(branded, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(Ay,{size:26})`) {
 		t.Fatalf("PatchParagravBranding did not apply UI logo size bumps: %s", branded)
@@ -252,5 +266,27 @@ func TestLocalLabelsAgainstRealMainJS(t *testing.T) {
 		!strings.Contains(patched, `_isLocalHf?"Local":"Custom API Key"`) ||
 		!strings.Contains(patched, `_isLocalHf?"Local":"BYOK"`) {
 		t.Fatalf("expected 'Local' display labels and intact internal IDs in patched web/main.js")
+	}
+}
+
+func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	patched, modified, err := PatchMainContent(string(raw))
+	if err != nil {
+		t.Fatalf("PatchMainContent failed on real web/main.js: %v", err)
+	}
+	if !modified {
+		t.Fatalf("PatchMainContent unexpectedly reported modified=false on raw web/main.js")
+	}
+	if !strings.Contains(patched, "__agKeepScreenOnSettingPatch") || !strings.Contains(patched, `"Keep Screen On"`) {
+		t.Fatalf("patched web/main.js missing Keep Screen On setting")
+	}
+	if !strings.Contains(patched, `className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) ||
+		!strings.Contains(patched, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) {
+		t.Fatalf("patched web/main.js missing upscaled initial-interface Paragrav logos")
 	}
 }

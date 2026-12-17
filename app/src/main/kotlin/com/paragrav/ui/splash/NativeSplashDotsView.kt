@@ -35,7 +35,7 @@ class NativeSplashDotsView @JvmOverloads constructor(
     private var entranceAnimator: ValueAnimator? = null
 
     private var density: Float = 1.0f
-    private var logoSizePx: Float = 56.0f
+    private var logoSizePx: Float = 70.0f
     private var logoBitmap: Bitmap? = null
     private var entranceAlpha: Float = 0f
     private var pulseAlpha: Float = 1f
@@ -45,7 +45,7 @@ class NativeSplashDotsView @JvmOverloads constructor(
 
     init {
         density = resources.displayMetrics.density
-        logoSizePx = 56.0f * density
+        logoSizePx = 70.0f * density
         updateTint()
         try {
             val logoResId = resources.getIdentifier(

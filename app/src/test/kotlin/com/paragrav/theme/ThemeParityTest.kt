@@ -52,7 +52,7 @@ class ThemeParityTest {
         assertEq("FG_DARK_HEX", "#E3E3E3", ThemeColors.FG_DARK_HEX)
         assertEq("FG_LIGHT_HEX", "#000000", ThemeColors.FG_LIGHT_HEX)
 
-        assertEq("SplashController.DISMISS_DURATION_MS", 280L, SplashController.DISMISS_DURATION_MS)
+        assertEq("SplashController.DISMISS_DURATION_MS", 140L, SplashController.DISMISS_DURATION_MS)
 
         assertEq("PREFS name", "agy_prefs", ThemePrefs.PREFS)
         assertEq("KEY_MODE", "theme_mode_v4", ThemePrefs.KEY_MODE)

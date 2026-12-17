@@ -3,6 +3,7 @@ package com.paragrav.bridge
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
+import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import org.junit.Test
 import java.lang.reflect.Method
@@ -102,6 +103,12 @@ class AndroidBridgeSecurityTest {
             isTouchHaptics.isAnnotationPresent(JavascriptInterface::class.java),
         )
         assertTrue("isTouchHapticsEnabled returns boolean", Boolean::class.javaPrimitiveType == isTouchHaptics.returnType)
+        val isKeepScreenOn = AndroidBridge::class.java.getMethod("isKeepScreenOnEnabled")
+        assertFalse(
+            "isKeepScreenOnEnabled is not @JavascriptInterface",
+            isKeepScreenOn.isAnnotationPresent(JavascriptInterface::class.java),
+        )
+        assertTrue("isKeepScreenOnEnabled returns boolean", Boolean::class.javaPrimitiveType == isKeepScreenOn.returnType)
 
         // Read-only getters must remain 0-arg @JavascriptInterface
         assertMethodContract("getTheme", String::class.java)
@@ -121,6 +128,18 @@ class AndroidBridgeSecurityTest {
         )
         assertMethodContract("stopLocalLlmServer", String::class.java, String::class.java)
         assertMethodContract("deleteLocalLlmModel", String::class.java, String::class.java, String::class.java)
+        assertMethodContract("installLiteRtRuntime", Void.TYPE, String::class.java)
+        assertMethodContract(
+            "searchHuggingFaceModelsWithFormat",
+            Void.TYPE,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract("openLocalModelFilePicker", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("scanExternalLocalModels", Void.TYPE, String::class.java, String::class.java)
+        assertMethodContract("importLocalModelPath", String::class.java, String::class.java, String::class.java)
         assertMethodAbsent(
             "startLocalLlmServer",
             String::class.java,
@@ -136,7 +155,10 @@ class AndroidBridgeSecurityTest {
                 assertTrue("no overloaded @JavascriptInterface method: ${m.name}", seenJsMethodNames.add(m.name))
             }
         }
-        assertTrue("exact 81 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic)", seenJsMethodNames.size == 81)
+        assertTrue(
+            "exact 86 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI)",
+            seenJsMethodNames.size == 86,
+        )
     }
 
     private fun testStockThemeBridgeParityAndTouchHaptic() {
@@ -237,6 +259,47 @@ class AndroidBridgeSecurityTest {
         assertTrue("valid token re-enables touch haptics", bridge.isTouchHapticsEnabled())
         assertTrue("TouchHapticsPrefs updated to true", TouchHapticsPrefs.isEnabled(null))
         TouchHapticsPrefs.resetCacheForTests()
+
+        // Keep Screen On preference directive parsing & token-gated toggle
+        assertTrue(
+            "keep_screen_on on directive parses true",
+            AndroidBridge.parseKeepScreenOnPrefDirective(AndroidBridge.KEEP_SCREEN_ON_PREF_ON) == true,
+        )
+        assertTrue(
+            "keep_screen_on off directive parses false",
+            AndroidBridge.parseKeepScreenOnPrefDirective(AndroidBridge.KEEP_SCREEN_ON_PREF_OFF) == false,
+        )
+        assertTrue(
+            "keep_screen_on boolean strings parse",
+            AndroidBridge.parseKeepScreenOnPrefDirective("__pref:keep_screen_on=true") == true &&
+                AndroidBridge.parseKeepScreenOnPrefDirective("__pref:keep_screen_on=false") == false,
+        )
+        assertTrue(
+            "non-keep-screen-on values do not match directive",
+            AndroidBridge.parseKeepScreenOnPrefDirective("tap") == null &&
+                AndroidBridge.parseKeepScreenOnPrefDirective(AndroidBridge.HAPTIC_PREF_ON) == null &&
+                AndroidBridge.parseKeepScreenOnPrefDirective(null) == null &&
+                AndroidBridge.parseKeepScreenOnPrefDirective("a".repeat(33)) == null,
+        )
+        KeepScreenOnPrefs.resetCacheForTests()
+        assertFalse("KeepScreenOnPrefs defaults disabled", KeepScreenOnPrefs.isEnabled(null))
+        assertFalse("AndroidBridge keepScreenOn defaults disabled", bridge.isKeepScreenOnEnabled())
+        // Verify keep_screen_on directive works even while touch haptics are disabled
+        bridge.performHapticFeedback(validToken, AndroidBridge.HAPTIC_PREF_OFF)
+        assertFalse("touch haptics disabled before keep_screen_on toggle", bridge.isTouchHapticsEnabled())
+        bridge.performHapticFeedback("wrong-token", AndroidBridge.KEEP_SCREEN_ON_PREF_ON)
+        assertFalse("bad token cannot enable keep_screen_on", bridge.isKeepScreenOnEnabled())
+        bridge.performHapticFeedback(validToken, AndroidBridge.KEEP_SCREEN_ON_PREF_ON)
+        assertTrue("valid token enables keep_screen_on even with haptics off", bridge.isKeepScreenOnEnabled())
+        assertTrue("KeepScreenOnPrefs updated to true", KeepScreenOnPrefs.isEnabled(null))
+        bridge.performHapticFeedback("wrong-token", AndroidBridge.KEEP_SCREEN_ON_PREF_OFF)
+        assertTrue("bad token cannot disable keep_screen_on", bridge.isKeepScreenOnEnabled())
+        bridge.performHapticFeedback(validToken, AndroidBridge.KEEP_SCREEN_ON_PREF_OFF)
+        assertFalse("valid token disables keep_screen_on", bridge.isKeepScreenOnEnabled())
+        assertFalse("KeepScreenOnPrefs updated to false", KeepScreenOnPrefs.isEnabled(null))
+        bridge.performHapticFeedback(validToken, AndroidBridge.HAPTIC_PREF_ON)
+        TouchHapticsPrefs.resetCacheForTests()
+        KeepScreenOnPrefs.resetCacheForTests()
     }
 
     private fun testConstantTimeTokenComparison() {
@@ -281,7 +344,15 @@ class AndroidBridgeSecurityTest {
             bridge.cancelAgentNotification(bad, "tag")
             bridge.cancelAgentNotificationsForConversation(bad, "conv-1")
             assertFalse("isAppInForeground rejected for bad token", bridge.isAppInForeground(bad))
-            passed += 7
+            bridge.installLiteRtRuntime(bad)
+            bridge.searchHuggingFaceModelsWithFormat(bad, "req1", "gemma", "litert")
+            assertFalse("openLocalModelFilePicker rejected for bad token", bridge.openLocalModelFilePicker(bad))
+            bridge.scanExternalLocalModels(bad, "scan1")
+            assertTrue(
+                "importLocalModelPath rejected for bad token",
+                bridge.importLocalModelPath(bad, "/storage/emulated/0/Download/m.litertlm").contains("Unauthorized"),
+            )
+            passed += 10
         }
 
         // Confirm notification & browser bridge methods fail safely when appContext is null

@@ -32,8 +32,15 @@ class WebViewHost @JvmOverloads constructor(
     init {
         // The bundled UI needs a modern Chromium; report an old engine instead of
         // letting it fail silently. Never blocks, never throws, warns once per install.
-        // Checked after creation so the WebView provider is guaranteed to be loaded.
-        WebViewCompatCheck.checkAndWarnOnce(context)
+        // Run off the main thread after WebViewFactory.create() so getCurrentWebViewPackage()
+        // Binder IPC never delays startup frames.
+        val appCtx = context.applicationContext ?: context
+        Thread({
+            WebViewCompatCheck.checkAndWarnOnce(appCtx)
+        }, "AgyWebViewCompat").apply {
+            isDaemon = true
+            start()
+        }
         webView.webChromeClient = AgyWebChromeClient(
             PopupWindowHandler(context, oauth),
             fileChooserCallback,

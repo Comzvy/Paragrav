@@ -1,5 +1,6 @@
 /**
- * patches/ai_models_menu/local_hf.js - Local Hugging Face GGUF Gallery & llama.cpp Engine UI.
+ * patches/ai_models_menu/local_hf.js - Local AI (LiteRT-LM NPU + llama.cpp GGUF) Gallery,
+ * Storage Picker & Dual-Engine Control UI.
  *
  * Security invariants:
  * - Zero raw HTML DOM assignment: all nodes are built via document.createElement + textContent.
@@ -16,6 +17,10 @@ var localHfState = {
   runtimeLog: '',
   runtimeStatusMsg: '',
   runtimeStatusErr: false,
+  liteRtInstalling: false,
+  liteRtLog: '',
+  liteRtStatusMsg: '',
+  liteRtStatusErr: false,
   serverLogOpen: false,
   serverStarting: false,
   serverStopping: false,
@@ -27,6 +32,7 @@ var localHfState = {
   dlFallbackRenderTimer: null,
   lastDlFallbackRenderMs: 0,
   deletingModels: {},
+  galleryFormatFilter: 'all', // all | litert | gguf
   searchQuery: '',
   searchLoading: false,
   searchError: '',
@@ -37,6 +43,14 @@ var localHfState = {
   repoFilesLoading: {},
   repoFilesError: {},
   repoFilesReqIds: {},
+  localImporting: false,
+  localImportMsg: '',
+  storageScanOpen: false,
+  storageScanLoading: false,
+  storageScanError: '',
+  storageScanFiles: null,
+  storageScanReqId: '',
+  importingPaths: {},
   activeDownloads: {},
   settingsOpen: false,
   settingsDraft: null,
@@ -206,6 +220,8 @@ function getNpuInfo(data) {
     kind: kind,
     socModel: socModel,
     nativeSupported: nativeSupported,
+    liteRtInstalled: Boolean(rtNpu.liteRtInstalled),
+    liteRtNpuReady: Boolean(rtNpu.liteRtNpuReady),
     deviceId: deviceId,
     deviceDescription: deviceDescription,
     fallbackBackend: fallbackBackend,
@@ -213,10 +229,26 @@ function getNpuInfo(data) {
   };
 }
 
+function getLiteRtInfo(data) {
+  var rt = (data && data.runtime && typeof data.runtime === 'object') ? data.runtime : {};
+  var lr = (rt.litert && typeof rt.litert === 'object') ? rt.litert : {};
+  return {
+    installed: Boolean(lr.installed),
+    installing: Boolean(lr.installing || localHfState.liteRtInstalling),
+    version: String(lr.version || '0.20.1'),
+    litertVersion: String(lr.litertVersion || '2.4.1'),
+    gpuReady: Boolean(lr.gpuReady),
+    npuReady: Boolean(lr.npuReady),
+    npuVendors: Array.isArray(lr.npuVendors) ? lr.npuVendors : [],
+    statusMessage: String(lr.statusMessage || 'Install LiteRT-LM runtime (~16 MB) to run .litertlm / .litert models on NPU, GPU, or CPU.')
+  };
+}
+
 function formatBackendLabel(backend, npuInfo) {
   var b = String(backend || 'cpu').trim().toLowerCase();
   if (b === 'vulkan') return 'Vulkan';
   if (b === 'opencl') return 'OpenCL';
+  if (b === 'gpu') return 'GPU';
   if (b === 'npu') {
     if (npuInfo && npuInfo.hardwareDetected && npuInfo.name && npuInfo.name !== 'NPU') {
       return 'NPU (' + npuInfo.name + ')';
@@ -224,6 +256,28 @@ function formatBackendLabel(backend, npuInfo) {
     return 'NPU';
   }
   return 'CPU';
+}
+
+function resolveModelFormatId(modelObj) {
+  if (!modelObj || typeof modelObj !== 'object') return 'gguf';
+  var fmt = String(modelObj.format || '').trim().toLowerCase();
+  if (fmt === 'litertlm' || fmt === 'litert' || fmt === 'gguf') return fmt;
+  var fname = String(modelObj.filename || modelObj.filePath || '').trim().toLowerCase();
+  if (fname.endsWith('.litertlm')) return 'litertlm';
+  if (fname.endsWith('.litert')) return 'litert';
+  return 'gguf';
+}
+
+function isLiteRtModelFormat(fmt) {
+  return fmt === 'litertlm' || fmt === 'litert';
+}
+
+function isExternalLinkedModel(modelObj) {
+  if (!modelObj || typeof modelObj !== 'object') return false;
+  var src = String(modelObj.source || '').trim().toLowerCase();
+  if (src === 'local_storage') return true;
+  if (modelObj.managedFile === false) return true;
+  return false;
 }
 
 function getNpuOptionSubtitle(npuInfo) {
@@ -251,6 +305,7 @@ function getSettingsFromState(data) {
     contextSize: Number(s.contextSize || s.nCtx || (data && data.contextSize) || 8192),
     kvCacheQuant: String(s.kvCacheQuant || (data && data.kvCacheQuant) || 'q8_0'),
     backend: String(s.backend || (data && data.backend) || 'cpu'),
+    liteRtBackend: String(s.liteRtBackend || (data && data.liteRtBackend) || 'npu'),
     idleTimeoutSec: (s.idleTimeoutSec !== undefined ? Number(s.idleTimeoutSec) : (data && data.idleTimeoutSec !== undefined ? Number(data.idleTimeoutSec) : 300)),
     compactLocalPrompt: (s.compactLocalPrompt !== undefined ? Boolean(s.compactLocalPrompt) : (data && data.compactLocalPrompt !== undefined ? Boolean(data.compactLocalPrompt) : true)),
     reasoningBudget: Math.round(rbNum),
@@ -319,9 +374,84 @@ function getRuntimeInfo(data) {
     installing: installing,
     availableBackends: availableBackends,
     npu: getNpuInfo(data),
+    litert: getLiteRtInfo(data),
     needsRepair: Boolean(rt.needsRepair),
     linkerError: String(rt.linkerError || '')
   };
+}
+
+function triggerLiteRtInstall() {
+  if (localHfState.liteRtInstalling) return;
+  localHfState.liteRtInstalling = true;
+  localHfState.liteRtLog = '';
+  localHfState.liteRtStatusMsg = 'Starting LiteRT-LM runtime download...';
+  localHfState.liteRtStatusErr = false;
+  var call = callLocalBridge('installLiteRtRuntime');
+  if (!call.available) {
+    localHfState.liteRtInstalling = false;
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+  } else if (call.error) {
+    localHfState.liteRtInstalling = false;
+    setLocalStatus('err', 'LiteRT-LM install failed: ' + call.error);
+  }
+  rerenderLocalHf();
+}
+
+function triggerOpenLocalModelPicker() {
+  var call = callLocalBridge('openLocalModelFilePicker');
+  if (!call.available) {
+    setLocalStatus('err', 'Native Android file picker unavailable.');
+    rerenderLocalHf();
+  } else if (call.error || call.value === false) {
+    setLocalStatus('err', 'Unable to open Android file picker' + (call.error ? (': ' + call.error) : '.'));
+    rerenderLocalHf();
+  }
+}
+
+function triggerScanExternalStorage() {
+  var reqId = nextLocalReqId('scan');
+  localHfState.storageScanOpen = true;
+  localHfState.storageScanReqId = reqId;
+  localHfState.storageScanLoading = true;
+  localHfState.storageScanError = '';
+  var call = callLocalBridge('scanExternalLocalModels', reqId);
+  if (!call.available) {
+    localHfState.storageScanLoading = false;
+    localHfState.storageScanError = 'Native Android bridge unavailable.';
+  } else if (call.error) {
+    localHfState.storageScanLoading = false;
+    localHfState.storageScanError = 'Storage scan failed: ' + call.error;
+  }
+  rerenderLocalHf();
+}
+
+function triggerImportExternalPath(filePath, displayName) {
+  var p = String(filePath || '').trim();
+  if (!p || localHfState.importingPaths[p]) return;
+  localHfState.importingPaths[p] = true;
+  rerenderLocalHf();
+  var call = callLocalBridge('importLocalModelPath', p);
+  delete localHfState.importingPaths[p];
+  var parsed = parseJsonSafe(call.value);
+  if (!call.available) {
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+  } else if (call.error) {
+    setLocalStatus('err', 'Failed to add model: ' + call.error);
+  } else if (parsed && parsed.ok === false) {
+    setLocalStatus('err', String(parsed.error || 'Failed to add local model.'));
+  } else {
+    var addedLabel = (parsed && parsed.model && parsed.model.displayName) || displayName || 'model';
+    setLocalStatus('ok', 'Added ' + addedLabel + ' from internal storage (zero-copy link).');
+    notifyLocalModelCatalogChanged();
+    if (Array.isArray(localHfState.storageScanFiles)) {
+      localHfState.storageScanFiles.forEach(function (sf) {
+        if (sf && sf.path === p) sf.alreadyAdded = true;
+      });
+    }
+    fetchLocalLlmState(false);
+    return;
+  }
+  rerenderLocalHf();
 }
 
 function triggerRuntimeInstall(chosenBackend, isRepair) {
@@ -404,6 +534,8 @@ function getServerInfo(data) {
     activeModelId: activeModelId,
     activeModelName: activeModelName,
     activeContextSize: activeContextSize,
+    engine: String(srv.engine || ''),
+    loadedFormat: String(srv.loadedFormat || ''),
     loadedBackend: String(srv.loadedBackend || (data && data.loadedBackend) || ''),
     requestedBackend: String(srv.requestedBackend || (data && data.requestedBackend) || ''),
     activeDevice: String(srv.activeDevice || ''),
@@ -571,8 +703,19 @@ function deriveLocalModelId(repoId, filename) {
   var r = String(repoId || '').trim();
   var f = String(filename || '').trim();
   if (!r || !f) return '';
-  var base = f.replace(/\.gguf$/i, '');
-  var slug = (r + '--' + base).toLowerCase()
+  var lower = f.toLowerCase();
+  var fmtSuffix = '';
+  var base = f.replace(/\//g, '-');
+  if (lower.endsWith('.litertlm')) {
+    base = base.slice(0, -9);
+    fmtSuffix = '-litertlm';
+  } else if (lower.endsWith('.litert')) {
+    base = base.slice(0, -7);
+    fmtSuffix = '-litert';
+  } else if (lower.endsWith('.gguf')) {
+    base = base.slice(0, -5);
+  }
+  var slug = (r + '--' + base + fmtSuffix).toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/\.{2,}/g, '.')
     .replace(/-{2,}/g, '-')
@@ -664,6 +807,9 @@ function fetchLocalLlmState(skipRender) {
     localHfState.loaded = true;
     var rt = getRuntimeInfo(parsed);
     localHfState.runtimeInstalling = rt.installing;
+    if (rt.litert && rt.litert.installing !== undefined) {
+      localHfState.liteRtInstalling = Boolean(parsed.runtime && parsed.runtime.litert && parsed.runtime.litert.installing);
+    }
     var srv = getServerInfo(parsed);
     if (srv.state === 'starting') {
       localHfState.serverStarting = true;
@@ -685,6 +831,7 @@ function fetchLocalLlmState(skipRender) {
         contextSize: settings.contextSize,
         kvCacheQuant: settings.kvCacheQuant,
         backend: settings.backend,
+        liteRtBackend: settings.liteRtBackend,
         idleTimeoutSec: settings.idleTimeoutSec,
         compactLocalPrompt: settings.compactLocalPrompt,
         reasoningBudget: settings.reasoningBudget,
@@ -923,6 +1070,82 @@ function handleLocalLlmEvent(rawEvent) {
     return;
   }
 
+  if (kind === 'litert_install_start' || kind === 'litert_install_log') {
+    localHfState.liteRtInstalling = true;
+    var lrChunk = String(ev.line || ev.message || '');
+    if (lrChunk) {
+      localHfState.liteRtLog = (localHfState.liteRtLog ? (localHfState.liteRtLog + '\n') : '') + lrChunk;
+      if (localHfState.liteRtLog.length > 4000) {
+        localHfState.liteRtLog = localHfState.liteRtLog.slice(-4000);
+      }
+    }
+    localHfState.liteRtStatusMsg = lrChunk || 'Installing LiteRT-LM runtime...';
+    localHfState.liteRtStatusErr = false;
+    if (modalOpen) rerenderLocalHf();
+    return;
+  }
+
+  if (kind === 'litert_install_done') {
+    localHfState.liteRtInstalling = false;
+    localHfState.liteRtStatusMsg = String(ev.message || 'LiteRT-LM runtime installed successfully.');
+    localHfState.liteRtStatusErr = false;
+    setLocalStatus('ok', 'LiteRT-LM NPU runtime is ready.');
+    if (modalOpen) fetchLocalLlmState(false);
+    return;
+  }
+
+  if (kind === 'litert_install_error') {
+    localHfState.liteRtInstalling = false;
+    var lrErr = String(ev.error || ev.message || 'LiteRT-LM installation failed.');
+    localHfState.liteRtStatusMsg = lrErr;
+    localHfState.liteRtStatusErr = true;
+    setLocalStatus('err', lrErr);
+    if (modalOpen) fetchLocalLlmState(false);
+    return;
+  }
+
+  if (kind === 'local_model_importing') {
+    localHfState.localImporting = true;
+    localHfState.localImportMsg = 'Opening ' + String(ev.name || 'local model') + '...';
+    if (modalOpen) rerenderLocalHf();
+    return;
+  }
+
+  if (kind === 'local_model_import_progress') {
+    localHfState.localImporting = true;
+    var copiedStr = formatMb(ev.copiedBytes || 0, true);
+    var spdStr = formatSpeed(ev.bytesPerSec);
+    localHfState.localImportMsg = 'Importing ' + String(ev.name || 'model') + ': ' + copiedStr + (spdStr ? (' · ' + spdStr) : '');
+    if (modalOpen) scheduleDlFallbackRender();
+    return;
+  }
+
+  if (kind === 'local_model_imported') {
+    localHfState.localImporting = false;
+    localHfState.localImportMsg = '';
+    var impName = (ev.model && (ev.model.displayName || ev.model.filename)) || ev.modelId || 'local model';
+    var modeNote = ev.linkedZeroCopy ? ' (linked zero-copy from internal storage)' : ' (imported)';
+    setLocalStatus('ok', 'Opened ' + impName + modeNote + '.');
+    notifyLocalModelCatalogChanged();
+    if (modalOpen) fetchLocalLlmState(false);
+    return;
+  }
+
+  if (kind === 'local_model_import_cancelled') {
+    localHfState.localImporting = false;
+    localHfState.localImportMsg = '';
+    if (modalOpen) rerenderLocalHf();
+    return;
+  }
+
+  if (kind === 'local_model_import_error') {
+    localHfState.localImporting = false;
+    localHfState.localImportMsg = '';
+    setLocalStatus('err', String(ev.error || ev.message || 'Failed to open local model file.'));
+    if (modalOpen) rerenderLocalHf();
+    return;
+  }
+
   if (kind === 'server_starting') {
     var startModelId = String(ev.modelId || localHfState.startingModelId || '');
     var rtMode = String(ev.runtimeMode || '');
@@ -1039,7 +1262,11 @@ function handleLocalLlmEvent(rawEvent) {
       setLocalStatus('err', String(ev.error || ev.message || 'Failed to delete model.'));
     } else {
       var delLabel = resolveModelDisplayName(localHfState.data, delId) || delId || 'model';
-      setLocalStatus('ok', 'Deleted ' + delLabel + '.');
+      if (ev.preservedExternalFile) {
+        setLocalStatus('ok', 'Removed ' + delLabel + ' from Paragrav (original file in storage preserved).');
+      } else {
+        setLocalStatus('ok', 'Deleted ' + delLabel + '.');
+      }
       notifyLocalModelCatalogChanged();
     }
     if (modalOpen) fetchLocalLlmState(false);
@@ -1114,6 +1341,31 @@ function handleLocalLlmFilesResult(arg1, arg2) {
   if (isLocalModalOpen()) rerenderLocalHf();
 }
 
+function handleLocalLlmScanResult(arg1, arg2) {
+  var reqId = '';
+  var res = null;
+  if (arg2 !== undefined) {
+    reqId = String(arg1 || '');
+    res = parseJsonSafe(arg2);
+  } else {
+    res = parseJsonSafe(arg1);
+    reqId = (res && res.requestId) ? String(res.requestId) : '';
+  }
+  if (!res || typeof res !== 'object') return;
+  if (localHfState.storageScanReqId && reqId && reqId !== localHfState.storageScanReqId) {
+    return;
+  }
+  localHfState.storageScanLoading = false;
+  if (res.ok === false || res.error) {
+    localHfState.storageScanError = String(res.error || 'Storage scan failed.');
+    localHfState.storageScanFiles = [];
+  } else {
+    localHfState.storageScanError = '';
+    localHfState.storageScanFiles = Array.isArray(res.files) ? res.files : [];
+  }
+  if (isLocalModalOpen()) rerenderLocalHf();
+}
+
 function installLocalHfWindowHooks() {
   if (localHfState.hooksInstalled) return;
   localHfState.hooksInstalled = true;
@@ -1140,6 +1392,14 @@ function installLocalHfWindowHooks() {
       try { prevFiles.apply(this, arguments); } catch (_) {}
     }
     handleLocalLlmFilesResult(arg1, arg2);
+  };
+
+  var prevScan = window.__onAgLocalLlmScanResult;
+  window.__onAgLocalLlmScanResult = function (arg1, arg2) {
+    if (typeof prevScan === 'function') {
+      try { prevScan.apply(this, arguments); } catch (_) {}
+    }
+    handleLocalLlmScanResult(arg1, arg2);
   };
 }
 
@@ -1292,6 +1552,60 @@ function selectLocalAccelerator(mode) {
   rerenderLocalHf();
 }
 
+function selectLiteRtAccelerator(mode) {
+  var nextMode = String(mode || 'npu').trim().toLowerCase();
+  if (localHfState.acceleratorSaving || localHfState.serverStarting) return;
+  var curSettings = getSettingsFromState(localHfState.data);
+  if (curSettings.liteRtBackend === nextMode) return;
+  var srvNow = getServerInfo(localHfState.data);
+  var npuInfo = getNpuInfo(localHfState.data);
+  if (localHfState.settingsDraft) {
+    localHfState.settingsDraft.liteRtBackend = nextMode;
+  }
+  localHfState.acceleratorSaving = true;
+  var payload = {
+    liteRtBackend: nextMode,
+    autoRestart: Boolean(srvNow.running && srvNow.engine === 'litert-lm' && srvNow.activeModelId)
+  };
+  var res = callLocalBridge('saveLocalLlmSettings', JSON.stringify(payload));
+  localHfState.acceleratorSaving = false;
+  var parsedRes = parseJsonSafe(res.value);
+  if (!res.available) {
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+  } else if (res.error) {
+    setLocalStatus('err', 'Failed to switch LiteRT accelerator: ' + res.error);
+  } else if (parsedRes && parsedRes.ok === false) {
+    setLocalStatus('err', 'Failed to switch LiteRT accelerator: ' + String(parsedRes.error || 'Unknown error'));
+  } else {
+    if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
+      localHfState.data.settings.liteRtBackend = nextMode;
+    }
+    if (parsedRes && (parsedRes.restarting === true || parsedRes.starting === true)) {
+      var rModelId = String(parsedRes.modelId || srvNow.activeModelId || '');
+      localHfState.serverStarting = true;
+      localHfState.restartRequired = false;
+      localHfState.startingModelId = rModelId;
+      applyServerStatusSnapshot({
+        state: 'starting',
+        running: false,
+        loadedModelId: rModelId,
+        requestedBackend: nextMode,
+        npuActive: false,
+        fallbackReason: ''
+      }, rModelId);
+      setLocalStatus('ok', 'Switching LiteRT-LM to ' + formatBackendLabel(nextMode, npuInfo) + '...');
+      scheduleServerStartWatchdog(rModelId);
+      notifyLocalModelCatalogChanged();
+      rerenderLocalHf();
+      return;
+    }
+    setLocalStatus('ok', 'LiteRT-LM accelerator set to ' + formatBackendLabel(nextMode, npuInfo) + '.');
+    fetchLocalLlmState(false);
+    return;
+  }
+  rerenderLocalHf();
+}
+
 function buildNpuBannerDescriptor(selectedBackend, srv, npuInfo) {
   var reqIsNpu = selectedBackend === 'npu' || srv.requestedBackend === 'npu';
   if (srv.running && srv.npuActive) {
@@ -1336,16 +1650,18 @@ function renderEngineSection(body, data) {
 
   var dev = getDeviceInfo(data);
   var rt = getRuntimeInfo(data);
+  var liteRt = rt.litert || getLiteRtInfo(data);
   var srv = getServerInfo(data);
   var runtimeInstalled = rt.installed;
+  var anyRuntimeInstalled = runtimeInstalled || liteRt.installed;
   var isStarting = localHfState.serverStarting || srv.state === 'starting';
   var serverStatus = isStarting ? 'starting' : srv.state;
 
-  if (runtimeInstalled) {
+  if (anyRuntimeInstalled) {
     var statusLabel = 'Stopped';
     var statusCls = 'muted';
     if (serverStatus === 'running') {
-      statusLabel = 'Running';
+      statusLabel = srv.engine === 'litert-lm' ? 'Running · LiteRT' : 'Running';
       statusCls = 'fit';
     } else if (serverStatus === 'starting') {
       statusLabel = 'Starting...';
@@ -1407,20 +1723,189 @@ function renderEngineSection(body, data) {
     npuLabel.textContent = 'NPU: Not detected';
   }
   npuRow.appendChild(npuLabel);
-  if (npuInfo.nativeSupported) {
+  if (liteRt.npuReady) {
+    npuRow.appendChild(createHfBadge('LiteRT NPU Ready', 'fit'));
+  } else if (npuInfo.nativeSupported) {
     npuRow.appendChild(createHfBadge(npuInfo.deviceId ? ('Native · ' + npuInfo.deviceId) : 'Native Ready', 'fit'));
   } else if (npuInfo.hardwareDetected) {
-    npuRow.appendChild(createHfBadge('Detected', activePrefBackend === 'npu' ? 'accent' : 'muted'));
+    npuRow.appendChild(createHfBadge('Detected', (activePrefBackend === 'npu' || curSettings.liteRtBackend === 'npu') ? 'accent' : 'muted'));
   } else {
     npuRow.appendChild(createHfBadge('Unavailable', 'muted'));
   }
   metrics.appendChild(npuRow);
   card.appendChild(metrics);
 
+  // Active running/starting model bar (works for BOTH LiteRT-LM and llama.cpp even if only one runtime is installed)
+  if (anyRuntimeInstalled && (serverStatus === 'running' || serverStatus === 'starting' || serverStatus === 'error' || srv.activeModelId)) {
+    var topModelId = isStarting
+      ? String(localHfState.startingModelId || srv.activeModelId || '')
+      : srv.activeModelId;
+    var topModelLabel = isStarting
+      ? (resolveModelDisplayName(data, topModelId) || topModelId)
+      : (srv.activeModelName || topModelId);
+    var topCtx = srv.activeContextSize;
+    var activeBar = document.createElement('div');
+    activeBar.className = 'agy-hf-server-meta';
+    var topTxt = document.createElement('span');
+    topTxt.className = 'agy-ai-hint';
+    if (isStarting) {
+      topTxt.textContent = 'Starting: ' + (topModelLabel || 'local model') + '...';
+    } else if (srv.running && topModelId) {
+      var engTag = srv.engine === 'litert-lm' ? ' · LiteRT-LM' : (srv.engine === 'llama.cpp' ? ' · llama.cpp' : '');
+      var topBackendTag = '';
+      if (srv.npuActive) {
+        topBackendTag = ' · NPU (' + (srv.activeDevice || srv.npuName || npuInfo.name || 'NPU') + ')';
+      } else if (srv.loadedBackend) {
+        topBackendTag = ' · ' + srv.loadedBackend.toUpperCase();
+      }
+      topTxt.textContent = 'Active Model: ' + topModelLabel
+        + engTag
+        + (topCtx > 0 ? (' · ctx ' + topCtx) : '')
+        + topBackendTag;
+    } else if (serverStatus === 'error' && srv.lastError) {
+      topTxt.textContent = 'Last Error: ' + srv.lastError;
+    } else if (topModelId) {
+      topTxt.textContent = 'Selected Model: ' + topModelLabel + (topCtx > 0 ? (' · ctx ' + topCtx) : '');
+    } else {
+      topTxt.textContent = 'No model loaded in memory.';
+    }
+    activeBar.appendChild(topTxt);
+
+    if (serverStatus === 'running' || serverStatus === 'starting') {
+      var topStopBtn = document.createElement('button');
+      topStopBtn.type = 'button';
+      topStopBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      topStopBtn.setAttribute('data-agy-hf-stop-server', '1');
+      topStopBtn.disabled = localHfState.serverStopping;
+      topStopBtn.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop Server';
+      topStopBtn.addEventListener('click', function () {
+        if (localHfState.serverStopping) return;
+        var stopRes = callLocalBridge('stopLocalLlmServer');
+        var stopParsed = parseJsonSafe(stopRes.value);
+        if (!stopRes.available) {
+          setLocalStatus('err', 'Native Android bridge unavailable.');
+          rerenderLocalHf();
+        } else if (stopRes.error) {
+          setLocalStatus('err', 'Stop server failed: ' + stopRes.error);
+          rerenderLocalHf();
+        } else if (stopRes.value === false || (stopParsed && stopParsed.ok === false)) {
+          setLocalStatus('err', String((stopParsed && stopParsed.error) || 'Failed to stop local server.'));
+          rerenderLocalHf();
+        } else if (stopParsed && stopParsed.stopping === true) {
+          localHfState.serverStopping = true;
+          localHfState.serverStarting = false;
+          localHfState.startingModelId = '';
+          clearServerStartTimer();
+          setLocalStatus('ok', 'Stopping local server...');
+          rerenderLocalHf();
+        } else {
+          localHfState.serverStopping = false;
+          localHfState.serverStarting = false;
+          localHfState.restartRequired = false;
+          localHfState.startingModelId = '';
+          clearServerStartTimer();
+          applyServerStatusSnapshot({ state: 'stopped', running: false, loadedModelId: '' }, '');
+          setLocalStatus('ok', 'Stopping local server...');
+          notifyLocalModelCatalogChanged();
+          fetchLocalLlmState(false);
+        }
+      });
+      activeBar.appendChild(topStopBtn);
+    }
+    card.appendChild(activeBar);
+  }
+
+  // LiteRT-LM NPU Engine Sub-panel (.litertlm / .litert)
+  var lrPanel = document.createElement('div');
+  lrPanel.className = 'agy-hf-subpanel';
+  lrPanel.setAttribute('data-agy-hf-litert-panel', '1');
+
+  var lrHead = document.createElement('div');
+  lrHead.className = 'agy-hf-card-head';
+  var lrTitle = document.createElement('span');
+  lrTitle.className = 'agy-ai-label';
+  lrTitle.textContent = 'LiteRT-LM Engine (.litertlm / .litert)';
+  lrHead.appendChild(lrTitle);
+  if (liteRt.installed) {
+    lrHead.appendChild(createHfBadge(liteRt.npuReady ? 'NPU Ready' : ('Ready v' + liteRt.version), 'fit'));
+  } else {
+    lrHead.appendChild(createHfBadge('Not Installed', 'tight'));
+  }
+  lrPanel.appendChild(lrHead);
+
+  var lrHint = document.createElement('div');
+  lrHint.className = 'agy-ai-hint';
+  lrHint.textContent = liteRt.statusMessage;
+  lrPanel.appendChild(lrHint);
+
+  if (liteRt.installed) {
+    var lrAccelRow = document.createElement('div');
+    lrAccelRow.className = 'agy-hf-accel-grid-3';
+    lrAccelRow.setAttribute('data-agy-hf-litert-accel', '1');
+    var curLrBackend = String(curSettings.liteRtBackend || 'npu').toLowerCase();
+    var lrChoices = [
+      { value: 'npu', name: 'NPU', sub: liteRt.npuReady ? npuInfo.name : 'Auto Fallback' },
+      { value: 'gpu', name: 'GPU', sub: liteRt.gpuReady ? 'LiteRT GPU' : 'Fallback' },
+      { value: 'cpu', name: 'CPU', sub: 'ARM64' }
+    ];
+    lrChoices.forEach(function (opt) {
+      var isSel = curLrBackend === opt.value;
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+      b.setAttribute('data-agy-hf-litert-mode', opt.value);
+      b.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      b.disabled = localHfState.acceleratorSaving || isStarting;
+      var nSpan = document.createElement('span');
+      nSpan.className = 'agy-hf-accel-name';
+      nSpan.textContent = opt.name;
+      b.appendChild(nSpan);
+      var sSpan = document.createElement('span');
+      sSpan.className = 'agy-hf-accel-sub';
+      sSpan.textContent = opt.sub;
+      b.appendChild(sSpan);
+      b.addEventListener('click', function () {
+        selectLiteRtAccelerator(opt.value);
+      });
+      lrAccelRow.appendChild(b);
+    });
+    lrPanel.appendChild(lrAccelRow);
+  }
+
+  var lrBtnRow = document.createElement('div');
+  lrBtnRow.className = 'agy-ai-row';
+  var lrInstallBtn = document.createElement('button');
+  lrInstallBtn.type = 'button';
+  lrInstallBtn.className = 'agy-ai-btn' + (liteRt.installed ? ' agy-ai-btn-sm' : ' agy-ai-btn-primary');
+  lrInstallBtn.setAttribute('data-agy-hf-install-litert', '1');
+  lrInstallBtn.disabled = liteRt.installing;
+  lrInstallBtn.textContent = liteRt.installing
+    ? 'Installing LiteRT-LM...'
+    : (liteRt.installed ? 'Update / Verify LiteRT-LM' : 'Install LiteRT-LM (NPU)');
+  lrInstallBtn.addEventListener('click', function () {
+    triggerLiteRtInstall();
+  });
+  lrBtnRow.appendChild(lrInstallBtn);
+  lrPanel.appendChild(lrBtnRow);
+
+  if (localHfState.liteRtStatusMsg) {
+    var lrMsg = document.createElement('div');
+    lrMsg.className = 'agy-ai-status ' + (localHfState.liteRtStatusErr ? 'err' : 'ok');
+    lrMsg.textContent = localHfState.liteRtStatusMsg;
+    lrPanel.appendChild(lrMsg);
+  }
+  if (localHfState.liteRtLog) {
+    var lrPre = document.createElement('pre');
+    lrPre.className = 'agy-hf-log';
+    lrPre.textContent = localHfState.liteRtLog;
+    lrPanel.appendChild(lrPre);
+  }
+  card.appendChild(lrPanel);
+
   if (!runtimeInstalled) {
     var installHint = document.createElement('div');
     installHint.className = 'agy-ai-hint';
-    installHint.textContent = 'Install the local llama.cpp runtime engine to run GGUF models offline on-device.';
+    installHint.textContent = 'Install the local llama.cpp runtime engine to run .gguf models offline on-device.';
     card.appendChild(installHint);
 
     var installRow = document.createElement('div');
@@ -1469,82 +1954,7 @@ function renderEngineSection(body, data) {
       card.appendChild(installLogPre);
     }
   } else {
-    var activeModelId = isStarting
-      ? String(localHfState.startingModelId || srv.activeModelId || '')
-      : srv.activeModelId;
-    var activeModelLabel = isStarting
-      ? (resolveModelDisplayName(data, activeModelId) || activeModelId)
-      : (srv.activeModelName || activeModelId);
-    var activeCtx = srv.activeContextSize;
-    var srvInfo = document.createElement('div');
-    srvInfo.className = 'agy-hf-server-meta';
-    var mText = document.createElement('span');
-    mText.className = 'agy-ai-hint';
-    if (isStarting) {
-      mText.textContent = 'Starting: ' + (activeModelLabel || 'local model') + '...';
-    } else if (srv.running && activeModelId) {
-      var activeBackendTag = '';
-      if (srv.npuActive) {
-        activeBackendTag = ' · NPU (' + (srv.activeDevice || srv.npuName || npuInfo.name || 'NPU') + ')';
-      } else if (srv.loadedBackend) {
-        activeBackendTag = ' · ' + srv.loadedBackend.toUpperCase();
-      }
-      mText.textContent = 'Active Model: ' + activeModelLabel
-        + (activeCtx > 0 ? (' · n_ctx ' + activeCtx) : '')
-        + activeBackendTag;
-    } else if (serverStatus === 'error' && srv.lastError) {
-      mText.textContent = 'Last Error: ' + srv.lastError;
-    } else if (activeModelId) {
-      mText.textContent = 'Active Model: ' + activeModelLabel + (activeCtx > 0 ? (' · n_ctx ' + activeCtx) : '');
-    } else {
-      mText.textContent = 'No model loaded in memory.';
-    }
-    srvInfo.appendChild(mText);
-
-    if (serverStatus === 'running' || serverStatus === 'starting') {
-      var stopBtn = document.createElement('button');
-      stopBtn.type = 'button';
-      stopBtn.className = 'agy-ai-btn agy-ai-btn-sm';
-      stopBtn.setAttribute('data-agy-hf-stop-server', '1');
-      stopBtn.disabled = localHfState.serverStopping;
-      stopBtn.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop Server';
-      stopBtn.addEventListener('click', function () {
-        if (localHfState.serverStopping) return;
-        var stopRes = callLocalBridge('stopLocalLlmServer');
-        var stopParsed = parseJsonSafe(stopRes.value);
-        if (!stopRes.available) {
-          setLocalStatus('err', 'Native Android bridge unavailable.');
-          rerenderLocalHf();
-        } else if (stopRes.error) {
-          setLocalStatus('err', 'Stop server failed: ' + stopRes.error);
-          rerenderLocalHf();
-        } else if (stopRes.value === false || (stopParsed && stopParsed.ok === false)) {
-          setLocalStatus('err', String((stopParsed && stopParsed.error) || 'Failed to stop local server.'));
-          rerenderLocalHf();
-        } else if (stopParsed && stopParsed.stopping === true) {
-          localHfState.serverStopping = true;
-          localHfState.serverStarting = false;
-          localHfState.startingModelId = '';
-          clearServerStartTimer();
-          setLocalStatus('ok', 'Stopping local server...');
-          rerenderLocalHf();
-        } else {
-          localHfState.serverStopping = false;
-          localHfState.serverStarting = false;
-          localHfState.restartRequired = false;
-          localHfState.startingModelId = '';
-          clearServerStartTimer();
-          applyServerStatusSnapshot({ state: 'stopped', running: false, loadedModelId: '' }, '');
-          setLocalStatus('ok', 'Stopping local server...');
-          notifyLocalModelCatalogChanged();
-          fetchLocalLlmState(false);
-        }
-      });
-      srvInfo.appendChild(stopBtn);
-    }
-    card.appendChild(srvInfo);
-
-    // Quick Compute Accelerator selector (CPU / Vulkan / OpenCL / NPU)
+    // Quick Compute Accelerator selector for llama.cpp (CPU / Vulkan / OpenCL / NPU)
     var accelBlock = document.createElement('div');
     accelBlock.className = 'agy-hf-accel-block';
     accelBlock.setAttribute('data-agy-hf-accel-selector', '1');
@@ -1553,7 +1963,7 @@ function renderEngineSection(body, data) {
     accelHead.className = 'agy-hf-accel-head';
     var accelLabel = document.createElement('span');
     accelLabel.className = 'agy-ai-hint';
-    accelLabel.textContent = 'Compute Accelerator';
+    accelLabel.textContent = 'llama.cpp Accelerator (.gguf)';
     accelHead.appendChild(accelLabel);
 
     if (srv.running) {
@@ -1692,6 +2102,29 @@ function renderEngineSection(body, data) {
     }
   }
 
+  if (!runtimeInstalled && liteRt.installed) {
+    var lrRecentLog = (data && data.recentLog)
+      ? String(data.recentLog)
+      : (data && data.server && data.server.recentLog ? String(data.server.recentLog) : '');
+    if (lrRecentLog.trim()) {
+      var lrLogToggle = document.createElement('button');
+      lrLogToggle.type = 'button';
+      lrLogToggle.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-collapse-btn';
+      lrLogToggle.textContent = localHfState.serverLogOpen ? 'Hide Server Log' : 'Show Server Log';
+      lrLogToggle.addEventListener('click', function () {
+        localHfState.serverLogOpen = !localHfState.serverLogOpen;
+        rerenderLocalHf();
+      });
+      card.appendChild(lrLogToggle);
+      if (localHfState.serverLogOpen) {
+        var lrLogPre = document.createElement('pre');
+        lrLogPre.className = 'agy-hf-log';
+        lrLogPre.textContent = lrRecentLog;
+        card.appendChild(lrLogPre);
+      }
+    }
+  }
+
   body.appendChild(card);
 }
 
@@ -1703,11 +2136,135 @@ function renderDownloadedSection(body, data) {
   head.className = 'agy-hf-card-head';
   var title = document.createElement('div');
   title.className = 'agy-ai-label';
-  title.textContent = 'Downloaded Models & Active Downloads';
+  title.textContent = 'Local Models & Storage';
   head.appendChild(title);
   card.appendChild(head);
 
+  // Open existing .litertlm / .litert / .gguf models directly from internal storage
+  var storageActions = document.createElement('div');
+  storageActions.className = 'agy-hf-storage-actions';
+
+  var openFileBtn = document.createElement('button');
+  openFileBtn.type = 'button';
+  openFileBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+  openFileBtn.setAttribute('data-agy-hf-open-storage', '1');
+  openFileBtn.disabled = localHfState.localImporting;
+  openFileBtn.textContent = localHfState.localImporting ? 'Opening...' : 'Open From Storage';
+  openFileBtn.title = 'Open an existing .litertlm, .litert, or .gguf file from internal storage (zero-copy when readable)';
+  openFileBtn.addEventListener('click', triggerOpenLocalModelPicker);
+  storageActions.appendChild(openFileBtn);
+
+  var scanBtn = document.createElement('button');
+  scanBtn.type = 'button';
+  scanBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+  scanBtn.setAttribute('data-agy-hf-scan-storage', '1');
+  scanBtn.disabled = localHfState.storageScanLoading;
+  scanBtn.textContent = localHfState.storageScanLoading
+    ? 'Scanning...'
+    : (localHfState.storageScanOpen ? 'Rescan Storage' : 'Scan Storage');
+  scanBtn.title = 'Scan /storage/emulated/0 (Download, Documents, Models, LLM, AI) for local model files';
+  scanBtn.addEventListener('click', triggerScanExternalStorage);
+  storageActions.appendChild(scanBtn);
+
+  if (localHfState.storageScanOpen) {
+    var hideScanBtn = document.createElement('button');
+    hideScanBtn.type = 'button';
+    hideScanBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    hideScanBtn.textContent = 'Hide Scan';
+    hideScanBtn.addEventListener('click', function () {
+      localHfState.storageScanOpen = false;
+      rerenderLocalHf();
+    });
+    storageActions.appendChild(hideScanBtn);
+  }
+  card.appendChild(storageActions);
+
+  if (localHfState.localImportMsg) {
+    var impBanner = document.createElement('div');
+    impBanner.className = 'agy-ai-status ok';
+    impBanner.textContent = localHfState.localImportMsg;
+    card.appendChild(impBanner);
+  }
+
   var dev = getDeviceInfo(data);
+  if (localHfState.storageScanOpen) {
+    var scanWrap = document.createElement('div');
+    scanWrap.className = 'agy-hf-subpanel';
+    scanWrap.setAttribute('data-agy-hf-scan-results', '1');
+    if (localHfState.storageScanLoading) {
+      var scanLoad = document.createElement('div');
+      scanLoad.className = 'agy-ai-hint';
+      scanLoad.textContent = 'Scanning internal storage for .litertlm, .litert, and .gguf files...';
+      scanWrap.appendChild(scanLoad);
+    } else if (localHfState.storageScanError) {
+      var scanErr = document.createElement('div');
+      scanErr.className = 'agy-ai-status err';
+      scanErr.textContent = localHfState.storageScanError;
+      scanWrap.appendChild(scanErr);
+    } else {
+      var scanFiles = Array.isArray(localHfState.storageScanFiles) ? localHfState.storageScanFiles : [];
+      if (scanFiles.length === 0) {
+        var scanEmpty = document.createElement('div');
+        scanEmpty.className = 'agy-ai-hint';
+        scanEmpty.textContent = 'No .litertlm, .litert, or .gguf files found in common storage folders. Use Open From Storage to pick any folder.';
+        scanWrap.appendChild(scanEmpty);
+      } else {
+        var scanSummary = document.createElement('div');
+        scanSummary.className = 'agy-ai-hint';
+        scanSummary.textContent = 'Found ' + scanFiles.length + ' model file' + (scanFiles.length === 1 ? '' : 's') + ' in internal storage (zero-copy link, originals untouched):';
+        scanWrap.appendChild(scanSummary);
+
+        scanFiles.forEach(function (sf) {
+          if (!sf || !sf.path) return;
+          var sRow = document.createElement('div');
+          sRow.className = 'agy-hf-file-row';
+
+          var sInfo = document.createElement('div');
+          sInfo.className = 'agy-hf-file-info';
+          var sName = document.createElement('div');
+          sName.className = 'agy-hf-file-name';
+          sName.textContent = String(sf.filename || sf.displayName || sf.path);
+          sInfo.appendChild(sName);
+
+          var sPathHint = document.createElement('div');
+          sPathHint.className = 'agy-hf-path-hint';
+          sPathHint.textContent = String(sf.path);
+          sInfo.appendChild(sPathHint);
+
+          var sPills = document.createElement('div');
+          sPills.className = 'agy-hf-pills';
+          var sFmt = resolveModelFormatId(sf);
+          sPills.appendChild(createHfBadge(
+            sFmt === 'litertlm' ? 'LiteRT-LM' : (sFmt === 'litert' ? 'LiteRT' : 'GGUF'),
+            isLiteRtModelFormat(sFmt) ? 'accent' : 'muted'
+          ));
+          if (sf.targetLabel && sf.targetLabel !== 'CPU / GPU') {
+            sPills.appendChild(createHfBadge(String(sf.targetLabel), 'fit'));
+          }
+          if (sf.sizeMb > 0) {
+            sPills.appendChild(createHfBadge(formatMb(sf.sizeMb, false), 'muted'));
+          }
+          var sCompat = normalizeCompatibility(sf.compatibility, sf.sizeMb, dev.totalRamMb, dev.availRamMb);
+          sPills.appendChild(createHfBadge(sCompat.label, sCompat.cls));
+          sInfo.appendChild(sPills);
+          sRow.appendChild(sInfo);
+
+          var addBtn = document.createElement('button');
+          addBtn.type = 'button';
+          addBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (sf.alreadyAdded ? '' : ' agy-ai-btn-primary');
+          addBtn.setAttribute('data-agy-hf-import-path', String(sf.path));
+          addBtn.disabled = Boolean(sf.alreadyAdded || localHfState.importingPaths[sf.path]);
+          addBtn.textContent = sf.alreadyAdded ? 'Added' : (localHfState.importingPaths[sf.path] ? 'Adding...' : 'Add');
+          addBtn.addEventListener('click', function () {
+            triggerImportExternalPath(sf.path, sf.displayName || sf.filename);
+          });
+          sRow.appendChild(addBtn);
+          scanWrap.appendChild(sRow);
+        });
+      }
+    }
+    card.appendChild(scanWrap);
+  }
   var dlKeys = Object.keys(localHfState.activeDownloads);
   if (dlKeys.length > 0) {
     dlKeys.forEach(function (modelId) {
@@ -1775,7 +2332,7 @@ function renderDownloadedSection(body, data) {
   if (downloaded.length === 0 && dlKeys.length === 0) {
     var empty = document.createElement('div');
     empty.className = 'agy-ai-hint';
-    empty.textContent = 'No models downloaded yet. Pick a curated model or search Hugging Face below.';
+    empty.textContent = 'No models added yet. Open a .litertlm / .litert / .gguf file from storage, or download from Hugging Face below.';
     card.appendChild(empty);
   } else {
     downloaded.forEach(function (m) {
@@ -1886,6 +2443,10 @@ function renderDownloadedSection(body, data) {
       });
       actions.appendChild(startBtn);
 
+      var modelFormat = resolveModelFormatId(m);
+      var modelIsLiteRt = isLiteRtModelFormat(modelFormat);
+      var modelIsExternal = isExternalLinkedModel(m);
+
       if (isLoaded && !isStarting) {
         var reloadBtn = document.createElement('button');
         reloadBtn.type = 'button';
@@ -1893,12 +2454,14 @@ function renderDownloadedSection(body, data) {
         reloadBtn.setAttribute('data-agy-hf-reload-model', id);
         reloadBtn.disabled = localHfState.serverStopping;
         reloadBtn.textContent = 'Reload';
-        reloadBtn.title = 'Restart llama-server with current Local Engine Settings';
+        reloadBtn.title = modelIsLiteRt
+          ? 'Reload LiteRT-LM model with current accelerator and context settings'
+          : 'Restart llama-server with current Local Engine Settings';
         reloadBtn.addEventListener('click', function () {
           var curSet = getSettingsFromState(localHfState.data);
           triggerStartModel({
             isReload: true,
-            runtimeMode: curSet.backend,
+            runtimeMode: modelIsLiteRt ? curSet.liteRtBackend : curSet.backend,
             ctxOverride: curSet.contextSize
           });
         });
@@ -1910,7 +2473,12 @@ function renderDownloadedSection(body, data) {
       delBtn.className = 'agy-ai-btn agy-ai-btn-sm';
       delBtn.setAttribute('data-agy-hf-delete-model', id);
       delBtn.disabled = Boolean(localHfState.deletingModels[id]);
-      delBtn.textContent = localHfState.deletingModels[id] ? 'Deleting...' : 'Delete';
+      if (modelIsExternal) {
+        delBtn.textContent = localHfState.deletingModels[id] ? 'Removing...' : 'Remove';
+        delBtn.title = 'Remove from Paragrav list (keeps original file in internal storage)';
+      } else {
+        delBtn.textContent = localHfState.deletingModels[id] ? 'Deleting...' : 'Delete';
+      }
       delBtn.addEventListener('click', function () {
         if (localHfState.deletingModels[id]) return;
         localHfState.deletingModels[id] = true;
@@ -1922,14 +2490,14 @@ function renderDownloadedSection(body, data) {
           rerenderLocalHf();
         } else if (r.error) {
           delete localHfState.deletingModels[id];
-          setLocalStatus('err', 'Failed to delete model: ' + r.error);
+          setLocalStatus('err', 'Failed to remove model: ' + r.error);
           rerenderLocalHf();
         } else if (r.value === false || (delParsed && delParsed.ok === false)) {
           delete localHfState.deletingModels[id];
-          setLocalStatus('err', String((delParsed && delParsed.error) || ('Failed to delete ' + (m.displayName || id) + '.')));
+          setLocalStatus('err', String((delParsed && delParsed.error) || ('Failed to remove ' + (m.displayName || id) + '.')));
           rerenderLocalHf();
         } else if (delParsed && delParsed.deleting === true) {
-          setLocalStatus('ok', 'Deleting ' + (m.displayName || id) + '...');
+          setLocalStatus('ok', (modelIsExternal ? 'Removing ' : 'Deleting ') + (m.displayName || id) + '...');
           rerenderLocalHf();
         } else {
           delete localHfState.deletingModels[id];
@@ -1938,7 +2506,12 @@ function renderDownloadedSection(body, data) {
             localHfState.startingModelId = '';
             clearServerStartTimer();
           }
-          setLocalStatus('ok', 'Deleted ' + (m.displayName || id) + '.');
+          setLocalStatus(
+            'ok',
+            modelIsExternal
+              ? ('Removed ' + (m.displayName || id) + ' from Paragrav (original file preserved).')
+              : ('Deleted ' + (m.displayName || id) + '.')
+          );
           notifyLocalModelCatalogChanged();
           fetchLocalLlmState(false);
         }
@@ -1950,13 +2523,32 @@ function renderDownloadedSection(body, data) {
 
       var pills = document.createElement('div');
       pills.className = 'agy-hf-pills';
+      pills.appendChild(createHfBadge(
+        modelFormat === 'litertlm' ? 'LiteRT-LM' : (modelFormat === 'litert' ? 'LiteRT' : 'GGUF'),
+        modelIsLiteRt ? 'accent' : 'muted'
+      ));
+      if (modelIsExternal) {
+        pills.appendChild(createHfBadge('Internal Storage', 'fit'));
+      } else if (String(m.source || '') === 'imported_copy') {
+        pills.appendChild(createHfBadge('Imported', 'muted'));
+      }
+      if (m.targetLabel && m.targetLabel !== 'CPU / GPU') {
+        pills.appendChild(createHfBadge(String(m.targetLabel), 'accent'));
+      }
       var quant = m.quant || m.quantization || '';
-      if (quant) pills.appendChild(createHfBadge(String(quant), 'accent'));
+      if (quant) pills.appendChild(createHfBadge(String(quant), 'muted'));
       var szMb = m.sizeMb !== undefined ? Number(m.sizeMb) : (Number(m.sizeBytes || 0) / (1024 * 1024));
       if (szMb > 0) pills.appendChild(createHfBadge(formatMb(szMb, false), 'muted'));
       var compat = normalizeCompatibility(m.compatibility, szMb, dev.totalRamMb, dev.availRamMb);
       pills.appendChild(createHfBadge(compat.label, compat.cls));
       item.appendChild(pills);
+
+      if (modelIsExternal && (m.externalPath || m.filePath)) {
+        var pathEl = document.createElement('div');
+        pathEl.className = 'agy-hf-path-hint';
+        pathEl.textContent = String(m.externalPath || m.filePath);
+        item.appendChild(pathEl);
+      }
 
       card.appendChild(item);
     });
@@ -2022,6 +2614,33 @@ function renderGallerySection(body, data) {
   title.textContent = 'Hugging Face Model Gallery';
   card.appendChild(title);
 
+  // Format filter chips (All | LiteRT / NPU | GGUF)
+  var filterRow = document.createElement('div');
+  filterRow.className = 'agy-hf-filter-row';
+  filterRow.setAttribute('data-agy-hf-format-filters', '1');
+  [
+    { id: 'all', label: 'All' },
+    { id: 'litert', label: 'LiteRT / NPU' },
+    { id: 'gguf', label: 'GGUF' }
+  ].forEach(function (flt) {
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'agy-hf-filter-chip' + (localHfState.galleryFormatFilter === flt.id ? ' active' : '');
+    chip.setAttribute('data-agy-hf-format-filter', flt.id);
+    chip.textContent = flt.label;
+    chip.addEventListener('click', function () {
+      if (localHfState.galleryFormatFilter === flt.id) return;
+      localHfState.galleryFormatFilter = flt.id;
+      if (localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
+        runSearch();
+      } else {
+        rerenderLocalHf();
+      }
+    });
+    filterRow.appendChild(chip);
+  });
+  card.appendChild(filterRow);
+
   var searchRow = document.createElement('div');
   searchRow.className = 'agy-ai-row';
   searchRow.style.flexWrap = 'nowrap';
@@ -2029,7 +2648,7 @@ function renderGallerySection(body, data) {
   searchInput.type = 'text';
   searchInput.className = 'agy-ai-input';
   searchInput.setAttribute('data-agy-hf-search', '1');
-  searchInput.placeholder = 'Search Hugging Face GGUF...';
+  searchInput.placeholder = 'Search Hugging Face (.litertlm, .litert, .gguf)...';
   searchInput.value = localHfState.searchQuery;
   searchInput.addEventListener('input', function (ev) {
     localHfState.searchQuery = String(ev.target.value || '');
@@ -2054,7 +2673,10 @@ function renderGallerySection(body, data) {
     localHfState.searchRequestId = reqId;
     localHfState.searchLoading = true;
     localHfState.searchError = '';
-    var call = callLocalBridge('searchHuggingFaceModels', reqId, q);
+    var android = getAndroidBridge();
+    var call = (android && typeof android.searchHuggingFaceModelsWithFormat === 'function')
+      ? callLocalBridge('searchHuggingFaceModelsWithFormat', reqId, q, localHfState.galleryFormatFilter || 'all')
+      : callLocalBridge('searchHuggingFaceModels', reqId, q);
     if (!call.available) {
       localHfState.searchLoading = false;
       localHfState.searchError = 'Native Android bridge unavailable.';
@@ -2094,11 +2716,118 @@ function renderGallerySection(body, data) {
   var list = document.createElement('div');
   list.className = 'agy-hf-list';
 
+  function renderExpandedRepoFiles(parentCard, repoId) {
+    var filesWrap = document.createElement('div');
+    filesWrap.className = 'agy-hf-files-wrap';
+    if (localHfState.repoFilesLoading[repoId]) {
+      var loadingEl = document.createElement('div');
+      loadingEl.className = 'agy-ai-hint';
+      loadingEl.textContent = 'Loading model files (.litertlm, .litert, .gguf)...';
+      filesWrap.appendChild(loadingEl);
+    } else if (localHfState.repoFilesError[repoId]) {
+      var fErrEl = document.createElement('div');
+      fErrEl.className = 'agy-ai-status err';
+      fErrEl.textContent = localHfState.repoFilesError[repoId];
+      filesWrap.appendChild(fErrEl);
+    } else {
+      var files = localHfState.repoFilesById[repoId] || [];
+      if (files.length === 0) {
+        var emptyFiles = document.createElement('div');
+        emptyFiles.className = 'agy-ai-hint';
+        emptyFiles.textContent = 'No .litertlm, .litert, or .gguf files found in this repository.';
+        filesWrap.appendChild(emptyFiles);
+      } else {
+        files.forEach(function (f) {
+          if (!f) return;
+          var fname = String(f.filename || f.name || '');
+          if (!fname) return;
+          var fRow = document.createElement('div');
+          fRow.className = 'agy-hf-file-row';
+
+          var fInfo = document.createElement('div');
+          fInfo.className = 'agy-hf-file-info';
+          var fNameEl = document.createElement('div');
+          fNameEl.className = 'agy-hf-file-name';
+          fNameEl.textContent = fname;
+          fInfo.appendChild(fNameEl);
+
+          var fPills = document.createElement('div');
+          fPills.className = 'agy-hf-pills';
+          var fFmt = resolveModelFormatId(f);
+          fPills.appendChild(createHfBadge(
+            fFmt === 'litertlm' ? 'LiteRT-LM' : (fFmt === 'litert' ? 'LiteRT' : 'GGUF'),
+            isLiteRtModelFormat(fFmt) ? 'accent' : 'muted'
+          ));
+          if (f.androidCompatible === false) {
+            fPills.appendChild(createHfBadge('Non-Android', 'too-large'));
+          } else if (f.targetLabel && f.targetLabel !== 'CPU / GPU') {
+            fPills.appendChild(createHfBadge(String(f.targetLabel), 'fit'));
+          }
+          var fQuant = f.quant || f.quantization || '';
+          if (fQuant) fPills.appendChild(createHfBadge(String(fQuant), 'muted'));
+          var fMb = f.sizeMb !== undefined ? Number(f.sizeMb) : (Number(f.sizeBytes || 0) / (1024 * 1024));
+          if (fMb > 0) fPills.appendChild(createHfBadge(formatMb(fMb, false), 'muted'));
+          var fCompat = normalizeCompatibility(f.compatibility, fMb, dev.totalRamMb, dev.availRamMb);
+          fPills.appendChild(createHfBadge(fCompat.label, fCompat.cls));
+          fInfo.appendChild(fPills);
+          fRow.appendChild(fInfo);
+
+          var dlDone = isModelDownloaded(data, repoId, fname);
+          var dlActive = !dlDone && isModelDownloading(repoId, fname);
+          var fBtn = document.createElement('button');
+          fBtn.type = 'button';
+          fBtn.className = 'agy-ai-btn agy-ai-btn-sm' + ((dlDone || dlActive) ? '' : ' agy-ai-btn-primary');
+          fBtn.setAttribute('data-agy-hf-download-file', repoId + '/' + fname);
+          fBtn.disabled = dlDone || dlActive;
+          fBtn.textContent = dlDone ? 'Downloaded' : (dlActive ? 'Downloading...' : 'Download');
+          fBtn.addEventListener('click', function () {
+            triggerDownload({
+              repoId: repoId,
+              filename: fname,
+              format: fFmt,
+              displayName: repoId.split('/').pop() + (fQuant ? (' ' + fQuant) : ''),
+              sizeBytes: Number(f.sizeBytes || 0),
+              sizeMb: fMb,
+              quantization: fQuant,
+              thinking: Boolean(f.thinking),
+              vision: Boolean(f.vision)
+            });
+          });
+          fRow.appendChild(fBtn);
+          filesWrap.appendChild(fRow);
+        });
+      }
+    }
+    parentCard.appendChild(filesWrap);
+  }
+
+  function toggleInspectRepoFiles(repoId) {
+    if (localHfState.expandedRepoId === repoId) {
+      localHfState.expandedRepoId = '';
+      rerenderLocalHf();
+      return;
+    }
+    localHfState.expandedRepoId = repoId;
+    localHfState.repoFilesLoading[repoId] = true;
+    localHfState.repoFilesError[repoId] = '';
+    var fReqId = nextLocalReqId('files');
+    localHfState.repoFilesReqIds[repoId] = fReqId;
+    var call = callLocalBridge('listHuggingFaceRepoFiles', fReqId, repoId);
+    if (!call.available) {
+      localHfState.repoFilesLoading[repoId] = false;
+      localHfState.repoFilesError[repoId] = 'Native Android bridge unavailable.';
+    } else if (call.error) {
+      localHfState.repoFilesLoading[repoId] = false;
+      localHfState.repoFilesError[repoId] = 'Error: ' + call.error;
+    }
+    rerenderLocalHf();
+  }
+
   if (localHfState.searchResults !== null) {
     if (localHfState.searchResults.length === 0 && !localHfState.searchLoading) {
       var noRes = document.createElement('div');
       noRes.className = 'agy-ai-hint';
-      noRes.textContent = 'No matching GGUF repositories found.';
+      noRes.textContent = 'No matching repositories found (.litertlm, .litert, .gguf).';
       list.appendChild(noRes);
     } else {
       localHfState.searchResults.forEach(function (repo) {
@@ -2121,33 +2850,21 @@ function renderGallerySection(body, data) {
         inspectBtn.type = 'button';
         inspectBtn.className = 'agy-ai-btn agy-ai-btn-sm';
         inspectBtn.setAttribute('data-agy-hf-inspect-repo', repoId);
-        inspectBtn.textContent = isExpanded ? 'Hide Files' : 'Choose Quantization';
+        inspectBtn.textContent = isExpanded ? 'Hide Files' : 'Choose Files';
         inspectBtn.addEventListener('click', function () {
-          if (localHfState.expandedRepoId === repoId) {
-            localHfState.expandedRepoId = '';
-            rerenderLocalHf();
-            return;
-          }
-          localHfState.expandedRepoId = repoId;
-          localHfState.repoFilesLoading[repoId] = true;
-          localHfState.repoFilesError[repoId] = '';
-          var fReqId = nextLocalReqId('files');
-          localHfState.repoFilesReqIds[repoId] = fReqId;
-          var call = callLocalBridge('listHuggingFaceRepoFiles', fReqId, repoId);
-          if (!call.available) {
-            localHfState.repoFilesLoading[repoId] = false;
-            localHfState.repoFilesError[repoId] = 'Native Android bridge unavailable.';
-          } else if (call.error) {
-            localHfState.repoFilesLoading[repoId] = false;
-            localHfState.repoFilesError[repoId] = 'Error: ' + call.error;
-          }
-          rerenderLocalHf();
+          toggleInspectRepoFiles(repoId);
         });
         rHead.appendChild(inspectBtn);
         repoCard.appendChild(rHead);
 
         var rPills = document.createElement('div');
         rPills.className = 'agy-hf-pills';
+        if (repo.npuReady || (Array.isArray(repo.formats) && repo.formats.indexOf('litertlm') !== -1)) {
+          rPills.appendChild(createHfBadge('LiteRT NPU', 'accent'));
+        }
+        if (Array.isArray(repo.formats) && repo.formats.indexOf('gguf') !== -1) {
+          rPills.appendChild(createHfBadge('GGUF', 'muted'));
+        }
         rPills.appendChild(createHfBadge(formatCount(repo.downloads) + ' downloads', 'muted'));
         rPills.appendChild(createHfBadge(formatCount(repo.likes) + ' likes', 'muted'));
         if (repo.gated) {
@@ -2156,94 +2873,34 @@ function renderGallerySection(body, data) {
         repoCard.appendChild(rPills);
 
         if (isExpanded) {
-          var filesWrap = document.createElement('div');
-          filesWrap.className = 'agy-hf-files-wrap';
-          if (localHfState.repoFilesLoading[repoId]) {
-            var loadingEl = document.createElement('div');
-            loadingEl.className = 'agy-ai-hint';
-            loadingEl.textContent = 'Loading GGUF files...';
-            filesWrap.appendChild(loadingEl);
-          } else if (localHfState.repoFilesError[repoId]) {
-            var fErrEl = document.createElement('div');
-            fErrEl.className = 'agy-ai-status err';
-            fErrEl.textContent = localHfState.repoFilesError[repoId];
-            filesWrap.appendChild(fErrEl);
-          } else {
-            var files = localHfState.repoFilesById[repoId] || [];
-            if (files.length === 0) {
-              var emptyFiles = document.createElement('div');
-              emptyFiles.className = 'agy-ai-hint';
-              emptyFiles.textContent = 'No .gguf files found in this repository.';
-              filesWrap.appendChild(emptyFiles);
-            } else {
-              files.forEach(function (f) {
-                if (!f) return;
-                var fname = String(f.filename || f.name || '');
-                if (!fname) return;
-                var fRow = document.createElement('div');
-                fRow.className = 'agy-hf-file-row';
-
-                var fInfo = document.createElement('div');
-                fInfo.className = 'agy-hf-file-info';
-                var fNameEl = document.createElement('div');
-                fNameEl.className = 'agy-hf-file-name';
-                fNameEl.textContent = fname;
-                fInfo.appendChild(fNameEl);
-
-                var fPills = document.createElement('div');
-                fPills.className = 'agy-hf-pills';
-                var fQuant = f.quant || f.quantization || '';
-                if (fQuant) fPills.appendChild(createHfBadge(String(fQuant), 'accent'));
-                var fMb = f.sizeMb !== undefined ? Number(f.sizeMb) : (Number(f.sizeBytes || 0) / (1024 * 1024));
-                if (fMb > 0) fPills.appendChild(createHfBadge(formatMb(fMb, false), 'muted'));
-                var fCompat = normalizeCompatibility(f.compatibility, fMb, dev.totalRamMb, dev.availRamMb);
-                fPills.appendChild(createHfBadge(fCompat.label, fCompat.cls));
-                fInfo.appendChild(fPills);
-                fRow.appendChild(fInfo);
-
-                var dlDone = isModelDownloaded(data, repoId, fname);
-                var dlActive = !dlDone && isModelDownloading(repoId, fname);
-                var fBtn = document.createElement('button');
-                fBtn.type = 'button';
-                fBtn.className = 'agy-ai-btn agy-ai-btn-sm' + ((dlDone || dlActive) ? '' : ' agy-ai-btn-primary');
-                fBtn.setAttribute('data-agy-hf-download-file', repoId + '/' + fname);
-                fBtn.disabled = dlDone || dlActive;
-                fBtn.textContent = dlDone ? 'Downloaded' : (dlActive ? 'Downloading...' : 'Download');
-                fBtn.addEventListener('click', function () {
-                  triggerDownload({
-                    repoId: repoId,
-                    filename: fname,
-                    displayName: repoId.split('/').pop() + (fQuant ? (' ' + fQuant) : ''),
-                    sizeBytes: Number(f.sizeBytes || 0),
-                    sizeMb: fMb,
-                    quantization: fQuant,
-                    thinking: Boolean(f.thinking),
-                    vision: Boolean(f.vision)
-                  });
-                });
-                fRow.appendChild(fBtn);
-                filesWrap.appendChild(fRow);
-              });
-            }
-          }
-          repoCard.appendChild(filesWrap);
+          renderExpandedRepoFiles(repoCard, repoId);
         }
 
         list.appendChild(repoCard);
       });
     }
   } else {
-    var curated = getCuratedModels(data);
+    var curatedAll = getCuratedModels(data);
+    var activeFilter = localHfState.galleryFormatFilter || 'all';
+    var curated = curatedAll.filter(function (c) {
+      if (!c) return false;
+      var cFmt = resolveModelFormatId(c);
+      if (activeFilter === 'litert') return isLiteRtModelFormat(cFmt);
+      if (activeFilter === 'gguf') return cFmt === 'gguf';
+      return true;
+    });
     if (curated.length === 0) {
       var noCur = document.createElement('div');
       noCur.className = 'agy-ai-hint';
-      noCur.textContent = 'No curated models available.';
+      noCur.textContent = 'No curated models match this filter.';
       list.appendChild(noCur);
     } else {
       curated.forEach(function (c) {
         if (!c) return;
         var repoId = String(c.repoId || '');
         var filename = String(c.filename || '');
+        var cFmt = resolveModelFormatId(c);
+        var cIsLiteRt = isLiteRtModelFormat(cFmt);
         var cCard = document.createElement('div');
         cCard.className = 'agy-hf-item-card';
         cCard.setAttribute('data-agy-hf-curated', repoId);
@@ -2254,6 +2911,21 @@ function renderGallerySection(body, data) {
         cTitle.className = 'agy-hf-item-title';
         cTitle.textContent = String(c.displayName || c.name || repoId);
         cHead.appendChild(cTitle);
+
+        var cActions = document.createElement('div');
+        cActions.className = 'agy-hf-item-actions';
+
+        var isCurExpanded = localHfState.expandedRepoId === repoId;
+        var filesBtn = document.createElement('button');
+        filesBtn.type = 'button';
+        filesBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        filesBtn.setAttribute('data-agy-hf-inspect-repo', repoId);
+        filesBtn.textContent = isCurExpanded ? 'Hide' : 'Files';
+        filesBtn.title = 'Browse all variants (NPU SoC builds / quantizations) in ' + repoId;
+        filesBtn.addEventListener('click', function () {
+          toggleInspectRepoFiles(repoId);
+        });
+        cActions.appendChild(filesBtn);
 
         var downloaded = Boolean(c.downloaded) || isModelDownloaded(data, repoId, filename);
         var downloading = !downloaded && isModelDownloading(repoId, filename);
@@ -2267,19 +2939,26 @@ function renderGallerySection(body, data) {
           triggerDownload({
             repoId: repoId,
             filename: filename,
+            format: cFmt,
             displayName: c.displayName || c.name || repoId,
             sizeBytes: Number(c.sizeBytes || 0),
             sizeMb: Number(c.sizeMb || 0),
-            quantization: c.quant || c.quantization || 'Q4_K_M',
+            quantization: c.quant || c.quantization || (cIsLiteRt ? 'INT4' : 'Q4_K_M'),
             thinking: Boolean(c.thinking),
             vision: Boolean(c.vision)
           });
         });
-        cHead.appendChild(cBtn);
+        cActions.appendChild(cBtn);
+        cHead.appendChild(cActions);
         cCard.appendChild(cHead);
 
         var cPills = document.createElement('div');
         cPills.className = 'agy-hf-pills';
+        cPills.appendChild(createHfBadge(
+          cFmt === 'litertlm' ? 'LiteRT-LM' : (cFmt === 'litert' ? 'LiteRT' : 'GGUF'),
+          cIsLiteRt ? 'accent' : 'muted'
+        ));
+        if (c.npuReady) cPills.appendChild(createHfBadge('NPU Ready', 'fit'));
         if (c.recommended) cPills.appendChild(createHfBadge('Recommended', 'accent'));
         var cQuant = c.quant || c.quantization || '';
         if (cQuant) cPills.appendChild(createHfBadge(String(cQuant), 'muted'));
@@ -2288,6 +2967,10 @@ function renderGallerySection(body, data) {
         var cCompat = normalizeCompatibility(c.compatibility, cMb, dev.totalRamMb, dev.availRamMb);
         cPills.appendChild(createHfBadge(cCompat.label, cCompat.cls));
         cCard.appendChild(cPills);
+
+        if (isCurExpanded) {
+          renderExpandedRepoFiles(cCard, repoId);
+        }
 
         list.appendChild(cCard);
       });
@@ -2331,6 +3014,7 @@ function renderSettingsSection(body, data) {
       contextSize: base.contextSize,
       kvCacheQuant: base.kvCacheQuant,
       backend: base.backend,
+      liteRtBackend: base.liteRtBackend,
       idleTimeoutSec: base.idleTimeoutSec,
       compactLocalPrompt: base.compactLocalPrompt,
       reasoningBudget: base.reasoningBudget,
@@ -2463,8 +3147,24 @@ function renderSettingsSection(body, data) {
 
   var rtInfo = getRuntimeInfo(data);
   var npuInfo = rtInfo.npu || getNpuInfo(data);
+  var liteRtInfo = rtInfo.litert || getLiteRtInfo(data);
   var availBackends = rtInfo.availableBackends || ['cpu'];
-  addSelectField('Backend', 'data-agy-hf-backend', [
+  addSelectField('LiteRT-LM Accelerator (.litertlm / .litert)', 'data-agy-hf-litert-backend', [
+    {
+      value: 'npu',
+      label: formatBackendLabel('npu', npuInfo) + ' (Auto Fallback)',
+      sub: liteRtInfo.npuReady
+        ? (npuInfo.name + ' NPU ready · auto-falls back to GPU/CPU if unsupported by model')
+        : 'Tries device NPU first, then gracefully falls back to GPU or CPU'
+    },
+    { value: 'gpu', label: 'GPU (LiteRT OpenCL/GL)', sub: 'Runs LiteRT-LM on mobile GPU with CPU fallback' },
+    { value: 'cpu', label: 'CPU (ARM64)', sub: 'Maximum compatibility across all LiteRT-LM models' }
+  ], draft.liteRtBackend || 'npu', function (v) {
+    draft.liteRtBackend = v;
+    rerenderLocalHf();
+  }, 'Preferred compute accelerator for LiteRT-LM (.litertlm / .litert) models');
+
+  addSelectField('llama.cpp Backend (.gguf)', 'data-agy-hf-backend', [
     { value: 'cpu', label: 'CPU', sub: 'Compatible with all ARM64 devices (default)' },
     {
       value: 'vulkan',
@@ -2607,6 +3307,7 @@ function renderSettingsSection(body, data) {
       contextSize: Number(draft.contextSize || 8192),
       kvCacheQuant: String(draft.kvCacheQuant || 'q8_0'),
       backend: String(draft.backend || 'cpu'),
+      liteRtBackend: String(draft.liteRtBackend || 'npu'),
       idleTimeoutSec: Number(draft.idleTimeoutSec || 0),
       compactLocalPrompt: Boolean(draft.compactLocalPrompt),
       reasoningBudget: Number(draft.reasoningBudget !== undefined ? draft.reasoningBudget : 0),
@@ -2633,6 +3334,7 @@ function renderSettingsSection(body, data) {
       localHfState.selectedBackend = payload.backend;
       if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
         localHfState.data.settings.backend = payload.backend;
+        localHfState.data.settings.liteRtBackend = payload.liteRtBackend;
       }
       localHfState.settingsTokenClear = false;
       localHfState.settingsDraft = null;
@@ -2734,4 +3436,8 @@ function cleanupLocalHfTab() {
   localHfState.restartRequired = false;
   localHfState.startingModelId = '';
   localHfState.deletingModels = {};
+  localHfState.localImporting = false;
+  localHfState.localImportMsg = '';
+  localHfState.storageScanLoading = false;
+  localHfState.importingPaths = {};
 }

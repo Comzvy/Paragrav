@@ -55,7 +55,7 @@ function arm() {
       global.clearInterval(poller);
       disconnectObserver();
     }
-  }, 40);
+  }, 20);
 
   // Fallback: 5.5 seconds maximum waiting time
   global.setTimeout(function () {

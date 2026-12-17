@@ -6,6 +6,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import com.paragrav.install.EnvInstaller
+import com.paragrav.ui.webview.AppLoader
+import com.paragrav.ui.webview.LocalAssetServer
 import com.paragrav.util.AssetUnpacker
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.FileModeUtil
@@ -17,6 +19,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.Arrays
 import java.util.UUID
 
 /** Phase 1: extract + verify the core runtime and the web UI (fail-closed). */
@@ -71,23 +74,23 @@ object CoreInstaller {
             } else {
                 Log.i(TAG, "runtime up to date (manifest hash matched); skipping extract")
             }
-            // Always ensure fallback shells and open-url shims are installed
-            // in runtime/bin immediately regardless of whether the bionic prefix is extracted.
-            ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx)
-            ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx)
+            // Always ensure core wrapper and bridges exist. When the env prefix is already
+            // installed, ShellBridgeInstaller.install() refreshes fallback/open-url shims in
+            // one pass so we avoid writing those 13 files twice on every launch.
             installCoreExecutableWrapper(rm)
-            // If the env prefix survived a previous launch, atomically refresh any
-            // APK-managed overlay binaries (agy-{daemon,fix-paths,notify,upgrade})
-            // before regenerating bridges or launching agy-daemon.
             if (EnvInstaller.isInstalled(ctx)) {
                 val overlaySync = OverlaySync.syncIfNeeded(ctx)
                 ShellBridgeInstaller.install(rm, overlaySync.changed)
+            } else {
+                ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx)
+                ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx)
             }
         }
         if (!isWebExtracted(rm)) {
             try {
                 AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, rm.getWebDir())
                 writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER)
+                AppLoader.invalidateCache()
             } catch (e: IOException) {
                 throw IllegalStateException(
                     "cannot unpack assets/web into ${rm.getWebDir()}: ${e.message}", e
@@ -134,27 +137,43 @@ object CoreInstaller {
         sb.append(' ').append(ShellQuote.quote(core.absolutePath))
             .append(" \"\$@\"\n")
 
-        val tmpCore = File(bin, "agy-core.tmp")
-        try {
-            FileOutputStream(tmpCore).use { out ->
-                out.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
-                out.flush()
+        val desiredBytes = sb.toString().toByteArray(StandardCharsets.UTF_8)
+        var coreUnchanged = false
+        if (agyCore.isFile && agyCore.length() == desiredBytes.size.toLong() && agyCore.canExecute()) {
+            try {
+                FileInputStream(agyCore).use { input ->
+                    val existing = ByteArray(desiredBytes.size)
+                    val read = IoUtil.readFully(input, existing)
+                    if (read == desiredBytes.size && Arrays.equals(existing, desiredBytes)) {
+                        coreUnchanged = true
+                    }
+                }
+            } catch (_: IOException) {
             }
-        } catch (e: IOException) {
-            deleteQuietly(tmpCore)
-            Log.w(TAG, "cannot write $agyCore: ${e.message}")
-            return
         }
-        FileModeUtil.setExec(tmpCore)
-        try {
-            Os.rename(tmpCore.absolutePath, agyCore.absolutePath)
-        } catch (e: Exception) {
-            if (!tmpCore.renameTo(agyCore)) {
-                deleteQuietly(agyCore)
+        if (!coreUnchanged) {
+            val tmpCore = File(bin, "agy-core.tmp")
+            try {
+                FileOutputStream(tmpCore).use { out ->
+                    out.write(desiredBytes)
+                    out.flush()
+                }
+            } catch (e: IOException) {
+                deleteQuietly(tmpCore)
+                Log.w(TAG, "cannot write $agyCore: ${e.message}")
+                return
+            }
+            FileModeUtil.setExec(tmpCore)
+            try {
+                Os.rename(tmpCore.absolutePath, agyCore.absolutePath)
+            } catch (e: Exception) {
                 if (!tmpCore.renameTo(agyCore)) {
-                    deleteQuietly(tmpCore)
-                    Log.w(TAG, "cannot install $agyCore: ${e.message}")
-                    return
+                    deleteQuietly(agyCore)
+                    if (!tmpCore.renameTo(agyCore)) {
+                        deleteQuietly(tmpCore)
+                        Log.w(TAG, "cannot install $agyCore: ${e.message}")
+                        return
+                    }
                 }
             }
         }
@@ -165,6 +184,12 @@ object CoreInstaller {
             return
         }
         val agyEx = File(runtimeDir, "agy-ex")
+        try {
+            if (Os.readlink(agyEx.absolutePath) == agyCore.absolutePath) {
+                return
+            }
+        } catch (_: Throwable) {
+        }
         val tmpEx = File(runtimeDir, "agy-ex.tmp")
         try {
             deleteQuietly(tmpEx)
@@ -232,10 +257,8 @@ object CoreInstaller {
         if (!hasExtractedWebBundle(webDir)) return false
         val marker = File(webDir, RuntimePaths.WEB_MARKER)
         try {
-            @Suppress("DEPRECATION")
-            val lastUpdate = rm.appContext().packageManager
-                .getPackageInfo(rm.appContext().packageName, 0).lastUpdateTime
-            if (marker.lastModified() < lastUpdate) {
+            val lastUpdate = LocalAssetServer.resolveCachedApkLastUpdateTime(rm.appContext())
+            if (lastUpdate > 0L && marker.lastModified() < lastUpdate) {
                 Log.i(TAG, "APK updated; refreshing assets/web")
                 return false
             }

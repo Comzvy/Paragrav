@@ -68,6 +68,9 @@ class CdpLoopbackProxyCore(
     private var running: Boolean = false
 
     @Volatile
+    private var stopped: Boolean = false
+
+    @Volatile
     private var actualPort: Int = -1
 
     @Volatile
@@ -83,6 +86,9 @@ class CdpLoopbackProxyCore(
     @Synchronized
     @Throws(IOException::class)
     fun start(): Int {
+        if (stopped) {
+            return -1
+        }
         val existing = serverSocket
         if (running && existing != null && !existing.isClosed) {
             return actualPort
@@ -130,9 +136,12 @@ class CdpLoopbackProxyCore(
 
     @Synchronized
     fun stop() {
+        stopped = true
         running = false
         activeBackendMode = "idle"
         IoUtil.closeQuietly(serverSocket)
+        serverSocket = null
+        actualPort = -1
         acceptThread?.interrupt()
         executor.shutdownNow()
         CdpConfigSeeder.removeDevToolsActivePort(filesDir)

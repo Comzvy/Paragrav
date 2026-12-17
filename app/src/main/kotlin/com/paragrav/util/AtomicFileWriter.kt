@@ -1,11 +1,37 @@
 package com.paragrav.util
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.Arrays
 
 /** Writes files atomically (sibling temp file + rename) so readers see all or nothing. */
 object AtomicFileWriter {
+
+    /**
+     * Writes `content` atomically only when `target` does not already exist with
+     * identical UTF-8 bytes, avoiding unnecessary temp-file creation and `fsync()`
+     * stalls on warm boots. Returns `true` if a write was performed.
+     */
+    @JvmStatic
+    fun writeTextIfChanged(target: File, content: String): Boolean {
+        val desired = content.toByteArray(StandardCharsets.UTF_8)
+        if (target.isFile && target.length() == desired.size.toLong()) {
+            try {
+                FileInputStream(target).use { input ->
+                    val existing = ByteArray(desired.size)
+                    val read = IoUtil.readFully(input, existing)
+                    if (read == desired.size && Arrays.equals(existing, desired)) {
+                        return false
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        writeText(target, content)
+        return true
+    }
 
     /** Text write via a sibling temp file then rename; falls back to a retry. */
     @JvmStatic

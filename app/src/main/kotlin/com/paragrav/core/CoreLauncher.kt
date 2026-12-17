@@ -138,11 +138,15 @@ object CoreLauncher {
         // Phase 1 only: extract + verify the core (fail-closed, throws on
         // corruption) and return. Never wait on the ~90 MB bionic env here.
         runtime.installCore()
-        // Phase 2: env toolchain + bridges on a daemon thread, deferred
-        // by 3500ms to avoid peak disk I/O throttling during startup.
-        Handler(Looper.getMainLooper()).postDelayed({
-            runtime.installEnvInBackground()
-        }, 3500L)
+        // Phase 2: defer env toolchain + bridge refresh until after first interactive
+        // UI paint (with a 5s fallback for headless service boots) so background I/O
+        // never competes with cold startup.
+        val mainHandler = Handler(Looper.getMainLooper())
+        val triggerEnvInstall = Runnable { runtime.installEnvInBackground() }
+        CoreRuntimeState.runAfterFirstPaint {
+            mainHandler.postDelayed(triggerEnvInstall, 350L)
+        }
+        mainHandler.postDelayed(triggerEnvInstall, 5000L)
 
         // Probe preferred port right before building coreCommand so side-by-side apps under
         // another UID occupying preferredPort transparently shift onto a free loopback port.
@@ -175,6 +179,9 @@ object CoreLauncher {
                 Log.w(TAG, "Failed to write hub auth secret to core stdin", e)
             }
         }
+        // Finalized port + extracted web bundle are now locked in and language_server is
+        // booting: notify MainActivity immediately so WebView streams/parses CSS & JS in parallel.
+        CoreRuntimeState.markCoreLaunched(chosenPort)
         return proc
     }
 }

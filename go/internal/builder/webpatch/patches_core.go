@@ -276,6 +276,54 @@ func PatchTouchHapticsSetting(content string) (string, bool) {
 	return content, true
 }
 
+// PatchKeepScreenOnSetting renders the persisted Keep Screen On (prevent sleep)
+// toggle natively inside React's Settings -> General (qNc) right after
+// Touch & Haptics and before Advanced, matching upstream dU/bU/aCc components
+// with zero delayed pop-in.
+func PatchKeepScreenOnSetting(content string) (string, bool) {
+	if strings.Contains(content, "__agKeepScreenOnSettingPatch") {
+		fmt.Println("[web-patch] Native Keep Screen On setting already present in main.js")
+		return content, false
+	}
+
+	hookTarget := `var Y=(0,H.useRef)(null),U=(0,H.useCallback)(()=>{},[]);`
+	if !strings.Contains(content, hookTarget) {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Keep Screen On setting hook anchor not matched")
+		return content, false
+	}
+
+	hookRepl := hookTarget +
+		`/*__agKeepScreenOnSettingPatch*/` +
+		`var [_agKeepScreenOn,_setAgKeepScreenOn]=(0,H.useState)(()=>{try{if(typeof window.__agKeepScreenOnEnabled==="function")return !!window.__agKeepScreenOnEnabled();if(typeof window.__AG_KEEP_SCREEN_ON__==="boolean")return window.__AG_KEEP_SCREEN_ON__;var s=localStorage.getItem("paragrav.keepScreenOn");return s==="true"||s==="1"}catch(_){return !1}});` +
+		`(0,H.useEffect)(()=>{var h=ev=>{try{if(ev&&ev.detail&&typeof ev.detail.enabled==="boolean"){_setAgKeepScreenOn(ev.detail.enabled);return}if(typeof window.__agKeepScreenOnEnabled==="function")_setAgKeepScreenOn(!!window.__agKeepScreenOnEnabled())}catch(_){}};window.addEventListener("ag-keep-screen-on-changed",h);return()=>{window.removeEventListener("ag-keep-screen-on-changed",h)}},[]);` +
+		`var _onAgKeepScreenOnToggle=(0,H.useCallback)(v=>{_setAgKeepScreenOn(!!v);try{if(typeof window.__agSetKeepScreenOnEnabled==="function"){window.__agSetKeepScreenOnEnabled(!!v)}else{localStorage.setItem("paragrav.keepScreenOn",v?"true":"false")}}catch(_){}},[]);` +
+		`var _agScreenSection=H.createElement(dU,{title:"Screen",id:"screen-keep-awake"},H.createElement(bU,null,H.createElement("div",{id:"agy-keep-screen-on-row","data-agy-keep-screen-on-setting":"1","data-testid":"keep-screen-on-setting-row",className:"w-full"},H.createElement(aCc,{label:"Keep Screen On",description:"Prevent the screen from sleeping while Paragrav is open",checked:_agKeepScreenOn,onCheckedChange:_onAgKeepScreenOnToggle}))));`
+
+	// Prefer placing right after _agHapticsSection (standard pipeline order after PatchTouchHapticsSetting);
+	// fall back to direct General layout anchors if run standalone.
+	hapticsBranchE := `,_agHapticsSection,(!!na||y)&&H.createElement(IU,`
+	hapticsBranchNotE := `,_agHapticsSection,y&&H.createElement(IU,`
+	rawBranchE := `H.createElement("div",{id:"agent-permissions"},ja),H.createElement(BU,{screen:"General"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,null),f&&H.createElement(f,null),(!!na||y)&&H.createElement(IU,`
+	rawBranchNotE := "H.createElement(\"div\",{id:\"agent-permissions\"},la),H.createElement(BU,{screen:\"General\"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,\nnull),f&&H.createElement(f,null),y&&H.createElement(IU,"
+
+	switch {
+	case strings.Contains(content, hapticsBranchE) && strings.Contains(content, hapticsBranchNotE):
+		content = strings.Replace(content, hookTarget, hookRepl, 1)
+		content = strings.Replace(content, hapticsBranchE, `,_agHapticsSection,_agScreenSection,(!!na||y)&&H.createElement(IU,`, 1)
+		content = strings.Replace(content, hapticsBranchNotE, `,_agHapticsSection,_agScreenSection,y&&H.createElement(IU,`, 1)
+	case strings.Contains(content, rawBranchE) && strings.Contains(content, rawBranchNotE):
+		content = strings.Replace(content, hookTarget, hookRepl, 1)
+		content = strings.Replace(content, rawBranchE, `H.createElement("div",{id:"agent-permissions"},ja),H.createElement(BU,{screen:"General"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,null),f&&H.createElement(f,null),_agScreenSection,(!!na||y)&&H.createElement(IU,`, 1)
+		content = strings.Replace(content, rawBranchNotE, "H.createElement(\"div\",{id:\"agent-permissions\"},la),H.createElement(BU,{screen:\"General\"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,\nnull),f&&H.createElement(f,null),_agScreenSection,y&&H.createElement(IU,", 1)
+	default:
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Keep Screen On setting branch anchors not matched")
+		return content, false
+	}
+
+	fmt.Println("[web-patch] Successfully patched Keep Screen On natively into Settings -> General (qNc)")
+	return content, true
+}
+
 // PatchVoiceInput (2/26) patches default experiment flags and Android Voice-to-Text (__agVoiceBridge) hooks.
 func PatchVoiceInput(content string) (string, bool) {
 	if strings.Contains(content, "__agVoiceBridge") {

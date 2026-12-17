@@ -132,6 +132,202 @@ class TouchMotionHelperTest {
         assertFalse("zero backdrop-filter blur", html.contains("backdrop-filter"))
     }
 
+    private fun testImeAnimationTranslationGuard() {
+        assertFalse(
+            "WebView never translates during IME open",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = true,
+                topPx = 0,
+                startBottomPx = 2400,
+                endBottomPx = 1440,
+            ),
+        )
+        assertFalse(
+            "WebView never translates during IME height change",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = true,
+                topPx = 0,
+                startBottomPx = 1416,
+                endBottomPx = 1536,
+            ),
+        )
+        assertFalse(
+            "WebView never translates even with positive top",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = true,
+                topPx = 100,
+                startBottomPx = 2400,
+                endBottomPx = 1440,
+            ),
+        )
+        assertFalse(
+            "full-height top-anchored native view never translates",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = false,
+                topPx = 0,
+                startBottomPx = 2400,
+                endBottomPx = 1440,
+            ),
+        )
+        assertFalse(
+            "no-op when bottom did not change",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = false,
+                topPx = 1800,
+                startBottomPx = 2400,
+                endBottomPx = 2400,
+            ),
+        )
+        assertTrue(
+            "bottom-anchored native view slides when bottom changes",
+            TouchMotionHelper.shouldTranslateForImeAnimation(
+                isWebView = false,
+                topPx = 1800,
+                startBottomPx = 2400,
+                endBottomPx = 1440,
+            ),
+        )
+    }
+
+    private fun testEdgeToEdgeImeInsetsPolicy() {
+        // Basic portrait system bars with IME closed
+        val closed = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 108,
+            sysRight = 0,
+            sysBottom = 63,
+            cutoutLeft = 0,
+            cutoutTop = 108,
+            cutoutRight = 0,
+            imeBottom = 0,
+        )
+        assertEq("closed left", 0, closed.left)
+        assertEq("closed top", 108, closed.top)
+        assertEq("closed right", 0, closed.right)
+        assertEq("closed bottom uses nav bar", 63, closed.bottom)
+
+        // Portrait with IME open (uses max of nav bar and IME, never doubles)
+        val open = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 108,
+            sysRight = 0,
+            sysBottom = 63,
+            cutoutLeft = 0,
+            cutoutTop = 96,
+            cutoutRight = 0,
+            imeBottom = 920,
+        )
+        assertEq("open top", 108, open.top)
+        assertEq("open bottom uses ime without double-adding nav bar", 920, open.bottom)
+
+        // Landscape display cutout + negative clamping safety
+        val landscape = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = -5,
+            sysRight = 48,
+            sysBottom = 42,
+            cutoutLeft = 112,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = -10,
+        )
+        assertEq("landscape left honors cutout", 112, landscape.left)
+        assertEq("landscape top clamps negative", 0, landscape.top)
+        assertEq("landscape right honors system bar", 48, landscape.right)
+        assertEq("landscape bottom honors nav bar over negative ime", 42, landscape.bottom)
+
+        // 180-degree rotated display cutout on bottom edge
+        val invertedCutout = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 63,
+            sysRight = 0,
+            sysBottom = 48,
+            cutoutLeft = 0,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = 0,
+            cutoutBottom = 108,
+        )
+        assertEq("180-degree bottom cutout respected over smaller nav bar", 108, invertedCutout.bottom)
+
+        val invertedWithIme = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 63,
+            sysRight = 0,
+            sysBottom = 48,
+            cutoutLeft = 0,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = 900,
+            cutoutBottom = 108,
+        )
+        assertEq("IME wins over bottom cutout when larger", 900, invertedWithIme.bottom)
+
+        // Zero-duration / Animations-Off IME tracking policy
+        assertFalse(
+            "zero-duration IME animation (Remove animations / scale 0) is not tracked for deferral",
+            TouchMotionHelper.shouldTrackImeAnimation(0L),
+        )
+        assertTrue(
+            "standard timed IME animation is tracked",
+            TouchMotionHelper.shouldTrackImeAnimation(250L),
+        )
+        assertTrue(
+            "interactive/gesture IME animation (negative duration) is tracked",
+            TouchMotionHelper.shouldTrackImeAnimation(-1L),
+        )
+
+        // Immediate single-pass IME policy: never defer bottom inset on open, grow, close, or shrink
+        assertFalse(
+            "never defer bottom shrink while IME open animation is running",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = true,
+                currentBottomPx = 63,
+                targetBottomPx = 920,
+            ),
+        )
+        assertFalse(
+            "never defer bottom grow when suggestion strip expands during IME animation",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = true,
+                currentBottomPx = 860,
+                targetBottomPx = 940,
+            ),
+        )
+        assertFalse(
+            "never defer bottom expansion when IME is closing",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = true,
+                currentBottomPx = 920,
+                targetBottomPx = 63,
+            ),
+        )
+        assertFalse(
+            "never defer when IME height shrinks",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = true,
+                currentBottomPx = 940,
+                targetBottomPx = 860,
+            ),
+        )
+        assertFalse(
+            "never defer when bottom unchanged",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = true,
+                currentBottomPx = 920,
+                targetBottomPx = 920,
+            ),
+        )
+        assertFalse(
+            "never defer when no IME animation is active",
+            TouchMotionHelper.shouldDeferImeBottomInset(
+                imeAnimationRunning = false,
+                currentBottomPx = 63,
+                targetBottomPx = 920,
+            ),
+        )
+    }
+
     @Test
     fun runSuite() {
         passed = 0
@@ -139,6 +335,8 @@ class TouchMotionHelperTest {
         testShouldCommitGesture()
         testSettleDurationMs()
         testStockSplashOverlayTouchErgonomics()
+        testImeAnimationTranslationGuard()
+        testEdgeToEdgeImeInsetsPolicy()
         println("TouchMotionHelperTest: ALL $passed ASSERTIONS PASSED")
     }
 

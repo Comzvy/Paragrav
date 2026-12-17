@@ -438,6 +438,22 @@ function getGeminiSheetsCss() {
     '  border-radius: 28px !important;',
     '  box-shadow: var(--gem-shadow-modal) !important;',
     '}',
+    '[data-testid="fastpick"] .relative.flex.items-center.w-full {',
+    '  min-width: 0 !important;',
+    '  flex: 1 1 0% !important;',
+    '}',
+    '[data-testid="fastpick-input"] {',
+    '  min-width: 0 !important;',
+    '  text-overflow: ellipsis;',
+    '}',
+    '[data-testid="fastpick"] .bg-muted {',
+    '  background-color: var(--card, #FFFFFF) !important;',
+    '}',
+    'html.dark [data-testid="fastpick"] .bg-muted,',
+    'body.theme-dark [data-testid="fastpick"] .bg-muted,',
+    'body.dark [data-testid="fastpick"] .bg-muted {',
+    '  background-color: var(--card, #1E1F20) !important;',
+    '}',
     '/* Consistent Gemini pill buttons & rounded inputs inside upstream modal dialogs */',
     '.agy-dialog:not(.settings-modal-container) button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]):not([role="menuitem"]):not([role="option"]),',
     '[role="alertdialog"] button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]):not([role="menuitem"]):not([role="option"]) {',
@@ -585,6 +601,10 @@ function getGeminiSheetsCss() {
     '  position: fixed;',
     '  top: 0; right: 0; bottom: 0; left: 0;',
     '  inset: 0;',
+    '  width: 100%;',
+    '  height: 100%;',
+    '  max-height: 100%;',
+    '  overflow: hidden;',
     '  z-index: 100005;',
     '  background-color: var(--scrim, rgba(0, 0, 0, 0.21));',
     '  display: flex;',
@@ -600,7 +620,7 @@ function getGeminiSheetsCss() {
     '  --color-sidebar: var(--card);',
     '  width: 100%;',
     '  max-width: 460px;',
-    '  max-height: min(calc(var(--agy-vvh, 100vh) - 24px), 600px);',
+    '  max-height: min(calc(100% - 24px), 600px);',
     '  background-color: var(--card, #FFFFFF);',
     '  color: var(--foreground, #000000);',
     '  border-top: 1px solid var(--card-border, var(--border, rgba(128, 128, 128, 0.22)));',
@@ -612,10 +632,12 @@ function getGeminiSheetsCss() {
     '  display: flex;',
     '  flex-direction: column;',
     '  overflow: hidden;',
-    '  contain: layout style;',
     '  font-family: inherit;',
     '  outline: none;',
     '  box-sizing: border-box;',
+    '}',
+    '.agy-picker-sheet[data-agy-picker-searchable="1"] {',
+    '  min-height: min(360px, calc(100% - 24px));',
     '}',
     'html.dark .agy-picker-sheet,',
     'body.theme-dark .agy-picker-sheet,',
@@ -703,7 +725,7 @@ function getGeminiSheetsCss() {
     '.agy-picker-search {',
     '  width: 100%;',
     '  height: 38px;',
-    '  padding: 0 14px;',
+    '  padding: 0 36px 0 14px;',
     '  box-sizing: border-box;',
     '  border-radius: 9999px;',
     '  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
@@ -726,8 +748,14 @@ function getGeminiSheetsCss() {
     '  display: flex;',
     '  flex-direction: column;',
     '  gap: 2px;',
+    '  border-radius: 0;',
     '  background-color: var(--card);',
     '  box-sizing: border-box;',
+    '}',
+    '@media (min-width: 641px) {',
+    '  .agy-picker-list {',
+    '    border-radius: 0 0 27px 27px;',
+    '  }',
     '}',
     '.agy-picker-group {',
     '  flex-shrink: 0;',
@@ -1549,6 +1577,7 @@ function openSelectPicker(configOrSelectEl) {
 
   var query = '';
   if (config.searchable || totalItems >= 10) {
+    pSheet.setAttribute('data-agy-picker-searchable', '1');
     var sInput = doc.createElement('input');
     sInput.type = 'search';
     sInput.className = 'agy-picker-search';
@@ -1556,9 +1585,27 @@ function openSelectPicker(configOrSelectEl) {
     sInput.setAttribute('aria-label', 'Filter options');
     sInput.autocomplete = 'off';
     sInput.spellcheck = false;
+    sInput.setAttribute('autocorrect', 'off');
+    sInput.setAttribute('autocapitalize', 'off');
+    sInput.setAttribute('enterkeyhint', 'search');
     sInput.addEventListener('input', function (ev) {
       query = cleanSelectText(ev.target && ev.target.value).toLowerCase();
       renderList(false);
+    });
+    sInput.addEventListener('keydown', function (ev) {
+      if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !ev.isComposing && sInput.value) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+        sInput.value = '';
+        query = '';
+        renderList(false);
+        try {
+          if (typeof window !== 'undefined' && window.__agSearchClear && typeof window.__agSearchClear.syncInput === 'function') {
+            window.__agSearchClear.syncInput(sInput);
+          }
+        } catch (_) {}
+      }
     });
     pHead.appendChild(sInput);
   }

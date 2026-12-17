@@ -525,15 +525,19 @@ object LocalAcceleratorDetector {
     }
 
     @JvmStatic
+    @JvmOverloads
     fun buildRuntimeNpuJson(
         hw: NpuHardwareInfo,
         probe: RuntimeDeviceProbeResult,
-        fallbackBackend: String
+        fallbackBackend: String,
+        liteRtInstalled: Boolean = false,
+        liteRtNpuReady: Boolean = false
     ): JSONObject {
         val obj = JSONObject()
         try {
             val npuDev = probe.preferredNpuDevice
-            val nativeSupported = probe.nativeNpuSupported
+            val llamaNativeSupported = probe.nativeNpuSupported
+            val nativeSupported = llamaNativeSupported || liteRtNpuReady
             obj.put("hardwareDetected", hw.detected)
             obj.put("name", hw.name)
             obj.put("vendor", hw.vendor)
@@ -541,10 +545,13 @@ object LocalAcceleratorDetector {
             obj.put("socModel", hw.socModel)
             obj.put("nnapiAvailable", hw.nnapiAvailable)
             obj.put("nativeSupported", nativeSupported)
+            obj.put("llamaNativeSupported", llamaNativeSupported)
+            obj.put("liteRtInstalled", liteRtInstalled)
+            obj.put("liteRtNpuReady", liteRtNpuReady)
             obj.put("deviceId", npuDev?.id ?: "")
             obj.put("deviceDescription", npuDev?.description ?: "")
             obj.put("fallbackBackend", fallbackBackend)
-            obj.put("statusMessage", buildNpuStatusMessage(hw, probe, fallbackBackend))
+            obj.put("statusMessage", buildNpuStatusMessage(hw, probe, fallbackBackend, liteRtInstalled, liteRtNpuReady))
 
             val devArr = JSONArray()
             for (d in probe.devices) {
@@ -557,20 +564,33 @@ object LocalAcceleratorDetector {
     }
 
     @JvmStatic
+    @JvmOverloads
     internal fun buildNpuStatusMessage(
         hw: NpuHardwareInfo,
         probe: RuntimeDeviceProbeResult,
-        fallbackBackend: String
+        fallbackBackend: String,
+        liteRtInstalled: Boolean = false,
+        liteRtNpuReady: Boolean = false
     ): String {
         val npuDev = probe.preferredNpuDevice
         val fbLabel = fallbackBackend.uppercase(Locale.US)
+        if (npuDev != null && liteRtNpuReady) {
+            val label = if (hw.detected && hw.name.isNotBlank()) hw.name else npuDev.description.ifBlank { "NPU" }
+            return "$label native NPU ready for LiteRT-LM (.litertlm/.litert) and llama.cpp (${npuDev.id})."
+        }
         if (npuDev != null) {
             val label = if (hw.detected && hw.name.isNotBlank()) hw.name else npuDev.description.ifBlank { "NPU" }
             return "$label native NPU backend ready (${npuDev.id})."
         }
+        if (liteRtNpuReady && hw.detected) {
+            return "${hw.name} NPU ready for LiteRT-LM (.litertlm / .litert) models (GGUF models fall back to $fbLabel)."
+        }
         if (hw.detected) {
             val suffix = if (hw.kind == "tpu" || hw.kind == "nnapi") "${hw.name}/NNAPI" else hw.name
-            return "${hw.name} detected; current llama.cpp runtime has no native $suffix backend and will fall back to $fbLabel."
+            if (liteRtInstalled) {
+                return "${hw.name} detected; LiteRT-LM will try NPU and fall back cleanly to GPU/$fbLabel if unsupported."
+            }
+            return "${hw.name} detected; install LiteRT-LM for NPU (.litertlm/.litert) models — current llama.cpp runtime has no native $suffix backend and falls back to $fbLabel."
         }
         return "No dedicated NPU detected; selecting NPU will fall back cleanly to $fbLabel."
     }

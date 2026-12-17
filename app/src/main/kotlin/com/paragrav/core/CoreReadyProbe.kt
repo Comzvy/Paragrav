@@ -4,6 +4,9 @@ import android.content.Context
 import android.util.Log
 import com.paragrav.util.CoreUrl
 import com.paragrav.util.ProcessUtils
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
@@ -16,21 +19,61 @@ object CoreReadyProbe {
     private const val TAG = "CoreReadyProbe"
     const val READY_TIMEOUT_MS = 60000L
 
-    /** Re-probe gap while the core boots. */
-    private const val RETRY_SLEEP_MS = 60L
+    /** Adaptive re-probe gap while the core boots: fast during initial boot, relaxed after 2s. */
+    internal const val FAST_RETRY_SLEEP_MS = 15L
+    internal const val SLOW_RETRY_SLEEP_MS = 35L
+    internal const val FAST_PHASE_MS = 2000L
+    private const val TCP_PRECHECK_TIMEOUT_MS = 80
+    private const val HTTPS_TIMEOUT_MS = 500
 
     @Volatile
     private var expectedCertDigest: ByteArray? = null
 
+    /** Pure-JVM adaptive retry backoff helper (unit-testable). */
     @JvmStatic
-    fun probeOnce(context: Context?, port: Int): Boolean {
+    internal fun computeRetrySleepMs(elapsedMs: Long): Long =
+        if (elapsedMs < FAST_PHASE_MS) FAST_RETRY_SLEEP_MS else SLOW_RETRY_SLEEP_MS
+
+    /** Pre-computes and caches the bundled core X.509 SHA-256 digest ahead of first TLS probe. */
+    @JvmStatic
+    fun prewarmExpectedCert(context: Context?) {
+        if (context == null || expectedCertDigest != null) return
+        try {
+            expectedCertDigest(context)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Fast loopback TCP check so refused attempts skip full TLS/HttpsURLConnection setup. */
+    @JvmStatic
+    internal fun isLoopbackPortListening(port: Int): Boolean {
+        if (port !in 1..65535) return false
+        return try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), TCP_PRECHECK_TIMEOUT_MS)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmStatic
+    fun probeOnce(context: Context?, port: Int): Boolean = probeOnce(context, port, 0L)
+
+    @JvmStatic
+    fun probeOnce(context: Context?, port: Int, elapsedMs: Long): Boolean {
         var connection: HttpsURLConnection? = null
         return try {
             if (context == null) return false
+            if (!isLoopbackPortListening(port)) {
+                ProcessUtils.sleep(computeRetrySleepMs(elapsedMs))
+                return false
+            }
             val url = URL(CoreUrl.startUrl(port))
             connection = (url.openConnection() as HttpsURLConnection).apply {
-                connectTimeout = 800
-                readTimeout = 800
+                connectTimeout = HTTPS_TIMEOUT_MS
+                readTimeout = HTTPS_TIMEOUT_MS
                 useCaches = false
                 instanceFollowRedirects = false
                 requestMethod = "GET"
@@ -48,7 +91,7 @@ object CoreReadyProbe {
             val actual = sha256(chain[0].encoded)
             expected != null && MessageDigest.isEqual(expected, actual)
         } catch (_: Exception) {
-            ProcessUtils.sleep(RETRY_SLEEP_MS)
+            ProcessUtils.sleep(computeRetrySleepMs(elapsedMs))
             false
         } finally {
             connection?.disconnect()

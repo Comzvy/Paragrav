@@ -1,0 +1,851 @@
+package com.paragrav.ai.local
+
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Lightweight, zero-dependency loopback (`127.0.0.1`) OpenAI-compatible HTTP/1.1 bridge
+ * serving `/health`, `/props`, `/v1/models`, and `/v1/chat/completions` (streaming SSE
+ * and non-streaming JSON) backed by [LiteRtLmEngineHost].
+ *
+ * Allows `CloudCodeHybridProxy`, `AiModelManager`, and `GeminiWireTranslator` to chat
+ * seamlessly with `.litertlm` / `.litert` models on NPU/GPU/CPU with identical protocol
+ * semantics as `llama-server`.
+ */
+class LiteRtLmHttpServer(
+    private val port: Int,
+    private val modelIdProvider: () -> String,
+    private val contextSizeProvider: () -> Int,
+    private val reasoningBudgetProvider: () -> Int,
+    private val backend: InferenceBackend = DefaultEngineBackend
+) {
+
+    interface InferenceBackend {
+        fun isReady(): Boolean
+        fun runTurn(
+            prefaceMessagesJson: String,
+            toolsJson: String,
+            finalMessageJson: String,
+            samplerConfig: SamplerConfig,
+            thinkingConfig: ThinkingConfig?,
+            maxOutputTokens: Int,
+            cancelled: AtomicBoolean,
+            listener: LiteRtLmEngineHost.StreamListener
+        )
+    }
+
+    object DefaultEngineBackend : InferenceBackend {
+        override fun isReady(): Boolean = LiteRtLmEngineHost.isEngineLoaded()
+
+        override fun runTurn(
+            prefaceMessagesJson: String,
+            toolsJson: String,
+            finalMessageJson: String,
+            samplerConfig: SamplerConfig,
+            thinkingConfig: ThinkingConfig?,
+            maxOutputTokens: Int,
+            cancelled: AtomicBoolean,
+            listener: LiteRtLmEngineHost.StreamListener
+        ) {
+            LiteRtLmEngineHost.runConversationTurn(
+                prefaceMessagesJson = prefaceMessagesJson,
+                toolsJson = toolsJson,
+                finalMessageJson = finalMessageJson,
+                samplerConfig = samplerConfig,
+                thinkingConfig = thinkingConfig,
+                maxOutputTokens = maxOutputTokens,
+                cancelled = cancelled,
+                listener = listener
+            )
+        }
+    }
+
+    data class TranslatedChatRequest(
+        val prefaceMessagesJson: String,
+        val toolsJson: String,
+        val finalMessageJson: String,
+        val samplerConfig: SamplerConfig,
+        val thinkingConfig: ThinkingConfig?,
+        val maxOutputTokens: Int,
+        val stream: Boolean
+    )
+
+    data class ParsedLiteRtChunk(
+        val textDelta: String,
+        val thinkingDelta: String,
+        val toolCalls: JSONArray?
+    )
+
+    private val running = AtomicBoolean(false)
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
+    private val workerSeq = AtomicInteger(1)
+    private val workerPool = ThreadPoolExecutor(
+        0,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(16),
+        ThreadFactory { r ->
+            Thread(r, "AgyLiteRtHttp-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
+        }
+    )
+
+    @Throws(IOException::class)
+    fun start(): Int {
+        if (!running.compareAndSet(false, true)) {
+            return serverSocket?.localPort ?: port
+        }
+        val sock = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
+            }
+        } catch (e: IOException) {
+            running.set(false)
+            throw e
+        }
+        serverSocket = sock
+        val boundPort = sock.localPort
+        val t = Thread({
+            while (running.get()) {
+                val client = try {
+                    sock.accept()
+                } catch (_: IOException) {
+                    if (!running.get()) break
+                    continue
+                }
+                try {
+                    workerPool.execute { handleClient(client) }
+                } catch (_: RejectedExecutionException) {
+                    try {
+                        client.close()
+                    } catch (_: IOException) {
+                    }
+                }
+            }
+        }, "AgyLiteRtHttpAccept-$boundPort")
+        t.isDaemon = true
+        acceptThread = t
+        t.start()
+        return boundPort
+    }
+
+    fun isRunning(): Boolean {
+        val sock = serverSocket
+        return running.get() && sock != null && !sock.isClosed
+    }
+
+    fun getBoundPort(): Int = serverSocket?.localPort ?: port
+
+    fun stop() {
+        running.set(false)
+        val sock = serverSocket
+        serverSocket = null
+        if (sock != null) {
+            try {
+                sock.close()
+            } catch (_: IOException) {
+            }
+        }
+        try {
+            workerPool.shutdownNow()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun handleClient(socket: Socket) {
+        try {
+            socket.soTimeout = 30_000
+            val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
+            val output = socket.getOutputStream()
+
+            val requestLine = readAsciiLine(input) ?: return
+            val parts = requestLine.trim().split(' ')
+            if (parts.size < 2) {
+                writeJsonResponse(output, 400, "Bad Request", "{\"error\":\"Malformed HTTP request\"}")
+                return
+            }
+            val method = parts[0].uppercase(Locale.US)
+            val rawPath = parts[1]
+            val path = rawPath.substringBefore('?')
+
+            val headers = HashMap<String, String>()
+            while (true) {
+                val hLine = readAsciiLine(input) ?: break
+                if (hLine.isEmpty()) break
+                val colon = hLine.indexOf(':')
+                if (colon > 0) {
+                    headers[hLine.substring(0, colon).trim().lowercase(Locale.US)] =
+                        hLine.substring(colon + 1).trim()
+                }
+            }
+
+            if (method == "GET" && (path == "/health" || path == "/v1/health")) {
+                if (backend.isReady()) {
+                    writeJsonResponse(output, 200, "OK", "{\"status\":\"ok\",\"engine\":\"litert-lm\"}")
+                } else {
+                    writeJsonResponse(output, 503, "Service Unavailable", "{\"status\":\"loading\",\"engine\":\"litert-lm\"}")
+                }
+                return
+            }
+
+            if (method == "GET" && path == "/props") {
+                val nCtx = maxOf(1024, contextSizeProvider())
+                val props = JSONObject().apply {
+                    put("n_ctx", nCtx)
+                    put("engine", "litert-lm")
+                    put("default_generation_settings", JSONObject().put("n_ctx", nCtx))
+                }
+                writeJsonResponse(output, 200, "OK", props.toString())
+                return
+            }
+
+            if (method == "GET" && (path == "/v1/models" || path == "/models")) {
+                val mid = modelIdProvider().ifEmpty { "litert-local" }
+                val nCtx = maxOf(1024, contextSizeProvider())
+                val resp = JSONObject().apply {
+                    put("object", "list")
+                    put(
+                        "data",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("id", mid)
+                                put("object", "model")
+                                put("owned_by", "litert-lm")
+                                put("meta", JSONObject().put("n_ctx_train", nCtx))
+                            }
+                        )
+                    )
+                }
+                writeJsonResponse(output, 200, "OK", resp.toString())
+                return
+            }
+
+            if (method == "POST" && (path == "/v1/chat/completions" || path == "/chat/completions")) {
+                if (!backend.isReady()) {
+                    writeJsonResponse(
+                        output,
+                        503,
+                        "Service Unavailable",
+                        "{\"error\":{\"message\":\"LiteRT-LM engine is not loaded.\"}}"
+                    )
+                    return
+                }
+                val bodyBytes = readRequestBody(input, headers)
+                val reqJson = try {
+                    JSONObject(String(bodyBytes, StandardCharsets.UTF_8))
+                } catch (_: Exception) {
+                    writeJsonResponse(
+                        output,
+                        400,
+                        "Bad Request",
+                        "{\"error\":{\"message\":\"Invalid JSON body\"}}"
+                    )
+                    return
+                }
+                handleChatCompletion(reqJson, output)
+                return
+            }
+
+            writeJsonResponse(output, 404, "Not Found", "{\"error\":{\"message\":\"Not found: $path\"}}")
+        } catch (_: IOException) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    private fun handleChatCompletion(reqJson: JSONObject, output: OutputStream) {
+        val translated = translateOpenAiChatRequest(reqJson, reasoningBudgetProvider())
+        val completionId = "chatcmpl-litert-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val modelId = reqJson.optString("model", "").trim().ifEmpty { modelIdProvider().ifEmpty { "litert-local" } }
+        val createdSec = System.currentTimeMillis() / 1000L
+        val cancelled = AtomicBoolean(false)
+
+        if (translated.stream) {
+            val sseLock = Any()
+            var streamClosed = false
+            val header = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: text/event-stream; charset=utf-8\r\n")
+                append("Cache-Control: no-cache\r\n")
+                append("Connection: close\r\n")
+                append("\r\n")
+            }
+            synchronized(sseLock) {
+                output.write(header.toByteArray(StandardCharsets.UTF_8))
+                output.flush()
+            }
+
+            val sawToolCalls = AtomicBoolean(false)
+            val firstChunk = AtomicBoolean(true)
+
+            backend.runTurn(
+                prefaceMessagesJson = translated.prefaceMessagesJson,
+                toolsJson = translated.toolsJson,
+                finalMessageJson = translated.finalMessageJson,
+                samplerConfig = translated.samplerConfig,
+                thinkingConfig = translated.thinkingConfig,
+                maxOutputTokens = translated.maxOutputTokens,
+                cancelled = cancelled,
+                listener = object : LiteRtLmEngineHost.StreamListener {
+                    override fun onMessageJson(messageJson: String) {
+                        if (cancelled.get()) return
+                        val parsed = parseLiteRtMessageChunk(messageJson)
+                        if (parsed.textDelta.isEmpty() && parsed.thinkingDelta.isEmpty() &&
+                            (parsed.toolCalls == null || parsed.toolCalls.length() == 0)
+                        ) {
+                            return
+                        }
+                        if (parsed.toolCalls != null && parsed.toolCalls.length() > 0) {
+                            sawToolCalls.set(true)
+                        }
+                        synchronized(sseLock) {
+                            if (streamClosed || cancelled.get()) return
+                            val includeRole = firstChunk.compareAndSet(true, false)
+                            val chunkStr = formatOpenAiSseChunk(
+                                completionId = completionId,
+                                createdSec = createdSec,
+                                modelId = modelId,
+                                includeRole = includeRole,
+                                textDelta = parsed.textDelta,
+                                thinkingDelta = parsed.thinkingDelta,
+                                toolCalls = parsed.toolCalls,
+                                finishReason = null
+                            )
+                            try {
+                                output.write(("data: $chunkStr\n\n").toByteArray(StandardCharsets.UTF_8))
+                                output.flush()
+                            } catch (_: IOException) {
+                                cancelled.set(true)
+                                streamClosed = true
+                            }
+                        }
+                    }
+
+                    override fun onDone() {
+                        synchronized(sseLock) {
+                            if (streamClosed || cancelled.get()) return
+                            streamClosed = true
+                            val finish = if (sawToolCalls.get()) "tool_calls" else "stop"
+                            val finalChunk = formatOpenAiSseChunk(
+                                completionId = completionId,
+                                createdSec = createdSec,
+                                modelId = modelId,
+                                includeRole = false,
+                                textDelta = "",
+                                thinkingDelta = "",
+                                toolCalls = null,
+                                finishReason = finish
+                            )
+                            try {
+                                output.write(("data: $finalChunk\n\ndata: [DONE]\n\n").toByteArray(StandardCharsets.UTF_8))
+                                output.flush()
+                            } catch (_: IOException) {
+                            }
+                        }
+                    }
+
+                    override fun onError(message: String) {
+                        synchronized(sseLock) {
+                            if (streamClosed || cancelled.get()) return
+                            streamClosed = true
+                            try {
+                                val errPayload = JSONObject().put(
+                                    "error",
+                                    JSONObject().put("message", message).put("type", "litert_lm_error")
+                                )
+                                output.write(("data: $errPayload\n\ndata: [DONE]\n\n").toByteArray(StandardCharsets.UTF_8))
+                                output.flush()
+                            } catch (_: IOException) {
+                            }
+                        }
+                    }
+                }
+            )
+        } else {
+            val contentBuilder = StringBuilder()
+            val thinkingBuilder = StringBuilder()
+            val allToolCalls = JSONArray()
+            var errorMessage: String? = null
+
+            backend.runTurn(
+                prefaceMessagesJson = translated.prefaceMessagesJson,
+                toolsJson = translated.toolsJson,
+                finalMessageJson = translated.finalMessageJson,
+                samplerConfig = translated.samplerConfig,
+                thinkingConfig = translated.thinkingConfig,
+                maxOutputTokens = translated.maxOutputTokens,
+                cancelled = cancelled,
+                listener = object : LiteRtLmEngineHost.StreamListener {
+                    override fun onMessageJson(messageJson: String) {
+                        val parsed = parseLiteRtMessageChunk(messageJson)
+                        if (parsed.textDelta.isNotEmpty()) contentBuilder.append(parsed.textDelta)
+                        if (parsed.thinkingDelta.isNotEmpty()) thinkingBuilder.append(parsed.thinkingDelta)
+                        if (parsed.toolCalls != null) {
+                            for (i in 0 until parsed.toolCalls.length()) {
+                                allToolCalls.put(parsed.toolCalls.get(i))
+                            }
+                        }
+                    }
+
+                    override fun onDone() {}
+
+                    override fun onError(message: String) {
+                        errorMessage = message
+                    }
+                }
+            )
+
+            if (errorMessage != null) {
+                val errObj = JSONObject().put(
+                    "error",
+                    JSONObject().put("message", errorMessage).put("type", "litert_lm_error")
+                )
+                writeJsonResponse(output, 500, "Internal Server Error", errObj.toString())
+                return
+            }
+
+            val respJson = formatOpenAiCompletionJson(
+                completionId = completionId,
+                createdSec = createdSec,
+                modelId = modelId,
+                content = contentBuilder.toString(),
+                thinking = thinkingBuilder.toString(),
+                toolCalls = if (allToolCalls.length() > 0) allToolCalls else null
+            )
+            writeJsonResponse(output, 200, "OK", respJson.toString())
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun readRequestBody(input: InputStream, headers: Map<String, String>): ByteArray {
+        val maxBodyBytes = 32 * 1024 * 1024
+        val te = headers["transfer-encoding"]?.lowercase(Locale.US) ?: ""
+        if (te.contains("chunked")) {
+            val bos = ByteArrayOutputStream()
+            while (true) {
+                val sizeLine = readAsciiLine(input) ?: break
+                val semi = sizeLine.indexOf(';')
+                val hex = (if (semi >= 0) sizeLine.substring(0, semi) else sizeLine).trim()
+                if (hex.isEmpty()) continue
+                val chunkSize = hex.toIntOrNull(16) ?: break
+                if (chunkSize == 0) {
+                    readAsciiLine(input)
+                    break
+                }
+                if (bos.size() + chunkSize > maxBodyBytes) {
+                    throw IOException("Request body exceeded limit")
+                }
+                val chunk = ByteArray(chunkSize)
+                var read = 0
+                while (read < chunkSize) {
+                    val n = input.read(chunk, read, chunkSize - read)
+                    if (n < 0) break
+                    read += n
+                }
+                bos.write(chunk, 0, read)
+                readAsciiLine(input) // trailing CRLF
+            }
+            return bos.toByteArray()
+        }
+        val cl = headers["content-length"]?.toIntOrNull() ?: 0
+        if (cl <= 0) return ByteArray(0)
+        if (cl > maxBodyBytes) throw IOException("Request body exceeded limit")
+        val buf = ByteArray(cl)
+        var offset = 0
+        while (offset < cl) {
+            val n = input.read(buf, offset, cl - offset)
+            if (n < 0) break
+            offset += n
+        }
+        return if (offset == cl) buf else buf.copyOf(offset)
+    }
+
+    @Throws(IOException::class)
+    private fun readAsciiLine(input: InputStream): String? {
+        val sb = StringBuilder(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (sb.isEmpty()) null else sb.toString()
+            }
+            if (b == '\n'.code) break
+            if (b != '\r'.code) {
+                sb.append(b.toChar())
+                if (sb.length > 16_384) throw IOException("HTTP header line too long")
+            }
+        }
+        return sb.toString()
+    }
+
+    @Throws(IOException::class)
+    private fun writeJsonResponse(output: OutputStream, status: Int, reason: String, body: String) {
+        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+        val header = buildString {
+            append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ").append(bytes.size).append("\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(StandardCharsets.UTF_8))
+        output.write(bytes)
+        output.flush()
+    }
+
+    companion object {
+
+        /**
+         * Translates an OpenAI `/v1/chat/completions` JSON request into LiteRT-LM's
+         * `(prefaceMessagesJson, toolsJson, finalMessageJson, samplerConfig, thinkingConfig, maxOutputTokens, stream)`.
+         */
+        @JvmStatic
+        fun translateOpenAiChatRequest(
+            reqJson: JSONObject,
+            defaultReasoningBudget: Int = 0
+        ): TranslatedChatRequest {
+            val rawMessages = reqJson.optJSONArray("messages") ?: JSONArray()
+            val normalizedMessages = ArrayList<JSONObject>(rawMessages.length())
+            for (i in 0 until rawMessages.length()) {
+                val msg = rawMessages.optJSONObject(i) ?: continue
+                normalizedMessages.add(convertOpenAiMessageToLiteRt(msg))
+            }
+
+            // LiteRT-LM conversation takes initial/preface messages on createConversation()
+            // and the final turn message on sendMessageAsync().
+            val prefaceArr = JSONArray()
+            val finalMsg: JSONObject
+            if (normalizedMessages.isEmpty()) {
+                finalMsg = JSONObject().apply {
+                    put("role", "user")
+                    put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "")))
+                }
+            } else {
+                val lastIdx = normalizedMessages.lastIndex
+                val lastRole = normalizedMessages[lastIdx].optString("role", "user")
+                if (lastRole == "user" || lastRole == "tool") {
+                    for (i in 0 until lastIdx) {
+                        prefaceArr.put(normalizedMessages[i])
+                    }
+                    finalMsg = normalizedMessages[lastIdx]
+                } else {
+                    for (m in normalizedMessages) {
+                        prefaceArr.put(m)
+                    }
+                    finalMsg = JSONObject().apply {
+                        put("role", "user")
+                        put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "Continue.")))
+                    }
+                }
+            }
+
+            // Tools array in OpenAI format matches LiteRT-LM's toolsDescriptionJsonString
+            val toolsArr = JSONArray()
+            val rawTools = reqJson.optJSONArray("tools")
+            if (rawTools != null) {
+                for (i in 0 until rawTools.length()) {
+                    val t = rawTools.optJSONObject(i) ?: continue
+                    if ("function" == t.optString("type", "function") && t.has("function")) {
+                        toolsArr.put(t)
+                    }
+                }
+            }
+
+            val temp = reqJson.optDouble("temperature", 0.7).let {
+                if (it.isNaN() || it < 0.0) 0.7 else minOf(2.0, it)
+            }
+            val topP = reqJson.optDouble("top_p", 0.95).let {
+                if (it.isNaN() || it <= 0.0) 0.95 else minOf(1.0, it)
+            }
+            val topK = reqJson.optInt("top_k", 40).let { if (it <= 0) 40 else it }
+            val seed = reqJson.optInt("seed", 0)
+            val maxTokens = reqJson.optInt("max_completion_tokens", reqJson.optInt("max_tokens", -1))
+
+            val thinkingCfg = if (defaultReasoningBudget != 0) {
+                ThinkingConfig(
+                    enableThinking = true,
+                    thinkingTokenBudget = if (defaultReasoningBudget > 0) defaultReasoningBudget else 0
+                )
+            } else {
+                ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+            }
+
+            return TranslatedChatRequest(
+                prefaceMessagesJson = prefaceArr.toString(),
+                toolsJson = toolsArr.toString(),
+                finalMessageJson = finalMsg.toString(),
+                samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temp, seed = seed),
+                thinkingConfig = thinkingCfg,
+                maxOutputTokens = maxTokens,
+                stream = reqJson.optBoolean("stream", false)
+            )
+        }
+
+        private fun convertOpenAiMessageToLiteRt(msg: JSONObject): JSONObject {
+            val rawRole = msg.optString("role", "user").trim().lowercase(Locale.US)
+            val role = when (rawRole) {
+                "system", "developer" -> "system"
+                "assistant", "model" -> "assistant"
+                "tool", "function" -> "tool"
+                else -> "user"
+            }
+            val out = JSONObject()
+            out.put("role", role)
+
+            if (role == "tool") {
+                val toolName = msg.optString("name", msg.optString("tool_call_id", "tool")).ifBlank { "tool" }
+                val rawContent = extractPlainTextFromContent(msg.opt("content"))
+                val responseVal: Any = try {
+                    val trimmed = rawContent.trim()
+                    when {
+                        trimmed.startsWith("{") -> JSONObject(trimmed)
+                        trimmed.startsWith("[") -> JSONArray(trimmed)
+                        else -> JSONObject().put("result", rawContent)
+                    }
+                } catch (_: Exception) {
+                    JSONObject().put("result", rawContent)
+                }
+                val part = JSONObject().apply {
+                    put("type", "tool_response")
+                    put("name", toolName)
+                    put("response", responseVal)
+                }
+                out.put("content", JSONArray().put(part))
+                return out
+            }
+
+            val contentArr = JSONArray()
+            val rawContent = msg.opt("content")
+            if (rawContent is String) {
+                if (rawContent.isNotEmpty()) {
+                    contentArr.put(JSONObject().put("type", "text").put("text", rawContent))
+                }
+            } else if (rawContent is JSONArray) {
+                for (i in 0 until rawContent.length()) {
+                    val part = rawContent.optJSONObject(i) ?: continue
+                    val pType = part.optString("type", "")
+                    if (pType == "text") {
+                        val txt = part.optString("text", "")
+                        if (txt.isNotEmpty()) {
+                            contentArr.put(JSONObject().put("type", "text").put("text", txt))
+                        }
+                    }
+                }
+            }
+            if (contentArr.length() > 0) {
+                out.put("content", contentArr)
+            }
+
+            val rawToolCalls = msg.optJSONArray("tool_calls")
+            if (rawToolCalls != null && rawToolCalls.length() > 0) {
+                val tcArr = JSONArray()
+                for (i in 0 until rawToolCalls.length()) {
+                    val tc = rawToolCalls.optJSONObject(i) ?: continue
+                    val fn = tc.optJSONObject("function") ?: continue
+                    val name = fn.optString("name", "")
+                    val rawArgs = fn.opt("arguments")
+                    val argsObj = when (rawArgs) {
+                        is JSONObject -> rawArgs
+                        is String -> try {
+                            JSONObject(rawArgs.ifBlank { "{}" })
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        else -> JSONObject()
+                    }
+                    tcArr.put(
+                        JSONObject().apply {
+                            put("type", "function")
+                            put("function", JSONObject().put("name", name).put("arguments", argsObj))
+                        }
+                    )
+                }
+                if (tcArr.length() > 0) {
+                    out.put("tool_calls", tcArr)
+                }
+            }
+
+            if (!out.has("content") && !out.has("tool_calls")) {
+                out.put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "")))
+            }
+            return out
+        }
+
+        private fun extractPlainTextFromContent(rawContent: Any?): String {
+            if (rawContent == null || rawContent === JSONObject.NULL) return ""
+            if (rawContent is String) return rawContent
+            if (rawContent is JSONArray) {
+                val sb = StringBuilder()
+                for (i in 0 until rawContent.length()) {
+                    val part = rawContent.optJSONObject(i) ?: continue
+                    if (part.optString("type") == "text") {
+                        sb.append(part.optString("text", ""))
+                    }
+                }
+                return sb.toString()
+            }
+            return rawContent.toString()
+        }
+
+        /**
+         * Parses an incremental JSON message string emitted by LiteRT-LM's `JniMessageCallback.onMessage`.
+         */
+        @JvmStatic
+        fun parseLiteRtMessageChunk(messageJsonString: String?): ParsedLiteRtChunk {
+            if (messageJsonString.isNullOrBlank()) {
+                return ParsedLiteRtChunk("", "", null)
+            }
+            return try {
+                val obj = JSONObject(messageJsonString)
+                val textSb = StringBuilder()
+                val content = obj.opt("content")
+                if (content is JSONArray) {
+                    for (i in 0 until content.length()) {
+                        val item = content.optJSONObject(i) ?: continue
+                        if (item.optString("type", "text") == "text") {
+                            textSb.append(item.optString("text", ""))
+                        }
+                    }
+                } else if (content is String) {
+                    textSb.append(content)
+                }
+
+                val thinkingSb = StringBuilder()
+                val channels = obj.optJSONObject("channels")
+                if (channels != null) {
+                    val thought = channels.optString("thought", "")
+                    if (thought.isNotEmpty()) thinkingSb.append(thought)
+                    val thinking = channels.optString("thinking", "")
+                    if (thinking.isNotEmpty()) thinkingSb.append(thinking)
+                }
+
+                var openAiToolCalls: JSONArray? = null
+                val rawTc = obj.optJSONArray("tool_calls")
+                if (rawTc != null && rawTc.length() > 0) {
+                    openAiToolCalls = JSONArray()
+                    for (i in 0 until rawTc.length()) {
+                        val tc = rawTc.optJSONObject(i) ?: continue
+                        val fn = tc.optJSONObject("function") ?: continue
+                        val fnName = fn.optString("name", "")
+                        val argsVal = fn.opt("arguments")
+                        val argsStr = when (argsVal) {
+                            is String -> argsVal
+                            is JSONObject -> argsVal.toString()
+                            null -> "{}"
+                            else -> argsVal.toString()
+                        }
+                        openAiToolCalls.put(
+                            JSONObject().apply {
+                                put("index", i)
+                                put("id", "call_litert_${i}_${System.nanoTime() and 0xFFFF}")
+                                put("type", "function")
+                                put("function", JSONObject().put("name", fnName).put("arguments", argsStr))
+                            }
+                        )
+                    }
+                }
+
+                ParsedLiteRtChunk(textSb.toString(), thinkingSb.toString(), openAiToolCalls)
+            } catch (_: Exception) {
+                ParsedLiteRtChunk("", "", null)
+            }
+        }
+
+        @JvmStatic
+        fun formatOpenAiSseChunk(
+            completionId: String,
+            createdSec: Long,
+            modelId: String,
+            includeRole: Boolean,
+            textDelta: String,
+            thinkingDelta: String,
+            toolCalls: JSONArray?,
+            finishReason: String?
+        ): String {
+            val delta = JSONObject()
+            if (includeRole) {
+                delta.put("role", "assistant")
+            }
+            if (textDelta.isNotEmpty()) {
+                delta.put("content", textDelta)
+            }
+            if (thinkingDelta.isNotEmpty()) {
+                delta.put("reasoning_content", thinkingDelta)
+            }
+            if (toolCalls != null && toolCalls.length() > 0) {
+                delta.put("tool_calls", toolCalls)
+            }
+            val choice = JSONObject().apply {
+                put("index", 0)
+                put("delta", delta)
+                put("finish_reason", finishReason ?: JSONObject.NULL)
+            }
+            val root = JSONObject().apply {
+                put("id", completionId)
+                put("object", "chat.completion.chunk")
+                put("created", createdSec)
+                put("model", modelId)
+                put("choices", JSONArray().put(choice))
+            }
+            return root.toString()
+        }
+
+        @JvmStatic
+        fun formatOpenAiCompletionJson(
+            completionId: String,
+            createdSec: Long,
+            modelId: String,
+            content: String,
+            thinking: String,
+            toolCalls: JSONArray?
+        ): JSONObject {
+            val msg = JSONObject().apply {
+                put("role", "assistant")
+                put("content", content)
+                if (thinking.isNotEmpty()) {
+                    put("reasoning_content", thinking)
+                }
+                if (toolCalls != null && toolCalls.length() > 0) {
+                    put("tool_calls", toolCalls)
+                }
+            }
+            val finish = if (toolCalls != null && toolCalls.length() > 0) "tool_calls" else "stop"
+            val choice = JSONObject().apply {
+                put("index", 0)
+                put("message", msg)
+                put("finish_reason", finish)
+            }
+            return JSONObject().apply {
+                put("id", completionId)
+                put("object", "chat.completion")
+                put("created", createdSec)
+                put("model", modelId)
+                put("choices", JSONArray().put(choice))
+            }
+        }
+    }
+}

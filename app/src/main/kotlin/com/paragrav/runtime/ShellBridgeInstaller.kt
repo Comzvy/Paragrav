@@ -5,12 +5,14 @@ import android.system.Os
 import android.util.Log
 import com.paragrav.install.EnvInstaller
 import com.paragrav.install.EnvPaths
+import com.paragrav.util.IoUtil
 import com.paragrav.util.ShellQuote
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.Arrays
 
 /**
  * Materializes the bionic bridges in getFilesDir()/runtime/bin. Must run after
@@ -36,7 +38,7 @@ object ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private const val BRIDGE_MARKER = ".agy-bridges"
-    private const val BRIDGE_FORMAT = 8
+    private const val BRIDGE_FORMAT = 9
 
     private const val FALLBACK_SHELL_SCRIPT =
         "#!/system/bin/sh\n# AGY fallback shell\nexec /system/bin/sh \"\$@\"\n"
@@ -177,16 +179,18 @@ object ShellBridgeInstaller {
         writeBridge(File(bin, "sh"), commonHeader, "bash")
         writeNodeBridge(File(bin, "node"), commonHeader)
 
-        val prefixTools = File(prefix, "bin").listFiles()
-        val toolCount = countFiles(prefixTools)
+        val prefixBin = File(prefix, "bin")
+        val prefixNames = prefixBin.list()
+        val entryCount = prefixNames?.size ?: 0
+        val binDirMtime = prefixBin.lastModified()
         val marker = File(bin, BRIDGE_MARKER)
-        if (!force && markerMatches(marker, prefix, toolCount)) {
+        if (!force && markerMatches(marker, prefix, entryCount, binDirMtime)) {
             return
         }
-        if (prefixTools != null) {
-            for (toolFile in prefixTools) {
+        if (prefixNames != null) {
+            for (name in prefixNames) {
+                val toolFile = File(prefixBin, name)
                 if (toolFile.isFile) {
-                    val name = toolFile.name
                     if ("rish" == name
                         || "node" == name
                         || isOpenUrlShim(name)
@@ -198,45 +202,36 @@ object ShellBridgeInstaller {
                 }
             }
         }
-        writeMarker(marker, prefix, toolCount)
+        writeMarker(marker, prefix, entryCount, binDirMtime)
     }
 
-    private fun countFiles(files: Array<File>?): Int {
-        if (files == null) return 0
-        var n = 0
-        for (f in files) {
-            if (f.isFile) n++
-        }
-        return n
-    }
-
-    private fun markerMatches(marker: File, prefix: File, toolCount: Int): Boolean {
+    private fun markerMatches(marker: File, prefix: File, entryCount: Int, binDirMtime: Long): Boolean {
         if (!marker.isFile) return false
         return try {
             FileInputStream(marker).use { input ->
                 val buf = ByteArray(256)
                 val n = input.read(buf)
                 val content = if (n > 0) String(buf, 0, n, StandardCharsets.UTF_8) else ""
-                content == markerContent(prefix, toolCount)
+                content == markerContent(prefix, entryCount, binDirMtime)
             }
         } catch (_: IOException) {
             false
         }
     }
 
-    private fun writeMarker(marker: File, prefix: File, toolCount: Int) {
+    private fun writeMarker(marker: File, prefix: File, entryCount: Int, binDirMtime: Long) {
         try {
             FileOutputStream(marker).use { out ->
-                out.write(markerContent(prefix, toolCount).toByteArray(StandardCharsets.UTF_8))
+                out.write(markerContent(prefix, entryCount, binDirMtime).toByteArray(StandardCharsets.UTF_8))
             }
         } catch (e: IOException) {
             Log.w(TAG, "cannot write bridge marker $marker: ${e.message}")
         }
     }
 
-    /** Version + prefix + tool count: any of these changing forces a rebuild. */
-    private fun markerContent(prefix: File, toolCount: Int): String {
-        return "$BRIDGE_FORMAT\n${prefix.absolutePath}\n$toolCount\n"
+    /** Version + prefix + bin entry count + bin dir mtime: any change forces a rebuild without 400 stat()s. */
+    private fun markerContent(prefix: File, entryCount: Int, binDirMtime: Long): String {
+        return "$BRIDGE_FORMAT\n${prefix.absolutePath}\n$entryCount\n$binDirMtime\n"
     }
 
     @JvmStatic
@@ -422,6 +417,18 @@ object ShellBridgeInstaller {
     }
 
     private fun writeScriptBytes(bridge: File, bytes: ByteArray) {
+        if (bridge.isFile && bridge.length() == bytes.size.toLong() && bridge.canExecute()) {
+            try {
+                FileInputStream(bridge).use { input ->
+                    val existing = ByteArray(bytes.size)
+                    val read = IoUtil.readFully(input, existing)
+                    if (read == bytes.size && Arrays.equals(existing, bytes)) {
+                        return
+                    }
+                }
+            } catch (_: IOException) {
+            }
+        }
         try {
             FileOutputStream(bridge).use { out ->
                 out.write(bytes)

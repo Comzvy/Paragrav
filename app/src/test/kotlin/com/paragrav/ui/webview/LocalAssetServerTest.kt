@@ -148,9 +148,11 @@ class LocalAssetServerTest {
         val sampleHtml = "<!doctype html><html><head>" +
             "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg/%3E\" />" +
             "<link rel=\"preconnect\" href=\"https://www.gstatic.com\" />" +
+            "<link rel=\"dns-prefetch\" href=\"https://fonts.gstatic.com\" />" +
             "<link rel=\"stylesheet\" href=\"./jetbox.css\" />" +
             "<link rel=\"stylesheet\" href=\"./compiled_tailwind.css\" />" +
             "<script src=\"./generated/boot/theme-bootstrap.js\"></script>" +
+            "<link rel=\"preload\" as=\"script\" href=\"./generated/main.js\" />" +
             "<script defer src=\"./prism_bundle.js\"></script>" +
             "<script defer src=\"./generated/main.js\"></script>" +
             "<script src=\"./already.js?v=custom1\"></script>" +
@@ -164,10 +166,15 @@ class LocalAssetServerTest {
             "boot script versioned",
             rewritten.contains("src=\"./generated/boot/theme-bootstrap.js?v=42-a1b2c3d4e5f6\""),
         )
+        assertTrue(
+            "preload main.js versioned identically",
+            rewritten.contains("href=\"./generated/main.js?v=42-a1b2c3d4e5f6\""),
+        )
         assertTrue("prism_bundle versioned", rewritten.contains("src=\"./prism_bundle.js?v=42-a1b2c3d4e5f6\""))
         assertTrue("main.js versioned", rewritten.contains("src=\"./generated/main.js?v=42-a1b2c3d4e5f6\""))
         assertTrue("data URI untouched", rewritten.contains("href=\"data:image/svg+xml,%3Csvg/%3E\""))
         assertTrue("https preconnect untouched", rewritten.contains("href=\"https://www.gstatic.com\""))
+        assertTrue("https dns-prefetch untouched", rewritten.contains("href=\"https://fonts.gstatic.com\""))
         assertTrue("already versioned untouched", rewritten.contains("src=\"./already.js?v=custom1\""))
         assertTrue("html link untouched", rewritten.contains("href=\"./index.html\""))
 

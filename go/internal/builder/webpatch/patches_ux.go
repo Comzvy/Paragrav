@@ -598,15 +598,15 @@ func PatchParagravBranding(content string) (string, bool) {
 	// visual boost with the tightened viewBox) while keeping compact inline/menu
 	// marks (app-logo-menu-trigger size:22, suggested-action size:16) proportionate.
 	logoSizePairs := [][2]string{
-		// Onboarding intro hero mark (B8a): 48px (w-12 h-12) -> 56px (w-14 h-14); drawn 29.9x38.4 -> 40.2x51.7px (+34.6%)
+		// Onboarding intro hero mark (B8a): 48px (w-12 h-12) -> 64px (w-16 h-16); drawn 29.9x38.4 -> 46.0x59.0px
 		{
 			`H.createElement("div",{ref:m,className:"w-12 h-12 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`,
-			`H.createElement("div",{ref:m,className:"w-14 h-14 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`,
+			`H.createElement("div",{ref:m,className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`,
 		},
-		// Mobile titlebar navbar mark (u8a): 18px -> 20px via inline style (avoids missing Tailwind !h-[20px]); drawn 11.2x14.4 -> 14.4x18.5px (+28.2%)
+		// Mobile titlebar navbar mark (u8a): 18px -> 24px via inline style (avoids missing Tailwind !h-[24px]); drawn 11.2x14.4 -> 17.2x22.1px
 		{
 			`H.createElement(u8a,{className:"!h-[18px] !w-[18px] shrink-0 mx-2"})`,
-			`H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"20px",height:"20px"}})`,
+			`H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`,
 		},
 		// Sidebar header logo (Ay): 18px -> 20px; drawn 11.2x14.4 -> 14.4x18.5px (+28.2%)
 		{
@@ -787,16 +787,17 @@ func VerifyPatchedContent(content string) []string {
 		{"default_prefs:marker", strings.Contains(content, "__agDefaultPrefsPatch")},
 		{"default_prefs:theme_system", strings.Contains(content, `userSettings?.themeMode;return a!=null&&a!==0?a:3}`)},
 		{"default_prefs:font_size_12", strings.Contains(content, `wbd=1,U_=12;`) && strings.Contains(content, `h=Dl(jj.FONT_SIZE)??12,`) && strings.Contains(content, `q=Dl(jj.FONT_SIZE)??12,`)},
-		// Touch Vibration native General settings toggle
+		// Touch Vibration & Keep Screen On native General settings toggles
 		{"general:touch_haptics_setting", strings.Contains(content, "__agTouchHapticsSettingPatch") && strings.Contains(content, `"Touch & Haptics"`) && strings.Contains(content, `"Touch Vibration"`) && strings.Count(content, `,_agHapticsSection,`) == 2},
+		{"general:keep_screen_on_setting", strings.Contains(content, "__agKeepScreenOnSettingPatch") && strings.Contains(content, `"Screen"`) && strings.Contains(content, `"Keep Screen On"`) && strings.Count(content, `,_agScreenSection,`) == 2},
 		// Paragrav UI branding & wing-emblem SVG logo guards
 		{"paragrav_branding", strings.Contains(content, "__agParagravBrandPatch")},
 		{"paragrav_branding:ay_logo", !strings.Contains(content, "M144.248 149.062") && strings.Contains(content, paragravLogoPath)},
 		{"paragrav_branding:b8a_logo", !strings.Contains(content, "M175.277 181.636")},
 		{"paragrav_branding:u8a_logo", !strings.Contains(content, "clip0_6153_71") && strings.Contains(content, "pg_grad_t") && strings.Contains(content, paragravLogoBotPath)},
 		{"paragrav_branding:tight_viewbox", strings.Count(content, `viewBox:"`+paragravLogoViewBox+`"`) == 3},
-		{"paragrav_branding:logo_sizes", strings.Contains(content, `className:"w-14 h-14 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) &&
-			strings.Contains(content, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"20px",height:"20px"}})`) &&
+		{"paragrav_branding:logo_sizes", strings.Contains(content, `className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) &&
+			strings.Contains(content, `H.createElement(u8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
 			strings.Contains(content, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(Ay,{size:20}):`) &&
 			strings.Contains(content, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(Ay,{size:26})`)},
 	}
@@ -822,6 +823,7 @@ func PatchMainContent(content string) (string, bool, error) {
 	patches := []func(string) (string, bool){
 		PatchAppearance,
 		PatchTouchHapticsSetting,
+		PatchKeepScreenOnSetting,
 		PatchVoiceInput,
 		PatchOnboardingLayout,
 		PatchMcpPluginsFallback,

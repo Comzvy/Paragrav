@@ -62,11 +62,15 @@ function installSwipeSheetStyles(doc) {
     '.agy-swipe-scrim {',
     '  position: absolute;',
     '  top: 0; right: 0; bottom: 0; left: 0; inset: 0;',
-    '  z-index: -1;',
+    '  z-index: 0;',
     '  pointer-events: none;',
     '  background: var(--scrim, rgba(0, 0, 0, 0.21));',
     '  opacity: 1;',
     '  contain: strict;',
+    '  transform: translate3d(0, 0, 0);',
+    '  will-change: opacity;',
+    '  backface-visibility: hidden;',
+    '  -webkit-backface-visibility: hidden;',
     '}',
     '.agy-swipe-scrim[data-agy-swipe-entering="1"] {',
     '  will-change: opacity;',
@@ -76,7 +80,12 @@ function installSwipeSheetStyles(doc) {
     '  will-change: opacity;',
     '}',
     '[data-agy-swipe-managed="1"] {',
+    '  position: relative;',
+    '  z-index: 2;',
+    '  isolation: isolate;',
+    '  overflow: visible !important;',
     '  transform: translate3d(0, 0, 0);',
+    '  will-change: transform;',
     '  opacity: 1;',
     '  contain: layout style;',
     '  backface-visibility: hidden;',
@@ -84,10 +93,49 @@ function installSwipeSheetStyles(doc) {
     '}',
     '[data-agy-swipe-managed="1"][data-agy-swipe-active="1"] {',
     '  will-change: transform;',
+    '  backface-visibility: hidden;',
+    '  -webkit-backface-visibility: hidden;',
+    '}',
+    '.agy-swipe-card-shield {',
+    '  position: absolute;',
+    '  left: 0;',
+    '  right: 0;',
+    '  top: 28px;',
+    '  bottom: 0;',
+    '  z-index: -1;',
+    '  pointer-events: none;',
+    '  border-radius: 0 !important;',
+    '  border: none !important;',
+    '  box-shadow: none !important;',
+    '  outline: none !important;',
+    '  overflow: visible !important;',
+    '  background-color: #ffffff;',
+    '  opacity: 1;',
+    '  transform: translate3d(0, 0, 0);',
+    '  will-change: transform;',
+    '  backface-visibility: hidden;',
+    '  -webkit-backface-visibility: hidden;',
+    '}',
+    'html.dark .agy-swipe-card-shield,',
+    'body.theme-dark .agy-swipe-card-shield,',
+    'body.dark .agy-swipe-card-shield {',
+    '  background-color: #1e1f20;',
+    '}',
+    '@media (min-width: 641px) {',
+    '  .agy-cat-modal > .agy-swipe-card-shield,',
+    '  .agy-ai-modal > .agy-swipe-card-shield,',
+    '  .agy-ga-modal > .agy-swipe-card-shield,',
+    '  .agy-remote-modal > .agy-swipe-card-shield,',
+    '  .agy-picker-sheet > .agy-swipe-card-shield {',
+    '    left: 1px;',
+    '    right: 1px;',
+    '    bottom: 28px;',
+    '  }',
     '}',
     '.agy-sheet-handle {',
     '  display: flex; align-items: center; justify-content: center;',
     '  width: 100%; height: 28px; padding: 6px 0 4px 0;',
+    '  border-radius: 28px 28px 0 0;',
     '  flex-shrink: 0; cursor: grab; touch-action: none;',
     '  user-select: none; -webkit-user-select: none;',
     '}',
@@ -142,6 +190,7 @@ function installSwipeDismissHelper(global, doc) {
     var crossedThreshold = false;
     var samples = [];
     var dragRafId = 0;
+    var shieldColorRafId = 0;
     var pendingDy = null;
     var pendingScrimOpacity = null;
     var hasPaintedDrag = false;
@@ -204,6 +253,89 @@ function installSwipeDismissHelper(global, doc) {
       scrimEl = null;
     }
 
+    function parseOpaqueColor(raw) {
+      if (!raw || typeof raw !== 'string') return '';
+      var s = raw.trim();
+      if (!s || s === 'transparent') return '';
+      if (/^#[0-9a-fA-F]{3}$/.test(s) || /^#[0-9a-fA-F]{6}$/.test(s)) {
+        return s;
+      }
+      if (/^#[0-9a-fA-F]{4}$/.test(s)) {
+        return s.charAt(4).toLowerCase() === 'f' ? ('#' + s.slice(1, 4)) : '';
+      }
+      if (/^#[0-9a-fA-F]{8}$/.test(s)) {
+        return s.slice(7).toLowerCase() === 'ff' ? ('#' + s.slice(1, 7)) : '';
+      }
+      var rgbMatch = s.match(/^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*[,\s]\s*([0-9]+(?:\.[0-9]+)?)\s*[,\s]\s*([0-9]+(?:\.[0-9]+)?)(?:\s*[,\/]\s*([0-9.]+%?))?\s*\)$/i);
+      if (rgbMatch) {
+        var alphaRaw = rgbMatch[4];
+        if (alphaRaw !== undefined && alphaRaw !== '') {
+          var alphaNum = alphaRaw.indexOf('%') !== -1
+            ? (parseFloat(alphaRaw) / 100)
+            : parseFloat(alphaRaw);
+          if (!(alphaNum >= 0.999)) return '';
+        }
+        return 'rgb(' + Math.round(parseFloat(rgbMatch[1])) + ', ' + Math.round(parseFloat(rgbMatch[2])) + ', ' + Math.round(parseFloat(rgbMatch[3])) + ')';
+      }
+      return '';
+    }
+
+    // Zero-tile cc::SolidColorLayer / viz::SolidColorDrawQuad opaque backing behind sheet content
+    var cardShieldEl = null;
+    try {
+      if (doc && typeof doc.createElement === 'function' && sheet && typeof sheet.insertBefore === 'function') {
+        cardShieldEl = doc.createElement('div');
+        cardShieldEl.className = 'agy-swipe-card-shield';
+        cardShieldEl.setAttribute('data-agy', 'swipe-card-shield');
+        cardShieldEl.setAttribute('aria-hidden', 'true');
+        sheet.insertBefore(cardShieldEl, sheet.firstChild || null);
+      }
+    } catch (_) {
+      cardShieldEl = null;
+    }
+
+    function cancelShieldColorRaf() {
+      if (shieldColorRafId && typeof global.cancelAnimationFrame === 'function') {
+        try { global.cancelAnimationFrame(shieldColorRafId); } catch (_) {}
+      }
+      shieldColorRafId = 0;
+    }
+
+    function syncCardShieldOpaqueColor() {
+      if (!cardShieldEl || !cardShieldEl.style) return;
+      var resolved = '';
+      try {
+        if (typeof global.getComputedStyle === 'function') {
+          if (sheet && sheet.isConnected) {
+            var sheetCs = global.getComputedStyle(sheet);
+            if (sheetCs) {
+              resolved = parseOpaqueColor(sheetCs.backgroundColor);
+            }
+          }
+          if (!resolved && doc && doc.documentElement) {
+            var rootCs = global.getComputedStyle(doc.documentElement);
+            if (rootCs && typeof rootCs.getPropertyValue === 'function') {
+              resolved = parseOpaqueColor(rootCs.getPropertyValue('--card'));
+            }
+          }
+        }
+      } catch (_) {}
+      if (!resolved) {
+        resolved = isDarkSurface() ? '#1e1f20' : '#ffffff';
+      }
+      cardShieldEl.style.backgroundColor = resolved;
+    }
+
+    syncCardShieldOpaqueColor();
+    if (cardShieldEl && sheet && !sheet.isConnected && typeof global.requestAnimationFrame === 'function') {
+      shieldColorRafId = global.requestAnimationFrame(function () {
+        shieldColorRafId = 0;
+        if (!destroyed && !closed) {
+          syncCardShieldOpaqueColor();
+        }
+      });
+    }
+
     function setActiveWillChange(active) {
       try {
         if (active) {
@@ -249,11 +381,17 @@ function installSwipeDismissHelper(global, doc) {
 
     function clearVisualAttrs() {
       cancelDragRaf();
+      cancelShieldColorRaf();
       clearSettleListener();
       clearBackdropEntering();
       setActiveWillChange(false);
       setSchedulerMotion(false);
       try { sheet.removeAttribute('data-agy-swipe-managed'); } catch (_) {}
+      try {
+        if (cardShieldEl && cardShieldEl.parentNode) {
+          cardShieldEl.parentNode.removeChild(cardShieldEl);
+        }
+      } catch (_) {}
       try {
         if (scrimEl && scrimEl.parentNode) {
           scrimEl.parentNode.removeChild(scrimEl);
@@ -283,14 +421,15 @@ function installSwipeDismissHelper(global, doc) {
         scrimEl.style.opacity = '1';
       }
       sheet.style.animation = 'none';
-      sheet.style.transform = 'translate3d(0, 0, 0)';
+      sheet.style.transform = 'translate3d(0, 0px, 0)';
     } else {
       setActiveWillChange(true);
       if (scrimEl) {
         try { scrimEl.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
       }
       sheet.style.animation = 'agySheetSlideUp ' + SHEET_ENTER_MS + 'ms ' + SHEET_ENTER_EASE + ' both';
-      var onEnterDone = function () {
+      var onEnterDone = function (ev) {
+        if (ev && ev.target && ev.target !== sheet) return;
         if (enterCleanupTimer) {
           clearTimeout(enterCleanupTimer);
           enterCleanupTimer = 0;
@@ -299,6 +438,7 @@ function installSwipeDismissHelper(global, doc) {
         clearBackdropEntering();
         if (!activeDrag && !closed) {
           sheet.style.animation = 'none';
+          sheet.style.transform = 'translate3d(0, 0px, 0)';
           setActiveWillChange(false);
         }
       };
@@ -515,6 +655,8 @@ function installSwipeDismissHelper(global, doc) {
         done = true;
         clearSettleListener();
         if (!activeDrag && !closed) {
+          sheet.style.transition = 'none';
+          sheet.style.transform = 'translate3d(0, 0px, 0)';
           setActiveWillChange(false);
           setSchedulerMotion(false);
         }
@@ -552,7 +694,6 @@ function installSwipeDismissHelper(global, doc) {
       // Measure height ONCE before any style write to eliminate forced layouts in touchmove.
       cachedHeight = Math.max(200, sheet.offsetHeight || 420);
       cachedScrollEl = scrollEl;
-      clearSettleListener();
       cancelDragRaf();
       pendingDy = null;
       pendingScrimOpacity = null;
@@ -567,6 +708,7 @@ function installSwipeDismissHelper(global, doc) {
       samples = [];
       pushVelSample(clientY, agyNowMs());
       if (activeDrag) {
+        clearSettleListener();
         setActiveWillChange(true);
         setSchedulerMotion(true, 2000);
         sheet.style.animation = 'none';
@@ -596,6 +738,7 @@ function installSwipeDismissHelper(global, doc) {
         }
         if (dy > 8 && dy > Math.abs(dx) * 1.25) {
           activeDrag = true;
+          clearSettleListener();
           startY = clientY;
           dy = 0;
           setActiveWillChange(true);

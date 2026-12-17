@@ -21,12 +21,14 @@ object WebViewFactory {
         view.isFocusable = true
         view.isFocusableInTouchMode = true
         view.requestFocus(View.FOCUS_DOWN)
-        // Hardware layer: hand compositing to the GPU (manifest enables HW accel).
-        view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Keep default LAYER_TYPE_NONE under manifest android:hardwareAccelerated="true".
+        // Forcing LAYER_TYPE_HARDWARE on a full-screen WebView allocates an extra offscreen
+        // FBO texture that HWUI destroys/reallocates on every IME resize, causing 1-frame
+        // compositor tile dropouts and modal disappearance flashes.
         view.addJavascriptInterface(bridge, "Android")
         // Android WebView needs an explicit focus grant for the soft keyboard to show.
         view.setOnTouchListener { v, event ->
-            if (event.action == MotionEvent.ACTION_DOWN) {
+            if (event.action == MotionEvent.ACTION_DOWN && !v.hasFocus()) {
                 (v as WebView).requestFocus(View.FOCUS_DOWN)
             }
             false

@@ -34,13 +34,16 @@ class SplashController(
     private val density: Float = context.resources.displayMetrics.density
     private val container: FrameLayout
     private val loadingView: NativeSplashDotsView
-    private val overlayScroll: ScrollView
-    private val titleView: TextView
-    private val messageView: TextView
-    private val buttonContainer: LinearLayout
-    private val retryButton: Button
-    private val copyLogsButton: Button
-    private val saveLogsButton: Button
+
+    // Lazily inflated ONLY if a transient restart or fatal error actually occurs,
+    // keeping cold-start view inflation minimal on normal launches.
+    private var overlayScroll: ScrollView? = null
+    private var titleView: TextView? = null
+    private var messageView: TextView? = null
+    private var buttonContainer: LinearLayout? = null
+    private var retryButton: Button? = null
+    private var copyLogsButton: Button? = null
+    private var saveLogsButton: Button? = null
 
     private var retryListener: SplashRetryListener? = null
     private var dismissed: Boolean = false
@@ -48,6 +51,8 @@ class SplashController(
     private var destroyed: Boolean = false
     private var mode: Int = MODE_LOADING
     private var lastTransientMsg: String? = null
+    private var appliedBaseDark: Boolean? = null
+    private var appliedOverlayDark: Boolean? = null
 
     init {
         container = FrameLayout(context).apply {
@@ -63,7 +68,14 @@ class SplashController(
         )
         container.addView(loadingView, loadingParams)
 
-        overlayScroll = ScrollView(context).apply {
+        applyThemeColors()
+    }
+
+    private fun ensureOverlayViews() {
+        if (overlayScroll != null) {
+            return
+        }
+        val scroll = ScrollView(context).apply {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             visibility = View.GONE
@@ -76,7 +88,7 @@ class SplashController(
             setPadding(pad, pad, pad, pad)
         }
 
-        titleView = TextView(context).apply {
+        val title = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER_HORIZONTAL
@@ -87,9 +99,9 @@ class SplashController(
         ).apply {
             bottomMargin = dp(10)
         }
-        overlayContent.addView(titleView, titleParams)
+        overlayContent.addView(title, titleParams)
 
-        messageView = TextView(context).apply {
+        val message = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER_HORIZONTAL
             setLineSpacing(0f, 1.25f)
@@ -99,9 +111,9 @@ class SplashController(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        overlayContent.addView(messageView, msgParams)
+        overlayContent.addView(message, msgParams)
 
-        buttonContainer = LinearLayout(context).apply {
+        val btnContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
@@ -112,7 +124,7 @@ class SplashController(
             topMargin = dp(20)
         }
 
-        retryButton = createActionButton("Retry").apply {
+        val retry = createActionButton("Retry").apply {
             minWidth = dp(148)
             setOnClickListener {
                 val listener = retryListener
@@ -124,8 +136,8 @@ class SplashController(
                 }
             }
         }
-        buttonContainer.addView(
-            retryButton,
+        btnContainer.addView(
+            retry,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -143,18 +155,18 @@ class SplashController(
             topMargin = dp(12)
         }
 
-        copyLogsButton = createActionButton("Copy Logs").apply {
+        val copyLogs = createActionButton("Copy Logs").apply {
             setOnClickListener { LogExporter.copyToClipboard(this@SplashController.context) }
         }
         logBtnRow.addView(
-            copyLogsButton,
+            copyLogs,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
         )
 
-        saveLogsButton = createActionButton("Save Logs").apply {
+        val saveLogs = createActionButton("Save Logs").apply {
             setOnClickListener { LogExporter.saveAndShare(this@SplashController.context) }
         }
         val saveParams = LinearLayout.LayoutParams(
@@ -163,12 +175,12 @@ class SplashController(
         ).apply {
             leftMargin = dp(10)
         }
-        logBtnRow.addView(saveLogsButton, saveParams)
+        logBtnRow.addView(saveLogs, saveParams)
 
-        buttonContainer.addView(logBtnRow, logRowParams)
-        overlayContent.addView(buttonContainer, btnContainerParams)
+        btnContainer.addView(logBtnRow, logRowParams)
+        overlayContent.addView(btnContainer, btnContainerParams)
 
-        overlayScroll.addView(
+        scroll.addView(
             overlayContent,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -176,14 +188,21 @@ class SplashController(
             ),
         )
         container.addView(
-            overlayScroll,
+            scroll,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
 
-        applyThemeColors()
+        overlayScroll = scroll
+        titleView = title
+        messageView = message
+        buttonContainer = btnContainer
+        retryButton = retry
+        copyLogsButton = copyLogs
+        saveLogsButton = saveLogs
+        appliedOverlayDark = null
     }
 
     private fun createActionButton(label: String): Button = Button(context).apply {
@@ -211,7 +230,7 @@ class SplashController(
     fun setRetryListener(listener: SplashRetryListener?) {
         this.retryListener = listener
         if (mode == MODE_ERROR) {
-            retryButton.visibility = if (listener != null) View.VISIBLE else View.GONE
+            retryButton?.visibility = if (listener != null) View.VISIBLE else View.GONE
         }
     }
 
@@ -250,6 +269,7 @@ class SplashController(
             return
         }
         setVisible()
+        ensureOverlayViews()
         mode = MODE_TRANSIENT
         lastTransientMsg = message
         applyThemeColors()
@@ -265,6 +285,7 @@ class SplashController(
         mode = MODE_ERROR
         lastTransientMsg = null
         setVisible()
+        ensureOverlayViews()
         applyThemeColors()
         showOverlayViews("Paragrav failed to start", message, true)
     }
@@ -282,6 +303,8 @@ class SplashController(
         dismissed = false
         SplashAnim31.markDismissed(container, false)
         container.animate().cancel()
+        container.isClickable = true
+        container.isFocusable = true
         container.alpha = 1f
         if (container.visibility != View.VISIBLE) {
             container.visibility = View.VISIBLE
@@ -297,6 +320,10 @@ class SplashController(
         dismissed = true
         lastTransientMsg = null
         SplashAnim31.markDismissed(container, true)
+        // Release touch interception immediately on frame 0 of the fade so the UI is
+        // instantly interactive like native Gemini without waiting for fade completion.
+        container.isClickable = false
+        container.isFocusable = false
         container.animate()
             .alpha(0f)
             .setDuration(DISMISS_DURATION_MS)
@@ -346,6 +373,13 @@ class SplashController(
             container.removeAllViews()
         } catch (_: Throwable) {
         }
+        overlayScroll = null
+        titleView = null
+        messageView = null
+        buttonContainer = null
+        retryButton = null
+        copyLogsButton = null
+        saveLogsButton = null
         if (root != null) {
             try {
                 root.removeView(container)
@@ -355,49 +389,59 @@ class SplashController(
     }
 
     private fun showLoadingViews() {
-        overlayScroll.visibility = View.GONE
+        overlayScroll?.visibility = View.GONE
         loadingView.visibility = View.VISIBLE
         loadingView.startAnimation()
     }
 
     private fun showOverlayViews(title: String?, message: String?, showActions: Boolean) {
+        ensureOverlayViews()
         loadingView.stopAnimation()
         loadingView.visibility = View.GONE
-        titleView.text = title ?: "Paragrav"
-        messageView.text = message ?: "unknown error"
+        titleView?.text = title ?: "Paragrav"
+        messageView?.text = message ?: "unknown error"
         if (showActions) {
-            buttonContainer.visibility = View.VISIBLE
-            retryButton.visibility = if (retryListener != null) View.VISIBLE else View.GONE
+            buttonContainer?.visibility = View.VISIBLE
+            retryButton?.visibility = if (retryListener != null) View.VISIBLE else View.GONE
         } else {
-            buttonContainer.visibility = View.GONE
+            buttonContainer?.visibility = View.GONE
         }
-        overlayScroll.visibility = View.VISIBLE
-        overlayScroll.scrollTo(0, 0)
+        overlayScroll?.visibility = View.VISIBLE
+        overlayScroll?.scrollTo(0, 0)
     }
 
     private fun applyThemeColors() {
         val dark = isDark()
-        val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+        if (appliedBaseDark != dark) {
+            appliedBaseDark = dark
+            val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+            container.setBackgroundColor(bg)
+            loadingView.setDark(dark)
+        }
+        if (overlayScroll == null || appliedOverlayDark == dark) {
+            return
+        }
+        appliedOverlayDark = dark
         val fg = if (dark) FG_DARK else FG_LIGHT
         val fgMuted = if (dark) FG_MUTED_DARK else FG_MUTED_LIGHT
         val primaryBg = if (dark) PRIMARY_DARK else PRIMARY_LIGHT
         val primaryFg = if (dark) ON_PRIMARY_DARK else ON_PRIMARY_LIGHT
         val outlineStroke = if (dark) BORDER_DARK else BORDER_LIGHT
 
-        container.setBackgroundColor(bg)
-        loadingView.setDark(dark)
-        titleView.setTextColor(fg)
-        messageView.setTextColor(fgMuted)
+        titleView?.setTextColor(fg)
+        messageView?.setTextColor(fgMuted)
 
         val radius = dp(24).toFloat()
-        retryButton.background = GradientDrawable().apply {
-            setColor(primaryBg)
-            cornerRadius = radius
+        retryButton?.let { btn ->
+            btn.background = GradientDrawable().apply {
+                setColor(primaryBg)
+                cornerRadius = radius
+            }
+            btn.setTextColor(primaryFg)
         }
-        retryButton.setTextColor(primaryFg)
 
-        applyOutlinedButton(copyLogsButton, fg, outlineStroke, radius)
-        applyOutlinedButton(saveLogsButton, fg, outlineStroke, radius)
+        copyLogsButton?.let { applyOutlinedButton(it, fg, outlineStroke, radius) }
+        saveLogsButton?.let { applyOutlinedButton(it, fg, outlineStroke, radius) }
     }
 
     private fun applyOutlinedButton(
@@ -423,7 +467,7 @@ class SplashController(
         const val MODE_TRANSIENT = 1
         const val MODE_ERROR = 2
 
-        internal const val DISMISS_DURATION_MS = 280L
+        internal const val DISMISS_DURATION_MS = 140L
 
         private const val FG_DARK = 0xFFE3E3E3.toInt()
         private const val FG_LIGHT = 0xFF000000.toInt()

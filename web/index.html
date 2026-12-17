@@ -8,12 +8,11 @@
     />
     <title>Paragrav</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, interactive-widget=resizes-content" />
-    <!-- Preconnect secondary CDNs for dynamic UI icons (Drive, Docs, Colab) -->
-    <link rel="preconnect" href="https://www.gstatic.com" />
-    <link rel="preconnect" href="https://ssl.gstatic.com" />
-    <!-- Preconnect to font origins for dynamic Google Symbols loading -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Lightweight DNS prefetch for secondary icon/font CDNs (avoids eager cold-start TLS handshakes) -->
+    <link rel="dns-prefetch" href="https://www.gstatic.com" />
+    <link rel="dns-prefetch" href="https://ssl.gstatic.com" />
+    <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
+    <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
 
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='20%25' y1='0%25' x2='90%25' y2='60%25'%3E%3Cstop offset='0%25' stop-color='%23F0F0F0'/%3E%3Cstop offset='100%25' stop-color='%23B6B6B6'/%3E%3C/linearGradient%3E%3ClinearGradient id='m' x1='0%25' y1='35%25' x2='100%25' y2='65%25'%3E%3Cstop offset='0%25' stop-color='%23AEAEAE'/%3E%3Cstop offset='100%25' stop-color='%23787878'/%3E%3C/linearGradient%3E%3ClinearGradient id='b' x1='20%25' y1='50%25' x2='70%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23666666'/%3E%3Cstop offset='100%25' stop-color='%23424242'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='24' height='24' rx='6' fill='%23131314'/%3E%3Cpath fill='url(%23t)' d='M6.58,4.90C6.51,4.68 6.59,4.44 6.77,4.31C6.95,4.17 7.20,4.16 7.39,4.29L18.10,11.32C18.33,11.47 18.47,11.73 18.47,12.00C18.47,12.27 18.33,12.53 18.10,12.68L7.39,19.71C7.20,19.84 6.95,19.83 6.77,19.69C6.59,19.56 6.51,19.32 6.58,19.10L8.12,14.14L6.58,12.59C6.25,12.26 6.25,11.74 6.58,11.41L8.12,9.86Z'/%3E%3Cpath fill='url(%23m)' d='M8.12,9.86L18.47,12.00C18.47,12.27 18.33,12.53 18.10,12.68L7.39,19.71C7.20,19.84 6.95,19.83 6.77,19.69C6.59,19.56 6.51,19.32 6.58,19.10L8.12,14.14L6.58,12.59C6.25,12.26 6.25,11.74 6.58,11.41Z'/%3E%3Cpath fill='url(%23b)' d='M8.12,14.14L18.47,12.00C18.47,12.27 18.33,12.53 18.10,12.68L7.39,19.71C7.20,19.84 6.95,19.83 6.77,19.69C6.59,19.56 6.51,19.32 6.58,19.10Z'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./jetbox.css" />
@@ -24,6 +23,8 @@
     <script src="./generated/boot/custom-elements-guard.js"></script>
     <!-- Fast theme bootstrap: honors light/dark from ?hostTheme / __AG_HOST_THEME__. -->
     <script src="./generated/boot/theme-bootstrap.js"></script>
+    <!-- Start streaming & background-parsing the main bundle immediately in parallel with CSS/patches. -->
+    <link rel="preload" as="script" href="./generated/main.js" />
 
     <!-- Fast Dark Theme Skeleton & Sleek Loading Screen Styles -->
     <style>

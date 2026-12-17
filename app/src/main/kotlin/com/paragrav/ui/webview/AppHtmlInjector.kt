@@ -53,6 +53,22 @@ object AppHtmlInjector {
         val ver = LocalAssetServer.sanitizeVersionToken(assetVersion)
             ?: BuildConfig.APP_VERSION_CODE.toString()
         val versionedHtml = appendAssetVersionToHtml(html, ver) ?: ""
+        return injectPreversioned(versionedHtml, bridge, theme, ver)
+    }
+
+    /**
+     * Splices per-session boot config + `startup_ready.js` into an HTML document whose
+     * static asset URLs were already versioned off the main thread by [AppLoader.prewarmAsync].
+     */
+    @JvmStatic
+    internal fun injectPreversioned(
+        versionedHtml: String,
+        bridge: AndroidBridge,
+        theme: ThemeManager?,
+        safeVersion: String,
+    ): String {
+        val ver = LocalAssetServer.sanitizeVersionToken(safeVersion)
+            ?: BuildConfig.APP_VERSION_CODE.toString()
         val readyScriptUrl = appendVersionToUrl(READY_SCRIPT, ver)
         val boot: String
         try {
@@ -80,6 +96,7 @@ object AppHtmlInjector {
                 "window.__AG_SYSTEM_THEME__=${JSONObject.quote(systemTheme)};" +
                 "window.__AG_NATIVE_BRIDGE_TOKEN__=${JSONObject.quote(bridge.getBlobBridgeToken())};" +
                 "window.__AG_TOUCH_HAPTICS_ENABLED__=${bridge.isTouchHapticsEnabled()};" +
+                "window.__AG_KEEP_SCREEN_ON__=${bridge.isKeepScreenOnEnabled()};" +
                 "window.AndroidBridge=window.Android;" +
                 "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{resolve(null);}});}};" +
                 "})();</script>" +

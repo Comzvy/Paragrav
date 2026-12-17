@@ -38,6 +38,13 @@ class UiBridge {
         host.runOnUiThread { host.setDesktopMode(enabled) }
     }
 
+    fun isKeepScreenOn(): Boolean = activityRef?.get()?.isKeepScreenOn() ?: false
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        val host = activityRef?.get() ?: return
+        host.runOnUiThread { host.setKeepScreenOn(enabled) }
+    }
+
     companion object {
         private const val TAG = "AndroidBridge"
     }

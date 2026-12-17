@@ -42,7 +42,15 @@ var OWN_INJECTED_IDS = {
   'agy-media-zoom-styles': 1,
   'agy-media-zoom-overlay': 1,
   'agy-terminal-mobile-styles': 1,
-  'agy-context-indicator-styles': 1
+  'agy-context-indicator-styles': 1,
+  'agy-gemini-tokens': 1,
+  'agy-gemini-surfaces': 1,
+  'agy-gemini-composer': 1,
+  'agy-gemini-drawer': 1,
+  'agy-gemini-sheets': 1,
+  'agy-gemini-aura': 1,
+  'agy-gemini-halftone-wave': 1,
+  'agy-haptics-setting-section': 1
 };
 
 var UPSTREAM_DECORATOR_CLASSES = {
@@ -59,7 +67,36 @@ var UPSTREAM_DECORATOR_CLASSES = {
   'agy-touch-pressed': 1,
   'agy-touch-drag-canceled': 1,
   'agy-drawer-dragging': 1,
-  'agy-sheet-dragging': 1
+  'agy-sheet-dragging': 1,
+  'agy-gem-home-active': 1,
+  'agy-gem-composer-focused': 1,
+  'agy-gem-composer-multiline': 1,
+  'agy-gem-composer-has-text': 1,
+  'agy-gem-drawer-open': 1,
+  'agy-gem-drawer-pushing': 1,
+  'agy-gem-settings-open': 1,
+  'agy-gem-settings-card': 1,
+  'agy-gem-settings-shell': 1,
+  'agy-gem-settings-pane': 1,
+  'agy-gem-settings-header': 1,
+  'agy-gem-settings-menu-btn': 1,
+  'agy-gem-settings-modal-close': 1,
+  'agy-gem-settings-backdrop': 1,
+  'agy-gem-settings-drawer': 1,
+  'agy-gem-settings-drawer-open': 1,
+  'agy-gem-settings-drawer-pushing': 1,
+  'agy-gem-settings-drawer-closing': 1,
+  'agy-gem-right-host': 1,
+  'agy-gem-right-main': 1,
+  'agy-gem-right-backdrop': 1,
+  'agy-gem-right-drawer': 1,
+  'agy-gem-right-open': 1,
+  'agy-gem-right-pushing': 1,
+  'agy-gem-right-animating': 1,
+  'agy-gem-strip-empty': 1,
+  'agy-gem-popover-card': 1,
+  'agy-gem-task-aura': 1,
+  'agy-gem-wave-active': 1
 };
 
 var OWN_INJECTED_ATTRS = [
@@ -72,8 +109,20 @@ var OWN_INJECTED_ATTRS = [
   'data-agy-remote-nav',
   'data-agy-remote-card',
   'data-agy-remote-nav-dot',
-  'data-agy'
+  'data-agy-haptics-setting',
+  'data-agy',
+  'data-agy-gemini',
+  'data-agy-aura'
 ];
+
+var UPSTREAM_DECORATOR_ATTRS = {
+  'data-agy-drawer-settled': 1,
+  'data-agy-drawer-reveal': 1,
+  'data-agy-swipe-managed': 1,
+  'data-agy-swipe-backdrop': 1,
+  'data-agy-swipe-entering': 1,
+  'data-agy-swipe-scrim-transition': 1
+};
 
 var IGNORED_TAGS = {
   STYLE: 1,
@@ -124,11 +173,13 @@ var STREAMING_CHUNK_TAGS = {
 var SEL_MODEL_PICKER = '[data-testid="model-selector-panel"], [data-testid="model-selector-effort-group"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"][data-model-base]';
 var SEL_MEDIA_VIEWER = '[data-testid="media-modal"], [data-testid="zoomable-media-viewport"], [data-testid="image-file-viewer"]';
 var SEL_SETTINGS_EXPLICIT = '[data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Remote"], #remote-control, #includeJetskiDefaultCustomizations';
+var SEL_SETTINGS_FASTPATH = '.settings-modal-container, [data-testid="settings-menu-drawer"], [data-testid="settings-sidebar"], [data-testid="settings-main-scroller"]';
 var SEL_SETTINGS_COLS = '[class*="flex-col"][class*="max-w-2xl"], [class*="flex-col"][class*="gap-8"]';
 var SEL_CUSTOMIZATIONS_EXPLICIT = '[data-testid="plugins-tabs"], [data-testid="customizations-installed"], [data-testid="customizations-marketplace"], [data-testid="workspace-customizations-view"], #includeJetskiDefaultCustomizations, #plugin-detail-tabpanel, section[aria-label="Accounts"], section[aria-label="Connections"], [data-testid="plugin-connection-cloud"]';
 var SEL_CUSTOMIZATIONS_COLS = '[class*="space-y-6"], [class*="max-w-4xl"], h1';
 var SEL_AUTH_EXPLICIT = '.entrance-auth-panel, [data-testid="feature-banner"], [data-testid="composer-connector-sign-in"]';
 var SEL_REMOTE_EXPLICIT = '[data-testid="instance-selector-trigger"], [data-testid="conversation-list-sidebar"], #remote-control, [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-Remote"]';
+var SEL_GEMINI_UI = '.agy-home, [data-testid="home-greeting"], .agy-shell, .agy-sheet, [data-testid="sidebar-popover-backdrop"], [data-testid="side-panel-popover"], [data-testid="side-panel-popover-backdrop"], [data-testid="side-panel-popover-content"], [data-side-panel-strip], [data-testid="side-panel-new-tab-view"], .settings-modal-container, [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-menu-backdrop"], [data-testid="open-settings-menu-btn"], [data-bottom-sheet-popup], [data-popover-popup], [data-testid="model-selector-panel"], [data-testid="permissions-menu"], .agy-composer-footer, .agy-takeover-card';
 
 function getElemAttr(el, name) {
   if (!el) return null;
@@ -196,14 +247,63 @@ function isMediaViewerElement(el) {
          tid === 'media-viewport-stage';
 }
 
+function isGeminiUiElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  var tid = getElemAttr(el, 'data-testid');
+  if (tid === 'home-greeting' ||
+      tid === 'sidebar-popover-backdrop' ||
+      tid === 'side-panel-popover' ||
+      tid === 'side-panel-popover-backdrop' ||
+      tid === 'side-panel-popover-content' ||
+      tid === 'side-panel-new-tab-view' ||
+      tid === 'side-panel-tab-strip-scroller' ||
+      tid === 'settings-main-scroller' ||
+      tid === 'settings-sidebar' ||
+      tid === 'settings-menu-drawer' ||
+      tid === 'settings-menu-backdrop' ||
+      tid === 'open-settings-menu-btn' ||
+      tid === 'model-selector-panel' ||
+      tid === 'permissions-menu') {
+    return true;
+  }
+  if (hasElemAttr(el, 'data-bottom-sheet-popup') ||
+      hasElemAttr(el, 'data-popover-popup') ||
+      hasElemAttr(el, 'data-side-panel-strip') ||
+      hasElemAttr(el, 'data-split-overlaid') ||
+      hasElemAttr(el, 'data-side-panel-open')) {
+    return true;
+  }
+  var cls = getElemClassStr(el);
+  if (cls && (
+    hasClassToken(cls, 'agy-home') ||
+    hasClassToken(cls, 'agy-shell') ||
+    hasClassToken(cls, 'agy-sheet') ||
+    hasClassToken(cls, 'agy-composer-footer') ||
+    hasClassToken(cls, 'agy-takeover-card') ||
+    hasClassToken(cls, 'settings-modal-container')
+  )) {
+    return true;
+  }
+  var prev = el.previousElementSibling;
+  if (prev && getElemAttr(prev, 'data-testid') === 'sidebar-popover-backdrop') {
+    return true;
+  }
+  return false;
+}
+
 function isOwnSingleElement(el) {
   if (!el || el.nodeType !== 1) return false;
+  var tagUpper = (el.tagName || '').toUpperCase();
+  if (tagUpper === 'BODY' || tagUpper === 'HTML' || el.id === 'root') return false;
   if (el.id && OWN_INJECTED_IDS[el.id]) return true;
+  var cls = getElemClassStr(el);
+  if (cls && (hasClassToken(cls, 'agy-shell') || hasClassToken(cls, 'agy-sheet'))) {
+    return false;
+  }
   for (var i = 0; i < OWN_INJECTED_ATTRS.length; i++) {
     if (hasElemAttr(el, OWN_INJECTED_ATTRS[i])) return true;
   }
   if (isMediaViewerElement(el)) return false;
-  var cls = getElemClassStr(el);
   if (cls && cls.indexOf('agy-') !== -1) {
     var tokens = cls.split(/\s+/);
     for (var t = 0; t < tokens.length; t++) {
@@ -217,7 +317,8 @@ function isOwnSingleElement(el) {
         tok.indexOf('agy-picker-') === 0 ||
         tok.indexOf('agy-mz-') === 0 ||
         tok.indexOf('agy-term-') === 0 ||
-        tok.indexOf('agy-ctx-') === 0
+        tok.indexOf('agy-ctx-') === 0 ||
+        tok.indexOf('agy-gem-') === 0
       ) {
         return true;
       }
@@ -231,6 +332,41 @@ function isOrContainsMediaViewer(el) {
   if (isOwnSingleElement(el)) return false;
   if (isMediaViewerElement(el)) return true;
   return hasElementChildren(el) && Boolean(safeQuerySelector(el, SEL_MEDIA_VIEWER));
+}
+
+function isSettingsFastPathElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (isOwnSingleElement(el)) return false;
+  var tid = getElemAttr(el, 'data-testid') || '';
+  if (tid === 'settings-sidebar' ||
+      tid === 'settings-menu-drawer' ||
+      tid === 'settings-menu-backdrop' ||
+      tid === 'settings-main-scroller') {
+    return true;
+  }
+  var cls = getElemClassStr(el);
+  if (cls && (
+    hasClassToken(cls, 'settings-modal-container') ||
+    hasClassToken(cls, 'agy-gem-settings-drawer') ||
+    (hasClassToken(cls, 'surface-opaque') && hasClassToken(cls, 'z-50') && hasClassToken(cls, 'bg-sidebar'))
+  )) {
+    return true;
+  }
+  return false;
+}
+
+function isOrContainsSettingsFastPath(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (isOwnSingleElement(el)) return false;
+  if (isSettingsFastPathElement(el)) return true;
+  return hasElementChildren(el) && Boolean(safeQuerySelector(el, SEL_SETTINGS_FASTPATH));
+}
+
+function isOrContainsGeminiUi(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (isOwnSingleElement(el)) return false;
+  if (isGeminiUiElement(el)) return true;
+  return hasElementChildren(el) && Boolean(safeQuerySelector(el, SEL_GEMINI_UI));
 }
 
 function isOwnInjectedNode(node) {
@@ -555,11 +691,13 @@ function classifyAddedElement(el, insideConvView, outContexts) {
   // 1. Model picker (exclusive when it is a model-selector popover or orchestrator submenu)
   if (isModelPickerElement(el)) {
     outContexts['model-picker'] = true;
+    outContexts['gemini-ui'] = true;
     return true;
   }
   var hasChildren = hasElementChildren(el);
   if (hasChildren && safeQuerySelector(el, SEL_MODEL_PICKER)) {
     outContexts['model-picker'] = true;
+    outContexts['gemini-ui'] = true;
     foundAny = true;
     // If this is purely a model-picker popover wrapper, don't wake Settings/Auth injectors.
     if (!safeQuerySelector(el, SEL_SETTINGS_EXPLICIT) && !safeQuerySelector(el, SEL_AUTH_EXPLICIT)) {
@@ -588,6 +726,10 @@ function classifyAddedElement(el, insideConvView, outContexts) {
   //    ignore plain chat turns / text chunks; only wake for explicit overlays/banners.
   if (insideConvView || tid === 'conversation-view') {
     if (STREAMING_CHUNK_TAGS[tag] && !tid) return foundAny;
+    if (tid === 'conversation-view' || isGeminiUiElement(el)) {
+      outContexts['gemini-ui'] = true;
+      foundAny = true;
+    }
     if (isAuthExplicitElement(el) || (hasChildren && safeQuerySelector(el, SEL_AUTH_EXPLICIT))) {
       outContexts.auth = true;
       foundAny = true;
@@ -597,11 +739,17 @@ function classifyAddedElement(el, insideConvView, outContexts) {
       foundAny = true;
     }
     if (tid === 'settings-sidebar' || tid === 'settings-menu-drawer' ||
+        tid === 'settings-main-scroller' ||
         tid.indexOf('settings-nav-item-') === 0 || id === 'remote-control' ||
         id === 'includeJetskiDefaultCustomizations' ||
-        (hasChildren && safeQuerySelector(el, SEL_SETTINGS_EXPLICIT))) {
+        isSettingsFastPathElement(el) ||
+        (hasChildren && (safeQuerySelector(el, SEL_SETTINGS_EXPLICIT) || safeQuerySelector(el, SEL_SETTINGS_FASTPATH)))) {
       outContexts.settings = true;
       outContexts.remote = true;
+      outContexts['gemini-ui'] = true;
+      if (isSettingsFastPathElement(el) || (hasChildren && safeQuerySelector(el, SEL_SETTINGS_FASTPATH))) {
+        outContexts.__settingsImmediate = true;
+      }
       if (id === 'includeJetskiDefaultCustomizations' || (hasChildren && safeQuerySelector(el, '#includeJetskiDefaultCustomizations'))) {
         outContexts.customizations = true;
       }
@@ -610,11 +758,23 @@ function classifyAddedElement(el, insideConvView, outContexts) {
     return foundAny;
   }
 
-  // 3. Explicit Settings / Customizations / Auth / Remote landmarks outside chat
+  // 3. Explicit Settings / Customizations / Auth / Remote / Gemini UI landmarks outside chat
+  if (isGeminiUiElement(el)) {
+    outContexts['gemini-ui'] = true;
+    foundAny = true;
+  }
+  if (isSettingsFastPathElement(el)) {
+    outContexts.__settingsImmediate = true;
+    outContexts.settings = true;
+    outContexts.remote = true;
+    outContexts['gemini-ui'] = true;
+    foundAny = true;
+  }
   if (tid === 'settings-sidebar' || tid === 'settings-menu-drawer' ||
       tid.indexOf('settings-nav-item-') === 0 || id === 'remote-control') {
     outContexts.settings = true;
     outContexts.remote = true;
+    outContexts['gemini-ui'] = true;
     foundAny = true;
   }
   if (id === 'includeJetskiDefaultCustomizations') {
@@ -662,9 +822,21 @@ function classifyAddedElement(el, insideConvView, outContexts) {
 
   // 4. Container subtree checks (fast short-circuiting querySelector — never reads .textContent!)
   if (hasChildren) {
+    if (!outContexts['gemini-ui'] && safeQuerySelector(el, SEL_GEMINI_UI)) {
+      outContexts['gemini-ui'] = true;
+      foundAny = true;
+    }
+    if (!outContexts.__settingsImmediate && safeQuerySelector(el, SEL_SETTINGS_FASTPATH)) {
+      outContexts.__settingsImmediate = true;
+      outContexts.settings = true;
+      outContexts.remote = true;
+      outContexts['gemini-ui'] = true;
+      foundAny = true;
+    }
     if (!outContexts.settings && safeQuerySelector(el, SEL_SETTINGS_EXPLICIT)) {
       outContexts.settings = true;
       outContexts.remote = true;
+      outContexts['gemini-ui'] = true;
       foundAny = true;
     }
     if (!outContexts.customizations && safeQuerySelector(el, SEL_CUSTOMIZATIONS_EXPLICIT)) {
@@ -714,11 +886,16 @@ function classifyAddedElement(el, insideConvView, outContexts) {
 function detectActiveContexts(doc) {
   var contexts = {};
   if (!doc || typeof doc.querySelector !== 'function') return contexts;
-  if (safeQuerySelector(doc, SEL_MODEL_PICKER)) contexts['model-picker'] = true;
+  if (safeQuerySelector(doc, SEL_GEMINI_UI)) contexts['gemini-ui'] = true;
+  if (safeQuerySelector(doc, SEL_MODEL_PICKER)) {
+    contexts['model-picker'] = true;
+    contexts['gemini-ui'] = true;
+  }
   if (safeQuerySelector(doc, SEL_MEDIA_VIEWER)) contexts['media-viewer'] = true;
   if (safeQuerySelector(doc, SEL_SETTINGS_EXPLICIT)) {
     contexts.settings = true;
     contexts.remote = true;
+    contexts['gemini-ui'] = true;
   }
   if (safeQuerySelector(doc, SEL_CUSTOMIZATIONS_EXPLICIT)) contexts.customizations = true;
   if (safeQuerySelector(doc, SEL_AUTH_EXPLICIT)) contexts.auth = true;
@@ -778,8 +955,30 @@ function installDomScheduler(global, doc) {
     observerCount: 0,
     batchesSeen: 0,
     batchesIgnoredAsStreaming: 0,
-    dispatches: 0
+    dispatches: 0,
+    fastPathRuns: 0
   };
+  var inSettingsFastPath = false;
+
+  function runSettingsFastPath() {
+    if (inSettingsFastPath) return;
+    inSettingsFastPath = true;
+    stats.fastPathRuns++;
+    try {
+      if (global.__agGeminiSidebarHooks &&
+          typeof global.__agGeminiSidebarHooks.syncSettingsImmediate === 'function') {
+        global.__agGeminiSidebarHooks.syncSettingsImmediate(doc);
+      } else if (global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
+        global.__agGeminiUi.syncState(doc);
+      }
+    } catch (_) {}
+    try {
+      if (typeof global.__agInjectSettingsNavNow === 'function') {
+        global.__agInjectSettingsNavNow();
+      }
+    } catch (_) {}
+    inSettingsFastPath = false;
+  }
 
   function getNow() {
     return typeof Date.now === 'function' ? Date.now() : (+new Date());
@@ -892,6 +1091,45 @@ function installDomScheduler(global, doc) {
       // Fast path for repeated streaming chunks hitting the same target element.
       if (target && target === lastIgnoredTarget) continue;
 
+      // Targeted structural attribute transitions (drawer open/close, popover/sheet open/close)
+      // without ever waking on active chat streaming nodes.
+      if (rec.type === 'attributes') {
+        if (!target || target.nodeType !== 1) continue;
+        if (isOwnSingleElement(target)) {
+          lastIgnoredTarget = target;
+          continue;
+        }
+        var attrTid = getElemAttr(target, 'data-testid') || '';
+        var attrPrev = target.previousElementSibling;
+        var attrName = rec.attributeName || '';
+        if (UPSTREAM_DECORATOR_ATTRS[attrName]) {
+          continue;
+        }
+        if (attrTid === 'sidebar-popover-backdrop' ||
+            attrTid === 'side-panel-popover' ||
+            attrName === 'data-split-overlaid' ||
+            attrName === 'data-side-panel-open' ||
+            attrName === 'data-active-tab-id' ||
+            (attrPrev && getElemAttr(attrPrev, 'data-testid') === 'sidebar-popover-backdrop')) {
+          contexts['gemini-ui'] = true;
+          continue;
+        }
+        if ((attrTid === 'model-selector-panel' ||
+             attrTid === 'permissions-menu' ||
+             hasElemAttr(target, 'data-popover-popup') ||
+             hasElemAttr(target, 'data-bottom-sheet-popup') ||
+             getElemAttr(target, 'role') === 'dialog') &&
+            !isChatStreamNode(target)) {
+          contexts['gemini-ui'] = true;
+          if (isModelPickerElement(target)) {
+            contexts['model-picker'] = true;
+          }
+        } else {
+          lastIgnoredTarget = target;
+        }
+        continue;
+      }
+
       var anc = classifyAncestorContext(target, doc);
       if (anc.kind === 'own' || anc.kind === 'streaming') {
         lastIgnoredTarget = target;
@@ -951,9 +1189,22 @@ function installDomScheduler(global, doc) {
         }
         if (hasForeignNode) {
           mergeContextFlags(contexts, anc.contexts);
-          // Also inspect addedNodes for cross-context children (e.g. auth button added into Settings).
+          if (contexts.settings || contexts['model-picker']) {
+            contexts['gemini-ui'] = true;
+          }
+          // Also inspect addedNodes & removedNodes for cross-context children and Frame-0 Settings mount/unmount.
           for (var a2 = 0; a2 < addedLen; a2++) {
             classifyAddedElement(added[a2], false, contexts);
+          }
+          if (remLen > 0 && !contexts.__settingsImmediate) {
+            for (var r3 = 0; r3 < remLen; r3++) {
+              if (isOrContainsSettingsFastPath(removed[r3])) {
+                contexts.__settingsImmediate = true;
+                contexts.settings = true;
+                contexts['gemini-ui'] = true;
+                break;
+              }
+            }
           }
         }
         continue;
@@ -962,18 +1213,34 @@ function installDomScheduler(global, doc) {
       var insideConv = anc.kind === 'conversation-view';
 
       // Track media-modal / zoomable-media-viewport / image-file-viewer removals so media_zoom
-      // prunes detached controllers immediately without needing its own body MutationObserver.
-      if (remLen > 0 && !contexts['media-viewer']) {
+      // prunes detached controllers immediately without needing its own body MutationObserver,
+      // and track structural Gemini UI / Settings drawer unmounts synchronously before paint.
+      if (remLen > 0 && (!contexts['media-viewer'] || !contexts['gemini-ui'] || !contexts.__settingsImmediate)) {
         for (var r2 = 0; r2 < remLen; r2++) {
           var rn2 = removed[r2];
           if (!rn2 || rn2.nodeType !== 1) continue;
           var rTag = (rn2.tagName || '').toUpperCase();
           if (IGNORED_TAGS[rTag]) continue;
-          if (insideConv && STREAMING_CHUNK_TAGS[rTag] && !getElemAttr(rn2, 'data-testid')) continue;
-          if (isOrContainsMediaViewer(rn2)) {
+          var rTid = getElemAttr(rn2, 'data-testid') || '';
+          if (insideConv && STREAMING_CHUNK_TAGS[rTag] && !rTid) continue;
+          if (!contexts['media-viewer'] && isOrContainsMediaViewer(rn2)) {
             contexts['media-viewer'] = true;
-            break;
           }
+          if (!contexts.__settingsImmediate && !insideConv && isOrContainsSettingsFastPath(rn2)) {
+            contexts.__settingsImmediate = true;
+            contexts.settings = true;
+            contexts['gemini-ui'] = true;
+          }
+          if (!contexts['gemini-ui']) {
+            if (insideConv) {
+              if (rTid === 'conversation-view' || isGeminiUiElement(rn2)) {
+                contexts['gemini-ui'] = true;
+              }
+            } else if (rTid === 'conversation-view' || isOrContainsGeminiUi(rn2)) {
+              contexts['gemini-ui'] = true;
+            }
+          }
+          if (contexts['media-viewer'] && contexts['gemini-ui'] && (insideConv || contexts.__settingsImmediate)) break;
         }
       }
 
@@ -992,6 +1259,13 @@ function installDomScheduler(global, doc) {
     if (subscriberOrder.length === 0) return;
 
     var contexts = classifyBatch(records);
+    var needsSettingsFastPath = !!contexts.__settingsImmediate;
+    if (needsSettingsFastPath) {
+      delete contexts.__settingsImmediate;
+    }
+    if (needsSettingsFastPath && !inSettingsFastPath) {
+      runSettingsFastPath();
+    }
     if (!hasAnyKey(contexts)) {
       stats.batchesIgnoredAsStreaming++;
       return;
@@ -1055,7 +1329,12 @@ function installDomScheduler(global, doc) {
     var MO = global.MutationObserver || (typeof MutationObserver === 'function' ? MutationObserver : null);
     if (typeof MO !== 'function') return;
     observer = new MO(onMutations);
-    observer.observe(root, { childList: true, subtree: true });
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-hidden', 'data-open', 'data-state', 'data-closed', 'data-browser-occluder', 'data-split-overlaid', 'data-side-panel-open', 'data-active-tab-id']
+    });
     stats.observerCount++;
     ensureVisibilityListener();
   }
@@ -1183,7 +1462,8 @@ function installDomScheduler(global, doc) {
       subscriberIds: subscriberOrder.slice(),
       batchesSeen: stats.batchesSeen,
       batchesIgnoredAsStreaming: stats.batchesIgnoredAsStreaming,
-      dispatches: stats.dispatches
+      dispatches: stats.dispatches,
+      fastPathRuns: stats.fastPathRuns
     };
   }
 

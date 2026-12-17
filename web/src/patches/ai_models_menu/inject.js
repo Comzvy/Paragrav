@@ -200,6 +200,26 @@ function findAiSettingsDescriptions() {
   return matches;
 }
 
+function injectAiModelsSettingsCard() {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (!document.querySelector('[data-testid="settings-main-scroller"]')) return;
+  var descriptions = findAiSettingsDescriptions();
+  for (var i = 0; i < descriptions.length; i++) {
+    var pageCol = findSettingsContentColumn(descriptions[i]);
+    if (pageCol) {
+      var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
+      if (!pageCol.querySelector('[' + CARD_MARKER + ']')) {
+        var card = createInlineSettingsCard();
+        if (sectionsStack.firstChild) {
+          sectionsStack.insertBefore(card, sectionsStack.firstChild);
+        } else {
+          sectionsStack.appendChild(card);
+        }
+      }
+    }
+  }
+}
+
 function scanAndInjectAiMenu() {
   try {
     // 1. Inject inline card cleanly into the Settings page vertical stack ("Models & Usage" or "Account")
@@ -246,8 +266,9 @@ function scanAndInjectAiMenu() {
         if (isWelcomeGoogle) {
           apiBtn.className = 'agy-ai-btn';
           apiBtn.style.width = '100%';
+          apiBtn.style.height = '42px';
           apiBtn.style.marginTop = '8px';
-          apiBtn.style.padding = '10px 14px';
+          apiBtn.style.padding = '0 16px';
           apiBtn.style.justifyContent = 'center';
           apiBtn.textContent = 'Without Account';
           apiBtn.addEventListener('click', function (ev) {
@@ -277,7 +298,35 @@ function scanAndInjectAiMenu() {
   } catch (_) {}
 }
 
+function registerAiSettingsNavInjector(fn) {
+  if (typeof window === 'undefined' || typeof fn !== 'function') return;
+  if (!Array.isArray(window.__agSettingsNavInjectors)) {
+    window.__agSettingsNavInjectors = [];
+  }
+  if (window.__agSettingsNavInjectors.indexOf(fn) === -1) {
+    window.__agSettingsNavInjectors.push(fn);
+  }
+  if (typeof window.__agInjectSettingsNavNow !== 'function') {
+    window.__agInjectSettingsNavNow = function () {
+      var list = window.__agSettingsNavInjectors;
+      if (!Array.isArray(list)) return 0;
+      var ran = 0;
+      for (var i = 0; i < list.length; i++) {
+        if (typeof list[i] === 'function') {
+          try {
+            list[i]();
+            ran++;
+          } catch (_) {}
+        }
+      }
+      return ran;
+    };
+  }
+}
+
 function installAiModelsMenu() {
+  registerAiSettingsNavInjector(injectAiModelsSettingsCard);
+
   function start() {
     if (!document.body) return;
 

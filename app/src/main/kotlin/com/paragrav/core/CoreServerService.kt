@@ -15,6 +15,8 @@ import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.log.LogRingBuffer
 import com.paragrav.runtime.OverlaySync
 import com.paragrav.runtime.RuntimeManager
+import com.paragrav.theme.LauncherIconSwitcher
+import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.util.StreamDrain
 import java.io.File
@@ -335,6 +337,13 @@ class CoreServerService : Service() {
             stopBackgroundDaemon()
             awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
             mainHandler.post {
+                try {
+                    if (shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
+                        val appCtx = applicationContext ?: this@CoreServerService
+                        LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeManager(appCtx).isDark())
+                    }
+                } catch (_: Throwable) {
+                }
                 ForegroundNotification.cancel(this@CoreServerService)
                 stopSelf()
                 scheduleProcessExit()
@@ -388,6 +397,22 @@ class CoreServerService : Service() {
         LocalLlmManager.onLowMemoryAsync()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (destroyed || stoppingByUser) return
+        val appCtx = applicationContext ?: this
+        mainHandler.postDelayed({
+            if (destroyed || stoppingByUser) return@postDelayed
+            try {
+                if (shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
+                    LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeManager(appCtx).isDark())
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "onTaskRemoved launcher icon sync failed: ${t.message}")
+            }
+        }, TASK_REMOVED_ICON_SYNC_DELAY_MS)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
@@ -398,6 +423,14 @@ class CoreServerService : Service() {
          * process exit.
          */
         private const val LLAMA_STOP_JOIN_MS = 8000L
+
+        /** Brief delay after `onTaskRemoved` so `MainActivity.onDestroy` clears `activeActivity` first. */
+        internal const val TASK_REMOVED_ICON_SYNC_DELAY_MS = 350L
+
+        /** Pure-JVM guard: only sync launcher icon on task removal when no MainActivity is live. */
+        @JvmStatic
+        internal fun shouldSyncLauncherIconOnTaskRemoved(liveLauncherClass: Class<*>?): Boolean =
+            liveLauncherClass == null
 
         @JvmField
         val ACTION_STOP_APP: String = "${BuildConfig.APPLICATION_ID}.action.STOP_APP"

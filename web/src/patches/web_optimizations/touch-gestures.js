@@ -18,15 +18,22 @@ function installTouchGestures(global, doc) {
   }
 
   var EDGE_OPEN_ZONE_PX = 28;
+  var RIGHT_EDGE_BACK_EXCLUSION_PX = 24;
+  var PORTRAIT_OPEN_MAX_X_RATIO = 0.72;
+  var PORTRAIT_RIGHT_OPEN_MIN_X_RATIO = 0.28;
   var TOUCH_SLOP_PX = 8;
   var AXIS_RATIO = 1.25;
-  var DRAWER_COMMIT_PROGRESS = 0.38;
+  var INTERIOR_OPEN_AXIS_RATIO = 1.35;
+  var DRAWER_COMMIT_PROGRESS = 0.35;
   var DRAWER_COMMIT_VELOCITY = 0.35; // px/ms
+  var PORTRAIT_PUSH_MAX_WIDTH_PX = 520;
   var SHEET_COMMIT_PX = 96;
   var SHEET_COMMIT_RATIO = 0.28;
   var SHEET_COMMIT_VELOCITY = 0.45; // px/ms
   var VELOCITY_WINDOW_MS = 80;
-  var SPRING_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  var EMPHASIZED_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+  var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
+  var SPRING_EASE = EMPHASIZED_EASE;
 
   function nowMs() {
     if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -59,26 +66,108 @@ function installTouchGestures(global, doc) {
 
   function computeSettleDurationMs(remainingPx, velocityPxPerMs) {
     if (prefersReducedMotion()) return 0;
-    var speed = Math.max(0.45, Math.abs(velocityPxPerMs || 0) * 1.15);
+    var speed = Math.max(0.75, Math.abs(velocityPxPerMs || 0) * 1.15);
     var ms = Math.round(Math.abs(remainingPx) / speed);
-    if (ms < 140) return 140;
-    if (ms > 300) return 300;
+    if (ms < 160) return 160;
+    if (ms > 350) return 350;
     return ms;
+  }
+
+  function computeSheetExitDurationMs(remainingPx, velocityPxPerMs) {
+    if (prefersReducedMotion()) return 0;
+    var speed = Math.max(1.1, Math.abs(velocityPxPerMs || 0) * 1.25);
+    var ms = Math.round(Math.abs(remainingPx) / speed);
+    if (ms < 120) return 120;
+    if (ms > 200) return 200;
+    return ms;
+  }
+
+  function isPortraitPushDrawer(info) {
+    if (!info || (info.kind !== 'sidebar' && info.kind !== 'settings' && info.kind !== 'side-panel')) return false;
+    var vw = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+    return vw > 0 && vw <= PORTRAIT_PUSH_MAX_WIDTH_PX;
+  }
+
+  function findShellElement(info) {
+    try {
+      if (info && info.shell) return info.shell;
+      if (info && info.kind === 'settings') {
+        var sp = findSettingsPartsLocal();
+        if (sp && sp.shell) return sp.shell;
+      }
+      if (info && info.kind === 'side-panel') {
+        var rp = findRightPartsLocal();
+        if (rp && rp.host) return rp.host;
+      }
+      if (info && info.backdrop && typeof info.backdrop.closest === 'function') {
+        var sh = info.backdrop.closest('.agy-shell');
+        if (sh) return sh;
+      }
+      return doc.querySelector('.agy-shell');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function findPushMainTarget(info) {
+    if (!info) return null;
+    if (info.kind === 'settings') {
+      if (info.mainSheet && info.mainSheet !== info.drawer && info.mainSheet !== info.backdrop) return info.mainSheet;
+      var sp = findSettingsPartsLocal();
+      return (sp && sp.pane) || null;
+    }
+    if (info.kind === 'side-panel') {
+      if (info.mainSheet && info.mainSheet !== info.drawer && info.mainSheet !== info.backdrop) return info.mainSheet;
+      var rp = findRightPartsLocal();
+      return (rp && rp.main) || null;
+    }
+    var shell = findShellElement(info);
+    var root = (info && info.backdrop && info.backdrop.parentElement) || shell || doc;
+    var sheet = null;
+    try {
+      sheet = (root && typeof root.querySelector === 'function' ? root.querySelector('.agy-sheet') : null) ||
+        (shell && typeof shell.querySelector === 'function' ? shell.querySelector('.agy-sheet') : null) ||
+        doc.querySelector('.agy-sheet');
+    } catch (_) {}
+    if (sheet && sheet !== info.drawer && sheet !== info.backdrop) return sheet;
+    if (info && info.backdrop) {
+      var sib = info.backdrop.previousElementSibling;
+      if (sib && sib.nodeType === 1 && sib !== info.drawer) return sib;
+    }
+    try {
+      var mainEl = doc.querySelector('main');
+      if (mainEl && mainEl !== info.drawer && mainEl !== info.backdrop) return mainEl;
+    } catch (_) {}
+    return null;
+  }
+
+  function getPushTargets(info) {
+    if (!info) return [];
+    if (info.pushTargets && info.pushTargets.length > 0) return info.pushTargets;
+    if (info.mainSheet) return [info.mainSheet];
+    return [];
   }
 
   function fireTouchHaptic(kind) {
     try {
       var k = String(kind || 'light');
+      if (typeof global.__agTouchHapticsEnabled === 'function' && !global.__agTouchHapticsEnabled()) {
+        return;
+      }
+      if (typeof global.__agTriggerTouchHaptic === 'function') {
+        global.__agTriggerTouchHaptic(k);
+        return;
+      }
+      if (typeof triggerTouchHaptic === 'function') {
+        triggerTouchHaptic(k);
+        return;
+      }
       if (global.AndroidBridge && typeof global.AndroidBridge.performTouchHaptic === 'function') {
         global.AndroidBridge.performTouchHaptic(k);
         return;
       }
       if (global.Android && typeof global.Android.performTouchHaptic === 'function') {
         global.Android.performTouchHaptic(k);
-        return;
-      }
-      if (typeof triggerTouchHaptic === 'function') {
-        triggerTouchHaptic(k);
       }
     } catch (_) {}
   }
@@ -160,6 +249,50 @@ function installTouchGestures(global, doc) {
     }
   }
 
+  function isElementVisibleOpen(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hasAttribute && (el.hasAttribute('hidden') || el.hasAttribute('data-closed'))) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden' || el.style.pointerEvents === 'none')) {
+      return false;
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        var r = el.getBoundingClientRect();
+        if (r && (r.width <= 0 || r.height <= 0)) return false;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  function hasOpenBlockingOverlay(leftDrawerEl, allowedContainer) {
+    if (hasOpenCustomModal()) return true;
+    try {
+      var candidates = doc.querySelectorAll(
+        '[data-bottom-sheet-popup][data-open], ' +
+        '[data-popover-popup][data-open], ' +
+        '[role="menu"][data-open], ' +
+        '[role="dialog"][data-open], ' +
+        '[role="dialog"][data-state="open"], ' +
+        '[role="alertdialog"][data-open], ' +
+        '[role="alertdialog"][data-state="open"], ' +
+        '[data-testid="model-selector-panel"], ' +
+        '[data-testid="permissions-menu"], ' +
+        '[data-testid="settings-menu-backdrop"], ' +
+        '[data-radix-popper-content-wrapper]'
+      );
+      for (var i = 0; i < candidates.length; i++) {
+        var c = candidates[i];
+        if (!c || c === leftDrawerEl) continue;
+        if (allowedContainer && (c === allowedContainer || (typeof c.contains === 'function' && leftDrawerEl && c.contains(leftDrawerEl)))) {
+          continue;
+        }
+        if (isElementVisibleOpen(c)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function isHorizontallyScrollableAncestor(target, stopEl) {
     var cur = asElement(target);
     var docEl = doc.documentElement;
@@ -183,13 +316,23 @@ function installTouchGestures(global, doc) {
     return false;
   }
 
-  function isExcludedFromDrawerSwipe(target, stopEl) {
+  function isExcludedFromDrawerSwipe(target, stopEl, mode, kind) {
     if (hasActiveSelection()) return true;
     var el = asElement(target);
     if (!el) return false;
     if (isMediaZoomActiveOrTargeted(el)) return true;
-    if (safeClosest(el, 'pre, code, .xterm, .monaco-editor, input[type="range"], [role="slider"], [data-agy-no-drawer-swipe]')) {
+    if (safeClosest(el, 'pre, code, .xterm, .monaco-editor, input[type="range"], [role="slider"], [data-agy-no-drawer-swipe], [data-testid="bottom-terminal-panel"]')) {
       return true;
+    }
+    if (mode === 'open-left' || mode === 'open-right' || mode === 'open-either') {
+      var openExcl = '[data-testid="agent-message-bubble"], ' +
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+      if (kind !== 'settings') {
+        openExcl += ', [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"]';
+      }
+      if (safeClosest(el, openExcl)) {
+        return true;
+      }
     }
     if (isHorizontallyScrollableAncestor(el, stopEl)) {
       return true;
@@ -210,8 +353,192 @@ function installTouchGestures(global, doc) {
     return false;
   }
 
+  function hasClassSub(el, sub) {
+    if (!el || typeof el.className !== 'string') return false;
+    return el.className.indexOf(sub) !== -1;
+  }
+
+  function findSettingsPartsLocal() {
+    try {
+      if (global.__agGeminiSidebarHooks && typeof global.__agGeminiSidebarHooks.findSettingsLayoutParts === 'function') {
+        var fromHooks = global.__agGeminiSidebarHooks.findSettingsLayoutParts(doc);
+        if (fromHooks && fromHooks.shell) return fromHooks;
+      }
+    } catch (_) {}
+
+    var scroller = null;
+    try {
+      scroller = doc.querySelector('[data-testid="settings-main-scroller"]');
+    } catch (_) {}
+    if (!scroller) return null;
+
+    var modalContainer = safeClosest(scroller, '.settings-modal-container');
+    var shell = null;
+    var cur = scroller.parentElement;
+    var steps = 0;
+    while (cur && cur !== modalContainer && cur !== doc.body && cur !== doc.documentElement && steps < 10) {
+      steps++;
+      if (cur.classList && cur.classList.contains('flex-col') && cur.children && cur.children.length >= 2) {
+        for (var i = 0; i < cur.children.length; i++) {
+          var ch = cur.children[i];
+          if (!ch || ch.nodeType !== 1) continue;
+          if ((ch.tagName || '').toUpperCase() === 'BUTTON' ||
+              (ch.classList && ch.classList.contains('h-12')) ||
+              (ch.classList && ch.classList.contains('surface-opaque') && ch.querySelector && ch.querySelector('[data-testid="settings-sidebar"]'))) {
+            shell = cur;
+            break;
+          }
+        }
+        if (shell) break;
+      }
+      cur = cur.parentElement;
+    }
+    if (!shell) return null;
+
+    var modalCloseBtn = null;
+    if (modalContainer && modalContainer.children) {
+      for (var m = 0; m < modalContainer.children.length; m++) {
+        var mc = modalContainer.children[m];
+        if (mc && mc.nodeType === 1 && (mc.tagName || '').toUpperCase() === 'BUTTON') {
+          modalCloseBtn = mc;
+          break;
+        }
+      }
+    }
+
+    var pane = null;
+    var header = null;
+    var menuBtn = null;
+    var drawer = null;
+    var backdrop = null;
+    var kids = shell.children || [];
+    for (var k = 0; k < kids.length; k++) {
+      var kid = kids[k];
+      if (!kid || kid.nodeType !== 1) continue;
+      if (kid.classList && kid.classList.contains('agy-gem-settings-ghost')) continue;
+      if (kid === scroller || (typeof kid.contains === 'function' && kid.contains(scroller))) {
+        pane = kid;
+        continue;
+      }
+      var tag = (kid.tagName || '').toUpperCase();
+      if (tag === 'BUTTON' && !menuBtn) {
+        menuBtn = kid;
+        continue;
+      }
+      if (tag === 'DIV') {
+        var hasSb = false;
+        try { hasSb = Boolean(kid.querySelector && kid.querySelector('[data-testid="settings-sidebar"]')); } catch (_) {}
+        if (hasSb) {
+          drawer = kid;
+          continue;
+        }
+        if (!header && ((kid.classList && kid.classList.contains('h-12')) || (!hasClassSub(kid, 'inset-0') && !hasClassSub(kid, 'bg-black')))) {
+          header = kid;
+          continue;
+        }
+        if (hasClassSub(kid, 'inset-0') || hasClassSub(kid, 'bg-black')) {
+          backdrop = kid;
+        }
+      }
+    }
+    if (drawer && !backdrop) {
+      var prev = drawer.previousElementSibling;
+      if (prev && prev.nodeType === 1 && (prev.tagName || '').toUpperCase() === 'DIV' &&
+          prev !== header && prev !== pane && !(prev.classList && prev.classList.contains('agy-gem-settings-ghost'))) {
+        backdrop = prev;
+      }
+    }
+    return {
+      modalContainer: modalContainer,
+      shell: shell,
+      pane: pane,
+      header: header,
+      menuBtn: menuBtn,
+      modalCloseBtn: modalCloseBtn,
+      backdrop: backdrop,
+      drawer: drawer,
+      isOpen: Boolean(drawer)
+    };
+  }
+
+  function findRightPartsLocal() {
+    try {
+      if (global.__agGeminiSidebarHooks && typeof global.__agGeminiSidebarHooks.findRightSidebarParts === 'function') {
+        var fromHooks = global.__agGeminiSidebarHooks.findRightSidebarParts(doc);
+        if (fromHooks && fromHooks.drawer && fromHooks.backdrop) return fromHooks;
+      }
+    } catch (_) {}
+
+    var wrapper = null;
+    try {
+      wrapper = doc.querySelector('[data-testid="side-panel-popover"]');
+    } catch (_) {}
+    if (!wrapper) return null;
+    var kids = wrapper.children;
+    if (!kids || kids.length < 2) return null;
+    var backdrop = null;
+    try {
+      backdrop = wrapper.querySelector('[data-testid="side-panel-popover-backdrop"]');
+    } catch (_) {}
+    if (!backdrop) backdrop = kids[0];
+    var panel = (backdrop && backdrop.nextElementSibling) || kids[1];
+    if (!backdrop || !panel || panel === backdrop) return null;
+
+    var host = wrapper.parentElement || null;
+    var main = wrapper.previousElementSibling || null;
+    if (main && main.nodeType !== 1) main = null;
+
+    var isOpen = false;
+    if (main && main.getAttribute && main.getAttribute('data-split-overlaid') === 'true') {
+      isOpen = true;
+    } else if (panel.style && panel.style.visibility === 'visible') {
+      isOpen = true;
+    } else if (panel.style && panel.style.visibility === 'hidden') {
+      isOpen = false;
+    } else if (isElementPointerAuto(backdrop) || isElementPointerAuto(panel)) {
+      isOpen = true;
+    }
+
+    return {
+      popover: wrapper,
+      host: host,
+      main: main,
+      backdrop: backdrop,
+      drawer: panel,
+      isOpen: isOpen
+    };
+  }
+
+  function buildSettingsTargets(parts) {
+    var out = [];
+    if (!parts) return out;
+    if (parts.pane) out.push(parts.pane);
+    if (parts.header) out.push(parts.header);
+    if (parts.menuBtn) out.push(parts.menuBtn);
+    if (parts.modalCloseBtn) out.push(parts.modalCloseBtn);
+    return out;
+  }
+
   function detectLeftDrawer() {
-    // 1. Mobile Settings navigation drawer (when open)
+    // 1. Real upstream Mobile Settings sidebar drawer (open OR closed on portrait)
+    var sp = findSettingsPartsLocal();
+    if (sp && sp.shell && (sp.drawer || sp.menuBtn)) {
+      var targets = buildSettingsTargets(sp);
+      return {
+        kind: 'settings',
+        side: 'left',
+        shell: sp.shell,
+        modalContainer: sp.modalContainer,
+        mainSheet: sp.pane,
+        pushTargets: targets,
+        backdrop: sp.backdrop,
+        drawer: sp.drawer,
+        toggleBtn: sp.menuBtn,
+        isOpen: Boolean(sp.drawer)
+      };
+    }
+
+    // 1b. Legacy fallback selector for synthetic tests/older markup
     var settingsBackdrop = null;
     try {
       settingsBackdrop = doc.querySelector('[data-testid="settings-menu-backdrop"]');
@@ -222,6 +549,10 @@ function installTouchGestures(global, doc) {
         return {
           kind: 'settings',
           side: 'left',
+          shell: settingsBackdrop.parentElement,
+          modalContainer: safeClosest(settingsBackdrop, '.settings-modal-container'),
+          mainSheet: null,
+          pushTargets: [],
           backdrop: settingsBackdrop,
           drawer: settingsDrawer,
           toggleBtn: null,
@@ -238,13 +569,21 @@ function installTouchGestures(global, doc) {
     if (!backdrop) return null;
 
     var drawer = backdrop.nextElementSibling;
-    if (!drawer || drawer.nodeType !== 1) return null;
+    if (!drawer || drawer.nodeType !== 1) {
+      try {
+        drawer = backdrop.parentElement && backdrop.parentElement.querySelector('[role="dialog"]');
+      } catch (_) {
+        drawer = null;
+      }
+    }
+    if (!drawer || drawer.nodeType !== 1 || drawer === backdrop) return null;
 
     var ariaHidden = drawer.getAttribute ? drawer.getAttribute('aria-hidden') : null;
-    var isOpen = ariaHidden === 'false' || isElementPointerAuto(backdrop);
+    var isOpen = ariaHidden === 'false' || (ariaHidden !== 'true' && isElementPointerAuto(backdrop));
     var toggleBtn = null;
     try {
-      toggleBtn = doc.querySelector('[data-testid="sidebar-toggle"]');
+      toggleBtn = doc.querySelector('[data-testid="sidebar-toggle"]') ||
+        doc.querySelector('button[aria-label*="sidebar" i]');
     } catch (_) {}
 
     return {
@@ -257,31 +596,34 @@ function installTouchGestures(global, doc) {
     };
   }
 
-  function detectOpenRightPanel() {
-    var wrapper = null;
+  function detectRightDrawer() {
+    var rp = findRightPartsLocal();
+    if (!rp || !rp.drawer || !rp.backdrop) return null;
+    var toggleBtn = null;
     try {
-      wrapper = doc.querySelector('[data-testid="side-panel-popover"]');
+      toggleBtn = doc.querySelector('[data-testid="toggle-aux-sidebar"]') ||
+        doc.querySelector('[data-testid="mobile-toggle-aux-sidebar"]');
     } catch (_) {}
-    if (!wrapper) return null;
-    var kids = wrapper.children;
-    if (!kids || kids.length < 2) return null;
-    var backdrop = null;
-    try {
-      backdrop = wrapper.querySelector('[data-testid="side-panel-popover-backdrop"]');
-    } catch (_) {}
-    if (!backdrop) backdrop = kids[0];
-    var panel = (backdrop && backdrop.nextElementSibling) || kids[1];
-    if (!backdrop || !panel || panel === backdrop) return null;
-    if (panel.style && panel.style.visibility === 'hidden') return null;
-    if (!isElementPointerAuto(backdrop) && !isElementPointerAuto(panel)) return null;
+    if (!rp.isOpen && (!toggleBtn || !isElementVisibleOpen(toggleBtn))) {
+      return null;
+    }
     return {
       kind: 'side-panel',
       side: 'right',
-      backdrop: backdrop,
-      drawer: panel,
-      toggleBtn: null,
-      isOpen: true
+      shell: rp.host,
+      mainSheet: rp.main,
+      pushTargets: rp.main ? [rp.main] : [],
+      backdrop: rp.backdrop,
+      drawer: rp.drawer,
+      toggleBtn: toggleBtn,
+      isOpen: rp.isOpen
     };
+  }
+
+  function detectOpenRightPanel() {
+    var right = detectRightDrawer();
+    if (!right || !right.isOpen) return null;
+    return right;
   }
 
   // Inject stock-neutral styles for drawer dragging & touch drag handle bars
@@ -298,15 +640,56 @@ function installTouchGestures(global, doc) {
       '  user-select: none !important;',
       '  -webkit-user-select: none !important;',
       '}',
+      '@media (max-width: 520px) {',
+      '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-split"],',
+      '  .agy-shell.agy-gem-drawer-pushing .agy-sheet {',
+      '    z-index: 55 !important;',
+      '    background: var(--background) !important;',
+      '  }',
+      '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] {',
+      '    background: transparent !important;',
+      '  }',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-pane,',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-header {',
+      '    z-index: 55 !important;',
+      '    background-color: var(--background) !important;',
+      '  }',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-menu-btn {',
+      '    z-index: 56 !important;',
+      '  }',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-backdrop,',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing > div.inset-0.z-40 {',
+      '    background: transparent !important;',
+      '    opacity: 0 !important;',
+      '  }',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing [data-testid="settings-menu-drawer"],',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-drawer,',
+      '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing > div.surface-opaque.z-50,',
+      '  body.agy-gem-settings-drawer-pushing .settings-modal-container div.surface-opaque.z-50 {',
+      '    animation: none !important;',
+      '    transition: none !important;',
+      '  }',
+      '  .agy-gem-right-host.agy-gem-right-pushing .agy-gem-right-main {',
+      '    z-index: 55 !important;',
+      '    background-color: var(--background) !important;',
+      '  }',
+      '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover"] > div:first-child {',
+      '    background: transparent !important;',
+      '    opacity: 0 !important;',
+      '  }',
+      '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover"] > div:nth-child(2) {',
+      '    transition: none !important;',
+      '    visibility: visible !important;',
+      '  }',
+      '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover-content"] {',
+      '    width: 100% !important;',
+      '  }',
+      '}',
       '@media (pointer: coarse) {',
-      '  [data-bottom-sheet-popup]:not([data-agy-swipe-managed="1"])::before {',
-      '    content: "";',
-      '    display: block;',
-      '    width: 40px;',
+      '  [data-testid="bottom-sheet-grabber"] {',
+      '    width: 36px;',
       '    height: 4px;',
-      '    margin: 8px auto 4px auto;',
-      '    border-radius: 999px;',
-      '    background: var(--border, rgba(128, 128, 128, 0.45));',
+      '    border-radius: 9999px;',
       '    flex-shrink: 0;',
       '  }',
       '}'
@@ -363,20 +746,157 @@ function installTouchGestures(global, doc) {
     } catch (_) {}
   }
 
-  function isDrawerActuallyOpen(info) {
-    if (!info || !info.drawer) return false;
+  function setPushDrawerClasses(info, pushing) {
     try {
-      if (info.drawer.isConnected === false) return false;
+      if (!info) {
+        if (doc.body && doc.body.classList) {
+          doc.body.classList.remove('agy-gem-drawer-pushing');
+          doc.body.classList.remove('agy-gem-settings-drawer-pushing');
+          doc.body.classList.remove('agy-gem-right-pushing');
+        }
+        var els = doc.querySelectorAll('.agy-gem-drawer-pushing, .agy-gem-settings-drawer-pushing, .agy-gem-right-pushing');
+        for (var i = 0; i < els.length; i++) {
+          if (els[i] && els[i].classList) {
+            els[i].classList.remove('agy-gem-drawer-pushing');
+            els[i].classList.remove('agy-gem-settings-drawer-pushing');
+            els[i].classList.remove('agy-gem-right-pushing');
+          }
+        }
+        return;
+      }
+      var cls = info.kind === 'settings'
+        ? 'agy-gem-settings-drawer-pushing'
+        : (info.kind === 'side-panel' ? 'agy-gem-right-pushing' : 'agy-gem-drawer-pushing');
+      var shell = (info && info.shell) || findShellElement(info);
+      if (shell && shell.classList) {
+        if (pushing) shell.classList.add(cls);
+        else shell.classList.remove(cls);
+      }
+      if (doc.body && doc.body.classList) {
+        if (pushing) doc.body.classList.add(cls);
+        else doc.body.classList.remove(cls);
+      }
+    } catch (_) {}
+  }
+
+  function syncDrawerOpenClasses(info, openState) {
+    try {
+      if (!info) return;
+      var cls = info.kind === 'settings'
+        ? 'agy-gem-settings-drawer-open'
+        : (info.kind === 'side-panel' ? 'agy-gem-right-open' : 'agy-gem-drawer-open');
+      var shell = (info && info.shell) || findShellElement(info);
+      if (shell && shell.classList) {
+        if (openState) shell.classList.add(cls);
+        else shell.classList.remove(cls);
+      }
+      if (info.kind === 'settings' && info.modalContainer && info.modalContainer.classList) {
+        if (openState) info.modalContainer.classList.add(cls);
+        else info.modalContainer.classList.remove(cls);
+      }
+      if (doc.body && doc.body.classList) {
+        if (openState) doc.body.classList.add(cls);
+        else doc.body.classList.remove(cls);
+      }
+    } catch (_) {}
+  }
+
+  function markDrawerSettled(drawerEl, settled) {
+    if (!drawerEl) return;
+    try {
+      if (settled) {
+        if (typeof drawerEl.removeAttribute === 'function') {
+          drawerEl.removeAttribute('data-agy-drawer-reveal');
+        }
+        if (typeof drawerEl.setAttribute === 'function') {
+          drawerEl.setAttribute('data-agy-drawer-settled', '1');
+        }
+      } else {
+        if (typeof drawerEl.removeAttribute === 'function') {
+          drawerEl.removeAttribute('data-agy-drawer-settled');
+          drawerEl.removeAttribute('data-agy-drawer-reveal');
+        }
+      }
+    } catch (_) {}
+  }
+
+  function clearMainSheetInlineStyles(mainSheet) {
+    if (!mainSheet || !mainSheet.style) return;
+    try {
+      mainSheet.style.transition = '';
+      mainSheet.style.transform = '';
+      mainSheet.style.opacity = '';
+      mainSheet.style.zIndex = '';
+      mainSheet.style.pointerEvents = '';
+    } catch (_) {}
+  }
+
+  function clearPushTargetsInlineStyles(info) {
+    var targets = getPushTargets(info);
+    for (var i = 0; i < targets.length; i++) {
+      clearMainSheetInlineStyles(targets[i]);
+    }
+  }
+
+  function applyPushTargetsTransform(targets, xPx) {
+    var tf = 'translate3d(' + xPx.toFixed(1) + 'px, 0, 0)';
+    for (var i = 0; i < targets.length; i++) {
+      if (targets[i] && targets[i].style) {
+        targets[i].style.transform = tf;
+      }
+    }
+  }
+
+  function applyPushTargetsTransition(targets, transitionStr) {
+    for (var i = 0; i < targets.length; i++) {
+      if (targets[i] && targets[i].style) {
+        targets[i].style.transition = transitionStr;
+      }
+    }
+  }
+
+  function preparePushTargetsForDrag(targets) {
+    for (var i = 0; i < targets.length; i++) {
+      var t = targets[i];
+      if (!t || !t.style) continue;
+      t.style.transition = 'none';
+      if (!t.classList || !t.classList.contains('agy-gem-settings-modal-close')) {
+        t.style.zIndex = (t.classList && t.classList.contains('agy-gem-settings-menu-btn')) ? '56' : '55';
+      }
+      t.style.pointerEvents = 'none';
+    }
+  }
+
+  function suppressSettingsCloseGhost(ms) {
+    try {
+      if (global.__agGeminiSidebarHooks && typeof global.__agGeminiSidebarHooks.suppressSettingsGhost === 'function') {
+        global.__agGeminiSidebarHooks.suppressSettingsGhost(ms);
+      }
+    } catch (_) {}
+  }
+
+  function isDrawerActuallyOpen(info) {
+    if (!info) return false;
+    try {
+      if (info.kind === 'settings') {
+        if (info.drawer && info.drawer.isConnected !== false) return true;
+        var sp = findSettingsPartsLocal();
+        return Boolean(sp && sp.drawer && sp.drawer.isConnected !== false);
+      }
+      if (!info.drawer || info.drawer.isConnected === false) return false;
       if (info.kind === 'sidebar') {
         return info.drawer.getAttribute('aria-hidden') === 'false';
       }
       if (info.kind === 'side-panel') {
+        if (info.mainSheet && typeof info.mainSheet.getAttribute === 'function') {
+          if (info.mainSheet.getAttribute('data-split-overlaid') === 'true') return true;
+          if (info.drawer.style && info.drawer.style.visibility === 'hidden') return false;
+          if (info.backdrop && info.backdrop.style && info.backdrop.style.pointerEvents === 'none') return false;
+          return false;
+        }
         if (info.drawer.style && info.drawer.style.visibility === 'hidden') return false;
         if (info.backdrop && info.backdrop.style && info.backdrop.style.pointerEvents === 'none') return false;
         return true;
-      }
-      if (info.kind === 'settings') {
-        return Boolean(info.backdrop && info.backdrop.isConnected !== false);
       }
     } catch (_) {}
     return false;
@@ -385,43 +905,79 @@ function installTouchGestures(global, doc) {
   function restoreDrawerInlineStyles(info, keepOpen) {
     if (!info) return;
     try {
+      if (info.kind === 'settings' && (!info.drawer || info.drawer.isConnected === false)) {
+        var latestSp = findSettingsPartsLocal();
+        if (latestSp) {
+          if (latestSp.drawer) info.drawer = latestSp.drawer;
+          if (latestSp.backdrop) info.backdrop = latestSp.backdrop;
+        }
+      }
       // Never force a dark backdrop back to opacity:1 or strip React's inline
       // opacity:0 when the underlying React drawer/panel state is already closed.
       var openState = Boolean(keepOpen) && isDrawerActuallyOpen(info);
       var origDrawerTrans = typeof info.origDrawerTransition === 'string' ? info.origDrawerTransition : '';
       var origBackdropTrans = typeof info.origBackdropTransition === 'string' ? info.origBackdropTransition : '';
 
+      // Mark swipe-settled BEFORE removing .agy-gem-*-drawer-pushing or clearing
+      // inline animation so agyGemPushDrawerReveal NEVER replays after swipe settle.
+      markDrawerSettled(info.drawer, openState);
+      syncDrawerOpenClasses(info, openState);
+      clearPushTargetsInlineStyles(info);
+      setPushDrawerClasses(info, false);
+
       if (info.drawer && info.drawer.style) {
-        info.drawer.style.willChange = '';
+        info.drawer.style.opacity = '';
+        info.drawer.style.animation = '';
         if (info.kind === 'sidebar') {
+          info.drawer.style.visibility = '';
           info.drawer.style.transition = origDrawerTrans;
           info.drawer.style.transform = openState ? 'translateX(0)' : 'translateX(-100%)';
           info.drawer.style.pointerEvents = openState ? 'auto' : 'none';
         } else if (info.kind === 'side-panel') {
           info.drawer.style.transition = origDrawerTrans;
           info.drawer.style.transform = openState ? 'translateX(0%)' : 'translateX(100%)';
+          info.drawer.style.visibility = openState ? 'visible' : 'hidden';
           info.drawer.style.pointerEvents = openState ? 'auto' : 'none';
         } else {
+          info.drawer.style.visibility = '';
           info.drawer.style.transition = origDrawerTrans;
           info.drawer.style.transform = '';
+          info.drawer.style.pointerEvents = openState ? 'auto' : '';
         }
       }
       if (info.backdrop && info.backdrop.style) {
-        info.backdrop.style.willChange = '';
-        if (info.kind === 'sidebar' || info.kind === 'side-panel') {
+        info.backdrop.style.background = '';
+        if (info.kind === 'sidebar') {
           info.backdrop.style.transition = origBackdropTrans;
-          info.backdrop.style.opacity = openState ? '1' : '0';
+          info.backdrop.style.opacity = info.isPush ? '0' : (openState ? '1' : '0');
+          info.backdrop.style.pointerEvents = openState ? 'auto' : 'none';
+        } else if (info.kind === 'side-panel') {
+          info.backdrop.style.transition = origBackdropTrans;
+          info.backdrop.style.opacity = info.isPush ? '0' : (openState ? '1' : '0');
           info.backdrop.style.pointerEvents = openState ? 'auto' : 'none';
         } else {
           info.backdrop.style.transition = origBackdropTrans;
-          info.backdrop.style.opacity = openState ? '' : '0';
+          info.backdrop.style.opacity = info.isPush ? '0' : (openState ? '' : '0');
         }
+      }
+      if (global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
+        try { global.__agGeminiUi.syncState(); } catch (_) {}
       }
     } catch (_) {}
   }
 
   function reconcileStaleDrawerBackdrops() {
     if (drawerDrag || drawerSettleTimer || drawerRestoreTimer) return;
+    try {
+      setPushDrawerClasses(null, false);
+      var staleNodes = doc.querySelectorAll('.agy-sheet, .agy-gem-settings-pane, .agy-gem-settings-header, .agy-gem-settings-menu-btn, .agy-gem-settings-modal-close, .agy-gem-right-main');
+      for (var i = 0; i < staleNodes.length; i++) {
+        var st = staleNodes[i];
+        if (st && st.style && (st.style.zIndex === '55' || st.style.zIndex === '56')) {
+          clearMainSheetInlineStyles(st);
+        }
+      }
+    } catch (_) {}
     try {
       var spWrapper = doc.querySelector('[data-testid="side-panel-popover"]');
       if (spWrapper && spWrapper.children && spWrapper.children.length >= 2) {
@@ -448,6 +1004,31 @@ function installTouchGestures(global, doc) {
     } catch (_) {}
   }
 
+  function prepareDrawerPushInfo(info) {
+    var wantsPush = isPortraitPushDrawer(info);
+    var pushMain = wantsPush ? findPushMainTarget(info) : null;
+    var usePush = Boolean(wantsPush && pushMain);
+    info.isPush = usePush;
+    info.shell = findShellElement(info);
+    info.mainSheet = usePush ? pushMain : null;
+    if (usePush && (!info.pushTargets || info.pushTargets.length === 0) && pushMain) {
+      info.pushTargets = [pushMain];
+    }
+    return usePush;
+  }
+
+  function measureDrawerWidth(info, usePush) {
+    if (usePush) {
+      var rectW = (info.shell && info.shell.getBoundingClientRect && info.shell.getBoundingClientRect().width) || 0;
+      return Math.max(240, rectW || global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360);
+    }
+    var dw = (info.drawer && info.drawer.getBoundingClientRect && info.drawer.getBoundingClientRect().width) || 0;
+    if (info.kind === 'side-panel') {
+      return Math.max(240, dw || (global.innerWidth * 0.86) || 340);
+    }
+    return Math.max(220, dw || Math.min(320, (global.innerWidth || 640) * 0.84));
+  }
+
   function onDrawerTouchStart(ev) {
     if (!ev.touches || ev.touches.length !== 1) {
       drawerDrag = null;
@@ -457,71 +1038,252 @@ function installTouchGestures(global, doc) {
     var startX = touch.clientX;
     var startY = touch.clientY;
     var target = ev.target;
+    var viewportW = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
 
-    // 1a. If right side panel is open, allow rightward drag to close it 1:1
-    var rightPanel = detectOpenRightPanel();
-    if (rightPanel && !isExcludedFromDrawerSwipe(target, rightPanel.drawer)) {
-      if (isDrawerClosingSettle(rightPanel.drawer)) return;
-      flushOtherDrawerSettle(rightPanel.drawer);
-      var rpWidth = Math.max(240, (rightPanel.drawer.getBoundingClientRect && rightPanel.drawer.getBoundingClientRect().width) || (global.innerWidth * 0.9) || 320);
-      drawerDrag = {
-        info: rightPanel,
-        mode: 'close-right',
-        startX: startX,
-        startY: startY,
-        width: rpWidth,
-        locked: false,
-        progress: 0,
-        hapticFired: false,
-        tracker: createVelocityTracker()
-      };
-      drawerDrag.tracker.push(0, nowMs());
-      return;
-    }
-
-    // 1b. Left mobile sidebar / settings drawer
     var left = detectLeftDrawer();
-    if (!left) return;
+    var right = (left && left.kind === 'settings') ? null : detectRightDrawer();
 
-    if (left.isOpen) {
-      if (isExcludedFromDrawerSwipe(target, left.drawer)) return;
+    // 1a. Open Settings sidebar -> leftward drag to close 1:1
+    if (left && left.kind === 'settings' && left.isOpen) {
+      if (isExcludedFromDrawerSwipe(target, left.drawer, 'close-left', 'settings')) return;
       if (isDrawerClosingSettle(left.drawer)) return;
       flushOtherDrawerSettle(left.drawer);
-      var openW = Math.max(220, (left.drawer.getBoundingClientRect && left.drawer.getBoundingClientRect().width) || 280);
+      var useSettingsPush = prepareDrawerPushInfo(left);
       drawerDrag = {
         info: left,
         mode: 'close-left',
+        isPush: useSettingsPush,
+        mainSheet: left.mainSheet,
         startX: startX,
         startY: startY,
-        width: openW,
+        width: measureDrawerWidth(left, useSettingsPush),
         locked: false,
         progress: 0,
         hapticFired: false,
+        preMountedOnLock: false,
         tracker: createVelocityTracker()
       };
       drawerDrag.tracker.push(0, nowMs());
       return;
     }
 
-    // Closed left drawer: only arm from left screen edge (<= 28px) when no modal/lightbox is open
-    if (startX > EDGE_OPEN_ZONE_PX) return;
-    if (hasOpenCustomModal()) return;
-    if (isExcludedFromDrawerSwipe(target, null)) return;
+    // 1b. Open Right side panel -> rightward drag to close 1:1
+    if (right && right.isOpen) {
+      if (isExcludedFromDrawerSwipe(target, right.drawer, 'close-right', 'side-panel')) return;
+      if (isDrawerClosingSettle(right.drawer)) return;
+      flushOtherDrawerSettle(right.drawer);
+      var useRightPush = prepareDrawerPushInfo(right);
+      drawerDrag = {
+        info: right,
+        mode: 'close-right',
+        isPush: useRightPush,
+        mainSheet: right.mainSheet,
+        startX: startX,
+        startY: startY,
+        width: measureDrawerWidth(right, useRightPush),
+        locked: false,
+        progress: 0,
+        hapticFired: false,
+        preMountedOnLock: false,
+        tracker: createVelocityTracker()
+      };
+      drawerDrag.tracker.push(0, nowMs());
+      return;
+    }
 
-    flushOtherDrawerSettle(left.drawer);
-    var closedW = Math.max(220, (left.drawer.getBoundingClientRect && left.drawer.getBoundingClientRect().width) || Math.min(300, (global.innerWidth || 360) * 0.85));
+    // 1c. Open Conversations left sidebar -> leftward drag to close 1:1
+    if (left && left.kind === 'sidebar' && left.isOpen) {
+      if (isExcludedFromDrawerSwipe(target, left.drawer, 'close-left', 'sidebar')) return;
+      if (isDrawerClosingSettle(left.drawer)) return;
+      flushOtherDrawerSettle(left.drawer);
+      var useSidebarPush = prepareDrawerPushInfo(left);
+      drawerDrag = {
+        info: left,
+        mode: 'close-left',
+        isPush: useSidebarPush,
+        mainSheet: left.mainSheet,
+        startX: startX,
+        startY: startY,
+        width: measureDrawerWidth(left, useSidebarPush),
+        locked: false,
+        progress: 0,
+        hapticFired: false,
+        preMountedOnLock: false,
+        tracker: createVelocityTracker()
+      };
+      drawerDrag.tracker.push(0, nowMs());
+      return;
+    }
+
+    // 1d. Closed Settings sidebar (portrait <= 520px interior rightward swipe)
+    if (left && left.kind === 'settings' && !left.isOpen) {
+      var useClosedSettingsPush = prepareDrawerPushInfo(left);
+      if (!useClosedSettingsPush || !left.toggleBtn) return;
+      var maxSettingsX = Math.max(EDGE_OPEN_ZONE_PX, Math.round(viewportW * PORTRAIT_OPEN_MAX_X_RATIO));
+      if (startX > maxSettingsX) return;
+      if (hasOpenBlockingOverlay(null, left.modalContainer)) return;
+      if (isExcludedFromDrawerSwipe(target, null, 'open-left', 'settings')) return;
+      flushOtherDrawerSettle(null);
+      drawerDrag = {
+        info: left,
+        mode: 'open-left',
+        isPush: true,
+        isInteriorOpen: startX > EDGE_OPEN_ZONE_PX,
+        mainSheet: left.mainSheet,
+        startX: startX,
+        startY: startY,
+        width: measureDrawerWidth(left, true),
+        locked: false,
+        progress: 0,
+        hapticFired: false,
+        preMountedOnLock: false,
+        tracker: createVelocityTracker()
+      };
+      drawerDrag.tracker.push(0, nowMs());
+      return;
+    }
+
+    // 1e. Closed Conversations left sidebar AND/OR closed Right sidebar
+    var canOpenLeft = false;
+    var leftUsePush = false;
+    if (left && left.kind === 'sidebar' && !left.isOpen) {
+      leftUsePush = prepareDrawerPushInfo(left);
+      var maxLeftStartX = leftUsePush
+        ? Math.max(EDGE_OPEN_ZONE_PX, Math.round(viewportW * PORTRAIT_OPEN_MAX_X_RATIO))
+        : EDGE_OPEN_ZONE_PX;
+      if (startX <= maxLeftStartX &&
+          !hasOpenBlockingOverlay(left.drawer, null) &&
+          !isExcludedFromDrawerSwipe(target, null, 'open-left', 'sidebar')) {
+        canOpenLeft = true;
+      }
+    }
+
+    var canOpenRight = false;
+    var rightUsePush = false;
+    if (right && !right.isOpen && isPortraitPushDrawer(right)) {
+      rightUsePush = prepareDrawerPushInfo(right);
+      var minRightStartX = Math.round(viewportW * PORTRAIT_RIGHT_OPEN_MIN_X_RATIO);
+      var maxRightStartX = viewportW - RIGHT_EDGE_BACK_EXCLUSION_PX;
+      if (rightUsePush &&
+          startX >= minRightStartX &&
+          startX <= maxRightStartX &&
+          !hasOpenBlockingOverlay(right.drawer, null) &&
+          !isExcludedFromDrawerSwipe(target, null, 'open-right', 'side-panel')) {
+        canOpenRight = true;
+      }
+    }
+
+    if (!canOpenLeft && !canOpenRight) return;
+
+    if (canOpenLeft && canOpenRight) {
+      drawerDrag = {
+        info: left,
+        mode: 'open-either',
+        leftCandidate: {
+          info: left,
+          isPush: leftUsePush,
+          isInteriorOpen: leftUsePush && startX > EDGE_OPEN_ZONE_PX,
+          mainSheet: left.mainSheet,
+          width: measureDrawerWidth(left, leftUsePush)
+        },
+        rightCandidate: {
+          info: right,
+          isPush: rightUsePush,
+          isInteriorOpen: true,
+          mainSheet: right.mainSheet,
+          width: measureDrawerWidth(right, rightUsePush)
+        },
+        isPush: leftUsePush,
+        isInteriorOpen: true,
+        mainSheet: left.mainSheet,
+        startX: startX,
+        startY: startY,
+        width: measureDrawerWidth(left, leftUsePush),
+        locked: false,
+        progress: 0,
+        hapticFired: false,
+        preMountedOnLock: false,
+        tracker: createVelocityTracker()
+      };
+      drawerDrag.tracker.push(0, nowMs());
+      return;
+    }
+
+    if (canOpenLeft) {
+      flushOtherDrawerSettle(left.drawer);
+      drawerDrag = {
+        info: left,
+        mode: 'open-left',
+        isPush: leftUsePush,
+        isInteriorOpen: leftUsePush && startX > EDGE_OPEN_ZONE_PX,
+        mainSheet: left.mainSheet,
+        startX: startX,
+        startY: startY,
+        width: measureDrawerWidth(left, leftUsePush),
+        locked: false,
+        progress: 0,
+        hapticFired: false,
+        preMountedOnLock: false,
+        tracker: createVelocityTracker()
+      };
+      drawerDrag.tracker.push(0, nowMs());
+      return;
+    }
+
+    // canOpenRight only
+    flushOtherDrawerSettle(right.drawer);
     drawerDrag = {
-      info: left,
-      mode: 'open-left',
+      info: right,
+      mode: 'open-right',
+      isPush: rightUsePush,
+      isInteriorOpen: true,
+      mainSheet: right.mainSheet,
       startX: startX,
       startY: startY,
-      width: closedW,
+      width: measureDrawerWidth(right, rightUsePush),
       locked: false,
       progress: 0,
       hapticFired: false,
+      preMountedOnLock: false,
       tracker: createVelocityTracker()
     };
     drawerDrag.tracker.push(0, nowMs());
+  }
+
+  function syncSettingsDrawerNodesDuringDrag(d, openProgress) {
+    if (!d || !d.info || d.info.kind !== 'settings') return;
+    if (!d.info.drawer || d.info.drawer.isConnected === false) {
+      var latest = findSettingsPartsLocal();
+      if (latest && latest.drawer) {
+        d.info.drawer = latest.drawer;
+        d.info.backdrop = latest.backdrop;
+        if (latest.drawer.style) {
+          d.info.origDrawerTransition = latest.drawer.style.transition === 'none' ? '' : (latest.drawer.style.transition || '');
+          markDrawerSettled(latest.drawer, true);
+          latest.drawer.style.transition = 'none';
+          latest.drawer.style.animation = 'none';
+          latest.drawer.style.visibility = 'visible';
+          latest.drawer.style.pointerEvents = 'auto';
+        }
+        if (latest.backdrop && latest.backdrop.style) {
+          d.info.origBackdropTransition = latest.backdrop.style.transition === 'none' ? '' : (latest.backdrop.style.transition || '');
+          latest.backdrop.style.transition = 'none';
+          latest.backdrop.style.background = 'transparent';
+          latest.backdrop.style.opacity = '0';
+        }
+      }
+    }
+    if (d.info.drawer && d.info.drawer.style) {
+      var s = 0.97 + 0.03 * openProgress;
+      var o = 0.92 + 0.08 * openProgress;
+      d.info.drawer.style.animation = 'none';
+      d.info.drawer.style.transition = 'none';
+      d.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + s.toFixed(4) + ')';
+      d.info.drawer.style.opacity = o.toFixed(3);
+    }
+    if (d.info.backdrop && d.info.backdrop.style) {
+      d.info.backdrop.style.opacity = '0';
+    }
   }
 
   function onDrawerTouchMove(ev) {
@@ -540,11 +1302,39 @@ function installTouchGestures(global, doc) {
     if (!drawerDrag.locked) {
       if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
 
+      if (drawerDrag.mode === 'open-either') {
+        if (dx > 0 && absDx > absDy * INTERIOR_OPEN_AXIS_RATIO) {
+          var lc = drawerDrag.leftCandidate;
+          drawerDrag.mode = 'open-left';
+          drawerDrag.info = lc.info;
+          drawerDrag.isPush = lc.isPush;
+          drawerDrag.isInteriorOpen = lc.isInteriorOpen;
+          drawerDrag.mainSheet = lc.mainSheet;
+          drawerDrag.width = lc.width;
+          flushOtherDrawerSettle(lc.info.drawer);
+        } else if (dx < 0 && absDx > absDy * INTERIOR_OPEN_AXIS_RATIO) {
+          var rc = drawerDrag.rightCandidate;
+          drawerDrag.mode = 'open-right';
+          drawerDrag.info = rc.info;
+          drawerDrag.isPush = rc.isPush;
+          drawerDrag.isInteriorOpen = rc.isInteriorOpen;
+          drawerDrag.mainSheet = rc.mainSheet;
+          drawerDrag.width = rc.width;
+          flushOtherDrawerSettle(rc.info.drawer);
+        } else {
+          drawerDrag = null;
+          return;
+        }
+      }
+
       var wantsRight = drawerDrag.mode === 'open-left' || drawerDrag.mode === 'close-right';
       var rightDir = wantsRight ? (dx > 0) : (dx < 0);
+      var requiredRatio = drawerDrag.isInteriorOpen ? INTERIOR_OPEN_AXIS_RATIO : AXIS_RATIO;
 
-      if (rightDir && absDx > absDy * AXIS_RATIO) {
-        cancelSameDrawerSettle(drawerDrag.info.drawer);
+      if (rightDir && absDx > absDy * requiredRatio) {
+        if (drawerDrag.info.drawer) {
+          cancelSameDrawerSettle(drawerDrag.info.drawer);
+        }
         drawerDrag.locked = true;
         // Re-zero origin at lock point for buttery 1:1 tracking without jump
         drawerDrag.startX = touch.clientX;
@@ -552,21 +1342,101 @@ function installTouchGestures(global, doc) {
         drawerDrag.tracker.reset();
         drawerDrag.tracker.push(0, nowMs());
 
-        var dStyle = drawerDrag.info.drawer.style;
-        var bStyle = drawerDrag.info.backdrop.style;
-        if (typeof drawerDrag.info.origDrawerTransition !== 'string') {
-          drawerDrag.info.origDrawerTransition = dStyle.transition === 'none' ? '' : (dStyle.transition || '');
+        var dStyle = drawerDrag.info.drawer && drawerDrag.info.drawer.style ? drawerDrag.info.drawer.style : null;
+        var bStyle = drawerDrag.info.backdrop && drawerDrag.info.backdrop.style ? drawerDrag.info.backdrop.style : null;
+        if (dStyle) {
+          if (typeof drawerDrag.info.origDrawerTransition !== 'string') {
+            drawerDrag.info.origDrawerTransition = dStyle.transition === 'none' ? '' : (dStyle.transition || '');
+          }
+          dStyle.transition = 'none';
         }
-        if (typeof drawerDrag.info.origBackdropTransition !== 'string') {
-          drawerDrag.info.origBackdropTransition = bStyle.transition === 'none' ? '' : (bStyle.transition || '');
+        if (bStyle) {
+          if (typeof drawerDrag.info.origBackdropTransition !== 'string') {
+            drawerDrag.info.origBackdropTransition = bStyle.transition === 'none' ? '' : (bStyle.transition || '');
+          }
+          bStyle.transition = 'none';
         }
-        dStyle.transition = 'none';
-        bStyle.transition = 'none';
-        dStyle.willChange = 'transform';
-        bStyle.willChange = 'opacity';
-        if (drawerDrag.mode === 'open-left') {
-          dStyle.pointerEvents = 'auto';
-          bStyle.pointerEvents = 'auto';
+
+        if (drawerDrag.isPush && getPushTargets(drawerDrag.info).length > 0) {
+          var targets = getPushTargets(drawerDrag.info);
+          var wasDrawerAlreadyOpen = isDrawerActuallyOpen(drawerDrag.info);
+          setPushDrawerClasses(drawerDrag.info, true);
+          preparePushTargetsForDrag(targets);
+          if (drawerDrag.info.drawer) {
+            markDrawerSettled(drawerDrag.info.drawer, true);
+          }
+          if (dStyle) {
+            dStyle.visibility = 'visible';
+            dStyle.pointerEvents = 'auto';
+            dStyle.animation = 'none';
+          }
+          if (bStyle) {
+            bStyle.background = 'transparent';
+            bStyle.opacity = '0';
+            if (drawerDrag.mode === 'open-left' || drawerDrag.mode === 'open-right') {
+              bStyle.pointerEvents = 'auto';
+            }
+          }
+          // Pre-mount real live Settings sidebar or Right sidebar launcher on drag lock
+          if (drawerDrag.info.kind === 'settings' && drawerDrag.mode === 'open-left' &&
+              drawerDrag.info.toggleBtn && typeof drawerDrag.info.toggleBtn.click === 'function') {
+            drawerDrag.preMountedOnLock = true;
+            try { drawerDrag.info.toggleBtn.click(); } catch (_) {}
+            try {
+              if (typeof global.__agInjectSettingsNavNow === 'function') {
+                global.__agInjectSettingsNavNow();
+              }
+            } catch (_) {}
+            syncSettingsDrawerNodesDuringDrag(drawerDrag, drawerDrag.progress);
+            var lockedDragRefS = drawerDrag;
+            if (typeof global.requestAnimationFrame === 'function') {
+              global.requestAnimationFrame(function () {
+                if (drawerDrag === lockedDragRefS && lockedDragRefS.locked) {
+                  syncSettingsDrawerNodesDuringDrag(lockedDragRefS, lockedDragRefS.progress);
+                }
+              });
+            }
+          } else if (drawerDrag.info.kind === 'side-panel' && drawerDrag.mode === 'open-right' &&
+              drawerDrag.info.toggleBtn && typeof drawerDrag.info.toggleBtn.click === 'function' &&
+              !wasDrawerAlreadyOpen) {
+            drawerDrag.preMountedOnLock = true;
+            try { drawerDrag.info.toggleBtn.click(); } catch (_) {}
+            var lockedDragRefR = drawerDrag;
+            if (typeof global.requestAnimationFrame === 'function') {
+              global.requestAnimationFrame(function () {
+                if (drawerDrag === lockedDragRefR && lockedDragRefR.locked && lockedDragRefR.info.drawer && lockedDragRefR.info.drawer.style) {
+                  var p = lockedDragRefR.progress;
+                  var ds = 0.97 + 0.03 * p;
+                  var dop = 0.92 + 0.08 * p;
+                  markDrawerSettled(lockedDragRefR.info.drawer, true);
+                  lockedDragRefR.info.drawer.style.transition = 'none';
+                  lockedDragRefR.info.drawer.style.visibility = 'visible';
+                  lockedDragRefR.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + ds.toFixed(4) + ')';
+                  lockedDragRefR.info.drawer.style.opacity = dop.toFixed(3);
+                  if (lockedDragRefR.info.backdrop && lockedDragRefR.info.backdrop.style) {
+                    lockedDragRefR.info.backdrop.style.opacity = '0';
+                  }
+                }
+              });
+            }
+          }
+        } else {
+          if (drawerDrag.info.kind === 'sidebar' || drawerDrag.info.kind === 'side-panel') {
+            setPushDrawerClasses(drawerDrag.info, true);
+          }
+          if (drawerDrag.info.drawer) {
+            markDrawerSettled(drawerDrag.info.drawer, true);
+          }
+          if (dStyle) {
+            if (drawerDrag.mode === 'open-left' || drawerDrag.mode === 'open-right') {
+              dStyle.pointerEvents = 'auto';
+            }
+          }
+          if (bStyle) {
+            if (drawerDrag.mode === 'open-left' || drawerDrag.mode === 'open-right') {
+              bStyle.pointerEvents = 'auto';
+            }
+          }
         }
         try {
           if (doc.documentElement && doc.documentElement.classList) {
@@ -587,30 +1457,82 @@ function installTouchGestures(global, doc) {
     var progress = 0;
     var tx = 0;
     var backdropOpacity = 0;
+    var targetsNow = getPushTargets(drawerDrag.info);
 
-    if (drawerDrag.mode === 'open-left') {
-      var clampedOpen = Math.max(0, Math.min(width, dx));
-      progress = clampedOpen / width;
-      tx = -width + clampedOpen;
-      backdropOpacity = progress;
-      drawerDrag.tracker.push(clampedOpen, nowMs());
-    } else if (drawerDrag.mode === 'close-left') {
-      var clampedClose = Math.max(0, Math.min(width, -dx));
-      progress = clampedClose / width;
-      tx = -clampedClose;
-      backdropOpacity = 1 - progress;
-      drawerDrag.tracker.push(clampedClose, nowMs());
-    } else if (drawerDrag.mode === 'close-right') {
-      var clampedRight = Math.max(0, Math.min(width, dx));
-      progress = clampedRight / width;
-      tx = clampedRight;
-      backdropOpacity = 1 - progress;
-      drawerDrag.tracker.push(clampedRight, nowMs());
+    if (drawerDrag.isPush && targetsNow.length > 0) {
+      var openProgress = 0;
+      var dragXpx = 0;
+      if (drawerDrag.mode === 'open-left') {
+        var clampedPushOpen = Math.max(0, Math.min(width, dx));
+        progress = clampedPushOpen / width;
+        openProgress = progress;
+        dragXpx = clampedPushOpen;
+        drawerDrag.tracker.push(clampedPushOpen, nowMs());
+      } else if (drawerDrag.mode === 'close-left') {
+        var clampedPushClose = Math.max(0, Math.min(width, -dx));
+        progress = clampedPushClose / width;
+        openProgress = 1 - progress;
+        dragXpx = openProgress * width;
+        drawerDrag.tracker.push(clampedPushClose, nowMs());
+      } else if (drawerDrag.mode === 'open-right') {
+        var clampedRightOpen = Math.max(0, Math.min(width, -dx));
+        progress = clampedRightOpen / width;
+        openProgress = progress;
+        dragXpx = -clampedRightOpen;
+        drawerDrag.tracker.push(clampedRightOpen, nowMs());
+      } else if (drawerDrag.mode === 'close-right') {
+        var clampedRightClose = Math.max(0, Math.min(width, dx));
+        progress = clampedRightClose / width;
+        openProgress = 1 - progress;
+        dragXpx = -(openProgress * width);
+        drawerDrag.tracker.push(clampedRightClose, nowMs());
+      }
+      var drawerScale = 0.97 + 0.03 * openProgress;
+      var drawerOpacity = 0.92 + 0.08 * openProgress;
+      drawerDrag.progress = progress;
+      applyPushTargetsTransform(targetsNow, dragXpx);
+      if (drawerDrag.info.kind === 'settings') {
+        syncSettingsDrawerNodesDuringDrag(drawerDrag, openProgress);
+      } else {
+        if (drawerDrag.info.drawer && drawerDrag.info.drawer.style) {
+          drawerDrag.info.drawer.style.transition = 'none';
+          drawerDrag.info.drawer.style.visibility = 'visible';
+          drawerDrag.info.drawer.style.transform = 'translate3d(0, 0, 0) scale(' + drawerScale.toFixed(4) + ')';
+          drawerDrag.info.drawer.style.opacity = drawerOpacity.toFixed(3);
+        }
+        if (drawerDrag.info.backdrop && drawerDrag.info.backdrop.style) {
+          drawerDrag.info.backdrop.style.opacity = '0';
+        }
+      }
+    } else {
+      if (drawerDrag.mode === 'open-left') {
+        var clampedOpen = Math.max(0, Math.min(width, dx));
+        progress = clampedOpen / width;
+        tx = -width + clampedOpen;
+        backdropOpacity = progress;
+        drawerDrag.tracker.push(clampedOpen, nowMs());
+      } else if (drawerDrag.mode === 'close-left') {
+        var clampedClose = Math.max(0, Math.min(width, -dx));
+        progress = clampedClose / width;
+        tx = -clampedClose;
+        backdropOpacity = 1 - progress;
+        drawerDrag.tracker.push(clampedClose, nowMs());
+      } else if (drawerDrag.mode === 'close-right') {
+        var clampedRight = Math.max(0, Math.min(width, dx));
+        progress = clampedRight / width;
+        tx = clampedRight;
+        backdropOpacity = 1 - progress;
+        drawerDrag.tracker.push(clampedRight, nowMs());
+      }
+
+      drawerDrag.progress = progress;
+      if (drawerDrag.info.drawer && drawerDrag.info.drawer.style) {
+        drawerDrag.info.drawer.style.transform = 'translate3d(' + tx.toFixed(1) + 'px, 0, 0)';
+      }
+      if (drawerDrag.info.backdrop && drawerDrag.info.backdrop.style) {
+        drawerDrag.info.backdrop.style.opacity = backdropOpacity.toFixed(3);
+      }
     }
-
-    drawerDrag.progress = progress;
-    drawerDrag.info.drawer.style.transform = 'translate3d(' + tx.toFixed(1) + 'px, 0, 0)';
-    drawerDrag.info.backdrop.style.opacity = backdropOpacity.toFixed(3);
 
     if (!drawerDrag.hapticFired && progress >= DRAWER_COMMIT_PROGRESS) {
       drawerDrag.hapticFired = true;
@@ -626,19 +1548,76 @@ function installTouchGestures(global, doc) {
 
     if (!d.locked) return;
 
+    if (d.info.kind === 'settings' && (!d.info.drawer || d.info.drawer.isConnected === false)) {
+      var latestSp = findSettingsPartsLocal();
+      if (latestSp) {
+        if (latestSp.drawer) d.info.drawer = latestSp.drawer;
+        if (latestSp.backdrop) d.info.backdrop = latestSp.backdrop;
+      }
+    }
+
     var vel = d.tracker.velocity(nowMs()); // positive = in gesture commit direction
-    var shouldCommit = !isCancel && (d.progress > DRAWER_COMMIT_PROGRESS || vel > DRAWER_COMMIT_VELOCITY);
+    var shouldCommit = !isCancel && (d.progress > DRAWER_COMMIT_PROGRESS || vel >= DRAWER_COMMIT_VELOCITY);
+    if (shouldCommit && !d.hapticFired) {
+      d.hapticFired = true;
+      fireTouchHaptic('clock_tick');
+    }
     var width = d.width;
     var remainingPx = shouldCommit ? (width * (1 - d.progress)) : (width * d.progress);
     var dur = computeSettleDurationMs(remainingPx, vel);
 
     var drawerEl = d.info.drawer;
     var backdropEl = d.info.backdrop;
+    var targets = d.isPush ? getPushTargets(d.info) : [];
+    var hasPushTargets = targets.length > 0;
 
-    try { void drawerEl.offsetWidth; } catch (_) {}
+    try { if (drawerEl) void drawerEl.offsetWidth; else if (targets[0]) void targets[0].offsetWidth; } catch (_) {}
 
-    drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + SPRING_EASE) : 'none';
-    backdropEl.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + SPRING_EASE) : 'none';
+    if (hasPushTargets) {
+      applyPushTargetsTransition(targets, dur > 0 ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none');
+      if (drawerEl && drawerEl.style) {
+        drawerEl.style.transition = dur > 0
+          ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE + ', opacity ' + dur + 'ms ' + EMPHASIZED_EASE)
+          : 'none';
+      }
+      if (backdropEl && backdropEl.style) {
+        backdropEl.style.transition = 'none';
+      }
+    } else {
+      if (drawerEl && drawerEl.style) {
+        drawerEl.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none';
+      }
+      if (backdropEl && backdropEl.style) {
+        backdropEl.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + EMPHASIZED_EASE) : 'none';
+      }
+    }
+
+    function clickSettingsCloseBackdrop() {
+      suppressSettingsCloseGhost(480);
+      var latest = findSettingsPartsLocal();
+      var bd = (latest && latest.backdrop) || backdropEl;
+      if (bd && bd.isConnected !== false && typeof bd.click === 'function') {
+        bd.click();
+        return;
+      }
+      var dr = (latest && latest.drawer) || drawerEl;
+      var closeBtn = dr && dr.querySelector ? dr.querySelector('button') : null;
+      if (closeBtn && typeof closeBtn.click === 'function') {
+        closeBtn.click();
+      }
+    }
+
+    function clickRightCloseBackdrop() {
+      var latest = findRightPartsLocal();
+      var bd = (latest && latest.backdrop) || backdropEl;
+      if (bd && bd.isConnected !== false && typeof bd.click === 'function') {
+        bd.click();
+        return;
+      }
+      if (isDrawerActuallyOpen(d.info) && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
+        d.info.toggleBtn.click();
+      }
+    }
 
     function scheduleDrawerCommit(triggerAction, keepOpenAfter) {
       var done = false;
@@ -647,8 +1626,9 @@ function installTouchGestures(global, doc) {
         done = true;
         drawerSettleTimer = 0;
         try {
-          drawerEl.style.transition = 'none';
-          backdropEl.style.transition = 'none';
+          if (drawerEl && drawerEl.style) drawerEl.style.transition = 'none';
+          if (backdropEl && backdropEl.style) backdropEl.style.transition = 'none';
+          if (hasPushTargets) applyPushTargetsTransition(targets, 'none');
           triggerAction();
         } catch (_) {}
         drawerRestoreTimer = setTimeout(function () {
@@ -671,68 +1651,191 @@ function installTouchGestures(global, doc) {
       drawerSettleTimer = setTimeout(runAction, dur + 16);
     }
 
-    function scheduleDrawerRevert(keepOpenAfter) {
+    function scheduleDrawerRevert(keepOpenAfter, revertAction) {
+      var done = false;
+      function runRevert() {
+        if (done) return;
+        done = true;
+        drawerSettleTimer = 0;
+        if (typeof revertAction === 'function') {
+          try {
+            if (drawerEl && drawerEl.style) drawerEl.style.transition = 'none';
+            if (backdropEl && backdropEl.style) backdropEl.style.transition = 'none';
+            if (hasPushTargets) applyPushTargetsTransition(targets, 'none');
+            revertAction();
+          } catch (_) {}
+          drawerRestoreTimer = setTimeout(function () {
+            drawerRestoreTimer = 0;
+            pendingDrawerSettle = null;
+            restoreDrawerInlineStyles(d.info, keepOpenAfter);
+          }, 32);
+          return;
+        }
+        pendingDrawerSettle = null;
+        restoreDrawerInlineStyles(d.info, keepOpenAfter);
+      }
       pendingDrawerSettle = {
         drawerEl: drawerEl,
         isClosing: false,
         flush: function () {
+          if (!done) {
+            done = true;
+            if (typeof revertAction === 'function') {
+              try { revertAction(); } catch (_) {}
+            }
+          }
           restoreDrawerInlineStyles(d.info, keepOpenAfter);
         }
       };
-      drawerSettleTimer = setTimeout(function () {
-        drawerSettleTimer = 0;
-        pendingDrawerSettle = null;
-        restoreDrawerInlineStyles(d.info, keepOpenAfter);
-      }, dur + 16);
+      drawerSettleTimer = setTimeout(runRevert, dur + 16);
     }
 
     if (d.mode === 'open-left') {
       if (shouldCommit) {
-        drawerEl.style.transform = 'translate3d(0px, 0, 0)';
-        backdropEl.style.opacity = '1';
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, width);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.opacity = '1';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(0px, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '1';
+        }
         scheduleDrawerCommit(function () {
-          var stillClosed = drawerEl.getAttribute('aria-hidden') === 'true';
-          if (stillClosed && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
-            d.info.toggleBtn.click();
+          if (d.info.kind === 'settings') {
+            if (!isDrawerActuallyOpen(d.info) && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
+              d.info.toggleBtn.click();
+            }
+            return;
+          }
+          var stillClosed = drawerEl && drawerEl.getAttribute('aria-hidden') === 'true';
+          var btn = (d.info.toggleBtn && d.info.toggleBtn.isConnected !== false)
+            ? d.info.toggleBtn
+            : (doc.querySelector('[data-testid="sidebar-toggle"]') || doc.querySelector('button[aria-label*="sidebar" i]'));
+          if (stillClosed && btn && typeof btn.click === 'function') {
+            btn.click();
           }
         }, true);
       } else {
-        drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
-        backdropEl.style.opacity = '0';
-        scheduleDrawerRevert(false);
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, 0);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
+            drawerEl.style.opacity = '0.92';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        }
+        scheduleDrawerRevert(false, d.info.kind === 'settings' && d.preMountedOnLock ? clickSettingsCloseBackdrop : null);
       }
       return;
     }
 
     if (d.mode === 'close-left') {
       if (shouldCommit) {
-        drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
-        backdropEl.style.opacity = '0';
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, 0);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
+            drawerEl.style.opacity = '0.92';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(-100%, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        }
         scheduleDrawerCommit(function () {
+          if (d.info.kind === 'settings') {
+            clickSettingsCloseBackdrop();
+            return;
+          }
           if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
             backdropEl.click();
           }
         }, false);
       } else {
-        drawerEl.style.transform = 'translate3d(0px, 0, 0)';
-        backdropEl.style.opacity = '1';
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, width);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.opacity = '1';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(0px, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '1';
+        }
         scheduleDrawerRevert(true);
+      }
+      return;
+    }
+
+    if (d.mode === 'open-right') {
+      if (shouldCommit) {
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, -width);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.opacity = '1';
+            drawerEl.style.visibility = 'visible';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(0px, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '1';
+        }
+        scheduleDrawerCommit(function () {
+          if (!isDrawerActuallyOpen(d.info) && d.info.toggleBtn && typeof d.info.toggleBtn.click === 'function') {
+            d.info.toggleBtn.click();
+          }
+        }, true);
+      } else {
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, 0);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
+            drawerEl.style.opacity = '0.92';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(100%, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        }
+        scheduleDrawerRevert(false, d.preMountedOnLock ? clickRightCloseBackdrop : null);
       }
       return;
     }
 
     if (d.mode === 'close-right') {
       if (shouldCommit) {
-        drawerEl.style.transform = 'translate3d(100%, 0, 0)';
-        backdropEl.style.opacity = '0';
-        scheduleDrawerCommit(function () {
-          if (backdropEl && backdropEl.isConnected !== false && typeof backdropEl.click === 'function') {
-            backdropEl.click();
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, 0);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(0.97)';
+            drawerEl.style.opacity = '0.92';
           }
-        }, false);
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(100%, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        }
+        scheduleDrawerCommit(clickRightCloseBackdrop, false);
       } else {
-        drawerEl.style.transform = 'translate3d(0px, 0, 0)';
-        backdropEl.style.opacity = '1';
+        if (hasPushTargets) {
+          applyPushTargetsTransform(targets, -width);
+          if (drawerEl && drawerEl.style) {
+            drawerEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            drawerEl.style.opacity = '1';
+          }
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '0';
+        } else {
+          if (drawerEl && drawerEl.style) drawerEl.style.transform = 'translate3d(0px, 0, 0)';
+          if (backdropEl && backdropEl.style) backdropEl.style.opacity = '1';
+        }
         scheduleDrawerRevert(true);
       }
     }
@@ -767,10 +1870,14 @@ function installTouchGestures(global, doc) {
     var prev = sheet.previousElementSibling;
     var prevTid = prev && prev.getAttribute ? prev.getAttribute('data-testid') : '';
     if (prevTid === 'sidebar-popover-backdrop' || prevTid === 'side-panel-popover-backdrop') return true;
-    // Settings mobile drawer
+    // Settings mobile drawer & Right sidebar push-drawer
     var tid = sheet.getAttribute ? (sheet.getAttribute('data-testid') || '') : '';
     if (tid === 'settings-menu-drawer' || tid === 'media-modal' || tid === 'agy-media-zoom-lightbox') return true;
-    if (sheet.classList && sheet.classList.contains('agy-mz-overlay')) return true;
+    if (sheet.classList && (
+      sheet.classList.contains('agy-mz-overlay') ||
+      sheet.classList.contains('agy-gem-settings-drawer') ||
+      sheet.classList.contains('agy-gem-right-drawer')
+    )) return true;
     if (sheet.getAttribute && sheet.getAttribute('aria-hidden') === 'true') return true;
     if (sheet.hasAttribute && sheet.hasAttribute('data-closed')) return true;
     // Skip tiny inline desktop popovers that aren't bottom sheets unless positioned in lower half
@@ -881,7 +1988,7 @@ function installTouchGestures(global, doc) {
     var rect = sheet.getBoundingClientRect ? sheet.getBoundingClientRect() : { top: 0, height: 400 };
     var relY = touch.clientY - rect.top;
     var onHandleOrHeader = Boolean(
-      safeClosest(target, '.agy-sheet-handle, [data-agy-drag-handle]') ||
+      safeClosest(target, '.agy-sheet-handle, [data-agy-drag-handle], [data-testid="bottom-sheet-grabber"]') ||
       (relY >= 0 && relY <= 44 && !isInteractiveSheetControl(target, sheet))
     );
 
@@ -945,7 +2052,6 @@ function installTouchGestures(global, doc) {
         sheetDrag.tracker.reset();
         sheetDrag.tracker.push(touch.clientY, nowMs());
         sheetDrag.sheet.style.transition = 'none';
-        sheetDrag.sheet.style.willChange = 'transform';
         if (sheetDrag.backdrop && !sheetDrag.backdrop.contains(sheetDrag.sheet)) {
           sheetDrag.backdrop.style.transition = 'none';
         }
@@ -1003,13 +2109,12 @@ function installTouchGestures(global, doc) {
     if (shouldDismiss) {
       fireTouchHaptic('light');
       var remaining = Math.max(60, s.height - Math.max(0, s.currentDy));
-      var dur = computeSettleDurationMs(remaining, velY);
+      var dur = computeSheetExitDurationMs(remaining, velY);
       try { void s.sheet.offsetWidth; } catch (_) {}
-      s.sheet.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + SPRING_EASE + ', opacity ' + dur + 'ms ease') : 'none';
+      s.sheet.style.transition = dur > 0 ? ('transform ' + dur + 'ms ' + SHEET_EXIT_EASE) : 'none';
       s.sheet.style.transform = 'translate3d(0, 100%, 0)';
-      s.sheet.style.opacity = '0.5';
       if (s.backdrop && !s.backdrop.contains(s.sheet)) {
-        s.backdrop.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ease') : 'none';
+        s.backdrop.style.transition = dur > 0 ? ('opacity ' + dur + 'ms ' + SHEET_EXIT_EASE) : 'none';
         s.backdrop.style.opacity = '0';
       }
       setTimeout(function () {
@@ -1026,7 +2131,6 @@ function installTouchGestures(global, doc) {
             s.sheet.style.transition = s.origTransition;
             s.sheet.style.transform = s.origTransform;
             s.sheet.style.opacity = '';
-            s.sheet.style.willChange = '';
             if (s.backdrop && !s.backdrop.contains(s.sheet)) {
               s.backdrop.style.transition = s.origBackdropTransition;
               var backdropClosed = Boolean(
@@ -1058,7 +2162,6 @@ function installTouchGestures(global, doc) {
         try {
           s.sheet.style.transition = s.origTransition;
           s.sheet.style.transform = s.origTransform;
-          s.sheet.style.willChange = '';
           if (s.backdrop && !s.backdrop.contains(s.sheet)) {
             s.backdrop.style.transition = s.origBackdropTransition;
             s.backdrop.style.opacity = s.origBackdropOpacity;
@@ -1136,8 +2239,12 @@ function installTouchGestures(global, doc) {
     installed: true,
     rubberBandUp: rubberBandUp,
     computeSettleDurationMs: computeSettleDurationMs,
+    computeSheetExitDurationMs: computeSheetExitDurationMs,
+    isPortraitPushDrawer: isPortraitPushDrawer,
+    findPushMainTarget: findPushMainTarget,
     isExcludedFromDrawerSwipe: isExcludedFromDrawerSwipe,
     detectLeftDrawer: detectLeftDrawer,
+    detectRightDrawer: detectRightDrawer,
     detectOpenRightPanel: detectOpenRightPanel,
     restoreDrawerInlineStyles: restoreDrawerInlineStyles,
     reconcileStaleDrawerBackdrops: reconcileStaleDrawerBackdrops,

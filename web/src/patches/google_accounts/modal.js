@@ -21,6 +21,12 @@ function closeGoogleAccountsModal() {
 function openGoogleAccountsModal() {
   ensureGaStyles();
   closeGoogleAccountsModal();
+  try {
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && typeof ae.blur === 'function') {
+      ae.blur();
+    }
+  } catch (_) {}
   modalState.isOpen = true;
   modalState.statusMsg = '';
   modalState.statusKind = '';
@@ -55,7 +61,7 @@ function openGoogleAccountsModal() {
   title.textContent = 'Google Accounts';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Manage saved Google accounts and view per-model quota. Swipe down to close.';
+  sub.textContent = 'Manage saved Google accounts & per-model quota.';
   titleWrap.appendChild(title);
   titleWrap.appendChild(sub);
 
@@ -88,6 +94,7 @@ function openGoogleAccountsModal() {
 
 function renderModalContent(body, footer) {
   if (!body || !footer) return;
+  var prevScrollTop = body.scrollTop || 0;
   var data = fetchAccountsState();
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
 
@@ -180,6 +187,9 @@ function renderModalContent(body, footer) {
 
   footer.appendChild(footerLeft);
   footer.appendChild(footerRight);
+  if (prevScrollTop > 0) {
+    body.scrollTop = prevScrollTop;
+  }
 }
 
 function buildQuotaBreakdown(acct) {

@@ -1,5 +1,8 @@
 package com.paragrav.core
 
+import com.paragrav.ui.MainActivity
+import com.paragrav.ui.launcher.LauncherDarkActivity
+import com.paragrav.ui.launcher.LauncherLightActivity
 import org.junit.Test
 import java.io.File
 
@@ -59,11 +62,35 @@ class CoreServerServiceTest {
         assertTrue("timeout bounded (elapsed=${elapsed}ms)", elapsed < 3000L)
     }
 
+    private fun testTaskRemovedLauncherIconSyncGuard() {
+        assertTrue(
+            "TASK_REMOVED_ICON_SYNC_DELAY_MS is positive",
+            CoreServerService.TASK_REMOVED_ICON_SYNC_DELAY_MS > 0L,
+        )
+        assertTrue(
+            "allows launcher icon sync on task removal when no MainActivity is live",
+            CoreServerService.shouldSyncLauncherIconOnTaskRemoved(null),
+        )
+        assertFalse(
+            "blocks launcher icon sync while LauncherDarkActivity is live",
+            CoreServerService.shouldSyncLauncherIconOnTaskRemoved(LauncherDarkActivity::class.java),
+        )
+        assertFalse(
+            "blocks launcher icon sync while LauncherLightActivity is live",
+            CoreServerService.shouldSyncLauncherIconOnTaskRemoved(LauncherLightActivity::class.java),
+        )
+        assertFalse(
+            "blocks launcher icon sync while MainActivity is live",
+            CoreServerService.shouldSyncLauncherIconOnTaskRemoved(MainActivity::class.java),
+        )
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testRunDaemonCommandDrainsLargeOutputWithoutDeadlock()
         testRunDaemonCommandEnforcesTimeout()
+        testTaskRemovedLauncherIconSyncGuard()
         println("CoreServerServiceTest: ALL $passed ASSERTIONS PASSED")
     }
 

@@ -114,6 +114,12 @@ function sortInstancesByStatus(list) {
 function openRemoteModal(autoStartScanner, opts) {
   ensureRemoteStyles();
   closeRemoteModal();
+  try {
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && typeof ae.blur === 'function') {
+      ae.blur();
+    }
+  } catch (_) {}
 
   var cfg = loadRemoteConfig();
   var wsState = getWorkspaceState();
@@ -431,7 +437,7 @@ function openRemoteModal(autoStartScanner, opts) {
       lanInput.type = 'text';
       lanInput.className = 'agy-remote-input';
       lanInput.setAttribute('data-testid', 'agy-remote-byok-lan-input');
-      lanInput.placeholder = 'Tailscale IP, LAN IP, or 127.0.0.1 (adb reverse)';
+      lanInput.placeholder = 'LAN / Tailscale IP or 127.0.0.1';
       lanInput.value = draftLanHost;
       lanInput.disabled = isBusy;
       lanInput.addEventListener('input', function () {

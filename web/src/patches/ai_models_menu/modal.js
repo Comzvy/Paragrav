@@ -6,10 +6,10 @@ var activeModalEl = null;
 var activeModalCleanup = null;
 var activePickerCleanup = null;
 
-function closeOptionPicker() {
+function closeOptionPicker(opts) {
   if (typeof activePickerCleanup === 'function') {
-    try { activePickerCleanup(); } catch (_) {}
-    activePickerCleanup = null;
+    var fn = activePickerCleanup;
+    try { fn(opts); } catch (_) {}
   }
 }
 
@@ -48,9 +48,45 @@ function createPickerButton(opts) {
   return btn;
 }
 
+function createPickerCheckSvg() {
+  var ns = 'http://www.w3.org/2000/svg';
+  if (typeof document.createElementNS === 'function') {
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.3');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M3.25 8.5L6.5 11.75L12.75 4.75');
+    svg.appendChild(path);
+    return svg;
+  }
+  var fallback = document.createElement('span');
+  fallback.textContent = '\u2713';
+  return fallback;
+}
+
 function openOptionSheet(config) {
   ensureStyles();
-  closeOptionPicker();
+  closeOptionPicker({ force: true });
+  if (typeof window.__agCloseSelectPicker === 'function') {
+    try { window.__agCloseSelectPicker({ force: true }); } catch (_) {}
+  }
+
+  try {
+    var ae = document.activeElement;
+    if (ae && ae !== document.body && typeof ae.blur === 'function') {
+      var tag = (ae.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        ae.blur();
+      }
+    }
+  } catch (_) {}
 
   var pBackdrop = document.createElement('div');
   pBackdrop.className = 'agy-picker-backdrop';
@@ -59,6 +95,8 @@ function openOptionSheet(config) {
   pSheet.className = 'agy-picker-sheet';
   pSheet.setAttribute('role', 'dialog');
   pSheet.setAttribute('aria-label', config.title || 'Select option');
+  pSheet.tabIndex = -1;
+  pSheet.setAttribute('tabindex', '-1');
 
   var pHandle = document.createElement('div');
   pHandle.className = 'agy-sheet-handle';
@@ -147,9 +185,26 @@ function openOptionSheet(config) {
 
   var pSwipe = null;
   var closed = false;
+  var dismissing = false;
+  function onPickerKeyDown(ev) {
+    if (ev && (ev.key === 'Escape' || ev.keyCode === 27) && !closed) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof ev.stopImmediatePropagation === 'function') {
+        ev.stopImmediatePropagation();
+      }
+      handlePickerClose();
+    }
+  }
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', onPickerKeyDown, true);
+  }
   function finishClose() {
     if (closed) return;
     closed = true;
+    if (typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', onPickerKeyDown, true);
+    }
     if (pSwipe && typeof pSwipe.destroy === 'function') {
       try { pSwipe.destroy(); } catch (_) {}
     }
@@ -162,7 +217,8 @@ function openOptionSheet(config) {
   }
 
   function dismissPicker() {
-    if (closed) return;
+    if (closed || dismissing) return;
+    dismissing = true;
     if (pSwipe && typeof pSwipe.dismissAnimated === 'function') {
       pSwipe.dismissAnimated();
     } else {
@@ -170,13 +226,17 @@ function openOptionSheet(config) {
     }
   }
 
-  function handlePickerClose() {
-    if (activeDrill && !closed) {
+  function handlePickerClose(opts) {
+    if (!(opts && opts.force) && activeDrill && !closed) {
       activeDrill = null;
       renderSheet();
       return;
     }
-    finishClose();
+    if (opts && opts.force) {
+      finishClose();
+      return;
+    }
+    dismissPicker();
   }
 
   activePickerCleanup = handlePickerClose;
@@ -224,7 +284,7 @@ function openOptionSheet(config) {
         if (isChildSel) {
           var chk = document.createElement('span');
           chk.className = 'agy-picker-check';
-          chk.textContent = '✓';
+          chk.appendChild(createPickerCheckSvg());
           cBtn.appendChild(chk);
         }
 
@@ -276,7 +336,11 @@ function openOptionSheet(config) {
 
         var rowBtn = document.createElement('button');
         rowBtn.type = 'button';
-        rowBtn.className = 'agy-picker-item' + (isSel ? ' selected' : '');
+        rowBtn.className = 'agy-picker-item' + (isSel ? ' selected' : '') + (it.disabled ? ' disabled' : '');
+        if (it.disabled) {
+          rowBtn.disabled = true;
+          rowBtn.setAttribute('aria-disabled', 'true');
+        }
 
         var main = document.createElement('div');
         main.className = 'agy-picker-item-main';
@@ -320,13 +384,14 @@ function openOptionSheet(config) {
           } else if (isSel) {
             var chk = document.createElement('span');
             chk.className = 'agy-picker-check';
-            chk.textContent = '✓';
+            chk.appendChild(createPickerCheckSvg());
             rWrap.appendChild(chk);
           }
           rowBtn.appendChild(rWrap);
         }
 
         rowBtn.addEventListener('click', function () {
+          if (it.disabled) return;
           if (hasChildren) {
             activeDrill = it;
             renderSheet();
@@ -360,7 +425,10 @@ function openOptionSheet(config) {
 }
 
 function closeAiModelsModal() {
-  closeOptionPicker();
+  closeOptionPicker({ force: true });
+  if (typeof window.__agCloseSelectPicker === 'function') {
+    try { window.__agCloseSelectPicker({ force: true }); } catch (_) {}
+  }
   activeModalSwitchListener = null;
   if (typeof activeModalCleanup === 'function') {
     try { activeModalCleanup(); } catch (_) {}
@@ -448,6 +516,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var showImportPass = false;
   var importStrategy = 'replace'; // 'replace' | 'merge'
   var isImporting = false;
+  var pendingResetBodyScroll = false;
 
   var backdrop = document.createElement('div');
   backdrop.className = 'agy-ai-backdrop';
@@ -889,6 +958,8 @@ function openAiModelsModal(initialProvider, initialTab) {
     var titleRow = document.createElement('div');
     titleRow.className = 'agy-ai-row';
     titleRow.style.justifyContent = 'space-between';
+    titleRow.style.flexWrap = 'nowrap';
+    titleRow.style.alignItems = 'center';
 
     var titleWrap = document.createElement('div');
     titleWrap.style.minWidth = '0';
@@ -933,8 +1004,10 @@ function openAiModelsModal(initialProvider, initialTab) {
       btn.title = td.title || td.label;
       btn.addEventListener('click', function () {
         if (activeTab === td.id) return;
+        closeOptionPicker({ force: true });
         activeTab = td.id;
         statusMsg = '';
+        pendingResetBodyScroll = true;
         if (td.id !== 'local') {
           reloadFreshConfigFromBridge(false);
         }
@@ -1083,7 +1156,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       passInput.setAttribute('data-testid', 'byok-export-passphrase');
       passInput.autocomplete = 'off';
       passInput.spellcheck = false;
-      passInput.placeholder = 'Optional passphrase (recommended for encryption)';
+      passInput.placeholder = 'Passphrase (optional, encrypts bundle)';
       passInput.value = exportPassphrase;
       passInput.addEventListener('input', function (e) {
         exportPassphrase = e.target.value || '';
@@ -2440,7 +2513,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     var nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'agy-ai-input';
-    nameInput.placeholder = 'Profile Name (e.g. Gemini Key 1, OpenRouter Backup)';
+    nameInput.placeholder = 'Profile name (e.g. Gemini Key 1)';
     nameInput.value = curProf.name || '';
     nameInput.addEventListener('input', function (e) {
       curProf.name = e.target.value;
@@ -2785,16 +2858,18 @@ function openAiModelsModal(initialProvider, initialTab) {
       var filterInput = document.createElement('input');
       filterInput.type = 'text';
       filterInput.className = 'agy-ai-input agy-ai-filter-input';
-      filterInput.placeholder = 'Filter models by name or ID...';
+      filterInput.placeholder = 'Filter models...';
       filterInput.value = modelFilterQuery;
       filterInput.setAttribute('data-agy-model-filter', '1');
       filterInput.addEventListener('input', function (e) {
+        var curPos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : null;
         modelFilterQuery = e.target.value || '';
         render();
         var refocused = shell.querySelector('[data-agy-model-filter]');
         if (refocused) {
           refocused.focus();
-          try { refocused.setSelectionRange(modelFilterQuery.length, modelFilterQuery.length); } catch (_) {}
+          var nextPos = curPos !== null ? Math.min(curPos, modelFilterQuery.length) : modelFilterQuery.length;
+          try { refocused.setSelectionRange(nextPos, nextPos); } catch (_) {}
         }
       });
       modSec.appendChild(filterInput);
@@ -3735,7 +3810,10 @@ function openAiModelsModal(initialProvider, initialTab) {
     shell.appendChild(body);
     renderFooter();
 
-    if (prevBodyScroll > 0) {
+    if (pendingResetBodyScroll) {
+      pendingResetBodyScroll = false;
+      body.scrollTop = 0;
+    } else if (prevBodyScroll > 0) {
       body.scrollTop = prevBodyScroll;
     }
     var newListEl = shell.querySelector('.agy-ai-models-list');

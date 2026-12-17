@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.PathInterpolator
 
 /**
  * Clean, lightweight native splash loading view (zero WebView RAM overhead).
@@ -60,7 +61,7 @@ class NativeSplashDotsView @JvmOverloads constructor(
     }
 
     fun setDotColor(color: Int) {
-        isDark = (color == Color.WHITE)
+        isDark = (color == Color.WHITE || color == 0xFFE3E3E3.toInt())
         updateTint()
         invalidate()
     }
@@ -72,8 +73,8 @@ class NativeSplashDotsView @JvmOverloads constructor(
     }
 
     private fun updateTint() {
-        // Stock neutral gray: #9AA0A6 for dark mode, #5F6368 for light mode
-        val gray = if (isDark) 0xFF9AA0A6.toInt() else 0xFF5F6368.toInt()
+        // Gemini 2026 muted ink: #9AA0A6 on #131314 dark canvas, #706E6C on #FBF9F7 warm paper
+        val gray = if (isDark) 0xFF9AA0A6.toInt() else 0xFF706E6C.toInt()
         logoPaint.colorFilter = PorterDuffColorFilter(gray, PorterDuff.Mode.SRC_IN)
         fallbackDotPaint.color = gray
     }
@@ -84,10 +85,10 @@ class NativeSplashDotsView @JvmOverloads constructor(
         }
         stopAnimation()
 
-        // 1. Smooth entrance fade-in
+        // 1. Smooth Gemini emphasized decelerate entrance fade-in (280ms)
         entranceAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 600L
-            interpolator = AccelerateDecelerateInterpolator()
+            duration = 280L
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
             addUpdateListener { anim ->
                 entranceAlpha = (anim.animatedValue as Float)
                 invalidate()

@@ -58,7 +58,7 @@ function createInlineGoogleAccountsCard() {
 
   var manageBtn = document.createElement('button');
   manageBtn.type = 'button';
-  manageBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  manageBtn.className = 'agy-ga-btn agy-ga-btn-primary';
   manageBtn.textContent = 'Manage Account';
   manageBtn.addEventListener('click', function () {
     openGoogleAccountsModal();
@@ -285,6 +285,24 @@ function findGaAccountDescriptions() {
   return matches;
 }
 
+function injectGoogleAccountsSettingsCard() {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (!document.querySelector('[data-testid="settings-main-scroller"]')) return;
+  var descriptions = findGaAccountDescriptions();
+  for (var i = 0; i < descriptions.length; i++) {
+    var pageCol = findSettingsStack(descriptions[i]);
+    if (pageCol && !pageCol.querySelector('[' + GA_CARD_MARKER + ']')) {
+      var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
+      var card = createInlineGoogleAccountsCard();
+      if (sectionsStack.firstChild) {
+        sectionsStack.insertBefore(card, sectionsStack.firstChild);
+      } else {
+        sectionsStack.appendChild(card);
+      }
+    }
+  }
+}
+
 function scanAndInjectGoogleAccounts() {
   try {
     var data = fetchAccountsState();
@@ -349,7 +367,35 @@ function scanAndInjectGoogleAccounts() {
   } catch (_) {}
 }
 
+function registerGaSettingsNavInjector(fn) {
+  if (typeof window === 'undefined' || typeof fn !== 'function') return;
+  if (!Array.isArray(window.__agSettingsNavInjectors)) {
+    window.__agSettingsNavInjectors = [];
+  }
+  if (window.__agSettingsNavInjectors.indexOf(fn) === -1) {
+    window.__agSettingsNavInjectors.push(fn);
+  }
+  if (typeof window.__agInjectSettingsNavNow !== 'function') {
+    window.__agInjectSettingsNavNow = function () {
+      var list = window.__agSettingsNavInjectors;
+      if (!Array.isArray(list)) return 0;
+      var ran = 0;
+      for (var i = 0; i < list.length; i++) {
+        if (typeof list[i] === 'function') {
+          try {
+            list[i]();
+            ran++;
+          } catch (_) {}
+        }
+      }
+      return ran;
+    };
+  }
+}
+
 function installGoogleAccountsMenu() {
+  registerGaSettingsNavInjector(injectGoogleAccountsSettingsCard);
+
   function start() {
     if (!document.body) return;
 

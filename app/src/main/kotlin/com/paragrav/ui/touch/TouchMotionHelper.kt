@@ -130,7 +130,7 @@ object TouchMotionHelper {
                     downY = event.y
                     pressed = true
                     animateTo(v, safeScale, 75L, isPress = true)
-                    if (haptic) {
+                    if (haptic && TouchHapticsPrefs.isEnabled(v.context)) {
                         try {
                             @Suppress("DEPRECATION")
                             v.performHapticFeedback(

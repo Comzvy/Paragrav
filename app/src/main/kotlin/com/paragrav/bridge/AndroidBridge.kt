@@ -34,6 +34,7 @@ import com.paragrav.shell.ShizukuBridge
 import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.util.AppFileProvider
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.PathSafety
@@ -91,6 +92,9 @@ class AndroidBridge {
     @Volatile
     private var terminalContextActive: Boolean = false
 
+    @Volatile
+    private var touchHapticsEnabled: Boolean = true
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -99,6 +103,7 @@ class AndroidBridge {
     ) {
         val appCtx = context.applicationContext ?: context
         this.appContext = appCtx
+        this.touchHapticsEnabled = TouchHapticsPrefs.isEnabled(appCtx)
         val tb = ThemeBridge(theme)
         val eng = EngineBridge(runtime)
         this.themeBridge = tb
@@ -1135,9 +1140,31 @@ class AndroidBridge {
     // Haptics, Toast, Clipboard, Terminal Context & Notifications
     // -------------------------------------------------------------------------
 
+    /** Native-only (unannotated) reader for the persisted touch haptics toggle. */
+    fun isTouchHapticsEnabled(): Boolean = touchHapticsEnabled
+
+    private fun applyTouchHapticsEnabled(enabled: Boolean) {
+        touchHapticsEnabled = enabled
+        TouchHapticsPrefs.setEnabled(appContext, enabled)
+        val act = currentActivity() ?: return
+        act.runOnUiThread {
+            try {
+                act.getWebView()?.isHapticFeedbackEnabled = enabled
+                act.window?.decorView?.isHapticFeedbackEnabled = enabled
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     @JavascriptInterface
     fun performHapticFeedback(token: String?, type: String?) {
         if (!matchesNativeBridgeToken(token)) return
+        val prefDirective = parseTouchHapticsPrefDirective(type)
+        if (prefDirective != null) {
+            applyTouchHapticsEnabled(prefDirective)
+            return
+        }
+        if (!touchHapticsEnabled) return
         val act = currentActivity() ?: return
         act.runOnUiThread {
             try {
@@ -1166,6 +1193,7 @@ class AndroidBridge {
     @JavascriptInterface
     fun performTouchHaptic(kind: String?) {
         val feedbackConstant = resolveTouchHapticConstant(kind) ?: return
+        if (!touchHapticsEnabled) return
         val act = currentActivity() ?: return
         try {
             val targetView = act.window?.decorView ?: return
@@ -1609,6 +1637,26 @@ class AndroidBridge {
         }
 
         internal const val MAX_TOUCH_HAPTIC_KIND_CHARS = 32
+        internal const val HAPTIC_PREF_ON = "__pref:touch_haptics=1"
+        internal const val HAPTIC_PREF_OFF = "__pref:touch_haptics=0"
+
+        /**
+         * Parses a token-gated touch-haptics preference sync directive passed through
+         * [performHapticFeedback] so native Android touch haptics stay in sync with the
+         * WebView Settings toggle without adding new `@JavascriptInterface` methods.
+         */
+        @JvmStatic
+        internal fun parseTouchHapticsPrefDirective(type: String?): Boolean? {
+            if (type == null || type.length > MAX_TOUCH_HAPTIC_KIND_CHARS) return null
+            val normalized = type.trim()
+            return when {
+                HAPTIC_PREF_ON.equals(normalized, ignoreCase = true) ||
+                    "__pref:touch_haptics=true".equals(normalized, ignoreCase = true) -> true
+                HAPTIC_PREF_OFF.equals(normalized, ignoreCase = true) ||
+                    "__pref:touch_haptics=false".equals(normalized, ignoreCase = true) -> false
+                else -> null
+            }
+        }
 
         /**
          * Resolves an allowlisted gesture haptic `kind` to an Android [HapticFeedbackConstants]

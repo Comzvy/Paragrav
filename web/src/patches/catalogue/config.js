@@ -1659,6 +1659,7 @@ function deriveMcpIdFromSource(transport, value) {
 
 var liveMcpStatesCache = [];
 var liveMcpStatesFetched = false;
+var liveMcpStatesFingerprint = '';
 var liveMcpPollTimers = [];
 var liveMcpPollSessionId = 0;
 
@@ -1822,9 +1823,19 @@ function fetchLiveMcpStates() {
   return callLanguageServerRpc('GetMcpServerStates', {}).then(function (res) {
     if (res && res.ok) {
       var states = (res.data && Array.isArray(res.data.states)) ? res.data.states : [];
+      var nextFp = '';
+      try {
+        nextFp = JSON.stringify(states);
+      } catch (_) {
+        nextFp = String(Date.now());
+      }
+      var changed = !liveMcpStatesFetched || nextFp !== liveMcpStatesFingerprint;
       liveMcpStatesCache = states;
       liveMcpStatesFetched = true;
-      notifyCatalogueMcpUpdate();
+      liveMcpStatesFingerprint = nextFp;
+      if (changed) {
+        notifyCatalogueMcpUpdate();
+      }
       return { ok: true, states: states };
     }
     return { ok: false, states: liveMcpStatesCache, error: (res && res.error) || 'Failed fetching MCP states' };
@@ -1917,10 +1928,19 @@ function toggleLiveMcpServer(serverName, enabled) {
 function setLiveMcpStatesForTest(states) {
   liveMcpStatesCache = Array.isArray(states) ? states.slice() : [];
   liveMcpStatesFetched = true;
+  try {
+    liveMcpStatesFingerprint = JSON.stringify(liveMcpStatesCache);
+  } catch (_) {
+    liveMcpStatesFingerprint = '';
+  }
 }
 
 function normalizeCatalogueId(raw) {
   return String(raw || '').trim().toLowerCase();
+}
+
+function normalizeSkillSlug(raw) {
+  return normalizeCatalogueId(raw).replace(/_/g, '-');
 }
 
 function extractDirFromPath(pathStr, segment) {
@@ -2122,15 +2142,28 @@ function buildSyncedCatalogueState() {
   });
 
   // --- Skills ---
+  function indexSkillMap(map, key, val) {
+    var norm = normalizeCatalogueId(key);
+    if (!norm) return;
+    if (!map[norm]) map[norm] = val;
+    var slug = normalizeSkillSlug(norm);
+    if (slug && !map[slug]) map[slug] = val;
+  }
+
+  function lookupSkillMap(map, normId, normName, slugId, slugName) {
+    return map[normId] || map[normName] || map[slugId] || map[slugName] || null;
+  }
+
   var diskSkillSet = Object.create(null);
-  disk.skills.forEach(function (id) { diskSkillSet[normalizeCatalogueId(id)] = id; });
+  disk.skills.forEach(function (id) { indexSkillMap(diskSkillSet, id, id); });
   var builtinSkillSet = Object.create(null);
-  disk.builtinSkills.forEach(function (id) { builtinSkillSet[normalizeCatalogueId(id)] = id; });
+  disk.builtinSkills.forEach(function (id) { indexSkillMap(builtinSkillSet, id, id); });
 
   var diskSkillDetailsMap = Object.create(null);
   disk.skillDetails.forEach(function (d) {
     if (!d || !d.id) return;
-    diskSkillDetailsMap[normalizeCatalogueId(d.id)] = d;
+    indexSkillMap(diskSkillDetailsMap, d.id, d);
+    if (d.name) indexSkillMap(diskSkillDetailsMap, d.name, d);
   });
 
   var liveSkillByKey = Object.create(null);
@@ -2141,9 +2174,11 @@ function buildSyncedCatalogueState() {
     var key = normalizeCatalogueId(dirId || s.name);
     if (!key) return;
     if (s.pluginName) {
-      if (!livePluginSkillMap[key]) livePluginSkillMap[key] = s;
+      indexSkillMap(livePluginSkillMap, key, s);
+      if (s.name) indexSkillMap(livePluginSkillMap, s.name, s);
     } else {
-      if (!liveSkillByKey[key]) liveSkillByKey[key] = s;
+      indexSkillMap(liveSkillByKey, key, s);
+      if (s.name) indexSkillMap(liveSkillByKey, s.name, s);
     }
   });
 
@@ -2152,15 +2187,9 @@ function buildSyncedCatalogueState() {
     if (!pl.isInstalled || pl.disabled) return;
     var pLabel = pl.displayName || pl.name || pl.id;
     (pl.providedSkills || []).forEach(function (skName) {
-      var k = normalizeCatalogueId(skName);
-      if (k && !pluginProviderBySkill[k]) {
-        pluginProviderBySkill[k] = { pluginName: pLabel, pluginId: pl.pluginId };
-      }
+      indexSkillMap(pluginProviderBySkill, skName, { pluginName: pLabel, pluginId: pl.pluginId });
     });
-    var pNorm = normalizeCatalogueId(pl.id);
-    if (pNorm && !pluginProviderBySkill[pNorm]) {
-      pluginProviderBySkill[pNorm] = { pluginName: pLabel, pluginId: pl.pluginId };
-    }
+    indexSkillMap(pluginProviderBySkill, pl.id, { pluginName: pLabel, pluginId: pl.pluginId });
   });
 
   var mergedSkills = [];
@@ -2169,18 +2198,25 @@ function buildSyncedCatalogueState() {
   function resolveSkillEntry(base, isCurated) {
     var normId = normalizeCatalogueId(base.id);
     var normName = normalizeCatalogueId(base.name);
-    var diskId = diskSkillSet[normId] || diskSkillSet[normName] || '';
-    var builtinId = builtinSkillSet[normId] || builtinSkillSet[normName] || '';
-    var liveStandalone = liveSkillByKey[normId] || liveSkillByKey[normName] || null;
-    var liveFromPlugin = livePluginSkillMap[normId] || livePluginSkillMap[normName] || null;
-    var provider = pluginProviderBySkill[normId] || pluginProviderBySkill[normName] || null;
-    var detail = diskSkillDetailsMap[normId] || diskSkillDetailsMap[normName] || null;
+    var slugId = normalizeSkillSlug(normId);
+    var slugName = normalizeSkillSlug(normName);
+    var diskId = lookupSkillMap(diskSkillSet, normId, normName, slugId, slugName) || '';
+    var builtinId = lookupSkillMap(builtinSkillSet, normId, normName, slugId, slugName) || '';
+    var liveStandalone = lookupSkillMap(liveSkillByKey, normId, normName, slugId, slugName);
+    var liveFromPlugin = lookupSkillMap(livePluginSkillMap, normId, normName, slugId, slugName);
+    var provider = lookupSkillMap(pluginProviderBySkill, normId, normName, slugId, slugName);
+    var detail = lookupSkillMap(diskSkillDetailsMap, normId, normName, slugId, slugName);
 
     var effectiveId = diskId || builtinId || base.id;
     var effectiveNorm = normalizeCatalogueId(effectiveId);
-    if (seenSkills[effectiveNorm] || seenSkills[normId]) return null;
+    var effectiveSlug = normalizeSkillSlug(effectiveId);
+    if (seenSkills[effectiveNorm] || seenSkills[effectiveSlug] || seenSkills[normId] || (slugId && seenSkills[slugId]) || (normName && seenSkills[normName]) || (slugName && seenSkills[slugName])) return null;
     seenSkills[effectiveNorm] = true;
+    if (effectiveSlug) seenSkills[effectiveSlug] = true;
     seenSkills[normId] = true;
+    if (slugId) seenSkills[slugId] = true;
+    if (normName) seenSkills[normName] = true;
+    if (slugName) seenSkills[slugName] = true;
 
     var isStandalone = Boolean(diskId || liveStandalone);
     var isBuiltin = Boolean(builtinId || (!isStandalone && !base.repoUrl && !liveFromPlugin && !provider && isCurated));

@@ -3,6 +3,7 @@ package com.paragrav.bridge
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import org.junit.Test
 import java.lang.reflect.Method
 
@@ -95,6 +96,12 @@ class AndroidBridgeSecurityTest {
             "resetTerminalContext is not @JavascriptInterface",
             resetTermCtx.isAnnotationPresent(JavascriptInterface::class.java),
         )
+        val isTouchHaptics = AndroidBridge::class.java.getMethod("isTouchHapticsEnabled")
+        assertFalse(
+            "isTouchHapticsEnabled is not @JavascriptInterface",
+            isTouchHaptics.isAnnotationPresent(JavascriptInterface::class.java),
+        )
+        assertTrue("isTouchHapticsEnabled returns boolean", Boolean::class.javaPrimitiveType == isTouchHaptics.returnType)
 
         // Read-only getters must remain 0-arg @JavascriptInterface
         assertMethodContract("getTheme", String::class.java)
@@ -193,6 +200,43 @@ class AndroidBridgeSecurityTest {
         bridge.performTouchHaptic("reject")
         bridge.performTouchHaptic("light")
         passed += 7
+
+        // Touch haptics preference directive parsing & token-gated toggle
+        assertTrue(
+            "pref on directive parses true",
+            AndroidBridge.parseTouchHapticsPrefDirective(AndroidBridge.HAPTIC_PREF_ON) == true,
+        )
+        assertTrue(
+            "pref off directive parses false",
+            AndroidBridge.parseTouchHapticsPrefDirective(AndroidBridge.HAPTIC_PREF_OFF) == false,
+        )
+        assertTrue(
+            "pref boolean strings parse",
+            AndroidBridge.parseTouchHapticsPrefDirective("__pref:touch_haptics=true") == true &&
+                AndroidBridge.parseTouchHapticsPrefDirective("__pref:touch_haptics=false") == false,
+        )
+        assertTrue(
+            "normal haptic types do not match pref directive",
+            AndroidBridge.parseTouchHapticsPrefDirective("tap") == null &&
+                AndroidBridge.parseTouchHapticsPrefDirective("long_press") == null &&
+                AndroidBridge.parseTouchHapticsPrefDirective(null) == null &&
+                AndroidBridge.parseTouchHapticsPrefDirective("a".repeat(33)) == null,
+        )
+        TouchHapticsPrefs.resetCacheForTests()
+        assertTrue("TouchHapticsPrefs defaults enabled", TouchHapticsPrefs.isEnabled(null))
+        val validToken = bridge.getBlobBridgeToken()
+        assertTrue("AndroidBridge touch haptics defaults enabled", bridge.isTouchHapticsEnabled())
+        bridge.performHapticFeedback("wrong-token", AndroidBridge.HAPTIC_PREF_OFF)
+        assertTrue("bad token cannot disable touch haptics", bridge.isTouchHapticsEnabled())
+        bridge.performHapticFeedback(validToken, AndroidBridge.HAPTIC_PREF_OFF)
+        assertFalse("valid token disables touch haptics", bridge.isTouchHapticsEnabled())
+        assertFalse("TouchHapticsPrefs updated to false", TouchHapticsPrefs.isEnabled(null))
+        bridge.performHapticFeedback("wrong-token", AndroidBridge.HAPTIC_PREF_ON)
+        assertFalse("bad token cannot re-enable touch haptics", bridge.isTouchHapticsEnabled())
+        bridge.performHapticFeedback(validToken, AndroidBridge.HAPTIC_PREF_ON)
+        assertTrue("valid token re-enables touch haptics", bridge.isTouchHapticsEnabled())
+        assertTrue("TouchHapticsPrefs updated to true", TouchHapticsPrefs.isEnabled(null))
+        TouchHapticsPrefs.resetCacheForTests()
     }
 
     private fun testConstantTimeTokenComparison() {

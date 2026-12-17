@@ -764,10 +764,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 Log.w(TAG, "error destroying webView", e)
             }
         }
-        if (isFinishing && !isChangingConfigurations && isStoragePermissionSettled()) {
-            LauncherIconSwitcher.onAppBackgrounded(applicationContext)
-        }
+        val shouldFlushLauncherIcon = isFinishing && !isChangingConfigurations && isStoragePermissionSettled()
+        val appCtx = applicationContext
         super.onDestroy()
+        if (shouldFlushLauncherIcon) {
+            LauncherIconSwitcher.onAppBackgrounded(appCtx)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -851,6 +853,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 awaitingNotificationSettingsResult = awaitingNotificationSettingsResult,
                 appLoaded = appLoaded,
                 storagePermissionSettled = isStoragePermissionSettled(),
+                isFinishing = isFinishing,
+                liveActivityClassName = javaClass.name,
+                pendingDark = LauncherIconSwitcher.getPendingDark(),
             )
         ) {
             LauncherIconSwitcher.onAppBackgrounded(this)
@@ -1511,7 +1516,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             activeActivity?.suppressLauncherSwitchOnStop = true
         }
 
-        /** Pure-JVM guard deciding whether `onStop()` may safely toggle launcher activity components. */
+        /**
+         * Pure-JVM guard deciding whether `onStop()` may safely toggle launcher activity
+         * components without causing Android WindowManager to force-finish the live task
+         * (e.g. during screenshots via Recents/Edit, app switches, or permission/OAuth flows).
+         */
         @JvmStatic
         internal fun shouldApplyLauncherIconSwitchOnStop(
             isChangingConfigurations: Boolean,
@@ -1520,13 +1529,25 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             awaitingNotificationSettingsResult: Boolean,
             appLoaded: Boolean,
             storagePermissionSettled: Boolean,
-        ): Boolean =
-            !isChangingConfigurations &&
-                !suppressLauncherSwitchOnStop &&
-                !awaitingStoragePermissionResult &&
-                !awaitingNotificationSettingsResult &&
-                appLoaded &&
-                storagePermissionSettled
+            isFinishing: Boolean = false,
+            liveActivityClassName: String? = null,
+            pendingDark: Boolean? = null,
+        ): Boolean {
+            if (isChangingConfigurations ||
+                suppressLauncherSwitchOnStop ||
+                awaitingStoragePermissionResult ||
+                awaitingNotificationSettingsResult ||
+                !appLoaded ||
+                !storagePermissionSettled
+            ) {
+                return false
+            }
+            if (isFinishing) {
+                return true
+            }
+            val targetDark = pendingDark ?: return false
+            return LauncherIconSwitcher.canSafelyApplySwitch(targetDark, liveActivityClassName)
+        }
 
         /** Called by [CoreServerService] when background AI/proxy streams finish so idle WebView timers pause. */
         @JvmStatic

@@ -1056,12 +1056,48 @@ function createHfBadge(text, variant) {
   return span;
 }
 
-function makeSelectOption(value, label, selected) {
-  var opt = document.createElement('option');
-  opt.value = String(value);
-  opt.textContent = String(label);
-  if (selected) opt.selected = true;
-  return opt;
+function buildBackendPickerItems(availBackends) {
+  var avail = Array.isArray(availBackends) ? availBackends : ['cpu'];
+  return ['cpu', 'vulkan', 'opencl'].map(function (b) {
+    var isOpt = avail.indexOf(b) === -1 && b !== 'cpu';
+    var sub = b === 'cpu'
+      ? 'Compatible with all ARM64 devices (recommended default)'
+      : (b === 'vulkan'
+        ? (isOpt ? 'Optional GPU acceleration via Vulkan (device support varies)' : 'GPU acceleration via Vulkan')
+        : (isOpt ? 'Optional GPU acceleration via OpenCL (Adreno / Mali devices)' : 'GPU acceleration via OpenCL'));
+    return {
+      value: b,
+      label: b.toUpperCase() + (isOpt ? ' (optional)' : ''),
+      sub: sub
+    };
+  });
+}
+
+function createBackendPickerButton(availBackends, ariaLabel, subtitleText) {
+  var items = buildBackendPickerItems(availBackends);
+  var curVal = String(localHfState.selectedBackend || 'cpu').toLowerCase();
+  var curObj = items.find(function (o) { return o.value === curVal; }) || items[0];
+  var btn = createPickerButton({
+    label: curObj.label,
+    title: ariaLabel || 'Inference Backend',
+    compact: true,
+    onClick: function () {
+      openOptionSheet({
+        title: ariaLabel || 'Inference Backend',
+        subtitle: subtitleText || 'Select the compute backend for local llama.cpp inference',
+        value: localHfState.selectedBackend || 'cpu',
+        groups: [{ items: items }],
+        onSelect: function (val) {
+          localHfState.selectedBackend = String(val || 'cpu');
+          rerenderLocalHf();
+        }
+      });
+    }
+  });
+  btn.className += ' agy-hf-backend-select';
+  btn.setAttribute('aria-label', ariaLabel || 'Inference Backend');
+  btn.setAttribute('data-picker-title', ariaLabel || 'Inference Backend');
+  return btn;
 }
 
 function renderEngineSection(body, data) {
@@ -1140,18 +1176,12 @@ function renderEngineSection(body, data) {
     var installRow = document.createElement('div');
     installRow.className = 'agy-ai-row';
 
-    var backendSel = document.createElement('select');
-    backendSel.className = 'agy-ai-select agy-hf-backend-select';
-    backendSel.setAttribute('aria-label', 'Inference Backend');
-    var availBackends = rt.availableBackends;
-    ['cpu', 'vulkan', 'opencl'].forEach(function (b) {
-      var opt = makeSelectOption(b, b.toUpperCase() + (availBackends.indexOf(b) === -1 && b !== 'cpu' ? ' (optional)' : ''), localHfState.selectedBackend === b);
-      backendSel.appendChild(opt);
-    });
-    backendSel.addEventListener('change', function (ev) {
-      localHfState.selectedBackend = String(ev.target.value || 'cpu');
-    });
-    installRow.appendChild(backendSel);
+    var backendBtn = createBackendPickerButton(
+      rt.availableBackends,
+      'Inference Backend',
+      'Choose the compute backend for installing llama.cpp'
+    );
+    installRow.appendChild(backendBtn);
 
     var installBtn = document.createElement('button');
     installBtn.type = 'button';
@@ -1265,18 +1295,12 @@ function renderEngineSection(body, data) {
       var repairRow = document.createElement('div');
       repairRow.className = 'agy-ai-row';
 
-      var repairBackendSel = document.createElement('select');
-      repairBackendSel.className = 'agy-ai-select agy-hf-backend-select';
-      repairBackendSel.setAttribute('aria-label', 'Repair Backend');
-      var availRepairBackends = rt.availableBackends;
-      ['cpu', 'vulkan', 'opencl'].forEach(function (b) {
-        var opt = makeSelectOption(b, b.toUpperCase() + (availRepairBackends.indexOf(b) === -1 && b !== 'cpu' ? ' (optional)' : ''), localHfState.selectedBackend === b);
-        repairBackendSel.appendChild(opt);
-      });
-      repairBackendSel.addEventListener('change', function (ev) {
-        localHfState.selectedBackend = String(ev.target.value || 'cpu');
-      });
-      repairRow.appendChild(repairBackendSel);
+      var repairBackendBtn = createBackendPickerButton(
+        rt.availableBackends,
+        'Repair Backend',
+        'Choose the compute backend to install or repair'
+      );
+      repairRow.appendChild(repairBackendBtn);
 
       var repairBtn = document.createElement('button');
       repairBtn.type = 'button';
@@ -1658,11 +1682,12 @@ function renderGallerySection(body, data) {
 
   var searchRow = document.createElement('div');
   searchRow.className = 'agy-ai-row';
+  searchRow.style.flexWrap = 'nowrap';
   var searchInput = document.createElement('input');
   searchInput.type = 'text';
   searchInput.className = 'agy-ai-input';
   searchInput.setAttribute('data-agy-hf-search', '1');
-  searchInput.placeholder = 'Search Hugging Face GGUF models...';
+  searchInput.placeholder = 'Search Hugging Face GGUF...';
   searchInput.value = localHfState.searchQuery;
   searchInput.addEventListener('input', function (ev) {
     localHfState.searchQuery = String(ev.target.value || '');
@@ -1982,23 +2007,46 @@ function renderSettingsSection(body, data) {
     card.appendChild(liveRamNote);
   }
 
-  function addSelectField(labelText, attrName, options, currentVal, onChange) {
+  function addSelectField(labelText, attrName, options, currentVal, onChange, subtitleText) {
     var wrap = document.createElement('div');
     wrap.className = 'agy-hf-field';
     var lbl = document.createElement('label');
     lbl.className = 'agy-ai-hint';
     lbl.textContent = labelText;
     wrap.appendChild(lbl);
-    var sel = document.createElement('select');
-    sel.className = 'agy-ai-select';
-    sel.setAttribute(attrName, '1');
-    options.forEach(function (o) {
-      sel.appendChild(makeSelectOption(o.value, o.label, String(currentVal) === String(o.value)));
+
+    var selectedStr = String(currentVal);
+    var curOpt = options.find(function (o) { return String(o.value) === selectedStr; }) || options[0] || { value: selectedStr, label: selectedStr };
+    var pickerBtn = createPickerButton({
+      label: curOpt.label,
+      title: labelText,
+      fullWidth: true,
+      onClick: function () {
+        openOptionSheet({
+          title: labelText,
+          subtitle: subtitleText || '',
+          value: selectedStr,
+          groups: [{
+            items: options.map(function (o) {
+              return { value: String(o.value), label: String(o.label), sub: o.sub || '' };
+            })
+          }],
+          onSelect: function (val, item) {
+            selectedStr = String(val);
+            var valEl = pickerBtn.querySelector('.agy-ai-picker-val');
+            if (valEl && item && item.label) {
+              valEl.textContent = item.label;
+              valEl.title = item.label;
+            }
+            onChange(selectedStr);
+          }
+        });
+      }
     });
-    sel.addEventListener('change', function (ev) {
-      onChange(String(ev.target.value));
-    });
-    wrap.appendChild(sel);
+    pickerBtn.setAttribute(attrName, '1');
+    pickerBtn.setAttribute('aria-label', labelText);
+    pickerBtn.setAttribute('data-picker-title', labelText);
+    wrap.appendChild(pickerBtn);
     card.appendChild(wrap);
   }
 
@@ -2016,7 +2064,7 @@ function renderSettingsSection(body, data) {
   addSelectField('Context Window', 'data-agy-hf-ctx', ctxOptions, draftCtxNum, function (v) {
     draft.contextSize = Number(v);
     rerenderLocalHf();
-  });
+  }, 'Maximum token context allocated by local llama-server');
 
   addSelectField('KV Cache Quant', 'data-agy-hf-kv', [
     { value: 'q8_0', label: 'q8_0 (Balanced)' },
@@ -2025,7 +2073,7 @@ function renderSettingsSection(body, data) {
   ], draft.kvCacheQuant, function (v) {
     draft.kvCacheQuant = v;
     rerenderLocalHf();
-  });
+  }, 'Quantization precision for KV cache memory usage');
 
   var ramEst = estimateLocalRamUsageMb(data, draftCtxNum, draft.kvCacheQuant);
   var exceedsAvail = dev.availRamMb > 0 && ramEst.totalEstMb > dev.availRamMb * 0.9;
@@ -2054,7 +2102,7 @@ function renderSettingsSection(body, data) {
   }
   addSelectField('Thinking / Reasoning Budget', 'data-agy-hf-reasoning-budget', rbOptions, draftRbNum, function (v) {
     draft.reasoningBudget = Number(v);
-  });
+  }, 'Token cap for chain-of-thought reasoning on local models');
 
   var toolsOptions = [
     { value: 8, label: '8 tools (Fastest CPU)' },
@@ -2069,7 +2117,7 @@ function renderSettingsSection(body, data) {
   }
   addSelectField('Max Local Tools', 'data-agy-hf-max-tools', toolsOptions, draftToolsNum, function (v) {
     draft.maxLocalTools = Number(v);
-  });
+  }, 'Limit tool definitions sent to keep prompt processing fast');
 
   addSelectField('Backend', 'data-agy-hf-backend', [
     { value: 'cpu', label: 'CPU' },
@@ -2078,7 +2126,7 @@ function renderSettingsSection(body, data) {
   ], draft.backend, function (v) {
     draft.backend = v;
     rerenderLocalHf();
-  });
+  }, 'Compute backend used when starting local llama-server');
 
   if (getRuntimeInfo(data).installed) {
     var rtPkgWrap = document.createElement('div');
@@ -2112,7 +2160,7 @@ function renderSettingsSection(body, data) {
     { value: 300, label: '5 minutes (300s)' },
     { value: 600, label: '10 minutes (600s)' },
     { value: 0, label: 'Never' }
-  ], draft.idleTimeoutSec, function (v) { draft.idleTimeoutSec = Number(v); });
+  ], draft.idleTimeoutSec, function (v) { draft.idleTimeoutSec = Number(v); }, 'Automatically free RAM when the local model stays idle');
 
   var compactLabel = document.createElement('label');
   compactLabel.className = 'agy-hf-checkbox-row';

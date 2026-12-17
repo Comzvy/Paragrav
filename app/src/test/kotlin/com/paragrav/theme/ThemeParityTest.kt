@@ -2,6 +2,9 @@ package com.paragrav.theme
 
 import com.paragrav.bridge.UiBridge
 import com.paragrav.ui.MainActivity
+import com.paragrav.ui.launcher.LauncherDarkActivity
+import com.paragrav.ui.launcher.LauncherLightActivity
+import com.paragrav.ui.splash.SplashController
 import org.junit.Test
 
 /**
@@ -38,16 +41,18 @@ class ThemeParityTest {
         assertEq("MODE_DARK", 1, ThemeColors.MODE_DARK)
         assertEq("MODE_LIGHT", 2, ThemeColors.MODE_LIGHT)
 
-        assertEq("COLOR_DARK", 0xFF101010.toInt(), ThemeColors.COLOR_DARK)
-        assertEq("COLOR_LIGHT", 0xFFFFFFFF.toInt(), ThemeColors.COLOR_LIGHT)
+        assertEq("COLOR_DARK", 0xFF131314.toInt(), ThemeColors.COLOR_DARK)
+        assertEq("COLOR_LIGHT", 0xFFFBF9F7.toInt(), ThemeColors.COLOR_LIGHT)
 
         assertEq("THEME_DARK", "dark", ThemeColors.THEME_DARK)
         assertEq("THEME_LIGHT", "light", ThemeColors.THEME_LIGHT)
 
-        assertEq("BG_DARK_HEX", "#101010", ThemeColors.BG_DARK_HEX)
-        assertEq("BG_LIGHT_HEX", "#ffffff", ThemeColors.BG_LIGHT_HEX)
-        assertEq("FG_DARK_HEX", "#ffffff", ThemeColors.FG_DARK_HEX)
-        assertEq("FG_LIGHT_HEX", "#101010", ThemeColors.FG_LIGHT_HEX)
+        assertEq("BG_DARK_HEX", "#131314", ThemeColors.BG_DARK_HEX)
+        assertEq("BG_LIGHT_HEX", "#FBF9F7", ThemeColors.BG_LIGHT_HEX)
+        assertEq("FG_DARK_HEX", "#E3E3E3", ThemeColors.FG_DARK_HEX)
+        assertEq("FG_LIGHT_HEX", "#000000", ThemeColors.FG_LIGHT_HEX)
+
+        assertEq("SplashController.DISMISS_DURATION_MS", 280L, SplashController.DISMISS_DURATION_MS)
 
         assertEq("PREFS name", "agy_prefs", ThemePrefs.PREFS)
         assertEq("KEY_MODE", "theme_mode_v4", ThemePrefs.KEY_MODE)
@@ -161,10 +166,11 @@ class ThemeParityTest {
                 awaitingNotificationSettingsResult = false,
                 appLoaded = true,
                 storagePermissionSettled = true,
+                isFinishing = true,
             ),
         )
-        assertTrue(
-            "allowed when backgrounded after UI load and permissions settled",
+        assertFalse(
+            "blocked in onStop when no switch is pending",
             MainActivity.shouldApplyLauncherIconSwitchOnStop(
                 isChangingConfigurations = false,
                 suppressLauncherSwitchOnStop = false,
@@ -172,8 +178,140 @@ class ThemeParityTest {
                 awaitingNotificationSettingsResult = false,
                 appLoaded = true,
                 storagePermissionSettled = true,
+                isFinishing = false,
+                liveActivityClassName = MainActivity::class.java.name,
+                pendingDark = null,
             ),
         )
+        // Screenshot / Recents / Edit / App-Switch regression guard:
+        // disabling the live non-finishing launcher Activity in onStop() causes Android
+        // WindowManager to force-finish the Activity and vanish its Task even with DONT_KILL_APP.
+        assertFalse(
+            "blocked in onStop when switching LauncherDarkActivity -> Light while live (screenshot force-close regression)",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+                isFinishing = false,
+                liveActivityClassName = LauncherDarkActivity::class.java.name,
+                pendingDark = false,
+            ),
+        )
+        assertFalse(
+            "blocked in onStop when switching LauncherLightActivity -> Dark while live (screenshot force-close regression)",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+                isFinishing = false,
+                liveActivityClassName = LauncherLightActivity::class.java.name,
+                pendingDark = true,
+            ),
+        )
+        assertTrue(
+            "allowed in onStop when Activity is finishing",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+                isFinishing = true,
+                liveActivityClassName = LauncherDarkActivity::class.java.name,
+                pendingDark = false,
+            ),
+        )
+        assertTrue(
+            "allowed in onStop when live Activity is deep-link MainActivity",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+                isFinishing = false,
+                liveActivityClassName = MainActivity::class.java.name,
+                pendingDark = false,
+            ),
+        )
+        assertTrue(
+            "allowed in onStop when disabled component differs from live launcher Activity",
+            MainActivity.shouldApplyLauncherIconSwitchOnStop(
+                isChangingConfigurations = false,
+                suppressLauncherSwitchOnStop = false,
+                awaitingStoragePermissionResult = false,
+                awaitingNotificationSettingsResult = false,
+                appLoaded = true,
+                storagePermissionSettled = true,
+                isFinishing = false,
+                liveActivityClassName = LauncherLightActivity::class.java.name,
+                pendingDark = false,
+            ),
+        )
+    }
+
+    private fun testLauncherIconSwitcherLiveActivitySafety() {
+        assertFalse(
+            "cannot disable live LauncherDarkActivity when switching to light",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = false,
+                liveActivityClassName = LauncherDarkActivity::class.java.name,
+            ),
+        )
+        assertFalse(
+            "cannot disable live LauncherLightActivity when switching to dark",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = true,
+                liveActivityClassName = LauncherLightActivity::class.java.name,
+            ),
+        )
+        assertTrue(
+            "safe to ensure LauncherDarkActivity when LauncherDarkActivity is live",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = true,
+                liveActivityClassName = LauncherDarkActivity::class.java.name,
+            ),
+        )
+        assertTrue(
+            "safe to ensure LauncherLightActivity when LauncherLightActivity is live",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = false,
+                liveActivityClassName = LauncherLightActivity::class.java.name,
+            ),
+        )
+        assertTrue(
+            "safe to switch either icon when MainActivity (deep link) is live",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = false,
+                liveActivityClassName = MainActivity::class.java.name,
+            ) && LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = true,
+                liveActivityClassName = MainActivity::class.java.name,
+            ),
+        )
+        assertTrue(
+            "safe to switch when no Activity is live (onDestroy / onTaskRemoved)",
+            LauncherIconSwitcher.canSafelyApplySwitch(targetDark = false, liveActivityClassName = null) &&
+                LauncherIconSwitcher.canSafelyApplySwitch(targetDark = true, liveActivityClassName = null),
+        )
+
+        LauncherIconSwitcher.resetForTest()
+        assertEq("pendingDark starts null", null, LauncherIconSwitcher.getPendingDark())
+        LauncherIconSwitcher.scheduleSwitch(false)
+        assertEq("pendingDark stores light target", false, LauncherIconSwitcher.getPendingDark())
+        LauncherIconSwitcher.onAppBackgrounded(null)
+        assertEq("pendingDark preserved when context is null", false, LauncherIconSwitcher.getPendingDark())
+        LauncherIconSwitcher.scheduleSwitch(true)
+        assertEq("pendingDark updated to dark target", true, LauncherIconSwitcher.getPendingDark())
+        LauncherIconSwitcher.resetForTest()
     }
 
     @Test
@@ -183,6 +321,7 @@ class ThemeParityTest {
         testThemeResolverParity()
         testStockThemeManagerSurfaceAndClassCount()
         testFirstOpenDefaultsAndLauncherSwitchGuard()
+        testLauncherIconSwitcherLiveActivitySafety()
         println("ThemeParityTest: ALL $passed ASSERTIONS PASSED")
     }
 

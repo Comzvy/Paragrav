@@ -30,6 +30,7 @@ import com.paragrav.theme.ActivityPainter
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemePrefs
 import com.paragrav.theme.ThemeResolver
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import kotlin.math.abs
 
 /**
@@ -188,7 +189,7 @@ class AgentBrowserActivity : Activity(), AgentBrowserTabManager.UiListener {
             minimumHeight = minTouch
             minHeight = minTouch
             setPadding(dp(6), dp(4), dp(6), dp(4))
-            isHapticFeedbackEnabled = true
+            isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(this@AgentBrowserActivity)
             setOnClickListener { onClick() }
             attachTactilePress(this)
         }
@@ -230,9 +231,11 @@ class AgentBrowserActivity : Activity(), AgentBrowserTabManager.UiListener {
                         .setDuration(PRESS_ANIM_MS)
                         .setInterpolator(RELEASE_INTERPOLATOR)
                         .start()
-                    try {
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    } catch (_: Throwable) {
+                    if (TouchHapticsPrefs.isEnabled(v.context)) {
+                        try {
+                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {

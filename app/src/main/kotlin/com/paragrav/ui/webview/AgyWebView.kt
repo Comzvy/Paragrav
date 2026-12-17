@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
 import com.paragrav.bridge.AndroidBridge
+import com.paragrav.ui.touch.TouchHapticsPrefs
 
 /**
  * Host [WebView] subclass that delegates native text-selection
@@ -24,7 +25,7 @@ open class AgyWebView(
     init {
         overScrollMode = View.OVER_SCROLL_ALWAYS
         isScrollbarFadingEnabled = true
-        isHapticFeedbackEnabled = true
+        isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(context)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

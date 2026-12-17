@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -298,7 +299,8 @@ class SplashController(
         SplashAnim31.markDismissed(container, true)
         container.animate()
             .alpha(0f)
-            .setDuration(280L)
+            .setDuration(DISMISS_DURATION_MS)
+            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
             .withEndAction {
                 if (!dismissed || destroyed) {
                     return@withEndAction
@@ -376,33 +378,40 @@ class SplashController(
     private fun applyThemeColors() {
         val dark = isDark()
         val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
-        val fg = if (dark) Color.WHITE else ThemeColors.COLOR_DARK
-        val fgMuted = Color.argb(191, Color.red(fg), Color.green(fg), Color.blue(fg))
-        val fgBorder = Color.argb(217, Color.red(fg), Color.green(fg), Color.blue(fg))
+        val fg = if (dark) FG_DARK else FG_LIGHT
+        val fgMuted = if (dark) FG_MUTED_DARK else FG_MUTED_LIGHT
+        val primaryBg = if (dark) PRIMARY_DARK else PRIMARY_LIGHT
+        val primaryFg = if (dark) ON_PRIMARY_DARK else ON_PRIMARY_LIGHT
+        val outlineStroke = if (dark) BORDER_DARK else BORDER_LIGHT
 
         container.setBackgroundColor(bg)
         loadingView.setDark(dark)
         titleView.setTextColor(fg)
         messageView.setTextColor(fgMuted)
 
-        val radius = dp(6).toFloat()
+        val radius = dp(24).toFloat()
         retryButton.background = GradientDrawable().apply {
-            setColor(fg)
+            setColor(primaryBg)
             cornerRadius = radius
         }
-        retryButton.setTextColor(bg)
+        retryButton.setTextColor(primaryFg)
 
-        applyOutlinedButton(copyLogsButton, fgBorder, radius)
-        applyOutlinedButton(saveLogsButton, fgBorder, radius)
+        applyOutlinedButton(copyLogsButton, fg, outlineStroke, radius)
+        applyOutlinedButton(saveLogsButton, fg, outlineStroke, radius)
     }
 
-    private fun applyOutlinedButton(button: Button, color: Int, radiusPx: Float) {
+    private fun applyOutlinedButton(
+        button: Button,
+        textColor: Int,
+        strokeColor: Int,
+        radiusPx: Float,
+    ) {
         button.background = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
-            setStroke(maxOf(1, dp(1)), color)
+            setStroke(maxOf(1, dp(1)), strokeColor)
             cornerRadius = radiusPx
         }
-        button.setTextColor(color)
+        button.setTextColor(textColor)
     }
 
     private fun isDark(): Boolean = theme == null || theme.isDark()
@@ -413,5 +422,18 @@ class SplashController(
         const val MODE_LOADING = 0
         const val MODE_TRANSIENT = 1
         const val MODE_ERROR = 2
+
+        internal const val DISMISS_DURATION_MS = 280L
+
+        private const val FG_DARK = 0xFFE3E3E3.toInt()
+        private const val FG_LIGHT = 0xFF000000.toInt()
+        private const val FG_MUTED_DARK = 0xFF9AA0A6.toInt()
+        private const val FG_MUTED_LIGHT = 0xFF706E6C.toInt()
+        private const val PRIMARY_DARK = 0xFF8AB4F8.toInt()
+        private const val ON_PRIMARY_DARK = 0xFF062E6F.toInt()
+        private const val PRIMARY_LIGHT = 0xFF3185FF.toInt()
+        private const val ON_PRIMARY_LIGHT = 0xFFFFFFFF.toInt()
+        private const val BORDER_DARK = 0xFF3C4043.toInt()
+        private const val BORDER_LIGHT = 0xFFDAD7D3.toInt()
     }
 }

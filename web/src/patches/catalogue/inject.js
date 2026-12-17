@@ -414,7 +414,43 @@ function scanAndInjectCatalogueCard() {
   } catch (_) {}
 }
 
+function injectCatalogueSettingsNavSync() {
+  if (typeof document === 'undefined' || !document.body) return;
+  try {
+    injectSettingsNavItems();
+    injectPluginsPageCard();
+  } catch (_) {}
+}
+
+function registerCatalogueSettingsNavInjector(fn) {
+  if (typeof window === 'undefined' || typeof fn !== 'function') return;
+  if (!Array.isArray(window.__agSettingsNavInjectors)) {
+    window.__agSettingsNavInjectors = [];
+  }
+  if (window.__agSettingsNavInjectors.indexOf(fn) === -1) {
+    window.__agSettingsNavInjectors.push(fn);
+  }
+  if (typeof window.__agInjectSettingsNavNow !== 'function') {
+    window.__agInjectSettingsNavNow = function () {
+      var list = window.__agSettingsNavInjectors;
+      if (!Array.isArray(list)) return 0;
+      var ran = 0;
+      for (var i = 0; i < list.length; i++) {
+        if (typeof list[i] === 'function') {
+          try {
+            list[i]();
+            ran++;
+          } catch (_) {}
+        }
+      }
+      return ran;
+    };
+  }
+}
+
 function installCatalogueInjector() {
+  registerCatalogueSettingsNavInjector(injectCatalogueSettingsNavSync);
+
   function start() {
     if (!document.body) return;
     ensureCatalogueInlineCardSync();

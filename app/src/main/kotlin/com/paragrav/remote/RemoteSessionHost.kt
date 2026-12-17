@@ -20,6 +20,7 @@ import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.lifecycle.BackNavigator
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.webview.AgyWebChromeClient
 import com.paragrav.ui.webview.PopupWindowHandler
 import com.paragrav.ui.webview.WebSettingsFactory
@@ -552,7 +553,7 @@ class RemoteSessionHost(
         }
         WebSettingsFactory.configure(wv)
         wv.overScrollMode = View.OVER_SCROLL_ALWAYS
-        wv.isHapticFeedbackEnabled = true
+        wv.isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(activity)
         wv.isScrollbarFadingEnabled = true
         themeManager?.applyToWebView(wv)
         // Strictly scoped bridge ONLY — never exposes local AndroidBridge!

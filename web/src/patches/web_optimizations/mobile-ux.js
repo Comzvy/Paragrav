@@ -47,12 +47,39 @@ function installSwipeSheetStyles(doc) {
   style.setAttribute('data-agy', 'swipe-sheet-styles');
   style.textContent = [
     '@keyframes agySheetSlideUp {',
-    '  from { opacity: 0; transform: translate3d(0, 24px, 0); }',
-    '  to { opacity: 1; transform: translate3d(0, 0, 0); }',
+    '  from { transform: translate3d(0, 100%, 0); }',
+    '  to { transform: translate3d(0, 0, 0); }',
     '}',
     '@keyframes agyBackdropFadeIn {',
     '  from { opacity: 0; }',
     '  to { opacity: 1; }',
+    '}',
+    '[data-agy-swipe-backdrop="1"] {',
+    '  isolation: isolate;',
+    '  background: transparent !important;',
+    '  background-color: transparent !important;',
+    '}',
+    '[data-agy-swipe-backdrop="1"]::before {',
+    '  content: "";',
+    '  position: absolute;',
+    '  top: 0; right: 0; bottom: 0; left: 0; inset: 0;',
+    '  z-index: -1;',
+    '  pointer-events: none;',
+    '  background: var(--agy-swipe-scrim, var(--scrim, rgba(0, 0, 0, 0.21)));',
+    '  opacity: var(--agy-swipe-scrim-opacity, 1);',
+    '  transform: translate3d(0, 0, 0);',
+    '}',
+    '[data-agy-swipe-backdrop="1"][data-agy-swipe-entering="1"]::before {',
+    '  animation: agyBackdropFadeIn 220ms cubic-bezier(0.2, 0, 0, 1) both;',
+    '}',
+    '[data-agy-swipe-backdrop="1"][data-agy-swipe-scrim-transition="1"]::before {',
+    '  transition: opacity var(--agy-swipe-scrim-dur, 200ms) var(--agy-swipe-scrim-ease, cubic-bezier(0.2, 0, 0, 1));',
+    '}',
+    '[data-agy-swipe-managed="1"] {',
+    '  transform: translate3d(0, 0, 0);',
+    '  opacity: 1;',
+    '  backface-visibility: hidden;',
+    '  -webkit-backface-visibility: hidden;',
     '}',
     '.agy-sheet-handle {',
     '  display: flex; align-items: center; justify-content: center;',
@@ -64,7 +91,7 @@ function installSwipeSheetStyles(doc) {
     '.agy-sheet-handle-pill {',
     '  width: 40px; height: 4px; border-radius: 999px;',
     '  background: var(--border, rgba(128,128,128,0.45));',
-    '  transition: background 150ms ease, width 150ms cubic-bezier(0.22, 1, 0.36, 1);',
+    '  transition: background 150ms ease, width 150ms cubic-bezier(0.2, 0, 0, 1);',
     '}',
     '.agy-sheet-handle:active .agy-sheet-handle-pill {',
     '  width: 48px;',
@@ -81,6 +108,7 @@ function installSwipeSheetStyles(doc) {
     '}',
     '@media (prefers-reduced-motion: reduce) {',
     '  .agy-sheet-handle-pill { transition: none !important; }',
+    '  [data-agy-swipe-backdrop="1"]::before { animation: none !important; transition: none !important; }',
     '}'
   ].join('\n');
   (doc.head || doc.documentElement).appendChild(style);
@@ -107,20 +135,82 @@ function installSwipeDismissHelper(global, doc) {
     var currentDy = 0;
     var crossedThreshold = false;
     var samples = [];
-    var BASE_SCRIM_ALPHA = 0.56;
+    var SHEET_ENTER_MS = 330;
+    var SHEET_ENTER_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+    var SHEET_EXIT_MS = 200;
+    var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
+    var SHEET_SPRING_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+
+    function isDarkSurface() {
+      try {
+        var root = doc.documentElement;
+        var body = doc.body;
+        if (body && body.classList) {
+          if (body.classList.contains('theme-light')) return false;
+          if (body.classList.contains('theme-dark') || body.classList.contains('dark')) return true;
+        }
+        if (root && root.classList) {
+          if (root.classList.contains('light')) return false;
+          if (root.classList.contains('dark')) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function getBaseScrimAlpha() {
+      return isDarkSurface() ? 0.52 : 0.21;
+    }
+
+    function getScrimBackground() {
+      return 'var(--scrim, rgba(0, 0, 0, ' + getBaseScrimAlpha().toFixed(2) + '))';
+    }
+
+    function setBackdropVar(name, val) {
+      try {
+        if (backdrop && backdrop.style && typeof backdrop.style.setProperty === 'function') {
+          backdrop.style.setProperty(name, String(val));
+        }
+      } catch (_) {}
+    }
+
+    function clearBackdropEntering() {
+      try {
+        if (backdrop && typeof backdrop.removeAttribute === 'function') {
+          backdrop.removeAttribute('data-agy-swipe-entering');
+        }
+      } catch (_) {}
+    }
+
+    function clearVisualAttrs() {
+      try { sheet.removeAttribute('data-agy-swipe-managed'); } catch (_) {}
+      try {
+        if (backdrop && typeof backdrop.removeAttribute === 'function') {
+          backdrop.removeAttribute('data-agy-swipe-backdrop');
+          backdrop.removeAttribute('data-agy-swipe-entering');
+          backdrop.removeAttribute('data-agy-swipe-scrim-transition');
+        }
+      } catch (_) {}
+    }
 
     try {
       sheet.setAttribute('data-agy-swipe-managed', '1');
+      backdrop.setAttribute('data-agy-swipe-backdrop', '1');
     } catch (_) {}
 
-    if (isReducedMotionPreferred(global)) {
-      backdrop.style.animation = 'none';
-      sheet.style.animation = 'none';
-    } else {
-      backdrop.style.animation = 'agyBackdropFadeIn 160ms ease-out';
-      sheet.style.animation = 'agySheetSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+    if (backdrop && backdrop.style) {
+      backdrop.style.isolation = 'isolate';
     }
-    sheet.style.willChange = 'transform';
+    setBackdropVar('--agy-swipe-scrim', getScrimBackground());
+    setBackdropVar('--agy-swipe-scrim-opacity', '1');
+    if (isReducedMotionPreferred(global)) {
+      clearBackdropEntering();
+      if (backdrop && backdrop.style) backdrop.style.animation = 'none';
+      sheet.style.animation = 'none';
+      sheet.style.transform = 'translate3d(0, 0, 0)';
+    } else {
+      try { backdrop.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
+      sheet.style.animation = 'agySheetSlideUp ' + SHEET_ENTER_MS + 'ms ' + SHEET_ENTER_EASE + ' both';
+    }
 
     function pushVelSample(y, now) {
       samples.push({ y: y, t: now });
@@ -145,8 +235,15 @@ function installSwipeDismissHelper(global, doc) {
 
     function computeSettleMs(remainingPx, vel) {
       if (isReducedMotionPreferred(global)) return 0;
-      var speed = Math.max(0.45, Math.abs(vel) * 1.15);
-      return Math.max(140, Math.min(300, Math.round(Math.abs(remainingPx) / speed)));
+      var speed = Math.max(0.75, Math.abs(vel) * 1.15);
+      return Math.max(160, Math.min(350, Math.round(Math.abs(remainingPx) / speed)));
+    }
+
+    function computeExitMs(remainingPx, vel) {
+      if (isReducedMotionPreferred(global)) return 0;
+      if (currentDy <= 0) return SHEET_EXIT_MS;
+      var speed = Math.max(1.1, Math.abs(vel) * 1.25);
+      return Math.max(120, Math.min(SHEET_EXIT_MS, Math.round(Math.abs(remainingPx) / speed)));
     }
 
     function canDismiss() {
@@ -204,10 +301,12 @@ function installSwipeDismissHelper(global, doc) {
       return false;
     }
 
-    function cleanup() {
+    function cleanup(keepVisualAttrs) {
+      if (!keepVisualAttrs) {
+        clearVisualAttrs();
+      }
       if (destroyed) return;
       destroyed = true;
-      try { sheet.removeAttribute('data-agy-swipe-managed'); } catch (_) {}
       sheet.removeEventListener('touchstart', onTouchStart);
       sheet.removeEventListener('touchmove', onTouchMove);
       sheet.removeEventListener('touchend', onTouchEnd);
@@ -221,39 +320,48 @@ function installSwipeDismissHelper(global, doc) {
     function dismissAnimated(releaseVelY) {
       if (closed) return;
       closed = true;
-      cleanup();
+      cleanup(true);
       sheet.style.animation = 'none';
+      clearBackdropEntering();
       if (isReducedMotionPreferred(global)) {
         sheet.style.transition = 'none';
-        backdrop.style.transition = 'none';
+        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
+        setBackdropVar('--agy-swipe-scrim-opacity', '0');
+        clearVisualAttrs();
         try { onClose(); } catch (_) {}
         return;
       }
       var h = Math.max(200, sheet.offsetHeight || 420);
       var remaining = Math.max(60, h - Math.max(0, currentDy));
-      var dur = computeSettleMs(remaining, typeof releaseVelY === 'number' ? releaseVelY : 0.9);
-      sheet.style.transition = 'transform ' + dur + 'ms cubic-bezier(0.22, 1, 0.36, 1), opacity ' + dur + 'ms ease';
+      var dur = computeExitMs(remaining, typeof releaseVelY === 'number' ? releaseVelY : 0.9);
+      setBackdropVar('--agy-swipe-scrim-dur', dur + 'ms');
+      setBackdropVar('--agy-swipe-scrim-ease', SHEET_EXIT_EASE);
+      try { backdrop.setAttribute('data-agy-swipe-scrim-transition', '1'); } catch (_) {}
+      try { void backdrop.offsetWidth; } catch (_) {}
+      setBackdropVar('--agy-swipe-scrim-opacity', '0');
+      sheet.style.transition = 'transform ' + dur + 'ms ' + SHEET_EXIT_EASE;
       sheet.style.transform = 'translate3d(0, 100%, 0)';
-      sheet.style.opacity = '0.65';
-      backdrop.style.transition = 'background ' + dur + 'ms ease, opacity ' + dur + 'ms ease';
-      backdrop.style.background = 'rgba(0, 0, 0, 0)';
       setTimeout(function () {
+        clearVisualAttrs();
         try { onClose(); } catch (_) {}
       }, dur);
     }
 
     function springBack(releaseVelY) {
       sheet.style.animation = 'none';
+      clearBackdropEntering();
       if (isReducedMotionPreferred(global)) {
         sheet.style.transition = 'none';
-        backdrop.style.transition = 'none';
+        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
       } else {
         var dur = computeSettleMs(Math.max(80, Math.abs(currentDy)), typeof releaseVelY === 'number' ? releaseVelY : 0.45);
-        sheet.style.transition = 'transform ' + dur + 'ms cubic-bezier(0.22, 1, 0.36, 1)';
-        backdrop.style.transition = 'background ' + dur + 'ms ease';
+        sheet.style.transition = 'transform ' + dur + 'ms ' + SHEET_SPRING_EASE;
+        setBackdropVar('--agy-swipe-scrim-dur', dur + 'ms');
+        setBackdropVar('--agy-swipe-scrim-ease', SHEET_SPRING_EASE);
+        try { backdrop.setAttribute('data-agy-swipe-scrim-transition', '1'); } catch (_) {}
       }
       sheet.style.transform = 'translate3d(0, 0px, 0)';
-      backdrop.style.background = '';
+      setBackdropVar('--agy-swipe-scrim-opacity', '1');
       currentDy = 0;
     }
 
@@ -289,6 +397,8 @@ function installSwipeDismissHelper(global, doc) {
       if (activeDrag) {
         sheet.style.animation = 'none';
         sheet.style.transition = 'none';
+        clearBackdropEntering();
+        try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
       }
       return true;
     }
@@ -314,6 +424,8 @@ function installSwipeDismissHelper(global, doc) {
           dy = 0;
           sheet.style.animation = 'none';
           sheet.style.transition = 'none';
+          clearBackdropEntering();
+          try { backdrop.removeAttribute('data-agy-swipe-scrim-transition'); } catch (_) {}
           samples = [];
           pushVelSample(clientY, agyNowMs());
         } else if (dy < -8 || Math.abs(dx) > 10) {
@@ -344,11 +456,9 @@ function installSwipeDismissHelper(global, doc) {
       var h = Math.max(200, sheet.offsetHeight || 420);
       var positiveDy = Math.max(0, effectiveDy);
       var progress = Math.min(1, positiveDy / h);
-      // Scrub backdrop scrim smoothly from 1.0 -> 0.25 of its base opacity
+      // Scrub backdrop scrim smoothly from 1.0 -> 0.25 (scrim pseudo-element ONLY; sheet stays 100% opaque)
       var scrimScale = 1 - progress * 0.75;
-      var alpha = Math.max(0, BASE_SCRIM_ALPHA * scrimScale);
-      backdrop.style.transition = 'none';
-      backdrop.style.background = 'rgba(0, 0, 0, ' + alpha.toFixed(3) + ')';
+      setBackdropVar('--agy-swipe-scrim-opacity', scrimScale.toFixed(3));
 
       var threshold = Math.min(96, h * 0.28);
       if (!crossedThreshold && canDismiss() && positiveDy >= threshold) {
@@ -439,7 +549,7 @@ function installSwipeDismissHelper(global, doc) {
     doc.addEventListener('keydown', onKeyDown);
 
     return {
-      destroy: cleanup,
+      destroy: function () { cleanup(false); },
       dismissAnimated: dismissAnimated
     };
   };
@@ -513,7 +623,14 @@ function installAndroidBackHandler(global, doc) {
       }
 
       // 2. Close open Settings navigation drawer, responsive sidebar drawer, or right side-panel popover if open
-      var settingsMenuBackdrop = doc.querySelector('[data-testid="settings-menu-backdrop"]');
+      if (global.__agGeminiSidebarHooks &&
+          typeof global.__agGeminiSidebarHooks.triggerSettingsBackdropClose === 'function' &&
+          global.__agGeminiSidebarHooks.triggerSettingsBackdropClose(doc)) {
+        return true;
+      }
+      var settingsMenuBackdrop = doc.querySelector(
+        '[data-testid="settings-menu-backdrop"], .agy-gem-settings-backdrop, .settings-modal-container div.inset-0.z-40, .agy-gem-settings-shell > div.inset-0.z-40'
+      );
       if (settingsMenuBackdrop) {
         settingsMenuBackdrop.click();
         return true;
@@ -525,19 +642,31 @@ function installAndroidBackHandler(global, doc) {
         if (sbPointerEvents !== 'auto' && global.getComputedStyle) {
           try { sbPointerEvents = global.getComputedStyle(sidebarBackdrop).pointerEvents; } catch (_) {}
         }
-        if (sbPointerEvents === 'auto') {
+        var sbDrawer = sidebarBackdrop.nextElementSibling;
+        var sbAriaOpen = Boolean(sbDrawer && sbDrawer.getAttribute && sbDrawer.getAttribute('aria-hidden') === 'false');
+        if (sbPointerEvents === 'auto' || sbAriaOpen) {
           sidebarBackdrop.click();
           return true;
         }
       }
 
-      var sidePanelBackdrop = doc.querySelector('[data-testid="side-panel-popover-backdrop"]');
-      if (sidePanelBackdrop) {
-        var spPointerEvents = sidePanelBackdrop.style ? sidePanelBackdrop.style.pointerEvents : '';
-        if (spPointerEvents !== 'auto' && global.getComputedStyle) {
+      var sidePanelWrap = doc.querySelector('[data-testid="side-panel-popover"]');
+      if (sidePanelWrap) {
+        var sidePanelBackdrop = sidePanelWrap.querySelector('[data-testid="side-panel-popover-backdrop"]') ||
+          (sidePanelWrap.children && sidePanelWrap.children[0]) || null;
+        var sidePanelDrawer = (sidePanelBackdrop && sidePanelBackdrop.nextElementSibling) ||
+          (sidePanelWrap.children && sidePanelWrap.children[1]) || null;
+        var sidePanelMain = sidePanelWrap.previousElementSibling;
+        var spOverlaid = Boolean(sidePanelMain && sidePanelMain.getAttribute && sidePanelMain.getAttribute('data-split-overlaid') === 'true');
+        var spVisOpen = Boolean(sidePanelDrawer && sidePanelDrawer.style && sidePanelDrawer.style.visibility === 'visible');
+        var spPointerEvents = sidePanelBackdrop && sidePanelBackdrop.style ? sidePanelBackdrop.style.pointerEvents : '';
+        if (spPointerEvents !== 'auto' && sidePanelBackdrop && global.getComputedStyle) {
           try { spPointerEvents = global.getComputedStyle(sidePanelBackdrop).pointerEvents; } catch (_) {}
         }
-        if (spPointerEvents === 'auto') {
+        if (sidePanelBackdrop && (spOverlaid || spVisOpen || spPointerEvents === 'auto')) {
+          if (global.__agGeminiSidebarHooks && typeof global.__agGeminiSidebarHooks.triggerRightCloseAnim === 'function') {
+            try { global.__agGeminiSidebarHooks.triggerRightCloseAnim(doc); } catch (_) {}
+          }
           sidePanelBackdrop.click();
           return true;
         }
@@ -620,26 +749,53 @@ function installMobileLayoutStyles(doc) {
     '  }',
     '  .agy-card > div.flex.justify-between > div.flex-1,',
     '  .agy-card > div > div.flex.justify-between > div.flex-1 {',
-    '    flex: 1 1 200px !important;',
+    '    flex: 1 1 136px !important;',
     '    min-width: 0 !important;',
     '  }',
     '  .agy-card > div.flex.justify-between > div.shrink-0,',
     '  .agy-card > div > div.flex.justify-between > div.shrink-0 {',
     '    max-width: 100% !important;',
     '  }',
+    '  .agy-card > div.flex.justify-between > div.shrink-0 .invisible,',
+    '  .agy-card > div > div.flex.justify-between > div.shrink-0 .invisible {',
+    '    display: none !important;',
+    '  }',
     '  .agy-card > div.flex.justify-between > div.shrink-0 button,',
     '  .agy-card > div > div.flex.justify-between > div.shrink-0 button,',
     '  .agy-card > div.flex.justify-between > div.shrink-0 [role="combobox"],',
     '  .agy-card > div > div.flex.justify-between > div.shrink-0 [role="combobox"],',
     '  .agy-card > div.flex.justify-between > div.shrink-0 select,',
-    '  .agy-card > div > div.flex.justify-between > div.shrink-0 select {',
+    '  .agy-card > div > div.flex.justify-between > div.shrink-0 select,',
+    '  .agy-card > div.flex.justify-between > div.shrink-0 input,',
+    '  .agy-card > div > div.flex.justify-between > div.shrink-0 input {',
     '    max-width: 100% !important;',
     '  }',
     '}',
-    'html[data-agy-desktop-mode="true"][data-agy-narrow="true"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] {',
-    '  width: min(296px, 84vw) !important;',
-    '  min-width: min(260px, 84vw) !important;',
-    '  max-width: 86vw !important;',
+    '@media (max-width: 520px) {',
+    '  [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] {',
+    '    width: 100vw !important;',
+    '    min-width: 100vw !important;',
+    '    max-width: 100vw !important;',
+    '  }',
+    '  [data-testid="settings-menu-drawer"],',
+    '  .agy-gem-settings-drawer,',
+    '  .settings-modal-container div.surface-opaque.z-50,',
+    '  .agy-gem-settings-shell > div.surface-opaque.z-50,',
+    '  [data-testid="side-panel-popover"] > div:nth-child(2) {',
+    '    width: 100% !important;',
+    '    min-width: 100% !important;',
+    '    max-width: 100% !important;',
+    '  }',
+    '  [data-testid="side-panel-popover-content"] {',
+    '    width: 100% !important;',
+    '  }',
+    '}',
+    '@media (min-width: 521px) {',
+    '  html[data-agy-desktop-mode="true"][data-agy-narrow="true"] [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] {',
+    '    width: min(320px, 84vw) !important;',
+    '    min-width: min(280px, 84vw) !important;',
+    '    max-width: 84vw !important;',
+    '  }',
     '}',
     'html[data-agy-desktop-mode="true"][data-agy-narrow="true"] .agy-shell {',
     '  overflow-x: clip !important;',

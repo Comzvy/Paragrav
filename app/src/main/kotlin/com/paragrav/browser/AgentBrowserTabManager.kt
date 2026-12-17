@@ -24,6 +24,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -290,7 +291,7 @@ class AgentBrowserTabManager {
     @Suppress("DEPRECATION", "SetJavaScriptEnabled")
     private fun configureWebView(wv: WebView) {
         wv.overScrollMode = View.OVER_SCROLL_ALWAYS
-        wv.isHapticFeedbackEnabled = true
+        wv.isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(wv.context)
         wv.isScrollbarFadingEnabled = true
         val settings = wv.settings
         settings.javaScriptEnabled = true

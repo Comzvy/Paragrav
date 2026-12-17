@@ -137,3 +137,13 @@ src/patches/agent_notifications/host_state.js
 src/patches/agent_notifications/notification_polyfill.js
 src/patches/agent_notifications/click_router.js
 src/patches/agent_notifications/public-api.js
+
+bundle iife patches/gemini_ui.js
+src/patches/gemini_ui/config.js
+src/patches/gemini_ui/tokens.js
+src/patches/gemini_ui/surfaces.js
+src/patches/gemini_ui/composer.js
+src/patches/gemini_ui/drawer.js
+src/patches/gemini_ui/sheets.js
+src/patches/gemini_ui/dom-hooks.js
+src/patches/gemini_ui/public-api.js

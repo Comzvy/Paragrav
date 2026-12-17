@@ -5,8 +5,8 @@ import org.junit.Test
 
 /**
  * Pure-JVM regression tests for [ForegroundNotification] channel migration,
- * non-silent importance configuration, null-safe channel creation, and
- * [CoreServerService.ensureNotificationVisible] lifecycle guards.
+ * non-silent importance configuration, `"Paragrav Running"` title/status resolution,
+ * null-safe channel creation, and [CoreServerService.ensureNotificationVisible] lifecycle guards.
  */
 class ForegroundNotificationTest {
 
@@ -96,10 +96,150 @@ class ForegroundNotificationTest {
         }
     }
 
+    private fun testParagravRunningTitleAndStatusResolution() {
+        assertEq(
+            "default running title matches Paragrav Running",
+            "Paragrav Running",
+            ForegroundNotification.defaultRunningTitle("Paragrav")
+        )
+        assertEq(
+            "dev flavor running title uses app name",
+            "Paragrav Dev Running",
+            ForegroundNotification.defaultRunningTitle("Paragrav Dev")
+        )
+        assertEq(
+            "trimmed app name builds clean running title",
+            "Paragrav Running",
+            ForegroundNotification.defaultRunningTitle("  Paragrav  ")
+        )
+        assertEq(
+            "null app name falls back to Paragrav Running",
+            "Paragrav Running",
+            ForegroundNotification.defaultRunningTitle(null)
+        )
+        assertEq(
+            "blank app name falls back to Paragrav Running",
+            "Paragrav Running",
+            ForegroundNotification.defaultRunningTitle("   ")
+        )
+
+        // normalizeStatus collapses null/blank/running-label to default running state (null override)
+        assertEq("null status normalizes to null", null, ForegroundNotification.normalizeStatus(null))
+        assertEq("empty status normalizes to null", null, ForegroundNotification.normalizeStatus(""))
+        assertEq("blank status normalizes to null", null, ForegroundNotification.normalizeStatus("   "))
+        assertEq(
+            "exact Paragrav Running status normalizes to default running state",
+            null,
+            ForegroundNotification.normalizeStatus("Paragrav Running", "Paragrav")
+        )
+        assertEq(
+            "case-insensitive trimmed running status normalizes to default running state",
+            null,
+            ForegroundNotification.normalizeStatus("  paragrav running  ", "Paragrav")
+        )
+        assertEq(
+            "dev flavor running status normalizes to default running state",
+            null,
+            ForegroundNotification.normalizeStatus("Paragrav Dev Running", "Paragrav Dev")
+        )
+        assertEq(
+            "non-blank error status is preserved",
+            "Core stopped — open app to retry",
+            ForegroundNotification.normalizeStatus("  Core stopped — open app to retry  ")
+        )
+
+        // Active running state displays "Paragrav Running" prominently in title without duplicating contentText
+        val defaultContent = ForegroundNotification.resolveContent(null, "Paragrav")
+        assertEq("default title is Paragrav Running", "Paragrav Running", defaultContent.contentTitle)
+        assertEq("default contentText is omitted to avoid redundant lines", null, defaultContent.contentText)
+        assertEq("default ticker is Paragrav Running", "Paragrav Running", defaultContent.tickerText)
+
+        val blankContent = ForegroundNotification.resolveContent("   ", "Paragrav")
+        assertEq("blank status title is Paragrav Running", "Paragrav Running", blankContent.contentTitle)
+        assertEq("blank status contentText is null", null, blankContent.contentText)
+
+        val explicitRunning = ForegroundNotification.resolveContent("Paragrav Running", "Paragrav")
+        assertEq("explicit running title is Paragrav Running", "Paragrav Running", explicitRunning.contentTitle)
+        assertEq("explicit running does not duplicate text", null, explicitRunning.contentText)
+
+        val devRunning = ForegroundNotification.resolveContent(null, "Paragrav Dev")
+        assertEq("dev running title is Paragrav Dev Running", "Paragrav Dev Running", devRunning.contentTitle)
+        assertEq("dev running contentText is null", null, devRunning.contentText)
+
+        // Error/non-running statuses revert title to app name and display error text in contentText
+        val stoppedContent = ForegroundNotification.resolveContent(
+            "Core stopped — open app to retry",
+            "Paragrav"
+        )
+        assertEq("stopped title reverts to app name", "Paragrav", stoppedContent.contentTitle)
+        assertEq(
+            "stopped contentText preserves error detail",
+            "Core stopped — open app to retry",
+            stoppedContent.contentText
+        )
+        assertEq(
+            "stopped ticker uses error detail",
+            "Core stopped — open app to retry",
+            stoppedContent.tickerText
+        )
+
+        val failedContent = ForegroundNotification.resolveContent(
+            "Core failed to start — open app to retry",
+            "Paragrav"
+        )
+        assertEq("failed title reverts to app name", "Paragrav", failedContent.contentTitle)
+        assertEq(
+            "failed contentText preserves failure detail",
+            "Core failed to start — open app to retry",
+            failedContent.contentText
+        )
+
+        val devStopped = ForegroundNotification.resolveContent(
+            "Core stopped — open app to retry",
+            "Paragrav Dev"
+        )
+        assertEq("dev stopped title reverts to dev app name", "Paragrav Dev", devStopped.contentTitle)
+        assertEq("dev stopped contentText preserved", "Core stopped — open app to retry", devStopped.contentText)
+
+        // Default currentStatus and cancel() reset behavior
+        val statusField = ForegroundNotification::class.java.getDeclaredField("currentStatus")
+        statusField.isAccessible = true
+        val prevStatus = statusField.get(null)
+        try {
+            assertEq("default currentStatus starts null (running)", null, prevStatus)
+            val initialResolved = ForegroundNotification.resolveCurrentContent()
+            assertEq(
+                "initial resolved title matches BuildConfig running title",
+                ForegroundNotification.defaultRunningTitle(),
+                initialResolved.contentTitle
+            )
+            assertEq("initial resolved contentText is null", null, initialResolved.contentText)
+
+            statusField.set(null, "Core stopped — open app to retry")
+            val errorResolved = ForegroundNotification.resolveCurrentContent()
+            assertEq("error resolved contentText matches override", "Core stopped — open app to retry", errorResolved.contentText)
+
+            // cancel() with an uninitialized Service safely resets currentStatus back to null
+            val fakeSvc = allocateWithoutConstructor(CoreServerService::class.java) as CoreServerService
+            ForegroundNotification.cancel(fakeSvc)
+            assertEq("cancel resets currentStatus to null", null, statusField.get(null))
+            val resetResolved = ForegroundNotification.resolveCurrentContent()
+            assertEq(
+                "post-cancel resolved title restores running title",
+                ForegroundNotification.defaultRunningTitle(),
+                resetResolved.contentTitle
+            )
+            assertEq("post-cancel resolved contentText is null", null, resetResolved.contentText)
+        } finally {
+            statusField.set(null, prevStatus)
+        }
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testChannelMigrationAndImportance()
+        testParagravRunningTitleAndStatusResolution()
         testCoreServerEnsureNotificationVisibleGuards()
         println("ForegroundNotificationTest: $passed assertions passed")
     }

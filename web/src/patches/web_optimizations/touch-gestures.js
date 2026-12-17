@@ -519,6 +519,23 @@ function installTouchGestures(global, doc) {
     return out;
   }
 
+  function findMainSidebarToggleButton() {
+    try {
+      var buttons = doc.querySelectorAll('[data-testid="sidebar-toggle"]');
+      for (var i = 0; i < buttons.length; i++) {
+        var b = buttons[i];
+        if (!b || b.isConnected === false) continue;
+        if (safeClosest(b, '[data-testid="side-panel-popover"], [data-testid="side-panel-popover-content"]')) {
+          continue;
+        }
+        return b;
+      }
+      return doc.querySelector('button[aria-label*="sidebar" i]');
+    } catch (_) {
+      return null;
+    }
+  }
+
   function detectLeftDrawer() {
     // 1. Real upstream Mobile Settings sidebar drawer (open OR closed on portrait)
     var sp = findSettingsPartsLocal();
@@ -580,11 +597,7 @@ function installTouchGestures(global, doc) {
 
     var ariaHidden = drawer.getAttribute ? drawer.getAttribute('aria-hidden') : null;
     var isOpen = ariaHidden === 'false' || (ariaHidden !== 'true' && isElementPointerAuto(backdrop));
-    var toggleBtn = null;
-    try {
-      toggleBtn = doc.querySelector('[data-testid="sidebar-toggle"]') ||
-        doc.querySelector('button[aria-label*="sidebar" i]');
-    } catch (_) {}
+    var toggleBtn = findMainSidebarToggleButton();
 
     return {
       kind: 'sidebar',
@@ -641,13 +654,21 @@ function installTouchGestures(global, doc) {
       '  -webkit-user-select: none !important;',
       '}',
       '@media (max-width: 520px) {',
-      '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-split"],',
+      '  .agy-shell [data-testid="sidebar-split"] {',
+      '    background: transparent !important;',
+      '    background-color: transparent !important;',
+      '  }',
       '  .agy-shell.agy-gem-drawer-pushing .agy-sheet {',
       '    z-index: 55 !important;',
       '    background: var(--background) !important;',
       '  }',
       '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] {',
       '    background: transparent !important;',
+      '    opacity: 0 !important;',
+      '  }',
+      '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] + div[role="dialog"] {',
+      '    visibility: visible !important;',
+      '    animation: none !important;',
       '  }',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-pane,',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-header {',
@@ -1360,15 +1381,21 @@ function installTouchGestures(global, doc) {
         if (drawerDrag.isPush && getPushTargets(drawerDrag.info).length > 0) {
           var targets = getPushTargets(drawerDrag.info);
           var wasDrawerAlreadyOpen = isDrawerActuallyOpen(drawerDrag.info);
-          setPushDrawerClasses(drawerDrag.info, true);
-          preparePushTargetsForDrag(targets);
-          if (drawerDrag.info.drawer) {
-            markDrawerSettled(drawerDrag.info.drawer, true);
-          }
           if (dStyle) {
             dStyle.visibility = 'visible';
             dStyle.pointerEvents = 'auto';
             dStyle.animation = 'none';
+            if (drawerDrag.info.kind === 'sidebar') {
+              var initScale = drawerDrag.mode === 'close-left' ? 1 : 0.97;
+              var initOpacity = drawerDrag.mode === 'close-left' ? 1 : 0.92;
+              dStyle.transform = 'translate3d(0, 0, 0) scale(' + initScale + ')';
+              dStyle.opacity = String(initOpacity);
+            }
+          }
+          setPushDrawerClasses(drawerDrag.info, true);
+          preparePushTargetsForDrag(targets);
+          if (drawerDrag.info.drawer) {
+            markDrawerSettled(drawerDrag.info.drawer, true);
           }
           if (bStyle) {
             bStyle.background = 'transparent';
@@ -1428,6 +1455,7 @@ function installTouchGestures(global, doc) {
             markDrawerSettled(drawerDrag.info.drawer, true);
           }
           if (dStyle) {
+            dStyle.visibility = 'visible';
             if (drawerDrag.mode === 'open-left' || drawerDrag.mode === 'open-right') {
               dStyle.pointerEvents = 'auto';
             }
@@ -1713,7 +1741,7 @@ function installTouchGestures(global, doc) {
           var stillClosed = drawerEl && drawerEl.getAttribute('aria-hidden') === 'true';
           var btn = (d.info.toggleBtn && d.info.toggleBtn.isConnected !== false)
             ? d.info.toggleBtn
-            : (doc.querySelector('[data-testid="sidebar-toggle"]') || doc.querySelector('button[aria-label*="sidebar" i]'));
+            : findMainSidebarToggleButton();
           if (stillClosed && btn && typeof btn.click === 'function') {
             btn.click();
           }

@@ -9,9 +9,7 @@
 var TOUCH_HAPTICS_STORAGE_KEY = 'paragrav.touchVibrationEnabled';
 var NATIVE_HAPTIC_PREF_ON = '__pref:touch_haptics=1';
 var NATIVE_HAPTIC_PREF_OFF = '__pref:touch_haptics=0';
-var HAPTICS_SECTION_ID = 'agy-haptics-setting-section';
 var HAPTICS_SECTION_ATTR = 'data-agy-haptics-setting';
-var HAPTICS_TOGGLE_ATTR = 'data-agy-haptics-toggle';
 
 var rawPerformTouchHaptic = null;
 var rawPerformTouchHapticHost = null;
@@ -234,18 +232,12 @@ function triggerTouchHaptic(kind) {
   triggerTouchHapticRaw(kind);
 }
 
-function syncHapticsSwitchDom(doc) {
+function dispatchTouchHapticsChanged(next, prev) {
   try {
-    if (!doc) return;
-    var enabled = isTouchHapticsEnabled();
-    var switches = doc.querySelectorAll('[' + HAPTICS_TOGGLE_ATTR + '="1"]');
-    for (var i = 0; i < switches.length; i++) {
-      var sw = switches[i];
-      sw.setAttribute('aria-checked', enabled ? 'true' : 'false');
-      if (sw.classList) {
-        sw.classList.toggle('bg-primary', enabled);
-        sw.classList.toggle('bg-secondary', !enabled);
-      }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ag-touch-haptics-changed', {
+        detail: { enabled: next, previous: prev }
+      }));
     }
   } catch (_) {}
 }
@@ -264,171 +256,13 @@ function setTouchHapticsEnabled(enabled, opts) {
   } catch (_) {}
 
   syncNativeTouchHapticsPref(next);
-  if (typeof document !== 'undefined') {
-    syncHapticsSwitchDom(document);
-  }
-
-  try {
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('ag-touch-haptics-changed', {
-        detail: { enabled: next, previous: prev }
-      }));
-    }
-  } catch (_) {}
+  dispatchTouchHapticsChanged(next, prev);
 
   var shouldPulse = next && (!opts || opts.pulse !== false);
   if (shouldPulse) {
     triggerTouchHapticRaw('confirm');
   }
   return next;
-}
-
-function createHapticsSettingSection(doc) {
-  var enabled = isTouchHapticsEnabled();
-
-  var section = doc.createElement('div');
-  section.id = HAPTICS_SECTION_ID;
-  section.setAttribute('data-agy', 'haptics-setting');
-  section.setAttribute(HAPTICS_SECTION_ATTR, '1');
-  section.className = 'space-y-2 agy-haptics-setting-section';
-
-  var headerWrap = doc.createElement('div');
-  headerWrap.className = 'flex flex-col gap-1';
-
-  var headerRow = doc.createElement('div');
-  headerRow.className = 'flex items-center justify-between';
-
-  var heading = doc.createElement('h3');
-  heading.className = 'm-0 font-medium agy-haptics-setting-heading';
-  heading.textContent = 'Touch & Haptics';
-
-  headerRow.appendChild(heading);
-  headerWrap.appendChild(headerRow);
-  section.appendChild(headerWrap);
-
-  var card = doc.createElement('div');
-  card.className = 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border agy-haptics-setting-card';
-
-  var row = doc.createElement('div');
-  row.id = 'agy-touch-vibration-row';
-  row.setAttribute('data-testid', 'touch-vibration-setting-row');
-  row.className = 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center agy-haptics-setting-row';
-
-  var textCol = doc.createElement('div');
-  textCol.className = 'min-w-0 flex-1 flex flex-col gap-0.5';
-
-  var labelWrap = doc.createElement('div');
-  labelWrap.className = 'flex min-w-0 items-center gap-1.5';
-
-  var labelEl = doc.createElement('span');
-  labelEl.id = 'agy-touch-vibration-label';
-  labelEl.className = 'min-w-0 agy-haptics-setting-label';
-  labelEl.textContent = 'Touch Vibration';
-  labelWrap.appendChild(labelEl);
-
-  var descEl = doc.createElement('span');
-  descEl.id = 'agy-touch-vibration-desc';
-  descEl.className = 'text-sm text-muted-foreground whitespace-pre-wrap agy-haptics-setting-desc';
-  descEl.textContent = 'Vibrate lightly when tapping buttons, menus, and gestures';
-
-  textCol.appendChild(labelWrap);
-  textCol.appendChild(descEl);
-
-  var controlWrap = doc.createElement('div');
-  controlWrap.className = 'shrink-0';
-
-  var inlineWrap = doc.createElement('span');
-  inlineWrap.className = 'inline-flex';
-
-  var switchBtn = doc.createElement('button');
-  switchBtn.type = 'button';
-  switchBtn.id = 'agy-touch-vibration-switch';
-  switchBtn.setAttribute('role', 'switch');
-  switchBtn.setAttribute('data-testid', 'touch-vibration-switch');
-  switchBtn.setAttribute(HAPTICS_TOGGLE_ATTR, '1');
-  switchBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
-  switchBtn.setAttribute('aria-labelledby', 'agy-touch-vibration-label');
-  switchBtn.setAttribute('aria-describedby', 'agy-touch-vibration-desc');
-  switchBtn.className = 'agy-haptics-switch relative inline-flex items-center rounded-full transition-colors duration-200 ease-in-out shrink-0 h-6 w-11 cursor-pointer ' +
-    (enabled ? 'bg-primary' : 'bg-secondary');
-
-  var knob = doc.createElement('span');
-  knob.className = 'agy-haptics-switch-knob inline-block rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm h-4 w-4';
-  switchBtn.appendChild(knob);
-
-  function onToggle() {
-    setTouchHapticsEnabled(!isTouchHapticsEnabled(), { pulse: true });
-  }
-
-  switchBtn.addEventListener('click', function (ev) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    onToggle();
-  });
-
-  row.addEventListener('click', function (ev) {
-    var t = ev && ev.target;
-    if (t && typeof t.closest === 'function' && t.closest('button')) return;
-    onToggle();
-  });
-
-  inlineWrap.appendChild(switchBtn);
-  controlWrap.appendChild(inlineWrap);
-  row.appendChild(textCol);
-  row.appendChild(controlWrap);
-  card.appendChild(row);
-  section.appendChild(card);
-
-  return section;
-}
-
-function findGeneralSettingsStack(doc) {
-  try {
-    var scroller = doc.querySelector('[data-testid="settings-main-scroller"]');
-    if (!scroller) return null;
-    var anchor = scroller.querySelector('#agent-permissions');
-    if (!anchor) return null;
-    var cur = anchor.parentElement;
-    while (cur && cur !== scroller && cur !== doc.body) {
-      var cls = typeof cur.className === 'string' ? cur.className : '';
-      if (cls.indexOf('flex-col') !== -1 && cls.indexOf('gap-8') !== -1) {
-        return cur;
-      }
-      cur = cur.parentElement;
-    }
-    return anchor.parentElement || null;
-  } catch (_) {
-    return null;
-  }
-}
-
-function injectTouchHapticsSetting(doc) {
-  try {
-    if (!doc) return false;
-    var stack = findGeneralSettingsStack(doc);
-    if (!stack) return false;
-
-    var existing = stack.querySelector('[' + HAPTICS_SECTION_ATTR + '="1"]');
-    if (existing) {
-      syncHapticsSwitchDom(doc);
-      return true;
-    }
-
-    var stray = doc.getElementById(HAPTICS_SECTION_ID);
-    if (stray && stray.parentNode && stray.parentNode !== stack) {
-      stray.parentNode.removeChild(stray);
-    }
-
-    var section = createHapticsSettingSection(doc);
-    if (stack.firstChild) {
-      stack.insertBefore(section, stack.firstChild);
-    } else {
-      stack.appendChild(section);
-    }
-    return true;
-  } catch (_) {
-    return false;
-  }
 }
 
 function exposeTouchHapticsApi() {
@@ -528,78 +362,6 @@ function installTaps(doc) {
       '  [role="tab"]:not([data-testid="featured-carousel-member-tile"]):not(.h-7) {',
       '    min-height:32px;',
       '  }',
-      '}',
-      '/* === Settings -> General: Touch Vibration Card & Switch (Light, Dark & Custom theme aware) === */',
-      '[data-agy-haptics-setting="1"] .agy-haptics-setting-heading {',
-      '  font-size: 14px;',
-      '  font-weight: 500;',
-      '  color: var(--muted-foreground);',
-      '  padding-left: 20px;',
-      '  margin: 0 0 6px 0;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-setting-card {',
-      '  background-color: var(--card);',
-      '  border: 1px solid var(--border);',
-      '  border-radius: 24px;',
-      '  overflow: hidden;',
-      '  box-shadow: none;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-setting-row {',
-      '  display: flex;',
-      '  align-items: center;',
-      '  justify-content: space-between;',
-      '  gap: 16px;',
-      '  min-height: 56px;',
-      '  padding: 14px 20px;',
-      '  width: 100%;',
-      '  box-sizing: border-box;',
-      '  cursor: pointer;',
-      '  background: transparent;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-setting-label {',
-      '  color: var(--foreground);',
-      '  line-height: 1.4;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-setting-desc {',
-      '  color: var(--muted-foreground);',
-      '  line-height: 1.4;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-switch {',
-      '  position: relative;',
-      '  display: inline-flex;',
-      '  align-items: center;',
-      '  width: 44px;',
-      '  height: 24px;',
-      '  padding: 0;',
-      '  margin: 0;',
-      '  border: 0;',
-      '  border-radius: 9999px;',
-      '  background-color: var(--secondary, rgba(128, 128, 128, 0.28));',
-      '  cursor: pointer;',
-      '  flex-shrink: 0;',
-      '  transition: background-color 200ms ease-in-out;',
-      '  box-sizing: border-box;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-switch[aria-checked="true"] {',
-      '  background-color: var(--primary, #3185FF);',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-switch-knob {',
-      '  display: inline-block;',
-      '  width: 16px;',
-      '  height: 16px;',
-      '  border-radius: 9999px;',
-      '  background-color: #ffffff;',
-      '  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);',
-      '  transform: translateX(4px);',
-      '  transition: transform 200ms ease-in-out;',
-      '  pointer-events: none;',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-switch[aria-checked="true"] .agy-haptics-switch-knob {',
-      '  transform: translateX(24px);',
-      '}',
-      '[data-agy-haptics-setting="1"] .agy-haptics-switch:focus-visible {',
-      '  outline: 2px solid var(--focus-ring-color, var(--primary, #3185FF));',
-      '  outline-offset: 2px;',
       '}'
     ].join('\n');
     (doc.head || doc.documentElement).appendChild(style);
@@ -845,57 +607,29 @@ function installTaps(doc) {
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('storage', function (ev) {
           if (!ev || ev.key !== TOUCH_HAPTICS_STORAGE_KEY) return;
+          var prev = isTouchHapticsEnabled();
           var parsed = parseTouchHapticsBool(ev.newValue);
           if (parsed === null) parsed = true;
           touchHapticsEnabled = parsed;
+          try { window.__AG_TOUCH_HAPTICS_ENABLED__ = parsed; } catch (_) {}
           syncNativeTouchHapticsPref(parsed);
-          syncHapticsSwitchDom(doc);
+          dispatchTouchHapticsChanged(parsed, prev);
         });
       }
     } catch (_) {}
 
-    // Subscribe to the shared DOM scheduler (installed right after installTaps in public-api.js)
-    // to inject the Settings -> General "Touch Vibration" toggle with zero chat-stream overhead.
-    var settingsObserverWired = false;
-    function wireSettingsHapticsObserver() {
-      if (settingsObserverWired) return;
-      settingsObserverWired = true;
+    // Ensure native Kotlin haptics preference stays synced once the bridge token is ready
+    // (the Settings -> General "Touch Vibration" toggle itself is rendered natively by React).
+    function ensureInitialNativeHapticsSync() {
       if (!initialSynced) {
         initialSynced = syncNativeTouchHapticsPref(isTouchHapticsEnabled());
-      }
-      var scheduler = (typeof window !== 'undefined') ? window.__agDomScheduler : null;
-      if (scheduler && typeof scheduler.subscribe === 'function') {
-        scheduler.subscribe('touch_haptics_setting', function () {
-          injectTouchHapticsSetting(doc);
-        }, {
-          debounceMs: 50,
-          maxWaitMs: 250,
-          contexts: ['settings', 'gemini-ui'],
-          runOnStart: true
-        });
-        return;
-      }
-      // Standalone fallback when taps.js runs without dom-scheduler.js
-      injectTouchHapticsSetting(doc);
-      var MO = (typeof window !== 'undefined' && window.MutationObserver) ||
-        (typeof MutationObserver === 'function' ? MutationObserver : null);
-      if (typeof MO === 'function' && doc.body) {
-        var fallbackTimer = 0;
-        var mo = new MO(function () {
-          if (fallbackTimer) return;
-          fallbackTimer = setTimeout(function () {
-            fallbackTimer = 0;
-            injectTouchHapticsSetting(doc);
-          }, 80);
-        });
-        mo.observe(doc.body, { childList: true, subtree: true });
       }
     }
 
     if (doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
-      doc.addEventListener('DOMContentLoaded', wireSettingsHapticsObserver, { once: true });
+      doc.addEventListener('DOMContentLoaded', ensureInitialNativeHapticsSync, { once: true });
     } else {
-      setTimeout(wireSettingsHapticsObserver, 0);
+      setTimeout(ensureInitialNativeHapticsSync, 0);
     }
   } catch (e) {}
 }

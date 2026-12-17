@@ -29,12 +29,32 @@ object ForegroundNotification {
     const val CHANNEL_ID = "core_status_channel"
     internal const val LEGACY_CHANNEL_ID = "core_channel"
     internal const val CHANNEL_IMPORTANCE = NotificationManager.IMPORTANCE_DEFAULT
+    internal const val DEFAULT_APP_NAME = "Paragrav"
+    internal const val RUNNING_SUFFIX = "Running"
     private const val REQ_OPEN_APP = 1001
     private const val REQ_STOP_APP = 1002
     private const val REQ_REPOST = 1003
 
+    /**
+     * Resolved notification display fields for [build] and pure-JVM unit tests.
+     *
+     * - Default running state (`status` is null, blank, or matches [defaultRunningTitle]):
+     *   `contentTitle = "<APP_NAME> Running"` (e.g. `"Paragrav Running"`), `contentText = null`
+     *   so collapsed views display `"Paragrav Running"` directly and expanded views show the
+     *   system app header (`Paragrav`), bold `"Paragrav Running"`, and the `Stop` action
+     *   without duplicating `"Paragrav"` across consecutive lines.
+     * - Explicit non-running/error status (e.g. `"Core stopped — open app to retry"`):
+     *   `contentTitle = "<APP_NAME>"` (e.g. `"Paragrav"`), `contentText = status`
+     *   so the notification does not falsely claim `"Paragrav Running"` while stopped or failed.
+     */
+    internal data class NotificationContent(
+        @JvmField val contentTitle: String,
+        @JvmField val contentText: String?,
+        @JvmField val tickerText: String
+    )
+
     @Volatile
-    private var currentStatus: String = "Core running"
+    private var currentStatus: String? = null
 
     @Volatile
     private var cachedSmallIcon: Int = 0
@@ -43,13 +63,54 @@ object ForegroundNotification {
     private var cachedStopIcon: Int = -1
 
     @JvmStatic
+    @JvmOverloads
+    fun defaultRunningTitle(appName: String? = BuildConfig.APP_NAME): String {
+        val cleanName = appName?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_APP_NAME
+        return "$cleanName $RUNNING_SUFFIX"
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    internal fun normalizeStatus(status: String?, appName: String? = BuildConfig.APP_NAME): String? {
+        val trimmed = status?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (trimmed.equals(defaultRunningTitle(appName), ignoreCase = true)) null else trimmed
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    internal fun resolveContent(
+        status: String?,
+        appName: String? = BuildConfig.APP_NAME
+    ): NotificationContent {
+        val cleanName = appName?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_APP_NAME
+        val runningTitle = defaultRunningTitle(cleanName)
+        val overrideStatus = normalizeStatus(status, cleanName)
+        return if (overrideStatus == null) {
+            NotificationContent(
+                contentTitle = runningTitle,
+                contentText = null,
+                tickerText = runningTitle
+            )
+        } else {
+            NotificationContent(
+                contentTitle = cleanName,
+                contentText = overrideStatus,
+                tickerText = overrideStatus
+            )
+        }
+    }
+
+    @JvmStatic
+    internal fun resolveCurrentContent(): NotificationContent = resolveContent(currentStatus)
+
+    @JvmStatic
     fun start(service: Service) {
         start(service, currentStatus)
     }
 
     @JvmStatic
     fun start(service: Service, status: String?) {
-        currentStatus = if (status.isNullOrEmpty()) "Core running" else status
+        currentStatus = normalizeStatus(status)
         val manager = service.getSystemService(Service.NOTIFICATION_SERVICE) as? NotificationManager
         ensureChannel(manager)
         val notification = build(service, currentStatus)
@@ -66,7 +127,7 @@ object ForegroundNotification {
 
     @JvmStatic
     fun update(service: Service, status: String?) {
-        currentStatus = if (status.isNullOrEmpty()) "Core running" else status
+        currentStatus = normalizeStatus(status)
         val manager = service.getSystemService(Service.NOTIFICATION_SERVICE) as? NotificationManager
         if (manager != null) {
             ensureChannel(manager)
@@ -130,6 +191,7 @@ object ForegroundNotification {
 
     @JvmStatic
     fun cancel(service: Service) {
+        currentStatus = null
         try {
             service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -170,7 +232,7 @@ object ForegroundNotification {
     }
 
     @Suppress("DEPRECATION")
-    private fun build(service: Service, status: String): Notification {
+    private fun build(service: Service, status: String?): Notification {
         val icon = resolveSmallIcon(service)
 
         var launchIntent = service.packageManager.getLaunchIntentForPackage(service.packageName)
@@ -215,13 +277,14 @@ object ForegroundNotification {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val content = resolveContent(status)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(service, CHANNEL_ID)
         } else {
             Notification.Builder(service)
         }
-        builder.setContentTitle(BuildConfig.APP_NAME)
-            .setContentText(status)
+        builder.setContentTitle(content.contentTitle)
+            .setTicker(content.tickerText)
             .setSmallIcon(icon)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(repostPendingIntent)
@@ -233,6 +296,11 @@ object ForegroundNotification {
             .setLocalOnly(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+        if (!content.contentText.isNullOrBlank()) {
+            builder.setContentText(content.contentText)
+            builder.setStyle(Notification.BigTextStyle().bigText(content.contentText))
+        }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             builder.setPriority(Notification.PRIORITY_DEFAULT)

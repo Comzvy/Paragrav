@@ -1,6 +1,6 @@
 # Paragrav for Android — Polyglot Architecture & Contracts
 
-This document is the authoritative architectural contract for **Paragrav** (`c:\Project\Paragrav`, `v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and stock dark/light/system theme parity, custom Pilcrow (`¶`) iconography, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen ergonomics.
+This document is the authoritative architectural contract for **Paragrav** (`c:\Project\Paragrav`, `v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and stock dark/light/system theme parity, custom Paragrav iconography, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen ergonomics.
 
 ---
 
@@ -219,7 +219,7 @@ Go module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Co
 | Category | Paths in `c:\Project\Paragrav\web\` | Owner | Status |
 | :--- | :--- | :--- | :--- |
 | **Proprietary Upstream Google Assets** *(read-only, never edited directly)* | `main.js` (14.98 MB), `compiled_tailwind.css` (457 KB), `diff_worker.js`, `audio_processor.js`, `page_agent_bundle.js`, `page_facade_bundle.js`, `prism_bundle.js`, `antigravityActionRequired.mp3`, `antigravityCascadeDone.mp3`, `dark.png`, `light.png`, `i18n/` (16 locales), `prism/` (179), `symbols-icons/` (316), `voices/` (27), `workers/` (4) | `architect` (static copy) | Copied verbatim |
-| **Custom WebView UI, Stock Theme & Touch Gestures** | `index.html` (Pilcrow favicon), `jetbox.css` (stock theme), `src.manifest`, `src/{boot,core,patches}/**` (incl. `web_optimizations/touch-gestures.js` for 1:1 edge-swipe drawer, sheet/modal drag-to-dismiss, lightbox drag/pinch, inertial terminal scroll, tactile press feedback; zero `:has()`) | `kotlin-ui-theme` / `web-touch-ux` | Stock theme parity + 1:1 touch gestures (`node --check` verified) |
+| **Custom WebView UI, Stock Theme & Touch Gestures** | `index.html` (Paragrav wing-emblem favicon), `jetbox.css` (stock theme), `src.manifest`, `src/{boot,core,patches}/**` (incl. `web_optimizations/touch-gestures.js` for 1:1 edge-swipe drawer, sheet/modal drag-to-dismiss, lightbox drag/pinch, inertial terminal scroll, tactile press feedback; zero `:has()`) | `kotlin-ui-theme` / `web-touch-ux` | Stock theme parity + 1:1 touch gestures (`node --check` verified) |
 | **Web Bundler & Non-Destructive `main.js` Patcher** | Replaces `web/build.sh` & `web/patch_main.py` -> `go/cmd/agy-build web [build\|patch-main]` writing into gitignored `web/generated/**` | `go-platform` | Deterministic, idempotent, fail-closed; verified with `node --check` |
 
 ---

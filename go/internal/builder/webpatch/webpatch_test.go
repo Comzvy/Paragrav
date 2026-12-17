@@ -64,6 +64,18 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		t.Fatalf("PatchAppearance must be idempotent")
 	}
 
+	// Test PatchTouchHapticsSetting (native React Settings -> General section)
+	hapticsSrc := `var Y=(0,H.useRef)(null),U=(0,H.useCallback)(()=>{},[]);` +
+		`H.createElement("div",{id:"agent-permissions"},ja),H.createElement(BU,{screen:"General"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,null),f&&H.createElement(f,null),(!!na||y)&&H.createElement(IU,` +
+		"H.createElement(\"div\",{id:\"agent-permissions\"},la),H.createElement(BU,{screen:\"General\"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,\nnull),f&&H.createElement(f,null),y&&H.createElement(IU,"
+	hPatched, hMod := PatchTouchHapticsSetting(hapticsSrc)
+	if !hMod || !strings.Contains(hPatched, "__agTouchHapticsSettingPatch") || !strings.Contains(hPatched, `"Touch Vibration"`) || strings.Count(hPatched, `,_agHapticsSection,`) != 2 {
+		t.Fatalf("PatchTouchHapticsSetting failed: %s", hPatched)
+	}
+	if _, hMod2 := PatchTouchHapticsSetting(hPatched); hMod2 {
+		t.Fatalf("PatchTouchHapticsSetting must be idempotent")
+	}
+
 	// Test PatchOnboardingLayout (all 4 card variants + sandbox defaults)
 	onbSrc := `className:"relative border border-border bg-card rounded-2xl shadow-sm !bg-card/90 w-[480px] max-w-full max-h-[440px] overflow-y-auto [scrollbar-gutter:stable_both-edges] p-6 flex flex-col items-stretch gap-4 mb-4"` +
 		`;[E.ENABLE_TERMINAL_SANDBOX]:!0,[E.CASCADE_AUTO_EXECUTION_POLICY]:X.CascadeCommandsAutoExecution.PROCEED_IN_SANDBOX` +
@@ -148,8 +160,14 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 	if strings.Contains(branded, "M144.248 149.062") || strings.Contains(branded, "M175.277 181.636") || strings.Contains(branded, "clip0_6153_71") {
 		t.Fatalf("PatchParagravBranding left upstream Antigravity SVG paths: %s", branded)
 	}
-	if strings.Count(branded, paragravPilcrowPath) != 3 || !strings.Contains(branded, "pg_grad") {
-		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with Paragrav Pilcrow: %s", branded)
+	if strings.Count(branded, paragravLogoPath) != 3 ||
+		strings.Count(branded, paragravLogoMidBotPath) != 3 ||
+		strings.Count(branded, paragravLogoBotPath) != 3 ||
+		!strings.Contains(branded, "pg_grad_t") {
+		t.Fatalf("PatchParagravBranding did not replace all 3 SVG marks with Paragrav wing emblem: %s", branded)
+	}
+	if strings.Contains(branded, "M11.09 5.68") {
+		t.Fatalf("PatchParagravBranding left legacy Pilcrow SVG path: %s", branded)
 	}
 	if !strings.Contains(branded, "/antigravityCascadeDone.mp3") || !strings.Contains(branded, "/antigravityActionRequired.mp3") || !strings.Contains(branded, `"Antigravity Starter Quota"`) {
 		t.Fatalf("PatchParagravBranding mutated protected upstream asset/tier tokens: %s", branded)

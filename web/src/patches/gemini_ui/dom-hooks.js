@@ -1118,12 +1118,25 @@ function installGeminiDomHooks(docArg) {
         return;
       }
 
-      var chromeTrigger = gemSafeClosest(
+      var sidebarTrigger = gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
+        '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
+        '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] a, ' +
+        '[data-testid="conversation-row-history"], .agy-sidebar-row'
+      );
+      if (sidebarTrigger) {
+        if (typeof Promise === 'function') {
+          Promise.resolve().then(function () { syncGeminiDomState(doc); });
+        }
+        scheduleQuickDomSync(doc);
+        return;
+      }
+
+      var chromeTrigger = gemSafeClosest(
+        t,
         '[data-testid="settings-button"], [data-testid="model-selector-trigger"], ' +
-        '[data-testid="permissions-selector-trigger"], [data-testid="conversation-row-history"], ' +
-        '.agy-sidebar-row, [role="dialog"] button[aria-label*="Close"]'
+        '[data-testid="permissions-selector-trigger"], [role="dialog"] button[aria-label*="Close"]'
       );
       if (chromeTrigger) {
         scheduleQuickDomSync(doc);
@@ -1131,12 +1144,27 @@ function installGeminiDomHooks(docArg) {
     } catch (_) {}
   }, { capture: true, passive: true });
 
-  // Bubble-phase post-React click sync for Settings menu open & Settings FAB open
-  // (runs AFTER React's bubble handler commits DOM, complementing dom-scheduler's synchronous fast-path)
+  // Bubble-phase post-React click sync for left sidebar toggle/close & Settings menu/FAB open
+  // (runs AFTER React's bubble handler commits DOM, eliminating 1-frame open/close lag)
   doc.addEventListener('click', function (ev) {
     try {
       var t = ev && ev.target;
       if (!t) return;
+      var clickedSidebarToggleOrClose = Boolean(
+        gemSafeClosest(
+          t,
+          '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
+          '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
+          '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] a, ' +
+          '[data-testid="conversation-row-history"], .agy-sidebar-row'
+        )
+      );
+      if (clickedSidebarToggleOrClose) {
+        syncGeminiDomState(doc);
+        if (typeof Promise === 'function') {
+          Promise.resolve().then(function () { syncGeminiDomState(doc); });
+        }
+      }
       var sp = findSettingsLayoutParts(doc);
       var clickedSettingsMenu = Boolean(
         (sp && sp.menuBtn && (t === sp.menuBtn || sp.menuBtn.contains(t))) ||

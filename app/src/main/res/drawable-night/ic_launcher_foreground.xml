@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Adaptive-icon foreground (night): lifted metallic 3D-shaded Paragrav wing
+  emblem tuned for the #131314 dark launcher background, centered inside the
+  66dp/72dp safe zone with a symmetric 15% inset.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="15%">
+    <bitmap
+        android:src="@drawable/ic_launcher_logo_dark"
+        android:gravity="fill"
+        android:filter="true" />
+</inset>

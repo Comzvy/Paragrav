@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ system splash icon for Paragrav (night). Uses the dark-canvas
+  lifted metallic 3D Paragrav wing emblem (splash_logo_dark.png) centered inside
+  a 288dp transparent canvas so all facets stay crisp on #131314.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center">
+        <color android:color="@android:color/transparent" />
+    </item>
+    <item
+        android:width="72dp"
+        android:height="72dp"
+        android:gravity="center">
+        <bitmap
+            android:src="@drawable/splash_logo_dark"
+            android:gravity="fill"
+            android:filter="true" />
+    </item>
+</layer-list>

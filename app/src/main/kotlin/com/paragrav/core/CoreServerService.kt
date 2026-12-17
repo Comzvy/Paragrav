@@ -60,7 +60,7 @@ class CoreServerService : Service() {
         // V4: post the foreground notification before anything that can block, so
         // startForeground() lands well inside the 5 s ForegroundServiceDidNotStartInTime
         // budget instead of queueing behind the gateway bind (up to 2 s) and CDP start.
-        ForegroundNotification.start(this, "Core running")
+        ForegroundNotification.start(this, ForegroundNotification.defaultRunningTitle())
 
         val holder = WakeLockHolder()
         holder.bind(this)
@@ -219,7 +219,7 @@ class CoreServerService : Service() {
             if (supervisor != null) return false
             Log.i(TAG, "Retrying core startup pipeline after earlier failure")
             CoreRuntimeState.lastError = null
-            ForegroundNotification.update(this, "Core running")
+            ForegroundNotification.update(this, ForegroundNotification.defaultRunningTitle())
             startCorePipelineAsync()
             return true
         }
@@ -478,6 +478,11 @@ class CoreServerService : Service() {
             val svc = activeService
             if (svc != null && !svc.destroyed && svc.supervisor != null) {
                 svc.supervisor?.restart()
+                svc.mainHandler.post {
+                    if (!svc.destroyed && !svc.stoppingByUser) {
+                        ForegroundNotification.update(svc, ForegroundNotification.defaultRunningTitle())
+                    }
+                }
                 MainActivity.notifyCoreRestarting()
                 return true
             }
@@ -577,7 +582,7 @@ class CoreServerService : Service() {
             }
         }
 
-        /** Ensures the active "Core running" status bar notification is visible while the service runs. */
+        /** Ensures the active "Paragrav Running" persistent status bar notification is visible while the service runs. */
         @JvmStatic
         fun ensureNotificationVisible() {
             val svc = activeService

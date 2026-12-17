@@ -1,6 +1,6 @@
 # Contributing to Paragrav for Android (Kotlin · Rust · Go)
 
-Thank you for contributing to **Paragrav for Android** — the lightweight Kotlin, Rust, and Go AI workbench with stock dark/light/system theme parity, Pilcrow (`¶`) iconography, and 1:1 finger-tracking touchscreen gestures.
+Thank you for contributing to **Paragrav for Android** — the lightweight Kotlin, Rust, and Go AI workbench with stock dark/light/system theme parity, custom Paragrav iconography, and 1:1 finger-tracking touchscreen gestures.
 
 ## Scope & Architecture Rules
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fixed dark-alias adaptive foreground: always resolves the dark-canvas lifted
+  metallic 3D Paragrav wing emblem on #131314 regardless of system night mode.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="15%">
+    <bitmap
+        android:src="@drawable/ic_launcher_logo_dark"
+        android:gravity="fill"
+        android:filter="true" />
+</inset>

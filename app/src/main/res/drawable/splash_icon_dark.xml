@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fixed dark-theme Android 12+ splash icon for LauncherDarkActivity (#131314).
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center">
+        <color android:color="@android:color/transparent" />
+    </item>
+    <item
+        android:width="72dp"
+        android:height="72dp"
+        android:gravity="center">
+        <bitmap
+            android:src="@drawable/splash_logo_dark"
+            android:gravity="fill"
+            android:filter="true" />
+    </item>
+</layer-list>

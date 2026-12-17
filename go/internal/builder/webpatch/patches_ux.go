@@ -503,7 +503,13 @@ func PatchDefaultPreferences(content string) (string, bool) {
 	return content, modified
 }
 
-const paragravPilcrowPath = `M11.09 5.68V12.81H9.29A3.56 3.56 0 1 1 9.29 5.68ZM9.29 3.92A5.33 5.33 0 1 0 9.29 14.57H11.09V19.17A0.885 0.885 0 1 0 12.86 19.17V5.68H15.60V19.17A0.885 0.885 0 1 0 17.36 19.17V5.68H19.15A0.88 0.88 0 1 0 19.15 3.92Z`
+// Paragrav 3D-faceted wing emblem paths on a 24x24 viewBox (painter's-algorithm
+// nested layers prevent sub-pixel anti-aliasing seams between adjacent facets).
+const (
+	paragravLogoPath       = `M5.29,3.26C5.20,2.99 5.30,2.70 5.52,2.53C5.74,2.37 6.05,2.36 6.28,2.51L19.47,11.16C19.75,11.35 19.92,11.66 19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74L7.18,14.63L5.28,12.73C4.88,12.33 4.88,11.67 5.28,11.27L7.18,9.37Z`
+	paragravLogoMidBotPath = `M7.18,9.37L19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74L7.18,14.63L5.28,12.73C4.88,12.33 4.88,11.67 5.28,11.27Z`
+	paragravLogoBotPath    = `M7.18,14.63L19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74Z`
+)
 
 // PatchParagravBranding (post-patch branding pass) rebrands visible product titles,
 // safe UI display strings, and upstream Antigravity SVG brand marks (Ay, u8a, B8a)
@@ -513,7 +519,8 @@ func PatchParagravBranding(content string) (string, bool) {
 	if strings.Contains(content, "__agParagravBrandPatch") &&
 		!strings.Contains(content, "M144.248 149.062") &&
 		!strings.Contains(content, "M175.277 181.636") &&
-		!strings.Contains(content, "clip0_6153_71") {
+		!strings.Contains(content, "clip0_6153_71") &&
+		strings.Contains(content, paragravLogoPath) {
 		fmt.Println("[web-patch] Paragrav UI branding pass already present in main.js")
 		return content, false
 	}
@@ -551,30 +558,31 @@ func PatchParagravBranding(content string) (string, bool) {
 		}
 	}
 
-	// 3. Monochrome AntigravityIcon (Ay: home greeting watermark, sidebar/header logos,
-	// suggested action icons, floating loading mark) -> Paragrav Pilcrow (¶).
+	// 3. Monochrome/theme-tinted AntigravityIcon (Ay: home greeting mark, sidebar/header logos,
+	// suggested action icons, floating loading mark) -> 3-facet Paragrav wing emblem.
 	ayTarget := `var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 180 180",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z",fill:"currentColor"}));`
-	ayRepl := `var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:"currentColor"}));`
+	ayRepl := `var Ay=({size:a,...b})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",width:a,height:a,...b},H.createElement("path",{d:"` + paragravLogoPath + `",fill:"currentColor",fillOpacity:"0.42"}),H.createElement("path",{d:"` + paragravLogoMidBotPath + `",fill:"currentColor",fillOpacity:"0.46"}),H.createElement("path",{d:"` + paragravLogoBotPath + `",fill:"currentColor",fillOpacity:"0.88"}));`
 	if strings.Contains(content, ayTarget) {
 		content = strings.Replace(content, ayTarget, ayRepl, 1)
 		modified = true
 	}
 
-	// 4. Onboarding/login intro monochrome mark (B8a) -> Paragrav Pilcrow (¶).
+	// 4. Onboarding/login intro mark (B8a) -> 3-facet Paragrav wing emblem.
 	b8aTarget := `var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"14 15 178 178",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2723 130.83 20.3794 170.484C5.50927 185.354 21.6186 189.071 31.532 181.636C69.9465 155.614 67.4682 109.764 103.404 109.764C139.341 109.764 136.862 155.614 175.277 181.636Z",fill:"currentColor"}));`
-	b8aRepl := `var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:"currentColor"}));`
+	b8aRepl := `var B8a=({className:a=""})=>H.createElement("svg",{viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg",className:a},H.createElement("path",{d:"` + paragravLogoPath + `",fill:"currentColor",fillOpacity:"0.42"}),H.createElement("path",{d:"` + paragravLogoMidBotPath + `",fill:"currentColor",fillOpacity:"0.46"}),H.createElement("path",{d:"` + paragravLogoBotPath + `",fill:"currentColor",fillOpacity:"0.88"}));`
 	if strings.Contains(content, b8aTarget) {
 		content = strings.Replace(content, b8aTarget, b8aRepl, 1)
 		modified = true
 	}
 
-	// 5. Full-color header/navbar logo (u8a) -> Paragrav gradient Pilcrow (¶).
+	// 5. Full-color header/navbar logo (u8a) -> 3D-shaded metallic Paragrav wing emblem
+	// (balanced neutral-metallic facet stops for crisp legibility on both light and dark bars).
 	u8aPrefix := `var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 96 96",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("g",{clipPath:` + "`url(#${b}clip0_6153_71)`" + `},`
 	u8aSuffix := `H.createElement("clipPath",{id:` + "`${b}clip0_6153_71`" + `},H.createElement("rect",{width:"96",height:"96",fill:"white"})))))};`
 	if start := strings.Index(content, u8aPrefix); start != -1 {
 		if relEnd := strings.Index(content[start:], u8aSuffix); relEnd > 0 && relEnd < 12000 {
 			end := start + relEnd + len(u8aSuffix)
-			u8aRepl := `var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("defs",null,H.createElement("linearGradient",{id:` + "`${b}pg_grad`" + `,x1:"0%",y1:"0%",x2:"85%",y2:"100%"},H.createElement("stop",{offset:"0%",stopColor:"#D8BA2A"}),H.createElement("stop",{offset:"28%",stopColor:"#F2563C"}),H.createElement("stop",{offset:"56%",stopColor:"#44A5AD"}),H.createElement("stop",{offset:"100%",stopColor:"#3186FB"}))),H.createElement("path",{d:"` + paragravPilcrowPath + `",fill:` + "`url(#${b}pg_grad)`" + `})))};`
+			u8aRepl := `var u8a=({className:a=""})=>{var b=zy();return H.createElement("div",{className:` + "`w-full h-full relative ${a}`" + `},H.createElement("svg",{width:"100%",height:"100%",viewBox:"0 0 24 24",fill:"none",xmlns:"http://www.w3.org/2000/svg"},H.createElement("defs",null,H.createElement("linearGradient",{id:` + "`${b}pg_grad_t`" + `,x1:"20%",y1:"0%",x2:"90%",y2:"60%"},H.createElement("stop",{offset:"0%",stopColor:"#D4D4D4"}),H.createElement("stop",{offset:"100%",stopColor:"#9E9E9E"})),H.createElement("linearGradient",{id:` + "`${b}pg_grad_m`" + `,x1:"0%",y1:"35%",x2:"100%",y2:"65%"},H.createElement("stop",{offset:"0%",stopColor:"#8C8C8C"}),H.createElement("stop",{offset:"100%",stopColor:"#646464"})),H.createElement("linearGradient",{id:` + "`${b}pg_grad_b`" + `,x1:"20%",y1:"50%",x2:"70%",y2:"100%"},H.createElement("stop",{offset:"0%",stopColor:"#4C4C4C"}),H.createElement("stop",{offset:"100%",stopColor:"#2B2B2B"}))),H.createElement("path",{d:"` + paragravLogoPath + `",fill:` + "`url(#${b}pg_grad_t)`" + `}),H.createElement("path",{d:"` + paragravLogoMidBotPath + `",fill:` + "`url(#${b}pg_grad_m)`" + `}),H.createElement("path",{d:"` + paragravLogoBotPath + `",fill:` + "`url(#${b}pg_grad_b)`" + `})))};`
 			content = content[:start] + u8aRepl + content[end:]
 			modified = true
 		}
@@ -687,7 +695,7 @@ func VerifyPatchedContent(content string) []string {
 		{"hybrid_models:cloud_remote_filter", strings.Contains(content, "__agCloudRemoteByokFilterPatch") && strings.Contains(content, "_agPms=Ld()?.core.projectManagementService,") && strings.Contains(content, `fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"`)},
 		{"hybrid_models:cloud_remote_badge", strings.Contains(content, `"Local / Desktop only"`)},
 		{"hybrid_models:cloud_remote_prop", strings.Contains(content, "isCloudRemote:_agIsCloudRemote,")},
-		{"hybrid_models:row_label_clamp", strings.Contains(content, `className:"min-w-0 flex-1 text-sm text-left",title:X,style:{display:"-webkit-box",WebkitBoxOrient:"vertical",WebkitLineClamp:"2"`)},
+		{"hybrid_models:row_label_wrap", strings.Contains(content, `className:"min-w-0 flex-1 text-sm text-left",title:X,style:{display:"block",whiteSpace:"normal",overflow:"visible",overflowWrap:"anywhere",wordBreak:"break-word"}`)},
 		{"hybrid_models:row_label_prof_strip", strings.Contains(content, `.replace(/^prof_[A-Za-z0-9_-]+::/,"")`)},
 		{"byok_model_label_fmt", strings.Contains(content, "_agFmtModel=") && strings.Contains(content, "_agFmtModel(S.label,S)")},
 		{"hybrid_models:locked_UZd", strings.Contains(content, `function UZd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||fV(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`)},
@@ -741,11 +749,13 @@ func VerifyPatchedContent(content string) []string {
 		{"default_prefs:marker", strings.Contains(content, "__agDefaultPrefsPatch")},
 		{"default_prefs:theme_system", strings.Contains(content, `userSettings?.themeMode;return a!=null&&a!==0?a:3}`)},
 		{"default_prefs:font_size_12", strings.Contains(content, `wbd=1,U_=12;`) && strings.Contains(content, `h=Dl(jj.FONT_SIZE)??12,`) && strings.Contains(content, `q=Dl(jj.FONT_SIZE)??12,`)},
-		// Paragrav UI branding & Pilcrow SVG logo guards
+		// Touch Vibration native General settings toggle
+		{"general:touch_haptics_setting", strings.Contains(content, "__agTouchHapticsSettingPatch") && strings.Contains(content, `"Touch & Haptics"`) && strings.Contains(content, `"Touch Vibration"`) && strings.Count(content, `,_agHapticsSection,`) == 2},
+		// Paragrav UI branding & wing-emblem SVG logo guards
 		{"paragrav_branding", strings.Contains(content, "__agParagravBrandPatch")},
-		{"paragrav_branding:ay_pilcrow", !strings.Contains(content, "M144.248 149.062") && strings.Contains(content, paragravPilcrowPath)},
-		{"paragrav_branding:b8a_pilcrow", !strings.Contains(content, "M175.277 181.636")},
-		{"paragrav_branding:u8a_pilcrow", !strings.Contains(content, "clip0_6153_71") && strings.Contains(content, "pg_grad")},
+		{"paragrav_branding:ay_logo", !strings.Contains(content, "M144.248 149.062") && strings.Contains(content, paragravLogoPath)},
+		{"paragrav_branding:b8a_logo", !strings.Contains(content, "M175.277 181.636")},
+		{"paragrav_branding:u8a_logo", !strings.Contains(content, "clip0_6153_71") && strings.Contains(content, "pg_grad_t") && strings.Contains(content, paragravLogoBotPath)},
 	}
 
 	var failed []string
@@ -768,6 +778,7 @@ func PatchMainContent(content string) (string, bool, error) {
 
 	patches := []func(string) (string, bool){
 		PatchAppearance,
+		PatchTouchHapticsSetting,
 		PatchVoiceInput,
 		PatchOnboardingLayout,
 		PatchMcpPluginsFallback,

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/assets/logo.png" alt="Paragrav for Android" width="56" />
   <h1>Paragrav for Android (Kotlin · Rust · Go)</h1>
-  <p>Ultra-lightweight ARM64 Android AI Workbench — engineered in Kotlin, Rust, and Go with stock dark/light/system theme parity, custom Pilcrow (<code>¶</code>) iconography, and responsive 1:1 finger-tracking touchscreen gestures, running Linux AArch64 <code>language_server</code> directly on Bionic with no PRoot, chroot, or root.</p>
+  <p>Ultra-lightweight ARM64 Android AI Workbench — engineered in Kotlin, Rust, and Go with stock dark/light/system theme parity, custom Paragrav iconography, and responsive 1:1 finger-tracking touchscreen gestures, running Linux AArch64 <code>language_server</code> directly on Bionic with no PRoot, chroot, or root.</p>
   <p>
     <img src="https://img.shields.io/badge/Android%207.0%2B-ARM64%20(v8.0--A%2B)-3DDC84?style=flat-square" alt="Android 7.0+ ARM64 v8.0-A+" />
     <img src="https://img.shields.io/badge/Stack-Kotlin%20%7C%20Rust%20%7C%20Go-7F52FF?style=flat-square" alt="Kotlin Rust Go" />
@@ -42,7 +42,7 @@ All services bind strictly to `127.0.0.1` (except opt-in Mode B LAN server gated
 
 ## Touchscreen UX & Stock Theme
 
-- **100% Stock Theme Parity:** Preserves clean stock `system`, `dark` (`#101010`), and `light` (`#ffffff`) palettes across native Android system bars, real launcher splash activities (`LauncherDarkActivity` / `LauncherLightActivity`), and the WebView workbench, paired with the custom Pilcrow (`¶`) icon suite.
+- **100% Stock Theme Parity:** Preserves clean stock `system`, `dark` (`#101010`), and `light` (`#ffffff`) palettes across native Android system bars, real launcher splash activities (`LauncherDarkActivity` / `LauncherLightActivity`), and the WebView workbench, paired with the custom Paragrav icon suite.
 - **1:1 Finger-Tracking Interactive Gestures:**
   - **Edge-Swipe Drawer:** Real-time GPU-composited (`translate3d`) left-edge open and horizontal close gestures with touch-slop axis locking, backdrop opacity scrubbing, smart exclusion for horizontal scrollers/code/terminals, and velocity-aware settle.
   - **Drag-to-Dismiss Sheets & Modals:** 1:1 vertical drag tracking with upward rubber-band resistance, backdrop dimming, and fling-to-dismiss physics across Settings sheets and overlays.
@@ -72,5 +72,5 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full component contracts,
 
 ## License & Notices
 
-- **Paragrav code ([`LICENSE`](LICENSE)):** Original Kotlin, Rust, Go, CSS/JS patches, custom Paragrav Pilcrow (`¶`) iconography, and documentation are licensed under **Apache-2.0**.
+- **Paragrav code ([`LICENSE`](LICENSE)):** Original Kotlin, Rust, Go, CSS/JS patches, custom Paragrav iconography, and documentation are licensed under **Apache-2.0**.
 - **Upstream & third-party ([`NOTICE`](NOTICE) · [`LICENSES/`](LICENSES/)):** Google's upstream `language_server` binary and upstream workbench web assets (`web/main.js`, `web/compiled_tailwind.css`, etc.) are **proprietary to Google LLC** (not Apache-2.0); bundled open-source components are attributed in [`NOTICE`](NOTICE) and [`LICENSES/`](LICENSES/).

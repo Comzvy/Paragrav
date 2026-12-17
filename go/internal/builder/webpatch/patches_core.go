@@ -237,6 +237,45 @@ func PatchAppearance(content string) (string, bool) {
 	return content, true
 }
 
+// PatchTouchHapticsSetting renders the persisted Touch Vibration toggle natively
+// inside React's Settings -> General (qNc) after Input Box / Voice and before
+// Advanced, matching upstream dU/bU/aCc components with zero delayed pop-in.
+func PatchTouchHapticsSetting(content string) (string, bool) {
+	if strings.Contains(content, "__agTouchHapticsSettingPatch") {
+		fmt.Println("[web-patch] Native Touch Vibration setting already present in main.js")
+		return content, false
+	}
+
+	hookTarget := `var Y=(0,H.useRef)(null),U=(0,H.useCallback)(()=>{},[]);`
+	branchETarget := `H.createElement("div",{id:"agent-permissions"},ja),H.createElement(BU,{screen:"General"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,null),f&&H.createElement(f,null),(!!na||y)&&H.createElement(IU,`
+	branchNotETarget := "H.createElement(\"div\",{id:\"agent-permissions\"},la),H.createElement(BU,{screen:\"General\"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,\nnull),f&&H.createElement(f,null),y&&H.createElement(IU,"
+
+	if !strings.Contains(content, hookTarget) || !strings.Contains(content, branchETarget) || !strings.Contains(content, branchNotETarget) {
+		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Touch Vibration setting anchors not matched (hook=%v, e=%v, notE=%v)\n",
+			strings.Contains(content, hookTarget),
+			strings.Contains(content, branchETarget),
+			strings.Contains(content, branchNotETarget),
+		)
+		return content, false
+	}
+
+	hookRepl := hookTarget +
+		`/*__agTouchHapticsSettingPatch*/` +
+		`var [_agHapticsOn,_setAgHapticsOn]=(0,H.useState)(()=>{try{if(typeof window.__agTouchHapticsEnabled==="function")return !!window.__agTouchHapticsEnabled();var s=localStorage.getItem("paragrav.touchVibrationEnabled");return s===null?!0:(s!=="false"&&s!=="0")}catch(_){return !0}});` +
+		`(0,H.useEffect)(()=>{var h=ev=>{try{if(ev&&ev.detail&&typeof ev.detail.enabled==="boolean"){_setAgHapticsOn(ev.detail.enabled);return}if(typeof window.__agTouchHapticsEnabled==="function")_setAgHapticsOn(!!window.__agTouchHapticsEnabled())}catch(_){}};window.addEventListener("ag-touch-haptics-changed",h);return()=>{window.removeEventListener("ag-touch-haptics-changed",h)}},[]);` +
+		`var _onAgHapticsToggle=(0,H.useCallback)(v=>{_setAgHapticsOn(!!v);try{if(typeof window.__agSetTouchHapticsEnabled==="function"){window.__agSetTouchHapticsEnabled(!!v,{pulse:!0})}else{localStorage.setItem("paragrav.touchVibrationEnabled",v?"true":"false")}}catch(_){}},[]);` +
+		`var _agHapticsSection=H.createElement(dU,{title:"Touch & Haptics",id:"touch-haptics"},H.createElement(bU,null,H.createElement("div",{id:"agy-touch-vibration-row","data-agy-haptics-setting":"1","data-testid":"touch-vibration-setting-row",className:"w-full"},H.createElement(aCc,{label:"Touch Vibration",description:"Vibrate lightly when tapping buttons, menus, and gestures",checked:_agHapticsOn,onCheckedChange:_onAgHapticsToggle}))));`
+
+	branchERepl := `H.createElement("div",{id:"agent-permissions"},ja),H.createElement(BU,{screen:"General"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,null),f&&H.createElement(f,null),_agHapticsSection,(!!na||y)&&H.createElement(IU,`
+	branchNotERepl := "H.createElement(\"div\",{id:\"agent-permissions\"},la),H.createElement(BU,{screen:\"General\"}),H.createElement(hNc,{isActive:a}),H.createElement(oMc,\nnull),f&&H.createElement(f,null),_agHapticsSection,y&&H.createElement(IU,"
+
+	content = strings.Replace(content, hookTarget, hookRepl, 1)
+	content = strings.Replace(content, branchETarget, branchERepl, 1)
+	content = strings.Replace(content, branchNotETarget, branchNotERepl, 1)
+	fmt.Println("[web-patch] Successfully patched Touch Vibration natively into Settings -> General (qNc)")
+	return content, true
+}
+
 // PatchVoiceInput (2/26) patches default experiment flags and Android Voice-to-Text (__agVoiceBridge) hooks.
 func PatchVoiceInput(content string) (string, bool) {
 	if strings.Contains(content, "__agVoiceBridge") {

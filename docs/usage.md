@@ -47,7 +47,7 @@ agy-fix-paths
 
 ## 4. Stock Theme Parity & 1:1 Touchscreen Gestures
 
-Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, preserving stock **System**, **Dark** (`#101010`), and **Light** (`#ffffff`) theming synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the custom Pilcrow `¶` icon), and the WebView workbench, while upgrading touchscreen ergonomics with smooth 1:1 finger-tracking gestures:
+Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, preserving stock **System**, **Dark** (`#101010`), and **Light** (`#ffffff`) theming synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the custom Paragrav wing emblem icon), and the WebView workbench, while upgrading touchscreen ergonomics with smooth 1:1 finger-tracking gestures:
 
 - **Edge-Swipe Navigation Drawer:** Swipe from the left edge to drag the navigation drawer open 1:1 with your finger and swipe horizontally to close, with velocity-aware settling and automatic exclusion inside horizontal scrollers, code blocks, and terminals.
 - **Drag-to-Dismiss Sheets & Modals:** Pull down smoothly on Settings sheets and overlays (AI Models, Google Accounts, Catalogue, Remote Desktop) with backdrop scrubbing, subtle upward rubber-band damping, and fling-to-dismiss support.

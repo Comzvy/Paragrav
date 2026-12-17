@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Android 12+ system splash icon for Paragrav. The Pilcrow emblem
-  (drawable-nodpi/splash_logo.png, 512x512 RGBA) is centered inside a 288dp
-  transparent canvas so the system circular mask never crops it.
+  Android 12+ system splash icon for Paragrav (light/day). The 3D Paragrav wing
+  emblem (drawable-nodpi/splash_logo.png, 512x512 RGBA) is centered inside a
+  288dp transparent canvas so the system circular mask never crops it.
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item

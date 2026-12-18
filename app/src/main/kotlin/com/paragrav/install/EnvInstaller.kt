@@ -161,7 +161,7 @@ object EnvInstaller {
         val bootstrapKnown = oldBootstrap != null && "legacy" != oldBootstrap
         val bootstrapMatches = manifest.bootstrapSha256 == oldBootstrap
         val bootstrapPending = !bootstrapMatches
-        val appliedBootstrap = if (bootstrapKnown) oldBootstrap!! else "legacy"
+        val appliedBootstrap = if (bootstrapKnown) oldBootstrap else "legacy"
         if (bootstrapKnown && bootstrapPending) {
             Log.w(
                 TAG,
@@ -181,9 +181,9 @@ object EnvInstaller {
         if (overlayChanged) {
             OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix)
         }
-        if (pkgChanged || (overlayChanged && !File(prefix, "bin/pkg").isFile)) {
+        if (pkgChanged || !File(prefix, "bin/pkg").isFile) {
             PkgInstaller.install(assets, prefix, targetPrefix)
-        } else if (overlayChanged) {
+        } else {
             PkgInstaller.ensureEnvAliases(prefix, File(targetPrefix))
         }
 

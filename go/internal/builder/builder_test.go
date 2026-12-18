@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -951,5 +953,42 @@ func TestRestoreGradleCompressedAssets(t *testing.T) {
 	}
 	if ok, problems := VerifyAlignment(alignedAPK, DefaultAlignment); !ok {
 		t.Fatalf("VerifyAlignment after restoration failed: %v", problems)
+	}
+}
+
+func TestDiscoverHostEnvUsesCurrentPrefixAndReadArBounds(t *testing.T) {
+	tmp := t.TempDir()
+	prefixBin := filepath.Join(tmp, "usr", "bin")
+	if err := os.MkdirAll(prefixBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PREFIX", filepath.Join(tmp, "usr"))
+	t.Setenv("PATH", "/system/bin")
+	t.Setenv("JAVA_HOME", os.Getenv("JAVA_HOME"))
+	DiscoverHostEnv()
+	if runtime.GOOS != "windows" {
+		parts := filepath.SplitList(os.Getenv("PATH"))
+		foundPrefixBin := false
+		for _, p := range parts {
+			if filepath.Clean(p) == filepath.Clean(prefixBin) {
+				foundPrefixBin = true
+				break
+			}
+		}
+		if !foundPrefixBin {
+			t.Fatalf("DiscoverHostEnv() did not add $PREFIX/bin (%s) to PATH=%q", prefixBin, os.Getenv("PATH"))
+		}
+	}
+
+	// ReadArMembers must reject an out-of-bounds ar member size without allocating huge buffers.
+	badDeb := filepath.Join(tmp, "oom.deb")
+	var ar bytes.Buffer
+	ar.WriteString("!<arch>\n")
+	ar.WriteString(fmt.Sprintf("%-16s%-12d%-6d%-6d%-8o%-10d`\n", "data.tar.gz/", 0, 0, 0, 0o100644, 9999999999))
+	if err := os.WriteFile(badDeb, ar.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadArMembers(badDeb); err == nil {
+		t.Fatalf("expected ReadArMembers to reject out-of-bounds size")
 	}
 }

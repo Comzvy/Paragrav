@@ -89,6 +89,12 @@ func ReadArMembers(debPath string) (map[string][]byte, error) {
 	}
 	defer f.Close()
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := info.Size()
+
 	var magic [8]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "!<arch>\n" {
 		return nil, fmt.Errorf("not a valid deb (ar) archive: %s", debPath)
@@ -96,6 +102,7 @@ func ReadArMembers(debPath string) (map[string][]byte, error) {
 
 	members := make(map[string][]byte)
 	var hdr [60]byte
+	pos := int64(8)
 	for {
 		n, err := io.ReadFull(f, hdr[:])
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) && n < 60 {
@@ -104,19 +111,22 @@ func ReadArMembers(debPath string) (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read ar header in %s: %w", debPath, err)
 		}
+		pos += 60
 		name := strings.TrimRight(strings.TrimSpace(string(hdr[:16])), "/")
 		sizeStr := strings.TrimSpace(string(hdr[48:58]))
-		size, pErr := strconv.Atoi(sizeStr)
-		if pErr != nil || size < 0 {
+		size, pErr := strconv.ParseInt(sizeStr, 10, 64)
+		if pErr != nil || size < 0 || size > fileSize-pos {
 			return nil, fmt.Errorf("invalid ar member size %q in %s", sizeStr, debPath)
 		}
 		data := make([]byte, size)
 		if _, err := io.ReadFull(f, data); err != nil {
 			return nil, fmt.Errorf("read ar member %q in %s: %w", name, debPath, err)
 		}
+		pos += size
 		if size%2 == 1 {
 			var pad [1]byte
 			_, _ = io.ReadFull(f, pad[:])
+			pos++
 		}
 		members[name] = data
 	}

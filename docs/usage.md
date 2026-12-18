@@ -4,7 +4,7 @@
 
 ## 1. Install & First Launch
 
-1. Download `paragrav-vX.Y.Z-arm64.apk` and `SHA256SUMS.txt` from Releases and verify with `sha256sum -c SHA256SUMS.txt` (see [`.github/SECURITY.md`](../.github/SECURITY.md#apk-signing--provenance-v2383) for SLSA provenance and signing certificate verification).
+1. Download `paragrav-vX.Y.Z-arm64.apk` and `SHA256SUMS.txt` from Releases and verify with `sha256sum -c SHA256SUMS.txt` (see [`.github/SECURITY.md`](../.github/SECURITY.md#apk-signing--provenance) for SLSA provenance and signing certificate verification).
 2. Install the APK (enable *Install unknown apps* if prompted). First launch extracts the Bionic `$PREFIX` userland and verifies the core SHA-256 manifest via `libagy_native.so`.
 3. Grant **All Files Access** so the agent and terminal can work in `/storage/emulated/0/` (grant **Microphone** for Voice Mode and **Camera** for Remote QR scanning if needed).
 4. **No Google login required:** the core starts in local BYOK Gateway mode, so you can tap **Without Account** on the welcome screen and add a key in **Settings ➔ Account ➔ AI Models & API Keys**. Google sign-in is optional — only needed for Google-account models or **Hybrid** mode (**Use BYOK Only** and **Sign in with Google** switch between them at any time).
@@ -32,27 +32,32 @@ agy-fix-paths
 > git config --global --add safe.directory "$(pwd)"
 > ```
 
-## 3. Configuring BYOK Keys, Local HF GGUF, Failover & Hybrid Orchestrator
+## 3. Configuring BYOK Keys, Local AI (LiteRT-LM & GGUF), Failover & Hybrid Orchestrator
 
 1. Open **Settings ➔ Models & Usage** (or **Account**) ➔ **AI Models & API Keys**, or tap **Without Account** on the welcome screen (or **Use API Key** on inline sign-in prompts).
 2. In **Edit Profile**, choose one of the 10 provider presets (Gemini API, OpenRouter, OpenAI, Anthropic Claude, Custom Anthropic, DeepSeek, Groq Cloud, xAI Grok, Mistral/Codestral, or Custom/Local Ollama), enter your API key/Base URL, tap **Test Connection** to discover supported models, and optionally adjust per-model **Max ctx** (`maxTokens`).
 3. In **Profiles**, enable multiple profiles and press-and-hold any card to drag-and-drop reorder priority. When a profile hits quota limits or errors, Paragrav automatically fails over to the next healthy profile.
-4. Open the **Local HF** tab to install `llama.cpp` and download/run offline ARM64 Hugging Face GGUF models directly on-device via managed `$PREFIX/bin/llama-server` (`127.0.0.1:45272`) with idle auto-unload and automatic linker repair.
-5. Open the **Orchestrator** tab to enable **Hybrid Orchestrator**, pick any combination of **Google Account** and **Custom API Key** models for **Planner** and **Executor**, and inspect the live `Hybrid` pill in the composer.
+4. Open the **Local** tab to run offline AI models directly on-device over loopback (`127.0.0.1:45272`):
+   - **LiteRT-LM NPU / GPU / CPU (`.litertlm` / `.litert`):** Install the SHA-256-verified Google AI Edge LiteRT-LM runtime on demand (`$HOME/litert_runtime/lib/`) and run Hugging Face `.litertlm`/`.litert` models with automatic NPU/TPU hardware detection (Google Tensor TPU, Qualcomm Hexagon, MediaTek NeuroPilot, Samsung Exynos, Kirin, NNAPI) and graceful `NPU -> GPU -> CPU` fallback.
+   - **GGUF (`llama.cpp` / `llama-server`):** Install `llama.cpp` in one tap and download/run ARM64 Hugging Face `.gguf` models via managed `$PREFIX/bin/llama-server` with idle auto-unload and automatic linker repair.
+   - **Zero-Copy Shared Storage Models:** Scan internal/shared storage (`/storage/emulated/0/`) or import existing `.litertlm`, `.litert`, or `.gguf` files without duplicating weights; removing an external model entry from Paragrav never deletes your file in shared storage.
+5. Open the **Orchestrator** tab to enable **Hybrid Orchestrator**, pick any combination of **Google Account**, **Local**, and **Custom API Key** models for **Planner** and **Executor**, and inspect the live `Hybrid` pill in the composer.
 6. *(Optional — Desktop Companion Proxy)* Tap **Export** in **Profiles** to save a passphrase-encrypted `agy-byok-bundle-v1` file (`PBKDF2-SHA256` + `AES-256-GCM`), then import and launch it with the zero-dependency native Go **Desktop Companion BYOK Proxy** (`agy-byok-proxy`, no Node.js required):
    ```bash
    agy-byok-proxy import my-keys.agy-byok.json --enable
    agy-byok-proxy launch
    ```
 
-## 4. Stock Theme Parity & 1:1 Touchscreen Gestures
+## 4. Gemini 2026 UI, Custom Themes, Display & 1:1 Touchscreen Gestures
 
-Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, preserving stock **System**, **Dark** (`#101010`), and **Light** (`#ffffff`) theming synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the custom Paragrav wing emblem icon), and the WebView workbench, while upgrading touchscreen ergonomics with smooth 1:1 finger-tracking gestures:
+Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, delivering Gemini 2026 **Light**, **Dark**, and **System** palettes plus full **custom theme/preset passthrough** (`data-agy-custom-theme`) synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the Paragrav 3D-faceted wing emblem), and the WebView workbench:
 
+- **Unified Push-Drawers & Zero-Flash Overlays:** Conversations, Settings, and Right sidebars slide as 100vw GPU-composited push-drawers with 1D parallax, durable sidebar **Group By** persistence across reloads, universal `×` clear buttons on search bars, multi-line model label wrapping, custom bottom-sheet pickers replacing native Android `<select>` popups, and opaque GPU-composited modal shields with zero 1-frame background flash.
+- **Keep Screen On & Native Touch Vibration:** Toggle **Settings ➔ General ➔ Screen ➔ Keep Screen On** to keep the screen awake while Paragrav is foregrounded (automatically synchronized with Voice Mode), and toggle **Settings ➔ General ➔ Touch & Haptics ➔ Touch Vibration** to enable or mute tactile haptics across native Android and WebView gestures.
 - **Edge-Swipe Navigation Drawer:** Swipe from the left edge to drag the navigation drawer open 1:1 with your finger and swipe horizontally to close, with velocity-aware settling and automatic exclusion inside horizontal scrollers, code blocks, and terminals.
 - **Drag-to-Dismiss Sheets & Modals:** Pull down smoothly on Settings sheets and overlays (AI Models, Google Accounts, Catalogue, Remote Desktop) with backdrop scrubbing, subtle upward rubber-band damping, and fling-to-dismiss support.
 - **Lightbox Drag & Pinch (`media_zoom`):** Pinch-to-zoom, pan with inertia, double-tap to zoom/reset, or drag vertically at 1x scale to dismiss images and Mermaid diagrams seamlessly.
-- **Inertial Terminal Scroll & Keyboard Tracking:** Flick to glide through long terminal buffers with momentum deceleration, enjoy smooth IME keyboard inset transitions (`WindowInsetsAnimation.Callback` on Android 11+), `>= 44–48dp` touch targets, immediate tactile press feedback, and subtle native Android haptics.
+- **Inertial Terminal Scroll & Keyboard Tracking:** Flick to glide through long terminal buffers with momentum deceleration, enjoy smooth IME keyboard inset transitions (`WindowInsetsAnimation.Callback` on Android 11+), `>= 44–48dp` touch targets, and immediate tactile press feedback.
 
 ## 5. Managing Multiple Google Accounts
 
@@ -136,7 +141,7 @@ agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz
 
 ## Troubleshooting & Upgrades
 
-- **Upgrading without losing data:** Releases `v2.38.3+` install directly over earlier `v2.38.3+` installs while preserving data. If upgrading from `<= v2.38.2` (legacy debug keystore), run `agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz`, uninstall the old app once, install the latest release directly, and run `agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz`.
+- **Upgrading without losing data:** Official Paragrav `v1.0.0+` releases are signed with the production RSA-4096 key and install directly over earlier Paragrav `v1.0.0+` installs while preserving all data. If migrating from an earlier pre-Paragrav build (different package ID / `versionCode` or legacy debug keystore), run `agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz`, uninstall the old app once, install the latest Paragrav APK, and run `agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz`.
 - **`Permission denied` running a script in `/storage/emulated/0/`:** Caused by Android's `noexec` mount flag on shared storage. Run `bash your_script.sh` or `python your_script.py` instead of `./your_script.sh`.
 - **`rish: Server is not running`:** Open the Shizuku app and ensure its service is running and authorized for Paragrav (`com.paragrav`).
 - **Remote Desktop shows offline recovery:** Verify the desktop host is awake and connected to the internet, then tap retry on the recovery overlay.

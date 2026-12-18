@@ -40,7 +40,7 @@ object ManifestVerifier {
                 if (relative.endsWith("manifest.json")) {
                     continue
                 }
-                val expected = if (files.isNull(relative)) null else files.optString(relative, null)
+                val expected = if (files.isNull(relative) || !files.has(relative)) null else files.optString(relative)
                 if (expected.isNullOrEmpty()) {
                     return "missing expected hash for $relative"
                 }

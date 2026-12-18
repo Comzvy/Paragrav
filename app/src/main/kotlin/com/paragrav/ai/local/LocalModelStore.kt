@@ -330,7 +330,8 @@ object LocalModelStore {
         val fmt = resolveFormatForRecord(record)
 
         if (isExternalLinkedRecord(record)) {
-            val extPath = record.optString("externalPath", record.optString("filePath", "")).trim()
+            val extPath = record.optString("externalPath", "").trim()
+                .ifEmpty { record.optString("filePath", "").trim() }
             if (extPath.isEmpty()) return null
             val f = File(extPath)
             return if (f.isFile && f.length() > 0L) f else null
@@ -1096,7 +1097,8 @@ object LocalModelStore {
         val arr = getDownloadedModels(filesDir, totalRamMb)
         for (i in 0 until arr.length()) {
             val m = arr.optJSONObject(i) ?: continue
-            val p = m.optString("externalPath", m.optString("filePath", "")).trim()
+            val p = m.optString("externalPath", "").trim()
+                .ifEmpty { m.optString("filePath", "").trim() }
             if (p.isNotEmpty()) {
                 try {
                     out.add(File(p).canonicalPath)
@@ -1314,7 +1316,8 @@ object LocalModelStore {
 
         val rec = existingRecord
         if (rec != null && isExternalLinkedRecord(rec)) {
-            val extPath = rec.optString("externalPath", rec.optString("filePath", ""))
+            val extPath = rec.optString("externalPath", "").trim()
+                .ifEmpty { rec.optString("filePath", "").trim() }
             return DeleteModelResult(
                 ok = removed,
                 removedFromRegistry = removed,
@@ -1443,6 +1446,7 @@ object LocalModelStore {
         val downloadUrl = HuggingFaceCatalog.buildDownloadUrl(repoId, filename)
 
         DOWNLOAD_EXECUTOR.execute {
+            val targetModelId = modelId
             try {
                 val totalBytes = downloadToFile(
                     downloadUrl,
@@ -1452,28 +1456,28 @@ object LocalModelStore {
                     RedirectValidator { url -> HuggingFaceCatalog.isAllowedDownloadRedirectUrl(url) },
                     object : DownloadListener {
                         override fun onProgress(
-                            ignored: String,
-                            downloaded: Long,
-                            total: Long,
-                            bps: Double
+                            modelId: String,
+                            downloadedBytes: Long,
+                            totalBytes: Long,
+                            bytesPerSec: Double
                         ) {
                             val p = JSONObject()
                             try {
-                                p.put("modelId", modelId)
+                                p.put("modelId", targetModelId)
                                 p.put("repoId", repoId)
                                 p.put("filename", filename)
                                 p.put("format", fmt.id)
-                                p.put("downloadedBytes", downloaded)
-                                p.put("totalBytes", total)
-                                p.put("bytesPerSec", bps)
+                                p.put("downloadedBytes", downloadedBytes)
+                                p.put("totalBytes", totalBytes)
+                                p.put("bytesPerSec", bytesPerSec)
                             } catch (_: Exception) {
                             }
-                            ACTIVE_PROGRESS[modelId] = p
-                            listener?.onProgress(modelId, downloaded, total, bps)
+                            ACTIVE_PROGRESS[targetModelId] = p
+                            listener?.onProgress(targetModelId, downloadedBytes, totalBytes, bytesPerSec)
                         }
 
-                        override fun onComplete(ignored: String, rec: JSONObject) {}
-                        override fun onError(ignored: String, error: String?, cancelled: Boolean) {}
+                        override fun onComplete(modelId: String, modelRecord: JSONObject) {}
+                        override fun onError(modelId: String, error: String?, cancelled: Boolean) {}
                     },
                     fmt
                 )

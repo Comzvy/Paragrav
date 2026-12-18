@@ -34,7 +34,7 @@ class ForegroundNotificationTest {
         theUnsafe.isAccessible = true
         val unsafe = theUnsafe.get(null)
         val alloc = unsafeCls.getMethod("allocateInstance", Class::class.java)
-        return alloc.invoke(unsafe, cls)
+        return alloc.invoke(unsafe, cls)!!
     }
 
     private fun testChannelMigrationAndImportance() {

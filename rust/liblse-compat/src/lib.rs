@@ -746,5 +746,36 @@ mod tests {
                 insn
             );
         }
+
+        // Invalid LSE op_bits=9 with NULL base pointer must be rejected BEFORE dereferencing memory.
+        uc.uc_mcontext.regs[0] = 0;
+        let bad_lse_op = enc_lse_op(2, 1, 9, 0, 2);
+        assert!(!unsafe { emulate_lse(&mut uc, bad_lse_op) });
+
+        // Bit 31 == 1 matches ARMv8.0 LDXP/STXP (e.g. ldxp x2, xzr, [x0]), NOT CASP.
+        let ldxp_rt2_xzr = (1u32 << 31) | (1 << 30) | (0x08 << 24) | (1 << 22) | (1 << 21)
+            | (0x1F << 16) | (0x1F << 10) | (0 << 5) | 2;
+        assert!(!unsafe { emulate_lse(&mut uc, ldxp_rt2_xzr) });
+
+        // Unallocated FCMLA by-element encodings:
+        // - sz=2 with Q=0 (.2s)
+        let bad_fcmla_2s = (0 << 30) | 0x2f00_1000 | (2 << 22) | (2 << 16) | (1 << 5) | 0;
+        assert!(!emulate_fcma(&mut uc, bad_fcmla_2s));
+        // - sz=2 with Q=1, L=1 (bit 21 set)
+        let bad_fcmla_4s_l1 = (1 << 30) | 0x2f00_1000 | (2 << 22) | (1 << 21) | (2 << 16) | (1 << 5) | 0;
+        assert!(!emulate_fcma(&mut uc, bad_fcmla_4s_l1));
+        // - sz=1 with Q=0 (.4h), H=1 (bit 11 set)
+        let bad_fcmla_4h_h1 = (0 << 30) | 0x2f00_1000 | (1 << 22) | (2 << 16) | (1 << 11) | (1 << 5) | 0;
+        assert!(!emulate_fcma(&mut uc, bad_fcmla_4h_h1));
+
+        // Valid FCMLA by-element f16 .4h with index=1 (L=1, H=0) and Rm=v16 (5-bit register)
+        set_vreg_f16(&mut uc, 0, [0.0; 8]);
+        set_vreg_f16(&mut uc, 1, [2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        set_vreg_f16(&mut uc, 16, [0.0, 0.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0]);
+        let fcmla_4h_v16_idx1_0 = (0 << 30) | 0x2f00_1000 | (1 << 22) | (1 << 21) | (16 << 16) | (0 << 13) | (1 << 5) | 0;
+        let fcmla_4h_v16_idx1_90 = (0 << 30) | 0x2f00_1000 | (1 << 22) | (1 << 21) | (16 << 16) | (1 << 13) | (1 << 5) | 0;
+        assert!(emulate_fcma(&mut uc, fcmla_4h_v16_idx1_0));
+        assert!(emulate_fcma(&mut uc, fcmla_4h_v16_idx1_90));
+        assert_eq!(&get_vreg_f16(&mut uc, 0)[0..4], &[-7.0, 22.0, 4.0, 5.0]);
     }
 }

@@ -101,7 +101,13 @@ class ExecHandler(
                 awaitStderr()
                 status = if (exitCode == 0) "SUCCESS" else "FAILED"
             } else {
-                proc.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    proc.destroyForcibly()
+                } else {
+                    proc.destroy()
+                }
+                awaitStdout()
+                awaitStderr()
                 status = "TIMEOUT"
                 stderrBuf.append("\n[Process timed out after ").append(timeoutMs).append("ms]")
             }

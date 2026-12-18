@@ -37,10 +37,19 @@ func scanArMembers(f *os.File) ([]arMemberMeta, error) {
 		return nil, fmt.Errorf("invalid ar magic")
 	}
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := info.Size()
+
 	var members []arMemberMeta
 	off := int64(len(arMagic))
 	hdr := make([]byte, 60)
 	for {
+		if off < 0 || off >= fileSize {
+			break
+		}
 		if _, err := f.Seek(off, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -62,12 +71,19 @@ func scanArMembers(f *os.File) ([]arMemberMeta, error) {
 			return nil, fmt.Errorf("invalid ar member header at offset %d", off)
 		}
 		dataOff := off + 60
+		if dataOff > fileSize || size > fileSize-dataOff {
+			return nil, fmt.Errorf("truncated or out-of-bounds ar member %q at offset %d", name, off)
+		}
 		members = append(members, arMemberMeta{
 			Name:   name,
 			Offset: dataOff,
 			Size:   size,
 		})
-		off = dataOff + size + (size % 2)
+		pad := size % 2
+		if pad > fileSize-dataOff-size {
+			break
+		}
+		off = dataOff + size + pad
 	}
 	return members, nil
 }
@@ -250,7 +266,7 @@ type parsedPrefixPath struct {
 }
 
 func parsePrefixPath(raw string, appID *string) (parsedPrefixPath, bool) {
-	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") {
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || strings.IndexByte(raw, 0) >= 0 {
 		return parsedPrefixPath{}, false
 	}
 	if raw == "." || raw == "./" {
@@ -366,7 +382,7 @@ func ValidateTarStream(tr *tar.Reader, prefix string) error {
 				return fmt.Errorf("rejected symlink colliding with file: %q", rel)
 			}
 			target := hdr.Linkname
-			if target == "" || strings.Contains(target, "\\") {
+			if target == "" || strings.Contains(target, "\\") || strings.IndexByte(target, 0) >= 0 {
 				return fmt.Errorf("rejected invalid symlink target %q", target)
 			}
 			if strings.HasPrefix(target, "/") {
@@ -465,6 +481,9 @@ func ValidateTarStream(tr *tar.Reader, prefix string) error {
 			}
 			regFiles[rel] = struct{}{}
 		} else if hdr.Typeflag == tar.TypeDir {
+			if _, ok := regFiles[rel]; ok {
+				return fmt.Errorf("rejected directory colliding with file: %q", rel)
+			}
 			dirsUsed[rel] = struct{}{}
 		}
 	}
@@ -586,7 +605,7 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			mode := os.FileMode(hdr.Mode & 0o7777)
+			mode := os.FileMode(hdr.Mode & 0o777)
 			if mode == 0 {
 				mode = 0o755
 			}
@@ -599,7 +618,7 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 				break
 			}
 			_ = os.Remove(outPath)
-			mode := os.FileMode(hdr.Mode & 0o7777)
+			mode := os.FileMode(hdr.Mode & 0o777)
 			if mode == 0 {
 				mode = 0o644
 			}

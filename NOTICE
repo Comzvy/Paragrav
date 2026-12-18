@@ -13,19 +13,20 @@ Unless otherwise noted in individual files, the original source code, build
 pipelines, patches, and documentation in this repository are licensed under the
 Apache License, Version 2.0:
 
-  - app/               Paragrav Android native host (Kotlin), stock dark/light
-                       theme parity, native touchscreen gesture & IME motion
-                       helpers, AI gateway, hybrid proxy, Local HF GGUF
-                       supervisor, multi-account OAuth vault, Remote Desktop
-                       relay, Browser CDP, SidecarAuthProxy, CatalogueManager,
-                       and foreground service
+  - app/               Paragrav Android native host (Kotlin), Gemini 2026 UI &
+                       custom theme parity, native touchscreen gesture/haptic &
+                       Keep Screen On helpers, AI gateway, hybrid proxy,
+                       on-device Local AI (LiteRT-LM JNI bridge & llama-server
+                       GGUF supervisor), multi-account OAuth vault, Remote
+                       Desktop relay, Browser CDP, SidecarAuthProxy,
+                       CatalogueManager, and foreground service
   - rust/              Zero-dependency ARMv8.0-A & ELF Rust workspace (agy-common,
                        agy-daemon, agy-fix-paths, agy-notify, agy-upgrade,
                        libagy_native, liblse-compat, agy-patcher, agy-core-kit)
   - go/                Zero-dependency Go platform workspace (agy-byok-proxy,
                        agy-build, agy-pkg, agy-env, agy-bus, agy-runner, agy-test)
-  - web/src/,          Modular web UI patches, 1:1 finger-tracking touch
-    web/jetbox.css     gestures, stock theme CSS, and boot guards
+  - web/src/,          Modular web UI patches, Gemini 2026 & custom theme CSS,
+    web/jetbox.css     1:1 finger-tracking touch gestures, and boot guards
   - env/, modules/     Bionic userland bootstrap packaging, overlay configs,
                        and runtime shims
   - config/, .github/  Build constants and CI/release automation scripts
@@ -139,6 +140,30 @@ in the LICENSES/ directory alongside the repository root LICENSE (Apache-2.0):
       Plugins and skills installed on demand from the in-app Catalogue or
       external repositories remain governed by their respective upstream
       licenses.
+
+  14. On-Demand Google AI Edge LiteRT & LiteRT-LM Runtime (Google LLC)
+      - Artifacts (NOT bundled in this repository or release APKs; optionally
+        downloaded on demand by the user with pinned SHA-256 verification into
+        $HOME/litert_runtime/lib/ via LiteRtLmRuntimeStore):
+        - com.google.ai.edge.litert:litert:2.4.1 (libLiteRt.so)
+        - com.google.ai.edge.litertlm:litertlm-android:0.20.1 (liblitertlm_jni.so)
+        - com.google.ai.edge.litert:litert-gpu:2.4.1 (libLiteRtClGlAccelerator.so)
+        - Optional vendor NPU runtime plugins (v2.4.1):
+          litert-npu-runtime-google-tensor, litert-npu-runtime-qualcomm,
+          litert-npu-runtime-mediatek
+      - Licenses: Open-source LiteRT and LiteRT-LM framework libraries are
+        licensed under the Apache License, Version 2.0 (see LICENSE); optional
+        vendor NPU dispatch/compiler runtime binaries (Google Tensor, Qualcomm
+        Hexagon, MediaTek NeuroPilot) downloaded from Google's Maven repository
+        remain governed by their respective Google and hardware vendor terms.
+      - Note: Paragrav's Kotlin JNI bridge and HTTP/engine host wrappers
+        (LiteRtLmJni.kt, LiteRtLmRuntimeStore.kt, LiteRtLmEngineHost.kt,
+        LiteRtLmHttpServer.kt) are original project code licensed under
+        Apache-2.0.
+      - Upstream Sources:
+        https://github.com/google-ai-edge/LiteRT
+        https://github.com/google-ai-edge/LiteRT-LM
+        https://dl.google.com/dl/android/maven2/com/google/ai/edge/
 
 ===============================================================================
 3. Written Offer for Corresponding Source Code (LGPL / GPL Compliance)

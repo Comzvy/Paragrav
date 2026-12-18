@@ -94,15 +94,23 @@ class CdpLoopbackProxyCore(
             return actualPort
         }
         val loopback = InetAddress.getByName("127.0.0.1")
+        val primary = ServerSocket()
         val ss = try {
-            ServerSocket().apply {
+            primary.apply {
                 reuseAddress = true
                 bind(InetSocketAddress(loopback, preferredPort), 50)
             }
         } catch (_: IOException) {
-            ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(loopback, 0), 50)
+            IoUtil.closeQuietly(primary)
+            val fallback = ServerSocket()
+            try {
+                fallback.apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(loopback, 0), 50)
+                }
+            } catch (e: IOException) {
+                IoUtil.closeQuietly(fallback)
+                throw e
             }
         }
         serverSocket = ss
@@ -518,9 +526,13 @@ class CdpLoopbackProxyCore(
             val headers = LinkedHashMap<String, String>()
             var hasNonEmptyOrigin = false
             var hostHeaderCount = 0
+            var headerLines = 0
             var line: String?
             while (readHeaderLine(inStream).also { line = it } != null && line!!.isNotEmpty()) {
-                val cur = line!!
+                if (++headerLines > 128) {
+                    throw IOException("Too many HTTP headers")
+                }
+                val cur = line
                 val colon = cur.indexOf(':')
                 if (colon > 0) {
                     val k = cur.substring(0, colon).trim()
@@ -559,11 +571,23 @@ class CdpLoopbackProxyCore(
                 return ByteArray(0)
             }
             if (contentLen > 0) {
+                if (contentLen > MAX_BODY_BYTES) {
+                    throw IOException("HTTP payload exceeds limit ($contentLen bytes)")
+                }
                 val buf = ByteArray(contentLen)
                 val read = IoUtil.readFully(inStream, buf)
                 return if (read == contentLen) buf else buf.copyOf(read)
             }
-            return IoUtil.readAllBytes(inStream)
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var n: Int
+            while (inStream.read(buf).also { n = it } != -1) {
+                if (out.size() + n > MAX_BODY_BYTES) {
+                    throw IOException("HTTP payload exceeds limit")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
 
         @Throws(IOException::class)
@@ -636,6 +660,9 @@ class CdpLoopbackProxyCore(
                     break
                 }
                 if (b != '\r'.code) {
+                    if (baos.size() >= 16 * 1024) {
+                        throw IOException("HTTP header line exceeds 16 KiB limit")
+                    }
                     baos.write(b)
                 }
             }

@@ -208,22 +208,22 @@ object LiteRtLmEngineHost {
     }
 
     @JvmStatic
-    fun isEngineLoaded(): Boolean = engineHandle != 0L
+    fun isEngineLoaded(): Boolean = engineHandle != 0L && !engineUnloading
 
     @JvmStatic
-    fun getActiveModelId(): String = if (engineHandle != 0L) activeModelId else ""
+    fun getActiveModelId(): String = if (isEngineLoaded()) activeModelId else ""
 
     @JvmStatic
-    fun getActiveEffectiveBackend(): String = if (engineHandle != 0L) activeEffectiveBackend else ""
+    fun getActiveEffectiveBackend(): String = if (isEngineLoaded()) activeEffectiveBackend else ""
 
     @JvmStatic
-    fun getActiveRequestedBackend(): String = if (engineHandle != 0L) activeRequestedBackend else ""
+    fun getActiveRequestedBackend(): String = if (isEngineLoaded()) activeRequestedBackend else ""
 
     @JvmStatic
-    fun getActiveDeviceLabel(): String = if (engineHandle != 0L) activeDeviceLabel else ""
+    fun getActiveDeviceLabel(): String = if (isEngineLoaded()) activeDeviceLabel else ""
 
     @JvmStatic
-    fun isNpuActive(): Boolean = engineHandle != 0L && activeNpuActive
+    fun isNpuActive(): Boolean = isEngineLoaded() && activeNpuActive
 
     @JvmStatic
     fun getActiveNpuName(): String = activeNpuName
@@ -232,7 +232,7 @@ object LiteRtLmEngineHost {
     fun getLastFallbackReason(): String = activeFallbackReason
 
     @JvmStatic
-    fun getEffectiveContextSize(): Int = if (engineHandle != 0L) activeContextSize else 0
+    fun getEffectiveContextSize(): Int = if (isEngineLoaded()) activeContextSize else 0
 
     @JvmStatic
     fun getActiveFormat(): LocalModelFormat = activeFormat
@@ -577,6 +577,7 @@ object LiteRtLmEngineHost {
                     "Initializing LiteRT-LM model=$modelId backend=${attempt.jniBackendName} " +
                         "maxTokens=$effectiveMaxTokens npuDir=$npuDirArg"
                 )
+                var createdHandle = 0L
                 try {
                     val handle = LiteRtLmJni.nativeCreateEngine(
                         modelPath = launchFile.absolutePath,
@@ -608,6 +609,7 @@ object LiteRtLmEngineHost {
                         failureReasons.add("${attempt.deviceLabel}: returned null handle")
                         continue
                     }
+                    createdHandle = handle
 
                     val fallbackReason = if (failureReasons.isNotEmpty()) {
                         "${normReq.uppercase(Locale.US)} unavailable (${failureReasons.first()}) -> running on ${attempt.deviceLabel}"
@@ -623,22 +625,26 @@ object LiteRtLmEngineHost {
                         ""
                     }
 
-                    engineHandle = handle
-                    engineUnloading = false
-                    activeModelId = modelId
-                    activeModelPath = launchFile.absolutePath
-                    activeFormat = format
-                    activeEffectiveBackend = attempt.logicalBackend
-                    activeRequestedBackend = normReq
-                    activeDeviceLabel = attempt.deviceLabel
-                    activeNpuActive = attempt.isNpu
-                    activeNpuName = if (hw.detected) hw.name else attempt.deviceLabel
-                    activeFallbackReason = fallbackReason
-                    activeContextSize = effectiveMaxTokens
-                    activeSupportsThinking = probedThinking
-                    activeSupportsTools = probedTools
-                    activeThreads = threads
-                    activeReasoningBudget = reasoningBudget
+                    val resolvedNpuName = if (hw.detected) hw.name else attempt.deviceLabel
+                    synchronized(INFERENCE_LOCK) {
+                        activeModelId = modelId
+                        activeModelPath = launchFile.absolutePath
+                        activeFormat = format
+                        activeEffectiveBackend = attempt.logicalBackend
+                        activeRequestedBackend = normReq
+                        activeDeviceLabel = attempt.deviceLabel
+                        activeNpuActive = attempt.isNpu
+                        activeNpuName = resolvedNpuName
+                        activeFallbackReason = fallbackReason
+                        activeContextSize = effectiveMaxTokens
+                        activeSupportsThinking = probedThinking
+                        activeSupportsTools = probedTools
+                        activeThreads = threads
+                        activeReasoningBudget = reasoningBudget
+                        engineUnloading = false
+                        engineHandle = handle
+                        createdHandle = 0L
+                    }
 
                     return LoadResult(
                         ok = true,
@@ -646,13 +652,20 @@ object LiteRtLmEngineHost {
                         requestedBackend = normReq,
                         deviceLabel = attempt.deviceLabel,
                         npuActive = attempt.isNpu,
-                        npuName = activeNpuName,
+                        npuName = resolvedNpuName,
                         fallbackReason = fallbackReason,
                         effectiveContextSize = effectiveMaxTokens,
                         supportsThinking = probedThinking,
                         supportsTools = probedTools
                     )
                 } catch (t: Throwable) {
+                    if (createdHandle != 0L) {
+                        try {
+                            nativeOps.deleteEngine(createdHandle)
+                        } catch (_: Throwable) {
+                        }
+                        createdHandle = 0L
+                    }
                     val msg = t.message?.trim()?.take(180) ?: t.javaClass.simpleName
                     safeLogW("LiteRT-LM ${attempt.jniBackendName} init failed for $modelId: $msg")
                     failureReasons.add("${attempt.deviceLabel}: $msg")
@@ -786,6 +799,9 @@ object LiteRtLmEngineHost {
                             return
                         }
                         listener.onMessageJson(messageJsonString)
+                        if (cancelled.get() || engineUnloading) {
+                            cancelConversationLocked(convHandle)
+                        }
                     }
 
                     override fun onDone() {
@@ -809,6 +825,9 @@ object LiteRtLmEngineHost {
                     maxOutputTokens = maxOutputTokens,
                     thinkingConfig = thinkingConfig
                 )
+                if (cancelled.get() || engineUnloading) {
+                    cancelConversationLocked(convHandle)
+                }
 
                 val finished = try {
                     latch.await(STREAM_TIMEOUT_MIN, TimeUnit.MINUTES)

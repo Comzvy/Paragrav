@@ -160,7 +160,11 @@ pub fn find_function(
             Some(v) => v,
             None => break,
         };
-        let func_off = match read_u32_le(data, entry_pos + 4) {
+        let func_off_pos = match entry_pos.checked_add(4) {
+            Some(p) => p,
+            None => break,
+        };
+        let func_off = match read_u32_le(data, func_off_pos) {
             Some(v) => v as usize,
             None => break,
         };
@@ -168,7 +172,11 @@ pub fn find_function(
             Some(p) => p,
             None => continue,
         };
-        let name_off = match read_i32_le(data, rec_pos + 4) {
+        let name_off_pos = match rec_pos.checked_add(4) {
+            Some(p) => p,
+            None => continue,
+        };
+        let name_off = match read_i32_le(data, name_off_pos) {
             Some(v) => v,
             None => continue,
         };

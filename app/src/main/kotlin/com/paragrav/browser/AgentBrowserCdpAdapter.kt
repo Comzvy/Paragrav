@@ -117,9 +117,13 @@ class AgentBrowserCdpAdapter(
         if (running && existing != null && !existing.isClosed) {
             return port
         }
-        val ss = ServerSocket().apply {
-            reuseAddress = true
-            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 50)
+        val ss = ServerSocket()
+        try {
+            ss.reuseAddress = true
+            ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 50)
+        } catch (e: IOException) {
+            IoUtil.closeQuietly(ss)
+            throw e
         }
         serverSocket = ss
         port = ss.localPort
@@ -525,9 +529,13 @@ class AgentBrowserCdpAdapter(
             val headers = LinkedHashMap<String, String>()
             var hasNonEmptyOrigin = false
             var hostHeaderCount = 0
+            var headerLines = 0
             var line: String?
             while (readHeaderLine(inStream).also { line = it } != null && line!!.isNotEmpty()) {
-                val cur = line!!
+                if (++headerLines > 128) {
+                    throw IOException("Too many HTTP headers")
+                }
+                val cur = line
                 val colon = cur.indexOf(':')
                 if (colon > 0) {
                     val k = cur.substring(0, colon).trim()
@@ -588,6 +596,9 @@ class AgentBrowserCdpAdapter(
                         return ByteArray(0)
                     }
                     if (len > 0) {
+                        if (len > MAX_BODY_BYTES) {
+                            throw IOException("HTTP payload exceeds limit ($len bytes)")
+                        }
                         val buf = ByteArray(len)
                         val read = IoUtil.readFully(inStream, buf)
                         return if (read == len) buf else buf.copyOf(read)
@@ -595,7 +606,16 @@ class AgentBrowserCdpAdapter(
                 } catch (_: NumberFormatException) {
                 }
             }
-            return IoUtil.readAllBytes(inStream)
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var n: Int
+            while (inStream.read(buf).also { n = it } != -1) {
+                if (out.size() + n > MAX_BODY_BYTES) {
+                    throw IOException("HTTP payload exceeds limit")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
 
         private fun getHeaderIgnoreCase(headers: Map<String, String>, key: String): String? {
@@ -616,6 +636,9 @@ class AgentBrowserCdpAdapter(
                     break
                 }
                 if (b != '\r'.code) {
+                    if (baos.size() >= 16 * 1024) {
+                        throw IOException("HTTP header line exceeds 16 KiB limit")
+                    }
                     baos.write(b)
                 }
             }

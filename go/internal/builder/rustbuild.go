@@ -259,7 +259,15 @@ func BuildRust(opts RustBuildOptions) error {
 	}
 	fmt.Printf("  [OK] cargo build finished in %ds\n", int(time.Since(start).Seconds()))
 
-	outDir := filepath.Join(rustDir, "target", RustAndroidTarget, "release")
+	targetBase := filepath.Join(rustDir, "target")
+	if ctd := strings.TrimSpace(envMap["CARGO_TARGET_DIR"]); ctd != "" {
+		if filepath.IsAbs(ctd) {
+			targetBase = ctd
+		} else {
+			targetBase = filepath.Join(rustDir, ctd)
+		}
+	}
+	outDir := filepath.Join(targetBase, RustAndroidTarget, "release")
 	if err := os.MkdirAll(overlayBin, 0o755); err != nil {
 		return err
 	}
@@ -439,7 +447,15 @@ func buildLseCompat(cargoBin, rustDir, projectRoot string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("cargo build liblse-compat failed: %w", err)
 	}
-	src := filepath.Join(rustDir, "target", RustGlibcTarget, "release", "liblse_compat.so")
+	targetBase := filepath.Join(rustDir, "target")
+	if ctd := strings.TrimSpace(envMap["CARGO_TARGET_DIR"]); ctd != "" {
+		if filepath.IsAbs(ctd) {
+			targetBase = ctd
+		} else {
+			targetBase = filepath.Join(rustDir, ctd)
+		}
+	}
+	src := filepath.Join(targetBase, RustGlibcTarget, "release", "liblse_compat.so")
 	dst := filepath.Join(projectRoot, "modules", "core", "glibc", "liblse_compat.so")
 	n, err := copyFileWithMode(src, dst, 0o755)
 	if err != nil {

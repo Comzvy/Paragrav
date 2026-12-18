@@ -23,7 +23,7 @@ Examples of unacceptable behavior include:
 
 Maintainers are responsible for clarifying and enforcing these standards and may remove, edit, or reject comments, commits, issues, or pull requests that violate this Code of Conduct.
 
-Instances of abusive or unacceptable behavior may be reported to the repository maintainer via [GitHub Security Advisories](https://github.com/Comzvy/antigravity-arm64-android/security/advisories/new) or GitHub profile contact channels.
+Instances of abusive or unacceptable behavior may be reported to the repository maintainer via [GitHub Security Advisories](https://github.com/Comzvy/Paragrav/security/advisories/new) or GitHub profile contact channels.
 
 ## Attribution
 

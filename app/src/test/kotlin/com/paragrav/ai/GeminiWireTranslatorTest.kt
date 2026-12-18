@@ -1229,8 +1229,8 @@ class GeminiWireTranslatorTest {
         )
         assertEq(
             "KV prefix stability: identical compacted tools across turns",
-            turn1.optJSONArray("tools").toString(),
-            turn2.optJSONArray("tools").toString()
+            turn1.optJSONArray("tools")?.toString(),
+            turn2.optJSONArray("tools")?.toString()
         )
     }
 

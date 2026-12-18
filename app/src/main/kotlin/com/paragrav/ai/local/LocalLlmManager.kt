@@ -1578,6 +1578,7 @@ object LocalLlmManager {
                         loadedNpuActive = isNpuBackend(loadedBackend)
                         lastFallbackReason = ""
                     }
+                    serverState = "running"
                     lastActivityMs = System.currentTimeMillis()
                     result.put("ok", true)
                     result.put("alreadyRunning", true)
@@ -1590,6 +1591,7 @@ object LocalLlmManager {
 
                 // NEVER kill an alive server while inference requests are in-flight!
                 if (alive && inFlight > 0) {
+                    serverState = "running"
                     result.put("ok", false)
                     result.put("busy", true)
                     result.put("error", "Local LLM server is busy serving an active inference request.")
@@ -2093,7 +2095,7 @@ object LocalLlmManager {
             } catch (_: Throwable) {
             }
         }
-        if (LiteRtLmEngineHost.isEngineLoaded()) {
+        if (http != null || LiteRtLmEngineHost.isEngineLoaded() || loadedEngine == "litert-lm") {
             try {
                 LiteRtLmEngineHost.unloadModel()
             } catch (_: Throwable) {

@@ -815,7 +815,7 @@ object AiModelManager {
             env.remove("GEMINI_API_KEY")
             "Configured No-Login BYOK Setup Gateway at $setupUrl (enabled=$enabled, usableProfiles=${usable.size})"
         } else {
-            val activeSpec = resolveActiveSpec(usable, allSpecs, cfg!!.optString("activeProfileId", ""))
+            val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
             val autoFailover = cfg.optBoolean("autoFailover", true)
             val multiMode = cfg.optBoolean("multiProviderMode", false) ||
                 "multi" == cfg.optString("activeProvider", "")

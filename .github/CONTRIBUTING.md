@@ -1,6 +1,6 @@
 # Contributing to Paragrav for Android (Kotlin · Rust · Go)
 
-Thank you for contributing to **Paragrav for Android** — the lightweight Kotlin, Rust, and Go AI workbench with stock dark/light/system theme parity, custom Paragrav iconography, and 1:1 finger-tracking touchscreen gestures.
+Thank you for contributing to **Paragrav for Android** — the lightweight Kotlin, Rust, and Go AI workbench with Gemini 2026 UI & custom theme parity, Paragrav wing emblem iconography, and 1:1 finger-tracking touchscreen gestures.
 
 ## Scope & Architecture Rules
 
@@ -15,7 +15,7 @@ Before making changes, preserve these core invariants (see [`docs/ARCHITECTURE.m
    - Go (`go/`): `module agy`, `go 1.22`, **0 external dependencies**, Android binaries compiled with `GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 -trimpath -ldflags="-s -w"`.
 4. **Bionic vs. glibc Isolation:** Interactive `$PREFIX` tools link against Android Bionic (or static Go), while `language_server` runs under bundled `ld-linux-aarch64.so.1` + `modules/core/glibc/` + `liblse_compat.so`. Never mix `LD_LIBRARY_PATH` or `LD_PRELOAD` across the two runtimes.
 5. **Loopback Security Boundaries:** All local servers (`45257`, `45260`, `45262`, `45269`, `45270`, `45272`) bind strictly to `127.0.0.1` (except opt-in Mode B LAN server gated by a per-session 64-hex path token), never write secrets to `localStorage`, argv, or unredacted logs.
-6. **Stock Theme & Touch UX Guardrails:** Preserve stock dark/light/system palette parity across native UI and WebView; keep zero `:has()` selectors in hand-written CSS (`web/jetbox.css`, `web/src/patches/**`); keep 1:1 finger-tracking gestures GPU-composited (`translate3d`) and exclude horizontal scrollers/code/terminals from drawer edge-swipes.
+6. **Theme & Touch UX Guardrails:** Preserve Light/Dark/System Gemini 2026 palette parity and `data-agy-custom-theme` passthrough across native UI and WebView; keep zero `:has()` selectors in hand-written CSS (`web/jetbox.css`, `web/src/patches/**`); keep 1:1 finger-tracking gestures GPU-composited (`translate3d`) and exclude horizontal scrollers/code/terminals from drawer edge-swipes.
 7. **Never Commit Secrets or Generated Artifacts:** Do not commit keystores, credentials, `web/generated/`, `build/`, `app/build/`, `dist/`, `rust/target/`, or `go/bin/`.
 
 ## Running Tests Locally
@@ -27,7 +27,7 @@ cargo test --manifest-path rust/Cargo.toml --workspace
 # Go platform unit tests (all 7 packages)
 (cd go && go vet ./... && go test -count=1 ./...)
 
-# Kotlin Android host unit tests (Gradle — all 34+ dual-path suites)
+# Kotlin Android host unit tests (Gradle — all 42 dual-path suites)
 ./gradlew :app:testStandardDebugUnitTest
 
 # Unified verification suite (cert expiry, Rust, Go, Kotlin, WebView, BYOK proxy)

@@ -43,10 +43,8 @@ object DnsCollector {
                         addDns(ipv4, ipv6, cm.getLinkProperties(active))
                     }
                     val allNetworks = cm.allNetworks
-                    if (allNetworks != null) {
-                        for (network in allNetworks) {
-                            addDns(ipv4, ipv6, cm.getLinkProperties(network))
-                        }
+                    for (network in allNetworks) {
+                        addDns(ipv4, ipv6, cm.getLinkProperties(network))
                     }
                 }
             } catch (e: SecurityException) {

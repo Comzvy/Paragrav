@@ -6,13 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/Comzvy/antigravity-arm64-android/security/advisories/new) instead of a public issue.
+        Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/Comzvy/Paragrav/security/advisories/new) instead of a public issue.
   - type: input
     id: app_version
     attributes:
       label: App Version
-      description: "Release tag or APK version (e.g. `v2.41.1` — check Settings -> About or GitHub Releases)."
-      placeholder: "v2.41.1"
+      description: "Release tag or APK version (e.g. `v1.0.0` — check Settings -> About or GitHub Releases)."
+      placeholder: "v1.0.0"
     validations:
       required: true
   - type: input
@@ -31,9 +31,9 @@ body:
         - Without Account (BYOK Only)
         - Google Account (OAuth)
         - Hybrid (Google + BYOK / Hybrid Orchestrator)
-        - Local HF GGUF (llama-server)
+        - Local AI (LiteRT-LM NPU/GPU/CPU & GGUF llama-server)
         - Remote Desktop / Companion Proxy
-        - Stock Theme / Touch Gestures & IME
+        - Gemini 2026 UI / Themes / Touch Gestures & IME
         - Terminal / agy-pkg / Rust & Go CLI
         - Startup / Install / Upgrade
     validations:

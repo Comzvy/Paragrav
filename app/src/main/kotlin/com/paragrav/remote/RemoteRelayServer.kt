@@ -248,12 +248,16 @@ class RemoteRelayServer {
         }
         var last: IOException? = null
         for (port in candidates) {
+            val ss = ServerSocket()
             try {
-                val ss = ServerSocket()
                 ss.reuseAddress = true
                 ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 64)
                 return ss
             } catch (e: IOException) {
+                try {
+                    ss.close()
+                } catch (_: IOException) {
+                }
                 last = e
             }
         }
@@ -283,7 +287,7 @@ class RemoteRelayServer {
             var hasDisallowedOrigin = false
             var line: String?
             while (readAsciiLine(input).also { line = it } != null && line!!.isNotEmpty()) {
-                val cur = line!!
+                val cur = line
                 val colon = cur.indexOf(':')
                 if (colon > 0) {
                     val k = cur.substring(0, colon).trim().lowercase(Locale.US)

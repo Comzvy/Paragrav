@@ -12,6 +12,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.paragrav.bridge.AndroidBridge
 import com.paragrav.ui.MainActivity
 import org.json.JSONObject
 import java.util.Locale
@@ -604,6 +605,7 @@ object VoiceBridge {
             return
         }
         mainHandler().post(Runnable {
+            if (activity.isFinishing || activity.isDestroyed) return@Runnable
             val wv = activity.getWebView() ?: return@Runnable
             try {
                 val ev = JSONObject()
@@ -615,7 +617,8 @@ object VoiceBridge {
                 if (error != null) {
                     ev.put("error", error)
                 }
-                val js = "window.__onAgVoiceEvent && window.__onAgVoiceEvent($ev);"
+                val safeJson = AndroidBridge.escapeJsonForEvaluateJavascript(ev.toString())
+                val js = "window.__onAgVoiceEvent && window.__onAgVoiceEvent($safeJson);"
                 wv.evaluateJavascript(js, null)
             } catch (t: Throwable) {
                 Log.w(TAG, "emitEvent failed: ${t.message}")

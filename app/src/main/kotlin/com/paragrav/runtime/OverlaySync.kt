@@ -51,7 +51,11 @@ object OverlaySync {
         "bin/agy-daemon",
         "bin/agy-fix-paths",
         "bin/agy-notify",
-        "bin/agy-upgrade"
+        "bin/agy-upgrade",
+        "bin/agy-pkg",
+        "bin/agy-env",
+        "bin/agy-bus",
+        "bin/agy-runner"
     )
     private val PENDING_DAEMON_RESTART = AtomicBoolean(false)
 

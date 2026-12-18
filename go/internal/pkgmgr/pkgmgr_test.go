@@ -496,3 +496,44 @@ func TestParseResolvConfNameservers(t *testing.T) {
 		}
 	}
 }
+
+func TestDebArBoundsAndTarDirFileCollision(t *testing.T) {
+	tmp := t.TempDir()
+	// Malformed .deb ar member claiming huge size beyond EOF must fail cleanly without overflow.
+	badDeb := filepath.Join(tmp, "bad.deb")
+	var ar bytes.Buffer
+	ar.WriteString("!<arch>\n")
+	ar.WriteString(fmt.Sprintf("%-16s%-12d%-6d%-6d%-8o%-10d`\n", "data.tar.gz/", 0, 0, 0, 0o100644, 9999999999))
+	if err := os.WriteFile(badDeb, ar.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ArMembers(badDeb); err == nil {
+		t.Fatalf("expected truncated/out-of-bounds ar member to be rejected")
+	}
+
+	// Directory colliding with prior regular file must be rejected by ValidateTarStream.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	hdrFile := &tar.Header{
+		Name:     "./data/data/com.termux/files/usr/bin/foo",
+		Mode:     0o755,
+		Size:     2,
+		Typeflag: tar.TypeReg,
+	}
+	if err := tw.WriteHeader(hdrFile); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write([]byte("hi"))
+	hdrDir := &tar.Header{
+		Name:     "./data/data/com.termux/files/usr/bin/foo/",
+		Mode:     0o755,
+		Typeflag: tar.TypeDir,
+	}
+	if err := tw.WriteHeader(hdrDir); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	if err := ValidateTarStream(tar.NewReader(&tarBuf), "/data/user/0/com.paragrav/files/usr"); err == nil {
+		t.Fatalf("expected directory colliding with prior regular file to be rejected")
+	}
+}

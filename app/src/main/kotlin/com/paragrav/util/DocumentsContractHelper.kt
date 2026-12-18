@@ -83,7 +83,7 @@ object DocumentsContractHelper {
             val idxStorage = decoded.indexOf("/storage/")
             if (idxStorage >= 0) {
                 val cand = decoded.substring(idxStorage)
-                if (File(cand).isFile) {
+                if (!hasTraversalSegment(cand) && File(cand).isFile) {
                     return cand
                 }
             }
@@ -192,9 +192,11 @@ object DocumentsContractHelper {
                 val docsDir = File(baseStorage, "Documents")
                 return if (subPath.isEmpty()) docsDir.absolutePath else File(docsDir, subPath).absolutePath
             }
-            val external = File("/storage/$volume/$subPath")
-            if (external.exists()) {
-                return external.absolutePath
+            if (!volume.contains('/')) {
+                val external = File("/storage/$volume/$subPath")
+                if (external.exists()) {
+                    return external.absolutePath
+                }
             }
             return if (subPath.isEmpty()) baseStorage else File(baseStorage, subPath).absolutePath
         }

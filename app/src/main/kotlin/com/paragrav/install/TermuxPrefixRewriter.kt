@@ -33,7 +33,10 @@ object TermuxPrefixRewriter {
             rewritten += rewriteIn(File(root, dir), targetPrefix, magicBuf)
         }
         if (rewritten > 0) {
-            Log.i(TAG, "rewrote termux paths in $rewritten file(s) -> $targetPrefix")
+            try {
+                Log.i(TAG, "rewrote termux paths in $rewritten file(s) -> $targetPrefix")
+            } catch (_: Throwable) {
+            }
         }
     }
 

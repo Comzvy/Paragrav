@@ -259,7 +259,7 @@ class RemoteProtocolTest {
                         br.readLine() // request line
                         var line: String?
                         while (br.readLine().also { line = it } != null && line!!.isNotEmpty()) {
-                            val cur = line!!
+                            val cur = line
                             val c = cur.indexOf(':')
                             if (c > 0) {
                                 hdrs[cur.substring(0, c).trim().lowercase(Locale.US)] =
@@ -483,17 +483,10 @@ class RemoteProtocolTest {
                                 }
                             }
                             val out = s.getOutputStream()
-                            val code: Int
-                            val body: String
-                            if (req.contains("rt-revoked")) {
-                                code = 400
-                                body = "{\"error\":\"invalid_grant\"}"
-                            } else if (req.contains("111111111111-")) {
-                                code = 401
-                                body = "{\"error\":\"invalid_client\"}"
-                            } else {
-                                code = 200
-                                body = "{\"access_token\":\"ya29.fresh\",\"expires_in\":3600}"
+                            val (code, body) = when {
+                                req.contains("rt-revoked") -> 400 to "{\"error\":\"invalid_grant\"}"
+                                req.contains("111111111111-") -> 401 to "{\"error\":\"invalid_client\"}"
+                                else -> 200 to "{\"access_token\":\"ya29.fresh\",\"expires_in\":3600}"
                             }
                             val resp = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: " +
                                 "${body.length}\r\nConnection: close\r\n\r\n$body"
@@ -512,7 +505,7 @@ class RemoteProtocolTest {
                 assertTrue("refresh result non-null", res != null && res.token != null)
                 assertEq("fresh access token", "ya29.fresh", res!!.token!!.accessToken)
                 assertEq("winning client id", pairs[1].clientId, res.winningPair!!.clientId)
-                assertTrue("expiry in future", res.token!!.expiryMs > before + 3500_000L)
+                assertTrue("expiry in future", res.token.expiryMs > before + 3500_000L)
 
                 var threwAuthReq = false
                 try {

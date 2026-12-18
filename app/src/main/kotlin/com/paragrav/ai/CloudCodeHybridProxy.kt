@@ -205,10 +205,10 @@ object CloudCodeHybridProxy {
     )
 
     private class CachedAccountAuth {
-        var accessToken: String = ""
-        var expiryMs: Long = 0L
-        var projectId: String = ""
-        var projectFetchedAtMs: Long = 0L
+        @Volatile var accessToken: String = ""
+        @Volatile var expiryMs: Long = 0L
+        @Volatile var projectId: String = ""
+        @Volatile var projectFetchedAtMs: Long = 0L
     }
 
     /** Outcome of a runtime `SetCloudCodeURL` routing transition / cache invalidation. */
@@ -3089,7 +3089,9 @@ object CloudCodeHybridProxy {
             try {
                 val out = RemoteAuthClient.refreshTokenFromStoreJson(app, acct.tokenJson, forceRefresh)
                 if (out.accessToken.isNotEmpty()) {
-                    val entry = cached ?: CachedAccountAuth().also { ACCOUNT_CACHE[acct.id] = it }
+                    val entry = cached
+                        ?: ACCOUNT_CACHE[acct.id]
+                        ?: CachedAccountAuth().let { ACCOUNT_CACHE.putIfAbsent(acct.id, it) ?: it }
                     entry.accessToken = out.accessToken
                     entry.expiryMs = out.expiryMs
                     if (out.updatedTokenJson.isNotEmpty() && out.updatedTokenJson != acct.tokenJson) {

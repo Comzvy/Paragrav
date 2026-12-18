@@ -4652,6 +4652,10 @@ export function createHybridProxyServer(options = {}) {
       return;
     }
 
+    if (bodyless) {
+      upstreamRes.on('error', () => {});
+      upstreamRes.resume();
+    }
     const respBuf = bodyless ? Buffer.alloc(0) : await readStreamToBuffer(upstreamRes, maxRequestBodyBytes);
     const respHeaders = {
       'Content-Type': ct,

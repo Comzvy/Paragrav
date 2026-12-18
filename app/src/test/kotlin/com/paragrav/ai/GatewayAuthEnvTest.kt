@@ -377,7 +377,7 @@ class GatewayAuthEnvTest {
         assertEq("genai inputTokenLimit", 1048576L, genAiPro.optLong("inputTokenLimit", 0L))
         assertEq("genai outputTokenLimit capped", 32768L, genAiPro.optLong("outputTokenLimit", 0L))
         assertEq("genai excludes disabled model", null, findGenAiModelByName(genAiModels, "models/gemini-disabled"))
-        assertTrue("genai supports generateContent", genAiPro.optJSONArray("supportedGenerationMethods").toString().contains("generateContent"))
+        assertTrue("genai supports generateContent", genAiPro.optJSONArray("supportedGenerationMethods")?.toString().orEmpty().contains("generateContent"))
         assertTrue(
             "genai list advertises byok orchestrator",
             findGenAiModelByName(genAiModels, "models/${AiModelManager.BYOK_ORCHESTRATOR_MODEL_ID}") != null

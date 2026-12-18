@@ -444,7 +444,7 @@ func RunSuite(opts Options, stdout, stderr io.Writer) Summary {
 	// Gate 8: Live E2E Core Runner (only when explicitly requested or on ARM64 Android)
 	if shouldRun("e2e") && !opts.SkipE2E {
 		_, linkerErr := os.Stat("/system/bin/linker64")
-		isAndroidARM64 := runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && linkerErr == nil
+		isAndroidARM64 := (runtime.GOOS == "linux" || runtime.GOOS == "android") && runtime.GOARCH == "arm64" && linkerErr == nil
 		if opts.RunE2E || isAndroidARM64 {
 			if err := runner.RunE2E("", 45259, root, stdout, stderr); err != nil {
 				record("live-e2e", "FAIL", err.Error())

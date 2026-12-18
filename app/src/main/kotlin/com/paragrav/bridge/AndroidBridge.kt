@@ -390,7 +390,7 @@ class AndroidBridge {
             }
             dispatchWebJs(
                 "window.__onAgAiProfileTestResult && window.__onAgAiProfileTestResult(" +
-                    JSONObject.quote(requestId ?: "") + ", " + safeJson + ");",
+                    escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: "")) + ", " + safeJson + ");",
             )
         }
     }
@@ -777,7 +777,9 @@ class AndroidBridge {
 
     private fun dispatchWebJs(script: String) {
         val act = currentActivity() ?: return
+        if (act.isFinishing || act.isDestroyed) return
         act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
             val wv = act.getWebView() ?: return@runOnUiThread
             try {
                 wv.evaluateJavascript(script, null)
@@ -1501,7 +1503,12 @@ class AndroidBridge {
     fun saveBlob(token: String?, base64Data: String?, filename: String?, mimeType: String?) {
         if (!matchesNativeBridgeToken(token)) return
         val act = currentActivity() ?: return
-        FileDownloader.handleBlobData(act, base64Data, filename, mimeType)
+        if (act.isFinishing || act.isDestroyed) return
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                FileDownloader.handleBlobData(act, base64Data, filename, mimeType)
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

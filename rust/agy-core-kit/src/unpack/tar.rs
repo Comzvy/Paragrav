@@ -100,15 +100,15 @@ fn parse_octal_or_base256(field: &[u8]) -> io::Result<u64> {
     if field.is_empty() {
         return Ok(0);
     }
-    // GNU base-256 positive integer extension (high bit set in first byte).
+    // GNU base-256 integer extension (high bit set in first byte; bit 6 is sign).
     if (field[0] & 0x80) != 0 {
-        if field[0] == 0xff {
+        if (field[0] & 0x40) != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "negative GNU base-256 field in tar header",
             ));
         }
-        let mut val = (field[0] & 0x7f) as u64;
+        let mut val = (field[0] & 0x3f) as u64;
         for &b in &field[1..] {
             if val > (u64::MAX >> 8) {
                 return Err(io::Error::new(
@@ -620,5 +620,17 @@ mod tests {
 
         let mut reader = TarReader::new(tar_bytes.as_slice());
         assert!(reader.next_entry().is_err());
+    }
+
+    #[test]
+    fn rejects_negative_gnu_base256_sign_bit() {
+        let mut neg_c0 = [0u8; 12];
+        neg_c0[0] = 0xc0; // bit 7 = base-256, bit 6 = negative sign
+        assert!(parse_octal_or_base256(&neg_c0).is_err());
+
+        let mut ok_pos = [0u8; 12];
+        ok_pos[0] = 0x80;
+        ok_pos[11] = 42;
+        assert_eq!(parse_octal_or_base256(&ok_pos).unwrap(), 42);
     }
 }

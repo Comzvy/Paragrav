@@ -1150,12 +1150,12 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		logger = defaultLogger{}
 	}
 
+	baseDialer := &net.Dialer{
+		Timeout:   connectTimeout,
+		KeepAlive: 30 * time.Second,
+	}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   connectTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
@@ -1182,10 +1182,80 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 			slotMap: SanitizeSlotMapInt(opts.InitialSlotMap),
 		},
 		transport:      transport,
-		httpClient:     &http.Client{Transport: transport},
 		boundPort:      opts.Port,
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
+	}
+
+	// Guard resolved IPs against DNS-rebinding SSRF (IMDS/link-local/self-proxy loopback port)
+	// while still permitting legitimate local LLM servers (Ollama/vLLM) on other ports.
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
+		}
+		selfPort := s.BoundPort()
+		if _, err := ValidateUpstreamURL("http://"+net.JoinHostPort(h, p), selfPort); err != nil {
+			return nil, err
+		}
+		if ip := net.ParseIP(h); ip != nil {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %q", h)
+		}
+		var firstErr error
+		for _, ipAddr := range ips {
+			ipStr := ipAddr.IP.String()
+			if v4 := ipAddr.IP.To4(); v4 != nil {
+				ipStr = v4.String()
+			}
+			if _, vErr := ValidateUpstreamURL("http://"+net.JoinHostPort(ipStr, p), selfPort); vErr != nil {
+				return nil, fmt.Errorf("resolved address %s for %q blocked: %w", ipStr, h, vErr)
+			}
+			dialHost := ipStr
+			if ipAddr.Zone != "" {
+				dialHost = ipStr + "%" + ipAddr.Zone
+			}
+			conn, dErr := baseDialer.DialContext(ctx, network, net.JoinHostPort(dialHost, p))
+			if dErr == nil {
+				return conn, nil
+			}
+			if firstErr == nil {
+				firstErr = dErr
+			}
+		}
+		return nil, firstErr
+	}
+
+	// Enforce SSRF validation on every HTTP redirect hop and strip credentials on cross-origin redirects.
+	s.httpClient = &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if _, err := ValidateUpstreamURL(req.URL.String(), s.BoundPort()); err != nil {
+				return fmt.Errorf("redirect blocked: %w", err)
+			}
+			if len(via) > 0 {
+				prev := via[len(via)-1]
+				if !strings.EqualFold(prev.URL.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.URL.Host, req.URL.Host) {
+					for k := range req.Header {
+						kl := strings.ToLower(k)
+						if kl == "authorization" || kl == "proxy-authorization" || kl == "cookie" ||
+							kl == "x-api-key" || kl == "x-goog-api-key" || secretHeaderNameRe.MatchString(k) {
+							req.Header.Del(k)
+						}
+					}
+				}
+			}
+			return nil
+		},
 	}
 
 	s.httpServer = &http.Server{

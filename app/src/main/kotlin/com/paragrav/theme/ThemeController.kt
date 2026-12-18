@@ -8,7 +8,9 @@ import com.paragrav.util.MainThreadPost
 class ThemeController(context: Context) {
 
     private val appContext: Context = context.applicationContext ?: context
+    @Volatile
     private var currentContext: Context? = context
+    @Volatile
     private var mode: Int = ThemePrefs.load(appContext)
 
     fun updateContext(context: Context?) {
@@ -45,8 +47,12 @@ class ThemeController(context: Context) {
         val dark = isDark()
         LauncherIconSwitcher.scheduleSwitch(dark)
         val activity = currentContext as? Activity
-        if (activity != null) {
-            MainThreadPost.post { ActivityPainter.apply(activity, dark) }
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            MainThreadPost.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    ActivityPainter.apply(activity, dark)
+                }
+            }
         }
         return true
     }
@@ -87,8 +93,12 @@ class ThemeController(context: Context) {
         }
         LauncherIconSwitcher.scheduleSwitch(dark)
         val activity = currentContext as? Activity
-        if (activity != null) {
-            MainThreadPost.post { ActivityPainter.apply(activity, dark) }
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            MainThreadPost.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    ActivityPainter.apply(activity, dark)
+                }
+            }
         }
     }
 

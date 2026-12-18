@@ -106,14 +106,20 @@ func (b *EventBroker) Publish(env *Envelope, timeoutOverride time.Duration) ([]s
 	}
 	destinations := b.Router.GetDestinations(env.Event)
 	for _, dest := range destinations {
-		// External script in OutputsDir takes priority when present.
-		if b.OutputsDir != "" {
-			scriptPath := filepath.Join(b.OutputsDir, dest)
-			if info, err := os.Stat(scriptPath); err == nil && !info.IsDir() {
-				if b.dispatchScript(scriptPath, dest, rawJSON, effTimeout) {
-					dispatched = append(dispatched, dest)
+		// External script in OutputsDir takes priority when present (strictly confined inside OutputsDir).
+		if b.OutputsDir != "" && !strings.ContainsRune(dest, 0) {
+			if absOut, aErr := filepath.Abs(b.OutputsDir); aErr == nil {
+				scriptPath := filepath.Join(absOut, dest)
+				if absScript, sErr := filepath.Abs(scriptPath); sErr == nil {
+					if rel, rErr := filepath.Rel(absOut, absScript); rErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+						if info, err := os.Stat(absScript); err == nil && !info.IsDir() {
+							if b.dispatchScript(absScript, dest, rawJSON, effTimeout) {
+								dispatched = append(dispatched, dest)
+							}
+							continue
+						}
+					}
 				}
-				continue
 			}
 		}
 

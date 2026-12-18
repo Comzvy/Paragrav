@@ -30,13 +30,11 @@ object GoogleAccountManager {
 
     private const val TAG = "GoogleAccountManager"
     private const val VAULT_FILE_NAME = "agy-google-accounts.json"
-    private const val EXHAUSTED_TOAST_THROTTLE_MS = 30_000L
 
     private val LOCK = Any()
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val asyncSyncInFlight = AtomicBoolean(false)
     private var cachedState: GoogleAccountPool.PoolState? = null
-    private var lastExhaustedToastMs: Long = 0L
 
     @JvmStatic
     fun vaultFile(context: Context?): File? {

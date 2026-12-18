@@ -313,6 +313,21 @@ class LiteRtLocalAiTest {
             assertTrue("tampered SO SHA-256 rejected", threwHash)
             assertFalse("no corrupted SO left on disk", File(tamperedDir, LiteRtLmRuntimeStore.LIB_LITERT).exists())
 
+            // Blank/missing SHA-256 MUST fail closed and never silently bypass verification
+            val blankShaSpec = LiteRtLmRuntimeStore.SoSpec(
+                zipEntryPath = "jni/arm64-v8a/${LiteRtLmRuntimeStore.LIB_LITERT}",
+                outputName = LiteRtLmRuntimeStore.LIB_LITERT,
+                sha256 = ""
+            )
+            var threwBlankSha = false
+            try {
+                LiteRtLmRuntimeStore.extractSoEntriesFromAar(aarFile, tamperedDir, listOf(blankShaSpec))
+            } catch (_: IOException) {
+                threwBlankSha = true
+            }
+            assertTrue("blank SO SHA-256 fails closed", threwBlankSha)
+            assertFalse("no unverified SO left on disk", File(tamperedDir, LiteRtLmRuntimeStore.LIB_LITERT).exists())
+
             // Vendor NPU dispatch detection
             writeBytes(File(libDir, LiteRtLmRuntimeStore.LIB_NPU_GOOGLE_DISPATCH), byteArrayOf(1, 2, 3, 4))
             writeBytes(File(libDir, LiteRtLmRuntimeStore.LIB_NPU_QUALCOMM_DISPATCH), byteArrayOf(1, 2, 3, 4))

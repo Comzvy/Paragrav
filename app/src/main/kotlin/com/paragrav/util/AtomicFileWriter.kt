@@ -5,6 +5,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Arrays
+import java.util.UUID
 
 /** Writes files atomically (sibling temp file + rename) so readers see all or nothing. */
 object AtomicFileWriter {
@@ -37,10 +38,10 @@ object AtomicFileWriter {
     @JvmStatic
     fun writeText(target: File, content: String) {
         val dir = target.parentFile
-        if (dir != null && !dir.exists() && !dir.mkdirs()) {
+        if (dir != null && !dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             return
         }
-        val tmp = File(dir, "${target.name}.tmp")
+        val tmp = File(dir, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(content.toByteArray(StandardCharsets.UTF_8))

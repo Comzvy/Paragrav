@@ -248,10 +248,13 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
     // Pattern 1: Atomic memory operations (LDADD, LDCLR, LDEOR, LDSET, SWP, LDSMAX, LDSMIN, LDUMAX, LDUMIN)
     // Bits 29..24 = 111000 (0x38), Bit 21 = 1, Bits 11..10 = 00
     if ((insn >> 24) & 0x3F) == 0x38 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 3) == 0 {
+        let op_bits = (insn >> 12) & 0xF;
+        if op_bits > 8 {
+            return false;
+        }
         let rs = (insn >> 16) & 0x1F;
         let rn = (insn >> 5) & 0x1F;
         let rt = insn & 0x1F;
-        let op_bits = (insn >> 12) & 0xF;
 
         let addr = get_reg(uc, rn, true) as usize;
         let s_val = get_reg(uc, rs, false);
@@ -300,8 +303,10 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
     }
 
     // Pattern 3: Compare and Swap Pair (CASP, CASPA, CASPL, CASPAL)
+    // Bit 31 = 0 (distinguishes CASP from ARMv8.0 LDXP/STXP where bit 31 = 1),
     // Bits 29..24 = 001000 (0x08), Bit 23 = 0, Bit 21 = 1, Bits 14..10 = 11111 (0x1F)
-    if ((insn >> 24) & 0x3F) == 0x08
+    if (insn >> 31) == 0
+        && ((insn >> 24) & 0x3F) == 0x08
         && ((insn >> 23) & 1) == 0
         && ((insn >> 21) & 1) == 1
         && ((insn >> 10) & 0x1F) == 0x1F
@@ -788,8 +793,19 @@ pub fn emulate_fcma(uc: &mut UContext, insn: u32) -> bool {
     if sz == 3 && q == 0 {
         return false;
     }
-    if is_fcmla_elem && sz == 3 {
-        return false;
+    if is_fcmla_elem {
+        if sz == 3 {
+            return false;
+        }
+        // ARMv8.3-A FCMLA (by element):
+        // - sz == 2 (f32): only 4S (Q == 1) with L (bit 21) == 0 is allocated.
+        // - sz == 1 (f16): for 4H (Q == 0), H (bit 11) must be 0 (lane index 0..1).
+        if sz == 2 && (q == 0 || ((insn >> 21) & 1) != 0) {
+            return false;
+        }
+        if sz == 1 && q == 0 && ((insn >> 11) & 1) != 0 {
+            return false;
+        }
     }
 
     let fpsimd = match get_fpsimd_ctx(uc) {

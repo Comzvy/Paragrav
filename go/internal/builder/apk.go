@@ -86,12 +86,31 @@ func DiscoverHostEnv() {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	for _, base := range []string{"/data/user/0/com.paragrav.dev/files", "/data/user/0/com.paragrav/files"} {
-		if info, err := os.Stat(base); err == nil && info.IsDir() {
-			usrBin := filepath.Join(base, "usr", "bin")
-			if st, err := os.Stat(usrBin); err == nil && st.IsDir() {
-				curPath := os.Getenv("PATH")
-				if !strings.Contains(curPath, usrBin) {
+	var binCandidates []string
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		binCandidates = append(binCandidates, filepath.Join(prefix, "bin"))
+	}
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		binCandidates = append(binCandidates, filepath.Join(home, "usr", "bin"))
+	}
+	binCandidates = append(binCandidates,
+		"/data/user/0/com.paragrav.dev/files/usr/bin",
+		"/data/user/0/com.paragrav/files/usr/bin",
+	)
+	for _, usrBin := range binCandidates {
+		if st, err := os.Stat(usrBin); err == nil && st.IsDir() {
+			curPath := os.Getenv("PATH")
+			present := false
+			for _, seg := range filepath.SplitList(curPath) {
+				if filepath.Clean(seg) == filepath.Clean(usrBin) {
+					present = true
+					break
+				}
+			}
+			if !present {
+				if curPath == "" {
+					_ = os.Setenv("PATH", usrBin)
+				} else {
 					_ = os.Setenv("PATH", usrBin+string(os.PathListSeparator)+curPath)
 				}
 			}

@@ -445,6 +445,9 @@ object LiteRtLmRuntimeStore {
         if (!outDir.exists() && !outDir.mkdirs()) {
             throw IOException("Cannot create output lib dir: ${outDir.absolutePath}")
         }
+        val outDirCanon = outDir.canonicalFile
+        val outDirCanonPrefix = outDirCanon.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        val maxSoEntryBytes = 256L * 1024L * 1024L
         val byPath = HashMap<String, SoSpec>(expectedEntries.size * 2)
         for (spec in expectedEntries) {
             byPath[spec.zipEntryPath] = spec
@@ -455,7 +458,7 @@ object LiteRtLmRuntimeStore {
             while (true) {
                 val entry = zis.nextEntry ?: break
                 val entryName = entry.name ?: continue
-                if (entry.isDirectory || entryName.contains("..") || entryName.startsWith("/")) {
+                if (entry.isDirectory || entryName.contains("..") || entryName.contains("\\") || entryName.startsWith("/")) {
                     zis.closeEntry()
                     continue
                 }
@@ -465,30 +468,43 @@ object LiteRtLmRuntimeStore {
                     continue
                 }
                 val safeName = spec.outputName
-                if (safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
+                if (safeName.isEmpty() || safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
                     throw IOException("Unsafe library output name: $safeName")
                 }
-                val tmpOut = File(outDir, "$safeName.tmp.${System.nanoTime()}")
+                val expectedSha = spec.sha256.trim()
+                if (expectedSha.length != 64) {
+                    throw IOException("Missing or invalid pinned SHA-256 for $safeName")
+                }
+                val target = File(outDirCanon, safeName)
+                val targetCanon = target.canonicalFile
+                if (!targetCanon.path.startsWith(outDirCanonPrefix)) {
+                    throw IOException("Blocked zip-slip library target path: $safeName")
+                }
+                val tmpOut = File(outDirCanon, "$safeName.tmp.${System.nanoTime()}")
                 val digest = MessageDigest.getInstance("SHA-256")
                 try {
+                    var totalBytes = 0L
                     FileOutputStream(tmpOut).use { fos ->
                         while (true) {
                             val n = zis.read(buf)
                             if (n == -1) break
+                            totalBytes += n
+                            if (totalBytes > maxSoEntryBytes) {
+                                throw IOException("Extracted library $safeName exceeds size limit ($maxSoEntryBytes bytes)")
+                            }
                             fos.write(buf, 0, n)
                             digest.update(buf, 0, n)
                         }
                         fos.flush()
                     }
                     val actualHash = bytesToHex(digest.digest())
-                    if (spec.sha256.isNotEmpty() && !actualHash.equals(spec.sha256, ignoreCase = true)) {
+                    if (!actualHash.equals(expectedSha, ignoreCase = true)) {
                         tmpOut.delete()
                         throw IOException(
-                            "SHA-256 mismatch for $safeName: expected ${spec.sha256.take(12)}, got ${actualHash.take(12)}"
+                            "SHA-256 mismatch for $safeName: expected ${expectedSha.take(12)}, got ${actualHash.take(12)}"
                         )
                     }
                     applyMode0755(tmpOut)
-                    val target = File(outDir, safeName)
                     if (target.exists()) {
                         target.delete()
                     }

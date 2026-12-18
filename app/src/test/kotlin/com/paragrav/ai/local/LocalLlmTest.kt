@@ -499,10 +499,10 @@ class LocalLlmTest {
         assertEquals("spec enabledModelIds[0]", "unsloth-qwen3-4b", spec.enabledModelIds[0])
         assertTrue("spec thinkingModelIds contains model", spec.thinkingModelIds.contains("unsloth-qwen3-4b"))
         assertTrue("spec rawJson retains managedLocalLlm", spec.rawJson!!.optBoolean("managedLocalLlm", false))
-        assertTrue("spec rawJson retains compactLocalPrompt", spec.rawJson!!.optBoolean("compactLocalPrompt", false))
-        assertEquals("spec rawJson retains maxLocalTools", 18, spec.rawJson!!.optInt("maxLocalTools", -1))
+        assertTrue("spec rawJson retains compactLocalPrompt", spec.rawJson.optBoolean("compactLocalPrompt", false))
+        assertEquals("spec rawJson retains maxLocalTools", 18, spec.rawJson.optInt("maxLocalTools", -1))
 
-        val m0 = spec.rawJson!!.getJSONArray("models").getJSONObject(0)
+        val m0 = spec.rawJson.getJSONArray("models").getJSONObject(0)
         assertEquals("catalog modelId present", "unsloth-qwen3-4b", m0.optString("modelId", ""))
         assertEquals("catalog displayName present", "Qwen3 4B", m0.optString("displayName", ""))
         assertTrue("catalog model enabled", m0.optBoolean("enabled", false))

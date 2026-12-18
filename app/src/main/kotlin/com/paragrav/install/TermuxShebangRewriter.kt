@@ -28,7 +28,21 @@ object TermuxShebangRewriter {
             rewritten += rewriteIn(File(root, dir), targetPrefix, headBuf)
         }
         if (rewritten > 0) {
-            Log.i(TAG, "rewrote $rewritten termux shebang(s) -> $targetPrefix")
+            logInfo("rewrote $rewritten termux shebang(s) -> $targetPrefix")
+        }
+    }
+
+    private fun logInfo(msg: String) {
+        try {
+            Log.i(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun logWarn(msg: String) {
+        try {
+            Log.w(TAG, msg)
+        } catch (_: Throwable) {
         }
     }
 
@@ -88,7 +102,7 @@ object TermuxShebangRewriter {
                 IoUtil.readAllBytes(input)
             }
         } catch (e: IOException) {
-            Log.w(TAG, "cannot read $file: $e")
+            logWarn("cannot read $file: $e")
             return false
         }
         val content = String(full, StandardCharsets.ISO_8859_1)
@@ -111,7 +125,7 @@ object TermuxShebangRewriter {
             }
             true
         } catch (e: IOException) {
-            Log.w(TAG, "cannot rewrite shebang $file: $e")
+            logWarn("cannot rewrite shebang $file: $e")
             false
         }
     }

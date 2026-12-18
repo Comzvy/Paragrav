@@ -1,28 +1,23 @@
 # Paragrav for Android — Polyglot Architecture & Contracts
 
-This document is the authoritative architectural contract for **Paragrav** (`c:\Project\Paragrav`, `v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and stock dark/light/system theme parity, custom Paragrav iconography, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen ergonomics.
+This document is the authoritative architectural contract for **Paragrav** (`com.paragrav`, `v1.0.0` / `versionCode 1`, upstream `language_server` `v2.41.1`), engineered in **Kotlin, Rust, and Go** with 100% behavioral, wire, port, security, and Gemini 2026 UI / custom theme parity, Paragrav 3D-faceted wing emblem iconography, dedicated loopback ports (`45257..45272`), on-device LiteRT-LM NPU/GPU/CPU + GGUF Local AI, and 1:1 finger-tracking touchscreen ergonomics.
 
 ---
 
-## 1. Local Host Toolchain Report (Windows + WSL)
+## 1. Toolchain & Build Verification Matrix
 
-Audited on this workspace host so every contributor and verifier knows what can run locally versus in CI / target Linux build hosts:
+Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.04` in [`.github/workflows/build-and-release.yml`](../.github/workflows/build-and-release.yml)) and local Linux, macOS, Windows, or on-device ARM64 development hosts:
 
-| Tool / Runtime | Status on Local Windows Host | Version / Path | Local Usage |
-| :--- | :--- | :--- | :--- |
-| `python` / `python3` | **Available** | `C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe` | Verification scripts, static inspection |
-| `node` / `npm` | **Available** | `C:\Program Files\nodejs\node.exe` | `node --check` on WebView JS bundles & `byok-proxy.mjs` smoke tests |
-| `git` | **Available** | `C:\Program Files\Git\cmd\git.exe` | VCS operations |
-| `winget` | **Available** | `C:\Users\Administrator\AppData\Local\Microsoft\WindowsApps\winget.exe` | Package manager (not invoked automatically) |
-| `wsl` | **Not installed** | `wsl -l -v` reports WSL is not installed | Cannot run Linux builds locally via WSL |
-| `java` / `javac` / `kotlinc` / `gradle` | **Not installed** | Not found in PATH or standard Program Files / AppData locations | Kotlin compile/unit tests run in CI or once JDK 17 + Kotlin/Gradle are provisioned |
-| `rustc` / `cargo` | **Not installed** | Not found in PATH or `%USERPROFILE%\.cargo\bin` | Rust `cargo test` & `aarch64-linux-android` cross-build run in CI or once Rust + NDK r26d are provisioned |
-| `go` | **Not installed** | Not found in PATH or `C:\Go` / `C:\Program Files\Go` | `go test ./...` & `agy-build` run in CI or once Go 1.22+ is provisioned |
-| Android SDK / NDK (`adb`, `aapt2`, `d8`, `apksigner`, `ndk-build`) | **Not installed** | `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `NDK_HOME` empty | Static jars `tools/android.jar` (API 34), `tools/r8.jar` (8.2.42), and `tools/debug.keystore` are pre-copied in `tools/` |
+| Layer / Component | Required Toolchain | CI & Contributor Verification Command |
+| :--- | :--- | :--- |
+| **Rust Engine (9 crates)** | Rust stable (`aarch64-linux-android` + `aarch64-unknown-linux-gnu`), Android NDK `r26d`, `gcc-aarch64-linux-gnu` | `cargo test --manifest-path rust/Cargo.toml --workspace` |
+| **Go Platform (7 packages)** | Go `1.22+` (`CGO_ENABLED=0`, `GOARM64=v8.0` for Android) | `(cd go && go vet ./... && go test -count=1 ./...)` |
+| **Kotlin Android Host (176 main / 42 test suites)** | JDK 17 (or JDK 21 targeting `-jvm-target 17`), Kotlin `2.1.0`, Gradle `8.10.2` / AGP `8.7.3` | `./gradlew :app:testStandardDebugUnitTest` |
+| **Android Packaging & API 24 Bytecode** | `aapt`, `zipalign`, `apksigner`, `tools/android.jar` (API 34), `tools/r8.jar` (`8.2.42`) | `(cd go && go run ./cmd/agy-build apk --gradle)` |
+| **WebView Patches & Remote Proxy** | Node.js `v18+` (CI `ubuntu-24.04` / modern LTS) | `(cd go && go run ./cmd/agy-build web build)` + `node --check` on `web/generated/**/*.js` & `app/src/main/assets/remote/byok-proxy.mjs` |
+| **Unified Verification Gate** | Go `1.22+`, OpenSSL, Rust, JDK 17+, Node.js | `(cd go && go run ./cmd/agy-test)` |
 
-**Implication for Swarm Execution:**
-- Locally on Windows today, we CAN validate WebView JS syntax (`node --check`), `byok-proxy.mjs` smoke tests (`node`), static file/manifest/regex/contract verification (`python`), and code/signature parity audits.
-- All Kotlin, Rust, and Go code MUST be written strictly clean, warning-free, zero-external-bloat, and syntactically/type-checked against the exact contracts below so that `cargo test`, `go test ./...`, `./gradlew :app:testStandardDebugUnitTest`, and `agy-build apk` pass cleanly on any CI/Linux/provisioned host on first run.
+> **Hydrated Inputs:** Large pinned vendor inputs (`tools/android.jar`, `tools/r8.jar`, `env/bootstrap/bootstrap-aarch64.zip`, `modules/core/pristine/language_server.tar.gz`) are gitignored and hydrated automatically with SHA-256 verification by CI or local build steps. Local development signing defaults to `tools/debug.keystore`; release builds require an RSA-4096 keystore via `AGY_KEYSTORE_PATH` and fail closed on debug credentials.
 
 ---
 
@@ -30,7 +25,7 @@ Audited on this workspace host so every contributor and verifier knows what can 
 
 ```mermaid
 flowchart LR
-  UI["Kotlin Android Host (com.paragrav)\nWebViewHost · AndroidBridge · Stock Theme & TouchMotion · SidecarAuthProxy"]
+  UI["Kotlin Android Host (com.paragrav)\nWebViewHost · AndroidBridge · Gemini 2026 UI & Themes · TouchMotion · KeepScreenOn · SidecarAuthProxy"]
   CORE["Core Server (https://127.0.0.1:45257)\nPatched language_server + glibc + Rust liblse_compat.so"]
   GW["System & AI Gateway (http://127.0.0.1:45260)\nSystemGatewayServer · LoopbackHttpProxy · CloudCodeHybridProxy · BYOK"]
   LLM["Local AI (http://127.0.0.1:45272)\nLiteRT-LM NPU/GPU/CPU (.litertlm/.litert) + llama-server (.gguf)"]
@@ -51,13 +46,13 @@ flowchart LR
 
 | Service | Standard Port | Dev Port | Fallbacks / Constraints | Owner |
 | :--- | :---: | :---: | :--- | :--- |
-| Core (`language_server`) | `45257` | `45258` | Dynamic loopback fallback if occupied (avoiding `45258..45272` & legacy `45157..45172`) + 25ms process-alive ready guard + parallel WebView preload; standalone runner uses `45259` | `kotlin-core` / `go-platform` |
-| System & AI Gateway | `45260` | `45261` | Fallbacks `45266`, `45268`, `0`; NEVER collides with `45262`/`45264` | `kotlin-ai-gw` |
-| Remote Desktop Relay | `45262` | `45262` | Fallback `45264`, `0` | `kotlin-ai-gw` |
-| Desktop BYOK Companion Proxy | `45269` | `45269` | Loopback `127.0.0.1:45269` (`--port 0` ephemeral in tests) | `go-platform` / `kotlin-ai-gw` |
-| Agent Browser CDP Router | `45270` | `45271` | `GATEWAY_PORT + 10`; external Chrome priority `9222` | `kotlin-ai-gw` |
-| Local AI (`LiteRT-LM` / `llama-server`) | `45272` | `45272` | Configurable in `~/.gemini/config/local_llm_config.json`; supports `.litertlm`/`.litert` (NPU->GPU->CPU) & `.gguf` | `kotlin-ai-gw` |
-| Remote Desktop BYOK LAN Server | `0.0.0.0:0` | `0.0.0.0:0` | Opt-in Mode B only; per-session 64-hex constant-time path token | `kotlin-ai-gw` |
+| Core (`language_server`) | `45257` | `45258` | Dynamic loopback fallback if occupied (avoiding `45258..45272` & legacy `45157..45172`) + 25ms process-alive ready guard + parallel Core/WebView boot & prewarmed HTML; standalone runner uses `45259` | Core & Runtime / Go Platform |
+| System & AI Gateway | `45260` | `45261` | Fallbacks `45266`, `45268`, `0`; NEVER collides with `45262`/`45264` | AI & Gateway |
+| Remote Desktop Relay | `45262` | `45262` | Fallback `45264`, `0` | Remote & Browser |
+| Desktop BYOK Companion Proxy | `45269` | `45269` | Loopback `127.0.0.1:45269` (`--port 0` ephemeral in tests) | Go Platform / AI & Gateway |
+| Agent Browser CDP Router | `45270` | `45271` | `GATEWAY_PORT + 10`; external Chrome priority `9222` | Remote & Browser |
+| Local AI (`LiteRT-LM` / `llama-server`) | `45272` | `45272` | Configurable in `~/.gemini/config/local_llm_config.json`; supports `.litertlm`/`.litert` (NPU->GPU->CPU), `.gguf`, and zero-copy shared storage models | Local AI |
+| Remote Desktop BYOK LAN Server | `0.0.0.0:0` | `0.0.0.0:0` | Opt-in Mode B only; per-session 64-hex constant-time path token | Remote & Browser |
 
 ### 2.2 Non-Negotiable Security & Platform Invariants
 
@@ -65,7 +60,7 @@ flowchart LR
 2. **Loopback Isolation:** Core, Gateway, Remote Relay, CDP Router, and Local LLM bind strictly to `127.0.0.1`.
 3. **Gateway Auth & SSRF:** Per-boot `0600` 256-bit hex `logs/gateway.token` checked in constant time (`MessageDigest.isEqual`) on `/gateway*`, `/v1*`, `/v1beta*`, `/models*`, `/chat/completions*`, `/messages*`; non-empty browser `Origin` returns `403`; `LoopbackHttpProxy` enforces SSRF checks across every resolved IP (IPv4 + IPv6).
 4. **Env-Only Core CSRF:** Core CSRF token passes solely via `ANTIGRAVITY_SERVER_CSRF_TOKEN` (never CLI args).
-5. **Token-Gated JS Bridges:** All mutating methods on `window.Android` (80 stock methods + 1 `performTouchHaptic(kind)` gesture haptic hook + 5 Local AI LiteRT-LM/storage methods = 86; zero overloaded method names) and `window.AgyRemoteBridge` (12 methods) validate the per-session 64-hex token in constant time (with `performTouchHaptic` strictly allowlisting short haptic kind tokens on the UI thread).
+5. **Token-Gated JS Bridges:** All mutating methods on `window.Android` (80 stock methods + 1 `performTouchHaptic(kind)` gesture haptic hook + 5 Local AI LiteRT-LM/storage methods = **86**; zero overloaded method names), `window.AgyRemoteBridge` (12 methods), and `SplashRetryBridge` (3 methods) validate the per-session 64-hex token in constant time (with `performTouchHaptic` strictly allowlisting short haptic kind tokens on the UI thread, and Touch Vibration / Keep Screen On preferences synchronized without adding extra `@JavascriptInterface` entries).
 6. **Zero Secret Leaks & Sensitive Path Denylist:** `AppFileProvider.isSensitivePath` blocks `shared_prefs/`, `.gemini/agy-google-accounts.json`, `jetski-standalone-oauth-token*`, `.gemini/config/mcp_config.json`, `.gemini/config/local_llm_config.json`, `.gemini/antigravity-app`, `agy-backups/`, `.bash_history`, `logs/gateway.token`, `logs/agent_browser.state`, `logs/*.log`, `DevToolsActivePort`.
 7. **ELF Page Alignment & ARMv8.0-A Hygiene:**
    - Bionic Rust/JNI (`aarch64-linux-android`): `PT_LOAD` aligned to `0x4000` (16 KiB), 0 ARMv8.1+ LSE atomics, `PT_GNU_RELRO` + `BIND_NOW`, non-exec `PT_GNU_STACK`, 0 `DT_RPATH`/`DT_RUNPATH`, Bionic-only `NEEDED` (`libc.so`, `libdl.so`, `libm.so`, `liblog.so`).
@@ -84,17 +79,17 @@ flowchart LR
   2. **CLI Builder (`go/cmd/agy-build`):** Supports both Gradle delegation (`--gradle`) and lightweight direct `kotlinc` + `tools/android.jar` + `tools/r8.jar` + `aapt2`/`apksigner` assembly.
 - **Zero-Bloat Policy:** `app/build.gradle.kts` depends ONLY on `org.jetbrains.kotlin:kotlin-stdlib:2.1.0` and Android Framework API 34 (`android.useAndroidX=false`). No AndroidX, Material Components, or Compose runtime bloat.
 - **Required `com.paragrav.BuildConfig` Fields:** `APPLICATION_ID`, `PORT`, `PORT_DEV`, `GATEWAY_PORT`, `CORE_VERSION`, `APP_VERSION_NAME`, `APP_VERSION_CODE`, `OAUTH_SCHEME`, `APP_NAME`, `MIN_API`, `TARGET_SDK`, `DEBUG`.
-- **Dual-Runner Unit Test Rule (`app/src/test/kotlin/**`):** Every one of the 34+ Kotlin test classes MUST expose BOTH:
+- **Dual-Runner Unit Test Rule (`app/src/test/kotlin/**`):** Every one of the **42** Kotlin test classes MUST expose BOTH:
   - `@org.junit.Test fun runSuite()` (for `./gradlew :app:testStandardDebugUnitTest`), AND
-  - `companion object { @JvmStatic fun main(args: Array<String>) { <TestClass>().runSuite() } }` (for standalone pure-JVM runner `agy-test`, preserving the CI `>= 32` test suite floor).
+  - `companion object { @JvmStatic fun main(args: Array<String>) { <TestClass>().runSuite() } }` (for standalone pure-JVM runner `agy-test`, exceeding the CI `>= 32` test suite floor).
 
-### 3.2 Package Ownership Matrix (167 Main + 34 Test Source Parity)
+### 3.2 Package Architecture Matrix (176 Main Sources · 42 Test Suites)
 
-| Worker | Owned Kotlin Packages (`app/src/{main,test}/kotlin/com/paragrav/...`) | Additional Owned Files |
+| Subsystem | Owned Kotlin Packages (`app/src/{main,test}/kotlin/...`) | Additional Assets / Files |
 | :--- | :--- | :--- |
-| **`kotlin-core`** | `core` (15/5), `runtime` (12/2), `shell` (2/0), `install` (17/0), `log` (5/1), `nativebridge` (1/0), `net` (3/1), `util` (21/1), `voice` (1/1), `plugins` (2/1) | — |
-| **`kotlin-ai-gw`** | `ai` (5/4), `ai.local` (3/1), `gateway` (3/2), `gateway.handlers` (6/1), `oauth` (7/1), `remote` (10/2), `browser` (10/1) | — |
-| **`kotlin-ui-theme`** | `bridge` (5/2), `theme` (8/2), `ui` (1/0), `ui.download` (1/1), `ui.launcher` (2/0), `ui.lifecycle` (3/0), `ui.splash` (9/0), `ui.touch` (1/1), `ui.webview` (15/6) | `app/src/main/res/**`, `app/src/main/AndroidManifest.xml`, `web/jetbox.css`, `web/index.html`, `web/src/**`, `web/src.manifest` |
+| **Core & Runtime** (79 main / 16 test) | `com.paragrav.core` (15/7), `runtime` (12/2), `shell` (2/0), `install` (17/2), `log` (5/1), `nativebridge` (1/0), `net` (3/1), `util` (21/1), `voice` (1/1), `plugins` (2/1) | `modules/core/**`, `env/**` |
+| **AI, Local AI, OAuth, Remote & Browser** (50 main / 13 test) | `com.paragrav.ai` (5/4), `ai.local` (8/2) + `com.google.ai.edge.litertlm` (1/0), `gateway` (3/2), `gateway.handlers` (6/1), `oauth` (7/1), `remote` (10/2), `browser` (10/1) | `app/src/main/assets/remote/byok-proxy.mjs` |
+| **UI, Themes, Bridges & WebView** (47 main / 13 test) | `com.paragrav.bridge` (5/2), `theme` (8/2), `ui` (2/1), `ui.download` (1/1), `ui.launcher` (2/0), `ui.lifecycle` (3/0), `ui.splash` (9/0), `ui.touch` (2/1), `ui.webview` (15/6) | `app/src/main/res/**`, `app/src/main/AndroidManifest.xml`, `web/jetbox.css`, `web/index.html`, `web/src/**`, `web/src.manifest` |
 
 ### 3.3 Mandatory Kotlin/JVM Interop & JNI Rules
 
@@ -114,7 +109,7 @@ flowchart LR
 
 ### 3.4 Machine-Verified Cross-Package Public Contracts
 
-#### A. Exported by `kotlin-core` (consumed by `kotlin-ai-gw` & `kotlin-ui-theme`)
+#### A. Core & Runtime Subsystem (`com.paragrav.{core,runtime,shell,install,log,net,plugins,voice,util}`)
 
 - **`com.paragrav.core.CoreRuntimeState`**: `@Volatile @JvmField` `serverUrl: String?`, `httpsPort: Int`, `csrfToken: String?`, `hubAuthSecret: String?`, `lastError: String?`, `restarting: Boolean`, `readyGeneration: Int`.
 - **`com.paragrav.core.CoreServerService`**: `ACTION_STOP_APP`, `ACTION_REPOST_NOTIFICATION`, `@JvmStatic` `restartCore(Context): Boolean`, `cancelPendingProcessExit()`, `ensureNotificationVisible()`, `getBrowserCdpRouter(): AgentBrowserCdpRouter?`, `getWakeLockHolder(): WakeLockHolder?`, `acquireWakeLease(String, Long)`, `pulseWakeLease(String, Long)`, `releaseWakeLease(String)`, `hasActiveBackgroundWork(): Boolean`, `hasActiveStreamingWork(): Boolean`.
@@ -136,7 +131,7 @@ flowchart LR
 - **`com.paragrav.voice.VoiceBridge`**: `@JvmStatic` `isRecognitionAvailable(Context?): Boolean`, `startListening(Activity, String?, Boolean, String?)`, `stopListening(Activity?, String?)`, `cancelListening(Activity?, String?)`, `onActivityRecognitionResult(Int, Int, Intent?)`, `speakText(Context, String, String?)`, `stopSpeaking()`, `shutdown()`.
 - **`com.paragrav.util.*`**: `AppFileProvider.{getUriForFile, isSensitivePath}`, `AssetReader.readString`, `AtomicFileWriter.{writeText, writeBytes}`, `CoreUrl.{baseUrl, startUrl}`, `DocumentsContractHelper.resolveTreeUriToPath`, `IoUtil.{closeQuietly, deleteQuietly, readAll, readAllBytes, readFully, pipe}`, `MainThreadPost.post`, `MimeTypes.{getMimeType, isTextMime}`, `PathSafety.isInside`, `SensitiveDataRedactor.{redactLine, safeUrl}`, `TrustedCoreOrigin.matches`, `UriDispatcher.{open, openFile, openDirectory}`, `ViewParams.full`.
 
-#### B. Exported by `kotlin-ai-gw` (consumed by `kotlin-core` & `kotlin-ui-theme`)
+#### B. AI Gateway, Local AI, OAuth, Remote & Browser Subsystem (`com.paragrav.{ai,gateway,oauth,remote,browser}`)
 
 - **`com.paragrav.ai.AiModelManager`**: `@JvmStatic` `resolveGatewayPort(Context?): Int`, `applyEnvironment(Context, MutableMap<String, String>)`, `shouldUseLocalCloudCodeProxy(Context, Boolean): Boolean`, `runWithLaunchCloudCodeProxyMode(Boolean, Runnable)`, `isHybridModeActive(Context): Boolean`, `getConfigJson(Context): String`, `saveConfigJson(Context, String?): Boolean`, `fetchModelsFromProvider(String?, String?, String?, String?): String`, `testProfileAndFetchModels(Context, String?, String?, String?, String?, String?): String`, `getProfileHealthJson(Context): String`, `resetProfileHealth(Context, String?)`, `transcribeAudio(Context, String?, String?): String`.
 - **`com.paragrav.ai.CloudCodeHybridProxy`**:
@@ -146,8 +141,8 @@ flowchart LR
 - **`com.paragrav.ai.local.LocalLlmManager`**:
   - Nested `interface EventEmitter { fun onEvent(event: JSONObject?) }`
   - `@JvmStatic` `ensureModelLoadedForRequest(Context, String?, Int): Boolean`, `beginRequest()`, `endRequest()`, `getLoadedModelId(): String`, `getEffectiveContextSize(String?): Int`, `isServerRunning(): Boolean`, `getStateJson(Context): JSONObject`, `installRuntimeAsync(Context, String?, EventEmitter)`, `installLiteRtRuntimeAsync(Context, EventEmitter)`, `startServerAsync(Context, String?, String?, Int, EventEmitter): JSONObject`, `stopServer()`, `syncAiProfile(Context)`, `updateIdleTimeoutSec(Int)`, `trimMemoryAsync(Int)`, `onLowMemoryAsync()`.
-- **`com.paragrav.ai.local.LiteRtLmRuntimeStore` / `LiteRtLmEngineHost` / `LiteRtLmHttpServer` / `LocalModelFormat`**:
-  - On-demand SHA-256-verified official Google Maven ARM64 LiteRT-LM (`0.20.1` + LiteRT `2.4.1` + Google Tensor / Qualcomm Hexagon / MediaTek NeuroPilot NPU runtimes) under `$HOME/litert_runtime/lib/`, zero-dependency Kotlin JNI bindings (`com.google.ai.edge.litertlm.LiteRtLmJni`), NPU -> GPU -> CPU fallback, zero-copy `.litert` symlink bridging, and loopback `127.0.0.1` OpenAI-compatible HTTP/SSE server.
+- **`com.paragrav.ai.local.LiteRtLmRuntimeStore` / `LiteRtLmEngineHost` / `LiteRtLmHttpServer` / `LocalModelFormat` / `LocalAcceleratorDetector`**:
+  - On-demand SHA-256-verified official Google Maven ARM64 LiteRT-LM (`0.20.1` + LiteRT `2.4.1` + Google Tensor / Qualcomm Hexagon / MediaTek NeuroPilot NPU runtimes) under `$HOME/litert_runtime/lib/`, zero-dependency Kotlin JNI bindings (`com.google.ai.edge.litertlm.LiteRtLmJni`), hardware NPU/TPU/GPU/CPU detection (`LocalAcceleratorDetector`) with NPU -> GPU -> CPU graceful fallback, zero-copy `.litert`/`.litertlm`/`.gguf` shared storage model discovery & symlink bridging, and loopback `127.0.0.1` OpenAI-compatible HTTP/SSE server.
 - **`com.paragrav.ai.local.LocalModelStore`**: `DEFAULT_PORT`, `DEFAULT_IDLE_TIMEOUT_SEC`, `DEFAULT_REASONING_BUDGET`, `DEFAULT_LITERT_BACKEND`, nested `class DeviceResources`, nested `interface DownloadListener`, nested `data class DeleteModelResult`, `@JvmStatic` `getHfToken(Context): String`, `readDeviceResources(Context): DeviceResources`, `downloadModelAsync(Context, JSONObject, DownloadListener)`, `cancelDownload(String?): Boolean`, `registerExternalModelFile(Context, String?, String?, String?): JSONObject`, `importModelFromContentUri(Context, Uri, DownloadListener?): JSONObject`, `scanExternalStorageForModels(Context): JSONObject`, `isSafeModelId(String?): Boolean`, `deleteModel(Context, String): Boolean`, `deleteModelDetailed(Context, String?): DeleteModelResult` (never deletes user files in `/storage/emulated/0/...`), `loadConfig(Context): JSONObject`, `updateSettings(Context, JSONObject): JSONObject`.
 - **`com.paragrav.ai.local.HuggingFaceCatalog`**: `@JvmStatic` `searchModels(String?, String?, String?): JSONObject`, `listRepoModelFiles(String?, String?, Long, Long, Long): JSONObject`, `listRepoGgufFiles(String?, String?, Long, Long, Long): JSONObject`.
 - **`com.paragrav.gateway.SystemGatewayServer`**: `SystemGatewayServer(Context, LogRingBuffer, Int)`, `start()`, `stop()`, `isReady(): Boolean`, `getPort(): Int`.
@@ -160,7 +155,7 @@ flowchart LR
 - **`com.paragrav.remote.RemoteDesktopManager`**: `@JvmStatic` `getConfigJson(Context): String`, `saveDesktopJson(Context, String?): String`, `deleteDesktop(Context, String?): String`, `setPreferencesJson(Context, String?): String`, `extractInstanceId(String?): String`.
 - **`com.paragrav.remote.RemoteSessionHost`**: `RemoteSessionHost(MainActivity, ThemeManager, OAuthManager, AndroidBridge, AgyWebChromeClient.FileChooserCallback)`, `attachTo(FrameLayout)`, `connectDesktop(String, String?)`, `switchToLocal()`, `disconnectDesktop()`, `isShowing(): Boolean`, `isDesktopConnected(): Boolean`, `getActiveRelayPort(): Int`, `getWorkspaceStateJson(): String`, `fetchInstancesAsync(String, Boolean)`, `setDesktopMode(Boolean)`, `onThemeChanged()`, `onBackPressed(): Boolean`, `destroy()`.
 
-#### C. Exported by `kotlin-ui-theme` (consumed by `kotlin-core` & `kotlin-ai-gw`)
+#### C. UI, Themes, Bridges & WebView Subsystem (`com.paragrav.{bridge,theme,ui}`)
 
 - **`com.paragrav.ui.MainActivity`**:
   - `@Volatile @JvmField var activeActivity: MainActivity?`
@@ -168,9 +163,10 @@ flowchart LR
   - `@JvmStatic`: `notifyCoreRestarting()`, `finishAndRemoveTaskSafely()`, `onVoiceSttEnded()`, `onVoiceTtsEnded()`, `isForegroundActive(): Boolean`, `isLocalWorkspaceForeground(): Boolean`, `getActiveLauncherClass(): Class<*>?`, `onBackgroundStreamingIdle()`, `isPendingNotificationExpired(Long, Long, Int): Boolean`.
   - Instance methods: `getWebView(): WebView?`, `ensureRecordAudioPermission(Runnable, Runnable)`, `setVoiceSttActive(Boolean)`, `setVoiceTtsActive(Boolean)`, `beginVoiceTranscribe()`, `endVoiceTranscribe()`, `getTrustedCorePort(): Int`, `getActiveRemoteRelayPort(): Int`, `openRemoteDesktopSession(String, String?)`, `switchToLocalWorkspace()`, `closeRemoteDesktopSession()`, `isDesktopMode(): Boolean`, `setDesktopMode(Boolean)`, `launchDirectoryPicker()`, `requestPostNotificationsPermission()`, `dismissSplash()`, `showFatalError(String)`.
   - Preserved `@Volatile` private fields `remoteSessionHost` and `remoteDesktopShowing` (for `AgentNotificationManagerTest` reflection parity).
-- **`com.paragrav.bridge.AndroidBridge`**: All 80 stock `@JavascriptInterface` methods + `performTouchHaptic(kind: String)` (non-overloaded allowlisted haptic feedback helper for 1:1 WebView gestures), plus native-only getters `getEnginePort()`, `getCsrfToken()`, `getHubAuthSecret()`, `getBlobBridgeToken()`, `getConfig()`, `isTerminalContextActive()`, `resetTerminalContext()`, and `@JvmStatic escapeJsonForEvaluateJavascript(String?)`.
-- **`com.paragrav.theme.*`**: Exact 8 stock theme classes (`ThemeColors`, `ThemePrefs`, `ThemeResolver`, `ThemeManager`, `ThemeController`, `ActivityPainter`, `WebViewPainter`, `LauncherIconSwitcher`) providing 100% dark (`#101010`), light (`#ffffff`), and system theme parity across system bars, real launcher splash activities, and WebView.
-- **`com.paragrav.ui.touch.TouchMotionHelper`**: Pure-Kotlin zero-dependency touchscreen motion & physics helpers (`rubberBand`, `shouldCommitGesture`, `settleDurationMs`, `attachTactilePress`, `installImeInsetAnimation` using API 30+ `WindowInsetsAnimation.Callback` with API 24–29 fallback).
+- **`com.paragrav.ui.KeepScreenOnPrefs`**: Persists `keep_screen_on` (`default = false`) in `agy_prefs` with zero-disk-I/O in-memory caching (`isEnabled`, `setEnabled`, `shouldKeepScreenOn(prefEnabled, voiceModeActive, activityResumed)`) to drive `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON` in sync with **Settings -> General -> Screen -> Keep Screen On** and Voice Mode.
+- **`com.paragrav.bridge.AndroidBridge`**: All 86 `@JavascriptInterface` methods (80 stock + `performTouchHaptic(kind: String)` allowlisted gesture haptic helper + 5 Local AI LiteRT-LM/storage methods; zero overloaded names), plus native-only getters `getEnginePort()`, `getCsrfToken()`, `getHubAuthSecret()`, `getBlobBridgeToken()`, `getConfig()`, `isTerminalContextActive()`, `resetTerminalContext()`, and `@JvmStatic escapeJsonForEvaluateJavascript(String?)`.
+- **`com.paragrav.theme.*`**: Exact 8 theme classes (`ThemeColors`, `ThemePrefs`, `ThemeResolver`, `ThemeManager`, `ThemeController`, `ActivityPainter`, `WebViewPainter`, `LauncherIconSwitcher`) synchronized with Gemini 2026 Light/Dark/System palettes, custom theme/preset passthrough (`data-agy-custom-theme`), real launcher splash activities (`LauncherDarkActivity` / `LauncherLightActivity`), and deferred component-disable handling to prevent Android screenshot/Recents force-closes.
+- **`com.paragrav.ui.touch.{TouchMotionHelper, TouchHapticsPrefs}`**: Pure-Kotlin zero-dependency touchscreen motion & physics helpers (`rubberBand`, `shouldCommitGesture`, `settleDurationMs`, `attachTactilePress`, `installImeInsetAnimation` using API 30+ `WindowInsetsAnimation.Callback` with API 24–29 fallback) paired with cached `TouchHapticsPrefs` (`touch_haptics_enabled`, default `true`) powering the native **Settings -> General -> Touch & Haptics -> Touch Vibration** toggle.
 - **`com.paragrav.ui.download.FileDownloader`**: `@JvmStatic handleDownload(...)`, `handleBlobData(...)`.
 - **`com.paragrav.ui.lifecycle.BackNavigator`**: `@JvmStatic handle(...)`.
 - **`com.paragrav.ui.webview.*`**: `AgyWebChromeClient` (`FileChooserCallback`, `forRemoteRelayOrigin`), `PopupWindowHandler`, `WebSettingsFactory` (`configure`, `applyDesktopMode`).
@@ -218,20 +214,20 @@ Go module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Co
 
 ## 6. Clear `web/` Ownership & Asset Accounting
 
-| Category | Paths in `c:\Project\Paragrav\web\` | Owner | Status |
+| Category | Paths in `web/` | Layer | Status |
 | :--- | :--- | :--- | :--- |
-| **Proprietary Upstream Google Assets** *(read-only, never edited directly)* | `main.js` (14.98 MB), `compiled_tailwind.css` (457 KB), `diff_worker.js`, `audio_processor.js`, `page_agent_bundle.js`, `page_facade_bundle.js`, `prism_bundle.js`, `antigravityActionRequired.mp3`, `antigravityCascadeDone.mp3`, `dark.png`, `light.png`, `i18n/` (16 locales), `prism/` (179), `symbols-icons/` (316), `voices/` (27), `workers/` (4) | `architect` (static copy) | Copied verbatim |
-| **Custom WebView UI, Stock Theme & Touch Gestures** | `index.html` (Paragrav wing-emblem favicon), `jetbox.css` (stock theme), `src.manifest`, `src/{boot,core,patches}/**` (incl. `web_optimizations/touch-gestures.js` for 1:1 edge-swipe drawer, sheet/modal drag-to-dismiss, lightbox drag/pinch, inertial terminal scroll, tactile press feedback; zero `:has()`) | `kotlin-ui-theme` / `web-touch-ux` | Stock theme parity + 1:1 touch gestures (`node --check` verified) |
-| **Web Bundler & Non-Destructive `main.js` Patcher** | Replaces `web/build.sh` & `web/patch_main.py` -> `go/cmd/agy-build web [build\|patch-main]` writing into gitignored `web/generated/**` | `go-platform` | Deterministic, idempotent, fail-closed; verified with `node --check` |
+| **Proprietary Upstream Google Assets** *(read-only, never edited directly)* | `main.js` (14.98 MB), `compiled_tailwind.css` (457 KB), `diff_worker.js`, `audio_processor.js`, `page_agent_bundle.js`, `page_facade_bundle.js`, `prism_bundle.js`, `antigravityActionRequired.mp3`, `antigravityCascadeDone.mp3`, `dark.png`, `light.png`, `i18n/` (16 locales), `prism/` (179), `symbols-icons/` (316), `voices/` (27), `workers/` (4) | Upstream static copy | Copied verbatim |
+| **Custom WebView UI, Gemini 2026 Themes & Touch Gestures** | `index.html` (Paragrav 3D-faceted wing emblem favicon), `jetbox.css`, `src.manifest`, `src/{boot,core,patches}/**` (15 modular patch groups including `gemini_ui/*` Light/Dark/custom theme parity & 100vw push-drawers, `startup_ready/*` streamed readiness gate, `ai_models_menu/local_hf.js` LiteRT-LM + GGUF + storage models, `web_optimizations/{touch-gestures.js,search-clear.js}` 1:1 GPU gestures, opaque anti-flash modal shields & universal search clear; zero `:has()`) | WebView UI & Touch UX | Gemini 2026 & custom theme parity + 1:1 touch gestures (`node --check` verified) |
+| **Web Bundler & Non-Destructive `main.js` Patcher** | `go/cmd/agy-build web [build\|patch-main]` writing into gitignored `web/generated/**` | Go web bundler | Deterministic, idempotent, fail-closed; verified with `node --check` |
 
 ---
 
-## 7. Static & Non-Code Assets Scaffolded in `Paragrav`
+## 7. Static & Non-Code Runtime Assets
 
-Bundled static binary/runtime assets (skipping giant root installer archives and all legacy Java/Python/C/Node host scripts replaced by Kotlin, Rust, and Go):
+Bundled and hydrated non-code runtime assets supporting the Kotlin, Rust, and Go stack:
 
 - Licensing & config: `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/AGENTS.md`, `docs/assets/{logo.png,hero_dark.png}`
-- Core glibc & pristine binary: `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/pristine/language_server.tar.gz`, `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 tiny POSIX exec wrappers)
-- Bionic bootstrap & static overlay: `env/bootstrap/{bootstrap-aarch64.zip,bootstrap.tar.gz}`, `env/packages/git.deb`, `env/overlay/etc/`, `env/overlay/lib/libtermux-exec.so`
-- Prebuilt JNI & tool jars: `app/src/main/jniLibs/arm64-v8a/libagy_native.so`, `app/src/main/assets/remote/byok-proxy.mjs`, `tools/{android.jar,r8.jar,debug.keystore}`
-- Build configs: `.gitignore`, `gradle.properties`, `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `rust/Cargo.toml`, `rust/.cargo/config.toml`, `go/go.mod`, `README.md`.
+- Core glibc & pristine binary: `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 tiny POSIX exec wrappers); `modules/core/pristine/language_server.tar.gz` *(gitignored, hydrated with SHA-256 verification)*
+- Bionic bootstrap & static overlay: `env/bootstrap/bootstrap.tar.gz`, `env/packages/git.deb`, `env/overlay/etc/`, `env/overlay/lib/libtermux-exec.so`; `env/bootstrap/bootstrap-aarch64.zip` *(gitignored, hydrated with SHA-256 verification)*
+- Prebuilt JNI & companion script: `app/src/main/jniLibs/arm64-v8a/libagy_native.so`, `app/src/main/assets/remote/byok-proxy.mjs`; `tools/{android.jar,r8.jar,debug.keystore}` *(gitignored, hydrated on demand)*
+- Build configs: `.gitignore`, `.gitattributes`, `gradle.properties`, `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `rust/Cargo.toml`, `rust/.cargo/config.toml`, `go/go.mod`, `README.md`.

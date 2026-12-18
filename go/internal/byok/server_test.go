@@ -704,3 +704,64 @@ func TestProxyAnthropicGenAICountTokensMalformedGzipHotReloadAndStop(t *testing.
 		t.Fatalf("Stop took too long: %v", time.Since(t0))
 	}
 }
+
+func TestUpstreamRedirectSSRFAndCredentialStrip(t *testing.T) {
+	var secondOriginAuth, secondOriginAPIKey string
+	secondOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondOriginAuth = r.Header.Get("Authorization")
+		secondOriginAPIKey = r.Header.Get("x-api-key")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"redirected"}}]}`))
+	}))
+	defer secondOrigin.Close()
+
+	var redirectTarget string
+	redirectOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget, http.StatusFound)
+	}))
+	defer redirectOrigin.Close()
+
+	proxy, err := NewHybridProxyServer(ServerOptions{
+		Host:   "127.0.0.1",
+		Port:   0,
+		Logger: &silentLogger{},
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer: %v", err)
+	}
+	info, err := proxy.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = proxy.Stop(250 * time.Millisecond) }()
+
+	// 1. Redirect to AWS/GCP IMDS must be rejected by CheckRedirect.
+	redirectTarget = "http://169.254.169.254/latest/meta-data/"
+	reqIMDS, _ := http.NewRequest(http.MethodGet, redirectOrigin.URL+"/v1/models", nil)
+	if resp, rErr := proxy.httpClient.Do(reqIMDS); rErr == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("expected IMDS redirect to be blocked, got HTTP %d", resp.StatusCode)
+	}
+
+	// 2. Redirect to self-proxy loopback port must be rejected.
+	redirectTarget = info.ListenURL + "/health"
+	reqSelf, _ := http.NewRequest(http.MethodGet, redirectOrigin.URL+"/v1/models", nil)
+	if resp, rErr := proxy.httpClient.Do(reqSelf); rErr == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("expected self-proxy redirect to be blocked, got HTTP %d", resp.StatusCode)
+	}
+
+	// 3. Cross-origin redirect to allowed host strips sensitive auth headers.
+	redirectTarget = secondOrigin.URL + "/v1/chat/completions"
+	reqCross, _ := http.NewRequest(http.MethodGet, redirectOrigin.URL+"/v1/chat/completions", nil)
+	reqCross.Header.Set("Authorization", "Bearer sk-secret-should-strip")
+	reqCross.Header.Set("x-api-key", "ant-secret-should-strip")
+	respCross, err := proxy.httpClient.Do(reqCross)
+	if err != nil {
+		t.Fatalf("allowed cross-origin redirect failed unexpectedly: %v", err)
+	}
+	_ = respCross.Body.Close()
+	if secondOriginAuth != "" || secondOriginAPIKey != "" {
+		t.Fatalf("cross-origin redirect leaked credentials: Authorization=%q x-api-key=%q", secondOriginAuth, secondOriginAPIKey)
+	}
+}

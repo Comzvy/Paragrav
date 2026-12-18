@@ -25,11 +25,19 @@ const SECRET_EXCLUDE_PATTERNS: &[&str] = &[
     "*api-key*",
     "*apikey*",
     "agy-google-accounts.json",
+    "agy-google-accounts.json.*",
     "mcp_config.json",
+    "mcp_config.json.*",
     "local_llm_config.json",
+    "local_llm_config.json.*",
     "*.pem",
     "*.key",
     ".bash_history",
+    ".bash_history.*",
+    "agent_browser.state",
+    "agent_browser.state.*",
+    "DevToolsActivePort",
+    "DevToolsActivePort.*",
 ];
 
 fn is_shared_storage_path(path: &Path) -> bool {
@@ -680,10 +688,12 @@ fn parse_pax_records(data: &[u8], out: &mut PaxOverrides) -> Result<(), String> 
         let rec_len: usize = len_str
             .parse()
             .map_err(|_| format!("Invalid PAX record length: {:?}", len_str))?;
-        if rec_len <= rel_sp + 2 || pos + rec_len > data.len() {
+        let Some(rec_end) = pos.checked_add(rec_len) else {
+            return Err("Invalid PAX record length bounds".to_string());
+        };
+        if rec_len <= rel_sp + 2 || rec_end > data.len() {
             return Err("Invalid PAX record length bounds".to_string());
         }
-        let rec_end = pos + rec_len;
         if data[rec_end - 1] != b'\n' {
             return Err("PAX record missing trailing newline".to_string());
         }
@@ -2074,11 +2084,46 @@ mod tests {
             let mut bad_buf = Vec::new();
             append_tar_entry(&mut bad_buf, entry, b'2', target, b"");
             let bad = finalize_tar(bad_buf);
+        assert!(
+            validate_tar_stream_with_root(bad.as_slice(), Some(gemini_root)).is_err(),
+            "expected rejection for {} -> {}",
+            entry,
+            target
+        );
+        }
+    }
+
+    #[test]
+    fn parse_pax_records_rejects_length_overflow_without_wrapping() {
+        let mut pax = PaxOverrides::default();
+        // Valid first record ("6 a=1\n" is 6 bytes) advances pos > 0; second uses usize::MAX to test checked_add.
+        let payload = format!("6 a=1\n{} b=2\n", usize::MAX);
+        let err = parse_pax_records(payload.as_bytes(), &mut pax).unwrap_err();
+        assert!(err.contains("Invalid PAX record length bounds"), "got: {}", err);
+    }
+
+    #[test]
+    fn secret_exclude_patterns_match_app_file_provider_backups_and_state() {
+        for pat in [
+            "agy-google-accounts.json.bak",
+            "mcp_config.json.tmp",
+            "local_llm_config.json.bak",
+            ".bash_history.1",
+            "agent_browser.state",
+            "agent_browser.state.tmp",
+            "DevToolsActivePort",
+            "DevToolsActivePort.bak",
+        ] {
             assert!(
-                validate_tar_stream_with_root(bad.as_slice(), Some(gemini_root)).is_err(),
-                "expected rejection for {} -> {}",
-                entry,
-                target
+                SECRET_EXCLUDE_PATTERNS.iter().any(|p| {
+                    if let Some(prefix) = p.strip_suffix(".*") {
+                        pat.starts_with(prefix) && pat.as_bytes().get(prefix.len()) == Some(&b'.')
+                    } else {
+                        *p == pat
+                    }
+                }),
+                "expected secret exclusion coverage for {}",
+                pat
             );
         }
     }

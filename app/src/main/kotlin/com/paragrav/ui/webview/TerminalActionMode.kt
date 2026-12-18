@@ -203,8 +203,8 @@ internal object TerminalActionMode {
             }
             val desc = cm.primaryClipDescription
             val hasDesc = desc != null
-            val hasPlain = hasDesc && desc!!.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
-            val hasHtml = hasDesc && desc!!.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+            val hasPlain = desc != null && desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            val hasHtml = desc != null && desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
             isClipboardTextMimeType(true, hasDesc, hasPlain, hasHtml)
         } catch (_: Throwable) {
             false

@@ -81,7 +81,7 @@ class SidecarAuthProxy {
             return null
         }
         if (hasPresentedToken) {
-            putBounded(tokenByPort, port, urlToken!!.trim())
+            putBounded(tokenByPort, port, urlToken.trim())
         }
 
         if ("GET" != method && "HEAD" != method) {

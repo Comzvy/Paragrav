@@ -813,7 +813,7 @@ class AgentBrowserCdpTest {
             val headers = LinkedHashMap<String, String>()
             var line: String?
             while (readAsciiLine(inStream).also { line = it } != null && line!!.isNotEmpty()) {
-                val cur = line!!
+                val cur = line
                 val idx = cur.indexOf(':')
                 if (idx > 0) {
                     headers[cur.substring(0, idx).trim()] = cur.substring(idx + 1).trim()

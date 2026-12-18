@@ -283,41 +283,48 @@ object CoreRuntimeState {
      */
     @JvmStatic
     fun runAfterFirstPaint(task: Runnable) {
-        if (firstUiPaintCompleted) {
+        val runNow = synchronized(firstPaintTasks) {
+            if (firstUiPaintCompleted) {
+                true
+            } else {
+                firstPaintTasks.add(task)
+                false
+            }
+        }
+        if (runNow) {
             try {
                 task.run()
             } catch (_: Throwable) {
             }
-            return
-        }
-        firstPaintTasks.add(task)
-        if (firstUiPaintCompleted) {
-            drainFirstPaintTasks()
         }
     }
 
     /** Signals that the UI has painted and dispatches any deferred post-startup work. */
     @JvmStatic
     fun markFirstUiPaintCompleted() {
-        firstUiPaintCompleted = true
-        drainFirstPaintTasks()
-    }
-
-    /** Resets first-paint tracking when a fresh service/process startup begins. */
-    @JvmStatic
-    fun resetFirstUiPaintForSession() {
-        firstUiPaintCompleted = false
-        firstPaintTasks.clear()
-    }
-
-    private fun drainFirstPaintTasks() {
-        val snapshot = ArrayList<Runnable>(firstPaintTasks)
-        firstPaintTasks.removeAll(snapshot.toSet())
+        val snapshot: List<Runnable>
+        synchronized(firstPaintTasks) {
+            firstUiPaintCompleted = true
+            if (firstPaintTasks.isEmpty()) {
+                return
+            }
+            snapshot = ArrayList(firstPaintTasks)
+            firstPaintTasks.clear()
+        }
         for (task in snapshot) {
             try {
                 task.run()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    /** Resets first-paint tracking when a fresh service/process startup begins. */
+    @JvmStatic
+    fun resetFirstUiPaintForSession() {
+        synchronized(firstPaintTasks) {
+            firstUiPaintCompleted = false
+            firstPaintTasks.clear()
         }
     }
 

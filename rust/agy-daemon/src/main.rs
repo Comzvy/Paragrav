@@ -968,11 +968,29 @@ fn build_curl_auth_config(token: &str) -> String {
     format!("header = \"Authorization: token {}\"\n", escaped)
 }
 
+fn is_valid_github_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let valid_seg = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    valid_seg(owner) && valid_seg(name)
+}
+
 fn fetch_github_repo_items(
     repo: &str,
     endpoint: &str,
     token: Option<&str>,
 ) -> Option<(i64, String)> {
+    if !is_valid_github_repo(repo) || !matches!(endpoint, "pulls" | "issues") {
+        return None;
+    }
     let url = format!("https://api.github.com/repos/{}/{}?state=open", repo, endpoint);
 
     let mut cmd = Command::new("curl");
@@ -2742,7 +2760,7 @@ fn cmd_task_modify(paths: &Paths, args: &[String], mode: &str) {
             Ok(None) => {
                 let msg = format!("Task not found: {}", target);
                 if json_out {
-                    println!("{{\"status\":\"error\",\"message\":\"{}\"}}", msg);
+                    println!("{{\"status\":\"error\",\"message\":{}}}", json::escape_str(&msg));
                 } else {
                     println!("[agy-daemon] {}", msg);
                 }
@@ -2799,7 +2817,7 @@ fn cmd_task_modify(paths: &Paths, args: &[String], mode: &str) {
         Ok(true) => {
             let msg = format!("Task {}d: {}", mode, target);
             if json_out {
-                println!("{{\"status\":\"success\",\"message\":\"{}\"}}", msg);
+                println!("{{\"status\":\"success\",\"message\":{}}}", json::escape_str(&msg));
             } else {
                 println!("[agy-daemon] {}", msg);
             }
@@ -2807,7 +2825,7 @@ fn cmd_task_modify(paths: &Paths, args: &[String], mode: &str) {
         Ok(false) => {
             let msg = format!("Task not found: {}", target);
             if json_out {
-                println!("{{\"status\":\"error\",\"message\":\"{}\"}}", msg);
+                println!("{{\"status\":\"error\",\"message\":{}}}", json::escape_str(&msg));
             } else {
                 println!("[agy-daemon] {}", msg);
             }
@@ -4129,6 +4147,26 @@ mod tests {
         assert!(!save_tasks_atomic_path(&paths.tasks_file, process::id()).exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn github_repo_validator_blocks_path_traversal_and_query_injection() {
+        assert!(is_valid_github_repo("owner/repo"));
+        assert!(is_valid_github_repo("google-deepmind/para_grav.v2"));
+        for bad in [
+            "",
+            "owner",
+            "owner/",
+            "/repo",
+            "owner/repo/extra",
+            "../user",
+            "owner/..",
+            "owner/repo?foo=bar",
+            "owner/repo#frag",
+            "owner/repo bad",
+        ] {
+            assert!(!is_valid_github_repo(bad), "expected reject for {:?}", bad);
+        }
     }
 }
 } // mod unix_app

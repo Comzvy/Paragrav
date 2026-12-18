@@ -19,6 +19,7 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebView
 import android.widget.Toast
+import com.paragrav.bridge.AndroidBridge
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.ui.MainActivity
@@ -375,9 +376,9 @@ object FileDownloader {
             "  } catch(e) {" +
             "    console.error('Failed to extract blob', e);" +
             "  }" +
-            "})(" + JSONObject.quote(blobUrl ?: "") + "," +
-            JSONObject.quote(filename ?: "") + "," +
-            JSONObject.quote(mimeType ?: "") + ");"
+            "})(" + AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(blobUrl ?: "")) + "," +
+            AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(filename ?: "")) + "," +
+            AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(mimeType ?: "")) + ");"
         webView.evaluateJavascript(js, null)
     }
 

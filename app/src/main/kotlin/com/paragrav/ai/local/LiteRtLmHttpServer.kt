@@ -14,8 +14,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadFactory
@@ -100,6 +102,7 @@ class LiteRtLmHttpServer(
     private val running = AtomicBoolean(false)
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
+    private val activeClients: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
     private val workerSeq = AtomicInteger(1)
     private val workerPool = ThreadPoolExecutor(
         0,
@@ -117,12 +120,17 @@ class LiteRtLmHttpServer(
         if (!running.compareAndSet(false, true)) {
             return serverSocket?.localPort ?: port
         }
+        val rawSock = ServerSocket()
         val sock = try {
-            ServerSocket().apply {
+            rawSock.apply {
                 reuseAddress = true
                 bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
             }
         } catch (e: IOException) {
+            try {
+                rawSock.close()
+            } catch (_: IOException) {
+            }
             running.set(false)
             throw e
         }
@@ -136,9 +144,19 @@ class LiteRtLmHttpServer(
                     if (!running.get()) break
                     continue
                 }
+                activeClients.add(client)
+                if (!running.get()) {
+                    activeClients.remove(client)
+                    try {
+                        client.close()
+                    } catch (_: IOException) {
+                    }
+                    break
+                }
                 try {
                     workerPool.execute { handleClient(client) }
                 } catch (_: RejectedExecutionException) {
+                    activeClients.remove(client)
                     try {
                         client.close()
                     } catch (_: IOException) {
@@ -169,6 +187,13 @@ class LiteRtLmHttpServer(
             } catch (_: IOException) {
             }
         }
+        for (client in activeClients) {
+            try {
+                client.close()
+            } catch (_: IOException) {
+            }
+        }
+        activeClients.clear()
         try {
             workerPool.shutdownNow()
         } catch (_: Throwable) {
@@ -192,9 +217,13 @@ class LiteRtLmHttpServer(
             val path = rawPath.substringBefore('?')
 
             val headers = HashMap<String, String>()
+            var headerLines = 0
             while (true) {
                 val hLine = readAsciiLine(input) ?: break
                 if (hLine.isEmpty()) break
+                if (++headerLines > 128) {
+                    throw IOException("Too many HTTP headers")
+                }
                 val colon = hLine.indexOf(':')
                 if (colon > 0) {
                     headers[hLine.substring(0, colon).trim().lowercase(Locale.US)] =
@@ -269,9 +298,13 @@ class LiteRtLmHttpServer(
                 return
             }
 
-            writeJsonResponse(output, 404, "Not Found", "{\"error\":{\"message\":\"Not found: $path\"}}")
+            val notFoundBody = JSONObject()
+                .put("error", JSONObject().put("message", "Not found: $path"))
+                .toString()
+            writeJsonResponse(output, 404, "Not Found", notFoundBody)
         } catch (_: IOException) {
         } finally {
+            activeClients.remove(socket)
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -388,6 +421,7 @@ class LiteRtLmHttpServer(
                 }
             )
         } else {
+            val accumLock = Any()
             val contentBuilder = StringBuilder()
             val thinkingBuilder = StringBuilder()
             val allToolCalls = JSONArray()
@@ -404,11 +438,13 @@ class LiteRtLmHttpServer(
                 listener = object : LiteRtLmEngineHost.StreamListener {
                     override fun onMessageJson(messageJson: String) {
                         val parsed = parseLiteRtMessageChunk(messageJson)
-                        if (parsed.textDelta.isNotEmpty()) contentBuilder.append(parsed.textDelta)
-                        if (parsed.thinkingDelta.isNotEmpty()) thinkingBuilder.append(parsed.thinkingDelta)
-                        if (parsed.toolCalls != null) {
-                            for (i in 0 until parsed.toolCalls.length()) {
-                                allToolCalls.put(parsed.toolCalls.get(i))
+                        synchronized(accumLock) {
+                            if (parsed.textDelta.isNotEmpty()) contentBuilder.append(parsed.textDelta)
+                            if (parsed.thinkingDelta.isNotEmpty()) thinkingBuilder.append(parsed.thinkingDelta)
+                            if (parsed.toolCalls != null) {
+                                for (i in 0 until parsed.toolCalls.length()) {
+                                    allToolCalls.put(parsed.toolCalls.get(i))
+                                }
                             }
                         }
                     }
@@ -416,15 +452,28 @@ class LiteRtLmHttpServer(
                     override fun onDone() {}
 
                     override fun onError(message: String) {
-                        errorMessage = message
+                        synchronized(accumLock) {
+                            errorMessage = message
+                        }
                     }
                 }
             )
 
-            if (errorMessage != null) {
+            val finalErr: String?
+            val finalContent: String
+            val finalThinking: String
+            val finalToolCalls: JSONArray?
+            synchronized(accumLock) {
+                finalErr = errorMessage
+                finalContent = contentBuilder.toString()
+                finalThinking = thinkingBuilder.toString()
+                finalToolCalls = if (allToolCalls.length() > 0) allToolCalls else null
+            }
+
+            if (finalErr != null) {
                 val errObj = JSONObject().put(
                     "error",
-                    JSONObject().put("message", errorMessage).put("type", "litert_lm_error")
+                    JSONObject().put("message", finalErr).put("type", "litert_lm_error")
                 )
                 writeJsonResponse(output, 500, "Internal Server Error", errObj.toString())
                 return
@@ -434,9 +483,9 @@ class LiteRtLmHttpServer(
                 completionId = completionId,
                 createdSec = createdSec,
                 modelId = modelId,
-                content = contentBuilder.toString(),
-                thinking = thinkingBuilder.toString(),
-                toolCalls = if (allToolCalls.length() > 0) allToolCalls else null
+                content = finalContent,
+                thinking = finalThinking,
+                toolCalls = finalToolCalls
             )
             writeJsonResponse(output, 200, "OK", respJson.toString())
         }
@@ -449,23 +498,26 @@ class LiteRtLmHttpServer(
         if (te.contains("chunked")) {
             val bos = ByteArrayOutputStream()
             while (true) {
-                val sizeLine = readAsciiLine(input) ?: break
+                val sizeLine = readAsciiLine(input) ?: throw IOException("Truncated chunked request body")
                 val semi = sizeLine.indexOf(';')
                 val hex = (if (semi >= 0) sizeLine.substring(0, semi) else sizeLine).trim()
                 if (hex.isEmpty()) continue
-                val chunkSize = hex.toIntOrNull(16) ?: break
-                if (chunkSize == 0) {
-                    readAsciiLine(input)
-                    break
-                }
-                if (bos.size() + chunkSize > maxBodyBytes) {
+                val chunkSize = hex.toIntOrNull(16) ?: throw IOException("Invalid chunk size")
+                if (chunkSize < 0 || chunkSize > maxBodyBytes - bos.size()) {
                     throw IOException("Request body exceeded limit")
+                }
+                if (chunkSize == 0) {
+                    while (true) {
+                        val trailer = readAsciiLine(input) ?: break
+                        if (trailer.isEmpty()) break
+                    }
+                    break
                 }
                 val chunk = ByteArray(chunkSize)
                 var read = 0
                 while (read < chunkSize) {
                     val n = input.read(chunk, read, chunkSize - read)
-                    if (n < 0) break
+                    if (n < 0) throw IOException("Truncated chunked request body")
                     read += n
                 }
                 bos.write(chunk, 0, read)
@@ -473,14 +525,16 @@ class LiteRtLmHttpServer(
             }
             return bos.toByteArray()
         }
-        val cl = headers["content-length"]?.toIntOrNull() ?: 0
-        if (cl <= 0) return ByteArray(0)
-        if (cl > maxBodyBytes) throw IOException("Request body exceeded limit")
+        val clRaw = headers["content-length"]?.trim().orEmpty()
+        if (clRaw.isEmpty()) return ByteArray(0)
+        val cl = clRaw.toIntOrNull() ?: throw IOException("Invalid Content-Length")
+        if (cl == 0) return ByteArray(0)
+        if (cl < 0 || cl > maxBodyBytes) throw IOException("Request body exceeded limit")
         val buf = ByteArray(cl)
         var offset = 0
         while (offset < cl) {
             val n = input.read(buf, offset, cl - offset)
-            if (n < 0) break
+            if (n < 0) throw IOException("Truncated request body")
             offset += n
         }
         return if (offset == cl) buf else buf.copyOf(offset)

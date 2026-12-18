@@ -184,11 +184,19 @@ class RemoteByokLanServer {
         }
 
         val ss = ServerSocket()
-        ss.reuseAddress = true
-        if (target != null) {
-            ss.bind(InetSocketAddress(target, 0), 32)
-        } else {
-            ss.bind(InetSocketAddress(0), 32)
+        try {
+            ss.reuseAddress = true
+            if (target != null) {
+                ss.bind(InetSocketAddress(target, 0), 32)
+            } else {
+                ss.bind(InetSocketAddress(0), 32)
+            }
+        } catch (e: IOException) {
+            try {
+                ss.close()
+            } catch (_: IOException) {
+            }
+            throw e
         }
 
         val sessionToken = RelayCodec.randomHex(TOKEN_BYTE_LENGTH)
@@ -369,7 +377,7 @@ class RemoteByokLanServer {
                                 writeJsonError(out, 431, "Request Header Fields Too Large", "Too many headers")
                                 return
                             }
-                            val cur = line!!
+                            val cur = line
                             val colonIdx = cur.indexOf(':')
                             if (colonIdx <= 0) {
                                 continue

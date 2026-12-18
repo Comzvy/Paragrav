@@ -34,7 +34,7 @@ object SplashAnim31 {
     @JvmStatic
     fun install(activity: Activity, dotSplash: View?) {
         try {
-            val screen = activity.splashScreen ?: return
+            val screen = activity.splashScreen
             val listenerClass = Class.forName(
                 "android.window.SplashScreen\$OnExitAnimationListener",
             )

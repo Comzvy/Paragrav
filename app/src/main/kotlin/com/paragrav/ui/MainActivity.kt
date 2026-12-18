@@ -434,7 +434,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             }
         } catch (_: Exception) {
         }
-        handler.postDelayed({ startCoreService() }, 400L)
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                startCoreService()
+            }
+        }, 400L)
     }
 
     /**
@@ -910,16 +914,34 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
         CoreRuntimeState.removeStateListener(coreStateListener)
         AppLifecycle.destroy(handler)
+        filePathCallback?.let { cb ->
+            try {
+                cb.onReceiveValue(null)
+            } catch (_: Throwable) {
+            }
+        }
+        filePathCallback = null
+        pendingWebPermissionRequest?.let { req ->
+            try {
+                req.deny()
+            } catch (_: Throwable) {
+            }
+        }
+        pendingWebPermissionRequest = null
+        pendingAudioGrantedCallback = null
+        pendingAudioDeniedCallback = null
         androidBridge?.let {
             it.resetTerminalContext()
             it.setActivity(null)
         }
+        themeManager?.updateContext(applicationContext)
         splash?.destroy()
         splash = null
         remoteSessionHost?.destroy()
         remoteSessionHost = null
         rootLayout?.removeAllViews()
         val wv = webViewHost?.getWebView()
+        webViewHost = null
         if (wv != null) {
             try {
                 wv.stopLoading()
@@ -1353,9 +1375,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     private fun emitLocalModelEventToWeb(event: JSONObject) {
+        if (isFinishing || isDestroyed) return
         val wv = webViewHost?.getWebView() ?: return
         val safeJson = AndroidBridge.escapeJsonForEvaluateJavascript(event.toString())
         wv.post {
+            if (isFinishing || isDestroyed) return@post
             try {
                 wv.evaluateJavascript(
                     "window.__onAgLocalLlmEvent && window.__onAgLocalLlmEvent($safeJson);",
@@ -1486,7 +1510,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             if (wv != null) {
                 val path = realPath
                 wv.post {
-                    val jsArg = if (path != null) JSONObject.quote(path) else "null"
+                    val jsArg = if (path != null) {
+                        AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(path))
+                    } else {
+                        "null"
+                    }
                     wv.evaluateJavascript(
                         "window.__onDirectoryPicked && window.__onDirectoryPicked($jsArg);",
                         null,

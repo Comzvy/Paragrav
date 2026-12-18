@@ -11,7 +11,7 @@ DIST_DIR="${2:-}"
 SIZE_BYTES="${3:-}"
 ARG_SHA="${4:-}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-REPO_URL="https://github.com/Comzvy/antigravity-arm64-android"
+REPO_URL="https://github.com/Comzvy/Paragrav"
 APK="paragrav-v${V}-arm64.apk"
 CERT_SHA256="BF:13:2F:22:4D:F8:4F:3A:F6:DA:BB:CA:E5:FF:A8:73:0E:AC:FE:55:37:95:4F:41:F6:FC:A1:41:13:7E:A0:04"
 
@@ -85,13 +85,15 @@ PREV="$(GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT"
     }
   ')"
 
+# Only historical pre-rotation 2.0.0..2.38.2 tags used the legacy debug keystore.
+# Standalone Paragrav v1.0.0+ releases are production RSA-4096 signed.
 IS_LEGACY_SIGNING=0
 if awk -v v="$V" 'BEGIN {
   sub(/[-+].*$/, "", v)
   n = split(v, a, ".")
   if (n >= 3 && a[1] ~ /^[0-9]+$/ && a[2] ~ /^[0-9]+$/ && a[3] ~ /^[0-9]+$/) {
     maj = a[1] + 0; min = a[2] + 0; pat = a[3] + 0
-    if (maj < 2 || (maj == 2 && (min < 38 || (min == 38 && pat <= 2)))) exit 0
+    if (maj == 2 && (min < 38 || (min == 38 && pat <= 2))) exit 0
   }
   exit 1
 }'; then
@@ -170,19 +172,19 @@ fi
 cat <<EOF
 ${HEADER}
 
-[Usage Guide](${REPO_URL}/blob/main/docs/usage.md) · [Architecture](${REPO_URL}/blob/main/docs/ARCHITECTURE.md) · [Security & Signing](${REPO_URL}/blob/main/.github/SECURITY.md#apk-signing--provenance-v2383) · [All Release Notes](${REPO_URL}/blob/main/RELEASE_NOTES.md)
+[Usage Guide](${REPO_URL}/blob/main/docs/usage.md) · [Architecture](${REPO_URL}/blob/main/docs/ARCHITECTURE.md) · [Security & Signing](${REPO_URL}/blob/main/.github/SECURITY.md#apk-signing--provenance) · [All Release Notes](${REPO_URL}/blob/main/RELEASE_NOTES.md)
 
 EOF
 
 if [ "$IS_LEGACY_SIGNING" -eq 1 ]; then
   cat <<EOF
 > [!IMPORTANT]
-> **Upgrading from \`<= v2.38.2\`?** Signing key changed in \`v2.38.3\` — to move to the [latest release](${REPO_URL}/releases/latest), run \`agy-upgrade backup\`, uninstall, install \`v2.38.4+\`, then \`agy-upgrade restore\`. \`v2.38.3+\` upgrades in place.
+> **Historical legacy release (\`<= v2.38.2\`):** This legacy release used the pre-rotation debug signing key. To move to the [latest Paragrav release](${REPO_URL}/releases/latest), run \`agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`, uninstall, install the latest APK, then \`agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`.
 EOF
 else
   cat <<EOF
 > [!IMPORTANT]
-> **Upgrading from \`<= v2.38.2\`?** Signing key changed in \`v2.38.3\` — run \`agy-upgrade backup\`, uninstall, install \`v${V}\`, then \`agy-upgrade restore\`. \`v2.38.3+\` upgrades in place.
+> **Upgrading Paragrav:** Official Paragrav \`v1.0.0+\` releases are signed with the production RSA-4096 key and upgrade seamlessly in place. If migrating from an earlier pre-Paragrav build (different package ID / \`versionCode\` or legacy debug key), run \`agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`, uninstall the old build, install \`v${V}\`, then \`agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`.
 EOF
 fi
 
@@ -213,7 +215,7 @@ cat <<EOF
 
 \`\`\`bash
 sha256sum -c SHA256SUMS.txt
-gh attestation verify ${APK} --repo Comzvy/antigravity-arm64-android
+gh attestation verify ${APK} --repo Comzvy/Paragrav
 apksigner verify --print-certs ${APK}
 \`\`\`
 

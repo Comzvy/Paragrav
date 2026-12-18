@@ -241,7 +241,7 @@ object GeminiWireTranslator {
                     ) {
                         val parsedInt = parseNonNegativeInteger(v)
                         if (parsedInt != null) {
-                            dst.put(k, parsedInt.toLong())
+                            dst.put(k, parsedInt)
                         }
                     } else if ("minimum" == k || "maximum" == k ||
                         "exclusiveMinimum" == k || "exclusiveMaximum" == k ||

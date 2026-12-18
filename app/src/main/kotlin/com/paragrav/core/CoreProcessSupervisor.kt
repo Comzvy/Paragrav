@@ -44,6 +44,7 @@ class CoreProcessSupervisor(
     @Volatile
     private var restartRequested: Boolean = false
 
+    @Volatile
     private var worker: Thread? = null
 
     fun start() {
@@ -114,7 +115,10 @@ class CoreProcessSupervisor(
                     CoreServerService.releaseWakeLease(WakeLockHolder.LEASE_CORE_STARTUP)
                 }
                 if (!ready) {
-                    if (stopping) break
+                    if (stopping) {
+                        destroy(proc)
+                        break
+                    }
                     if (restartRequested) {
                         restartRequested = false
                         attempt = 0
@@ -139,7 +143,10 @@ class CoreProcessSupervisor(
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
-                if (stopping) break
+                if (stopping) {
+                    destroy(proc)
+                    break
+                }
                 if (restartRequested) {
                     restartRequested = false
                     attempt = 0

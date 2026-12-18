@@ -33,7 +33,7 @@ object ActivityPainter {
         // Window background comes from a day/night resource (system-resolved);
         // override it so a forced in-app mode never flashes the other theme.
         window.setBackgroundDrawable(ColorDrawable(bg))
-        val decorView = window.decorView ?: return
+        val decorView = window.decorView
         decorView.setBackgroundColor(bg)
 
         val seq = APPLY_SEQ.incrementAndGet()

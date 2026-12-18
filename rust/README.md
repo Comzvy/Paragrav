@@ -2,6 +2,8 @@
 
 Zero-dependency (0 external crates.io packages), ARMv8.0-A (`-lse`), offline-buildable Rust workspace powering Paragrav's native Android runtime, JNI accelerators, ARMv8.0-A SIGILL compatibility emulator, ELF binary patcher, and core runtime asset kit.
 
+Workspace version: `1.0.0` (`edition = "2021"`, `resolver = "2"`, Apache-2.0).
+
 ## Workspace Crates (9 Members)
 
 | Crate | Type | Output Artifact | Role |

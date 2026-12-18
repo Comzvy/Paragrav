@@ -113,6 +113,7 @@ object WebViewLifecycle {
             return
         }
         try {
+            @Suppress("DEPRECATION")
             webView.freeMemory()
         } catch (e: Exception) {
             Log.w(TAG, "freeMemory failed", e)

@@ -938,10 +938,10 @@ class RemoteByokCoordinator internal constructor(
                             doneLatch.countDown()
                         }
 
-                        override fun onError(statusCode: Int, canonicalCode: Int, errorText: String?) {
+                        override fun onError(status: Int, canonicalCode: Int, errorText: String?) {
                             if (!streamCancel.isCancelled()) {
                                 val blocked = isBoqBlockedResult(
-                                    RemoteRelayClient.UnaryResult.error(statusCode, canonicalCode, errorText),
+                                    RemoteRelayClient.UnaryResult.error(status, canonicalCode, errorText),
                                 )
                                 outcomeRef.compareAndSet(
                                     null,
@@ -949,7 +949,7 @@ class RemoteByokCoordinator internal constructor(
                                         false,
                                         true,
                                         "STREAM_ERROR",
-                                        "Terminal output stream error ($statusCode): ${redactDiagnosticMessage(errorText, "")}",
+                                        "Terminal output stream error ($status): ${redactDiagnosticMessage(errorText, "")}",
                                         0,
                                         blocked,
                                     ),

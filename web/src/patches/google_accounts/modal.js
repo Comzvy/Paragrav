@@ -5,9 +5,12 @@
 
 var MODAL_ID = 'agy-google-accounts-modal';
 var activeGaSwipeCtrl = null;
+var lastRenderedModalSig = '';
 
 function closeGoogleAccountsModal() {
   modalState.isOpen = false;
+  modalState.isActionPending = false;
+  lastRenderedModalSig = '';
   if (activeGaSwipeCtrl) {
     try { activeGaSwipeCtrl.destroy(); } catch (_) {}
     activeGaSwipeCtrl = null;
@@ -88,14 +91,32 @@ function openGoogleAccountsModal() {
   }
 
   invalidateAccountsCache();
-  renderModalContent(body, footer);
+  renderModalContent(body, footer, true);
   refreshLiveQuota(true);
 }
 
-function renderModalContent(body, footer) {
+function buildModalRenderSignature(data) {
+  try {
+    return JSON.stringify({
+      statusKind: modalState.statusKind || '',
+      statusMsg: modalState.statusMsg || '',
+      pending: !!(data && data.pendingAddAccount),
+      hasDiskToken: !!(data && data.hasDiskToken),
+      accounts: Array.isArray(data && data.accounts) ? data.accounts : []
+    });
+  } catch (_) {
+    return '';
+  }
+}
+
+function renderModalContent(body, footer, force) {
   if (!body || !footer) return;
-  var prevScrollTop = body.scrollTop || 0;
+  if (!force && modalState.isActionPending) return;
   var data = fetchAccountsState();
+  var sig = buildModalRenderSignature(data);
+  if (!force && sig && sig === lastRenderedModalSig) return;
+  lastRenderedModalSig = sig;
+  var prevScrollTop = body.scrollTop || 0;
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
 
   body.innerHTML = '';
@@ -121,6 +142,7 @@ function renderModalContent(body, footer) {
     cancelBtn.className = 'agy-ga-btn agy-ga-btn-sm';
     cancelBtn.textContent = 'Cancel & Restore';
     cancelBtn.addEventListener('click', function () {
+      modalState.isActionPending = true;
       cancelBtn.disabled = true;
       cancelBtn.textContent = 'Restoring...';
       callBridge('cancelAddGoogleAccount');
@@ -158,6 +180,7 @@ function renderModalContent(body, footer) {
   addBtn.textContent = '+ Add Account';
   addBtn.disabled = !!data.pendingAddAccount;
   addBtn.addEventListener('click', function () {
+    modalState.isActionPending = true;
     addBtn.disabled = true;
     addBtn.textContent = 'Starting...';
     callBridge('beginAddGoogleAccount');
@@ -173,6 +196,7 @@ function renderModalContent(body, footer) {
     byokBtn.textContent = 'Use BYOK Only';
     byokBtn.title = 'Disconnect Google login (account stays saved) and use your own API keys';
     byokBtn.addEventListener('click', function () {
+      modalState.isActionPending = true;
       byokBtn.disabled = true;
       byokBtn.textContent = 'Switching...';
       callBridge('enterLocalByokMode');
@@ -198,7 +222,16 @@ function buildQuotaBreakdown(acct) {
   if (models.length === 0) {
     var hint = document.createElement('div');
     hint.className = 'agy-ga-hint';
-    hint.textContent = 'Switch to this account once to sync model quota details.';
+    if (acct.active) {
+      var planLow = String(acct.planName || '').toLowerCase();
+      if (/enterprise|gateway|cloud|business|workspace|team/.test(planLow)) {
+        hint.textContent = 'Managed by your organization / Enterprise plan.';
+      } else {
+        hint.textContent = 'Active account — quota details will appear once synced.';
+      }
+    } else {
+      hint.textContent = 'Switch to this account once to sync model quota details.';
+    }
     return hint;
   }
 
@@ -303,22 +336,24 @@ function buildAccountCard(acct, idx, total, body, footer) {
     useBtn.className = 'agy-ga-btn agy-ga-btn-sm agy-ga-btn-primary';
     useBtn.textContent = 'Use Now';
     useBtn.addEventListener('click', function () {
+      modalState.isActionPending = true;
       useBtn.disabled = true;
       useBtn.textContent = 'Switching...';
       setTimeout(function () {
         var raw = callBridge('switchGoogleAccount', acct.id);
         var res = parseJsonSafe(raw, {});
+        modalState.isActionPending = false;
         if (res && res.switched && res.seamless) {
           modalState.statusMsg = 'Switched seamlessly to ' + (res.activeEmail || acct.email || acct.id);
           modalState.statusKind = 'ok';
           refreshAfterSwitch(res.activeEmail || acct.email || '', res.activeDisplayName || acct.displayName || '');
-          renderModalContent(body, footer);
+          renderModalContent(body, footer, true);
         } else if (res && res.switched) {
           closeGoogleAccountsModal();
         } else {
           modalState.statusMsg = (res && res.error) ? res.error : 'Failed to switch Google account';
           modalState.statusKind = 'err';
-          renderModalContent(body, footer);
+          renderModalContent(body, footer, true);
         }
       }, 20);
     });
@@ -333,7 +368,7 @@ function buildAccountCard(acct, idx, total, body, footer) {
     callBridge('removeGoogleAccount', acct.id);
     modalState.statusMsg = 'Removed account ' + (acct.email || acct.id);
     modalState.statusKind = 'ok';
-    renderModalContent(body, footer);
+    renderModalContent(body, footer, true);
   });
   actions.appendChild(rmBtn);
 

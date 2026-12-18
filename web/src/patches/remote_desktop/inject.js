@@ -6,9 +6,47 @@
 var REMOTE_NAV_MARKER = 'data-agy-remote-nav';
 var REMOTE_CARD_MARKER = 'data-agy-remote-card';
 
+function findRemoteNavLabelSpan(btn) {
+  if (!btn || typeof btn.querySelectorAll !== 'function') return null;
+  var spans = btn.querySelectorAll('span');
+  for (var i = 0; i < spans.length; i++) {
+    var sp = spans[i];
+    if (!sp) continue;
+    var cls = typeof sp.className === 'string' ? sp.className : '';
+    if (cls.indexOf('google-symbols') !== -1) continue;
+    return sp;
+  }
+  return null;
+}
+
+function updateRemoteNavIcon(btn) {
+  if (!btn || typeof btn.querySelector !== 'function') return;
+  var iconEl = btn.querySelector('.google-symbols');
+  if (iconEl) {
+    iconEl.textContent = 'computer';
+    if (iconEl.classList) {
+      iconEl.classList.remove('text-foreground');
+      iconEl.classList.add('text-muted-foreground');
+      iconEl.classList.add('group-hover/nav-item:text-foreground');
+    }
+  }
+}
+
+function pickRemoteSettingsAnchor(root, fallback) {
+  if (!root || typeof root.querySelector !== 'function') return fallback;
+  return (
+    root.querySelector('[data-testid="settings-nav-item-Credentials"]') ||
+    root.querySelector('[data-testid="settings-nav-item-Environments"]') ||
+    root.querySelector('[data-testid="settings-nav-item-App"]') ||
+    root.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
+    root.querySelector('[data-testid="settings-nav-item-General"]') ||
+    fallback
+  );
+}
+
 function injectRemoteSettingsNav() {
   var anchors = document.querySelectorAll(
-    '[data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
+    '[data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
   );
   var processed = [];
 
@@ -21,10 +59,7 @@ function injectRemoteSettingsNav() {
       processed.push(sidebar);
       if (sidebar.querySelector('[' + REMOTE_NAV_MARKER + ']')) continue;
 
-      var sideTarget =
-        sidebar.querySelector('[data-testid="settings-nav-item-App"]') ||
-        sidebar.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-        anchor;
+      var sideTarget = pickRemoteSettingsAnchor(sidebar, anchor);
       var anchorRow = sideTarget.parentElement;
       if (!anchorRow || !anchorRow.parentElement) continue;
 
@@ -45,7 +80,8 @@ function injectRemoteSettingsNav() {
         sideBtn.classList.remove('bg-sidebar-secondary');
         sideBtn.classList.add('hover:bg-sidebar-muted');
       }
-      var sideSpan = sideBtn.querySelector('span');
+      updateRemoteNavIcon(sideBtn);
+      var sideSpan = findRemoteNavLabelSpan(sideBtn);
       if (sideSpan) {
         sideSpan.textContent = 'Remote';
         if (sideSpan.classList) {
@@ -68,15 +104,12 @@ function injectRemoteSettingsNav() {
       processed.push(container);
       if (container.querySelector('[' + REMOTE_NAV_MARKER + ']')) continue;
 
-      var mobTarget =
-        container.querySelector('[data-testid="settings-nav-item-App"]') ||
-        container.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-        anchor;
+      var mobTarget = pickRemoteSettingsAnchor(container, anchor);
       var clonedBtn = mobTarget.cloneNode(true);
       clonedBtn.setAttribute(REMOTE_NAV_MARKER, '1');
       clonedBtn.setAttribute('data-testid', 'settings-nav-item-Remote');
 
-      var mobSpan = clonedBtn.querySelector('span');
+      var mobSpan = findRemoteNavLabelSpan(clonedBtn);
       if (mobSpan) {
         mobSpan.textContent = 'Remote';
       } else {

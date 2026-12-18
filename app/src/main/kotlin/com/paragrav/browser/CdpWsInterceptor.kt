@@ -24,6 +24,21 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object CdpWsInterceptor {
 
+    private val PROTECTED_VAULT_BLOCKED_METHODS: Set<String> = setOf(
+        "Runtime.evaluate",
+        "Runtime.callFunctionOn",
+        "DOM.getDocument",
+        "DOM.getOuterHTML",
+        "DOM.setFileInputFiles",
+        "Page.captureScreenshot",
+        "Page.handleFileChooser",
+        "Input.dispatchKeyEvent",
+        "Input.insertText",
+        "Input.dispatchMouseEvent",
+        "Network.getCookies",
+        "Storage.getCookies",
+    )
+
     interface TabActions {
         @Throws(IOException::class)
         fun createTarget(url: String): String
@@ -300,9 +315,44 @@ object CdpWsInterceptor {
         }
         if ("Page.navigate" == method && paramsJson != null) {
             val navUrl = CdpJsonUtil.extractStringField(paramsJson, "url")
-            if (navUrl != null && !CdpJsonUtil.isAllowedNavigationUrl(navUrl)) {
-                sendClientText(state, buildErrorJson(id, sessionId, -32000, "Disallowed URL scheme"))
-                return
+            if (navUrl != null) {
+                if (CdpJsonUtil.isProtectedPasswordManagerUrl(navUrl)) {
+                    sendClientText(
+                        state,
+                        buildErrorJson(id, sessionId, -32000, "Blocked access to protected password manager domain"),
+                    )
+                    return
+                }
+                if (!CdpJsonUtil.isAllowedNavigationUrl(navUrl)) {
+                    sendClientText(state, buildErrorJson(id, sessionId, -32000, "Disallowed URL scheme"))
+                    return
+                }
+            }
+        }
+        if (pageMeta != null &&
+            CdpJsonUtil.isProtectedPasswordManagerUrl(pageMeta.url) &&
+            PROTECTED_VAULT_BLOCKED_METHODS.contains(method)
+        ) {
+            sendClientText(
+                state,
+                buildErrorJson(id, sessionId, -32000, "Blocked agent action on protected password manager domain"),
+            )
+            return
+        }
+        if ("Input.dispatchKeyEvent" == method && CdpJsonUtil.isBlockedAgentPasteKeyEvent(paramsJson)) {
+            sendClientText(state, buildResultJson(id, sessionId, "{}"))
+            return
+        }
+        if ("DOM.setFileInputFiles" == method && paramsJson != null) {
+            val files = CdpJsonUtil.extractStringArrayField(paramsJson, "files")
+            for (filePath in files) {
+                if (CdpJsonUtil.isBlockedAgentUploadFilePath(filePath)) {
+                    sendClientText(
+                        state,
+                        buildErrorJson(id, sessionId, -32000, "Blocked file upload for restricted path"),
+                    )
+                    return
+                }
             }
         }
 
@@ -416,6 +466,13 @@ object CdpWsInterceptor {
     private fun handleCreateTarget(state: BridgeState, id: Int, paramsJson: String?) {
         val rawUrl = paramsJson?.let { CdpJsonUtil.extractStringField(it, "url") }
         val url = if (rawUrl.isNullOrBlank()) "about:blank" else rawUrl.trim()
+        if (CdpJsonUtil.isProtectedPasswordManagerUrl(url)) {
+            sendClientText(
+                state,
+                buildErrorJson(id, null, -32000, "Blocked access to protected password manager domain"),
+            )
+            return
+        }
         if (!CdpJsonUtil.isAllowedNavigationUrl(url)) {
             sendClientText(state, buildErrorJson(id, null, -32000, "Disallowed URL scheme"))
             return

@@ -44,7 +44,7 @@ env:
   R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
   ANDROID_JSON_URL: 'https://maven-central.storage-download.googleapis.com/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar'
   ANDROID_JSON_SHA256: 'dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79'
-  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/unsigned/language_server-linux-arm64'
+  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-arm64'
   EXPECTED_RELEASE_CERT_SHA256: 'bf132f224df84f3af6dabbcae5ffa8730eacfe5537954f41f6fca141137ea004'
 
 jobs:

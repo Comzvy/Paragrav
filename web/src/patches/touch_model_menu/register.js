@@ -19,6 +19,8 @@ function registerBaseUiSubmenuRow(row) {
   function cancelFallback() {
     if (rowState.fallbackTimer) {
       clearTimeout(rowState.fallbackTimer);
+      var idx = state.openRetryTimers.indexOf(rowState.fallbackTimer);
+      if (idx !== -1) state.openRetryTimers.splice(idx, 1);
       rowState.fallbackTimer = 0;
     }
   }
@@ -31,12 +33,12 @@ function registerBaseUiSubmenuRow(row) {
       cancelFallback();
       return;
     }
-    if (rowState.fallbackTimer) return;
-    rowState.fallbackTimer = setTimeout(function () {
+    if (rowState.fallbackTimer && state.openRetryTimers.indexOf(rowState.fallbackTimer) !== -1) return;
+    rowState.fallbackTimer = scheduleManagedFallback(CONFIG.fallbackDelayMs, function () {
       rowState.fallbackTimer = 0;
       if (!row || row.isConnected === false || isRowDisabled(row) || isRowSubmenuOpen(row)) return;
       openSubmenu(row);
-    }, CONFIG.fallbackDelayMs);
+    });
   }
 
   // Non-blocking listeners: Base UI `<Menu.SubmenuTrigger>` (`arb` + `JF` + `XK`)
@@ -82,6 +84,26 @@ function registerBaseUiSubmenuRow(row) {
     rowState.lastTouchAt = now;
     rowState.startX = typeof t.clientX === 'number' ? t.clientX : 0;
     rowState.startY = typeof t.clientY === 'number' ? t.clientY : 0;
+  }, { capture: true, passive: true });
+
+  row.addEventListener('touchmove', function (event) {
+    if (event.__agTouchSynthetic || !rowState.touchActive) return;
+    var t = event.touches && event.touches.length === 1 ? event.touches[0] : null;
+    if (!t) {
+      rowState.touchActive = false;
+      rowState.wasOpenAtStart = false;
+      rowState.lastTouchAt = 0;
+      cancelFallback();
+      return;
+    }
+    var dx = typeof t.clientX === 'number' ? Math.abs(t.clientX - rowState.startX) : 0;
+    var dy = typeof t.clientY === 'number' ? Math.abs(t.clientY - rowState.startY) : 0;
+    if (dx > CONFIG.tapMoveSlopPx || dy > CONFIG.tapMoveSlopPx) {
+      rowState.touchActive = false;
+      rowState.wasOpenAtStart = false;
+      rowState.lastTouchAt = 0;
+      cancelFallback();
+    }
   }, { capture: true, passive: true });
 
   row.addEventListener('pointercancel', function () {

@@ -113,7 +113,7 @@ function installSearchClear(global, doc) {
     'chat-composer-attachments': 1
   };
 
-  var EXPLICIT_EXCLUDE_RE = /(?:api[-_\s]?key|passphrase|password|secret|token|auth[-_\s]?code|ssh[-_\s]?connect[-_\s]?host|endpoint|base[-_\s]?url|repo[-_\s]?url|address\s*bar|browser-url|https?:\/\/|rename-conversation|group-name|reply-input|prompt-input|zoom-level|freeform-input|inline-edit|coordinator-name|coordinator-settings-name|new-sidecar-name|sso-email|sso-endpoint|onboarding-sso|user-mcp-server)/i;
+  var EXPLICIT_EXCLUDE_RE = /(?:api[-_\s]?key|passphrase|password|secret|token|auth[-_\s]?code|ssh[-_\s]?connect[-_\s]?host|endpoint|base[-_\s]?url|repo[-_\s]?url|address\s*bar|browser-url|https?:\/\/|rename-conversation|group-name|reply-input|prompt-input|zoom-level|freeform-input|inline-edit|coordinator-name|coordinator-settings-name|new-sidecar-name|sso-email|sso-endpoint|onboarding-sso|user-mcp-server|custom-mcp-server|rc-pairing|configure-branches)/i;
   var URL_ONLY_PLACEHOLDER_RE = /^\s*(?:enter\s+a\s+url|remote\s+url|github\s+repo\s+url|base\s+url|lan\s*\/\s*tailscale)/i;
 
   var SEARCH_ID_RE = /(?:^|[-_\s])(?:search|filter|find|query)(?:[-_\s]|$)|search|filter/i;

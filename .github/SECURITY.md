@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest Paragrav `v1.0.x` release line (bundled with upstream `language_server` `v2.41.1`):
+Security fixes are applied to the latest Paragrav `v1.0.x` release line (bundled with upstream `language_server` `v2.42.0`):
 
 | Version | Upstream Core | Supported |
 | :--- | :--- | :--- |
-| `v1.0.x` (Paragrav) | `v2.41.1` | Yes |
+| `v1.0.x` (Paragrav) | `v2.42.0` | Yes |
 | Pre-Paragrav legacy releases | `<= v2.41.1` | No |
 
 ## Reporting a Vulnerability

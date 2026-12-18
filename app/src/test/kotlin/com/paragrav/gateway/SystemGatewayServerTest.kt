@@ -80,11 +80,12 @@ class SystemGatewayServerTest {
             "-80000000\r\n0\r\n\r\n",
             // Integer overflow attempt: 16 bytes read + 0x7fffffff would wrap negative in int addition
             "10\r\n0123456789abcdef\r\n7fffffff\r\nabcd\r\n0\r\n\r\n",
-            // Exceeds 16 MiB limit
-            "1000001\r\nabcd\r\n0\r\n\r\n",
+            // Exceeds 64 MiB limit (v2.42.0 2000px composer image headroom)
+            "4000001\r\nabcd\r\n0\r\n\r\n",
             // Non-hex garbage
             "zzzz\r\n0\r\n\r\n",
         )
+        assertEq("MAX_BODY_BYTES aligned to 64 MiB", 64 * 1024 * 1024, SystemGatewayServer.MAX_BODY_BYTES)
         for (i in badChunked.indices) {
             var threwIo = false
             try {
@@ -389,6 +390,16 @@ class SystemGatewayServerTest {
                 val resp = sendRawHttp(port, originReqs[i])
                 assertContains("403 on Origin req #$i", "HTTP/1.1 403 Forbidden", resp)
             }
+
+            // 5. Oversized Content-Length (>64 MiB) returns clean HTTP 413 Payload Too Large JSON
+            val oversizedLen = SystemGatewayServer.MAX_BODY_BYTES.toLong() + 1L
+            val tooLargeResp = sendRawHttp(
+                port,
+                "POST /gateway HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
+                    "X-Agy-Gateway-Token: $token\r\nContent-Length: $oversizedLen\r\n\r\n",
+            )
+            assertContains("413 on oversized Content-Length", "HTTP/1.1 413 Payload Too Large", tooLargeResp)
+            assertContains("413 body reports payload too large", "payload too large", tooLargeResp)
         } finally {
             server.stop()
             deleteRecursive(tmpDir)

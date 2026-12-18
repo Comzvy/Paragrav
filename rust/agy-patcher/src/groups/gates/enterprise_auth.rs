@@ -1,5 +1,5 @@
 //! `enterprise_auth` — Patches `authclient.(*PersonalAuthValidator).Validate` gate:
-//! - v2.40.0-v2.41.1 (`x3`/`w4`): `ldrb w4, [x3, #8]; tbz w4, #0, ...` -> `mov w4, #1; strb w4, [x3, #8]`
+//! - v2.40.0-v2.42.0 (`x3`/`w4`): `ldrb w4, [x3, #8]; tbz w4, #0, ...` -> `mov w4, #1; strb w4, [x3, #8]`
 //! - <=v2.39.0 (`x0`/`w3`): `ldrb w3, [x0, #8]; tbz w3, #0, ...` -> `mov w3, #1; strb w3, [x0, #8]`
 //!
 //! 1:1 port of `modules/patches/groups/gates/enterprise_auth.py` using zero-regex

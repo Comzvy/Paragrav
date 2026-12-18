@@ -24,6 +24,17 @@ function ensureOpenRetryCancelListeners() {
   document.addEventListener('keydown', onUserInteraction, { capture: true, passive: true });
 }
 
+function scheduleManagedFallback(delayMs, fn) {
+  ensureOpenRetryCancelListeners();
+  var tid = setTimeout(function () {
+    var idx = state.openRetryTimers.indexOf(tid);
+    if (idx !== -1) state.openRetryTimers.splice(idx, 1);
+    fn();
+  }, delayMs);
+  state.openRetryTimers.push(tid);
+  return tid;
+}
+
 function openSubmenu(row) {
   if (!row || row.isConnected === false || isRowDisabled(row) || isRowSubmenuOpen(row)) return;
 

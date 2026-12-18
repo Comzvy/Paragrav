@@ -309,7 +309,7 @@ var FALLBACK_BWG_PLUGINS = [
     plugin: {
       uid: 'gemini-api-dev',
       name: 'Gemini API & AI Studio',
-      description: 'Best practices, SDK references, and structured output guides for Google Gemini APIs.'
+      description: 'Best practices, Interactions API, Live API, Gemini API CLI, SDK references, and structured output guides for Google Gemini APIs.'
     }
   },
   {

@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	TargetSHAFull      = "a5622e57a0577683ad059bd611de3ae787451f3404c89e9dfc7829d6fb9237b8"
-	TargetSHANoBypass  = "7d40d09a338470ae18aaceb733f72cae217c121288264399c13188524f2270fd"
+	TargetSHAFull      = "71be57248f90e1b51e754a00a583fcaf5ec1b0d8b0b3ef80da88c7a807412c10"
+	TargetSHANoBypass  = "4c417ca253584d3d579d885693dc13efa6272e0c50baa0556cf56b884acdddcc"
 	DefaultRuntimeDest = "/data/user/0/com.paragrav/files/standalone_runtime"
 )
 

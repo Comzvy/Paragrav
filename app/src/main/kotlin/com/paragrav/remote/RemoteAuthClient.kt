@@ -496,6 +496,9 @@ class RemoteAuthClient(
                 val newAccess = refreshedToken.accessToken
                 val newExpiryMs = refreshedToken.expiryMs
                 tokObj.put("access_token", newAccess)
+                if (refreshedToken.refreshToken.isNotEmpty() && refreshedToken.refreshToken != refresh) {
+                    tokObj.put("refresh_token", refreshedToken.refreshToken)
+                }
                 tokObj.put("expiry", ISO_UTC_FORMAT.get()!!.format(Date(newExpiryMs)))
                 root.put("token", tokObj)
 
@@ -659,12 +662,32 @@ class RemoteAuthClient(
             return pairs
         }
 
+        private const val DEFAULT_TRANSIENT_RETRY_DELAY_MS = 250L
+
+        @JvmStatic
+        internal fun isTransientOAuthHttpStatus(status: Int): Boolean =
+            status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+
         @JvmStatic
         @Throws(AuthRequiredException::class, IOException::class)
         internal fun refreshWithOAuthEndpoint(
             tokenEndpoint: String,
             refreshToken: String,
             pairs: List<OAuthClientPair>,
+        ): RefreshResult? = refreshWithOAuthEndpoint(
+            tokenEndpoint,
+            refreshToken,
+            pairs,
+            DEFAULT_TRANSIENT_RETRY_DELAY_MS,
+        )
+
+        @JvmStatic
+        @Throws(AuthRequiredException::class, IOException::class)
+        internal fun refreshWithOAuthEndpoint(
+            tokenEndpoint: String,
+            refreshToken: String,
+            pairs: List<OAuthClientPair>,
+            retryDelayMs: Long,
         ): RefreshResult? {
             var lastError: IOException? = null
             for (pair in pairs) {
@@ -675,51 +698,86 @@ class RemoteAuthClient(
                     "&refresh_token=" + URLEncoder.encode(refreshToken, "UTF-8") +
                     "&client_id=" + URLEncoder.encode(pair.clientId, "UTF-8") +
                     "&client_secret=" + URLEncoder.encode(pair.clientSecret, "UTF-8")
-                val res = postForm(tokenEndpoint, form)
-                if (res.status in 200..299 && res.body != null) {
-                    try {
-                        val obj = JSONObject(res.body)
-                        val access = obj.optString("access_token", "").trim()
-                        var expiresInSec = obj.optLong("expires_in", 3599L)
-                        if (expiresInSec <= 0L) {
-                            expiresInSec = 3599L
+                for (attempt in 0..1) {
+                    val res = try {
+                        postForm(tokenEndpoint, form)
+                    } catch (ioe: IOException) {
+                        if (attempt == 0) {
+                            sleepQuietly(retryDelayMs)
+                            continue
                         }
-                        if (access.isNotEmpty()) {
-                            val expiryMs = System.currentTimeMillis() + expiresInSec * 1000L
-                            return RefreshResult(
-                                TokenSnapshot(access, refreshToken, "", expiryMs),
-                                pair,
+                        throw ioe
+                    }
+                    if (res.status in 200..299 && res.body != null) {
+                        try {
+                            val obj = JSONObject(res.body)
+                            val access = obj.optString("access_token", "").trim()
+                            val rotatedRefresh = obj.optString("refresh_token", "").trim()
+                            var expiresInSec = obj.optLong("expires_in", 3599L)
+                            if (expiresInSec <= 0L) {
+                                expiresInSec = 3599L
+                            }
+                            if (access.isNotEmpty()) {
+                                val effectiveRefresh = if (rotatedRefresh.isNotEmpty()) {
+                                    rotatedRefresh
+                                } else {
+                                    refreshToken
+                                }
+                                val expiryMs = System.currentTimeMillis() + expiresInSec * 1000L
+                                return RefreshResult(
+                                    TokenSnapshot(access, effectiveRefresh, "", expiryMs),
+                                    pair,
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            lastError = IOException("Invalid OAuth token response", t)
+                        }
+                        break
+                    } else {
+                        var errCode = ""
+                        try {
+                            if (!res.body.isNullOrEmpty()) {
+                                errCode = JSONObject(res.body).optString("error", "").trim()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        if ("invalid_grant" == errCode) {
+                            throw AuthRequiredException(
+                                "Your Google session expired or was revoked. Sign in again in Paragrav."
                             )
                         }
-                    } catch (t: Throwable) {
-                        lastError = IOException("Invalid OAuth token response", t)
-                    }
-                } else {
-                    var errCode = ""
-                    try {
-                        if (!res.body.isNullOrEmpty()) {
-                            errCode = JSONObject(res.body).optString("error", "").trim()
+                        if ("invalid_client" == errCode || "unauthorized_client" == errCode) {
+                            break
                         }
-                    } catch (_: Throwable) {
-                    }
-                    if ("invalid_grant" == errCode) {
-                        throw AuthRequiredException(
-                            "Your Google session expired or was revoked. Sign in again in Paragrav."
+                        val err = IOException(
+                            "OAuth token endpoint returned HTTP ${res.status}" +
+                                if (errCode.isEmpty()) "" else " ($errCode)"
                         )
+                        if (isTransientOAuthHttpStatus(res.status)) {
+                            if (attempt == 0) {
+                                sleepQuietly(retryDelayMs)
+                                continue
+                            }
+                            throw err
+                        }
+                        lastError = err
+                        break
                     }
-                    if ("invalid_client" == errCode || "unauthorized_client" == errCode) {
-                        continue
-                    }
-                    lastError = IOException(
-                        "OAuth token endpoint returned HTTP ${res.status}" +
-                            if (errCode.isEmpty()) "" else " ($errCode)"
-                    )
                 }
             }
             if (lastError != null) {
                 throw lastError
             }
             return null
+        }
+
+        private fun sleepQuietly(ms: Long) {
+            if (ms <= 0L) return
+            try {
+                Thread.sleep(ms)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
 
         @Throws(IOException::class)

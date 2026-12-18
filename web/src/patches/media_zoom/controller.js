@@ -22,6 +22,12 @@ function createZoomController(opts) {
   var backdropEl = (opts && opts.backdropEl) || null;
   var chromeEls = Array.isArray(opts && opts.chromeEls) ? opts.chromeEls : [];
   var onDragDismiss = typeof (opts && opts.onDragDismiss) === 'function' ? opts.onDragDismiss : null;
+  var canDragDismissFn = typeof (opts && opts.canDragDismiss) === 'function' ? opts.canDragDismiss : null;
+  var minZoom = (opts && typeof opts.minZoom === 'number' && Number.isFinite(opts.minZoom)) ? opts.minZoom : MZ_MIN_ZOOM;
+  var allowScrollAtFit = Boolean(opts && opts.allowScrollAtFit);
+  var touchGuardScopeEl = (opts && opts.touchGuardScopeEl) || null;
+  var touchGuardTargetEl = (opts && opts.touchGuardTargetEl) || null;
+  var keyTargetCheckFn = typeof (opts && opts.keyTargetCheck) === 'function' ? opts.keyTargetCheck : null;
 
   var doc = (stage && stage.ownerDocument) || document;
   var win = (doc && doc.defaultView) || window;
@@ -162,7 +168,7 @@ function createZoomController(opts) {
     updateStageClasses();
     if (onStateChange) {
       try {
-        onStateChange({ scale: state.scale, tx: state.tx, ty: state.ty, atFit: mzIsAtFit(state) });
+        onStateChange({ scale: state.scale, tx: state.tx, ty: state.ty, atFit: mzIsAtFit(state), minZoom: minZoom });
       } catch (_) {}
     }
   }
@@ -263,7 +269,7 @@ function createZoomController(opts) {
     if (destroyed) return;
     dismissOpenContextMenus();
     var m = measureMetrics();
-    var s = mzClampZoom(nextScale);
+    var s = mzClampZoom(nextScale, minZoom, MZ_MAX_ZOOM);
     var clamped = mzClampPan(nextTx, nextTy, m.stageW, m.stageH, m.baseW, m.baseH, s);
     state.scale = s;
     state.tx = clamped.x;
@@ -295,12 +301,12 @@ function createZoomController(opts) {
     var m = measureMetrics();
     var ax = typeof anchorClientX === 'number' && Number.isFinite(anchorClientX) ? (anchorClientX - m.centerX) : 0;
     var ay = typeof anchorClientY === 'number' && Number.isFinite(anchorClientY) ? (anchorClientY - m.centerY) : 0;
-    var next = mzZoomAtPoint(state, targetScale, ax, ay, m);
+    var next = mzZoomAtPoint(state, targetScale, ax, ay, m, minZoom, MZ_MAX_ZOOM);
     setState(next.scale, next.tx, next.ty, Boolean(animate));
   }
 
   function zoomByStep(direction, animate) {
-    var nextScale = mzGetNextZoomStep(state.scale, direction);
+    var nextScale = mzGetNextZoomStep(state.scale, direction, MZ_ZOOM_STEPS, minZoom, MZ_MAX_ZOOM);
     zoomTo(nextScale, undefined, undefined, animate !== false);
   }
 
@@ -489,12 +495,13 @@ function createZoomController(opts) {
 
   function initPinch(t0, t1) {
     var m = measureMetrics();
+    var prevMode = gestureMode;
     gestureMode = 'pinch';
     tapStart = null;
     lastTap = null;
     dragMoved = true;
     resetVelocity();
-    if (gestureMode === 'dismiss') {
+    if (prevMode === 'dismiss') {
       restoreDismissVisuals(false);
     }
     pinchStartState = { scale: state.scale, tx: state.tx, ty: state.ty };
@@ -596,7 +603,13 @@ function createZoomController(opts) {
   function onContextMenuCapture(ev) {
     if (destroyed) return;
     if (!isEventInsideContextMenuScope(ev)) return;
-    if (isEditableTarget(getEventElement(ev.target))) return;
+    var targetEl = getEventElement(ev.target);
+    if (isEditableTarget(targetEl)) return;
+    if (targetEl && typeof targetEl.closest === 'function') {
+      try {
+        if (targetEl.closest('[data-testid="media-modal-side-panel"]')) return;
+      } catch (_) {}
+    }
     stopEventCompletely(ev);
   }
 
@@ -610,9 +623,13 @@ function createZoomController(opts) {
     }
     if (ev.touches.length === 1) {
       if (isInteractiveInsideStage(ev.target)) return;
-      // Prevent upstream Base UI ContextMenu.Trigger (onTouchStart) from arming
-      // its 500ms touch long-press menu timer while viewing/panning/pinching.
-      if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      // In inline side-panel mode at 100% Fit, allow single-finger touchstart
+      // to propagate so native vertical scroll and panel swipe gestures work;
+      // otherwise stop propagation to prevent upstream Base UI ContextMenu.Trigger
+      // from arming its 500ms touch long-press timer while viewing/panning.
+      if (!(allowScrollAtFit && state.scale <= 1.01)) {
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      }
       initTouchPan(ev.touches[0], true);
     }
   }
@@ -636,7 +653,7 @@ function createZoomController(opts) {
       };
       var currDist = Math.max(1, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
       var rawPinchScale = (pinchStartState.scale || 1) * (currDist / Math.max(1, pinchStartDist));
-      var nextScale = typeof mzRubberBandZoom === 'function' ? mzRubberBandZoom(rawPinchScale) : mzClampZoom(rawPinchScale);
+      var nextScale = typeof mzRubberBandZoom === 'function' ? mzRubberBandZoom(rawPinchScale, minZoom, MZ_MAX_ZOOM) : mzClampZoom(rawPinchScale, minZoom, MZ_MAX_ZOOM);
       var ratio = nextScale / (pinchStartState.scale || 1);
       var rawTx = currMid.x - ratio * (pinchStartMid.x - (pinchStartState.tx || 0));
       var rawTy = currMid.y - ratio * (pinchStartMid.y - (pinchStartState.ty || 0));
@@ -646,7 +663,7 @@ function createZoomController(opts) {
         state.tx = rbPinch.x;
         state.ty = rbPinch.y;
       } else {
-        var next = mzComputePinchTransform(pinchStartState, pinchStartMid, pinchStartDist, currMid, currDist, m);
+        var next = mzComputePinchTransform(pinchStartState, pinchStartMid, pinchStartDist, currMid, currDist, m, minZoom, MZ_MAX_ZOOM);
         state.scale = next.scale;
         state.tx = next.tx;
         state.ty = next.ty;
@@ -683,12 +700,15 @@ function createZoomController(opts) {
     }
 
     if (gestureMode === 'pan' && ev.touches.length === 1) {
-      if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      if (!(allowScrollAtFit && state.scale <= 1.01)) {
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      }
       var t = findTouchById(ev.touches, dragTouchId) || ev.touches[0];
       var dx = t.clientX - dragStartX;
       var dy = t.clientY - dragStartY;
       if (!dragMoved && Math.hypot(dx, dy) > 8) {
-        if (onDragDismiss && state.scale <= 1.05 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+        var allowDismissNow = Boolean(onDragDismiss) && (!canDragDismissFn || canDragDismissFn());
+        if (allowDismissNow && state.scale <= 1.05 && Math.abs(dy) > Math.abs(dx) * 1.15) {
           gestureMode = 'dismiss';
           dragMoved = true;
           tapStart = null;
@@ -725,8 +745,8 @@ function createZoomController(opts) {
         }
         recordVelocitySample(t.clientX, t.clientY);
         scheduleRender(false);
-      } else if (dragMoved && ev.cancelable) {
-        // Prevent background WebView scroll / overscroll while touching inside the viewer
+      } else if (!allowScrollAtFit && dragMoved && ev.cancelable) {
+        // Prevent background WebView scroll / overscroll while touching inside fixed viewers
         ev.preventDefault();
       }
     }
@@ -796,8 +816,8 @@ function createZoomController(opts) {
     tapStart = null;
     // Snap smoothly back if pinch or rubber-band pan overshot zoom or edge bounds
     var endMetrics = measureMetrics();
-    var targetScale = mzClampZoom(state.scale);
-    if (prevMode === 'pinch' && targetScale > 0.85 && targetScale < 1.03 && onDragDismiss) {
+    var targetScale = mzClampZoom(state.scale, minZoom, MZ_MAX_ZOOM);
+    if (prevMode === 'pinch' && targetScale > 0.85 && targetScale < 1.03 && (onDragDismiss || allowScrollAtFit)) {
       targetScale = 1;
     }
     var endClamped = mzClampPan(state.tx, state.ty, endMetrics.stageW, endMetrics.stageH, endMetrics.baseW, endMetrics.baseH, targetScale);
@@ -833,7 +853,7 @@ function createZoomController(opts) {
       return;
     }
     var cancelMetrics = measureMetrics();
-    var clampedScale = mzClampZoom(state.scale);
+    var clampedScale = mzClampZoom(state.scale, minZoom, MZ_MAX_ZOOM);
     var clampedPos = mzClampPan(state.tx, state.ty, cancelMetrics.stageW, cancelMetrics.stageH, cancelMetrics.baseW, cancelMetrics.baseH, clampedScale);
     if (Math.abs(state.scale - clampedScale) > 0.005 || Math.abs(state.tx - clampedPos.x) > 0.5 || Math.abs(state.ty - clampedPos.y) > 0.5) {
       setState(clampedScale, clampedPos.x, clampedPos.y, true);
@@ -917,17 +937,26 @@ function createZoomController(opts) {
     if (wheelZoomWithoutCtrl || isPinchCtrl) {
       stopEventCompletely(ev);
       beginInteraction();
-      var nextScale = mzComputeWheelScale(state.scale, ev.deltaY, ev.deltaMode, isPinchCtrl);
-      var m = measureMetrics();
-      var next = mzZoomAtPoint(state, nextScale, ev.clientX - m.centerX, ev.clientY - m.centerY, m);
-      state.scale = next.scale;
-      state.tx = next.tx;
-      state.ty = next.ty;
+      var rawNextScale = mzComputeWheelScale(state.scale, ev.deltaY, ev.deltaMode, isPinchCtrl);
+      var nextScale = mzClampZoom(rawNextScale, minZoom, MZ_MAX_ZOOM);
+      if (allowScrollAtFit && isPinchCtrl && nextScale < state.scale && nextScale <= 1.01) {
+        state.scale = 1;
+        state.tx = 0;
+        state.ty = 0;
+      } else {
+        var m = measureMetrics();
+        var next = mzZoomAtPoint(state, nextScale, ev.clientX - m.centerX, ev.clientY - m.centerY, m, minZoom, MZ_MAX_ZOOM);
+        state.scale = next.scale;
+        state.tx = next.tx;
+        state.ty = next.ty;
+      }
       scheduleRender(false);
       scheduleSettle();
       return;
     }
-    // Non-ctrl wheel in standalone file viewer tab: smooth clamped pan
+    // In inline side-panel mode at Fit (100%), let non-ctrl wheel scroll the pane natively.
+    if (allowScrollAtFit && state.scale <= 1.01) return;
+    // Non-ctrl wheel in standalone file viewer tab (or zoomed inline viewer): smooth clamped pan
     stopEventCompletely(ev);
     if (state.scale <= 1.01) return;
     beginInteraction();
@@ -966,6 +995,7 @@ function createZoomController(opts) {
 
   function onKeyDown(ev) {
     if (destroyed) return;
+    if (keyTargetCheckFn && !keyTargetCheckFn(ev)) return;
     if (isEditableTarget(ev.target)) return;
     if (ev.code === 'Space') {
       spaceHeld = true;
@@ -1036,6 +1066,38 @@ function createZoomController(opts) {
     onResize();
   }
 
+  function onTouchGuardStart(ev) {
+    if (destroyed || !touchGuardTargetEl || !ev.touches || ev.touches.length < 2) return;
+    if (!isEventInsideEl(ev, touchGuardTargetEl)) return;
+    if (isEventInsideStage(ev)) return;
+    if (ev.cancelable) ev.preventDefault();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (gestureMode === 'pinch' || !isInteractiveInsideStage(ev.target)) {
+      initPinch(ev.touches[0], ev.touches[1]);
+    }
+  }
+
+  function onTouchGuardMove(ev) {
+    if (destroyed || !touchGuardTargetEl || !ev.touches || ev.touches.length < 2) return;
+    if (!isEventInsideEl(ev, touchGuardTargetEl)) return;
+    if (isEventInsideStage(ev)) return;
+    onTouchMove(ev);
+  }
+
+  function onTouchGuardEnd(ev) {
+    if (destroyed || !touchGuardTargetEl || gestureMode !== 'pinch') return;
+    if (!isEventInsideEl(ev, touchGuardTargetEl)) return;
+    if (isEventInsideStage(ev)) return;
+    onTouchEnd(ev);
+  }
+
+  function onGestureBlock(ev) {
+    if (destroyed) return;
+    if (touchGuardTargetEl && !isEventInsideEl(ev, touchGuardTargetEl)) return;
+    if (ev.cancelable) ev.preventDefault();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  }
+
   // Attach listeners:
   // Capture-phase contextmenu / mousedown / wheel / dblclick live on `doc`
   // (strictly above React #root, body portals, and stage) so upstream context
@@ -1044,6 +1106,7 @@ function createZoomController(opts) {
   // blocks upstream Base UI ContextMenu.Trigger's 500ms touch long-press timer
   // without forcing non-passive touch listeners across the whole document.
   var captureRoot = (doc && typeof doc.addEventListener === 'function') ? doc : stage;
+  var keyListenEl = keyTargetCheckFn ? captureRoot : keyScopeEl;
   stage.addEventListener('touchstart', onTouchStart, { passive: false, capture: true });
   stage.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
   stage.addEventListener('touchend', onTouchEnd, { passive: false });
@@ -1053,6 +1116,14 @@ function createZoomController(opts) {
   captureRoot.addEventListener('mousedown', onMouseDown, true);
   captureRoot.addEventListener('dblclick', onDblClick, true);
   captureRoot.addEventListener('wheel', onWheel, { passive: false, capture: true });
+  if (touchGuardScopeEl && touchGuardTargetEl && typeof touchGuardScopeEl.addEventListener === 'function') {
+    touchGuardScopeEl.addEventListener('touchstart', onTouchGuardStart, { passive: false, capture: true });
+    touchGuardScopeEl.addEventListener('touchmove', onTouchGuardMove, { passive: false, capture: true });
+    touchGuardScopeEl.addEventListener('touchend', onTouchGuardEnd, { passive: false, capture: true });
+    touchGuardScopeEl.addEventListener('gesturestart', onGestureBlock, { passive: false, capture: true });
+    touchGuardScopeEl.addEventListener('gesturechange', onGestureBlock, { passive: false, capture: true });
+    touchGuardScopeEl.addEventListener('gestureend', onGestureBlock, { passive: false, capture: true });
+  }
 
   if (win && typeof win.addEventListener === 'function') {
     win.addEventListener('mousemove', onMouseMove);
@@ -1061,8 +1132,8 @@ function createZoomController(opts) {
     win.addEventListener('blur', onWindowBlur);
     win.addEventListener('resize', onResize, { passive: true });
   }
-  if (keyScopeEl && typeof keyScopeEl.addEventListener === 'function') {
-    keyScopeEl.addEventListener('keydown', onKeyDown, true);
+  if (keyListenEl && typeof keyListenEl.addEventListener === 'function') {
+    keyListenEl.addEventListener('keydown', onKeyDown, true);
   }
   if (contentEl && typeof contentEl.addEventListener === 'function') {
     contentEl.addEventListener('load', onMediaLoad, true);
@@ -1109,6 +1180,14 @@ function createZoomController(opts) {
       captureRoot.removeEventListener('mousedown', onMouseDown, true);
       captureRoot.removeEventListener('dblclick', onDblClick, true);
       captureRoot.removeEventListener('wheel', onWheel, true);
+      if (touchGuardScopeEl && touchGuardTargetEl && typeof touchGuardScopeEl.removeEventListener === 'function') {
+        touchGuardScopeEl.removeEventListener('touchstart', onTouchGuardStart, true);
+        touchGuardScopeEl.removeEventListener('touchmove', onTouchGuardMove, true);
+        touchGuardScopeEl.removeEventListener('touchend', onTouchGuardEnd, true);
+        touchGuardScopeEl.removeEventListener('gesturestart', onGestureBlock, true);
+        touchGuardScopeEl.removeEventListener('gesturechange', onGestureBlock, true);
+        touchGuardScopeEl.removeEventListener('gestureend', onGestureBlock, true);
+      }
       if (stage.classList) {
         stage.classList.remove('agy-mz-interacting', 'agy-mz-animating', 'agy-mz-can-pan', 'agy-mz-dragging');
       }
@@ -1123,8 +1202,8 @@ function createZoomController(opts) {
       }
     } catch (_) {}
     try {
-      if (keyScopeEl && typeof keyScopeEl.removeEventListener === 'function') {
-        keyScopeEl.removeEventListener('keydown', onKeyDown, true);
+      if (keyListenEl && typeof keyListenEl.removeEventListener === 'function') {
+        keyListenEl.removeEventListener('keydown', onKeyDown, true);
       }
       if (contentEl && typeof contentEl.removeEventListener === 'function') {
         contentEl.removeEventListener('load', onMediaLoad, true);
@@ -1141,7 +1220,7 @@ function createZoomController(opts) {
   }
 
   return {
-    getState: function () { return { scale: state.scale, tx: state.tx, ty: state.ty, atFit: mzIsAtFit(state) }; },
+    getState: function () { return { scale: state.scale, tx: state.tx, ty: state.ty, atFit: mzIsAtFit(state), minZoom: minZoom }; },
     setState: setState,
     zoomTo: zoomTo,
     zoomByStep: zoomByStep,

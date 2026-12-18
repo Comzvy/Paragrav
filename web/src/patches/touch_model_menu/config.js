@@ -17,6 +17,7 @@ var CONFIG = {
   effortGroupRow: '[data-testid="model-selector-effort-group-row"]',
   orchestratorRow: '[data-testid="model-selector-orchestrator"]',
   orchestratorFamilyRow: '[data-testid="orchestrator-picker-row"][data-model-base]',
+  viewUsageRow: '[data-testid="model-selector-view-usage"]',
   effortOption: '[data-testid="model-selector-effort-option"]',
   orchestratorEffortOption: '[data-testid="orchestrator-picker-effort"]',
   orchestratorOption: '[data-testid="orchestrator-picker-row"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-effort"]',

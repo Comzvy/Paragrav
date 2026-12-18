@@ -24,7 +24,7 @@ function isContextPopoverOpen(doc, btn) {
     if (btn && (btn.getAttribute('aria-expanded') === 'true' || btn.hasAttribute('data-popup-open'))) {
       return true;
     }
-    return Boolean(doc && doc.querySelector('[data-testid="context-usage-panel"]'));
+    return Boolean(doc && doc.querySelector('[data-testid="context-usage-popover"]:not([data-closed]), [data-testid="context-usage-panel"]'));
   } catch (_) {
     return false;
   }
@@ -134,8 +134,8 @@ function installContextIndicatorTouch(global, doc) {
     var wrappedBack = function () {
       try {
         var openPopover = doc.querySelector('[data-popover-popup][data-open]');
-        if (!openPopover && doc.querySelector('[data-testid="context-usage-panel"]')) {
-          openPopover = doc.querySelector('[data-popover-popup]');
+        if (!openPopover && doc.querySelector('[data-testid="context-usage-popover"]:not([data-closed]), [data-testid="context-usage-panel"]')) {
+          openPopover = doc.querySelector('[data-popover-popup]:not([data-closed])');
         }
         if (openPopover) {
           doc.dispatchEvent(new KeyboardEvent('keydown', {

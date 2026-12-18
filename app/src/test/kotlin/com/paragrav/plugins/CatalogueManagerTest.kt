@@ -1746,6 +1746,96 @@ class CatalogueManagerTest {
         }
     }
 
+    @Throws(Exception::class)
+    private fun testV242PluginHooksAndPartnerCategories() {
+        val root = createTempRoot()
+        try {
+            val filesDir = root.resolve("files").toFile()
+
+            // 1. Plugin with hooks/ directory
+            val hooksDir = File(filesDir, ".gemini/config/plugins/p-hooks-dir/hooks")
+            assertTrue("mkdir hooks/", hooksDir.mkdirs())
+            Files.write(File(hooksDir, "pre-tool.sh").toPath(), "#!/bin/sh\n".toByteArray(StandardCharsets.UTF_8))
+
+            // 2. Plugin with top-level hooks.json
+            val hooksJsonPlugin = File(filesDir, ".gemini/config/plugins/p-hooks-json")
+            assertTrue("mkdir p-hooks-json", hooksJsonPlugin.mkdirs())
+            Files.write(File(hooksJsonPlugin, "hooks.json").toPath(), "{\"PreToolUse\":[]}".toByteArray(StandardCharsets.UTF_8))
+
+            // 3. Plugin with manifest hooks array
+            val manifestHooksPlugin = File(filesDir, ".gemini/config/plugins/p-hooks-manifest")
+            assertTrue("mkdir p-hooks-manifest", manifestHooksPlugin.mkdirs())
+            Files.write(
+                File(manifestHooksPlugin, "plugin.json").toPath(),
+                "{\"name\":\"p-hooks-manifest\",\"hooks\":[{\"event\":\"PreToolUse\"}]}".toByteArray(StandardCharsets.UTF_8),
+            )
+
+            // 4. Plain plugin with no hooks
+            val plainPlugin = File(filesDir, ".gemini/config/plugins/p-no-hooks")
+            assertTrue("mkdir p-no-hooks", plainPlugin.mkdirs())
+            Files.write(
+                File(plainPlugin, "plugin.json").toPath(),
+                "{\"name\":\"p-no-hooks\",\"hooks\":[]}".toByteArray(StandardCharsets.UTF_8),
+            )
+
+            val listed = JSONObject(CatalogueManager.listInstalledJson(filesDir))
+            val details = listed.getJSONArray("pluginDetails")
+            val byId = HashMap<String, JSONObject>()
+            for (i in 0 until details.length()) {
+                val obj = details.getJSONObject(i)
+                byId[obj.getString("id")] = obj
+            }
+            assertEq("p-hooks-dir hasHooks true", true, byId["p-hooks-dir"]!!.getBoolean("hasHooks"))
+            assertEq("p-hooks-json hasHooks true", true, byId["p-hooks-json"]!!.getBoolean("hasHooks"))
+            assertEq("p-hooks-manifest hasHooks true", true, byId["p-hooks-manifest"]!!.getBoolean("hasHooks"))
+            assertEq("p-no-hooks hasHooks false", false, byId["p-no-hooks"]!!.getBoolean("hasHooks"))
+
+            // 5. v2.42.0 new official & partner plugin categories
+            assertEq(
+                "gemini-api -> AI & Agents",
+                "AI & Agents",
+                CatalogueManager.detectCategory("", "gemini-api", "Gemini API", "Gemini API", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "datadog -> Cloud & DevOps",
+                "Cloud & DevOps",
+                CatalogueManager.detectCategory("", "datadog", "Datadog", "Datadog", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "crowdstrike -> Security",
+                "Security",
+                CatalogueManager.detectCategory("", "crowdstrike", "CrowdStrike", "CrowdStrike", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "canva -> UI & Design",
+                "UI & Design",
+                CatalogueManager.detectCategory("", "canva", "Canva", "Canva", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "docusign -> Productivity",
+                "Productivity",
+                CatalogueManager.detectCategory("", "docusign", "DocuSign", "DocuSign", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "databricks -> Data & Databases",
+                "Data & Databases",
+                CatalogueManager.detectCategory("", "databricks", "Databricks", "Databricks", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "sonarqube -> Quality & Review",
+                "Quality & Review",
+                CatalogueManager.detectCategory("", "sonarqube", "SonarQube", "SonarQube", emptyList(), null, null, null, null, null, ""),
+            )
+            assertEq(
+                "dropbox -> Files & Local",
+                "Files & Local",
+                CatalogueManager.detectCategory("", "dropbox", "Dropbox", "Dropbox", emptyList(), null, null, null, null, null, ""),
+            )
+        } finally {
+            deleteTree(root)
+        }
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -1762,6 +1852,7 @@ class CatalogueManagerTest {
         testMcpValidationSecurity()
         testMcpAuditHardeningRegressions()
         testCatalogueHardeningRegressions()
+        testV242PluginHooksAndPartnerCategories()
         println("CatalogueManagerTest: ALL $passed ASSERTIONS PASSED")
     }
 

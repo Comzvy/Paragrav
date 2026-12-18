@@ -171,6 +171,13 @@ object GoogleAccountPool {
         @JvmField val recentSwitches: LinkedList<SwitchEvent> = LinkedList()
     }
 
+    class SyncDiskTokenResult(
+        @JvmField val changed: Boolean,
+        @JvmField val completedPendingAdd: Boolean,
+        @JvmField val entry: AccountEntry?,
+        @JvmField val activeChanged: Boolean,
+    )
+
     /**
      * Returns true when `rawJson` is a non-empty JSON object containing a
      * non-null `"token"` object with a non-empty `"access_token"`
@@ -296,6 +303,113 @@ object GoogleAccountPool {
         }
         renumberPriorities(state)
         return target
+    }
+
+    /**
+     * Reconciles the disk `jetski-standalone-oauth-token` JSON into `state`.
+     *
+     * - Returns `changed = false` when the active account already holds the exact same
+     *   token JSON and is not in [STATUS_AUTH_ERROR], avoiding redundant vault rewrites/`fsync`s.
+     * - When `preserveActiveOnSeamlessOverride` is true (a seamless account switch is active
+     *   in [com.paragrav.ai.CloudCodeHybridProxy]) and `language_server` writes a refreshed token
+     *   for its boot-time account rather than `activeAccountId`, updates that boot-time account's
+     *   stored token WITHOUT reverting `activeAccountId`.
+     */
+    @JvmStatic
+    fun syncDiskTokenIntoPool(
+        state: PoolState?,
+        diskToken: String?,
+        nowMs: Long,
+        preserveActiveOnSeamlessOverride: Boolean,
+    ): SyncDiskTokenResult {
+        if (state == null || diskToken == null || !isValidTokenJson(diskToken)) {
+            return SyncDiskTokenResult(false, false, null, false)
+        }
+        val wasPending = state.pendingAddAccount
+        val prevActiveId = state.activeAccountId
+        if (!wasPending && prevActiveId.isNotEmpty()) {
+            val active = findById(state, prevActiveId)
+            if (active != null &&
+                active.tokenJson == diskToken &&
+                active.status != STATUS_AUTH_ERROR
+            ) {
+                return SyncDiskTokenResult(false, false, active, false)
+            }
+        }
+
+        if (preserveActiveOnSeamlessOverride && !wasPending && prevActiveId.isNotEmpty()) {
+            val diskEmail = extractEmailFromTokenJson(diskToken)
+            val diskId = if (diskEmail.isNotEmpty()) {
+                makeAccountId(diskEmail)
+            } else {
+                "acct_${sha256Hex(diskToken.trim()).substring(0, 12)}"
+            }
+            var existing: AccountEntry? = null
+            for (entry in state.accounts) {
+                if (diskEmail.isNotEmpty() && diskEmail.equals(entry.email, ignoreCase = true)) {
+                    existing = entry
+                    break
+                }
+                if (diskId == entry.id) {
+                    existing = entry
+                    break
+                }
+            }
+            val belongsToOtherAccount = if (existing != null) {
+                existing.id != prevActiveId
+            } else {
+                diskId != prevActiveId
+            }
+            if (belongsToOtherAccount) {
+                if (existing != null &&
+                    existing.tokenJson == diskToken &&
+                    existing.status != STATUS_AUTH_ERROR
+                ) {
+                    return SyncDiskTokenResult(false, false, existing, false)
+                }
+                val updated = upsertToken(state, diskToken, "", nowMs, false)
+                return SyncDiskTokenResult(updated != null, false, updated, false)
+            }
+        }
+
+        val entry = upsertToken(state, diskToken, "", nowMs, true)
+            ?: return SyncDiskTokenResult(false, false, null, false)
+        if (wasPending) {
+            state.pendingAddAccount = false
+            state.previousAccountId = ""
+        }
+        return SyncDiskTokenResult(
+            changed = true,
+            completedPendingAdd = wasPending,
+            entry = entry,
+            activeChanged = entry.id != prevActiveId,
+        )
+    }
+
+    /**
+     * Pure-JVM structural comparison for quota model snapshots so v2.42.0's 5-second
+     * quota auto-refresh avoids redundant disk rewrites/`fsync`s when quota values are unchanged.
+     */
+    @JvmStatic
+    fun areQuotaModelsEqual(a: List<ModelQuota>?, b: List<ModelQuota>?): Boolean {
+        val listA = a ?: emptyList()
+        val listB = b ?: emptyList()
+        if (listA.size != listB.size) {
+            return false
+        }
+        for (i in listA.indices) {
+            val ma = listA[i]
+            val mb = listB[i]
+            if (ma.label != mb.label ||
+                ma.family != mb.family ||
+                ma.remainingPercent != mb.remainingPercent ||
+                ma.resetTimeMs != mb.resetTimeMs ||
+                ma.disabled != mb.disabled
+            ) {
+                return false
+            }
+        }
+        return true
     }
 
     @JvmStatic

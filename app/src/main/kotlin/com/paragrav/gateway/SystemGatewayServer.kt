@@ -264,6 +264,14 @@ class SystemGatewayServer {
                     sock.getOutputStream().use { out ->
                         try {
                             handleClientStreams(sock, input, out)
+                        } catch (ptl: PayloadTooLargeException) {
+                            logWarn("Gateway request payload too large: ${ptl.message}")
+                            writeJsonHttpResponse(
+                                out,
+                                413,
+                                "Payload Too Large",
+                                """{"ok":false,"error":"payload too large"}""",
+                            )
                         } catch (err: OutOfMemoryError) {
                             handleCriticalClientError(out, err)
                         } catch (err: StackOverflowError) {
@@ -336,7 +344,14 @@ class SystemGatewayServer {
             }
             val lowerLine = line.lowercase(Locale.US)
             if (lowerLine.startsWith("content-length:")) {
-                contentLength = line.substring(15).trim().toInt()
+                val parsedLen = line.substring(15).trim().toLong()
+                if (parsedLen < 0L) {
+                    throw IOException("Invalid Content-Length: $parsedLen")
+                }
+                if (parsedLen > MAX_BODY_BYTES.toLong()) {
+                    throw PayloadTooLargeException("Payload too large: $parsedLen")
+                }
+                contentLength = parsedLen.toInt()
             } else if (lowerLine.startsWith("transfer-encoding:") && lowerLine.contains("chunked")) {
                 isChunked = true
             }
@@ -346,7 +361,7 @@ class SystemGatewayServer {
             throw IOException("Invalid Content-Length: $contentLength")
         }
         if (contentLength > MAX_BODY_BYTES) {
-            throw IOException("Payload too large: $contentLength")
+            throw PayloadTooLargeException("Payload too large: $contentLength")
         }
 
         // Reject ANY request carrying a non-empty browser Origin header to block drive-by CSRF.
@@ -586,6 +601,8 @@ class SystemGatewayServer {
         }
     }
 
+    internal class PayloadTooLargeException(message: String) : IOException(message)
+
     companion object {
         private const val TAG = "SystemGateway"
         const val DEFAULT_PORT = 45260
@@ -609,7 +626,7 @@ class SystemGatewayServer {
         private const val EXECUTOR_KEEP_ALIVE_SEC = 60L
 
         private const val MAX_HEADER_LINE_BYTES = 8192
-        const val MAX_BODY_BYTES = 16 * 1024 * 1024
+        const val MAX_BODY_BYTES = 64 * 1024 * 1024
         private const val CHUNK_READ_BUFFER_BYTES = 16 * 1024
         private const val MAX_INITIAL_CHUNK_CAPACITY = 1024 * 1024
 
@@ -776,8 +793,11 @@ class SystemGatewayServer {
                         throw IOException("Invalid chunk size: $sizeLine", e)
                     }
                     val currentSize = baos?.size() ?: 0
-                    if (chunkSize < 0 || chunkSize > MAX_BODY_BYTES - currentSize) {
-                        throw IOException("Chunked payload invalid or too large")
+                    if (chunkSize < 0) {
+                        throw IOException("Chunked payload invalid: $chunkSize")
+                    }
+                    if (chunkSize > MAX_BODY_BYTES - currentSize) {
+                        throw PayloadTooLargeException("Chunked payload too large")
                     }
                     if (chunkSize == 0) {
                         // Drain optional trailing headers until empty line
@@ -811,7 +831,7 @@ class SystemGatewayServer {
                 return EMPTY_BYTES
             }
             if (contentLength > MAX_BODY_BYTES) {
-                throw IOException("Payload too large: $contentLength")
+                throw PayloadTooLargeException("Payload too large: $contentLength")
             }
             val payloadBytes = ByteArray(contentLength)
             var read = 0

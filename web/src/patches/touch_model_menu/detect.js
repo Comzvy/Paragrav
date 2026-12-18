@@ -123,6 +123,13 @@ function isRowSubmenuOpen(row) {
         return false;
       }
     }
+    if (getAttr(row, 'data-testid') === 'model-selector-view-usage') {
+      try {
+        return Boolean(document.querySelector('[data-testid="model-quota-panel"]'));
+      } catch (_) {
+        return false;
+      }
+    }
   }
   return optionsOpen();
 }

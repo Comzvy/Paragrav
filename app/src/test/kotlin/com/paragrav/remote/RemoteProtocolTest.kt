@@ -54,6 +54,7 @@ class RemoteProtocolTest {
                 testRelayFallbackOn401AndExpiryParsing()
                 testStreamTimeoutKeepAliveAndCommittedResponseGuard()
                 testOAuthClientExtractionAndDirectRefresh()
+                testOAuthRefreshRotationAndTransientRetry()
             }
             println("PASS: RemoteProtocolTest ($passed assertions)")
         }
@@ -518,6 +519,133 @@ class RemoteProtocolTest {
                 try { ss.close() } catch (_: Throwable) {}
                 server.join(2000)
             }
+        }
+
+        @Throws(Exception::class)
+        private fun testOAuthRefreshRotationAndTransientRetry() {
+            val pairs = listOf(
+                RemoteAuthClient.OAuthClientPair("pair-0-id", "pair-0-sec"),
+                RemoteAuthClient.OAuthClientPair("pair-1-id", "pair-1-sec"),
+            )
+
+            // 1. Transient HTTP 503 on winning pair retries once on same pair and preserves rotated refresh_token
+            val ss1 = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+            val hits1 = AtomicInteger(0)
+            val sawPair1OnTransient = AtomicBoolean(false)
+            val srv1 = Thread {
+                try {
+                    for (i in 0 until 2) {
+                        ss1.accept().use { s ->
+                            val req = readHttpRequestFully(s.getInputStream())
+                            if (req.contains("pair-1-id")) {
+                                sawPair1OnTransient.set(true)
+                            }
+                            val n = hits1.incrementAndGet()
+                            val (code, body) = if (n == 1) {
+                                503 to "{\"error\":\"temporarily_unavailable\"}"
+                            } else {
+                                200 to "{\"access_token\":\"ya29.retry-ok\",\"refresh_token\":\"rt-rotated-2\",\"expires_in\":3600}"
+                            }
+                            val resp = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                "${body.length}\r\nConnection: close\r\n\r\n$body"
+                            s.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                            s.getOutputStream().flush()
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            srv1.start()
+            try {
+                val res = RemoteAuthClient.refreshWithOAuthEndpoint(
+                    "http://127.0.0.1:${ss1.localPort}/token",
+                    "rt-initial-1",
+                    pairs,
+                    0L,
+                )
+                assertTrue("transient 503 recovered on retry", res != null && res.token != null)
+                assertEq("recovered access token", "ya29.retry-ok", res!!.token!!.accessToken)
+                assertEq("rotated refresh_token preserved", "rt-rotated-2", res.token.refreshToken)
+                assertEq("winning pair stayed pair-0", "pair-0-id", res.winningPair!!.clientId)
+                assertEq("retried exactly once (2 hits total)", 2, hits1.get())
+                assertTrue("never hammered fallback pair-1 during 503", !sawPair1OnTransient.get())
+            } finally {
+                try { ss1.close() } catch (_: Throwable) {}
+                srv1.join(2000)
+            }
+
+            // 2. Persistent HTTP 503 throws IOException (NOT AuthRequiredException) without trying mismatched pair-1
+            val ss2 = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+            val hits2 = AtomicInteger(0)
+            val sawPair1Persistent = AtomicBoolean(false)
+            val srv2 = Thread {
+                try {
+                    for (i in 0 until 2) {
+                        ss2.accept().use { s ->
+                            val req = readHttpRequestFully(s.getInputStream())
+                            if (req.contains("pair-1-id")) {
+                                sawPair1Persistent.set(true)
+                            }
+                            hits2.incrementAndGet()
+                            val body = "{\"error\":\"temporarily_unavailable\"}"
+                            val resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " +
+                                "${body.length}\r\nConnection: close\r\n\r\n$body"
+                            s.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                            s.getOutputStream().flush()
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            srv2.start()
+            try {
+                var threwIo = false
+                var threwAuth = false
+                try {
+                    RemoteAuthClient.refreshWithOAuthEndpoint(
+                        "http://127.0.0.1:${ss2.localPort}/token",
+                        "rt-initial-1",
+                        pairs,
+                        0L,
+                    )
+                } catch (_: RemoteAuthClient.AuthRequiredException) {
+                    threwAuth = true
+                } catch (_: IOException) {
+                    threwIo = true
+                }
+                assertTrue("persistent 503 throws IOException", threwIo)
+                assertTrue("persistent 503 does NOT throw AuthRequiredException", !threwAuth)
+                assertEq("persistent 503 stops after 2 attempts on pair-0", 2, hits2.get())
+                assertTrue("persistent 503 never iterated to pair-1", !sawPair1Persistent.get())
+            } finally {
+                try { ss2.close() } catch (_: Throwable) {}
+                srv2.join(2000)
+            }
+        }
+
+        private fun readHttpRequestFully(input: java.io.InputStream): String {
+            val acc = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var req = ""
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                acc.write(buf, 0, n)
+                req = String(acc.toByteArray(), StandardCharsets.UTF_8)
+                val hdrEnd = req.indexOf("\r\n\r\n")
+                if (hdrEnd < 0) continue
+                var contentLength = 0
+                for (line in req.substring(0, hdrEnd).split("\r\n")) {
+                    val colon = line.indexOf(':')
+                    if (colon > 0 && "content-length".equals(line.substring(0, colon).trim(), ignoreCase = true)) {
+                        contentLength = line.substring(colon + 1).trim().toIntOrNull() ?: 0
+                    }
+                }
+                if (acc.size() >= hdrEnd + 4 + contentLength) {
+                    break
+                }
+            }
+            return req
         }
 
         @Throws(Exception::class)

@@ -129,9 +129,46 @@ function ensureCatalogueInlineCardSync() {
   bindStore();
 }
 
+function findCatalogueNavLabelSpan(btn) {
+  if (!btn || typeof btn.querySelectorAll !== 'function') return null;
+  var spans = btn.querySelectorAll('span');
+  for (var i = 0; i < spans.length; i++) {
+    var sp = spans[i];
+    if (!sp) continue;
+    var cls = typeof sp.className === 'string' ? sp.className : '';
+    if (cls.indexOf('google-symbols') !== -1) continue;
+    return sp;
+  }
+  return null;
+}
+
+function updateCatalogueNavIcon(btn) {
+  if (!btn || typeof btn.querySelector !== 'function') return;
+  var iconEl = btn.querySelector('.google-symbols');
+  if (iconEl) {
+    iconEl.textContent = 'apps';
+    if (iconEl.classList) {
+      iconEl.classList.remove('text-foreground');
+      iconEl.classList.add('text-muted-foreground');
+      iconEl.classList.add('group-hover/nav-item:text-foreground');
+    }
+  }
+}
+
+function pickCatalogueSettingsAnchor(root, fallback) {
+  if (!root || typeof root.querySelector !== 'function') return fallback;
+  return (
+    root.querySelector('[data-testid="settings-nav-item-Customizations"]') ||
+    root.querySelector('[data-testid="settings-nav-item-Models"]') ||
+    root.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
+    root.querySelector('[data-testid="settings-nav-item-General"]') ||
+    fallback
+  );
+}
+
 function injectSettingsNavItems() {
   var anchors = document.querySelectorAll(
-    '[data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
+    '[data-testid="settings-nav-item-Customizations"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
   );
   var processedHosts = [];
 
@@ -144,11 +181,7 @@ function injectSettingsNavItems() {
       processedHosts.push(sidebar);
       if (sidebar.querySelector('[' + CATALOGUE_NAV_MARKER + ']')) continue;
 
-      var sideTarget =
-        sidebar.querySelector('[data-testid="settings-nav-item-Models"]') ||
-        sidebar.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-        sidebar.querySelector('[data-testid="settings-nav-item-General"]') ||
-        anchor;
+      var sideTarget = pickCatalogueSettingsAnchor(sidebar, anchor);
       var anchorRow = sideTarget.parentElement;
       if (!anchorRow || !anchorRow.parentElement) continue;
 
@@ -171,7 +204,8 @@ function injectSettingsNavItems() {
         sideBtn.classList.add('hover:bg-sidebar-muted');
       }
 
-      var sideSpan = sideBtn.querySelector('span');
+      updateCatalogueNavIcon(sideBtn);
+      var sideSpan = findCatalogueNavLabelSpan(sideBtn);
       if (sideSpan) {
         sideSpan.textContent = 'Catalogue';
         if (sideSpan.classList) {
@@ -196,17 +230,13 @@ function injectSettingsNavItems() {
       processedHosts.push(container);
       if (container.querySelector('[' + CATALOGUE_NAV_MARKER + ']')) continue;
 
-      var mobTarget =
-        container.querySelector('[data-testid="settings-nav-item-Models"]') ||
-        container.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-        container.querySelector('[data-testid="settings-nav-item-General"]') ||
-        anchor;
+      var mobTarget = pickCatalogueSettingsAnchor(container, anchor);
 
       var clonedBtn = mobTarget.cloneNode(true);
       clonedBtn.setAttribute(CATALOGUE_NAV_MARKER, '1');
       clonedBtn.setAttribute('data-testid', 'settings-nav-item-SkillsPlugins');
 
-      var mobSpan = clonedBtn.querySelector('span');
+      var mobSpan = findCatalogueNavLabelSpan(clonedBtn);
       if (mobSpan) {
         mobSpan.textContent = 'Catalogue';
       } else {
@@ -368,11 +398,17 @@ function injectPluginsPageCard() {
     triggers.push(tabs[t]);
   }
   var custLabel = getCatI18nMessage('2892827040344319988');
+  var pluginsLabelA = getCatI18nMessage('559517386420690998');
+  var pluginsLabelB = getCatI18nMessage('5629213265963296877');
   var headings = document.querySelectorAll('h1');
   for (var h = 0; h < headings.length; h++) {
     if (isCatalogueChatNode(headings[h])) continue;
     var hTxt = getCatalogueDirectText(headings[h]);
-    if (hTxt === 'Customizations' || (custLabel && hTxt === custLabel)) {
+    if (hTxt === 'Customizations' || hTxt === 'Plugins' ||
+        (custLabel && hTxt === custLabel) ||
+        (pluginsLabelA && hTxt === pluginsLabelA) ||
+        (pluginsLabelB && hTxt === pluginsLabelB)) {
+      if (typeof headings[h].closest === 'function' && headings[h].closest('#plugin-detail-tabpanel')) continue;
       triggers.push(headings[h]);
     }
   }

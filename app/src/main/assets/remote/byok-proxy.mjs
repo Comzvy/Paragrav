@@ -5092,7 +5092,7 @@ export function createHybridProxyServer(options = {}) {
     let model = normalizeByokModelKey(typeof reqJson.model === 'string' ? reqJson.model : '');
     if (
       model === BYOK_ORCHESTRATOR_MODEL_ID ||
-      (!runtimeState.hasNativeEnabledOrchestrator && model === 'gemini-pro-orchestrator')
+      (!runtimeState.hasNativeEnabledOrchestrator && isOrchestratorModelKey(model))
     ) {
       const fallback = runtimeState.syntheticOrchestratorFallbackModel;
       if (fallback) {

@@ -83,6 +83,7 @@ var latestQuotaBuckets = [];
 var latestUserMeta = { email: '', name: '', plan: '' };
 var modalState = {
   isOpen: false,
+  isActionPending: false,
   statusMsg: '',
   statusKind: ''
 };
@@ -427,7 +428,7 @@ function syncDetailsToBridge() {
   var activeEmail = (active && active.email) ? String(active.email).trim() : '';
   var metaEmail = (latestUserMeta.email || '').trim();
   if (activeEmail && metaEmail && activeEmail.toLowerCase() !== metaEmail.toLowerCase()) {
-    return;
+    return false;
   }
   var syncEmail = metaEmail || activeEmail;
 
@@ -446,13 +447,13 @@ function syncDetailsToBridge() {
       || Date.now() < suppressPassiveQuotaUntilMs
     );
     if (keepExistingBuckets) {
-      if (!syncEmail) return;
+      if (!syncEmail) return false;
       sendModels = false;
     } else {
       displayModels = collapseModelsForDisplay(latestClientModels);
     }
   }
-  if (displayModels.length === 0 && !syncEmail) return;
+  if (displayModels.length === 0 && !syncEmail) return false;
 
   var quotaSummary = sendModels ? summarizeUserQuota(displayModels) : '';
   var modelsJson = sendModels ? JSON.stringify(displayModels.map(function (m) {
@@ -465,7 +466,7 @@ function syncDetailsToBridge() {
     };
   })) : '';
   var key = [syncEmail, latestUserMeta.name, latestUserMeta.plan, quotaSummary, modelsJson].join('|');
-  if (!key || key === lastMetaKey) return;
+  if (!key || key === lastMetaKey) return false;
   lastMetaKey = key;
 
   if (window.Android && typeof window.Android.syncGoogleAccountQuotaDetails === 'function') {
@@ -475,10 +476,12 @@ function syncDetailsToBridge() {
     callBridge('syncGoogleAccountMetadata',
       syncEmail, latestUserMeta.name, latestUserMeta.plan, quotaSummary);
   }
+  return true;
 }
 
 function applyQuotaSummary(resp, reqGen) {
   if (reqGen !== quotaGeneration) return;
+  lastLiveQuotaFetchAt = Date.now();
   if (!resp || !Array.isArray(resp.groups)) return;
   var buckets = extractQuotaBuckets(resp.groups);
   if (buckets.length === 0) return;
@@ -491,9 +494,9 @@ function applyQuotaSummary(resp, reqGen) {
   setTimeout(function () {
     try {
       if (reqGen !== quotaGeneration) return;
-      syncDetailsToBridge();
-      if (typeof refreshGoogleAccountsUi === 'function') {
-        refreshGoogleAccountsUi();
+      var changed = syncDetailsToBridge();
+      if (changed && typeof refreshGoogleAccountsUi === 'function') {
+        refreshGoogleAccountsUi(true);
       }
     } catch (_) {}
   }, 0);
@@ -700,11 +703,11 @@ function onUserStatus(userStatus, _store, agentService, refreshFn, helpers) {
         }
         return;
       }
-      syncDetailsToBridge();
+      var changed = syncDetailsToBridge();
       refreshLiveQuota(false);
 
-      if (typeof refreshGoogleAccountsUi === 'function') {
-        refreshGoogleAccountsUi(wasPending);
+      if ((changed || wasPending) && typeof refreshGoogleAccountsUi === 'function') {
+        refreshGoogleAccountsUi(wasPending || changed);
       }
     } catch (_) {}
   }, 0);

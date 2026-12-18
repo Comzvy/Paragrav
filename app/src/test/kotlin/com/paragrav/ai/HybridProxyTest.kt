@@ -1842,6 +1842,68 @@ class HybridProxyTest {
         }
     }
 
+    private fun testOAuthRefreshStatusAndOrchestratorV242() {
+        // 1. Distinguish definitive OAuth revocation (401) from transient network/5xx refresh failure (503)
+        assertEq(
+            "AuthRequiredException maps to HTTP 401",
+            401,
+            CloudCodeHybridProxy.resolveAccessTokenFailureStatus(true),
+        )
+        assertEq(
+            "transient OAuth refresh failure maps to HTTP 503 (never spurious 401)",
+            503,
+            CloudCodeHybridProxy.resolveAccessTokenFailureStatus(false),
+        )
+
+        // 2. Concurrent 401 refresh dedup: reuse fresh cached token already rotated by sibling thread
+        val now = 1_800_000_000_000L
+        assertEq(
+            "reuses newly refreshed cached token when != rejectedToken",
+            true,
+            CloudCodeHybridProxy.shouldReuseCachedTokenOnForceRefresh("tok-new", now + 3_600_000L, now, "tok-old"),
+        )
+        assertEq(
+            "does NOT reuse token that was itself rejected with 401",
+            false,
+            CloudCodeHybridProxy.shouldReuseCachedTokenOnForceRefresh("tok-old", now + 3_600_000L, now, "tok-old"),
+        )
+        assertEq(
+            "does NOT reuse nearly-expired token within 60s refresh margin",
+            false,
+            CloudCodeHybridProxy.shouldReuseCachedTokenOnForceRefresh("tok-new", now + 30_000L, now, "tok-old"),
+        )
+        assertEq(
+            "does NOT reuse when rejectedToken is null/empty",
+            false,
+            CloudCodeHybridProxy.shouldReuseCachedTokenOnForceRefresh("tok-new", now + 3_600_000L, now, null),
+        )
+
+        // 3. v2.42.0 orchestrator fallback supports coordinator and versioned orchestrator keys
+        CloudCodeHybridProxy.setOrchestratorStateForTest(false, false, "agy-byok::auto::claude-sonnet-4-6")
+        assertEq(
+            "gemini-pro-orchestrator falls back when no native orchestrator",
+            "agy-byok::auto::claude-sonnet-4-6",
+            CloudCodeHybridProxy.resolveEffectiveOrchestratorModel("gemini-pro-orchestrator", false),
+        )
+        assertEq(
+            "gemini-pro-coordinator falls back when no native orchestrator",
+            "agy-byok::auto::claude-sonnet-4-6",
+            CloudCodeHybridProxy.resolveEffectiveOrchestratorModel("gemini-pro-coordinator", false),
+        )
+        assertEq(
+            "gemini-pro-orchestrator-v2 falls back when no native orchestrator",
+            "agy-byok::auto::claude-sonnet-4-6",
+            CloudCodeHybridProxy.resolveEffectiveOrchestratorModel("gemini-pro-orchestrator-v2", false),
+        )
+        CloudCodeHybridProxy.setOrchestratorStateForTest(false, true, "agy-byok::auto::claude-sonnet-4-6")
+        assertEq(
+            "native orchestrator preserved when enabled",
+            "gemini-pro-coordinator",
+            CloudCodeHybridProxy.resolveEffectiveOrchestratorModel("gemini-pro-coordinator", false),
+        )
+        CloudCodeHybridProxy.setOrchestratorStateForTest(false, false, null)
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -1875,6 +1937,7 @@ class HybridProxyTest {
         testCatalogMaxOutputTokensLanguageServerCap()
         testCapPublishedMaxOutputTokensHelper()
         testBoundedGatewayExecutor()
+        testOAuthRefreshStatusAndOrchestratorV242()
         println("HybridProxyTest: $passed assertions passed.")
     }
 

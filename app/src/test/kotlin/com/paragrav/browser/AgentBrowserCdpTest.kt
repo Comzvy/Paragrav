@@ -48,6 +48,7 @@ class AgentBrowserCdpTest {
             testConfigSeeder()
             testCdpJsonUtil()
             testUrlSchemeAndHostSecurityPolicies()
+            testV242PasswordManagersPasteAndUploadGuards()
             testCdpWsInterceptor()
             testCdpLoopbackProxyCoreBuiltinAndExternal()
             testTabManagerSingletonRecreatesAfterDestroyAll()
@@ -480,6 +481,39 @@ class AgentBrowserCdpTest {
                     val r84 = readReplyForId(cIn, 84, events)
                     assertContains("Page.navigate content:// blocked", "\"error\"", r84)
 
+                    // 7c. v2.42.0 browser safety: password manager vault blocking, paste shortcut drop, sensitive upload block
+                    val createdBeforeVault = createdUrls.size
+                    RelayWebSocket.writeMaskedTextFrame(
+                        cOut,
+                        "{\"id\":85,\"method\":\"Target.createTarget\",\"params\":{\"url\":\"https://vault.bitwarden.com/#/login\"}}",
+                    )
+                    val r85 = readReplyForId(cIn, 85, events)
+                    assertContains("createTarget password manager blocked", "password manager", r85)
+                    assertEq("createTarget password manager never opened tab", createdBeforeVault, createdUrls.size)
+
+                    RelayWebSocket.writeMaskedTextFrame(
+                        cOut,
+                        "{\"id\":86,\"sessionId\":\"sess-99\",\"method\":\"Page.navigate\",\"params\":{\"url\":\"https://passwords.google.com/options\"}}",
+                    )
+                    val r86 = readReplyForId(cIn, 86, events)
+                    assertContains("Page.navigate passwords.google.com blocked", "password manager", r86)
+
+                    val upstreamBeforePaste = upstreamReceived.size
+                    RelayWebSocket.writeMaskedTextFrame(
+                        cOut,
+                        "{\"id\":87,\"sessionId\":\"sess-99\",\"method\":\"Input.dispatchKeyEvent\",\"params\":{\"type\":\"keyDown\",\"key\":\"v\",\"code\":\"KeyV\",\"modifiers\":2,\"windowsVirtualKeyCode\":86}}",
+                    )
+                    val r87 = readReplyForId(cIn, 87, events)
+                    assertEq("Ctrl+V dropped with empty result", "{\"id\":87,\"sessionId\":\"sess-99\",\"result\":{}}", r87)
+                    assertEq("Ctrl+V never forwarded upstream", upstreamBeforePaste, upstreamReceived.size)
+
+                    RelayWebSocket.writeMaskedTextFrame(
+                        cOut,
+                        "{\"id\":88,\"sessionId\":\"sess-99\",\"method\":\"DOM.setFileInputFiles\",\"params\":{\"nodeId\":1,\"files\":[\"/data/user/0/com.paragrav/files/.gemini/jetski-standalone-oauth-token\"]}}",
+                    )
+                    val r88 = readReplyForId(cIn, 88, events)
+                    assertContains("DOM.setFileInputFiles OAuth token blocked", "restricted path", r88)
+
                     // 8. Browser.close
                     RelayWebSocket.writeMaskedTextFrame(cOut, "{\"id\":9,\"method\":\"Browser.close\"}")
                     val r9 = readReplyForId(cIn, 9, events)
@@ -752,6 +786,88 @@ class AgentBrowserCdpTest {
             assertFalse("Host localhost.evil.com", CdpJsonUtil.isAllowedLoopbackHostHeader("localhost.evil.com"))
             assertFalse("Host empty", CdpJsonUtil.isAllowedLoopbackHostHeader(""))
             assertFalse("Host invalid port", CdpJsonUtil.isAllowedLoopbackHostHeader("127.0.0.1:70000"))
+        }
+
+        private fun testV242PasswordManagersPasteAndUploadGuards() {
+            // 1. All 16 canonical password manager domains blocked across exact, regional, subdomain, www, and blob: URLs
+            assertEq("exact 16 protected password manager hosts", 16, CdpJsonUtil.PROTECTED_PASSWORD_MANAGER_HOSTS.size)
+            for (domain in CdpJsonUtil.PROTECTED_PASSWORD_MANAGER_HOSTS) {
+                assertTrue("exact host blocked: $domain", CdpJsonUtil.isProtectedPasswordManagerUrl("https://$domain/vault"))
+                assertTrue("www host blocked: $domain", CdpJsonUtil.isProtectedPasswordManagerUrl("https://www.$domain/"))
+                assertTrue("subdomain blocked: $domain", CdpJsonUtil.isProtectedPasswordManagerUrl("https://app.$domain:8443/login"))
+                assertTrue("trailing dot blocked: $domain", CdpJsonUtil.isProtectedPasswordManagerUrl("https://$domain./"))
+                assertFalse("agent navigation blocks $domain", CdpJsonUtil.isAllowedAgentNavigationUrl("https://$domain/"))
+            }
+            assertTrue(
+                "userinfo spoofing caught",
+                CdpJsonUtil.isProtectedPasswordManagerUrl("https://safe.example@1password.com/signin"),
+            )
+            assertTrue(
+                "blob: wrapped vault caught",
+                CdpJsonUtil.isProtectedPasswordManagerUrl("blob:https://vault.bitwarden.com/uuid-1"),
+            )
+
+            // Non-vault domains must NOT be false-positived
+            val allowedAgentUrls = arrayOf(
+                "about:blank",
+                "https://example.com",
+                "https://my1password.com/blog",
+                "https://proton.me/mail",
+                "https://keepersecurity.us/",
+                "https://google.com/search?q=passwords",
+                "http://127.0.0.1:3000/login",
+            )
+            for (u in allowedAgentUrls) {
+                assertFalse("non-vault not flagged: $u", CdpJsonUtil.isProtectedPasswordManagerUrl(u))
+                assertTrue("agent navigation allows: $u", CdpJsonUtil.isAllowedAgentNavigationUrl(u))
+            }
+
+            // 2. Agent paste shortcut blocking (Ctrl+V, Meta/Cmd+V, Shift+Insert, Paste key/code, Blink paste* commands)
+            val blockedPasteParams = arrayOf(
+                "{\"type\":\"keyDown\",\"key\":\"v\",\"code\":\"KeyV\",\"modifiers\":2}",
+                "{\"type\":\"rawKeyDown\",\"key\":\"V\",\"code\":\"KeyV\",\"modifiers\":4,\"windowsVirtualKeyCode\":86}",
+                "{\"type\":\"keyDown\",\"modifiers\":2,\"windowsVirtualKeyCode\":86}",
+                "{\"type\":\"keyDown\",\"modifiers\":4,\"nativeVirtualKeyCode\":86}",
+                "{\"type\":\"keyDown\",\"key\":\"Insert\",\"code\":\"Insert\",\"modifiers\":8}",
+                "{\"type\":\"keyDown\",\"modifiers\":8,\"windowsVirtualKeyCode\":45}",
+                "{\"type\":\"keyDown\",\"key\":\"Paste\",\"code\":\"Paste\",\"modifiers\":0}",
+                "{\"type\":\"keyDown\",\"key\":\"v\",\"commands\":[\"pasteAndMatchStyle\"]}",
+                "{\"type\":\"keyDown\",\"commands\":[\"Paste\"]}",
+            )
+            for (p in blockedPasteParams) {
+                assertTrue("paste event blocked: $p", CdpJsonUtil.isBlockedAgentPasteKeyEvent(p))
+            }
+
+            val allowedKeyParams = arrayOf(
+                "{\"type\":\"keyDown\",\"key\":\"v\",\"code\":\"KeyV\",\"modifiers\":0}",
+                "{\"type\":\"keyDown\",\"key\":\"V\",\"code\":\"KeyV\",\"modifiers\":8}",
+                "{\"type\":\"keyDown\",\"key\":\"c\",\"code\":\"KeyC\",\"modifiers\":2,\"windowsVirtualKeyCode\":67}",
+                "{\"type\":\"keyDown\",\"key\":\"a\",\"code\":\"KeyA\",\"modifiers\":4,\"windowsVirtualKeyCode\":65}",
+                "{\"type\":\"keyDown\",\"key\":\"Insert\",\"code\":\"Insert\",\"modifiers\":0,\"windowsVirtualKeyCode\":45}",
+                "{\"type\":\"keyDown\",\"key\":\"Enter\",\"commands\":[\"insertNewline\"]}",
+            )
+            for (p in allowedKeyParams) {
+                assertFalse("normal key event allowed: $p", CdpJsonUtil.isBlockedAgentPasteKeyEvent(p))
+            }
+
+            // 3. String array extraction & upload file path guard
+            val files = CdpJsonUtil.extractStringArrayField(
+                "{\"nodeId\":7,\"files\":[\"/sdcard/Download/photo.png\",\"/tmp/doc.pdf\"]}",
+                "files",
+            )
+            assertEq("extractStringArrayField size", 2, files.size)
+            assertEq("extractStringArrayField[0]", "/sdcard/Download/photo.png", files[0])
+            assertEq("extractStringArrayField[1]", "/tmp/doc.pdf", files[1])
+
+            assertFalse("normal screenshot upload allowed", CdpJsonUtil.isBlockedAgentUploadFilePath("/sdcard/Download/screen.png"))
+            assertFalse("artifact screenshot upload allowed", CdpJsonUtil.isBlockedAgentUploadFilePath("/data/user/0/com.paragrav/files/.gemini/antigravity/brain/conv/img.png"))
+            assertTrue("oauth token upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/data/user/0/com.paragrav/files/.gemini/jetski-standalone-oauth-token"))
+            assertTrue("vault accounts json blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/data/user/0/com.paragrav/files/.gemini/agy-google-accounts.json"))
+            assertTrue("gateway token upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/data/user/0/com.paragrav/files/logs/gateway.token"))
+            assertTrue("shared_prefs upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/data/user/0/com.paragrav/shared_prefs/agy_ai_models_prefs.xml"))
+            assertTrue("/proc upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/proc/self/environ"))
+            assertTrue("path traversal upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("/sdcard/Download/../../etc/hosts"))
+            assertTrue("file: URI upload blocked", CdpJsonUtil.isBlockedAgentUploadFilePath("file:///etc/passwd"))
         }
 
         @Throws(IOException::class)

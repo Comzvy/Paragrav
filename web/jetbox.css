@@ -3335,6 +3335,10 @@ canvas.hiddenCanvasElement {
 [data-testid="side-panel-popover-content"],
 [role="dialog"],
 [data-bottom-sheet-popup],
+[data-testid="permission-upload-details"],
+[data-testid="declared-permissions-arg-list"],
+[data-testid="plugin-hooks-caution-list"],
+[data-testid="plugin-updates-popover"],
 .pdf-sdk-root .pdf-viewport,
 pre {
   overscroll-behavior: contain;

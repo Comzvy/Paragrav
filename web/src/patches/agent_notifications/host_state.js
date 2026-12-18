@@ -10,27 +10,32 @@ function extractCurrentCascadeId() {
       return '';
     }
     var pathname = String(window.location.pathname || '');
+    var search = String(window.location.search || '');
+    var focusedParam = '';
+    var cascadeParam = '';
+    if (search && typeof URLSearchParams === 'function') {
+      var params = new URLSearchParams(search);
+      focusedParam = (params.get('focused') || '').trim();
+      cascadeParam = (params.get('cascadeId') || '').trim();
+    }
     var m = /^\/c\/([^\/?#]+)/.exec(pathname);
     if (m && m[1]) {
       var decoded = m[1];
       try {
         decoded = decodeURIComponent(decoded);
       } catch (_) {}
-      var first = decoded.split('+')[0];
+      var ids = decoded.split('+').filter(Boolean);
+      if (focusedParam && ids.indexOf(focusedParam) !== -1 && focusedParam !== '_new') {
+        return focusedParam;
+      }
+      var first = ids[0] || '';
       if (first && first !== '_new') {
         return first;
       }
     }
-    var search = String(window.location.search || '');
-    if (search && typeof URLSearchParams === 'function') {
-      var params = new URLSearchParams(search);
-      var focused = params.get('focused') || params.get('cascadeId') || '';
-      if (focused) {
-        var clean = focused.split('+')[0];
-        if (clean && clean !== '_new') {
-          return clean;
-        }
-      }
+    var fallback = (focusedParam || cascadeParam).split('+')[0];
+    if (fallback && fallback !== '_new') {
+      return fallback;
     }
   } catch (_) {}
   return '';

@@ -50,13 +50,13 @@ agy-fix-paths
 
 ## 4. Gemini 2026 UI, Custom Themes, Display & 1:1 Touchscreen Gestures
 
-Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, delivering Gemini 2026 **Light**, **Dark**, and **System** palettes plus full **custom theme/preset passthrough** (`data-agy-custom-theme`) synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the Paragrav 3D-faceted wing emblem), and the WebView workbench:
+Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** on first launch, delivering Gemini 2026 **Light**, **Dark**, and **System** palettes, **30 localized UI languages** (`web/i18n/`), and full **custom theme/preset passthrough** (`data-agy-custom-theme`) synchronized across Android system bars, real launcher splash screens (`LauncherDarkActivity` / `LauncherLightActivity` with the Paragrav 3D-faceted wing emblem), and the WebView workbench:
 
-- **Unified Push-Drawers & Zero-Flash Overlays:** Conversations, Settings, and Right sidebars slide as 100vw GPU-composited push-drawers with 1D parallax, durable sidebar **Group By** persistence across reloads, universal `×` clear buttons on search bars, multi-line model label wrapping, custom bottom-sheet pickers replacing native Android `<select>` popups, and opaque GPU-composited modal shields with zero 1-frame background flash.
+- **Unified Push-Drawers, Sectioned Settings & Zero-Flash Overlays:** Conversations, Settings (grouped into **Preferences**, **Agent**, and **System**, with Application settings consolidated into unified **General** plus dedicated **Voice** and **Permissions** screens), and Right sidebars slide as 100vw GPU-composited push-drawers with 1D parallax, durable sidebar **Group By** persistence across reloads, universal `×` clear buttons on search bars, multi-line model label wrapping, custom bottom-sheet pickers replacing native Android `<select>` popups, and opaque GPU-composited modal shields with zero 1-frame background flash.
 - **Keep Screen On & Native Touch Vibration:** Toggle **Settings ➔ General ➔ Screen ➔ Keep Screen On** to keep the screen awake while Paragrav is foregrounded (automatically synchronized with Voice Mode), and toggle **Settings ➔ General ➔ Touch & Haptics ➔ Touch Vibration** to enable or mute tactile haptics across native Android and WebView gestures.
 - **Edge-Swipe Navigation Drawer:** Swipe from the left edge to drag the navigation drawer open 1:1 with your finger and swipe horizontally to close, with velocity-aware settling and automatic exclusion inside horizontal scrollers, code blocks, and terminals.
 - **Drag-to-Dismiss Sheets & Modals:** Pull down smoothly on Settings sheets and overlays (AI Models, Google Accounts, Catalogue, Remote Desktop) with backdrop scrubbing, subtle upward rubber-band damping, and fling-to-dismiss support.
-- **Lightbox Drag & Pinch (`media_zoom`):** Pinch-to-zoom, pan with inertia, double-tap to zoom/reset, or drag vertically at 1x scale to dismiss images and Mermaid diagrams seamlessly.
+- **Lightbox & Inline Image Zoom (`media_zoom`):** Pinch-to-zoom, pan with inertia, double-tap to zoom/reset, or drag vertically at 1x scale to dismiss images and Mermaid diagrams seamlessly across both the fullscreen lightbox (including side-panel card mode) and inline File Viewer / Artifact image previews (queued PDF attachments open directly in the built-in PDF viewer).
 - **Inertial Terminal Scroll & Keyboard Tracking:** Flick to glide through long terminal buffers with momentum deceleration, enjoy smooth IME keyboard inset transitions (`WindowInsetsAnimation.Callback` on Android 11+), `>= 44–48dp` touch targets, and immediate tactile press feedback.
 
 ## 5. Managing Multiple Google Accounts
@@ -68,13 +68,13 @@ Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** 
 ## 6. Pairing Remote Desktop
 
 1. Start the Desktop companion app on your computer and open its Remote Control pairing QR code or link.
-2. On Android, open **Settings ➔ Remote** (or **Settings ➔ Application ➔ Open Remote**).
+2. On Android, open **Settings ➔ Remote** (under **System**, or **Settings ➔ Environments ➔ Open Remote** when signed in).
 3. Scan the QR code with your camera or paste the link, then use the **Android ⇄ Desktop** switcher to jump between local mobile projects and your desktop workspace.
 4. *(Optional — Android API Keys on Remote Desktop)* Open the Remote Desktop Model Picker and enable **Android API Keys (BYOK)** using **Desktop Loopback** (1-tap automatic proxy over any network/5G) or **Direct LAN / Tailscale** (zero files written on Desktop).
 
 ## 7. Installing Skills, Plugins & MCP Servers
 
-1. Open **Settings ➔ Catalogue** (or type `/customizations` in chat to browse Marketplace).
+1. Open **Settings ➔ Catalogue** (under **Agent**, or **Settings ➔ Plugins** / type `/customizations` in chat to browse Marketplace).
 2. Browse the 4 tabs (**Installed**, **Plugins**, **Skills**, **MCP**) featuring **18 non-Marketplace plugins**, **48 curated skills**, and **29 Android-ARM64-safe MCP servers** with automatic 15-category filtering via the Category bottom sheet.
 3. Install, configure, toggle, or uninstall extensions and MCP servers (`~/.gemini/config/mcp_config.json`, secret-redacted) anytime from the **Installed** tab (bi-directionally synced with Customizations and live ConnectRPC MCP state).
 
@@ -134,7 +134,7 @@ agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz
 
 ## 9. Voice Mode, Mobile Controls & Optional Shizuku
 
-- **Voice Input & TTS:** Tap the microphone button in the composer to dictate via Android `SpeechRecognizer` or cloud transcription (Gemini Audio / Groq Whisper / OpenAI Whisper).
+- **Voice Input & TTS:** Tap the microphone button in the composer to dictate via Android `SpeechRecognizer` or cloud transcription (Gemini Audio / Groq Whisper / OpenAI Whisper), and configure Dictation Language and voice options under **Settings ➔ Voice**.
 - **Touch, Media Zoom & Terminal Shortcuts:** Pinch/wheel zoom, drag-pan, vertical drag-to-dismiss, or double-tap any chat image or Mermaid diagram (with fullscreen lightbox and long-press popup suppression). Use the built-in mobile terminal toolbar, inertial touch scroll, native in-place selection with floating Copy/Paste pill & Android ActionMode Paste, and native Go `termux-clipboard-get` / `termux-clipboard-set` for quick copy/paste. Long-press any project folder to open **Project Settings**, toggle **Desktop Mode** under **Settings ➔ Appearance**, and use 1:1 edge-swipe, swipe-down gestures, or Android hardware **Back** to navigate and dismiss sheets cleanly.
 - **Agent Notifications & Clean Shutdown:** Enable agent alerts in Settings to receive desktop-style native Android notifications when an agent finishes or needs action (tap a notification to jump directly to that conversation). Tap **Stop** on the persistent monochrome Android notification to stop the core server, gateway, wake locks, and `agy-daemon` cleanly.
 - **Shizuku (`rish`):** Start the [Shizuku](https://shizuku.rikka.app/) app on your device, then run `rish -c "pm list packages -3"` or `rish -c "logcat -d -t 100"` from the built-in terminal.

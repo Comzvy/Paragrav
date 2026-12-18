@@ -244,6 +244,12 @@ object CloudCodeHybridProxy {
         val disabled: Boolean
     )
 
+    internal class AccessTokenResolution(
+        @JvmField val token: String,
+        @JvmField val httpStatus: Int,
+        @JvmField val errorMessage: String
+    )
+
     private class UpstreamConnectionResult(
         val conn: HttpURLConnection?,
         val status: Int,
@@ -841,9 +847,9 @@ object CloudCodeHybridProxy {
 
     private fun prewarmSwitchedAccount(app: Context, target: GoogleAccountPool.AccountEntry) {
         try {
-            val token = resolveAccessToken(app, target, false)
-            if (token.isNotEmpty()) {
-                resolveProjectId(app, target.id, token)
+            val res = resolveAccessToken(app, target, false)
+            if (res.token.isNotEmpty()) {
+                resolveProjectId(app, target.id, res.token)
             }
         } catch (e: Exception) {
             logWarn("Pre-warm on account switch warning: ${e.message}")
@@ -1732,7 +1738,7 @@ object CloudCodeHybridProxy {
         if (model == null) return ""
         val orchState = orchestratorStateFor(strictOAuthPassthrough)
         if ("gemini-pro-orchestrator-hybrid" == model ||
-            (!orchState.hasNativeEnabledOrchestrator && "gemini-pro-orchestrator" == model)
+            (!orchState.hasNativeEnabledOrchestrator && isOrchestratorModelKey(model))
         ) {
             val fallback = orchState.syntheticOrchestratorFallbackModel
             if (!fallback.isNullOrEmpty()) {
@@ -2666,18 +2672,32 @@ object CloudCodeHybridProxy {
     ): UpstreamConnectionResult {
         val overrideId = if (strictOAuthPassthrough) null else switchedAccountOverrideId
         val hasOverride = shouldApplySwitchedAccountOverride(strictOAuthPassthrough, overrideId)
-        val active = if (hasOverride) GoogleAccountManager.getActiveAccountCopy(app) else null
-        var token = if (hasOverride && active != null) resolveAccessToken(app, active, false) else ""
+        val active = if (hasOverride) {
+            GoogleAccountManager.getAccountCopyById(app, overrideId)
+                ?: GoogleAccountManager.getActiveAccountCopy(app)
+        } else {
+            null
+        }
+        val firstTokenRes = if (hasOverride && active != null) {
+            resolveAccessToken(app, active, false)
+        } else {
+            AccessTokenResolution("", 200, "")
+        }
+        var token = firstTokenRes.token
         if (!strictOAuthPassthrough && shouldRejectMissingOverrideToken(hasOverride, token)) {
+            val errStatus = if (firstTokenRes.httpStatus in 400..599) firstTokenRes.httpStatus else 401
+            val errMsg = firstTokenRes.errorMessage.ifEmpty {
+                "Active Google account OAuth token unavailable; please sign in again"
+            }
             logWarn(
                 "Refusing upstream call without active override token (account=" +
-                    "${active?.id ?: overrideId}) for $subPath"
+                    "${active?.id ?: overrideId}, status=$errStatus) for $subPath"
             )
             return UpstreamConnectionResult(
                 null,
-                401,
+                errStatus,
                 active,
-                "Active Google account OAuth token unavailable; please sign in again"
+                errMsg
             )
         }
 
@@ -2696,13 +2716,19 @@ object CloudCodeHybridProxy {
         if (status == 401 && hasOverride && active != null) {
             activeUpstream?.compareAndSet(conn, null)
             conn.disconnect()
-            token = resolveAccessToken(app, active, true)
+            val rejectedToken = token
+            val retryTokenRes = resolveAccessToken(app, active, true, rejectedToken)
+            token = retryTokenRes.token
             if (shouldRejectMissingOverrideToken(true, token)) {
+                val errStatus = if (retryTokenRes.httpStatus in 400..599) retryTokenRes.httpStatus else 401
+                val errMsg = retryTokenRes.errorMessage.ifEmpty {
+                    "Active Google account OAuth token expired; please sign in again"
+                }
                 return UpstreamConnectionResult(
                     null,
-                    401,
+                    errStatus,
                     active,
-                    "Active Google account OAuth token expired; please sign in again"
+                    errMsg
                 )
             }
             if (projectId.isEmpty() && !subPath.contains("loadCodeAssist")) {
@@ -3065,18 +3091,38 @@ object CloudCodeHybridProxy {
         return bodyStr
     }
 
+    @JvmStatic
+    internal fun resolveAccessTokenFailureStatus(isAuthRequired: Boolean): Int =
+        if (isAuthRequired) 401 else 503
+
+    @JvmStatic
+    internal fun shouldReuseCachedTokenOnForceRefresh(
+        cachedToken: String?,
+        cachedExpiryMs: Long,
+        nowMs: Long,
+        rejectedToken: String?
+    ): Boolean {
+        if (cachedToken.isNullOrEmpty() || rejectedToken.isNullOrEmpty()) {
+            return false
+        }
+        return (cachedExpiryMs - TOKEN_REFRESH_MARGIN_MS) > nowMs && cachedToken != rejectedToken
+    }
+
     private fun resolveAccessToken(
         app: Context?,
         acct: GoogleAccountPool.AccountEntry?,
-        forceRefresh: Boolean
-    ): String {
-        if (acct == null) return ""
+        forceRefresh: Boolean,
+        rejectedToken: String? = null
+    ): AccessTokenResolution {
+        if (acct == null) {
+            return AccessTokenResolution("", 401, "Active Google account not found; please sign in again")
+        }
         var now = System.currentTimeMillis()
         var cached = ACCOUNT_CACHE[acct.id]
         if (!forceRefresh && cached != null && cached.accessToken.isNotEmpty() &&
             (cached.expiryMs - TOKEN_REFRESH_MARGIN_MS) > now
         ) {
-            return cached.accessToken
+            return AccessTokenResolution(cached.accessToken, 200, "")
         }
         synchronized(AUTH_REFRESH_LOCK) {
             now = System.currentTimeMillis()
@@ -3084,25 +3130,51 @@ object CloudCodeHybridProxy {
             if (!forceRefresh && cached != null && cached.accessToken.isNotEmpty() &&
                 (cached.expiryMs - TOKEN_REFRESH_MARGIN_MS) > now
             ) {
-                return cached.accessToken
+                return AccessTokenResolution(cached.accessToken, 200, "")
             }
+            if (forceRefresh && shouldReuseCachedTokenOnForceRefresh(
+                    cached?.accessToken,
+                    cached?.expiryMs ?: 0L,
+                    now,
+                    rejectedToken
+                )
+            ) {
+                return AccessTokenResolution(cached!!.accessToken, 200, "")
+            }
+            val latestAcct = GoogleAccountManager.getAccountCopyById(app, acct.id) ?: acct
             try {
-                val out = RemoteAuthClient.refreshTokenFromStoreJson(app, acct.tokenJson, forceRefresh)
+                val out = RemoteAuthClient.refreshTokenFromStoreJson(app, latestAcct.tokenJson, forceRefresh)
                 if (out.accessToken.isNotEmpty()) {
                     val entry = cached
                         ?: ACCOUNT_CACHE[acct.id]
                         ?: CachedAccountAuth().let { ACCOUNT_CACHE.putIfAbsent(acct.id, it) ?: it }
                     entry.accessToken = out.accessToken
                     entry.expiryMs = out.expiryMs
-                    if (out.updatedTokenJson.isNotEmpty() && out.updatedTokenJson != acct.tokenJson) {
+                    if (out.updatedTokenJson.isNotEmpty() && out.updatedTokenJson != latestAcct.tokenJson) {
                         GoogleAccountManager.updateAccountTokenJson(app, acct.id, out.updatedTokenJson)
                     }
-                    return out.accessToken
+                    return AccessTokenResolution(out.accessToken, 200, "")
                 }
+                return AccessTokenResolution(
+                    "",
+                    resolveAccessTokenFailureStatus(false),
+                    "Google OAuth refresh returned empty access token"
+                )
+            } catch (e: RemoteAuthClient.AuthRequiredException) {
+                logWarn("resolveAccessToken auth revoked for ${acct.id}: ${e.message}")
+                return AccessTokenResolution(
+                    "",
+                    resolveAccessTokenFailureStatus(true),
+                    e.message ?: "Active Google account OAuth token expired; please sign in again"
+                )
             } catch (e: Exception) {
-                logWarn("resolveAccessToken failed for ${acct.id}: ${e.message}")
+                logWarn("resolveAccessToken transient failure for ${acct.id}: ${e.message}")
+                return AccessTokenResolution(
+                    "",
+                    resolveAccessTokenFailureStatus(false),
+                    "Temporary error refreshing Google OAuth token: ${e.message ?: e.javaClass.simpleName}"
+                )
             }
-            return ""
         }
     }
 

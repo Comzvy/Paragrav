@@ -429,6 +429,64 @@ class GoogleAccountPoolTest {
         assertEq("empty pool returns null", null, GoogleAccountPool.selectRestoreAccount(GoogleAccountPool.PoolState(), now))
     }
 
+    private fun testSyncDiskTokenSeamlessAndQuotaDedup() {
+        val state = GoogleAccountPool.PoolState()
+        val t0 = 1_796_097_600_000L
+        val tokA1 = makeToken("boot@gmail.com", "a1", "ra1")
+        val tokA2 = makeToken("boot@gmail.com", "a2", "ra2")
+        val tokB1 = makeToken("switched@gmail.com", "b1", "rb1")
+
+        val acctA = GoogleAccountPool.upsertToken(state, tokA1, "", t0, true)!!
+        val acctB = GoogleAccountPool.upsertToken(state, tokB1, "", t0 + 1000L, true)!!
+        assertEq("active starts as acctB", acctB.id, state.activeAccountId)
+
+        // 1. Exact same active token on disk -> no-op (changed = false, avoids redundant fsync)
+        val noop = GoogleAccountPool.syncDiskTokenIntoPool(state, tokB1, t0 + 2000L, false)
+        assertFalse("identical active disk token is no-op", noop.changed)
+        assertEq("active stays acctB after no-op", acctB.id, state.activeAccountId)
+
+        // 2. Seamless switch override active: language_server writes boot account's refreshed
+        //    token to disk -> updates acctA in vault WITHOUT reverting activeAccountId!
+        val seamlessSync = GoogleAccountPool.syncDiskTokenIntoPool(state, tokA2, t0 + 3000L, true)
+        assertTrue("seamless boot-account refresh updates vault", seamlessSync.changed)
+        assertFalse("seamless boot-account refresh does not flip active", seamlessSync.activeChanged)
+        assertEq("activeAccountId stays acctB", acctB.id, state.activeAccountId)
+        assertEq("acctA stored token updated", tokA2, GoogleAccountPool.findById(state, acctA.id)!!.tokenJson)
+
+        // 3. Repeating the exact same boot-account token under seamless override is a no-op
+        val seamlessRepeat = GoogleAccountPool.syncDiskTokenIntoPool(state, tokA2, t0 + 4000L, true)
+        assertFalse("repeated boot-account token under seamless override is no-op", seamlessRepeat.changed)
+
+        // 4. Pending add-account completes and activates newly signed-in account
+        val tokC1 = makeToken("third@gmail.com", "c1", "rc1")
+        state.pendingAddAccount = true
+        state.previousAccountId = acctB.id
+        val added = GoogleAccountPool.syncDiskTokenIntoPool(state, tokC1, t0 + 5000L, false)
+        assertTrue("pending add completed changed=true", added.changed)
+        assertTrue("pending add flag reported", added.completedPendingAdd)
+        assertTrue("pending add switched active", added.activeChanged)
+        assertFalse("pendingAddAccount cleared", state.pendingAddAccount)
+        assertEq("previousAccountId cleared", "", state.previousAccountId)
+        assertEq("active is newly added acctC", GoogleAccountPool.makeAccountId("third@gmail.com"), state.activeAccountId)
+
+        // 5. areQuotaModelsEqual deduplicates unchanged 5s auto-refresh snapshots
+        val q1 = listOf(
+            GoogleAccountPool.ModelQuota("Claude Sonnet 4.6", "claude", 80, t0 + 3600_000L, false),
+            GoogleAccountPool.ModelQuota("Gemini 3.1 Pro", "gemini", 100, 0L, false),
+        )
+        val q1Copy = listOf(
+            GoogleAccountPool.ModelQuota("Claude Sonnet 4.6", "claude", 80, t0 + 3600_000L, false),
+            GoogleAccountPool.ModelQuota("Gemini 3.1 Pro", "gemini", 100, 0L, false),
+        )
+        val qChangedPct = listOf(
+            GoogleAccountPool.ModelQuota("Claude Sonnet 4.6", "claude", 60, t0 + 3600_000L, false),
+            GoogleAccountPool.ModelQuota("Gemini 3.1 Pro", "gemini", 100, 0L, false),
+        )
+        assertTrue("identical quota snapshots equal", GoogleAccountPool.areQuotaModelsEqual(q1, q1Copy))
+        assertFalse("changed percent unequal", GoogleAccountPool.areQuotaModelsEqual(q1, qChangedPct))
+        assertFalse("different size unequal", GoogleAccountPool.areQuotaModelsEqual(q1, q1.subList(0, 1)))
+    }
+
     @Test
     fun runSuite() {
         passed = 0
@@ -440,6 +498,7 @@ class GoogleAccountPoolTest {
         testResolveActiveMetadataTarget()
         testUnifiedAndLegacyTokenStoreResolution()
         testLocalByokResumeAccountSelection()
+        testSyncDiskTokenSeamlessAndQuotaDedup()
         println("GoogleAccountPoolTest: ALL $passed ASSERTIONS PASSED")
     }
 

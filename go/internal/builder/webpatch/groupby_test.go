@@ -11,14 +11,14 @@ import (
 
 func syntheticGroupByBundle() string {
 	return strings.Join([]string{
-		`function tcd(a){return a?"projectsGroupByInternal":"projectsGroupBy"}function ucd(a,b){a=tcd(a);var c=(0,H.useCallback)(d=>d==="recency"?"none":d==="environment"?"project":typeof d==="string"&&["project","repo","location","status","none"].includes(d)?d:b,[b]);return tk(a,fcd,c,b)}`,
-		`var pdd=()=>{var {product:a}=uJ(),b=g0(),c=Ld()?.core.storageService,d=tcd(a.isGoogleInternal),[f]=(0,H.useState)(()=>rqa()?"none":i0(c?.get("sidebar_collapsed_sections")).some(odd)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=ucd(a.isGoogleInternal,g),l=(0,H.useRef)(!1);(0,H.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`,
+		`function a6c(a){return a?"projectsGroupByInternal":"projectsGroupBy"}function d6c(a,b){a=a6c(a);var c=(0,H.useCallback)(d=>d==="recency"?"none":d==="environment"?"project":typeof d==="string"&&["project","repo","location","status","none"].includes(d)?d:b,[b]);return uk(a,N5c,c,b)}`,
+		`var iHd=()=>{var {product:a}=SK(),b=g0(),c=Md()?.core.storageService,d=a6c(a.isGoogleInternal),[f]=(0,H.useState)(()=>Lqa()?"none":b6c(c).some(hHd)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=d6c(a.isGoogleInternal,g),l=(0,H.useRef)(!1);(0,H.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`,
 		`if(h&&(k=g,c.get("sidebar_inbox_mode_default_override_v1")!=="1"))try{c.store("sidebar_inbox_mode_default_override_v1","1"),c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true"),k=!0}catch{k=g}`,
-		`{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=g||E||G!=="repo"&&G!=="location"?G:"project",L=g0(),`,
-		`aa=H.useCallback(Hb=>{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}});F(Hb)},[F,G,D])`,
-		`K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":K||b!=="repo"&&b!=="location"?b:"project";`,
-		`N=[{value:"project",label:t},...(K?[{value:"repo",label:N},{value:"location",label:Q}]:[]),{value:"status",label:R},{value:"none",label:S}];`,
-		`P=["project",...(t||K?["repo","location"]:[]),"status","none"];`,
+		`{logEvent:B}=VK(),D=WJ(NJ),[E,F]=iHd(),G=g||D||E!=="repo"&&E!=="location"?E:"project",I=g0(),`,
+		`aa=H.useCallback(Nb=>{B(bh.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Nb,previousGroupBy:E}});F(Nb)},[F,E,B])`,
+		`K=mne()??(p?M:void 0),L=a?.enabled&&!q?"status":K||b!=="repo"&&b!=="location"?b:"project";`,
+		`P=[{value:"project",label:t},...(K?[{value:"repo",label:P},{value:"location",label:Q}]:[]),{value:"status",label:R},{value:"none",label:S}];`,
+		`N=["project",...(t||K?["repo","location"]:[]),"status","none"];`,
 	}, "\n")
 }
 
@@ -95,22 +95,22 @@ func TestGroupByPersistenceBehaviorInNode(t *testing.T) {
 		t.Fatalf("PatchGroupByPersistence did not patch synthetic bundle")
 	}
 
-	// Extract the exact patched helper + tcd + ucd + pdd block emitted by PatchGroupByPersistence.
-	markerIdx := strings.Index(patched, GroupByPersistMarker)
-	pddEnd := strings.Index(patched, "return ucd(a.isGoogleInternal,g)};")
-	if markerIdx < 0 || pddEnd < 0 {
-		t.Fatalf("failed to locate patched helper/pdd snippet")
+	// Extract the exact patched a6c + helper + d6c + iHd block emitted by PatchGroupByPersistence.
+	a6cIdx := strings.Index(patched, "function a6c(a)")
+	ihdEnd := strings.Index(patched, "return d6c(a.isGoogleInternal,g)};")
+	if a6cIdx < 0 || ihdEnd < 0 {
+		t.Fatalf("failed to locate patched helper/iHd snippet")
 	}
-	emittedCode := patched[markerIdx : pddEnd+len("return ucd(a.isGoogleInternal,g)};")]
+	emittedCode := patched[a6cIdx : ihdEnd+len("return d6c(a.isGoogleInternal,g)};")]
 
-	// Also extract the patched Ied and fje/Rhe snippets to assert their runtime semantics.
+	// Also extract the patched Ied and fje/Rhe/Xge snippets to assert their runtime semantics.
 	lines := strings.Split(patched, "\n")
 	iedLine := lines[2]
-	fjeJLine := lines[3]
+	fjeGLine := lines[3]
 	fjeAaLine := lines[4]
-	rheMLine := lines[5]
-	rheNLine := lines[6]
-	xgePLine := lines[7]
+	rheLLine := lines[5]
+	rhePLine := lines[6]
+	xgeNLine := lines[7]
 
 	harness := `
 "use strict";
@@ -209,19 +209,18 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
       },
     };
 
-    global.uJ = () => ({ product: { isGoogleInternal: state.isGoogleInternal } });
+    global.SK = () => ({ product: { isGoogleInternal: state.isGoogleInternal } });
     global.g0 = () => state.sidebarRedesign;
-    global.rqa = () => state.defaultGroupByNone;
-    global.Ld = () => ({ core: { storageService: svc } });
+    global.Lqa = () => state.defaultGroupByNone;
     global.Md = () => ({ core: { storageService: svc } });
-    global.fcd = (a) => a;
-    global.sk = (a) => { const r = H.useRef(a); r.current = a; return r; };
+    global.N5c = (a) => a;
+    global.tk = (a) => { const r = H.useRef(a); r.current = a; return r; };
 
-    // Exact upstream tk() implementation
-    global.tk = function tk(a, b, c, d, f) {
+    // Exact upstream uk() implementation
+    global.uk = function uk(a, b, c, d, f) {
       var g = f?.enabled ?? true;
       var h = Md().core.storageService;
-      var k = sk(b), l = sk(c), m = sk(d);
+      var k = tk(b), l = tk(c), m = tk(d);
       var mra = (h0, k0, c0, d0, g0) => {
         if (!g0) return d0;
         var v0 = h0.get(k0);
@@ -232,7 +231,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
       var t = H.useRef(n), u = H.useRef({ key: a, enabled: g });
       var cur = n;
       if (q.key !== a || q.enabled !== g) { cur = mra(h, a, c, d, g); r({ key: a, enabled: g }); p(cur); }
-      var v = sk(cur);
+      var v = tk(cur);
       H.useLayoutEffect(() => {
         if (u.current.key !== a || u.current.enabled !== g) { u.current = { key: a, enabled: g }; t.current = v.current; }
       }, [a, g, v]);
@@ -275,7 +274,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   }
 
   // Evaluate emitted patched code in this scope
-  const mod = new Function(` + strconv.Quote(emittedCode+"\nreturn { _agGBNorm, _agGBRead, _agGBWrite, tcd, ucd, pdd };") + `)();
+  const mod = new Function(` + strconv.Quote(emittedCode+"\nreturn { _agGBNorm, _agGBRead, _agGBWrite, a6c, d6c, iHd };") + `)();
   return { state, svc, mountComponent, ...mod };
 }
 
@@ -285,7 +284,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   // --- Scenario 1: Fresh install -> deterministic default, unaffected by async Mendel sidebarRedesign flip ---
   const port45257 = makeLocalStorage();
   const rt1 = createRuntime({ ls: port45257, cookieJar, sidebarRedesign: false });
-  const c1 = rt1.mountComponent(() => rt1.pdd());
+  const c1 = rt1.mountComponent(() => rt1.iHd());
   let [gb, setGb] = c1.render();
   assert.strictEqual(gb, "project", "Fresh install default must be deterministic 'project'");
 
@@ -317,7 +316,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   const port49123 = makeLocalStorage();
   assert.strictEqual(port49123.getItem("projectsGroupBy"), null);
   const rt2 = createRuntime({ ls: port49123, cookieJar, sidebarRedesign: true });
-  const c2 = rt2.mountComponent(() => rt2.pdd());
+  const c2 = rt2.mountComponent(() => rt2.iHd());
   let [gb2, setGb2] = c2.render();
   assert.strictEqual(gb2, "location", "Fallback port with empty localStorage MUST hydrate 'location' from host cookie on Frame 0");
   assert.strictEqual(port49123.getItem("projectsGroupBy"), "location", "Fallback port localStorage must be hydrated immediately");
@@ -331,7 +330,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   assert.strictEqual(port45257.getItem("projectsGroupBy"), "location");
 
   const rt3 = createRuntime({ ls: port45257, cookieJar, sidebarRedesign: true });
-  const c3 = rt3.mountComponent(() => rt3.pdd());
+  const c3 = rt3.mountComponent(() => rt3.iHd());
   let [gb3, setGb3] = c3.render();
   assert.strictEqual(gb3, "status", "Returning to port 45257 must pick NEWER 'status' from cookie via monotonic timestamp");
   assert.strictEqual(port45257.getItem("projectsGroupBy"), "status", "Port 45257 stale localStorage must be updated to 'status'");
@@ -345,7 +344,7 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
     [gb3, setGb3] = c3.render();
     assert.strictEqual(gb3, "none", "User choice under backwards clock jump must still win");
     const rt3b = createRuntime({ ls: makeLocalStorage(), cookieJar });
-    const [gb3b] = rt3b.mountComponent(() => rt3b.pdd()).render();
+    const [gb3b] = rt3b.mountComponent(() => rt3b.iHd()).render();
     assert.strictEqual(gb3b, "none", "Backwards-clock choice must survive port switch");
   } finally {
     Date.now = realNow;
@@ -356,18 +355,18 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   const legacyLs = makeLocalStorage();
   legacyLs.setItem("projectsGroupBy", "repo");
   const rtLegacy = createRuntime({ ls: legacyLs, cookieJar: legacyJar });
-  const [gbLeg] = rtLegacy.mountComponent(() => rtLegacy.pdd()).render();
+  const [gbLeg] = rtLegacy.mountComponent(() => rtLegacy.iHd()).render();
   assert.strictEqual(gbLeg, "repo", "Legacy user preference must be preserved");
   assert.ok(legacyJar.cookie.includes("pg_groupby_projectsGroupBy=repo"), "Legacy preference must be mirrored to port-independent cookie");
   // Now survive a port fallback immediately without user having to re-save!
   const rtLegFallback = createRuntime({ ls: makeLocalStorage(), cookieJar: legacyJar });
-  const [gbLegFb] = rtLegFallback.mountComponent(() => rtLegFallback.pdd()).render();
+  const [gbLegFb] = rtLegFallback.mountComponent(() => rtLegFallback.iHd()).render();
   assert.strictEqual(gbLegFb, "repo", "Legacy migrated preference must survive subsequent port fallback");
 
   // --- Scenario 7: External localStorage wipe on single origin -> cookie recovers saved choice ---
   port45257.clear();
   const rtRecovered = createRuntime({ ls: port45257, cookieJar });
-  const [gbRec] = rtRecovered.mountComponent(() => rtRecovered.pdd()).render();
+  const [gbRec] = rtRecovered.mountComponent(() => rtRecovered.iHd()).render();
   assert.strictEqual(gbRec, "none", "Cookie must recover saved Group By if origin localStorage is cleared");
 
   // --- Scenario 8: Verify Ied(), fje(), Rhe(), Xge() patched expressions directly ---
@@ -377,14 +376,14 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   assert.strictEqual(iedStore.get("sidebar_inbox_mode_default_override_v1"), "1");
   assert.strictEqual(iedStore.get("sidebar_inbox_mode"), undefined, "Ied() must NOT auto-enable sidebar_inbox_mode");
 
-  // 8b. fje() must preserve "repo" and "location" when cloudEnabled (g) is false and E is undefined
-  const fjeCheck = new Function("xJ", "II", "AI", "pdd", "g", "g0", ` + strconv.Quote("var "+strings.TrimSuffix(fjeJLine, ",")+"; return J;") + `);
+  // 8b. fje() must preserve "repo" and "location" when cloudEnabled (g) is false and D is undefined
+  const fjeCheck = new Function("VK", "WJ", "NJ", "iHd", "g", "g0", ` + strconv.Quote("var "+strings.TrimSuffix(fjeGLine, ",")+"; return G;") + `);
   assert.strictEqual(fjeCheck(() => ({ logEvent() {} }), () => undefined, null, () => ["repo", () => {}], false, () => true), "repo");
   assert.strictEqual(fjeCheck(() => ({ logEvent() {} }), () => undefined, null, () => ["location", () => {}], false, () => true), "location");
 
-  // 8c. fje() setGroupBy (aa) must persist F(Hb) even when telemetry D() throws
+  // 8c. fje() setGroupBy (aa) must persist F(Nb) even when telemetry B() throws
   let persistedInAa = null;
-  const fjeAaFn = new Function("H", "D", "ch", "G", "F", ` + strconv.Quote("var "+fjeAaLine+"; return aa;") + `)(
+  const fjeAaFn = new Function("H", "B", "bh", "E", "F", ` + strconv.Quote("var "+fjeAaLine+"; return aa;") + `)(
     { useCallback: (fn) => fn },
     () => { throw new Error("telemetry failed"); },
     { SIDEBAR_GROUP_BY_CHANGE: "evt" },
@@ -395,13 +394,13 @@ function createRuntime({ ls, cookieJar, isGoogleInternal = false, defaultGroupBy
   assert.strictEqual(persistedInAa, "status", "setGroupBy must persist even if telemetry throws");
 
   // 8d. Rhe() must NOT downgrade "repo"/"location" when showEnvironmentOptions (p) is false, and must keep all 5 options
-  const rheEval = new Function("Sge", "p", "L", "a", "q", "b", "t", "N", "Q", "R", "S", ` + strconv.Quote("var "+rheMLine+" "+rheNLine+" return { M, N };") + `);
+  const rheEval = new Function("mne", "p", "M", "a", "q", "b", "t", "P", "Q", "R", "S", ` + strconv.Quote("var "+rheLLine+" "+rhePLine+" return { L, P };") + `);
   const rheResLoc = rheEval(() => undefined, false, [], undefined, false, "location", "Project", "Repo", "Environment", "Status", "None");
-  assert.strictEqual(rheResLoc.M, "location", "Rhe() M must keep 'location' when cloudEnabled=false");
-  assert.deepStrictEqual(rheResLoc.N.map(x => x.value), ["project", "repo", "location", "status", "none"]);
+  assert.strictEqual(rheResLoc.L, "location", "Rhe() L must keep 'location' when cloudEnabled=false");
+  assert.deepStrictEqual(rheResLoc.P.map(x => x.value), ["project", "repo", "location", "status", "none"]);
 
   // 8e. Xge() must keep all 5 options when t=false and K=undefined
-  const xgeEval = new Function("t", "K", ` + strconv.Quote("var "+xgePLine+" return P;") + `);
+  const xgeEval = new Function("t", "K", ` + strconv.Quote("var "+xgeNLine+" return N;") + `);
   assert.deepStrictEqual(xgeEval(false, undefined), ["project", "repo", "location", "status", "none"]);
 
   console.log("ALL_GROUPBY_NODE_ASSERTIONS_PASSED");

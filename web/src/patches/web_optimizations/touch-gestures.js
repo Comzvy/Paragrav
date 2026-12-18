@@ -295,6 +295,10 @@ function installTouchGestures(global, doc) {
         '[data-testid="model-selector-panel"], ' +
         '[data-testid="permissions-menu"], ' +
         '[data-testid="settings-menu-backdrop"], ' +
+        '[data-testid="plugin-source-caution-modal"], ' +
+        '[data-testid="plugin-updates-popover"], ' +
+        '[data-testid="rc-pairing-modal"], ' +
+        '[data-testid="configure-branches-dialog"], ' +
         '[data-radix-popper-content-wrapper]'
       );
       for (var i = 0; i < candidates.length; i++) {

@@ -24,20 +24,26 @@ function mzClampZoom(scale, minZoom, maxZoom) {
   return mzClamp(scale, lo, hi);
 }
 
-function mzGetNextZoomStep(currentScale, direction, steps) {
+function mzGetNextZoomStep(currentScale, direction, steps, minZoom, maxZoom) {
   var list = Array.isArray(steps) && steps.length > 0 ? steps : MZ_ZOOM_STEPS;
+  var lo = typeof minZoom === 'number' && Number.isFinite(minZoom) ? minZoom : list[0];
+  var hi = typeof maxZoom === 'number' && Number.isFinite(maxZoom) ? maxZoom : list[list.length - 1];
   var eps = 0.015;
   var cur = Number.isFinite(currentScale) ? currentScale : 1;
   if (direction > 0) {
     for (var i = 0; i < list.length; i++) {
-      if (list[i] > cur + eps) return list[i];
+      if (list[i] > cur + eps && list[i] >= lo - 0.001 && list[i] <= hi + 0.001) {
+        return mzClampZoom(list[i], lo, hi);
+      }
     }
-    return list[list.length - 1];
+    return mzClampZoom(list[list.length - 1], lo, hi);
   }
   for (var j = list.length - 1; j >= 0; j--) {
-    if (list[j] < cur - eps) return list[j];
+    if (list[j] < cur - eps && list[j] >= lo - 0.001 && list[j] <= hi + 0.001) {
+      return mzClampZoom(list[j], lo, hi);
+    }
   }
-  return list[0];
+  return mzClampZoom(list[0], lo, hi);
 }
 
 function mzComputePanBounds(stageW, stageH, baseW, baseH, scale) {
@@ -82,11 +88,11 @@ function mzClampPan(tx, ty, stageW, stageH, baseW, baseH, scale) {
   };
 }
 
-function mzZoomAtPoint(state, targetScale, anchorX, anchorY, metrics) {
+function mzZoomAtPoint(state, targetScale, anchorX, anchorY, metrics, minZoom, maxZoom) {
   var s0 = Number.isFinite(state && state.scale) && state.scale > 0 ? state.scale : 1;
   var tx0 = Number.isFinite(state && state.tx) ? state.tx : 0;
   var ty0 = Number.isFinite(state && state.ty) ? state.ty : 0;
-  var s1 = mzClampZoom(targetScale);
+  var s1 = mzClampZoom(targetScale, minZoom, maxZoom);
 
   var ax = Number.isFinite(anchorX) ? anchorX : 0;
   var ay = Number.isFinite(anchorY) ? anchorY : 0;
@@ -107,14 +113,14 @@ function mzZoomAtPoint(state, targetScale, anchorX, anchorY, metrics) {
   };
 }
 
-function mzComputePinchTransform(startState, startMid, startDist, currMid, currDist, metrics) {
+function mzComputePinchTransform(startState, startMid, startDist, currMid, currDist, metrics, minZoom, maxZoom) {
   var s0 = Number.isFinite(startState && startState.scale) && startState.scale > 0 ? startState.scale : 1;
   var tx0 = Number.isFinite(startState && startState.tx) ? startState.tx : 0;
   var ty0 = Number.isFinite(startState && startState.ty) ? startState.ty : 0;
 
   var d0 = Math.max(1, Number(startDist) || 1);
   var d1 = Math.max(1, Number(currDist) || d0);
-  var s1 = mzClampZoom(s0 * (d1 / d0));
+  var s1 = mzClampZoom(s0 * (d1 / d0), minZoom, maxZoom);
 
   var m0x = Number.isFinite(startMid && startMid.x) ? startMid.x : 0;
   var m0y = Number.isFinite(startMid && startMid.y) ? startMid.y : 0;

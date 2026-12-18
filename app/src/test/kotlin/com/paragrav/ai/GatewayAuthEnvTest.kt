@@ -447,6 +447,18 @@ class GatewayAuthEnvTest {
         assertEq("genai unusable list empty", 0, genAiUnusableList.optJSONArray("models")!!.length())
     }
 
+    private fun testEnterpriseOrchestratorModelIds() {
+        assertTrue("hybrid orchestrator id", AiModelManager.isOrchestratorModelId("gemini-pro-orchestrator-hybrid"))
+        assertTrue("canonical orchestrator id", AiModelManager.isOrchestratorModelId("gemini-pro-orchestrator"))
+        assertTrue("coordinator orchestrator id", AiModelManager.isOrchestratorModelId("gemini-pro-coordinator"))
+        assertTrue("versioned orchestrator id", AiModelManager.isOrchestratorModelId("gemini-pro-orchestrator-v2"))
+        assertTrue("case-insensitive orchestrator id", AiModelManager.isOrchestratorModelId("  GEMINI-PRO-ORCHESTRATOR  "))
+        assertFalse("normal gemini model is not orchestrator", AiModelManager.isOrchestratorModelId("gemini-2.5-pro"))
+        assertFalse("normal claude model is not orchestrator", AiModelManager.isOrchestratorModelId("claude-sonnet-4-6"))
+        assertFalse("blank id is not orchestrator", AiModelManager.isOrchestratorModelId("  "))
+        assertFalse("null id is not orchestrator", AiModelManager.isOrchestratorModelId(null))
+    }
+
     private fun deleteRecursive(f: File?) {
         if (f == null || !f.exists()) return
         if (f.isDirectory) {
@@ -463,6 +475,7 @@ class GatewayAuthEnvTest {
         testGatewayAuthHeadersFormat()
         testPureByokEnvironmentBranches()
         testLocalModelListResponses()
+        testEnterpriseOrchestratorModelIds()
         println("GatewayAuthEnvTest: ALL $passed ASSERTIONS PASSED")
     }
 

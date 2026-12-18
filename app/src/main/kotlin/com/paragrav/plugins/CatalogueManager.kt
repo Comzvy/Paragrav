@@ -148,35 +148,39 @@ object CatalogueManager {
                 "Security",
                 "security", "audit", "auditor", "semgrep", "sast", "vuln", "vulnerability",
                 "cve", "auth", "oauth", "better-auth", "csrf", "xss", "sqli", "crypto",
-                "pentest", "trailofbits", "hardening", "owasp", "secret", "firewall"
+                "pentest", "trailofbits", "hardening", "owasp", "secret", "firewall",
+                "crowdstrike", "sentinelone", "virustotal", "endor", "ping-identity",
+                "pingone", "auth0", "clerk"
             ),
             CategoryRule(
                 "Testing & QA",
                 "test", "testing", "e2e", "playwright", "vitest", "jest", "pytest",
                 "cypress", "qa", "sentry", "bug", "bugs", "find-bugs", "crashlytics",
-                "assertion", "mock", "fuzz", "coverage", "debug"
+                "assertion", "mock", "fuzz", "coverage", "debug", "leapwork", "postman"
             ),
             CategoryRule(
                 "Data & Databases",
                 "postgres", "postgresql", "supabase", "neon", "sqlite", "mysql", "mongo",
                 "mongodb", "redis", "prisma", "drizzle", "sql", "database", "databases",
                 "firestore", "bigquery", "schema", "migration", "xlsx", "spreadsheet",
-                "csv", "dataset", "datasets", "duckdb"
+                "csv", "dataset", "datasets", "duckdb", "databricks", "neo4j"
             ),
             CategoryRule(
                 "Cloud & DevOps",
                 "cloudflare", "vercel", "firebase", "aws", "gcp", "azure", "terraform",
                 "packer", "hashicorp", "docker", "kubernetes", "k8s", "deploy",
                 "deployment", "hosting", "serverless", "workers", "durable-objects",
-                "stripe", "billing", "infra", "devops", "cloud"
+                "stripe", "billing", "infra", "devops", "cloud", "datadog", "dynatrace",
+                "grafana", "betterstack", "incident-io", "harness", "railway", "netlify"
             ),
             CategoryRule(
                 "UI & Design",
                 "ui", "ux", "design", "frontend", "css", "tailwind", "shadcn", "figma",
                 "react", "nextjs", "svelte", "vue", "astro", "impeccable", "typography",
                 "layout", "mobile", "responsive", "accessibility", "a11y", "animation",
-                "canvas", "remotion", "krita", "drawpile", "generative_ui", "theme",
-                "brand", "components"
+                "canvas", "canva", "remotion", "krita", "drawpile", "generative_ui",
+                "theme", "brand", "components", "expo", "mobbin", "wix", "wordpress",
+                "unity", "invideo", "kling"
             ),
             CategoryRule(
                 "Web & Search",
@@ -194,7 +198,8 @@ object CatalogueManager {
                 "Quality & Review",
                 "review", "antislop", "slop", "sepia", "eslint", "lint", "linter",
                 "formatter", "prettier", "simplifier", "refactor", "clean", "hygiene",
-                "quality", "filter", "standards", "best-practices"
+                "quality", "filter", "standards", "best-practices", "sonarqube",
+                "coderabbit", "qodo"
             ),
             CategoryRule(
                 "Optimization",
@@ -211,21 +216,23 @@ object CatalogueManager {
             CategoryRule(
                 "Files & Local",
                 "filesystem", "file", "files", "folder", "directory", "local", "fs",
-                "path", "disk", "storage", "archive", "zip", "tar"
+                "path", "disk", "storage", "archive", "zip", "tar", "dropbox"
             ),
             CategoryRule(
                 "Productivity",
                 "notion", "linear", "jira", "slack", "asana", "trello", "calendar",
                 "gmail", "email", "planning", "plan", "todo", "task", "tasks", "notes",
                 "pdf", "docx", "pptx", "office", "slides", "workflow", "automation",
-                "schedule", "marketing", "comms", "handoff"
+                "schedule", "marketing", "comms", "handoff", "clickup", "monday",
+                "docusign", "pandadoc", "intercom", "zoho", "anydo", "granola", "zapier"
             ),
             CategoryRule(
                 "AI & Agents",
-                "gemini", "claude", "anthropic", "openai", "huggingface", "transformers",
-                "llm", "agent", "agents", "mcp", "mcp-builder", "skill-creator", "prompt",
-                "memory", "knowledge-graph", "sequential-thinking", "thinking", "reasoning",
-                "rag", "vector", "embedding", "model", "colab", "ai", "ml"
+                "gemini", "gemini-api", "claude", "anthropic", "openai", "huggingface",
+                "transformers", "llm", "agent", "agents", "mcp", "mcp-builder",
+                "skill-creator", "prompt", "memory", "knowledge-graph",
+                "sequential-thinking", "thinking", "reasoning", "rag", "vector",
+                "embedding", "model", "colab", "ai", "ml", "arize", "wispr"
             ),
             CategoryRule(
                 "Developer Tools",
@@ -467,11 +474,48 @@ object CatalogueManager {
                 val rulesDir = File(dir, "rules")
                 val ruleEntries = if (rulesDir.isDirectory) rulesDir.list() else null
                 obj.put("hasRules", ruleEntries != null && ruleEntries.isNotEmpty())
+                obj.put("hasHooks", hasPluginHooks(dir, manifest))
                 arr.put(obj)
             } catch (_: Exception) {
             }
         }
         return arr
+    }
+
+    /**
+     * Detects whether a plugin directory or manifest declares lifecycle hooks
+     * (`hooks/` directory, `hooks.json`, or non-empty `hooks` in `plugin.json`),
+     * matching Antigravity v2.42.0's paused hook confirmation capability.
+     */
+    @JvmStatic
+    internal fun hasPluginHooks(pluginDir: File?, manifest: JSONObject?): Boolean {
+        if (pluginDir != null && pluginDir.isDirectory) {
+            val hooksDir = File(pluginDir, "hooks")
+            val hookEntries = if (hooksDir.isDirectory) hooksDir.list() else null
+            if (hookEntries != null && hookEntries.isNotEmpty()) {
+                return true
+            }
+            if (File(pluginDir, "hooks.json").isFile ||
+                File(pluginDir, ".claude-plugin/hooks.json").isFile
+            ) {
+                return true
+            }
+        }
+        if (manifest != null && manifest.has("hooks") && !manifest.isNull("hooks")) {
+            val arr = manifest.optJSONArray("hooks")
+            if (arr != null && arr.length() > 0) {
+                return true
+            }
+            val obj = manifest.optJSONObject("hooks")
+            if (obj != null && obj.length() > 0) {
+                return true
+            }
+            val raw = McpConfigManager.safeOptString(manifest, "hooks", "").trim()
+            if (raw.isNotEmpty() && raw != "[]" && raw != "{}" && raw != "false") {
+                return true
+            }
+        }
+        return false
     }
 
     private fun collectSkillDetails(

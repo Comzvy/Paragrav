@@ -392,6 +392,11 @@ class AgentBrowserTabManager {
                 val listener = uiListener
                 return listener?.onShowFileChooser(filePathCallback, fileChooserParams) ?: false
             }
+
+            override fun onCloseWindow(window: WebView?) {
+                val victim = tabs.firstOrNull { it.webView === window } ?: entry
+                closeTabEntryOnMain(victim)
+            }
         }
     }
 
@@ -401,6 +406,9 @@ class AgentBrowserTabManager {
         client: AgentBrowserCdpAdapter.LocalDevToolsClient?,
     ): String {
         val effectiveUrl = if (url.isNullOrBlank()) "about:blank" else url.trim()
+        if (CdpJsonUtil.isProtectedPasswordManagerUrl(effectiveUrl)) {
+            throw IOException("Blocked access to protected password manager domain")
+        }
         if (!CdpJsonUtil.isAllowedNavigationUrl(effectiveUrl)) {
             throw IOException("Blocked disallowed URL scheme")
         }
@@ -470,20 +478,31 @@ class AgentBrowserTabManager {
         }
         val victim = found ?: return false
         runOnMainSync {
-            tabs.remove(victim)
-            detachFromParent(victim.webView)
-            try {
-                victim.webView.stopLoading()
-                victim.webView.onPause()
-                victim.webView.destroy()
-            } catch (_: Throwable) {
-            }
-            if (activeTab === victim) {
-                val next = if (tabs.isEmpty()) null else tabs[tabs.size - 1]
-                setActiveTabOnMain(next)
-            }
+            closeTabEntryOnMain(victim)
         }
         return true
+    }
+
+    private fun closeTabEntryOnMain(victim: TabEntry) {
+        tabs.remove(victim)
+        teardownTabWebViewOnMain(victim.webView)
+        if (activeTab === victim) {
+            val next = if (tabs.isEmpty()) null else tabs[tabs.size - 1]
+            setActiveTabOnMain(next)
+        }
+    }
+
+    private fun teardownTabWebViewOnMain(wv: WebView) {
+        detachFromParent(wv)
+        try {
+            wv.stopLoading()
+            // Unload the active document before pause/destroy so playing HTML5 <audio>/<video>
+            // and WebAudio contexts release Chromium MediaPlayer/AudioTrack cleanly.
+            wv.loadUrl("about:blank")
+            wv.onPause()
+            wv.destroy()
+        } catch (_: Throwable) {
+        }
     }
 
     fun activateTabByTargetId(
@@ -577,13 +596,7 @@ class AgentBrowserTabManager {
             uiListener = null
             activeTab = null
             for (entry in tabs) {
-                detachFromParent(entry.webView)
-                try {
-                    entry.webView.stopLoading()
-                    entry.webView.onPause()
-                    entry.webView.destroy()
-                } catch (_: Throwable) {
-                }
+                teardownTabWebViewOnMain(entry.webView)
             }
             tabs.clear()
             releaseOffscreenSurfaceOnly()

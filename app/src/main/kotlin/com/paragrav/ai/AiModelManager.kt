@@ -46,6 +46,16 @@ object AiModelManager {
     internal const val BYOK_SETUP_MODEL_ID = "byok-setup-required"
     internal const val BYOK_ORCHESTRATOR_MODEL_ID = "gemini-pro-orchestrator-hybrid"
     internal const val GATEWAY_TOKEN_HEADER = "X-Agy-Gateway-Token"
+
+    @JvmStatic
+    internal fun isOrchestratorModelId(modelId: String?): Boolean {
+        if (modelId.isNullOrBlank()) return false
+        val low = modelId.trim().lowercase(Locale.US)
+        return low == BYOK_ORCHESTRATOR_MODEL_ID ||
+            low == "gemini-pro-orchestrator" ||
+            low == "gemini-pro-coordinator" ||
+            low.startsWith("gemini-pro-orchestrator-")
+    }
     private const val MAX_GATEWAY_TOKEN_FILE_BYTES = 4096
     internal const val BYOK_SETUP_ERROR =
         "No API key configured yet. Open Settings -> Account -> " +
@@ -1859,8 +1869,8 @@ object AiModelManager {
             var preferredProviderId: String? = null
             var baseModelId = requestedModel
 
-            // BYOK-only Hybrid Orchestrator: route the synthetic orchestrator model to a real key.
-            if (BYOK_ORCHESTRATOR_MODEL_ID == baseModelId) {
+            // BYOK / Enterprise LLM Gateway Orchestrator: route orchestrator model IDs to a configured key.
+            if (isOrchestratorModelId(baseModelId)) {
                 val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(allSpecs))
                 if (!orchModelId.isNullOrEmpty()) {
                     baseModelId = orchModelId
@@ -2206,7 +2216,7 @@ object AiModelManager {
             var baseModelId = requestedModel
             var preferredProfileId: String? = null
             var preferredProviderId: String? = null
-            if (BYOK_ORCHESTRATOR_MODEL_ID == baseModelId) {
+            if (isOrchestratorModelId(baseModelId)) {
                 val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(anthSpecs))
                 if (!orchModelId.isNullOrEmpty()) {
                     baseModelId = orchModelId
@@ -2431,7 +2441,7 @@ object AiModelManager {
                     preferredProviderId = prefix
                 }
             }
-            if (BYOK_ORCHESTRATOR_MODEL_ID == requestedModel) {
+            if (isOrchestratorModelId(requestedModel)) {
                 val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(genAiSpecs))
                 if (!orchModelId.isNullOrEmpty()) {
                     requestedModel = orchModelId

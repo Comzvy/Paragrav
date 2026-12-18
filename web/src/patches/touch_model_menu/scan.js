@@ -14,7 +14,8 @@ function collectSubmenuTriggers() {
     CONFIG.effortGroup,
     CONFIG.effortGroupRow,
     CONFIG.orchestratorRow,
-    CONFIG.orchestratorFamilyRow
+    CONFIG.orchestratorFamilyRow,
+    CONFIG.viewUsageRow
   ];
   for (var s = 0; s < selectors.length; s++) {
     var list = [];

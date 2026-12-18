@@ -121,7 +121,10 @@ function updateFloatingBanner(data) {
     existing.id = GA_BANNER_ID;
     existing.className = 'agy-ga-banner';
     document.body.appendChild(existing);
+  } else if (existing.getAttribute('data-agy-ga-banner-rendered') === '1') {
+    return;
   }
+  existing.setAttribute('data-agy-ga-banner-rendered', '1');
   existing.innerHTML = '';
 
   var left = document.createElement('div');
@@ -156,15 +159,17 @@ function refreshGoogleAccountsUi(forceRefresh) {
     var summaryEls = document.querySelectorAll('[data-agy-ga-summary]');
     var text = getSummaryText(data);
     for (var i = 0; i < summaryEls.length; i++) {
-      summaryEls[i].textContent = text;
+      if (summaryEls[i].textContent !== text) {
+        summaryEls[i].textContent = text;
+      }
     }
     updateFloatingBanner(data);
-    if (modalState.isOpen) {
+    if (modalState.isOpen && !modalState.isActionPending) {
       var modalEl = document.getElementById(MODAL_ID);
       if (modalEl) {
         var b = modalEl.querySelector('.agy-ga-body');
         var f = modalEl.querySelector('.agy-ga-footer');
-        if (b && f) renderModalContent(b, f);
+        if (b && f) renderModalContent(b, f, false);
       }
     }
   } catch (_) {}

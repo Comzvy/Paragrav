@@ -405,7 +405,7 @@ mod tests {
         // Specs
         fs::write(
             root.join("spec").join("version.env"),
-            "# test\nCORE_VERSION=2.41.1\nLOADER_NAME=ld-linux-aarch64.so.1\n",
+            "# test\nCORE_VERSION=2.42.0\nLOADER_NAME=ld-linux-aarch64.so.1\n",
         )
         .unwrap();
         let checksums_json = format!(

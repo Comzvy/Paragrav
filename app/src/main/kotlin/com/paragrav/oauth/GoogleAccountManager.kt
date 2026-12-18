@@ -73,34 +73,18 @@ object GoogleAccountManager {
         synchronized(LOCK) {
             val state = loadStateLocked(app)
             val diskToken = readDiskTokenLocked(app)
-            if (!GoogleAccountPool.isValidTokenJson(diskToken)) {
-                return
-            }
-            val wasPending = state.pendingAddAccount
-            val prevActiveId = state.activeAccountId
-            if (!wasPending && prevActiveId.isNotEmpty()) {
-                val active = GoogleAccountPool.findById(state, prevActiveId)
-                if (active != null &&
-                    active.tokenJson == diskToken &&
-                    active.status != GoogleAccountPool.STATUS_AUTH_ERROR
-                ) {
-                    return
-                }
-            }
             val now = System.currentTimeMillis()
-
-            val entry = GoogleAccountPool.upsertToken(state, diskToken, "", now, true)
-            if (entry != null) {
-                if (wasPending) {
-                    state.pendingAddAccount = false
-                    state.previousAccountId = ""
-                    newEmailToast = if (entry.email.isNotEmpty()) {
-                        "Added Google account: ${entry.email}"
+            val preserveActive = CloudCodeHybridProxy.hasSwitchedAccountOverride()
+            val sync = GoogleAccountPool.syncDiskTokenIntoPool(state, diskToken, now, preserveActive)
+            if (sync.changed && sync.entry != null) {
+                if (sync.completedPendingAdd) {
+                    newEmailToast = if (sync.entry.email.isNotEmpty()) {
+                        "Added Google account: ${sync.entry.email}"
                     } else {
                         "Added new Google account"
                     }
-                } else if (entry.id != prevActiveId) {
-                    Log.i(TAG, "Active Google account synced: ${entry.id}")
+                } else if (sync.activeChanged) {
+                    Log.i(TAG, "Active Google account synced: ${sync.entry.id}")
                 }
                 saveStateLocked(app, state)
             }
@@ -212,12 +196,12 @@ object GoogleAccountManager {
             if (quotaModelsJson != null && quotaModelsJson.trim().isNotEmpty()) {
                 try {
                     val arr = JSONArray(quotaModelsJson)
-                    target.quotaModels.clear()
+                    val parsedModels = ArrayList<GoogleAccountPool.ModelQuota>(arr.length())
                     for (i in 0 until arr.length()) {
                         val mo = arr.optJSONObject(i) ?: continue
                         val lbl = mo.optString("label", "").trim()
                         if (lbl.isEmpty()) continue
-                        target.quotaModels.add(
+                        parsedModels.add(
                             GoogleAccountPool.ModelQuota(
                                 lbl,
                                 mo.optString("family", ""),
@@ -226,6 +210,12 @@ object GoogleAccountManager {
                                 mo.optBoolean("disabled", false),
                             ),
                         )
+                    }
+                    val modelsChanged = !GoogleAccountPool.areQuotaModelsEqual(target.quotaModels, parsedModels)
+                    if (modelsChanged) {
+                        target.quotaModels.clear()
+                        target.quotaModels.addAll(parsedModels)
+                        changed = true
                     }
                     target.quotaUpdatedAtMs = now
                     if (GoogleAccountPool.STATUS_EXHAUSTED == target.status &&
@@ -238,8 +228,8 @@ object GoogleAccountManager {
                         target.cooldownUntilMs = 0L
                         target.exhaustedModel = ""
                         target.lastError = ""
+                        changed = true
                     }
-                    changed = true
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to parse quotaModelsJson: ${e.message}")
                 }
@@ -417,6 +407,19 @@ object GoogleAccountManager {
         CloudCodeHybridProxy.clearSwitchedAccountOverride()
         CoreServerService.restartCore(app)
         return true
+    }
+
+    /** Returns a defensive copy of a specific Google account entry by ID without triggering disk sync. */
+    @JvmStatic
+    fun getAccountCopyById(context: Context?, accountId: String?): GoogleAccountPool.AccountEntry? {
+        if (context == null || accountId == null || accountId.trim().isEmpty()) {
+            return null
+        }
+        val app = context.applicationContext ?: context
+        synchronized(LOCK) {
+            val state = loadStateLocked(app)
+            return GoogleAccountPool.findById(state, accountId.trim())?.copy()
+        }
     }
 
     /** Returns a defensive copy of the currently active Google account entry, or null. */
@@ -793,16 +796,9 @@ object GoogleAccountManager {
 
     private fun syncActiveTokenLocked(app: Context, state: GoogleAccountPool.PoolState, now: Long) {
         val diskToken = readDiskTokenLocked(app)
-        if (!GoogleAccountPool.isValidTokenJson(diskToken)) {
-            return
-        }
-        val wasPending = state.pendingAddAccount
-        val entry = GoogleAccountPool.upsertToken(state, diskToken, "", now, true)
-        if (entry != null) {
-            if (wasPending) {
-                state.pendingAddAccount = false
-                state.previousAccountId = ""
-            }
+        val preserveActive = CloudCodeHybridProxy.hasSwitchedAccountOverride()
+        val sync = GoogleAccountPool.syncDiskTokenIntoPool(state, diskToken, now, preserveActive)
+        if (sync.changed) {
             saveStateLocked(app, state)
         }
     }

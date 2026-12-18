@@ -23,6 +23,30 @@ object CdpJsonUtil {
     private val SECURE_RANDOM: SecureRandom = SecureRandom()
     private val HEX_LOWER: CharArray = "0123456789abcdef".toCharArray()
 
+    /**
+     * Canonical password manager vault domains blocked from agent navigation/access,
+     * synchronized with upstream Antigravity v2.42.0 `guestFramePolicy`.
+     */
+    @JvmField
+    val PROTECTED_PASSWORD_MANAGER_HOSTS: Set<String> = setOf(
+        "1password.ca",
+        "1password.com",
+        "1password.eu",
+        "bitwarden.com",
+        "bitwarden.eu",
+        "dashlane.com",
+        "govcloud.keepersecurity.us",
+        "keepersecurity.ca",
+        "keepersecurity.com",
+        "keepersecurity.com.au",
+        "keepersecurity.eu",
+        "keepersecurity.jp",
+        "lastpass.com",
+        "nordpass.com",
+        "pass.proton.me",
+        "passwords.google.com",
+    )
+
     @JvmStatic
     fun escapeString(s: String?): String {
         if (s == null) {
@@ -181,6 +205,193 @@ object CdpJsonUtil {
         }
         val first = rest[0]
         return first != '/' && first != '\\' && first != '?' && first != '#' && !first.isWhitespace()
+    }
+
+    /**
+     * Returns true when `rawUrl` targets one of the 16 protected password manager
+     * vault domains (exact host or subdomain, including regional hosts and `blob:` wrappers).
+     */
+    @JvmStatic
+    fun isProtectedPasswordManagerUrl(rawUrl: String?): Boolean {
+        val host = extractNormalizedHost(rawUrl) ?: return false
+        for (domain in PROTECTED_PASSWORD_MANAGER_HOSTS) {
+            if (host == domain || host.endsWith(".$domain")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Strict URL gate for agent-initiated CDP navigation: requires an allowlisted
+     * scheme (`http://`, `https://`, `about:blank`) AND blocks protected password
+     * manager vault domains.
+     */
+    @JvmStatic
+    fun isAllowedAgentNavigationUrl(rawUrl: String?): Boolean =
+        isAllowedNavigationUrl(rawUrl) && !isProtectedPasswordManagerUrl(rawUrl)
+
+    internal fun extractNormalizedHost(rawUrl: String?): String? {
+        if (rawUrl == null) {
+            return null
+        }
+        var u = rawUrl.trim()
+        if (u.isEmpty()) {
+            return null
+        }
+        if (u.regionMatches(0, "blob:", 0, 5, ignoreCase = true)) {
+            u = u.substring(5).trim()
+        }
+        val rest = when {
+            u.regionMatches(0, "https://", 0, 8, ignoreCase = true) -> u.substring(8)
+            u.regionMatches(0, "http://", 0, 7, ignoreCase = true) -> u.substring(7)
+            else -> return null
+        }
+        if (rest.isEmpty()) {
+            return null
+        }
+        var end = rest.length
+        for (i in 0 until rest.length) {
+            val c = rest[i]
+            if (c == '/' || c == '?' || c == '#' || c == '\\') {
+                end = i
+                break
+            }
+        }
+        var authority = rest.substring(0, end)
+        val atIdx = authority.lastIndexOf('@')
+        if (atIdx >= 0) {
+            authority = authority.substring(atIdx + 1)
+        }
+        var host = if (authority.startsWith("[")) {
+            val closeBracket = authority.indexOf(']')
+            if (closeBracket > 1) authority.substring(1, closeBracket) else return null
+        } else {
+            val colonIdx = authority.indexOf(':')
+            if (colonIdx >= 0) authority.substring(0, colonIdx) else authority
+        }
+        host = host.trim().lowercase(Locale.US)
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length - 1)
+        }
+        if (host.startsWith("www.")) {
+            host = host.substring(4)
+        }
+        return host.ifEmpty { null }
+    }
+
+    /**
+     * Extracts a top-level JSON array of strings (e.g. `commands` or `files`) without `org.json`.
+     */
+    @JvmStatic
+    fun extractStringArrayField(json: String?, key: String?): List<String> {
+        val result = ArrayList<String>()
+        if (json == null || key == null) {
+            return result
+        }
+        val bounds = findTopLevelValueBounds(json, key) ?: return result
+        val start = bounds[0]
+        val end = bounds[1]
+        if (end - start < 2 || json[start] != '[' || json[end - 1] != ']') {
+            return result
+        }
+        var i = skipWs(json, start + 1, end - 1)
+        while (i < end - 1) {
+            val c = json[i]
+            if (c == ',') {
+                i = skipWs(json, i + 1, end - 1)
+                continue
+            }
+            val valEnd = skipJsonValue(json, i, end - 1)
+            if (valEnd < 0) {
+                break
+            }
+            if (c == '"' && valEnd - i >= 2 && json[valEnd - 1] == '"') {
+                result.add(unescapeStringContent(json, i + 1, valEnd - 1))
+            }
+            i = skipWs(json, valEnd, end - 1)
+        }
+        return result
+    }
+
+    /**
+     * Detects CDP `Input.dispatchKeyEvent` payloads that would trigger a system paste
+     * shortcut (`Ctrl+V`, `Meta/Cmd+V`, `Shift+Insert`, `Paste` key/code, or Blink
+     * `paste*` edit commands), preventing agents from reading the user's clipboard.
+     */
+    @JvmStatic
+    fun isBlockedAgentPasteKeyEvent(paramsJson: String?): Boolean {
+        if (paramsJson.isNullOrEmpty()) {
+            return false
+        }
+        val commands = extractStringArrayField(paramsJson, "commands")
+        for (cmd in commands) {
+            if (cmd.trim().lowercase(Locale.US).startsWith("paste")) {
+                return true
+            }
+        }
+        val key = extractStringField(paramsJson, "key")?.trim()?.lowercase(Locale.US) ?: ""
+        val code = extractStringField(paramsJson, "code")?.trim()?.lowercase(Locale.US) ?: ""
+        if (key == "paste" || code == "paste") {
+            return true
+        }
+        val modifiers = extractIntField(paramsJson, "modifiers") ?: 0
+        val vk = extractIntField(paramsJson, "windowsVirtualKeyCode") ?: 0
+        val nvk = extractIntField(paramsJson, "nativeVirtualKeyCode") ?: 0
+        // CDP Input modifier bitmask: Alt=1, Ctrl=2, Meta/Command=4, Shift=8
+        val hasCtrlOrMeta = (modifiers and 6) != 0
+        if (hasCtrlOrMeta && (code == "keyv" || key == "v" || vk == 86 || nvk == 86)) {
+            return true
+        }
+        val hasShift = (modifiers and 8) != 0
+        if (hasShift && (code == "insert" || key == "insert" || vk == 45 || nvk == 45)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Rejects sensitive credential, system, or path-traversal paths passed to CDP
+     * `DOM.setFileInputFiles` by an automated agent.
+     */
+    @JvmStatic
+    fun isBlockedAgentUploadFilePath(rawPath: String?): Boolean {
+        if (rawPath == null) {
+            return true
+        }
+        for (i in 0 until rawPath.length) {
+            val c = rawPath[i]
+            if (c.code < 0x20 || c.code == 0x7f) {
+                return true
+            }
+        }
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) {
+            return true
+        }
+        val lower = trimmed.replace('\\', '/').lowercase(Locale.US)
+        if (lower.startsWith("file:") || lower.startsWith("content:")) {
+            return true
+        }
+        if (lower == ".." || lower.startsWith("../") || lower.endsWith("/..") || lower.contains("/../")) {
+            return true
+        }
+        if (lower.startsWith("/proc/") || lower == "/proc" ||
+            lower.startsWith("/sys/") || lower == "/sys" ||
+            lower.startsWith("/dev/") || lower == "/dev" ||
+            lower.startsWith("/data/system/")
+        ) {
+            return true
+        }
+        return lower.contains("/shared_prefs/") ||
+            lower.contains("jetski-standalone-oauth-token") ||
+            lower.contains("agy-google-accounts.json") ||
+            lower.contains("gateway.token") ||
+            lower.contains("agy-ai-config.json") ||
+            lower.contains("agy-ai-profiles.json") ||
+            lower.contains("/.ssh/") ||
+            lower.contains("/.gnupg/") ||
+            lower.contains("/.aws/")
     }
 
     /**

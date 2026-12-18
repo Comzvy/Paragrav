@@ -295,6 +295,13 @@ class AgentBrowserCdpAdapter(
                 url = "about:blank"
             }
         }
+        if (CdpJsonUtil.isProtectedPasswordManagerUrl(url)) {
+            writeTextResponse(
+                clientOut, 403, "Forbidden", "text/plain",
+                "Blocked access to protected password manager domain",
+            )
+            return
+        }
         if (!CdpJsonUtil.isAllowedNavigationUrl(url)) {
             writeTextResponse(clientOut, 403, "Forbidden", "text/plain", "Disallowed URL scheme")
             return

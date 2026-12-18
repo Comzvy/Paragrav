@@ -216,12 +216,13 @@ function buildZoomToolbar(controller, opts) {
 
   function sync(st) {
     var s = st && Number.isFinite(st.scale) ? st.scale : 1;
+    var minZ = (st && typeof st.minZoom === 'number' && Number.isFinite(st.minZoom)) ? st.minZoom : MZ_MIN_ZOOM;
     var pct = Math.round(s * 100);
     var atFit = st ? Boolean(st.atFit) : mzIsAtFit({ scale: s, tx: 0, ty: 0 });
 
     resetBtn.textContent = pct + '%';
     resetBtn.setAttribute('aria-label', 'Zoom ' + pct + '%, tap to reset to fit');
-    outBtn.disabled = s <= MZ_MIN_ZOOM + 0.005;
+    outBtn.disabled = s <= minZ + 0.005;
     inBtn.disabled = s >= MZ_MAX_ZOOM - 0.005;
 
     if (resetBtn.classList) {

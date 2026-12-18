@@ -46,6 +46,10 @@ var MZ_CONTEXT_MENU_POPUP_SELECTOR = '[data-testid="context-menu-popup"]:not([da
 
 function triggerMzHaptic(type) {
   try {
+    if (window.__AG_DESKTOP_PLATFORM__ === 'windows' ||
+        (document.documentElement && document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows')) {
+      return;
+    }
     var k = String(type || 'tap');
     if (k === 'clock_tick' || k === 'light' || k === 'confirm' || k === 'reject') {
       if (window.AndroidBridge && typeof window.AndroidBridge.performTouchHaptic === 'function') {

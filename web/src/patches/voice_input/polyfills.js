@@ -103,6 +103,7 @@ function installWebSpeechPolyfills() {
   }
 
   if (!window.speechSynthesis) {
+    var speakTimer = 0;
     window.speechSynthesis = {
       speaking: false,
       pending: false,
@@ -112,13 +113,18 @@ function installWebSpeechPolyfills() {
         var lang = (utterance && utterance.lang) || "";
         var a = getAndroid();
         if (a && typeof a.speakText === "function" && text) {
+          if (speakTimer) {
+            clearTimeout(speakTimer);
+            speakTimer = 0;
+          }
           this.speaking = true;
           if (utterance && typeof utterance.onstart === "function") {
             try { utterance.onstart({}); } catch (_) {}
           }
           a.speakText(getBridgeToken(), text, lang);
           var self = this;
-          setTimeout(function () {
+          speakTimer = setTimeout(function () {
+            speakTimer = 0;
             self.speaking = false;
             if (utterance && typeof utterance.onend === "function") {
               try { utterance.onend({}); } catch (_) {}
@@ -127,6 +133,10 @@ function installWebSpeechPolyfills() {
         }
       },
       cancel: function () {
+        if (speakTimer) {
+          clearTimeout(speakTimer);
+          speakTimer = 0;
+        }
         this.speaking = false;
         var a = getAndroid();
         if (a && typeof a.stopSpeaking === "function") {

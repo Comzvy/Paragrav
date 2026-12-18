@@ -840,6 +840,30 @@ function applySettingsDrawerRevealState(doc, shell, drawerEl) {
     } else if (drawerEl.getAttribute('data-agy-drawer-settled') !== '1' &&
                drawerEl.getAttribute('data-agy-drawer-reveal') !== '1') {
       drawerEl.setAttribute('data-agy-drawer-reveal', '1');
+      var revealSettled = false;
+      var revealTimer = 0;
+      var finishReveal = function (ev) {
+        if (ev && ev.target && ev.target !== drawerEl) return;
+        if (revealSettled) return;
+        revealSettled = true;
+        if (revealTimer) {
+          clearTimeout(revealTimer);
+          revealTimer = 0;
+        }
+        try { drawerEl.removeEventListener('animationend', finishReveal); } catch (_) {}
+        try { drawerEl.removeEventListener('animationcancel', finishReveal); } catch (_) {}
+        try {
+          if (drawerEl.getAttribute('data-agy-drawer-reveal') === '1') {
+            drawerEl.removeAttribute('data-agy-drawer-reveal');
+            drawerEl.setAttribute('data-agy-drawer-settled', '1');
+          }
+        } catch (_) {}
+      };
+      try {
+        drawerEl.addEventListener('animationend', finishReveal);
+        drawerEl.addEventListener('animationcancel', finishReveal);
+      } catch (_) {}
+      revealTimer = setTimeout(finishReveal, 360);
     }
   } catch (_) {}
 }
@@ -848,6 +872,10 @@ function flushPendingSettingsCloseGhost(doc) {
   if (!_gemPendingSettingsGhost) return false;
   var pending = _gemPendingSettingsGhost;
   if (pending.drawer && pending.drawer.isConnected !== false) return false;
+  if (pending.ttlTimer) {
+    try { clearTimeout(pending.ttlTimer); } catch (_) {}
+    pending.ttlTimer = 0;
+  }
   _gemPendingSettingsGhost = null;
   if (pending.ghost && pending.shell && pending.shell.isConnected !== false) {
     mountSettingsCloseGhost(doc, pending.shell, pending.modal, pending.ghost);
@@ -1329,7 +1357,7 @@ function installGeminiDomHooks(docArg) {
         t,
         '[data-testid="new-conversation-button"], [data-testid="app-icon-new-conversation-button"]'
       );
-      if (newChatBtn) {
+      if (newChatBtn && newChatBtn.getAttribute('data-agy-app-menu-trigger') !== '1') {
         gemToggleClass(doc.body, classes.COMPOSER_HAS_TEXT, false);
         gemToggleClass(doc.body, classes.COMPOSER_MULTILINE, false);
         triggerGeminiNewChatWave(doc);
@@ -1363,12 +1391,22 @@ function installGeminiDomHooks(docArg) {
             var closingModalRef = settingsPartsClick.modalContainer;
             var ghostSnapshot = prepareSettingsDrawerGhost(closingDrawerRef);
             if (ghostSnapshot) {
-              _gemPendingSettingsGhost = {
+              if (_gemPendingSettingsGhost && _gemPendingSettingsGhost.ttlTimer) {
+                try { clearTimeout(_gemPendingSettingsGhost.ttlTimer); } catch (_) {}
+              }
+              var pendingGhostRecord = {
                 drawer: closingDrawerRef,
                 shell: closingShellRef,
                 modal: closingModalRef,
-                ghost: ghostSnapshot
+                ghost: ghostSnapshot,
+                ttlTimer: 0
               };
+              pendingGhostRecord.ttlTimer = setTimeout(function () {
+                if (_gemPendingSettingsGhost === pendingGhostRecord) {
+                  _gemPendingSettingsGhost = null;
+                }
+              }, 350);
+              _gemPendingSettingsGhost = pendingGhostRecord;
             }
             var verifySettingsClose = function () {
               if (!closingDrawerRef.isConnected) {

@@ -1117,7 +1117,7 @@ function installTouchGestures(global, doc) {
 
   function onDrawerTouchStart(ev) {
     if (!ev.touches || ev.touches.length !== 1) {
-      drawerDrag = null;
+      if (drawerDrag) finishDrawerDrag(true);
       return;
     }
     var touch = ev.touches[0];
@@ -1670,15 +1670,17 @@ function installTouchGestures(global, doc) {
 
     if (!d.locked) return;
 
-    // Only flush + reflow in the rare 1-frame flick case where rAF never painted once.
-    if (!d.hasPaintedFrame && d.pendingFrame) {
+    // Always flush the latest pending frame so release never snaps back 1 frame;
+    // only force a layout reflow in the rare 1-frame flick case where rAF never painted once.
+    if (d.pendingFrame) {
+      var needsDrawerReflow = !d.hasPaintedFrame;
       flushDrawerDragFrame(d);
-      try {
-        var reflowEl = (d.targets && d.targets[0]) || d.info.drawer;
-        if (reflowEl) void reflowEl.offsetWidth;
-      } catch (_) {}
-    } else {
-      d.pendingFrame = null;
+      if (needsDrawerReflow) {
+        try {
+          var reflowEl = (d.targets && d.targets[0]) || d.info.drawer;
+          if (reflowEl) void reflowEl.offsetWidth;
+        } catch (_) {}
+      }
     }
 
     if (d.info.kind === 'settings' && (!d.info.drawer || d.info.drawer.isConnected === false)) {
@@ -1690,7 +1692,8 @@ function installTouchGestures(global, doc) {
     }
 
     var vel = d.tracker.velocity(nowMs()); // positive = in gesture commit direction
-    var shouldCommit = !isCancel && (d.progress > DRAWER_COMMIT_PROGRESS || vel >= DRAWER_COMMIT_VELOCITY);
+    var canceledByReverseFling = vel <= -DRAWER_COMMIT_VELOCITY;
+    var shouldCommit = !isCancel && !canceledByReverseFling && (d.progress > DRAWER_COMMIT_PROGRESS || vel >= DRAWER_COMMIT_VELOCITY);
     if (shouldCommit && !d.hapticFired) {
       d.hapticFired = true;
       fireTouchHaptic('clock_tick');
@@ -2129,8 +2132,12 @@ function installTouchGestures(global, doc) {
 
   function onSheetTouchStart(ev) {
     if (drawerDrag) return;
+    if (global.__AG_DESKTOP_PLATFORM__ === 'windows' ||
+        (doc.documentElement && doc.documentElement.getAttribute('data-agy-desktop-platform') === 'windows')) {
+      return;
+    }
     if (!ev.touches || ev.touches.length !== 1) {
-      sheetDrag = null;
+      if (sheetDrag) finishSheetDrag(true);
       return;
     }
     if (hasActiveSelection()) return;
@@ -2296,16 +2303,17 @@ function installTouchGestures(global, doc) {
 
     if (!s.locked) return;
 
-    if (!s.hasPaintedFrame && s.pendingDy !== null) {
+    if (s.pendingDy !== null) {
+      var needsSheetReflow = !s.hasPaintedFrame;
       flushSheetDragFrame(s);
-      try { void s.sheet.offsetWidth; } catch (_) {}
-    } else {
-      s.pendingDy = null;
-      s.pendingBackdropOpacity = null;
+      if (needsSheetReflow) {
+        try { void s.sheet.offsetWidth; } catch (_) {}
+      }
     }
 
     var velY = s.tracker.velocity(nowMs());
-    var shouldDismiss = !isCancel && (
+    var canceledByUpFling = velY <= -SHEET_COMMIT_VELOCITY;
+    var shouldDismiss = !isCancel && !canceledByUpFling && (
       s.currentDy > SHEET_COMMIT_PX ||
       s.currentDy > s.height * SHEET_COMMIT_RATIO ||
       (velY > SHEET_COMMIT_VELOCITY && s.currentDy > 20)
@@ -2349,33 +2357,94 @@ function installTouchGestures(global, doc) {
       }
       armSheetSettle(dur, function () {
         dismissGenericSheet(s.sheet, s.backdrop);
-        setTimeout(function () {
+        function resetSheetInlineStyles() {
           try {
-            var sheetStillOpen = Boolean(
-              s.sheet &&
-              s.sheet.isConnected !== false &&
-              !(s.sheet.hasAttribute && s.sheet.hasAttribute('data-closed')) &&
-              !(s.sheet.getAttribute && s.sheet.getAttribute('aria-hidden') === 'true') &&
-              !(s.sheet.style && s.sheet.style.visibility === 'hidden')
-            );
+            if (!s.sheet || s.sheet.isConnected === false) return;
+            if (s.sheet.getAttribute && s.sheet.getAttribute('data-agy-sheet-dragging') === '1') return;
             s.sheet.style.transition = s.origTransition;
             s.sheet.style.transform = s.origTransform;
             s.sheet.style.opacity = '';
-            if (s.backdrop && !s.backdrop.contains(s.sheet)) {
-              s.backdrop.style.transition = s.origBackdropTransition;
-              var backdropClosed = Boolean(
-                s.backdrop.isConnected === false ||
-                (s.backdrop.hasAttribute && s.backdrop.hasAttribute('data-closed')) ||
-                (s.backdrop.style && s.backdrop.style.pointerEvents === 'none')
-              );
-              if (sheetStillOpen && !backdropClosed) {
-                s.backdrop.style.opacity = s.origBackdropOpacity;
-              } else if (s.backdrop.style && s.backdrop.style.pointerEvents === 'none') {
-                s.backdrop.style.opacity = '0';
-              } else if (s.origBackdropOpacity === '') {
-                s.backdrop.style.opacity = '';
-              }
+          } catch (_) {}
+        }
+        function resetBackdropInlineStyles(restoreOpacity) {
+          try {
+            if (!s.backdrop || s.backdrop.contains(s.sheet)) return;
+            s.backdrop.style.transition = s.origBackdropTransition;
+            var backdropClosed = Boolean(
+              s.backdrop.isConnected === false ||
+              (s.backdrop.hasAttribute && (
+                s.backdrop.hasAttribute('data-closed') ||
+                s.backdrop.hasAttribute('data-ending-style')
+              )) ||
+              (s.backdrop.style && s.backdrop.style.pointerEvents === 'none')
+            );
+            if (restoreOpacity && !backdropClosed) {
+              s.backdrop.style.opacity = s.origBackdropOpacity;
+            } else if (s.backdrop.style && s.backdrop.style.pointerEvents === 'none') {
+              s.backdrop.style.opacity = '0';
+            } else if (s.origBackdropOpacity === '') {
+              s.backdrop.style.opacity = '';
             }
+          } catch (_) {}
+        }
+        function inspectSheetCloseState() {
+          if (!s.sheet || s.sheet.isConnected === false) {
+            return { connected: false, isEnding: false, isClosedAttr: false, isHiddenVisually: true };
+          }
+          var isEnding = Boolean(s.sheet.hasAttribute && s.sheet.hasAttribute('data-ending-style'));
+          var isClosedAttr = Boolean(
+            (s.sheet.hasAttribute && s.sheet.hasAttribute('data-closed')) ||
+            (s.sheet.getAttribute && s.sheet.getAttribute('aria-hidden') === 'true')
+          );
+          var cs = null;
+          try {
+            if (typeof global.getComputedStyle === 'function') {
+              cs = global.getComputedStyle(s.sheet);
+            }
+          } catch (_) {}
+          var isHiddenVisually = Boolean(
+            (s.sheet.style && (s.sheet.style.visibility === 'hidden' || s.sheet.style.display === 'none')) ||
+            (cs && (cs.visibility === 'hidden' || cs.display === 'none'))
+          );
+          return {
+            connected: true,
+            isEnding: isEnding,
+            isClosedAttr: isClosedAttr,
+            isHiddenVisually: isHiddenVisually
+          };
+        }
+        setTimeout(function () {
+          try {
+            var st = inspectSheetCloseState();
+            if (!st.connected) {
+              resetBackdropInlineStyles(false);
+              return;
+            }
+            if (st.isEnding || (st.isClosedAttr && !st.isHiddenVisually)) {
+              // Sheet is animating unmount (e.g. Base UI [data-ending-style] 190ms exit):
+              // do NOT snap transform back mid-exit; schedule one follow-up cleanup so
+              // kept-mounted/reused sheets never inherit translate3d(0, 100%, 0) on reopen.
+              setTimeout(function () {
+                try {
+                  var later = inspectSheetCloseState();
+                  if (!later.connected) {
+                    resetBackdropInlineStyles(false);
+                    return;
+                  }
+                  if (!later.isEnding) {
+                    resetSheetInlineStyles();
+                    var laterOpen = !later.isClosedAttr && !later.isHiddenVisually;
+                    resetBackdropInlineStyles(laterOpen);
+                  }
+                } catch (_) {}
+              }, 240);
+              return;
+            }
+            // Either kept-mounted & visually hidden (safe to reset now without flashing)
+            // or still open because dismiss was blocked: restore inline styles cleanly.
+            var sheetStillOpen = !st.isClosedAttr && !st.isHiddenVisually;
+            resetSheetInlineStyles();
+            resetBackdropInlineStyles(sheetStillOpen);
           } catch (_) {}
         }, 48);
       });

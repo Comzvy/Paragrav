@@ -200,23 +200,58 @@ function findAiSettingsDescriptions() {
   return matches;
 }
 
+function isAuthHereContext(el) {
+  if (!el) return false;
+  try {
+    if (typeof el.closest === 'function') {
+      if (el.closest('[data-testid="settings-main-scroller"], #plugin-detail-tabpanel')) return false;
+      if (el.closest('[data-testid="feature-banner"], [data-testid="composer-connector-sign-in"]')) return true;
+    }
+    var cur = el.parentElement;
+    for (var depth = 0; cur && depth < 3 && cur !== document.body; depth++) {
+      var txt = (cur.textContent || '').trim();
+      if (txt.length > 0 && txt.length <= 280 && /\b(sign\s*in|log\s*in|google\s*account|authenticate)\b/i.test(txt)) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function ensureAiSettingsCardInColumn(pageCol) {
+  if (!pageCol) return;
+  var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
+  var existing = pageCol.querySelector('[' + CARD_MARKER + ']');
+  var gaCardRaw = sectionsStack.querySelector('[data-agy-google-accounts-card]');
+  var gaCard = (gaCardRaw && gaCardRaw.parentNode === sectionsStack) ? gaCardRaw : null;
+  var anchor = gaCard ? gaCard.nextSibling : sectionsStack.firstChild;
+  if (existing) {
+    var summary = existing.querySelector('[data-agy-ai-summary]');
+    var nextText = getActiveSummaryText();
+    if (summary && summary.textContent !== nextText) {
+      summary.textContent = nextText;
+    }
+    // Canonical order in Settings -> Account: Google Accounts card first, AI Models card right after it.
+    if (gaCard && existing.parentNode === sectionsStack && gaCard.nextSibling !== existing) {
+      sectionsStack.insertBefore(existing, gaCard.nextSibling);
+    }
+    return;
+  }
+  var card = createInlineSettingsCard();
+  if (anchor && anchor.parentNode === sectionsStack) {
+    sectionsStack.insertBefore(card, anchor);
+  } else {
+    sectionsStack.appendChild(card);
+  }
+}
+
 function injectAiModelsSettingsCard() {
   if (typeof document === 'undefined' || !document.body) return;
   if (!document.querySelector('[data-testid="settings-main-scroller"]')) return;
   var descriptions = findAiSettingsDescriptions();
   for (var i = 0; i < descriptions.length; i++) {
-    var pageCol = findSettingsContentColumn(descriptions[i]);
-    if (pageCol) {
-      var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
-      if (!pageCol.querySelector('[' + CARD_MARKER + ']')) {
-        var card = createInlineSettingsCard();
-        if (sectionsStack.firstChild) {
-          sectionsStack.insertBefore(card, sectionsStack.firstChild);
-        } else {
-          sectionsStack.appendChild(card);
-        }
-      }
-    }
+    ensureAiSettingsCardInColumn(findSettingsContentColumn(descriptions[i]));
   }
 }
 
@@ -225,19 +260,7 @@ function scanAndInjectAiMenu() {
     // 1. Inject inline card cleanly into the Settings page vertical stack ("Models & Usage" or "Account")
     var descriptions = findAiSettingsDescriptions();
     for (var i = 0; i < descriptions.length; i++) {
-      var pageCol = findSettingsContentColumn(descriptions[i]);
-      if (pageCol) {
-        // Look for the inner sections container (.flex.flex-col.gap-8.w-full) or use pageCol
-        var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
-        if (!pageCol.querySelector('[' + CARD_MARKER + ']')) {
-          var card = createInlineSettingsCard();
-          if (sectionsStack.firstChild) {
-            sectionsStack.insertBefore(card, sectionsStack.firstChild);
-          } else {
-            sectionsStack.appendChild(card);
-          }
-        }
-      }
+      ensureAiSettingsCardInColumn(findSettingsContentColumn(descriptions[i]));
     }
 
     // 2. Inject "Without Account" next to the Welcome "Continue with Google" button and "Use API Key" next to inline "Sign In" links
@@ -256,7 +279,9 @@ function scanAndInjectAiMenu() {
       var isWelcomeGoogle = txt === 'Continue with Google' ||
         matchesAiI18nText(txt, ['4045493859610305799', '4610821313044294940', '5206008503195308193']) ||
         Boolean(typeof btn.querySelector === 'function' && btn.querySelector('img[src*="google_signin"]'));
-      var isInlineSignIn = txt === 'Sign In' || txt === 'here' || txt === 'Sign in with Google' ||
+      var isInlineSignIn = txt === 'Sign In' ||
+        (txt === 'here' && isAuthHereContext(btn)) ||
+        txt === 'Sign in with Google' ||
         matchesAiI18nText(txt, ['139795762522346525', '6425575505542409783']);
       if (isWelcomeGoogle || isInlineSignIn) {
         ensureStyles();
@@ -292,7 +317,9 @@ function scanAndInjectAiMenu() {
             openAiModelsModal();
           });
         }
-        btn.parentElement.appendChild(apiBtn);
+        // Deterministic placement: always immediately after the anchor Google Sign-in button
+        // (and before Saved Accounts button if already mounted).
+        btn.parentElement.insertBefore(apiBtn, btn.nextSibling);
       }
     }
   } catch (_) {}

@@ -50,7 +50,13 @@ var OWN_INJECTED_IDS = {
   'agy-gemini-sheets': 1,
   'agy-gemini-aura': 1,
   'agy-gemini-halftone-wave': 1,
-  'agy-haptics-setting-section': 1
+  'agy-haptics-setting-section': 1,
+  'agy-win-controls': 1,
+  'agy-desktop-statusbar': 1,
+  'agy-app-menu': 1,
+  'agy-shortcuts-backdrop': 1,
+  'agy-desktop-ergonomics-styles': 1,
+  'agy-desktop-toast': 1
 };
 
 var UPSTREAM_DECORATOR_CLASSES = {
@@ -115,7 +121,8 @@ var OWN_INJECTED_ATTRS = [
   'data-agy-haptics-setting',
   'data-agy',
   'data-agy-gemini',
-  'data-agy-aura'
+  'data-agy-aura',
+  'data-agy-desktop-native'
 ];
 
 var UPSTREAM_DECORATOR_ATTRS = {
@@ -1286,7 +1293,8 @@ function installDomScheduler(global, doc) {
               break;
             }
           }
-        } else {
+        }
+        if (!hasForeignNode && remLen > 0) {
           for (var r = 0; r < remLen; r++) {
             var rn = removed[r];
             if (rn && (rn.nodeType !== 1 || !isOwnSingleElement(rn))) {

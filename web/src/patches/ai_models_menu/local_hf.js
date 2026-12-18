@@ -590,6 +590,10 @@ function clearThrottleTimers() {
     try { clearTimeout(localHfState.installRenderTimer); } catch (_) {}
     localHfState.installRenderTimer = null;
   }
+  if (localHfState.liteRtRenderTimer !== null && localHfState.liteRtRenderTimer !== undefined) {
+    try { clearTimeout(localHfState.liteRtRenderTimer); } catch (_) {}
+    localHfState.liteRtRenderTimer = null;
+  }
   if (localHfState.dlFallbackRenderTimer !== null) {
     try { clearTimeout(localHfState.dlFallbackRenderTimer); } catch (_) {}
     localHfState.dlFallbackRenderTimer = null;
@@ -610,6 +614,48 @@ function updateInstallLogInDom() {
     statusEl.textContent = localHfState.runtimeStatusMsg;
   }
   return true;
+}
+
+function updateLiteRtLogInDom() {
+  var bodyEl = localHfState.activeBodyEl;
+  if (!bodyEl || !isLocalModalOpen() || typeof bodyEl.querySelector !== 'function') return false;
+  var logPre = bodyEl.querySelector('[data-agy-hf-litert-log="1"]');
+  var statusEl = bodyEl.querySelector('[data-agy-hf-litert-status="1"]');
+  if (!logPre) return false;
+  logPre.textContent = localHfState.liteRtLog;
+  if (typeof logPre.scrollHeight === 'number') {
+    logPre.scrollTop = logPre.scrollHeight;
+  }
+  if (statusEl) {
+    statusEl.textContent = localHfState.liteRtStatusMsg;
+  }
+  return true;
+}
+
+function scheduleLiteRtLogRender() {
+  var now = Date.now();
+  var lastMs = localHfState.lastLiteRtRenderMs || 0;
+  if (now - lastMs >= 150) {
+    localHfState.lastLiteRtRenderMs = now;
+    if (localHfState.liteRtRenderTimer) {
+      try { clearTimeout(localHfState.liteRtRenderTimer); } catch (_) {}
+      localHfState.liteRtRenderTimer = null;
+    }
+    rerenderLocalHf();
+    return;
+  }
+  if (localHfState.liteRtRenderTimer) return;
+  try {
+    localHfState.liteRtRenderTimer = setTimeout(function () {
+      localHfState.liteRtRenderTimer = null;
+      localHfState.lastLiteRtRenderMs = Date.now();
+      if (!updateLiteRtLogInDom()) {
+        rerenderLocalHf();
+      }
+    }, 150);
+  } catch (_) {
+    localHfState.liteRtRenderTimer = null;
+  }
 }
 
 function scheduleInstallLogRender() {
@@ -1071,6 +1117,7 @@ function handleLocalLlmEvent(rawEvent) {
   }
 
   if (kind === 'litert_install_start' || kind === 'litert_install_log') {
+    var wasLiteRtInstalling = localHfState.liteRtInstalling;
     localHfState.liteRtInstalling = true;
     var lrChunk = String(ev.line || ev.message || '');
     if (lrChunk) {
@@ -1081,11 +1128,22 @@ function handleLocalLlmEvent(rawEvent) {
     }
     localHfState.liteRtStatusMsg = lrChunk || 'Installing LiteRT-LM runtime...';
     localHfState.liteRtStatusErr = false;
-    if (modalOpen) rerenderLocalHf();
+    if (modalOpen) {
+      if (kind === 'litert_install_start' || !wasLiteRtInstalling) {
+        localHfState.lastLiteRtRenderMs = Date.now();
+        rerenderLocalHf();
+      } else if (!updateLiteRtLogInDom()) {
+        scheduleLiteRtLogRender();
+      }
+    }
     return;
   }
 
   if (kind === 'litert_install_done') {
+    if (localHfState.liteRtRenderTimer) {
+      try { clearTimeout(localHfState.liteRtRenderTimer); } catch (_) {}
+      localHfState.liteRtRenderTimer = null;
+    }
     localHfState.liteRtInstalling = false;
     localHfState.liteRtStatusMsg = String(ev.message || 'LiteRT-LM runtime installed successfully.');
     localHfState.liteRtStatusErr = false;
@@ -1095,6 +1153,10 @@ function handleLocalLlmEvent(rawEvent) {
   }
 
   if (kind === 'litert_install_error') {
+    if (localHfState.liteRtRenderTimer) {
+      try { clearTimeout(localHfState.liteRtRenderTimer); } catch (_) {}
+      localHfState.liteRtRenderTimer = null;
+    }
     localHfState.liteRtInstalling = false;
     var lrErr = String(ev.error || ev.message || 'LiteRT-LM installation failed.');
     localHfState.liteRtStatusMsg = lrErr;
@@ -1891,12 +1953,14 @@ function renderEngineSection(body, data) {
   if (localHfState.liteRtStatusMsg) {
     var lrMsg = document.createElement('div');
     lrMsg.className = 'agy-ai-status ' + (localHfState.liteRtStatusErr ? 'err' : 'ok');
+    lrMsg.setAttribute('data-agy-hf-litert-status', '1');
     lrMsg.textContent = localHfState.liteRtStatusMsg;
     lrPanel.appendChild(lrMsg);
   }
   if (localHfState.liteRtLog) {
     var lrPre = document.createElement('pre');
     lrPre.className = 'agy-hf-log';
+    lrPre.setAttribute('data-agy-hf-litert-log', '1');
     lrPre.textContent = localHfState.liteRtLog;
     lrPanel.appendChild(lrPre);
   }

@@ -19,47 +19,56 @@ function openRemoteFromSettings(opts) {
 
 function injectRemoteAppCard() {
   var rcSection = document.getElementById('remote-control');
-  if (rcSection && rcSection.parentElement && !rcSection.parentElement.querySelector('[' + REMOTE_CARD_MARKER + ']')) {
-    ensureRemoteStyles();
-    var st = currentWorkspaceState || getWorkspaceState();
-    var card = document.createElement('div');
-    card.className = 'agy-remote-inline-card';
-    card.setAttribute(REMOTE_CARD_MARKER, '1');
-
-    var row = document.createElement('div');
-    row.className = 'agy-remote-row';
-    row.style.justifyContent = 'space-between';
-    row.style.gap = '10px';
-
-    var info = document.createElement('div');
-    info.style.flex = '1 1 220px';
-    info.style.minWidth = '0';
-    var t = document.createElement('div');
-    t.style.fontSize = 'var(--text-sm, 12px)';
-    t.style.fontWeight = '600';
-    t.textContent = isRemoteWorkspace()
-      ? ('Workspace: Desktop (' + (st.name || 'Connected') + ')')
-      : 'Remote Desktop Workspace';
-    var d = document.createElement('div');
-    d.className = 'agy-remote-hint';
-    d.style.marginTop = '2px';
-    d.textContent = 'Switch between Android and Desktop workspaces or pair a Desktop PC.';
-    info.appendChild(t);
-    info.appendChild(d);
-
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'agy-remote-btn agy-remote-btn-primary';
-    btn.textContent = 'Open Remote';
-    btn.addEventListener('click', function () {
-      openRemoteFromSettings();
-    });
-
-    row.appendChild(info);
-    row.appendChild(btn);
-    card.appendChild(row);
-    rcSection.parentElement.insertBefore(card, rcSection.nextSibling);
+  if (!rcSection || !rcSection.parentElement) return;
+  var st = currentWorkspaceState || getWorkspaceState();
+  var expectedTitle = isRemoteWorkspace()
+    ? ('Workspace: Desktop (' + (st.name || 'Connected') + ')')
+    : 'Remote Desktop Workspace';
+  var existing = rcSection.parentElement.querySelector('[' + REMOTE_CARD_MARKER + ']');
+  if (existing) {
+    var existingTitle = existing.querySelector('[data-agy-remote-card-title="1"]');
+    if (existingTitle && existingTitle.textContent !== expectedTitle) {
+      existingTitle.textContent = expectedTitle;
+    }
+    return;
   }
+  ensureRemoteStyles();
+  var card = document.createElement('div');
+  card.className = 'agy-remote-inline-card';
+  card.setAttribute(REMOTE_CARD_MARKER, '1');
+
+  var row = document.createElement('div');
+  row.className = 'agy-remote-row';
+  row.style.justifyContent = 'space-between';
+  row.style.gap = '10px';
+
+  var info = document.createElement('div');
+  info.style.flex = '1 1 220px';
+  info.style.minWidth = '0';
+  var t = document.createElement('div');
+  t.setAttribute('data-agy-remote-card-title', '1');
+  t.style.fontSize = 'var(--text-sm, 12px)';
+  t.style.fontWeight = '600';
+  t.textContent = expectedTitle;
+  var d = document.createElement('div');
+  d.className = 'agy-remote-hint';
+  d.style.marginTop = '2px';
+  d.textContent = 'Switch between Android and Desktop workspaces or pair a Desktop PC.';
+  info.appendChild(t);
+  info.appendChild(d);
+
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'agy-remote-btn agy-remote-btn-primary';
+  btn.textContent = 'Open Remote';
+  btn.addEventListener('click', function () {
+    openRemoteFromSettings();
+  });
+
+  row.appendChild(info);
+  row.appendChild(btn);
+  card.appendChild(row);
+  rcSection.parentElement.insertBefore(card, rcSection.nextSibling);
 }
 
 function scanAndInjectRemote() {

@@ -1368,7 +1368,7 @@ function getGeminiDrawerCss() {
     '  body:not(.agy-gem-settings-drawer-pushing) .settings-modal-container div.surface-opaque.z-50[data-agy-drawer-reveal="1"]:not([data-agy-drawer-settled="1"]),',
     '  body:not(.agy-gem-settings-drawer-pushing) .agy-gem-settings-shell:not(.agy-gem-settings-drawer-pushing) > div.surface-opaque.z-50[data-agy-drawer-reveal="1"]:not([data-agy-drawer-settled="1"]) {',
     '    will-change: transform;',
-    '    animation: agyGemPushDrawerReveal var(--gem-dur-drawer-open, 280ms) var(--gem-ease-enter, cubic-bezier(0.05, 0.7, 0.1, 1.0)) both !important;',
+    '    animation: agyGemPushDrawerReveal var(--gem-dur-drawer-open, 280ms) var(--gem-ease-enter, cubic-bezier(0.05, 0.7, 0.1, 1.0)) backwards !important;',
     '  }',
     '  [data-testid="settings-menu-drawer"][data-agy-drawer-settled="1"],',
     '  .agy-gem-settings-drawer[data-agy-drawer-settled="1"],',

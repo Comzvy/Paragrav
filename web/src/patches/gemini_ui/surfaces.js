@@ -506,7 +506,6 @@ function getGeminiSurfacesCss() {
     'html[data-agy-kb-open="true"] .agy-gem-home-active [data-testid="home-greeting"],',
     'html[data-agy-kb-open="1"] .agy-home [data-testid="home-greeting"],',
     'html[data-agy-kb-open="true"] .agy-home [data-testid="home-greeting"] {',
-    '  animation: none !important;',
     '  opacity: 0 !important;',
     '  pointer-events: none;',
     '  transform: translate3d(0, -6px, 0);',

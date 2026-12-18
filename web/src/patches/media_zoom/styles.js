@@ -317,7 +317,6 @@ function getMediaZoomCss() {
     '  pointer-events: none;',
     '  background: var(--background);',
     '  background: color-mix(in srgb, var(--background) 92%, transparent);',
-    '  will-change: opacity;',
     '}',
     '.agy-mz-header {',
     '  position: relative;',

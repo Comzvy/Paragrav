@@ -542,7 +542,7 @@ function getGeminiComposerCss() {
     '}',
     'body.agy-gem-composer-has-text .agy-send-button:not(:disabled),',
     '.surface-composer.agy-gem-composer-has-text .agy-send-button:not(:disabled) {',
-    '  animation: agyGeminiSendPop 180ms var(--gem-ease-enter, cubic-bezier(0.05, 0.7, 0.1, 1.0)) both;',
+    '  animation: agyGeminiSendPop 180ms var(--gem-ease-enter, cubic-bezier(0.05, 0.7, 0.1, 1.0)) backwards;',
     '}',
     'body[data-agy-theme] .agy-send-button:disabled,',
     '.agy-send-button:disabled,',

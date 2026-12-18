@@ -22,7 +22,18 @@ function getBridgeToken() {
   return window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
 }
 
+function isWindowsDesktopHost() {
+  try {
+    if (window.__AG_DESKTOP_PLATFORM__ === 'windows') return true;
+    if (document.documentElement && document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows') {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 function triggerTermHaptic(type) {
+  if (isWindowsDesktopHost()) return;
   try {
     var a = getAndroid();
     if (a && typeof a.performHapticFeedback === 'function') {
@@ -65,6 +76,7 @@ function shouldShowMobileToolbar() {
   if (toolbarEnabledOverride !== null) {
     return Boolean(toolbarEnabledOverride);
   }
+  if (isWindowsDesktopHost()) return false;
   if (getAndroid()) return true;
   try {
     if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) return true;

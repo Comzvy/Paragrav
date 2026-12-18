@@ -24,6 +24,8 @@ if (hostTheme !== 'light' && hostTheme !== 'dark') {
 var state = {
   installed: false,
   last: null,
+  lastDom: null,
+  applyingDomTheme: false,
   notifications: 0,
   observer: null,
   storageBound: false,

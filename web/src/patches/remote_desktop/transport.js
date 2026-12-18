@@ -59,6 +59,7 @@ function installNativeRemoteTransport() {
 
   var ws = null;
   var wsConnecting = false;
+  var tornDown = false;
   var reconnectAttempt = 0;
   var reconnectTimer = null;
   var pendingQueue = [];
@@ -133,7 +134,7 @@ function installNativeRemoteTransport() {
   }
 
   function scheduleReconnect() {
-    if (reconnectTimer) return;
+    if (tornDown || reconnectTimer) return;
     var exp = Math.min(RECONNECT_BASE_MS * Math.pow(2, Math.min(reconnectAttempt, 10)), RECONNECT_MAX_MS);
     reconnectAttempt++;
     var delay = Math.min(RECONNECT_MAX_MS, Math.max(1, Math.round(exp * (0.8 + Math.random() * 0.4))));
@@ -144,6 +145,7 @@ function installNativeRemoteTransport() {
   }
 
   function ensureWebSocket() {
+    if (tornDown) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -188,7 +190,21 @@ function installNativeRemoteTransport() {
             }
           }
           consecutiveNetErrors = 0;
-          var chunk = base64ToUint8(msg.chunkB64 || '');
+          var chunk;
+          try {
+            chunk = base64ToUint8(msg.chunkB64 || '');
+          } catch (decodeErr) {
+            delete inflightIds[id];
+            postToMainJs({
+              sessionId: sessionId,
+              id: id,
+              kind: 'error',
+              status: 502,
+              canonicalCode: 13,
+              errorText: 'Malformed base64 payload from remote relay'
+            });
+            return;
+          }
           var resp = {
             sessionId: sessionId,
             id: id,
@@ -359,6 +375,21 @@ function installNativeRemoteTransport() {
     }
     return res;
   };
+
+  // Cleanly tear down reconnect timers and socket on page unload/navigation.
+  if (typeof origAddEventListener === 'function') {
+    origAddEventListener('pagehide', function () {
+      tornDown = true;
+      if (reconnectTimer) {
+        try { clearTimeout(reconnectTimer); } catch (_) {}
+        reconnectTimer = null;
+      }
+      if (ws) {
+        try { ws.close(1000, 'pagehide'); } catch (_) {}
+        ws = null;
+      }
+    });
+  }
 
   // Start loopback WebSocket immediately so it is warm by the time main.js sends its first RPC.
   ensureWebSocket();

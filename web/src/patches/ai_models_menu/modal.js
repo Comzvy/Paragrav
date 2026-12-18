@@ -538,6 +538,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var importStrategy = 'replace'; // 'replace' | 'merge'
   var isImporting = false;
   var pendingResetBodyScroll = false;
+  var modalClosed = false;
 
   var backdrop = document.createElement('div');
   backdrop.className = 'agy-ai-backdrop';
@@ -621,6 +622,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   }, 1000);
 
   activeModalCleanup = function () {
+    modalClosed = true;
     exportPassphrase = '';
     importPassphrase = '';
     importRawText = '';
@@ -648,6 +650,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   };
 
   function setStatus(type, msg) {
+    if (modalClosed || activeModalEl !== backdrop) return;
     statusType = type;
     statusMsg = msg;
     render();
@@ -1791,6 +1794,10 @@ function openAiModelsModal(initialProvider, initialTab) {
 
     function triggerProfileHaptic(type) {
       try {
+        if (window.__AG_DESKTOP_PLATFORM__ === 'windows' ||
+            (document.documentElement && document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows')) {
+          return;
+        }
         var a = window.Android || window.AndroidBridge;
         if (a && typeof a.performHapticFeedback === 'function') {
           a.performHapticFeedback(getBridgeToken(), type || 'tap');
@@ -2324,6 +2331,9 @@ function openAiModelsModal(initialProvider, initialTab) {
         if (!ev.touches || ev.touches.length !== 1) {
           clearHoldTimer();
           pending = null;
+          if (drag && drag.mode === 'touch') {
+            finishDrag(true);
+          }
           return;
         }
         startPending('touch', ev.touches[0].clientX, ev.touches[0].clientY, ev.target);
@@ -3813,6 +3823,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   }
 
   function render() {
+    if (modalClosed || activeModalEl !== backdrop) return;
     if (typeof activeProfileDragCleanup === 'function') {
       activeProfileDragCleanup();
       activeProfileDragCleanup = null;

@@ -56,8 +56,15 @@ function installFetchRewrite() {
   var coreHasResponded = false;
   var startupWindowEnd = Date.now() + 15000;
 
-  function fetchWithStartupRetry(u, opts, retries) {
+  function isReplayableBody(body) {
+    if (!body) return true;
+    if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) return false;
+    return true;
+  }
+
+  function fetchWithStartupRetry(u, opts, retries, attempt) {
     var signal = opts && opts.signal;
+    var step = attempt || 0;
     return origFetch(u, opts).then(function (resp) {
       coreHasResponded = true;
       return resp;
@@ -91,6 +98,7 @@ function installFetchRewrite() {
           if (signal && typeof signal.addEventListener === 'function') {
             signal.addEventListener('abort', onAbort, { once: true });
           }
+          var backoffMs = Math.min(400, 120 + step * 60);
           timer = setTimeout(function () {
             timer = null;
             if (signal && typeof signal.removeEventListener === 'function') {
@@ -100,16 +108,17 @@ function installFetchRewrite() {
               onAbort();
               return;
             }
-            fetchWithStartupRetry(u, opts, retries - 1).then(resolve, reject);
-          }, 120);
+            fetchWithStartupRetry(u, opts, retries - 1, step + 1).then(resolve, reject);
+          }, backoffMs);
         });
       }
       throw err;
     });
   }
 
-  function startupRetryBudget(signal) {
+  function startupRetryBudget(signal, body) {
     if (signal && signal.aborted) return 0;
+    if (!isReplayableBody(body)) return 0;
     return (!coreHasResponded && Date.now() < startupWindowEnd) ? 30 : 0;
   }
 
@@ -121,8 +130,8 @@ function installFetchRewrite() {
         if (rpath) {
           try {
             var targetUrl = appendCsrfQuery(coreBase() + '/' + rpath);
-            var reqMethod = resource.method || (init && init.method) || 'POST';
-            var reqHeaders = new Headers(resource.headers || (init && init.headers) || {});
+            var reqMethod = (init && init.method) || resource.method || 'POST';
+            var reqHeaders = new Headers((init && init.headers) || resource.headers || {});
             ensureCsrf(reqHeaders);
             var reqSignal = (init && Object.prototype.hasOwnProperty.call(init, 'signal'))
               ? init.signal
@@ -151,16 +160,16 @@ function installFetchRewrite() {
               if (reqSignal) {
                 nextOpts.signal = reqSignal;
               }
-              return fetchWithStartupRetry(targetUrl, nextOpts, startupRetryBudget(reqSignal));
+              return fetchWithStartupRetry(targetUrl, nextOpts, startupRetryBudget(reqSignal, bodyData), 0);
             });
           } catch (e) { warn('fetch rewrite (Request)', e); }
         }
         return origFetch(resource, init);
       }
 
-      // String URL: the Connect/grpc-web transport's common path.
-      if (typeof resource === 'string') {
-        var path = rpcPathFrom(resource);
+      // String or URL object: the Connect/grpc-web transport's common path.
+      if (typeof resource === 'string' || (typeof URL !== 'undefined' && resource instanceof URL)) {
+        var path = rpcPathFrom(String(resource));
         if (path) {
           var url = appendCsrfQuery(coreBase() + '/' + path);
           var headers = new Headers((init && init.headers) || {});
@@ -173,7 +182,7 @@ function installFetchRewrite() {
           }
           next.headers = headers;
 
-          return fetchWithStartupRetry(url, next, startupRetryBudget(next.signal));
+          return fetchWithStartupRetry(url, next, startupRetryBudget(next.signal, next.body), 0);
         }
       }
     } catch (e) { warn('fetch rewrite', e); }

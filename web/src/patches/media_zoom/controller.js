@@ -237,6 +237,7 @@ function createZoomController(opts) {
   }
 
   function beginInteraction() {
+    if (destroyed || dismissClosing) return;
     dismissOpenContextMenus();
     stopInertia();
     clearAnimation();
@@ -409,6 +410,7 @@ function createZoomController(opts) {
   function applyBackdropAndChromeOpacity(bgAlpha, chromeAlpha, transitionCss) {
     try {
       if (backdropEl && backdropEl.style) {
+        backdropEl.style.willChange = bgAlpha === '' ? '' : 'opacity';
         backdropEl.style.transition = transitionCss || 'none';
         backdropEl.style.opacity = bgAlpha === '' ? '' : String(bgAlpha);
       }
@@ -614,7 +616,7 @@ function createZoomController(opts) {
   }
 
   function onTouchStart(ev) {
-    if (destroyed || !ev.touches || ev.touches.length === 0) return;
+    if (destroyed || dismissClosing || !ev.touches || ev.touches.length === 0) return;
     if (ev.touches.length >= 2) {
       if (ev.cancelable) ev.preventDefault();
       if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -635,7 +637,7 @@ function createZoomController(opts) {
   }
 
   function onTouchMove(ev) {
-    if (destroyed || !ev.touches || ev.touches.length === 0) return;
+    if (destroyed || dismissClosing || !ev.touches || ev.touches.length === 0) return;
 
     if (ev.touches.length >= 2) {
       if (ev.cancelable) ev.preventDefault();
@@ -753,7 +755,7 @@ function createZoomController(opts) {
   }
 
   function onTouchEnd(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     var remaining = ev.touches ? ev.touches.length : 0;
 
     // Seamless 2 -> 1 finger handoff without jumping
@@ -841,7 +843,7 @@ function createZoomController(opts) {
   }
 
   function onTouchCancel() {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     var prevMode = gestureMode;
     gestureMode = 'none';
     pinchStartState = null;
@@ -869,7 +871,7 @@ function createZoomController(opts) {
   }
 
   function onMouseDown(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     if (!isEventInsideStage(ev)) return;
     if (isInteractiveInsideStage(ev.target)) return;
     if (!canStartMousePan(ev)) return;
@@ -918,7 +920,7 @@ function createZoomController(opts) {
   }
 
   function onDblClick(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     if (!isEventInsideStage(ev)) return;
     if (isInteractiveInsideStage(ev.target)) return;
     stopEventCompletely(ev);
@@ -930,7 +932,7 @@ function createZoomController(opts) {
   }
 
   function onWheel(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     if (!isEventInsideStage(ev)) return;
     if (isInteractiveInsideStage(ev.target)) return;
     var isPinchCtrl = Boolean(ev.ctrlKey || ev.metaKey);
@@ -969,7 +971,7 @@ function createZoomController(opts) {
   }
 
   function onStageClickCapture(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     if (isInteractiveInsideStage(ev.target)) return;
     var now = nowMs();
     if (now < suppressClickUntil || !mzIsAtFit(state)) {
@@ -994,7 +996,7 @@ function createZoomController(opts) {
   }
 
   function onKeyDown(ev) {
-    if (destroyed) return;
+    if (destroyed || dismissClosing) return;
     if (keyTargetCheckFn && !keyTargetCheckFn(ev)) return;
     if (isEditableTarget(ev.target)) return;
     if (ev.code === 'Space') {
@@ -1147,7 +1149,14 @@ function createZoomController(opts) {
     }
   } catch (_) {}
 
-  // Initialize identity transform
+  // Reset any stale inline opacity/transition on reused modal elements before identity transform
+  try {
+    if (transformEl && transformEl.style) {
+      transformEl.style.transition = '';
+      transformEl.style.opacity = '';
+    }
+    applyBackdropAndChromeOpacity('', '', '');
+  } catch (_) {}
   applyTransformNow();
 
   function destroy() {

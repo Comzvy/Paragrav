@@ -178,10 +178,17 @@ function ensureCsrf(headers) {
 
 function appendCsrfQuery(url) {
   try {
-    if (url.indexOf('csrf_token=') === -1) {
-      url += (url.indexOf('?') === -1 ? '?' : '&')
+    var str = String(url);
+    var hashIdx = str.indexOf('#');
+    var base = hashIdx >= 0 ? str.slice(0, hashIdx) : str;
+    var hash = hashIdx >= 0 ? str.slice(hashIdx) : '';
+    var qIdx = base.indexOf('?');
+    var query = qIdx >= 0 ? base.slice(qIdx + 1) : '';
+    if (!/(?:^|&)csrf_token=/.test(query)) {
+      base += (qIdx === -1 ? '?' : '&')
           + 'csrf_token=' + encodeURIComponent(syncCsrf());
     }
+    return base + hash;
   } catch (e) {}
   return url;
 }

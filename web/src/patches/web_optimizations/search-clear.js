@@ -1063,13 +1063,18 @@ function installSearchClear(global, doc) {
             var borderTop = host.clientTop || 0;
             var scrollLeft = host.scrollLeft || 0;
             var scrollTop = host.scrollTop || 0;
-            var relLeft = (inRect.left - hostRect.left) - borderLeft + scrollLeft;
-            var relRight = (inRect.right - hostRect.left) - borderLeft + scrollLeft;
-            var relTop = (inRect.top - hostRect.top) - borderTop + scrollTop;
+            var scaleX = (host.offsetWidth > 0 && hostRect.width > 0) ? (hostRect.width / host.offsetWidth) : 1;
+            var scaleY = (host.offsetHeight > 0 && hostRect.height > 0) ? (hostRect.height / host.offsetHeight) : 1;
+            if (!isFinite(scaleX) || scaleX <= 0.1) scaleX = 1;
+            if (!isFinite(scaleY) || scaleY <= 0.1) scaleY = 1;
+            var relLeft = ((inRect.left - hostRect.left) / scaleX) - borderLeft + scrollLeft;
+            var relRight = ((inRect.right - hostRect.left) / scaleX) - borderLeft + scrollLeft;
+            var relTop = ((inRect.top - hostRect.top) / scaleY) - borderTop + scrollTop;
+            var scaledInH = inRect.height / scaleY;
             leftPx = isRtl
               ? Math.round(relLeft + inset)
               : Math.round(relRight - btnSize - inset);
-            topPx = Math.round(relTop + (inRect.height - btnSize) / 2);
+            topPx = Math.round(relTop + (scaledInH - btnSize) / 2);
           }
         } catch (_) {}
       }
@@ -1279,8 +1284,11 @@ function installSearchClear(global, doc) {
   function syncTrackedEntries() {
     if (destroyed) return;
     pruneDetached();
-    for (var i = 0; i < trackedList.length; i++) {
-      syncInput(trackedList[i].input);
+    var snapshot = trackedList.slice();
+    for (var i = 0; i < snapshot.length; i++) {
+      if (snapshot[i] && snapshot[i].input) {
+        syncInput(snapshot[i].input);
+      }
     }
   }
 
@@ -1292,8 +1300,9 @@ function installSearchClear(global, doc) {
       return;
     }
     pruneDetached();
-    for (var i = 0; i < trackedList.length; i++) {
-      var entry = trackedList[i];
+    var snapshot = trackedList.slice();
+    for (var i = 0; i < snapshot.length; i++) {
+      var entry = snapshot[i];
       if (entry && entry.active) {
         if (hasUpstreamClearButton(entry.input) || !String(entry.input.value || '').length || entry.input.disabled || entry.input.readOnly || isElementHidden(entry.input)) {
           setEntryVisible(entry, false);

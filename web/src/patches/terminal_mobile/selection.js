@@ -75,6 +75,7 @@ function repositionActiveSelectionPill(entry) {
  * Deduped so bridge crossings happen strictly on state transitions.
  */
 function setNativeTerminalContext(active) {
+  if (isWindowsDesktopHost()) return;
   var next = Boolean(active);
   if (next === nativeTerminalContextActive) return;
   nativeTerminalContextActive = next;

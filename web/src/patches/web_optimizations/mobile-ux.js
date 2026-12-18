@@ -68,7 +68,6 @@ function installSwipeSheetStyles(doc) {
     '  opacity: 1;',
     '  contain: strict;',
     '  transform: translate3d(0, 0, 0);',
-    '  will-change: opacity;',
     '  backface-visibility: hidden;',
     '  -webkit-backface-visibility: hidden;',
     '}',
@@ -85,7 +84,6 @@ function installSwipeSheetStyles(doc) {
     '  isolation: isolate;',
     '  overflow: visible !important;',
     '  transform: translate3d(0, 0, 0);',
-    '  will-change: transform;',
     '  opacity: 1;',
     '  contain: layout style;',
     '  backface-visibility: hidden;',
@@ -112,9 +110,11 @@ function installSwipeSheetStyles(doc) {
     '  background-color: #ffffff;',
     '  opacity: 1;',
     '  transform: translate3d(0, 0, 0);',
-    '  will-change: transform;',
     '  backface-visibility: hidden;',
     '  -webkit-backface-visibility: hidden;',
+    '}',
+    '[data-agy-swipe-managed="1"][data-agy-swipe-active="1"] > .agy-swipe-card-shield {',
+    '  will-change: transform;',
     '}',
     'html.dark .agy-swipe-card-shield,',
     'body.theme-dark .agy-swipe-card-shield,',
@@ -167,6 +167,7 @@ function installSwipeSheetStyles(doc) {
 }
 
 function installSwipeDismissHelper(global, doc) {
+  var activeSheetStack = [];
   global.__agAttachSwipeDismiss = function (backdrop, sheet, onClose, opts) {
     if (!backdrop || !sheet || typeof onClose !== 'function') {
       return { destroy: function () {}, dismissAnimated: function () { if (typeof onClose === 'function') onClose(); } };
@@ -179,6 +180,12 @@ function installSwipeDismissHelper(global, doc) {
 
     var destroyed = false;
     var closed = false;
+    var stackEntry = { backdrop: backdrop };
+    activeSheetStack.push(stackEntry);
+    function removeFromStack() {
+      var idx = activeSheetStack.indexOf(stackEntry);
+      if (idx !== -1) activeSheetStack.splice(idx, 1);
+    }
     var tracking = false;
     var activeDrag = false;
     var fromHandle = false;
@@ -366,10 +373,16 @@ function installSwipeDismissHelper(global, doc) {
       }
     }
 
+    var enterEndListener = null;
+
     function clearBackdropEntering() {
       if (enterCleanupTimer) {
         clearTimeout(enterCleanupTimer);
         enterCleanupTimer = 0;
+      }
+      if (enterEndListener) {
+        try { sheet.removeEventListener('animationend', enterEndListener); } catch (_) {}
+        enterEndListener = null;
       }
       try {
         if (scrimEl) scrimEl.removeAttribute('data-agy-swipe-entering');
@@ -428,22 +441,17 @@ function installSwipeDismissHelper(global, doc) {
         try { scrimEl.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
       }
       sheet.style.animation = 'agySheetSlideUp ' + SHEET_ENTER_MS + 'ms ' + SHEET_ENTER_EASE + ' both';
-      var onEnterDone = function (ev) {
+      enterEndListener = function (ev) {
         if (ev && ev.target && ev.target !== sheet) return;
-        if (enterCleanupTimer) {
-          clearTimeout(enterCleanupTimer);
-          enterCleanupTimer = 0;
-        }
-        try { sheet.removeEventListener('animationend', onEnterDone); } catch (_) {}
         clearBackdropEntering();
-        if (!activeDrag && !closed) {
+        if (!activeDrag && !closed && !destroyed) {
           sheet.style.animation = 'none';
           sheet.style.transform = 'translate3d(0, 0px, 0)';
           setActiveWillChange(false);
         }
       };
-      try { sheet.addEventListener('animationend', onEnterDone); } catch (_) {}
-      enterCleanupTimer = setTimeout(onEnterDone, SHEET_ENTER_MS + 60);
+      try { sheet.addEventListener('animationend', enterEndListener); } catch (_) {}
+      enterCleanupTimer = setTimeout(enterEndListener, SHEET_ENTER_MS + 60);
     }
 
     function pushVelSample(y, now) {
@@ -536,6 +544,7 @@ function installSwipeDismissHelper(global, doc) {
     }
 
     function cleanup(keepVisualAttrs) {
+      removeFromStack();
       if (!keepVisualAttrs) {
         clearVisualAttrs();
       }
@@ -600,6 +609,11 @@ function installSwipeDismissHelper(global, doc) {
       var h = cachedHeight || Math.max(200, sheet.offsetHeight || 420);
       var remaining = Math.max(60, h - Math.max(0, currentDy));
       var dur = computeExitMs(remaining, typeof releaseVelY === 'number' ? releaseVelY : 0.9);
+      // Pin current offset and force a reflow before switching to exit transition
+      // so programmatic/early dismisses always interpolate smoothly instead of snapping.
+      sheet.style.transition = 'none';
+      sheet.style.transform = 'translate3d(0, ' + Math.max(0, currentDy).toFixed(1) + 'px, 0)';
+      try { void sheet.offsetHeight; } catch (_) {}
       if (scrimEl && scrimEl.style) {
         scrimEl.style.transition = 'opacity ' + dur + 'ms ' + SHEET_EXIT_EASE;
         scrimEl.style.opacity = '0';
@@ -798,17 +812,18 @@ function installSwipeDismissHelper(global, doc) {
       if (!activeDrag) return;
       activeDrag = false;
       cancelDragRaf();
-      if (!hasPaintedDrag && pendingDy !== null) {
+      if (pendingDy !== null) {
+        var needsReflow = !hasPaintedDrag;
         flushDragFrame();
-        try { void sheet.offsetHeight; } catch (_) {}
-      } else {
-        pendingDy = null;
-        pendingScrimOpacity = null;
+        if (needsReflow) {
+          try { void sheet.offsetHeight; } catch (_) {}
+        }
       }
 
       var velY = readVelocityY(agyNowMs());
       var h = cachedHeight;
-      var shouldDismiss = !isCancel && canDismiss() && (
+      var canceledByUpFling = velY <= -0.45;
+      var shouldDismiss = !isCancel && !canceledByUpFling && canDismiss() && (
         currentDy > 96 ||
         currentDy > h * 0.28 ||
         (velY > 0.45 && currentDy > 20)
@@ -824,7 +839,10 @@ function installSwipeDismissHelper(global, doc) {
     }
 
     function onTouchStart(ev) {
-      if (!ev.touches || ev.touches.length !== 1) return;
+      if (!ev.touches || ev.touches.length !== 1) {
+        if (tracking) finishTracking(true);
+        return;
+      }
       beginTracking(ev.touches[0].clientX, ev.touches[0].clientY, ev.target, false);
     }
 
@@ -863,8 +881,18 @@ function installSwipeDismissHelper(global, doc) {
           cleanup();
           return;
         }
+        while (activeSheetStack.length > 0 && !doc.body.contains(activeSheetStack[activeSheetStack.length - 1].backdrop)) {
+          activeSheetStack.pop();
+        }
+        if (activeSheetStack.length > 0 && activeSheetStack[activeSheetStack.length - 1] !== stackEntry) {
+          return;
+        }
         if (canDismiss()) {
+          ev.preventDefault();
           ev.stopPropagation();
+          if (typeof ev.stopImmediatePropagation === 'function') {
+            ev.stopImmediatePropagation();
+          }
           dismissAnimated(0.9);
         }
       }

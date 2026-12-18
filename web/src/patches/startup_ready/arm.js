@@ -10,19 +10,29 @@ function arm() {
   if (isUiRendered()) return;
 
   var observer = null;
+  var poller = null;
+  var fallbackTimer = null;
   var checkScheduled = false;
 
-  function disconnectObserver() {
+  function cleanupWatchers() {
     if (observer) {
       try { observer.disconnect(); } catch (e) {}
       observer = null;
+    }
+    if (poller !== null) {
+      try { global.clearInterval(poller); } catch (e) {}
+      poller = null;
+    }
+    if (fallbackTimer !== null) {
+      try { global.clearTimeout(fallbackTimer); } catch (e) {}
+      fallbackTimer = null;
     }
   }
 
   function checkNow() {
     checkScheduled = false;
     if (state.signalled || isUiRendered()) {
-      disconnectObserver();
+      cleanupWatchers();
     }
   }
 
@@ -30,7 +40,7 @@ function arm() {
     if (global.MutationObserver) {
       observer = new global.MutationObserver(function () {
         if (state.signalled) {
-          disconnectObserver();
+          cleanupWatchers();
           return;
         }
         if (checkScheduled) return;
@@ -50,17 +60,16 @@ function arm() {
     }
   } catch (e) {}
 
-  var poller = global.setInterval(function () {
+  poller = global.setInterval(function () {
     if (isUiRendered() || state.signalled) {
-      global.clearInterval(poller);
-      disconnectObserver();
+      cleanupWatchers();
     }
   }, 20);
 
   // Fallback: 5.5 seconds maximum waiting time
-  global.setTimeout(function () {
-    global.clearInterval(poller);
-    disconnectObserver();
+  fallbackTimer = global.setTimeout(function () {
+    fallbackTimer = null;
+    cleanupWatchers();
     if (isUiRendered()) {
       return;
     }

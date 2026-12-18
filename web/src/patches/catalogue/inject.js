@@ -311,8 +311,12 @@ function injectPluginsPageCard() {
     var headerBox = findMaxW4xlAncestor(triggers[i]);
     if (!headerBox) continue;
     var stickyHeader = headerBox.parentElement;
+    var pageRoot = (stickyHeader && stickyHeader.parentElement && stickyHeader.parentElement !== document.body)
+      ? stickyHeader.parentElement
+      : (stickyHeader || headerBox);
     var targetBox = (stickyHeader && stickyHeader.nextElementSibling) ? stickyHeader.nextElementSibling : headerBox;
     if (!targetBox || targetBox.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) continue;
+    if (pageRoot && pageRoot.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) continue;
 
     var card = createCatalogueInlineCard({ inSettings: false });
     card.style.marginBottom = '16px';
@@ -333,6 +337,10 @@ function scanAndInjectCatalogueCard() {
       var hostCol = findCatalogueHostColumn(matched[i]);
       if (!hostCol) continue;
       if (typeof hostCol.closest === 'function' && hostCol.closest('[data-testid="settings-catalogue-screen"]')) continue;
+      var enclosingRoot = (typeof hostCol.closest === 'function' &&
+        hostCol.closest('[data-testid="workspace-customizations-view"], [data-testid="settings-main-scroller"]')) ||
+        (hostCol.parentElement && hostCol.parentElement !== document.body ? hostCol.parentElement : hostCol);
+      if (enclosingRoot && enclosingRoot.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) continue;
       if (!hostCol.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) {
         var card = createCatalogueInlineCard({ inSettings: isInsideSettingsContainer(hostCol) });
         if (hostCol.firstChild) {

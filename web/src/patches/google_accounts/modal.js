@@ -343,6 +343,12 @@ function buildAccountCard(acct, idx, total, body, footer) {
         var raw = callBridge('switchGoogleAccount', acct.id);
         var res = parseJsonSafe(raw, {});
         modalState.isActionPending = false;
+        if (!modalState.isOpen) {
+          if (res && res.switched && res.seamless) {
+            refreshAfterSwitch(res.activeEmail || acct.email || '', res.activeDisplayName || acct.displayName || '');
+          }
+          return;
+        }
         if (res && res.switched && res.seamless) {
           modalState.statusMsg = 'Switched seamlessly to ' + (res.activeEmail || acct.email || acct.id);
           modalState.statusKind = 'ok';

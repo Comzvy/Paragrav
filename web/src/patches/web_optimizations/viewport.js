@@ -13,9 +13,39 @@ function installViewport(global, doc) {
     var lastKbInset = -1;
     var lastKbOpen = null;
     var lastDesktop = null;
+    var cachedDesktopMode = null;
     var lastOrientation = '';
     var lastNarrow = null;
     var viewportRaf = 0;
+
+    function isWindowsDesktopHost() {
+      try {
+        if (global.__AG_DESKTOP_PLATFORM__ === 'windows') return true;
+        if (rootEl && rootEl.getAttribute('data-agy-desktop-platform') === 'windows') return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function readDesktopMode(forceRefresh) {
+      if (isWindowsDesktopHost()) {
+        cachedDesktopMode = true;
+        return true;
+      }
+      if (!forceRefresh && cachedDesktopMode !== null) {
+        return cachedDesktopMode;
+      }
+      var isDesktop = true;
+      try {
+        if (global.Android && typeof global.Android.isDesktopMode === 'function') {
+          isDesktop = Boolean(global.Android.isDesktopMode());
+        } else if (global.localStorage) {
+          var savedDesktop = global.localStorage.getItem('ag_desktop_mode');
+          isDesktop = savedDesktop === null ? true : savedDesktop === 'true';
+        }
+      } catch (_) {}
+      cachedDesktopMode = isDesktop;
+      return isDesktop;
+    }
 
     function isElementVisibleInViewport(el, vvhHint) {
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
@@ -52,12 +82,15 @@ function installViewport(global, doc) {
       var vv = global.visualViewport;
       var vvh = vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0);
       var vw = vv && vv.width ? Math.round(vv.width) : (global.innerWidth || 0);
+      var winDesktop = isWindowsDesktopHost();
       var winH = Math.max(global.innerHeight || 0, vvh);
-      if (winH > maxSeenHeight) {
+      if (winDesktop) {
+        maxSeenHeight = winH;
+      } else if (winH > maxSeenHeight) {
         maxSeenHeight = winH;
       }
-      var kbInset = Math.max(0, (maxSeenHeight || winH) - vvh);
-      var kbOpen = kbInset > 110;
+      var kbInset = winDesktop ? 0 : Math.max(0, (maxSeenHeight || winH) - vvh);
+      var kbOpen = !winDesktop && kbInset > 110;
 
       if (vvh !== lastVvh) {
         lastVvh = vvh;
@@ -77,15 +110,7 @@ function installViewport(global, doc) {
         }
       }
 
-      var isDesktop = true;
-      try {
-        if (global.Android && typeof global.Android.isDesktopMode === 'function') {
-          isDesktop = Boolean(global.Android.isDesktopMode());
-        } else if (global.localStorage) {
-          var savedDesktop = global.localStorage.getItem('ag_desktop_mode');
-          isDesktop = savedDesktop === null ? true : savedDesktop === 'true';
-        }
-      } catch (_) {}
+      var isDesktop = readDesktopMode(false);
       if (isDesktop !== lastDesktop) {
         lastDesktop = isDesktop;
         if (isDesktop) {
@@ -160,6 +185,20 @@ function installViewport(global, doc) {
     global.addEventListener('orientationchange', function () {
       maxSeenHeight = 0;
       setTimeout(updateViewportMetrics, 150);
+    }, { passive: true });
+    if (doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (doc.visibilityState === 'visible') {
+          readDesktopMode(true);
+          scheduleViewportUpdate();
+        }
+      }, { passive: true });
+    }
+    global.addEventListener('storage', function (ev) {
+      if (ev && ev.key === 'ag_desktop_mode') {
+        readDesktopMode(true);
+        scheduleViewportUpdate();
+      }
     }, { passive: true });
   } catch (e) {}
 }

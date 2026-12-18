@@ -9,7 +9,7 @@ function install() {
     try {
       var NOTIFY_DEBOUNCE_MS = 80;
       var notifyTimer = 0;
-      var scheduleNotify = function () {
+      var scheduleNativeNotify = function () {
         if (typeof setTimeout !== 'function') {
           notify();
           return;
@@ -20,7 +20,15 @@ function install() {
           notify();
         }, NOTIFY_DEBOUNCE_MS);
       };
-      state.observer = new MutationObserver(scheduleNotify);
+      var onClassMutation = function () {
+        if (state.applyingDomTheme) return;
+        // Apply <html> class and color-scheme synchronously in the same frame
+        // as <body> theme changes to prevent an 80ms split-theme flash; only
+        // debounce the native bridge callback.
+        applyDomTheme(resolveTheme());
+        scheduleNativeNotify();
+      };
+      state.observer = new MutationObserver(onClassMutation);
       state.observer.observe(doc.documentElement, {
         attributes: true, attributeFilter: ['class']
       });

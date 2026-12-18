@@ -128,9 +128,10 @@ function installContextIndicatorTouch(global, doc) {
 
   // Chain Android hardware Back handler so open Base UI popovers (e.g. Desktop Mode
   // context-usage popover, which carries [data-popover-popup] without role="dialog")
-  // close cleanly on Back press.
-  var prevBack = global.__agHandleAndroidBack;
-  if (typeof prevBack === 'function' && !prevBack.__agyCtxWrapped) {
+  // close cleanly on Back press, regardless of patch load order.
+  function installCtxBackHook() {
+    var prevBack = global.__agHandleAndroidBack;
+    if (typeof prevBack === 'function' && prevBack.__agyCtxWrapped) return;
     var wrappedBack = function () {
       try {
         var openPopover = doc.querySelector('[data-popover-popup][data-open]');
@@ -149,9 +150,13 @@ function installContextIndicatorTouch(global, doc) {
           return true;
         }
       } catch (_) {}
-      return prevBack();
+      return typeof prevBack === 'function' ? !!prevBack() : false;
     };
     wrappedBack.__agyCtxWrapped = true;
     global.__agHandleAndroidBack = wrappedBack;
+  }
+  installCtxBackHook();
+  if (doc && doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('DOMContentLoaded', installCtxBackHook, { once: true });
   }
 }

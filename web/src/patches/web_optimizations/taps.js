@@ -236,8 +236,19 @@ function installHapticGuards() {
   } catch (_) {}
 }
 
+function isWindowsDesktopHost() {
+  try {
+    if (typeof window !== 'undefined' && window.__AG_DESKTOP_PLATFORM__ === 'windows') return true;
+    if (typeof document !== 'undefined' && document.documentElement &&
+        document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows') {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 function triggerNativeHaptic(type) {
-  if (!isTouchHapticsEnabled()) return;
+  if (!isTouchHapticsEnabled() || isWindowsDesktopHost()) return;
   try {
     captureRawHapticMethods();
     var token = getNativeBridgeTokenSafe();
@@ -282,7 +293,7 @@ function triggerTouchHapticRaw(kind) {
 }
 
 function triggerTouchHaptic(kind) {
-  if (!isTouchHapticsEnabled()) return;
+  if (!isTouchHapticsEnabled() || isWindowsDesktopHost()) return;
   triggerTouchHapticRaw(kind);
 }
 
@@ -375,31 +386,59 @@ function installTaps(doc) {
       'button,[role="button"],[role="tab"],[role="menuitem"]{',
       '  user-select:none;',
       '  -webkit-user-select:none;',
-      '  transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out;',
       '}',
-      'a[href],summary{',
-      '  transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out;',
+      ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary){',
+      '  transition:scale 120ms cubic-bezier(0.2, 0, 0, 1),transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out,background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
       '}',
-      'button.agy-touch-pressed:not(:disabled),',
-      '[role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
-      '[role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
-      '[role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
-      'a[href].agy-touch-pressed,',
-      'summary.agy-touch-pressed {',
-      '  transition:transform 65ms ease-out,opacity 65ms ease-out;',
-      '  transform:scale3d(0.97, 0.97, 1);',
-      '  opacity:0.78;',
+      '@supports (scale: 1) {',
+      '  button.agy-touch-pressed:not(:disabled),',
+      '  [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  a[href].agy-touch-pressed,',
+      '  summary.agy-touch-pressed {',
+      '    transition:scale 65ms ease-out,opacity 65ms ease-out;',
+      '    scale:0.97;',
+      '    opacity:0.78;',
+      '  }',
+      '  @media (hover: hover) {',
+      '    html:not([data-agy-desktop-platform="windows"]) button:active:not(:disabled):not(.agy-touch-drag-canceled),',
+      '    html:not([data-agy-desktop-platform="windows"]) [role="button"]:active:not([aria-disabled="true"]):not(.agy-touch-drag-canceled){',
+      '      transition:scale 65ms ease-out,opacity 65ms ease-out;',
+      '      scale:0.97;',
+      '    }',
+      '  }',
+      '  .agy-touch-drag-canceled {',
+      '    scale:1 !important;',
+      '  }',
       '}',
-      '@media (hover: hover) {',
-      '  button:active:not(:disabled):not(.agy-touch-drag-canceled),',
-      '  [role="button"]:active:not([aria-disabled="true"]):not(.agy-touch-drag-canceled){',
+      '@supports not (scale: 1) {',
+      '  button.agy-touch-pressed:not(:disabled),',
+      '  [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
+      '  a[href].agy-touch-pressed,',
+      '  summary.agy-touch-pressed {',
       '    transition:transform 65ms ease-out,opacity 65ms ease-out;',
       '    transform:scale3d(0.97, 0.97, 1);',
+      '    opacity:0.78;',
       '  }',
+      '  @media (hover: hover) {',
+      '    html:not([data-agy-desktop-platform="windows"]) button:active:not(:disabled):not(.agy-touch-drag-canceled),',
+      '    html:not([data-agy-desktop-platform="windows"]) [role="button"]:active:not([aria-disabled="true"]):not(.agy-touch-drag-canceled){',
+      '      transition:transform 65ms ease-out,opacity 65ms ease-out;',
+      '      transform:scale3d(0.97, 0.97, 1);',
+      '    }',
+      '  }',
+      '  .agy-touch-drag-canceled {',
+      '    transform:none !important;',
+      '  }',
+      '}',
+      '@media (hover: hover) {',
       '  ::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,0.45);}',
       '}',
-      '.agy-touch-drag-canceled {',
-      '  transform:none !important;',
+      '#agy-win-controls button,#agy-desktop-statusbar button,#agy-app-menu button,[data-agy-desktop-native] button {',
+      '  scale:none !important;',
       '}',
       '[data-agy-swipe-managed="1"] button,',
       '[data-agy-swipe-managed="1"] [role="button"],',
@@ -456,12 +495,13 @@ function installTaps(doc) {
       '[data-popover-popup] a[href]:active,',
       '[data-popover-popup] summary:active {',
       '  transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
+      '  scale:none !important;',
       '  transform:none !important;',
       '  opacity:1 !important;',
       '}',
       '@media (prefers-reduced-motion: reduce) {',
       '  button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary{ transition:none; }',
-      '  .agy-touch-pressed { transform:none !important; }',
+      '  .agy-touch-pressed { scale:none !important; transform:none !important; }',
       '}',
       'pre,code,.xterm,.monaco-editor,[data-testid="chat-container"],.prose{',
       '  user-select:text;',
@@ -552,7 +592,8 @@ function installTaps(doc) {
 
     doc.addEventListener('pointerdown', function (ev) {
       try {
-        if (!isTouchHapticsEnabled()) return;
+        if (!isTouchHapticsEnabled() || isWindowsDesktopHost()) return;
+        if (ev && ev.pointerType === 'mouse') return;
         var now = Date.now();
         if (now - lastHapticMs < 45) return;
         var t = ev.target;
@@ -584,15 +625,17 @@ function installTaps(doc) {
         var rootCls = doc.documentElement && doc.documentElement.classList;
         var gestureDragging = Boolean(rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging')));
         if (!gestureDragging && rawTarget && typeof rawTarget.closest === 'function') {
-          var pressable = rawTarget.closest('button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary');
-          if (pressable && !pressable.disabled && pressable.getAttribute('aria-disabled') !== 'true' && pressable.classList) {
-            pressable.classList.remove('agy-touch-drag-canceled');
-            pressable.classList.add('agy-touch-pressed');
-            pressedState = {
-              el: pressable,
-              x: touch.clientX,
-              y: touch.clientY
-            };
+          if (!rawTarget.closest('#agy-win-controls,#agy-desktop-statusbar,#agy-app-menu,[data-agy-desktop-native]')) {
+            var pressable = rawTarget.closest('button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary');
+            if (pressable && !pressable.disabled && pressable.getAttribute('aria-disabled') !== 'true' && pressable.classList) {
+              pressable.classList.remove('agy-touch-drag-canceled');
+              pressable.classList.add('agy-touch-pressed');
+              pressedState = {
+                el: pressable,
+                x: touch.clientX,
+                y: touch.clientY
+              };
+            }
           }
         }
 
@@ -707,6 +750,7 @@ function installTaps(doc) {
         if (!el || !isEditableEl(el) || typeof el.scrollIntoView !== 'function') return;
         if (el.closest && el.closest('.xterm')) return;
         var isCoarse = false;
+        if (isWindowsDesktopHost()) return;
         try {
           isCoarse = Boolean(
             (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||

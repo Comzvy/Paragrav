@@ -389,7 +389,7 @@ function streamAudioTranscription(req, opts, fallbackFn) {
   activeSessions.set(sessionId, session);
 
   if (opts && opts.signal) {
-    opts.signal.addEventListener("abort", function () {
+    var handleAbort = function () {
       hideVoiceHud();
       session.aborted = true;
       activeSessions.delete(sessionId);
@@ -407,7 +407,12 @@ function streamAudioTranscription(req, opts, fallbackFn) {
         }
       } catch (_) {}
       queue.close();
-    }, { once: true });
+    };
+    if (opts.signal.aborted) {
+      handleAbort();
+      return queue.iterator;
+    }
+    opts.signal.addEventListener("abort", handleAbort, { once: true });
   }
 
   if (shouldUseNativeMic()) {

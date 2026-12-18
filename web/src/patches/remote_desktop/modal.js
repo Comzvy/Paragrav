@@ -165,6 +165,7 @@ function mountRemoteUi(autoStartScanner, opts) {
   var focusByok = !!(opts && opts.focusByok);
   var connectingUuid = '';
   var connectError = '';
+  var manualUrlDraft = '';
   var discoveryState = {
     loading: true,
     authRequired: false,
@@ -999,12 +1000,14 @@ function mountRemoteUi(autoStartScanner, opts) {
       if (!f) return;
       showStatus('Decoding QR from image...', false);
       scanQrFromImageFile(f).then(function (val) {
+        if (!isSessionAlive()) return;
         if (!val) {
           showStatus('No QR code detected in selected image.', true);
         } else {
           handleScannedText(val);
         }
       }).catch(function (err) {
+        if (!isSessionAlive()) return;
         showStatus(err && err.message ? err.message : 'Failed to decode QR image.', true);
       });
     });
@@ -1041,7 +1044,7 @@ function mountRemoteUi(autoStartScanner, opts) {
           video: { facingMode: { ideal: 'environment' } },
           audio: false
         }).then(function (stream) {
-          if (!document.body.contains(video)) {
+          if (!isSessionAlive() || !scannerOpen || !document.body.contains(video)) {
             stream.getTracks().forEach(function (t) { t.stop(); });
             return;
           }
@@ -1055,10 +1058,14 @@ function mountRemoteUi(autoStartScanner, opts) {
             return;
           }
           var tick = function () {
-            if (!activeStream || !document.body.contains(video)) return;
+            if (!activeStream || !isSessionAlive() || !document.body.contains(video)) return;
             if (video.readyState >= 2) {
               detectQrFromSource(detector, video).then(function (val) {
+                if (!activeStream || !isSessionAlive() || !document.body.contains(video)) return;
                 if (val && handleScannedText(val)) return;
+                scanTimer = setTimeout(tick, 140);
+              }).catch(function () {
+                if (!activeStream || !isSessionAlive() || !document.body.contains(video)) return;
                 scanTimer = setTimeout(tick, 140);
               });
             } else {
@@ -1067,6 +1074,7 @@ function mountRemoteUi(autoStartScanner, opts) {
           };
           scanTimer = setTimeout(tick, 200);
         }).catch(function (err) {
+          if (!isSessionAlive()) return;
           showStatus('Camera permission denied or unavailable: ' + (err && err.message ? err.message : 'error'), true);
         });
       }
@@ -1080,12 +1088,19 @@ function mountRemoteUi(autoStartScanner, opts) {
     urlInput.type = 'text';
     urlInput.className = 'agy-remote-input';
     urlInput.placeholder = 'Remote URL or Desktop ID';
+    urlInput.value = manualUrlDraft;
+    urlInput.addEventListener('input', function () {
+      manualUrlDraft = urlInput.value || '';
+    });
     var connectManualBtn = document.createElement('button');
     connectManualBtn.type = 'button';
     connectManualBtn.className = 'agy-remote-btn agy-remote-btn-primary';
     connectManualBtn.textContent = 'Connect';
     connectManualBtn.addEventListener('click', function () {
-      handleScannedText(urlInput.value);
+      manualUrlDraft = urlInput.value || '';
+      if (handleScannedText(manualUrlDraft)) {
+        manualUrlDraft = '';
+      }
     });
     manualRow.appendChild(urlInput);
     manualRow.appendChild(connectManualBtn);

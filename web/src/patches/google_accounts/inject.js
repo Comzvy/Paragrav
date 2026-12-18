@@ -153,6 +153,26 @@ function updateFloatingBanner(data) {
   existing.appendChild(cancelBtn);
 }
 
+function syncLoginAccountButtons(data) {
+  var savedCount = Array.isArray(data && data.accounts) ? data.accounts.length : 0;
+  var shouldShow = savedCount > 0 && !(data && data.pendingAddAccount);
+  var existingBtns = document.querySelectorAll('[' + GA_LOGIN_BTN_MARKER + ']');
+  if (!shouldShow) {
+    for (var k = 0; k < existingBtns.length; k++) {
+      if (existingBtns[k] && existingBtns[k].parentNode) {
+        existingBtns[k].parentNode.removeChild(existingBtns[k]);
+      }
+    }
+    return;
+  }
+  var label = 'Saved Accounts (' + savedCount + ')';
+  for (var m = 0; m < existingBtns.length; m++) {
+    if (existingBtns[m] && existingBtns[m].textContent !== label) {
+      existingBtns[m].textContent = label;
+    }
+  }
+}
+
 function refreshGoogleAccountsUi(forceRefresh) {
   try {
     var data = fetchAccountsState(!!forceRefresh);
@@ -163,6 +183,7 @@ function refreshGoogleAccountsUi(forceRefresh) {
         summaryEls[i].textContent = text;
       }
     }
+    syncLoginAccountButtons(data);
     updateFloatingBanner(data);
     if (modalState.isOpen && !modalState.isActionPending) {
       var modalEl = document.getElementById(MODAL_ID);
@@ -290,21 +311,37 @@ function findGaAccountDescriptions() {
   return matches;
 }
 
+function ensureGaSettingsCardInColumn(pageCol, data) {
+  if (!pageCol) return;
+  var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
+  var existing = pageCol.querySelector('[' + GA_CARD_MARKER + ']');
+  if (existing) {
+    var summary = existing.querySelector('[data-agy-ga-summary]');
+    var nextText = getSummaryText(data || fetchAccountsState());
+    if (summary && summary.textContent !== nextText) {
+      summary.textContent = nextText;
+    }
+    // Canonical order in Settings -> Account: Google Accounts card ALWAYS first.
+    if (existing.parentNode === sectionsStack && sectionsStack.firstChild !== existing) {
+      sectionsStack.insertBefore(existing, sectionsStack.firstChild);
+    }
+    return;
+  }
+  var card = createInlineGoogleAccountsCard();
+  if (sectionsStack.firstChild) {
+    sectionsStack.insertBefore(card, sectionsStack.firstChild);
+  } else {
+    sectionsStack.appendChild(card);
+  }
+}
+
 function injectGoogleAccountsSettingsCard() {
   if (typeof document === 'undefined' || !document.body) return;
   if (!document.querySelector('[data-testid="settings-main-scroller"]')) return;
+  var data = fetchAccountsState();
   var descriptions = findGaAccountDescriptions();
   for (var i = 0; i < descriptions.length; i++) {
-    var pageCol = findSettingsStack(descriptions[i]);
-    if (pageCol && !pageCol.querySelector('[' + GA_CARD_MARKER + ']')) {
-      var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
-      var card = createInlineGoogleAccountsCard();
-      if (sectionsStack.firstChild) {
-        sectionsStack.insertBefore(card, sectionsStack.firstChild);
-      } else {
-        sectionsStack.appendChild(card);
-      }
-    }
+    ensureGaSettingsCardInColumn(findSettingsStack(descriptions[i]), data);
   }
 }
 
@@ -312,20 +349,12 @@ function scanAndInjectGoogleAccounts() {
   try {
     var data = fetchAccountsState();
     updateFloatingBanner(data);
+    syncLoginAccountButtons(data);
 
     // 1. Inject inline card into Settings -> Account
     var descriptions = findGaAccountDescriptions();
     for (var i = 0; i < descriptions.length; i++) {
-      var pageCol = findSettingsStack(descriptions[i]);
-      if (pageCol && !pageCol.querySelector('[' + GA_CARD_MARKER + ']')) {
-        var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
-        var card = createInlineGoogleAccountsCard();
-        if (sectionsStack.firstChild) {
-          sectionsStack.insertBefore(card, sectionsStack.firstChild);
-        } else {
-          sectionsStack.appendChild(card);
-        }
-      }
+      ensureGaSettingsCardInColumn(findSettingsStack(descriptions[i]), data);
     }
 
     // 2. Inject "Saved Accounts (N)" button on Login / Welcome screen (hidden while pendingAddAccount)
@@ -339,7 +368,6 @@ function scanAndInjectGoogleAccounts() {
           btn.getAttribute(GA_LOGIN_BTN_MARKER) ||
           btn.getAttribute('data-agy-ai-login-btn')
         )) continue;
-        if (btn.parentElement.querySelector('[' + GA_LOGIN_BTN_MARKER + ']')) continue;
         if (isGaChatNode(btn)) continue;
 
         var txt = getGaButtonText(btn);
@@ -349,6 +377,20 @@ function scanAndInjectGoogleAccounts() {
         var isInlineSignIn = txt === 'Sign In' || txt === 'Sign in with Google' ||
           matchesGaI18nText(txt, ['139795762522346525', '6425575505542409783']);
         if (isWelcomeGoogle || isInlineSignIn) {
+          var parent = btn.parentElement;
+          var existingBtn = parent.querySelector('[' + GA_LOGIN_BTN_MARKER + ']');
+          var aiBtnRaw = parent.querySelector('[data-agy-ai-login-btn]');
+          var directAiBtn = (aiBtnRaw && aiBtnRaw.parentElement === parent) ? aiBtnRaw : null;
+          var desiredAnchor = directAiBtn || btn;
+          if (existingBtn) {
+            // Ensure deterministic order: Sign-In -> Without Account -> Saved Accounts
+            if (existingBtn.parentElement === parent &&
+                desiredAnchor && desiredAnchor.parentElement === parent &&
+                desiredAnchor.nextSibling !== existingBtn) {
+              parent.insertBefore(existingBtn, desiredAnchor.nextSibling);
+            }
+            continue;
+          }
           ensureGaStyles();
           var acctBtn = document.createElement('button');
           acctBtn.type = 'button';
@@ -365,7 +407,7 @@ function scanAndInjectGoogleAccounts() {
             ev.stopPropagation();
             openGoogleAccountsModal();
           });
-          btn.parentElement.appendChild(acctBtn);
+          parent.insertBefore(acctBtn, desiredAnchor.nextSibling);
         }
       }
     }

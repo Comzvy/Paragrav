@@ -30,8 +30,8 @@ function patchDesktopInstanceTrigger() {
   removeLegacyFloatingBadge();
   if (!isRemoteWorkspace()) return;
 
-  var trigger = document.querySelector('[data-testid="instance-selector-trigger"]');
-  if (!trigger) return;
+  var triggers = document.querySelectorAll('[data-testid="instance-selector-trigger"]');
+  if (!triggers || triggers.length === 0) return;
 
   var st = currentWorkspaceState || getWorkspaceState();
   var target = window.__AG_REMOTE_TARGET__;
@@ -41,49 +41,66 @@ function patchDesktopInstanceTrigger() {
   var byokModels = byokActive && typeof byokSt.modelCount === 'number' ? byokSt.modelCount : 0;
   var byokKey = byokActive ? ('1:' + byokModels) : '0';
 
-  if (trigger.getAttribute('data-agy-instance-trigger-patched') !== '1'
-      || trigger.getAttribute('data-agy-instance-name') !== label
-      || trigger.getAttribute('data-agy-byok-badge-key') !== byokKey) {
-    ensureRemoteStyles();
-    trigger.setAttribute('data-agy-instance-trigger-patched', '1');
-    trigger.setAttribute('data-agy-instance-name', label);
-    trigger.setAttribute('data-agy-byok-badge-key', byokKey);
-    trigger.setAttribute('title', 'Connected Desktop: ' + label + (byokActive
-      ? (' · Android API Keys active' + (byokModels > 0 ? (' (' + byokModels + (byokModels === 1 ? ' model' : ' models') + ')') : ''))
-      : ''));
-    trigger.textContent = '';
+  for (var i = 0; i < triggers.length; i++) {
+    var trigger = triggers[i];
+    if (!trigger) continue;
 
-    var dot = document.createElement('span');
-    dot.className = 'agy-remote-dot agy-remote-dot-online';
-    var txt = document.createElement('span');
-    txt.className = 'agy-remote-topbar-name';
-    txt.textContent = label;
-    var chev = document.createElement('span');
-    chev.className = 'agy-remote-topbar-chev';
-    chev.textContent = '▾';
-
-    trigger.appendChild(dot);
-    trigger.appendChild(txt);
-    if (byokActive) {
-      var byokBadge = document.createElement('span');
-      byokBadge.className = 'agy-remote-byok-topbar-badge';
-      byokBadge.setAttribute('data-agy-remote-byok-badge', '1');
-      byokBadge.textContent = 'BYOK';
-      trigger.appendChild(byokBadge);
+    var wrap = trigger.parentElement;
+    if (wrap && (wrap.tagName || '').toUpperCase() === 'DIV'
+        && wrap.children && wrap.children.length === 1
+        && typeof wrap.closest === 'function' && wrap.closest('[role="navigation"]')
+        && wrap.getAttribute('data-agy-instance-switcher-wrap') !== '1') {
+      wrap.setAttribute('data-agy-instance-switcher-wrap', '1');
     }
-    trigger.appendChild(chev);
-  }
 
-  if (trigger.getAttribute('data-agy-instance-click-bound') !== '1') {
-    trigger.setAttribute('data-agy-instance-click-bound', '1');
-    trigger.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (typeof ev.stopImmediatePropagation === 'function') {
-        ev.stopImmediatePropagation();
+    var hasPatchedLabel = typeof trigger.querySelector === 'function'
+      && !!trigger.querySelector('.agy-remote-topbar-name');
+
+    if (trigger.getAttribute('data-agy-instance-trigger-patched') !== '1'
+        || trigger.getAttribute('data-agy-instance-name') !== label
+        || trigger.getAttribute('data-agy-byok-badge-key') !== byokKey
+        || !hasPatchedLabel) {
+      ensureRemoteStyles();
+      trigger.setAttribute('data-agy-instance-trigger-patched', '1');
+      trigger.setAttribute('data-agy-instance-name', label);
+      trigger.setAttribute('data-agy-byok-badge-key', byokKey);
+      trigger.setAttribute('title', 'Connected Desktop: ' + label + (byokActive
+        ? (' · Android API Keys active' + (byokModels > 0 ? (' (' + byokModels + (byokModels === 1 ? ' model' : ' models') + ')') : ''))
+        : ''));
+      trigger.textContent = '';
+
+      var dot = document.createElement('span');
+      dot.className = 'agy-remote-dot agy-remote-dot-online';
+      var txt = document.createElement('span');
+      txt.className = 'agy-remote-topbar-name';
+      txt.textContent = label;
+      var chev = document.createElement('span');
+      chev.className = 'agy-remote-topbar-chev';
+      chev.textContent = '▾';
+
+      trigger.appendChild(dot);
+      trigger.appendChild(txt);
+      if (byokActive) {
+        var byokBadge = document.createElement('span');
+        byokBadge.className = 'agy-remote-byok-topbar-badge';
+        byokBadge.setAttribute('data-agy-remote-byok-badge', '1');
+        byokBadge.textContent = 'BYOK';
+        trigger.appendChild(byokBadge);
       }
-      openRemoteModal(false);
-    }, true);
+      trigger.appendChild(chev);
+    }
+
+    if (trigger.getAttribute('data-agy-instance-click-bound') !== '1') {
+      trigger.setAttribute('data-agy-instance-click-bound', '1');
+      trigger.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === 'function') {
+          ev.stopImmediatePropagation();
+        }
+        openRemoteModal(false);
+      }, true);
+    }
   }
 }
 

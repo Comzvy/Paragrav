@@ -1016,6 +1016,20 @@ function syncGeminiDomState(docArg) {
     }
   } catch (_) {}
 
+  // Tag Remote Desktop switcher wrapper inside sidebar navigation so portrait drawer CSS
+  // promotes the trigger cleanly into the top header row without overlapping bottom FABs.
+  try {
+    var instanceTriggers = doc.querySelectorAll('[role="navigation"] [data-testid="instance-selector-trigger"]');
+    for (var it = 0; it < instanceTriggers.length; it++) {
+      var trigWrap = instanceTriggers[it] && instanceTriggers[it].parentElement;
+      if (trigWrap && (trigWrap.tagName || '').toUpperCase() === 'DIV' &&
+          trigWrap.children && trigWrap.children.length === 1 &&
+          trigWrap.getAttribute('data-agy-instance-switcher-wrap') !== '1') {
+        trigWrap.setAttribute('data-agy-instance-switcher-wrap', '1');
+      }
+    }
+  } catch (_) {}
+
   // 3. Settings open, Settings Push-Drawer tagging, Frame-0 nav injection & grouped white cards
   syncSettingsLayoutState(doc);
 
@@ -1275,7 +1289,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && gemSafeClosest(
+      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -1387,7 +1401,7 @@ function installGeminiDomHooks(docArg) {
         return;
       }
 
-      var sidebarTrigger = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && gemSafeClosest(
+      var sidebarTrigger = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -1416,7 +1430,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"]') && Boolean(
+      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && Boolean(
         gemSafeClosest(
           t,
           '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +

@@ -1,5 +1,5 @@
 /**
- * patches/catalogue/modal.js - Interactive Skills, Plugins & MCP Catalogue modal UI.
+ * patches/catalogue/modal.js - Interactive Catalogue modal UI.
  */
 
 function validateCatalogueSubPath(rawSubPath) {
@@ -408,7 +408,7 @@ function openCatalogueModal(initialTab) {
   var modal = document.createElement('div');
   modal.className = 'agy-cat-modal';
   modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-label', 'Skills, Plugins & MCP Catalogue');
+  modal.setAttribute('aria-label', 'Catalogue');
 
   var handle = document.createElement('div');
   handle.className = 'agy-sheet-handle';
@@ -1697,7 +1697,7 @@ function openCatalogueModal(initialTab) {
   titleWrap.style.flex = '1';
   var h2 = document.createElement('h2');
   h2.className = 'agy-cat-title';
-  h2.textContent = 'Skills, Plugins & MCP Catalogue';
+  h2.textContent = 'Catalogue';
   var sub = document.createElement('div');
   sub.className = 'agy-cat-subtitle';
   titleWrap.appendChild(h2);

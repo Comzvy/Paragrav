@@ -1,5 +1,5 @@
 /**
- * patches/catalogue/inject.js - Injects Skills, Plugins & MCP Catalogue entry into Settings & Customizations UI.
+ * patches/catalogue/inject.js - Injects Catalogue entry into Settings & Customizations UI.
  */
 
 var CATALOGUE_CARD_MARKER = 'data-agy-catalogue-card';
@@ -29,7 +29,7 @@ function createCatalogueInlineCard() {
   var title = document.createElement('div');
   title.style.fontSize = 'var(--text-sm, 12px)';
   title.style.fontWeight = '600';
-  title.textContent = 'Skills, Plugins & MCP Catalogue';
+  title.textContent = 'Catalogue';
 
   var desc = document.createElement('div');
   desc.className = 'agy-cat-desc';
@@ -173,13 +173,13 @@ function injectSettingsNavItems() {
 
       var sideSpan = sideBtn.querySelector('span');
       if (sideSpan) {
-        sideSpan.textContent = 'Skills, Plugins & MCP';
+        sideSpan.textContent = 'Catalogue';
         if (sideSpan.classList) {
           sideSpan.classList.remove('text-foreground');
           sideSpan.classList.add('text-secondary-foreground');
         }
       } else {
-        sideBtn.textContent = 'Skills, Plugins & MCP';
+        sideBtn.textContent = 'Catalogue';
       }
 
       sideBtn.addEventListener('click', function (ev) {
@@ -208,9 +208,9 @@ function injectSettingsNavItems() {
 
       var mobSpan = clonedBtn.querySelector('span');
       if (mobSpan) {
-        mobSpan.textContent = 'Skills, Plugins & MCP';
+        mobSpan.textContent = 'Catalogue';
       } else {
-        clonedBtn.textContent = 'Skills, Plugins & MCP';
+        clonedBtn.textContent = 'Catalogue';
       }
 
       clonedBtn.addEventListener('click', function (ev) {

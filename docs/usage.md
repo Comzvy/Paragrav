@@ -74,7 +74,7 @@ Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** 
 
 ## 7. Installing Skills, Plugins & MCP Servers
 
-1. Open **Settings ➔ Skills & Plugins** (or type `/customizations` in chat to browse Marketplace).
+1. Open **Settings ➔ Catalogue** (or type `/customizations` in chat to browse Marketplace).
 2. Browse the 4 tabs (**Installed**, **Plugins**, **Skills**, **MCP**) featuring **18 non-Marketplace plugins**, **48 curated skills**, and **29 Android-ARM64-safe MCP servers** with automatic 15-category filtering via the Category bottom sheet.
 3. Install, configure, toggle, or uninstall extensions and MCP servers (`~/.gemini/config/mcp_config.json`, secret-redacted) anytime from the **Installed** tab (bi-directionally synced with Customizations and live ConnectRPC MCP state).
 

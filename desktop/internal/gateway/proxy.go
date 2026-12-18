@@ -470,14 +470,24 @@ func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 
 	// client -> upstream
 	go func() {
-		defer wg.Done()
+		defer func() {
+			if rec := recover(); rec != nil && s.logs != nil {
+				s.logs.Append("proxy", "ERROR", fmt.Sprintf("recovered panic in CONNECT client->upstream: %v", rec))
+			}
+			wg.Done()
+		}()
 		_, _ = io.Copy(upstreamConn, clientReader)
 		closeWrite(upstreamConn)
 	}()
 
 	// upstream -> client
 	go func() {
-		defer wg.Done()
+		defer func() {
+			if rec := recover(); rec != nil && s.logs != nil {
+				s.logs.Append("proxy", "ERROR", fmt.Sprintf("recovered panic in CONNECT upstream->client: %v", rec))
+			}
+			wg.Done()
+		}()
 		_, _ = io.Copy(clientConn, upstreamConn)
 		closeWrite(clientConn)
 	}()

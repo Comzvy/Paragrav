@@ -514,15 +514,7 @@ func (a *App) WriteRuntimeStatus(running bool) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := a.runtimeFn + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, a.runtimeFn); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return config.WriteTextFileAtomic(a.runtimeFn, data)
 }
 
 // HandleNotificationClick routes a Windows notification click (NIN_BALLOONUSERCLICK

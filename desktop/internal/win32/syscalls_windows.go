@@ -10,6 +10,7 @@
 package win32
 
 import (
+	"math"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -46,6 +47,7 @@ var (
 	procPostMessageW                  = modUser32.NewProc("PostMessageW")
 	procSendMessageW                  = modUser32.NewProc("SendMessageW")
 	procPostQuitMessage               = modUser32.NewProc("PostQuitMessage")
+	procRegisterWindowMessageW        = modUser32.NewProc("RegisterWindowMessageW")
 	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
 	procGetClientRect                 = modUser32.NewProc("GetClientRect")
 	procGetWindowRect                 = modUser32.NewProc("GetWindowRect")
@@ -113,6 +115,7 @@ var (
 
 	// shcore.dll
 	procSetProcessDpiAwareness = modShcore.NewProc("SetProcessDpiAwareness")
+	procGetDpiForMonitor       = modShcore.NewProc("GetDpiForMonitor")
 
 	// shell32.dll
 	procShellExecuteW               = modShell32.NewProc("ShellExecuteW")
@@ -260,6 +263,7 @@ const (
 	// DPI awareness contexts.
 	dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3) // (DPI_AWARENESS_CONTEXT)-4
 	processPerMonitorDPIAware            = 2
+	mdtEffectiveDPI                      = 0
 
 	// DWM attributes.
 	dwmwaUseImmersiveDarkMode        = 20
@@ -539,18 +543,37 @@ func getWindowDPI(hwnd uintptr) uint32 {
 	return 96
 }
 
+func getMonitorDPIForRect(probe winRect) uint32 {
+	if procMonitorFromRect.Find() == nil && procGetDpiForMonitor.Find() == nil {
+		hMon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&probe)), monitorDefaultToNearest)
+		if hMon != 0 {
+			var dpiX, dpiY uint32
+			hr, _, _ := procGetDpiForMonitor.Call(
+				hMon,
+				mdtEffectiveDPI,
+				uintptr(unsafe.Pointer(&dpiX)),
+				uintptr(unsafe.Pointer(&dpiY)),
+			)
+			if hr == 0 && dpiX >= 96 {
+				return dpiX
+			}
+		}
+	}
+	return getWindowDPI(0)
+}
+
 func scaleForDPI(px int, dpi uint32) int {
 	if dpi == 0 || dpi == 96 {
 		return px
 	}
-	return (px * int(dpi)) / 96
+	return int(math.Round(float64(px) * float64(dpi) / 96.0))
 }
 
 func unscaleForDPI(px int, dpi uint32) int {
 	if dpi == 0 || dpi == 96 {
 		return px
 	}
-	return (px * 96) / int(dpi)
+	return int(math.Round(float64(px) * 96.0 / float64(dpi)))
 }
 
 func getSystemMetricForDPI(index int, dpi uint32) int {

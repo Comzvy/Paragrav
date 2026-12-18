@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -39,19 +40,81 @@ func TestResolvePathsIsolation(t *testing.T) {
 }
 
 func TestResolveWebDirFindsRepoWeb(t *testing.T) {
-	webDir, err := ResolveWebDir("")
+	// 1. Deterministic synthetic web/ directory test (works even in fresh checkouts
+	// where gitignored web/generated/main.js has not been built yet).
+	synthRoot := t.TempDir()
+	synthWeb := filepath.Join(synthRoot, "web")
+	if err := os.MkdirAll(filepath.Join(synthWeb, "generated"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(synthWeb, "index.html"), []byte("<!doctype html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Missing generated/main.js must be rejected.
+	if _, err := ResolveWebDir(synthWeb); err == nil {
+		t.Fatalf("ResolveWebDir accepted directory missing generated/main.js")
+	}
+	if err := os.WriteFile(filepath.Join(synthWeb, "generated", "main.js"), []byte("console.log(1);"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveWebDir(synthWeb)
 	if err != nil {
-		t.Fatalf("ResolveWebDir: %v", err)
+		t.Fatalf("ResolveWebDir(synthWeb): %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(webDir, "index.html")); err != nil {
-		t.Fatalf("missing index.html in %s: %v", webDir, err)
+	if filepath.Clean(resolved) != filepath.Clean(synthWeb) {
+		t.Fatalf("ResolveWebDir(synthWeb) = %q, want %q", resolved, synthWeb)
 	}
-	if _, err := os.Stat(filepath.Join(webDir, "generated", "main.js")); err != nil {
-		t.Fatalf("missing generated/main.js in %s: %v", webDir, err)
+
+	// 2. Verify PARAGRAV_WEB_DIR env override and that an invalid explicit path
+	//    fails closed without falling back to PARAGRAV_WEB_DIR or ancestor web/.
+	t.Setenv("PARAGRAV_WEB_DIR", synthWeb)
+	envResolved, err := ResolveWebDir("")
+	if err != nil || filepath.Clean(envResolved) != filepath.Clean(synthWeb) {
+		t.Fatalf("ResolveWebDir via PARAGRAV_WEB_DIR = (%q, %v), want %q", envResolved, err, synthWeb)
 	}
+	badExplicit := filepath.Join(synthRoot, "missing-web")
+	if err := os.MkdirAll(badExplicit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWebDir(badExplicit); err == nil {
+		t.Fatalf("ResolveWebDir(%q) fell back instead of failing closed while PARAGRAV_WEB_DIR was valid", badExplicit)
+	}
+
+	// 3. When repo web/generated/main.js is built, verify auto-discovery too.
+	t.Setenv("PARAGRAV_WEB_DIR", "")
+	if repoWeb, err := ResolveWebDir(""); err == nil {
+		if _, err := os.Stat(filepath.Join(repoWeb, "index.html")); err != nil {
+			t.Fatalf("missing index.html in %s: %v", repoWeb, err)
+		}
+		if _, err := os.Stat(filepath.Join(repoWeb, "generated", "main.js")); err != nil {
+			t.Fatalf("missing generated/main.js in %s: %v", repoWeb, err)
+		}
+	}
+
 	seedDir := ResolveSeedDir("")
 	if seedDir == "" {
 		t.Fatal("ResolveSeedDir returned empty string inside repo")
+	}
+}
+
+func TestClampZoomFactorHandlesNonFinite(t *testing.T) {
+	if got := ClampZoomFactor(math.NaN()); got != DefaultZoomFactor {
+		t.Fatalf("ClampZoomFactor(NaN) = %v, want %v", got, DefaultZoomFactor)
+	}
+	if got := ClampZoomFactor(math.Inf(1)); got != DefaultZoomFactor {
+		t.Fatalf("ClampZoomFactor(+Inf) = %v, want %v", got, DefaultZoomFactor)
+	}
+	if got := ClampZoomFactor(math.Inf(-1)); got != DefaultZoomFactor {
+		t.Fatalf("ClampZoomFactor(-Inf) = %v, want %v", got, DefaultZoomFactor)
+	}
+	if got := ClampZoomFactor(-1.0); got != DefaultZoomFactor {
+		t.Fatalf("ClampZoomFactor(-1.0) = %v, want %v", got, DefaultZoomFactor)
+	}
+	if got := ClampZoomFactor(0.1); got != MinZoomFactor {
+		t.Fatalf("ClampZoomFactor(0.1) = %v, want %v", got, MinZoomFactor)
+	}
+	if got := ClampZoomFactor(9.9); got != MaxZoomFactor {
+		t.Fatalf("ClampZoomFactor(9.9) = %v, want %v", got, MaxZoomFactor)
 	}
 }
 

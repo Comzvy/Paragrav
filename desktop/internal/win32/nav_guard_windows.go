@@ -191,16 +191,48 @@ func EvaluateSubframeNavigation(rawURL string) NavDecision {
 	return NavBlock
 }
 
-// ICoreWebView2 vtable indices verified against go-webview2@v1.0.23/pkg/edge/corewebview2.go.
+// ICoreWebView2 / ICoreWebView2Controller vtable indices verified against
+// go-webview2@v1.0.23/pkg/edge/corewebview2.go and ICoreWebView2Controller.go.
 const (
-	vtblICoreWebView2AddNavigationStarting      = 7
-	vtblICoreWebView2AddFrameNavigationStarting = 17
-	vtblICoreWebView2AddNewWindowRequested      = 44
-	vtblNavStartingArgsGetUri                   = 3
-	vtblNavStartingArgsPutCancel                = 8
-	vtblNewWindowArgsGetUri                     = 3
-	vtblNewWindowArgsPutHandled                 = 6
+	vtblICoreWebView2AddNavigationStarting          = 7
+	vtblICoreWebView2RemoveNavigationStarting       = 8
+	vtblICoreWebView2AddFrameNavigationStarting     = 17
+	vtblICoreWebView2RemoveFrameNavigationStarting  = 18
+	vtblICoreWebView2Reload                         = 31
+	vtblICoreWebView2AddNewWindowRequested          = 44
+	vtblICoreWebView2RemoveNewWindowRequested       = 45
+	vtblICoreWebView2CtrlAddAcceleratorKeyPressed   = 19
+	vtblICoreWebView2CtrlRemoveAcceleratorKeyPressed = 20
+	vtblNavStartingArgsGetUri                       = 3
+	vtblNavStartingArgsPutCancel                    = 8
+	vtblNewWindowArgsGetUri                         = 3
+	vtblNewWindowArgsPutHandled                     = 6
+
+	comENoInterface uintptr = 0x80004002
+	comEPointer     uintptr = 0x80004003
 )
+
+var iidIUnknown = windows.GUID{
+	Data1: 0x00000000,
+	Data2: 0x0000,
+	Data3: 0x0000,
+	Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46},
+}
+
+func comQueryInterfaceIUnknown(thisPtr uintptr, riid *windows.GUID, ppvObject *uintptr) uintptr {
+	if ppvObject == nil {
+		return comEPointer
+	}
+	*ppvObject = 0
+	if riid == nil {
+		return comENoInterface
+	}
+	if *riid == iidIUnknown {
+		*ppvObject = thisPtr
+		return 0 // S_OK
+	}
+	return comENoInterface
+}
 
 type comEventHandlerVtbl struct {
 	QueryInterface edge.ComProc
@@ -230,6 +262,11 @@ type newWindowHandler struct {
 	onNavigate    func(rawURL string)
 }
 
+type acceleratorKeyHandler struct {
+	vtbl  *comEventHandlerVtbl
+	onKey func(vk uint, repeat bool) bool
+}
+
 var (
 	navStartingVtbl = comEventHandlerVtbl{
 		QueryInterface: edge.NewComProc(navStartingQueryInterface),
@@ -249,13 +286,26 @@ var (
 		Release:        edge.NewComProc(newWindowRelease),
 		Invoke:         edge.NewComProc(newWindowInvoke),
 	}
+	acceleratorKeyVtbl = comEventHandlerVtbl{
+		QueryInterface: edge.NewComProc(acceleratorKeyQueryInterface),
+		AddRef:         edge.NewComProc(acceleratorKeyAddRef),
+		Release:        edge.NewComProc(acceleratorKeyRelease),
+		Invoke:         edge.NewComProc(acceleratorKeyInvoke),
+	}
 )
 
-func navStartingQueryInterface(_ *navStartingHandler, _, _ uintptr) uintptr { return 0 }
-func navStartingAddRef(_ *navStartingHandler) uintptr                       { return 1 }
-func navStartingRelease(_ *navStartingHandler) uintptr                      { return 1 }
+func navStartingQueryInterface(this *navStartingHandler, riid *windows.GUID, ppv *uintptr) uintptr {
+	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
+}
+func navStartingAddRef(_ *navStartingHandler) uintptr  { return 1 }
+func navStartingRelease(_ *navStartingHandler) uintptr { return 1 }
 
 func navStartingInvoke(this *navStartingHandler, _ uintptr, args *comObject) uintptr {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/nav] recovered panic in NavigationStarting: %v", rec)
+		}
+	}()
 	if this == nil || args == nil {
 		return 0
 	}
@@ -281,11 +331,18 @@ func navStartingInvoke(this *navStartingHandler, _ uintptr, args *comObject) uin
 	return 0
 }
 
-func frameNavStartingQueryInterface(_ *frameNavStartingHandler, _, _ uintptr) uintptr { return 0 }
-func frameNavStartingAddRef(_ *frameNavStartingHandler) uintptr                       { return 1 }
-func frameNavStartingRelease(_ *frameNavStartingHandler) uintptr                      { return 1 }
+func frameNavStartingQueryInterface(this *frameNavStartingHandler, riid *windows.GUID, ppv *uintptr) uintptr {
+	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
+}
+func frameNavStartingAddRef(_ *frameNavStartingHandler) uintptr  { return 1 }
+func frameNavStartingRelease(_ *frameNavStartingHandler) uintptr { return 1 }
 
 func frameNavStartingInvoke(this *frameNavStartingHandler, _ uintptr, args *comObject) uintptr {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/nav] recovered panic in FrameNavigationStarting: %v", rec)
+		}
+	}()
 	if this == nil || args == nil {
 		return 0
 	}
@@ -299,11 +356,18 @@ func frameNavStartingInvoke(this *frameNavStartingHandler, _ uintptr, args *comO
 	return 0
 }
 
-func newWindowQueryInterface(_ *newWindowHandler, _, _ uintptr) uintptr { return 0 }
-func newWindowAddRef(_ *newWindowHandler) uintptr                       { return 1 }
-func newWindowRelease(_ *newWindowHandler) uintptr                      { return 1 }
+func newWindowQueryInterface(this *newWindowHandler, riid *windows.GUID, ppv *uintptr) uintptr {
+	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
+}
+func newWindowAddRef(_ *newWindowHandler) uintptr  { return 1 }
+func newWindowRelease(_ *newWindowHandler) uintptr { return 1 }
 
 func newWindowInvoke(this *newWindowHandler, _ uintptr, args *comObject) uintptr {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/nav] recovered panic in NewWindowRequested: %v", rec)
+		}
+	}()
 	if this == nil || args == nil {
 		return 0
 	}
@@ -339,6 +403,44 @@ func newWindowInvoke(this *newWindowHandler, _ uintptr, args *comObject) uintptr
 	return 0
 }
 
+func acceleratorKeyQueryInterface(this *acceleratorKeyHandler, riid *windows.GUID, ppv *uintptr) uintptr {
+	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
+}
+func acceleratorKeyAddRef(_ *acceleratorKeyHandler) uintptr  { return 1 }
+func acceleratorKeyRelease(_ *acceleratorKeyHandler) uintptr { return 1 }
+
+// acceleratorKeyInvoke handles ICoreWebView2Controller::AcceleratorKeyPressed directly
+// to avoid go-webview2@v1.0.23's bug that unconditionally overwrites PutHandled(true)
+// with PutHandled(false) at the end of Chromium.AcceleratorKeyPressed.
+func acceleratorKeyInvoke(this *acceleratorKeyHandler, _ uintptr, args *edge.ICoreWebView2AcceleratorKeyPressedEventArgs) uintptr {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/accel] recovered panic in AcceleratorKeyPressed: %v", rec)
+		}
+	}()
+	if this == nil || args == nil || this.onKey == nil {
+		return 0
+	}
+	eventKind, err := args.GetKeyEventKind()
+	if err != nil {
+		return 0
+	}
+	if eventKind != edge.COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+		eventKind != edge.COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+		return 0
+	}
+	vk, err := args.GetVirtualKey()
+	if err != nil {
+		return 0
+	}
+	status, stErr := args.GetPhysicalKeyStatus()
+	repeat := stErr == nil && status.WasKeyDown
+	if this.onKey(vk, repeat) {
+		_ = args.PutHandled(true)
+	}
+	return 0
+}
+
 func comGetStringProp(obj *comObject, vtableSlot int) (string, bool) {
 	if obj == nil || obj.vtbl == nil {
 		return "", false
@@ -363,10 +465,42 @@ func comPutBoolProp(obj *comObject, vtableSlot int, value bool) {
 	_, _, _ = obj.vtbl[vtableSlot].Call(uintptr(unsafe.Pointer(obj)), v)
 }
 
+func callRemoveEventToken(proc edge.ComProc, iface uintptr, token int64) {
+	if proc == 0 || iface == 0 {
+		return
+	}
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		_, _, _ = proc.Call(iface, uintptr(token))
+		return
+	}
+	_, _, _ = proc.Call(iface, uintptr(uint32(token)), uintptr(uint32(uint64(token)>>32)))
+}
+
+func reloadWebView(webview *edge.ICoreWebView2) {
+	if webview == nil {
+		return
+	}
+	obj := (*comObject)(unsafe.Pointer(webview))
+	if obj.vtbl == nil {
+		return
+	}
+	_, _, _ = obj.vtbl[vtblICoreWebView2Reload].Call(uintptr(unsafe.Pointer(webview)))
+}
+
 type navGuards struct {
 	navStarting      *navStartingHandler
 	frameNavStarting *frameNavStartingHandler
 	newWindow        *newWindowHandler
+	accelKey         *acceleratorKeyHandler
+
+	navToken   int64
+	hasNav     bool
+	frameToken int64
+	hasFrame   bool
+	nwToken    int64
+	hasNW      bool
+	accelToken int64
+	hasAccel   bool
 }
 
 func (g *navGuards) setWorkbenchPort(port int) {
@@ -381,14 +515,61 @@ func (g *navGuards) setWorkbenchPort(port int) {
 	}
 }
 
+func (g *navGuards) detach(chromium *edge.Chromium) {
+	if g == nil || chromium == nil {
+		return
+	}
+	controller := chromium.GetController()
+	if controller == nil {
+		return
+	}
+	if g.hasAccel {
+		ctrlObj := (*comObject)(unsafe.Pointer(controller))
+		if ctrlObj.vtbl != nil {
+			callRemoveEventToken(
+				ctrlObj.vtbl[vtblICoreWebView2CtrlRemoveAcceleratorKeyPressed],
+				uintptr(unsafe.Pointer(controller)),
+				g.accelToken,
+			)
+		}
+		g.hasAccel = false
+	}
+	webview, err := controller.GetCoreWebView2()
+	if err != nil || webview == nil {
+		return
+	}
+	defer webview.Release()
+
+	wvObj := (*comObject)(unsafe.Pointer(webview))
+	if wvObj.vtbl == nil {
+		return
+	}
+	wvPtr := uintptr(unsafe.Pointer(webview))
+	if g.hasNav {
+		callRemoveEventToken(wvObj.vtbl[vtblICoreWebView2RemoveNavigationStarting], wvPtr, g.navToken)
+		g.hasNav = false
+	}
+	if g.hasFrame {
+		callRemoveEventToken(wvObj.vtbl[vtblICoreWebView2RemoveFrameNavigationStarting], wvPtr, g.frameToken)
+		g.hasFrame = false
+	}
+	if g.hasNW {
+		callRemoveEventToken(wvObj.vtbl[vtblICoreWebView2RemoveNewWindowRequested], wvPtr, g.nwToken)
+		g.hasNW = false
+	}
+}
+
 // attachNavigationGuards hooks ICoreWebView2::add_NavigationStarting,
-// add_FrameNavigationStarting, and add_NewWindowRequested on chromium's CoreWebView2.
-// The returned *navGuards MUST be kept alive for the lifetime of the WebView2.
+// add_FrameNavigationStarting, add_NewWindowRequested, and
+// ICoreWebView2Controller::add_AcceleratorKeyPressed on chromium's WebView2.
+// The returned *navGuards MUST be kept alive for the lifetime of the WebView2
+// and detached via detach() before Controller::Close().
 func attachNavigationGuards(
 	chromium *edge.Chromium,
 	workbenchPort int,
 	onOpenExt func(rawURL string),
 	onNavigate func(rawURL string),
+	onAccelKey func(vk uint, repeat bool) bool,
 ) (*navGuards, error) {
 	if chromium == nil {
 		return nil, fmt.Errorf("win32: nil chromium instance")
@@ -433,6 +614,8 @@ func attachNavigationGuards(
 	if windows.Handle(hr) != windows.S_OK {
 		return nil, fmt.Errorf("win32: add_NavigationStarting failed: 0x%08x", uint32(hr))
 	}
+	guards.navToken = navToken
+	guards.hasNav = true
 
 	var frameToken int64
 	hr, _, _ = wvObj.vtbl[vtblICoreWebView2AddFrameNavigationStarting].Call(
@@ -442,6 +625,9 @@ func attachNavigationGuards(
 	)
 	if windows.Handle(hr) != windows.S_OK {
 		log.Printf("[win32/nav] add_FrameNavigationStarting warning: 0x%08x", uint32(hr))
+	} else {
+		guards.frameToken = frameToken
+		guards.hasFrame = true
 	}
 
 	var nwToken int64
@@ -451,7 +637,32 @@ func attachNavigationGuards(
 		uintptr(unsafe.Pointer(&nwToken)),
 	)
 	if windows.Handle(hr) != windows.S_OK {
+		guards.detach(chromium)
 		return nil, fmt.Errorf("win32: add_NewWindowRequested failed: 0x%08x", uint32(hr))
+	}
+	guards.nwToken = nwToken
+	guards.hasNW = true
+
+	if onAccelKey != nil {
+		ctrlObj := (*comObject)(unsafe.Pointer(controller))
+		if ctrlObj.vtbl != nil {
+			guards.accelKey = &acceleratorKeyHandler{
+				vtbl:  &acceleratorKeyVtbl,
+				onKey: onAccelKey,
+			}
+			var accelToken int64
+			hr, _, _ = ctrlObj.vtbl[vtblICoreWebView2CtrlAddAcceleratorKeyPressed].Call(
+				uintptr(unsafe.Pointer(controller)),
+				uintptr(unsafe.Pointer(guards.accelKey)),
+				uintptr(unsafe.Pointer(&accelToken)),
+			)
+			if windows.Handle(hr) != windows.S_OK {
+				log.Printf("[win32/accel] add_AcceleratorKeyPressed warning: 0x%08x", uint32(hr))
+			} else {
+				guards.accelToken = accelToken
+				guards.hasAccel = true
+			}
+		}
 	}
 
 	return guards, nil

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
@@ -456,4 +457,25 @@ func TestInstallSkillAndPluginAsyncWithEvents(t *testing.T) {
 
 	// Keep unused time import valid if needed for future timeout assertions.
 	_ = time.Second
+}
+
+func TestCategoryUTF8TruncationAndYAMLScalarQuoting(t *testing.T) {
+	// Multi-byte UTF-8 category name exceeding 28 bytes must never split mid-rune.
+	longUTF8 := "日本語カテゴリー名前テスト文字列データ検証ツール用"
+	got := normalizeExplicitCategory(longUTF8)
+	if !utf8.ValidString(got) {
+		t.Fatalf("normalizeExplicitCategory produced invalid UTF-8: %q", got)
+	}
+	if utf8.RuneCountInString(got) > maxCustomCategoryLen {
+		t.Fatalf("expected <= %d runes, got %d", maxCustomCategoryLen, utf8.RuneCountInString(got))
+	}
+
+	// YAML scalar containing colons, hashes, and CR/LF must be single-line and safely quoted.
+	scalar := formatYAMLScalar("key: value # comment\r\nnext line", "fallback")
+	if strings.ContainsAny(scalar, "\r\n") {
+		t.Fatalf("YAML scalar still contains newline: %q", scalar)
+	}
+	if !strings.HasPrefix(scalar, `"`) || !strings.HasSuffix(scalar, `"`) {
+		t.Fatalf("expected special-char YAML scalar to be quoted, got %q", scalar)
+	}
 }

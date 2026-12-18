@@ -1101,3 +1101,61 @@ func TestEnsureRunningAutoStartSingleflightAndModelSwitch(t *testing.T) {
 		t.Fatalf("expected positive EffectiveContextTokens, got %d", eff)
 	}
 }
+
+func TestStopCancelsInFlightInstallAndZipTraversalBlocked(t *testing.T) {
+	// 1. Stop() cancels an in-flight InstallRuntimeAsync cleanly.
+	started := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	tmp := t.TempDir()
+	paths, err := config.ResolvePaths(tmp)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	_ = paths.EnsureDirs()
+	events := newRecordingEventPublisher()
+	svc := NewService(Options{
+		Paths:                        paths,
+		Events:                       events,
+		GitHubAPIBaseURL:             ts.URL,
+		OllamaBaseURL:                "http://127.0.0.1:1",
+		AllowInsecureDownloadForTest: true,
+	})
+	svc.InstallRuntimeAsync(context.Background(), "cpu")
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for InstallRuntimeAsync HTTP request")
+	}
+	_ = svc.Stop()
+	errEv := events.waitForEventType(t, "install_error", 3*time.Second)
+	if errEv["type"] != "install_error" {
+		t.Fatalf("expected install_error on Stop() cancellation, got %+v", errEv)
+	}
+
+	// 2. extractLlamaZipFlat blocks zip-slip paths.
+	badZip := filepath.Join(tmp, "bad.zip")
+	zf, err := os.Create(badZip)
+	if err != nil {
+		t.Fatalf("create bad.zip: %v", err)
+	}
+	zw := zip.NewWriter(zf)
+	wEntry, err := zw.Create("../escape.dll")
+	if err != nil {
+		t.Fatalf("create entry: %v", err)
+	}
+	_, _ = wEntry.Write([]byte("evil"))
+	_ = zw.Close()
+	_ = zf.Close()
+
+	if err := extractLlamaZipFlat(badZip, filepath.Join(tmp, "out")); err == nil {
+		t.Fatalf("expected extractLlamaZipFlat to reject zip traversal path")
+	}
+}

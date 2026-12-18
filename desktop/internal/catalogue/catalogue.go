@@ -512,10 +512,7 @@ func (m *Manager) InstallLocalPlugin(uid, name, description string) string {
 			"error": "Cannot create skill directory",
 		})
 	}
-	cleanDesc := strings.ReplaceAll(description, "\n", " ")
-	if cleanDesc == "" {
-		cleanDesc = safeUID
-	}
+	cleanDesc := formatYAMLScalar(description, safeUID)
 	skillMd := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n# %s\n\n%s\n", safeUID, cleanDesc, resolvedName, description)
 	if err := config.WriteTextFileAtomic(filepath.Join(skillDir, "SKILL.md"), []byte(skillMd)); err != nil {
 		return marshalJSONString(map[string]any{"ok": false, "error": err.Error()})
@@ -828,16 +825,36 @@ func ensureSkillMd(skillDir, safeID, name, description string) error {
 	if st, err := os.Stat(skillMd); err == nil && !st.IsDir() {
 		return nil
 	}
-	cleanDesc := strings.TrimSpace(strings.ReplaceAll(description, "\n", " "))
+	cleanDesc := sanitizeSingleLine(description)
 	if cleanDesc == "" {
 		cleanDesc = safeID
 	}
-	title := name
+	yamlDesc := formatYAMLScalar(cleanDesc, safeID)
+	title := sanitizeSingleLine(name)
 	if title == "" {
 		title = safeID
 	}
-	content := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n# %s\n\n%s\n", safeID, cleanDesc, title, cleanDesc)
+	content := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n# %s\n\n%s\n", safeID, yamlDesc, title, cleanDesc)
 	return config.WriteTextFileAtomic(skillMd, []byte(content))
+}
+
+func sanitizeSingleLine(raw string) string {
+	s := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\x00", "").Replace(raw)
+	return strings.TrimSpace(s)
+}
+
+func formatYAMLScalar(raw, fallback string) string {
+	clean := sanitizeSingleLine(raw)
+	if clean == "" {
+		clean = fallback
+	}
+	if strings.ContainsAny(clean, ":#{}[]&*!|>'\"%@`") || strings.HasPrefix(clean, "-") || strings.HasPrefix(clean, "?") {
+		b, err := json.Marshal(clean)
+		if err == nil {
+			return string(b)
+		}
+	}
+	return clean
 }
 
 func ensurePluginManifestAndRules(targetDir, safeID, name, description, repoRoot string) error {
@@ -1537,8 +1554,8 @@ func normalizeExplicitCategory(raw string) string {
 		return mapped
 	}
 	title := toTitleCase(collapsed)
-	if len(title) > maxCustomCategoryLen {
-		title = strings.TrimSpace(title[:maxCustomCategoryLen])
+	if runes := []rune(title); len(runes) > maxCustomCategoryLen {
+		title = strings.TrimSpace(string(runes[:maxCustomCategoryLen]))
 	}
 	return title
 }
@@ -1930,7 +1947,7 @@ func UnzipSafely(zipPath, destDir string, maxTotalBytes int64, maxEntries int) e
 			}
 			continue
 		}
-		if int64(zf.UncompressedSize64) > maxTotalBytes {
+		if maxTotalBytes > 0 && zf.UncompressedSize64 > uint64(maxTotalBytes) {
 			return fmt.Errorf("ZIP entry exceeds maximum uncompressed size")
 		}
 		parent := filepath.Dir(outPath)

@@ -22,8 +22,9 @@ import (
 const (
 	DefaultGitHubAPIBase   = "https://api.github.com"
 	llamaRuntimeMetaFile   = ".runtime-meta.json"
-	maxGitHubReleaseBytes  = 4 * 1024 * 1024
-	maxZipExtractFileBytes = 2 * 1024 * 1024 * 1024 // 2 GiB safety cap per zip entry
+	maxGitHubReleaseBytes   = 4 * 1024 * 1024
+	maxZipExtractFileBytes  = 2 * 1024 * 1024 * 1024 // 2 GiB safety cap per zip entry
+	maxZipExtractTotalBytes = 4 * 1024 * 1024 * 1024 // 4 GiB total archive extraction cap
 )
 
 var (
@@ -539,8 +540,8 @@ func (r *RuntimeInstaller) downloadAsset(
 			loc := strings.TrimSpace(res.Header.Get("Location"))
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 			_ = res.Body.Close()
-			if loc == "" {
-				return 0, fmt.Errorf("redirect missing Location header")
+			if loc == "" || !isSafeHeaderValue(loc) {
+				return 0, fmt.Errorf("redirect missing or unsafe Location header")
 			}
 			baseParsed, bErr := url.Parse(currentURL)
 			locParsed, lErr := url.Parse(loc)
@@ -632,6 +633,7 @@ func extractLlamaZipFlat(zipPath, destDir string) error {
 		return err
 	}
 
+	var totalExtracted int64
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -661,15 +663,30 @@ func extractLlamaZipFlat(zipPath, destDir string) error {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, maxZipExtractFileBytes))
+		remainingTotal := int64(maxZipExtractTotalBytes) - totalExtracted
+		entryLimit := int64(maxZipExtractFileBytes)
+		if remainingTotal < entryLimit {
+			entryLimit = remainingTotal
+		}
+		if entryLimit < 0 {
+			entryLimit = 0
+		}
+		n, copyErr := io.Copy(out, io.LimitReader(rc, entryLimit+1))
 		closeOutErr := out.Close()
 		_ = rc.Close()
 		if copyErr != nil {
+			_ = os.Remove(target)
 			return copyErr
 		}
 		if closeOutErr != nil {
+			_ = os.Remove(target)
 			return closeOutErr
 		}
+		if n > entryLimit {
+			_ = os.Remove(target)
+			return fmt.Errorf("zip entry %s exceeded extraction size limit", base)
+		}
+		totalExtracted += n
 	}
 	return nil
 }

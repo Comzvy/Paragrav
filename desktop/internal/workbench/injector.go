@@ -122,8 +122,18 @@ func buildBootHeadSnippet(data BootInjectionData) string {
 	if data.RightPanelWidth > 0 {
 		b.WriteString(fmt.Sprintf(`;window.__AG_INITIAL_RIGHT_PANEL_WIDTH__=%d`, data.RightPanelWidth))
 	}
+	themeClass := "dark"
+	if strings.EqualFold(strings.TrimSpace(data.ResolvedTheme), "light") {
+		themeClass = "light"
+	}
 	b.WriteString(`;try{var _r=document.documentElement;if(_r){_r.setAttribute("data-agy-desktop-platform","windows");_r.setAttribute("data-agy-desktop-mode","true");_r.setAttribute("data-agy-native-titlebar",`)
 	b.WriteString(fmt.Sprintf(`%q`, fmt.Sprintf("%t", data.NativeTitlebar)))
+	b.WriteString(`);_r.setAttribute("data-theme",`)
+	b.WriteString(jsStringLiteral(themeClass))
+	b.WriteString(`);_r.style.colorScheme=`)
+	b.WriteString(jsStringLiteral(themeClass))
+	b.WriteString(`;_r.classList.remove("dark","light");_r.classList.add(`)
+	b.WriteString(jsStringLiteral(themeClass))
 	b.WriteString(`);}}catch(_){}`)
 	b.WriteString(`;})();</script>`)
 

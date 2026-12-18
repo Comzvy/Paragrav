@@ -1004,3 +1004,46 @@ func TestUniqueInstallationUUIDMigrationAndStability(t *testing.T) {
 		t.Fatalf("expected existing pbtxt fields preserved during UUID migration, got:\n%s", string(rawMigratedAG))
 	}
 }
+
+func TestValidate7zStartHeaderOverflowRejected(t *testing.T) {
+	var hdr [32]byte
+	copy(hdr[:6], sevenZipSignature)
+	// Craft nextHeaderOffset + nextHeaderSize that would overflow uint64 if added naively.
+	binary.LittleEndian.PutUint64(hdr[12:20], ^uint64(0)-10)
+	binary.LittleEndian.PutUint64(hdr[20:28], 100)
+	binary.LittleEndian.PutUint32(hdr[8:12], crc32.ChecksumIEEE(hdr[12:32]))
+
+	if _, ok := validate7zStartHeader(hdr[:], 0, 1024); ok {
+		t.Fatal("expected validate7zStartHeader to reject uint64-overflowing offset+size")
+	}
+	if _, ok := validate7zStartHeader(hdr[:], -1, 1024); ok {
+		t.Fatal("expected validate7zStartHeader to reject negative offset")
+	}
+}
+
+func TestLogRingPersistentHandleAndClose(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "logs", "core.log")
+	ring := newLogRing(8, logPath, []string{"super-secret-token"})
+	ring.Append("INFO", "hello super-secret-token world")
+	ring.Append("WARN", "second line")
+	ring.Close()
+
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read core.log: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, "super-secret-token") {
+		t.Fatalf("secret leaked into core.log: %s", text)
+	}
+	if !strings.Contains(text, "second line") {
+		t.Fatalf("expected second line in core.log: %s", text)
+	}
+	// Verify writing after Close reopens lazily and Close releases handle cleanly.
+	ring.Append("INFO", "after reopen")
+	ring.Close()
+	data2, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(data2), "after reopen") {
+		t.Fatalf("expected reopened log write, got err=%v text=%s", err, string(data2))
+	}
+}

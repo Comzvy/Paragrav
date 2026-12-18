@@ -1616,3 +1616,76 @@ func TestDesktopShowNotificationSenderAndClickCallback(t *testing.T) {
 		t.Fatalf("expected host.ShowNotification tag recorded, got %#v", shown)
 	}
 }
+
+func TestSanitizeDownloadFilenameOpenDirAndTokenSizeCap(t *testing.T) {
+	// Windows reserved device names & trailing dots/spaces must be neutralized.
+	if got := sanitizeDownloadFilename("CON.txt"); got != "_CON.txt" {
+		t.Fatalf("sanitizeDownloadFilename(CON.txt) = %q, want _CON.txt", got)
+	}
+	if got := sanitizeDownloadFilename("nul"); got != "_nul" {
+		t.Fatalf("sanitizeDownloadFilename(nul) = %q, want _nul", got)
+	}
+	if got := sanitizeDownloadFilename("report... "); got != "report" {
+		t.Fatalf("sanitizeDownloadFilename('report... ') = %q, want report", got)
+	}
+
+	// openLocalFile allows normal workspace directory while blocking sensitive internal config dirs.
+	d, paths, _, tokens, _, host, _, _ := setupTestDispatcher(t)
+	tok := tokens.BridgeToken
+	wsRes := d.Dispatch(context.Background(), "openLocalFile", rawArgs(tok, paths.WorkspaceDir), tok)
+	if !wsRes.OK || wsRes.Value != true {
+		t.Fatalf("expected openLocalFile to allow WorkspaceDir, got %+v", wsRes)
+	}
+	host.mu.Lock()
+	openedCount := len(host.openedFiles)
+	host.mu.Unlock()
+	if openedCount != 1 {
+		t.Fatalf("expected WorkspaceDir forwarded to host.OpenLocalFile, count=%d", openedCount)
+	}
+	if secDir := d.Dispatch(context.Background(), "openLocalFile", rawArgs(tok, paths.GeminiConfigDir), tok); !secDir.OK || secDir.Value != false {
+		t.Fatalf("expected openLocalFile to block GeminiConfigDir, got %+v", secDir)
+	}
+
+	// Oversized OAuth token file exceeding maxOAuthTokenScanBytes must be rejected without reading into memory.
+	bigTok := filepath.Join(t.TempDir(), "oversized_token.json")
+	if err := os.WriteFile(bigTok, make([]byte, maxOAuthTokenScanBytes+64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hasValidTokenFile(bigTok) {
+		t.Fatal("expected oversized token file to be rejected")
+	}
+}
+
+func TestOnVisualThemeChangedPreservesExplicitThemePin(t *testing.T) {
+	d, _, prefs, tokens, _, host, _, _ := setupTestDispatcher(t)
+	tok := tokens.BridgeToken
+	host.systemTheme = config.ThemeModeDark
+
+	// User explicitly pins Dark while Windows OS is already Dark.
+	res := d.Dispatch(context.Background(), "setThemeByUser", rawArgs(tok, "dark"), tok)
+	if !res.OK || res.Value != true {
+		t.Fatalf("setThemeByUser(dark) failed: %+v", res)
+	}
+	if got := d.GetThemeMode(); got != config.ThemeModeDark {
+		t.Fatalf("GetThemeMode() = %q, want dark", got)
+	}
+	if got := prefs.Get().Theme; got != config.ThemeModeDark {
+		t.Fatalf("prefs.Theme = %q, want dark", got)
+	}
+
+	// Follow-up visual theme sync with "dark" must NOT overwrite the explicit "dark" pin to "system".
+	_ = d.Dispatch(context.Background(), "onVisualThemeChanged", rawArgs(tok, "dark"), tok)
+	if got := d.GetThemeMode(); got != config.ThemeModeDark {
+		t.Fatalf("GetThemeMode() after onVisualThemeChanged(dark) = %q, want dark", got)
+	}
+	if got := prefs.Get().Theme; got != config.ThemeModeDark {
+		t.Fatalf("prefs.Theme after onVisualThemeChanged(dark) = %q, want dark", got)
+	}
+
+	// When upstream UI genuinely diverges (visual becomes "light" while pinned "dark"),
+	// reconciliation updates the persisted mode cleanly.
+	_ = d.Dispatch(context.Background(), "onVisualThemeChanged", rawArgs(tok, "light"), tok)
+	if got := d.GetThemeMode(); got != config.ThemeModeLight || prefs.Get().Theme != config.ThemeModeLight {
+		t.Fatalf("expected reconciliation to light on visual divergence, got mode=%q pref=%q", d.GetThemeMode(), prefs.Get().Theme)
+	}
+}

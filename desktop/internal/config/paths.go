@@ -171,13 +171,23 @@ func (p *Paths) EnsureDirs() error {
 }
 
 // ResolveWebDir locates Paragrav's web/ workbench directory (containing
-// index.html and generated/main.js) from an explicit path, executable dir,
-// working directory, or ancestor repo root.
+// index.html and generated/main.js). When explicitWebDir is non-empty it is
+// validated fail-closed without falling back to PARAGRAV_WEB_DIR or ancestor
+// directories; otherwise PARAGRAV_WEB_DIR, executable dir, working directory,
+// and ancestor repo roots are searched.
 func ResolveWebDir(explicitWebDir string) (string, error) {
-	candidates := make([]string, 0, 16)
 	if trimmed := strings.TrimSpace(explicitWebDir); trimmed != "" {
-		candidates = append(candidates, trimmed)
+		abs, err := filepath.Abs(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("invalid explicit web dir %q: %w", trimmed, err)
+		}
+		if !isValidWebDir(abs) {
+			return "", fmt.Errorf("explicit web dir %q is missing index.html or generated/main.js", abs)
+		}
+		return abs, nil
 	}
+
+	candidates := make([]string, 0, 16)
 	if envDir := strings.TrimSpace(os.Getenv("PARAGRAV_WEB_DIR")); envDir != "" {
 		candidates = append(candidates, envDir)
 	}

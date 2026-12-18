@@ -1595,3 +1595,84 @@ func TestDesktopNotificationBridgeAndHealthTelemetry(t *testing.T) {
 		t.Fatalf("health.LastNotification = %+v, want agent-finished-xyz-7", health.LastNotification)
 	}
 }
+
+func TestFirstPaintThemeInjectionAndSidecarEvictionConsistency(t *testing.T) {
+	// 1. Dark and light first-paint classes, data-theme & colorScheme are injected synchronously in <head>
+	//    WITHOUT inline style.backgroundColor so Custom Themes & CSS var(--bg-main) stay overridable.
+	darkHTML := InjectWorkbenchHTML("<html><head></head><body></body></html>", BootInjectionData{
+		ResolvedTheme: "dark",
+	})
+	if !strings.Contains(darkHTML, `_r.setAttribute("data-theme","dark")`) ||
+		!strings.Contains(darkHTML, `_r.style.colorScheme="dark"`) ||
+		!strings.Contains(darkHTML, `_r.classList.add("dark")`) {
+		t.Fatalf("expected dark first-paint theme injection, got: %s", darkHTML)
+	}
+	if strings.Contains(darkHTML, "style.backgroundColor") {
+		t.Fatalf("must not emit inline style.backgroundColor (blocks Custom Themes): %s", darkHTML)
+	}
+	lightHTML := InjectStandaloneHTML("<html><head></head><body></body></html>", BootInjectionData{
+		ResolvedTheme: "light",
+	})
+	if !strings.Contains(lightHTML, `_r.setAttribute("data-theme","light")`) ||
+		!strings.Contains(lightHTML, `_r.style.colorScheme="light"`) ||
+		!strings.Contains(lightHTML, `_r.classList.add("light")`) {
+		t.Fatalf("expected light first-paint theme injection, got: %s", lightHTML)
+	}
+	if strings.Contains(lightHTML, "style.backgroundColor") {
+		t.Fatalf("must not emit inline style.backgroundColor: %s", lightHTML)
+	}
+
+	// 2. sidecarProxy eviction keeps tokens, cookies, and registered maps consistent while preserving active port.
+	sp := newSidecarProxy()
+	for p := 20000; p < 20000+maxSidecarTrackedPorts; p++ {
+		sp.tokens[p] = fmt.Sprintf("tok-%d", p)
+		sp.cookies[p] = fmt.Sprintf("sid=%d", p)
+		sp.registered[p] = true
+	}
+	sp.tokens[29999] = "tok-active"
+	sp.registerPort(29999)
+	if len(sp.tokens) != 1 || sp.tokens[29999] != "tok-active" || !sp.registered[29999] || len(sp.cookies) != 0 {
+		t.Fatalf("unexpected sidecarProxy post-eviction state: tokens=%v cookies=%v reg=%v", sp.tokens, sp.cookies, sp.registered)
+	}
+
+	// 3. Panic inside bridge dispatch is recovered into HTTP 500 JSON cleanly,
+	//    while http.ErrAbortHandler is re-panicked so net/http aborts the stream cleanly.
+	const btok = "panic-bridge-tok"
+	var panicVal any = "simulated bridge panic"
+	srv, err := New(Options{
+		Port:   45259,
+		WebDir: createTestWebDir(t),
+		Tokens: &config.SessionTokens{BridgeToken: btok, CSRFToken: "csrf-p"},
+		Bridge: &fakeBridge{
+			token: btok,
+			dispatchFn: func(string, []json.RawMessage, string) contracts.BridgeResult {
+				panic(panicVal)
+			},
+		},
+		Events: newFakeEventHub(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:45259/__paragrav_bridge/getTheme", strings.NewReader(`{"args":[]}`))
+	req.Header.Set("Origin", "http://127.0.0.1:45259")
+	req.Header.Set("X-Paragrav-Bridge-Token", btok)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "internal workbench error") {
+		t.Fatalf("expected 500 JSON from workbench panic recovery, got (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	panicVal = http.ErrAbortHandler
+	var rePanicked any
+	func() {
+		defer func() { rePanicked = recover() }()
+		req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:45259/__paragrav_bridge/getTheme", strings.NewReader(`{"args":[]}`))
+		req2.Header.Set("Origin", "http://127.0.0.1:45259")
+		req2.Header.Set("X-Paragrav-Bridge-Token", btok)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), req2)
+	}()
+	if rePanicked != http.ErrAbortHandler {
+		t.Fatalf("expected http.ErrAbortHandler to be re-panicked, got %v", rePanicked)
+	}
+}

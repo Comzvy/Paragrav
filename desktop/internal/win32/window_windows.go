@@ -45,6 +45,8 @@ const (
 	defaultMinWindowHeight       = config.MinWindowHeight
 	trayIconUID           uint32 = 1
 	topResizeStripDIP            = 4
+	maxPendingScripts            = 256
+	maxCrashReloadsPerMinute     = 3
 )
 
 // WindowBounds captures normal restored window geometry plus maximized state.
@@ -140,18 +142,22 @@ type Host struct {
 	activeNotifTag string
 	notifHistory   []contracts.NotificationRecord
 
+	crashMu      sync.Mutex
+	crashReloads []time.Time
+
 	closeOnce sync.Once
 	doneCh    chan struct{}
 }
 
 var (
-	classRegOnce sync.Once
-	classRegErr  error
-	wndProcCB    uintptr
-	hostsMu      sync.RWMutex
-	hostsByHWND  = make(map[uintptr]*Host)
-	creatingMu   sync.Mutex
-	creatingHost atomic.Pointer[Host]
+	classRegOnce      sync.Once
+	classRegErr       error
+	wndProcCB         uintptr
+	taskbarCreatedMsg uint32
+	hostsMu           sync.RWMutex
+	hostsByHWND       = make(map[uintptr]*Host)
+	creatingMu        sync.Mutex
+	creatingHost      atomic.Pointer[Host]
 )
 
 // NewHost constructs a native Windows 11 WebView2 Host configured with opts.
@@ -228,23 +234,30 @@ func ClampWindowRectToMonitor(x, y, w, h int, hasPos bool, minW, minH int) (int,
 		x = int(work.Left) + (workW-w)/2
 		y = int(work.Top) + (workH-h)/2
 	} else {
-		minVisibleX := int(work.Left) - w + 160
-		maxVisibleX := int(work.Right) - 160
-		if x < minVisibleX {
-			x = int(work.Left)
+		// Keep restored window fully inside the target monitor's work area so
+		// top-right window controls and bottom status bar are never pushed off-screen
+		// after unplugging a display or changing display scaling.
+		maxX := int(work.Right) - w
+		if maxX < int(work.Left) {
+			maxX = int(work.Left)
 		}
-		if x > maxVisibleX {
-			x = maxVisibleX
+		if x < int(work.Left) {
+			x = int(work.Left)
+		} else if x > maxX {
+			x = maxX
+		}
+		maxY := int(work.Bottom) - h
+		if maxY < int(work.Top) {
+			maxY = int(work.Top)
 		}
 		if y < int(work.Top) {
 			y = int(work.Top)
-		}
-		if y > int(work.Bottom)-80 {
-			y = int(work.Bottom) - 80
+		} else if y > maxY {
+			y = maxY
 		}
 	}
 
-	if x < int(work.Left) && !hasPos {
+	if x < int(work.Left) {
 		x = int(work.Left)
 	}
 	if y < int(work.Top) {
@@ -286,7 +299,9 @@ func (h *Host) Run() error {
 	defer close(h.doneCh)
 
 	EnablePerMonitorV2DPI()
-	_, _, _ = procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	if coHR, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded); coHR == 0 || coHR == 1 {
+		defer procCoUninitialize.Call()
+	}
 
 	hInstance, _, _ := procGetModuleHandleW.Call(0)
 	if err := ensureWindowClassRegistered(hInstance); err != nil {
@@ -318,6 +333,14 @@ func (h *Host) Run() error {
 	}()
 
 	dpi := getWindowDPI(0)
+	if h.opts.HasPos {
+		dpi = getMonitorDPIForRect(winRect{
+			Left:   int32(h.opts.X),
+			Top:    int32(h.opts.Y),
+			Right:  int32(h.opts.X + h.opts.Width),
+			Bottom: int32(h.opts.Y + h.opts.Height),
+		})
+	}
 	winW := scaleForDPI(h.opts.Width, dpi)
 	winH := scaleForDPI(h.opts.Height, dpi)
 	minW := scaleForDPI(h.opts.MinWidth, dpi)
@@ -411,26 +434,49 @@ func (h *Host) Run() error {
 
 	// Zero-latency postMessage handler for window drag and fast native window commands.
 	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[win32/webview2] recovered panic in MessageCallback: %v", rec)
+			}
+		}()
 		h.handleWebMessage(message)
 	}
 	chromium.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[win32/webview2] recovered panic in NavigationCompletedCallback: %v", rec)
+			}
+		}()
 		if h.opts.OnNavCompleted != nil {
 			go h.opts.OnNavCompleted(h)
 		}
 	}
-	chromium.ProcessFailedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2ProcessFailedEventArgs) {
-		log.Printf("[win32/webview2] browser process failed event received")
+	chromium.ProcessFailedCallback = func(sender *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[win32/webview2] recovered panic in ProcessFailedCallback: %v", rec)
+			}
+		}()
+		h.handleProcessFailedUI(sender, args)
 	}
-	chromium.AcceleratorKeyCallback = func(vk uint) bool {
-		return h.handleAcceleratorKeyUI(vk)
-	}
+	// Leave chromium.AcceleratorKeyCallback nil so go-webview2's AcceleratorKeyPressed
+	// returns immediately without executing its unconditional args.PutHandled(false) bug.
+	// Accelerators are handled directly via our COM ICoreWebView2AcceleratorKeyPressedEventHandler.
+	chromium.AcceleratorKeyCallback = nil
 
 	h.chromium = chromium
 	if ok := chromium.Embed(hwnd); !ok {
+		h.removeTrayIcon()
+		_, _, _ = procDestroyWindow.Call(hwnd)
 		return errors.New("win32: WebView2 Embed returned false")
 	}
 
+	h.uiMu.Lock()
 	h.chromiumReady.Store(true)
+	queuedScripts := h.pendingScripts
+	h.pendingScripts = nil
+	h.uiMu.Unlock()
+
 	// Paint WebView2's default background with the exact Paragrav surface color
 	// (#131314 dark / #FBF9F7 light) BEFORE sizing or showing to guarantee zero flash.
 	h.applyWebViewBackground(h.darkTheme.Load())
@@ -447,6 +493,7 @@ func (h *Host) Run() error {
 		func(rawURL string) {
 			_ = h.Navigate(rawURL)
 		},
+		h.handleAcceleratorKeyUI,
 	)
 	if guardErr != nil {
 		log.Printf("[win32/nav] attachNavigationGuards warning: %v", guardErr)
@@ -468,7 +515,7 @@ func (h *Host) Run() error {
 
 	_ = chromium.Show()
 	if !h.opts.NoActivate {
-		chromium.Focus()
+		h.safeFocusChromiumUI(hwnd)
 	}
 
 	// If Shutdown was requested while WebView2 was still initializing, close safely now.
@@ -477,7 +524,9 @@ func (h *Host) Run() error {
 	}
 
 	// Flush any scripts queued prior to WebView2 initialization.
-	h.flushPendingScripts()
+	for _, s := range queuedScripts {
+		chromium.Eval(s)
+	}
 
 	// Start live Windows registry theme watcher.
 	watchCtx, cancelWatch := context.WithCancel(context.Background())
@@ -533,9 +582,69 @@ func (h *Host) configureWebViewSettingsUI(chromium *edge.Chromium) {
 	_ = chromium.PutIsGeneralAutofillEnabled(false)
 	_ = chromium.PutIsPasswordAutosaveEnabled(false)
 
+	// Re-enable WebView2 native monitor scale detection (go-webview2 disables it by
+	// default in Controller3), so dragging between 100%/125%/150%/200% DPI monitors
+	// rescales WebView2 cleanly without blur or broken layout.
+	if ctrl := chromium.GetController(); ctrl != nil {
+		if ctrl3 := ctrl.GetICoreWebView2Controller3(); ctrl3 != nil {
+			_ = ctrl3.PutShouldDetectMonitorScaleChanges(true)
+			_, _, _ = ctrl3.Vtbl.Release.Call(uintptr(unsafe.Pointer(ctrl3)))
+		}
+	}
+
 	if z := h.GetZoomFactor(); z != 1.0 {
 		chromium.PutZoomFactor(z)
 	}
+}
+
+func (h *Host) handleProcessFailedUI(sender *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) {
+	if h.closing.Load() || h.closed.Load() {
+		return
+	}
+	var kind edge.COREWEBVIEW2_PROCESS_FAILED_KIND = edge.COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED
+	if args != nil {
+		if k, err := args.GetProcessFailedKind(); err == nil {
+			kind = k
+		}
+	}
+	log.Printf("[win32/webview2] process failed event received (kind=%d)", kind)
+
+	// Auto-reload on recoverable renderer crashes (rate-limited to avoid reload loops).
+	if kind == edge.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
+		kind == edge.COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED {
+		now := time.Now()
+		h.crashMu.Lock()
+		cutoff := now.Add(-60 * time.Second)
+		kept := h.crashReloads[:0]
+		for _, ts := range h.crashReloads {
+			if ts.After(cutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		allowReload := len(kept) < maxCrashReloadsPerMinute
+		if allowReload {
+			kept = append(kept, now)
+		}
+		h.crashReloads = kept
+		h.crashMu.Unlock()
+
+		if allowReload && sender != nil {
+			log.Printf("[win32/webview2] reloading WebView2 after recoverable renderer crash")
+			reloadWebView(sender)
+		}
+	}
+}
+
+func (h *Host) safeFocusChromiumUI(hwnd uintptr) {
+	if hwnd == 0 || !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
+		return
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	visible, _, _ := procIsWindowVisible.Call(hwnd)
+	if iconic != 0 || visible == 0 {
+		return
+	}
+	h.chromium.Focus()
 }
 
 // HWND returns the native window handle (0 before Run creates the window or after destroy).
@@ -647,9 +756,7 @@ func (h *Host) Focus() error {
 		return ErrHostClosed
 	}
 	if !h.postUI(func() {
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Focus()
-		}
+		h.safeFocusChromiumUI(h.hwnd.Load())
 	}) {
 		return ErrHostClosed
 	}
@@ -971,12 +1078,18 @@ func (h *Host) EvalJS(script string) error {
 	if strings.TrimSpace(script) == "" {
 		return nil
 	}
+	h.uiMu.Lock()
 	if !h.chromiumReady.Load() {
-		h.uiMu.Lock()
-		h.pendingScripts = append(h.pendingScripts, script)
+		if len(h.pendingScripts) >= maxPendingScripts {
+			copy(h.pendingScripts, h.pendingScripts[1:])
+			h.pendingScripts[len(h.pendingScripts)-1] = script
+		} else {
+			h.pendingScripts = append(h.pendingScripts, script)
+		}
 		h.uiMu.Unlock()
 		return nil
 	}
+	h.uiMu.Unlock()
 	if !h.postUI(func() {
 		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
 			h.chromium.Eval(script)
@@ -1031,20 +1144,22 @@ func (h *Host) handleWebMessage(raw string) {
 	}
 }
 
-func (h *Host) handleAcceleratorKeyUI(vk uint) bool {
+func (h *Host) handleAcceleratorKeyUI(vk uint, repeat bool) bool {
 	ctrl := isKeyDown(vkControl)
 	shift := isKeyDown(vkShift)
 	alt := isKeyDown(vkMenu)
 
 	// F11 -> Borderless fullscreen toggle.
 	if vk == vkF11 && !ctrl && !alt {
-		h.setFullscreenUI(!h.fullscreen.Load())
+		if !repeat {
+			h.setFullscreenUI(!h.fullscreen.Load())
+		}
 		return true
 	}
 
 	// F12 or Ctrl+Shift+I -> Open WebView2 DevTools.
 	if (vk == vkF12 && !ctrl && !alt) || (ctrl && shift && !alt && vk == vkI) {
-		if h.chromium != nil {
+		if !repeat && h.chromium != nil {
 			h.chromium.OpenDevToolsWindow()
 		}
 		return true
@@ -1066,37 +1181,51 @@ func (h *Host) handleAcceleratorKeyUI(vk uint) bool {
 			return true
 		case vk0, vkNumpad0:
 			if !shift {
-				h.SetZoomFactor(1.0)
+				if !repeat {
+					h.SetZoomFactor(1.0)
+				}
 				return true
 			}
 		case vkN:
 			if !shift {
-				h.dispatchShortcut("new-conversation")
+				if !repeat {
+					h.dispatchShortcut("new-conversation")
+				}
 				return true
 			}
 		case vkK:
 			if !shift {
-				h.dispatchShortcut("search")
+				if !repeat {
+					h.dispatchShortcut("search")
+				}
 				return true
 			}
 		case vkOEMComma:
 			if !shift {
-				h.dispatchShortcut("settings")
+				if !repeat {
+					h.dispatchShortcut("settings")
+				}
 				return true
 			}
 		case vkB:
 			if !shift {
-				h.dispatchShortcut("toggle-sidebar")
+				if !repeat {
+					h.dispatchShortcut("toggle-sidebar")
+				}
 				return true
 			}
 		case vkOEM5: // Ctrl+\
 			if !shift {
-				h.dispatchShortcut("toggle-right-panel")
+				if !repeat {
+					h.dispatchShortcut("toggle-right-panel")
+				}
 				return true
 			}
 		case vkOEM2: // Ctrl+/
 			if !shift {
-				h.dispatchShortcut("shortcuts-help")
+				if !repeat {
+					h.dispatchShortcut("shortcuts-help")
+				}
 				return true
 			}
 		}
@@ -1224,9 +1353,7 @@ func (h *Host) showAndFocusUI(hwnd uintptr) {
 		}
 	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
-	if h.chromiumReady.Load() && h.chromium != nil {
-		h.chromium.Focus()
-	}
+	h.safeFocusChromiumUI(hwnd)
 }
 
 func (h *Host) applyWebViewBackground(dark bool) {
@@ -1235,20 +1362,6 @@ func (h *Host) applyWebViewBackground(dark bool) {
 	}
 	r, g, b := themeBackgroundRGB(dark)
 	h.chromium.SetBackgroundColour(r, g, b, 255)
-}
-
-func (h *Host) flushPendingScripts() {
-	h.uiMu.Lock()
-	scripts := h.pendingScripts
-	h.pendingScripts = nil
-	h.uiMu.Unlock()
-
-	if h.chromium == nil || !h.chromiumReady.Load() {
-		return
-	}
-	for _, s := range scripts {
-		h.chromium.Eval(s)
-	}
 }
 
 func (h *Host) postUI(fn func()) bool {
@@ -1282,7 +1395,14 @@ func (h *Host) drainUIQueue() {
 	h.uiMu.Unlock()
 
 	for _, fn := range tasks {
-		fn()
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("[win32/ui] recovered panic in queued UI task: %v", rec)
+				}
+			}()
+			fn()
+		}()
 	}
 }
 
@@ -1421,6 +1541,10 @@ func (h *Host) closeWebViewController() {
 	if h.chromium == nil {
 		return
 	}
+	if h.navGuards != nil {
+		h.navGuards.detach(h.chromium)
+		h.navGuards = nil
+	}
 	h.chromium.ShuttingDown()
 	h.chromiumReady.Store(false)
 	if ctrl := h.chromium.GetController(); ctrl != nil {
@@ -1439,11 +1563,55 @@ func (h *Host) reportCurrentBounds(hwnd uintptr) {
 	dpi := getWindowDPI(hwnd)
 	zoomed, _, _ := procIsZoomed.Call(hwnd)
 	isMax := zoomed != 0
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	isMin := iconic != 0
 
+	// When restored and visible, GetWindowRect returns true screen coordinates directly
+	// (avoiding GetWindowPlacement workspace-coordinate drift when taskbar is top/left).
+	if !isMax && !isMin && !h.fullscreen.Load() {
+		var rc winRect
+		if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); r != 0 {
+			physW := int(rc.Right - rc.Left)
+			physH := int(rc.Bottom - rc.Top)
+			logicalW := unscaleForDPI(physW, dpi)
+			logicalH := unscaleForDPI(physH, dpi)
+			if logicalW > 0 && logicalH > 0 {
+				if h.opts.OnGeometryChange != nil {
+					h.opts.OnGeometryChange(WindowBounds{
+						X:         int(rc.Left),
+						Y:         int(rc.Top),
+						Width:     logicalW,
+						Height:    logicalH,
+						HasPos:    true,
+						Maximized: false,
+					})
+				}
+				if h.opts.OnBoundsChange != nil {
+					h.opts.OnBoundsChange(physW, physH, false)
+				}
+				return
+			}
+		}
+	}
+
+	// When maximized, minimized, or fullscreen, read the restored rect from
+	// GetWindowPlacement and translate workspace coords -> screen coords using
+	// the monitor's work-area offset.
 	var wp windowPlacement
 	wp.Length = uint32(unsafe.Sizeof(wp))
 	if r, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); r != 0 {
 		rc := wp.RcNormalPosition
+		offsetX, offsetY := int32(0), int32(0)
+		if hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest); hMon != 0 {
+			var mi monitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			if mr, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); mr != 0 {
+				offsetX = mi.RcWork.Left - mi.RcMonitor.Left
+				offsetY = mi.RcWork.Top - mi.RcMonitor.Top
+			}
+		}
+		screenX := int(rc.Left + offsetX)
+		screenY := int(rc.Top + offsetY)
 		physW := int(rc.Right - rc.Left)
 		physH := int(rc.Bottom - rc.Top)
 		logicalW := unscaleForDPI(physW, dpi)
@@ -1451,8 +1619,8 @@ func (h *Host) reportCurrentBounds(hwnd uintptr) {
 		if logicalW > 0 && logicalH > 0 {
 			if h.opts.OnGeometryChange != nil {
 				h.opts.OnGeometryChange(WindowBounds{
-					X:         int(rc.Left),
-					Y:         int(rc.Top),
+					X:         screenX,
+					Y:         screenY,
 					Width:     logicalW,
 					Height:    logicalH,
 					HasPos:    true,
@@ -1465,23 +1633,16 @@ func (h *Host) reportCurrentBounds(hwnd uintptr) {
 			return
 		}
 	}
-
-	// Fallback if GetWindowPlacement fails.
-	iconic, _, _ := procIsIconic.Call(hwnd)
-	if iconic != 0 {
-		return
-	}
-	var rc winRect
-	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); r != 0 {
-		w := int(rc.Right - rc.Left)
-		ht := int(rc.Bottom - rc.Top)
-		if w > 0 && ht > 0 && h.opts.OnBoundsChange != nil {
-			h.opts.OnBoundsChange(w, ht, isMax)
-		}
-	}
 }
 
 func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if taskbarCreatedMsg != 0 && msg == taskbarCreatedMsg {
+		// Explorer restarted; re-add the persistent tray icon so it doesn't vanish.
+		h.trayAdded.Store(false)
+		h.ensureTrayIconUI()
+		return 0
+	}
+
 	switch msg {
 	case wmInvokeUI:
 		h.drainUIQueue()
@@ -1571,6 +1732,9 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		}
 
 	case wmSize:
+		if wParam == sizeMinimized {
+			return 0
+		}
 		if wParam == sizeMaximized || wParam == sizeRestored {
 			nowMax := wParam == sizeMaximized
 			if prev := h.maximized.Swap(nowMax); prev != nowMax {
@@ -1636,9 +1800,7 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		h.foreground.Store(active)
 
 	case wmSetFocus:
-		if h.chromiumReady.Load() && h.chromium != nil && !h.closing.Load() {
-			h.chromium.Focus()
-		}
+		h.safeFocusChromiumUI(hwnd)
 
 	case wmClose:
 		// If MinimizeToTray is enabled and this isn't an explicit Quit/Shutdown, hide to tray cleanly.
@@ -1680,7 +1842,7 @@ func ensureWindowClassRegistered(hInstance uintptr) error {
 		cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 		wc := wndClassExW{
 			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-			Style:         csHRedraw | csVRedraw,
+			Style:         0, // Omit CS_HREDRAW|CS_VREDRAW to avoid WebView2 resize flicker/tearing.
 			LpfnWndProc:   wndProcCB,
 			HInstance:     hInstance,
 			HCursor:       cursor,
@@ -1689,6 +1851,11 @@ func ensureWindowClassRegistered(hInstance uintptr) error {
 		atom, _, regErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 		if atom == 0 {
 			classRegErr = fmt.Errorf("win32: RegisterClassExW failed: %w", regErr)
+		}
+		if tcName, tcErr := windows.UTF16PtrFromString("TaskbarCreated"); tcErr == nil {
+			if msgID, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tcName))); msgID != 0 {
+				taskbarCreatedMsg = uint32(msgID)
+			}
 		}
 	})
 	return classRegErr
@@ -1729,10 +1896,16 @@ func activeRegisteredHWND() uintptr {
 	return 0
 }
 
-func globalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+func globalWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) (ret uintptr) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/wndproc] recovered panic on msg 0x%x: %v", msg, rec)
+			ret, _, _ = procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+		}
+	}()
 	if h := lookupHostHWND(hwnd); h != nil {
 		return h.handleWndProc(hwnd, msg, wParam, lParam)
 	}
-	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	ret, _, _ = procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
 }

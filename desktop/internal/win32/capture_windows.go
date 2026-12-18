@@ -126,11 +126,11 @@ func CaptureWindowPNG(hwnd uintptr, outPath string) error {
 		return fmt.Errorf("win32: mkdir %q: %w", dir, err)
 	}
 
-	tmpPath := outPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := os.CreateTemp(dir, ".paragrav-capture-*.tmp")
 	if err != nil {
 		return fmt.Errorf("win32: create temp png: %w", err)
 	}
+	tmpPath := f.Name()
 	encErr := png.Encode(f, img)
 	closeErr := f.Close()
 	if encErr != nil {

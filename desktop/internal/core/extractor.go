@@ -121,6 +121,9 @@ func validate7zStartHeader(hdr []byte, offset, fileSize int64) (int64, bool) {
 	if len(hdr) < sevenZipStartHeaderSize || !bytes.Equal(hdr[:6], sevenZipSignature) {
 		return 0, false
 	}
+	if offset < 0 || fileSize <= offset || fileSize-offset < sevenZipStartHeaderSize {
+		return 0, false
+	}
 	expectedCRC := binary.LittleEndian.Uint32(hdr[8:12])
 	actualCRC := crc32.ChecksumIEEE(hdr[12:32])
 	if expectedCRC != actualCRC {
@@ -128,13 +131,11 @@ func validate7zStartHeader(hdr []byte, offset, fileSize int64) (int64, bool) {
 	}
 	nextHeaderOffset := binary.LittleEndian.Uint64(hdr[12:20])
 	nextHeaderSize := binary.LittleEndian.Uint64(hdr[20:28])
-	if nextHeaderSize == 0 || nextHeaderOffset > uint64(fileSize) || nextHeaderSize > uint64(fileSize) {
+	availAfterHeader := uint64(fileSize-offset) - uint64(sevenZipStartHeaderSize)
+	if nextHeaderSize == 0 || nextHeaderOffset > availAfterHeader || nextHeaderSize > availAfterHeader-nextHeaderOffset {
 		return 0, false
 	}
 	totalSize := uint64(sevenZipStartHeaderSize) + nextHeaderOffset + nextHeaderSize
-	if totalSize > uint64(fileSize-offset) {
-		return 0, false
-	}
 	return int64(totalSize), true
 }
 

@@ -4,6 +4,7 @@ package localai
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 const (
 	displayClassRegPath = `SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`
 	nvidiaSMITimeout    = 4 * time.Second // NVIDIA Optimus laptop dGPUs waking from D3cold can take ~1.7-2.5s
-	nvidiaSMICacheTTL   = 5 * time.Second
+	nvidiaSMICacheTTL   = 30 * time.Second
 )
 
 var (
@@ -28,11 +29,13 @@ var (
 	smiLastQuery time.Time
 	smiCached    NvidiaSMISnapshot
 	smiHasSnap   bool
+	smiInFlight  chan struct{}
 )
 
 // DetectGPU inspects Windows display adapter registry entries, System32 GPU
 // runtime DLLs (nvcuda.dll, vulkan-1.dll, OpenCL.dll), and live NVIDIA VRAM
-// telemetry via `nvidia-smi` (cached briefly for 2s to avoid polling overhead).
+// telemetry via `nvidia-smi` (cached 30s with singleflight + stale-while-revalidate
+// so Optimus laptops never stutter on UI state polls).
 func DetectGPU() GPUInfo {
 	gpuRegOnce.Do(func() {
 		gpuRegCached = detectWindowsRegistryGPU()
@@ -50,14 +53,48 @@ func DetectGPU() GPUInfo {
 
 func queryNvidiaSMICached() (NvidiaSMISnapshot, bool) {
 	smiMu.Lock()
-	if !smiLastQuery.IsZero() && time.Since(smiLastQuery) < nvidiaSMICacheTTL {
+	hasCompletedOnce := !smiLastQuery.IsZero()
+	fresh := hasCompletedOnce && time.Since(smiLastQuery) < nvidiaSMICacheTTL
+	if fresh {
 		snap, ok := smiCached, smiHasSnap
 		smiMu.Unlock()
 		return snap, ok
 	}
+
+	// After the first query completes, serve the cached snapshot immediately and
+	// refresh asynchronously so Optimus D3cold wakes never stall UI calls.
+	if hasCompletedOnce {
+		snap, ok := smiCached, smiHasSnap
+		if smiInFlight == nil {
+			done := make(chan struct{})
+			smiInFlight = done
+			prevSnap, prevOK := smiCached, smiHasSnap
+			go refreshNvidiaSMIAsync(done, prevSnap, prevOK)
+		}
+		smiMu.Unlock()
+		return snap, ok
+	}
+
+	// Cold start: coalesce concurrent callers via singleflight so only one
+	// nvidia-smi.exe process is spawned.
+	if smiInFlight != nil {
+		waitCh := smiInFlight
+		smiMu.Unlock()
+		<-waitCh
+		smiMu.Lock()
+		snap, ok := smiCached, smiHasSnap
+		smiMu.Unlock()
+		return snap, ok
+	}
+	done := make(chan struct{})
+	smiInFlight = done
 	prevSnap, prevOK := smiCached, smiHasSnap
 	smiMu.Unlock()
 
+	return refreshNvidiaSMIAsync(done, prevSnap, prevOK)
+}
+
+func refreshNvidiaSMIAsync(done chan struct{}, prevSnap NvidiaSMISnapshot, prevOK bool) (NvidiaSMISnapshot, bool) {
 	snap, ok := runNvidiaSMI()
 
 	smiMu.Lock()
@@ -70,6 +107,10 @@ func queryNvidiaSMICached() (NvidiaSMISnapshot, bool) {
 		snap = prevSnap
 		ok = true
 	}
+	if smiInFlight == done {
+		smiInFlight = nil
+	}
+	close(done)
 	smiMu.Unlock()
 	return snap, ok
 }
@@ -135,6 +176,13 @@ func detectWindowsRegistryGPU() GPUInfo {
 				vramBytes = qw
 			} else if dw, _, dErr := sk.GetIntegerValue("HardwareInformation.MemorySize"); dErr == nil && dw > 0 {
 				vramBytes = dw
+			} else if bin, _, bErr := sk.GetBinaryValue("HardwareInformation.MemorySize"); bErr == nil {
+				switch {
+				case len(bin) >= 8:
+					vramBytes = binary.LittleEndian.Uint64(bin[:8])
+				case len(bin) >= 4:
+					vramBytes = uint64(binary.LittleEndian.Uint32(bin[:4]))
+				}
 			}
 			_ = sk.Close()
 

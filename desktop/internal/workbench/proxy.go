@@ -202,9 +202,13 @@ func (s *Server) handleWebSocketTunnel(w http.ResponseWriter, r *http.Request) {
 		err          error
 	)
 	if strings.EqualFold(target.Scheme, "https") {
-		upstreamConn, err = tls.DialWithDialer(dialer, "tcp", dialAddr, &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // Verified loopback-only target.
-		})
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config: &tls.Config{
+				InsecureSkipVerify: true, //nolint:gosec // Verified loopback-only target.
+			},
+		}
+		upstreamConn, err = tlsDialer.DialContext(r.Context(), "tcp", dialAddr)
 	} else {
 		upstreamConn, err = dialer.DialContext(r.Context(), "tcp", dialAddr)
 	}
@@ -268,6 +272,7 @@ func (s *Server) handleWebSocketTunnel(w http.ResponseWriter, r *http.Request) {
 	// Rewrite Origin to upstream loopback origin so Core accepts the upgrade.
 	upReq.Header.Set("Origin", target.Scheme+"://"+target.Host)
 
+	_ = upstreamConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := upReq.Write(upstreamConn); err != nil {
 		_ = upstreamConn.Close()
 		writeJSON(w, http.StatusBadGateway, map[string]any{
@@ -312,6 +317,8 @@ func (s *Server) handleWebSocketTunnel(w http.ResponseWriter, r *http.Request) {
 		_ = upstreamConn.Close()
 		return
 	}
+	_ = upstreamConn.SetDeadline(time.Time{})
+	_ = clientConn.SetDeadline(time.Time{})
 
 	// Write raw HTTP/1.1 101 Switching Protocols response back to WebView2/client.
 	var respBuf bytes.Buffer
@@ -348,12 +355,18 @@ func (s *Server) handleWebSocketTunnel(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(upstreamConn, clientConn)
 		closeWrite(upstreamConn)
 	}()
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(clientConn, upstreamConn)
 		closeWrite(clientConn)
 	}()
@@ -647,8 +660,8 @@ func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hasPresentedToken {
-		if len(s.sidecarProxy.tokens) >= maxSidecarTrackedPorts && s.sidecarProxy.tokens[port] == "" {
-			s.sidecarProxy.tokens = make(map[int]string)
+		if s.sidecarProxy.tokens[port] == "" {
+			s.sidecarProxy.pruneIfFullLocked(port)
 		}
 		s.sidecarProxy.tokens[port] = urlTok
 	}
@@ -937,6 +950,7 @@ func (s *Server) handleSidecarWebSocketTunnel(w http.ResponseWriter, r *http.Req
 		upReq.Header.Set("Cookie", cookie)
 	}
 
+	_ = upstreamConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := upReq.Write(upstreamConn); err != nil {
 		_ = upstreamConn.Close()
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "Sidecar WS write failed: " + err.Error()})
@@ -969,6 +983,8 @@ func (s *Server) handleSidecarWebSocketTunnel(w http.ResponseWriter, r *http.Req
 		_ = upstreamConn.Close()
 		return
 	}
+	_ = upstreamConn.SetDeadline(time.Time{})
+	_ = clientConn.SetDeadline(time.Time{})
 
 	var respBuf bytes.Buffer
 	respBuf.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
@@ -1003,12 +1019,18 @@ func (s *Server) handleSidecarWebSocketTunnel(w http.ResponseWriter, r *http.Req
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(upstreamConn, clientConn)
 		closeWrite(upstreamConn)
 	}()
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(clientConn, upstreamConn)
 		closeWrite(clientConn)
 	}()
@@ -1027,11 +1049,34 @@ func (s *Server) handleSidecarWebSocketTunnel(w http.ResponseWriter, r *http.Req
 	}
 }
 
+func (p *sidecarProxy) pruneIfFullLocked(keepPort int) {
+	if len(p.tokens) < maxSidecarTrackedPorts &&
+		len(p.cookies) < maxSidecarTrackedPorts &&
+		len(p.registered) < maxSidecarTrackedPorts {
+		return
+	}
+	keepTok, hasTok := p.tokens[keepPort]
+	keepCookie, hasCookie := p.cookies[keepPort]
+	keepReg := p.registered[keepPort]
+	p.tokens = make(map[int]string)
+	p.cookies = make(map[int]string)
+	p.registered = make(map[int]bool)
+	if hasTok {
+		p.tokens[keepPort] = keepTok
+	}
+	if hasCookie {
+		p.cookies[keepPort] = keepCookie
+	}
+	if keepReg {
+		p.registered[keepPort] = true
+	}
+}
+
 func (p *sidecarProxy) registerPort(port int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.registered) >= maxSidecarTrackedPorts && !p.registered[port] {
-		p.registered = make(map[int]bool)
+	if !p.registered[port] {
+		p.pruneIfFullLocked(port)
 	}
 	p.registered[port] = true
 }
@@ -1052,8 +1097,8 @@ func (p *sidecarProxy) captureCookies(port int, setCookies []string) bool {
 		}
 	}
 	if current != "" {
-		if len(p.cookies) >= maxSidecarTrackedPorts && p.cookies[port] == "" {
-			p.cookies = make(map[int]string)
+		if p.cookies[port] == "" {
+			p.pruneIfFullLocked(port)
 		}
 		p.cookies[port] = current
 	}

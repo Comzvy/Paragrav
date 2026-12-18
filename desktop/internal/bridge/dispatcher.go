@@ -117,6 +117,8 @@ type Dispatcher struct {
 	byokHealth     *byok.AiProfileHealth
 	cloudCodeEpoch atomic.Int64
 	coreConfigMu   sync.Mutex
+	coreRestartMu  sync.Mutex
+	loopbackClient *http.Client
 
 	// In-memory mirrored preferences & notification tracking.
 	stateMu               sync.RWMutex
@@ -179,7 +181,17 @@ func NewDispatcher(opts Options) *Dispatcher {
 		onUIError:           opts.OnUIError,
 		onOpenBrowser:       opts.OnOpenBrowser,
 		onNotification:      opts.OnNotification,
-		byokHealth:          byok.NewAiProfileHealth(),
+		byokHealth: byok.NewAiProfileHealth(),
+		loopbackClient: &http.Client{
+			Timeout: 3 * time.Second,
+			Transport: &http.Transport{
+				Proxy:               nil,
+				MaxIdleConns:        8,
+				IdleConnTimeout:     30 * time.Second,
+				DisableKeepAlives:   false,
+				TLSHandshakeTimeout: 3 * time.Second,
+			},
+		},
 		themeMode:           config.NormalizeThemeMode(initPrefs.Theme),
 		keepScreenOn:        initPrefs.KeepScreenOn,
 		desktopMode:         initPrefs.DesktopMode,
@@ -646,8 +658,7 @@ func (d *Dispatcher) handleOpenLocalFile(_ context.Context, args []json.RawMessa
 	if !ok {
 		return okBool(false)
 	}
-	info, err := os.Stat(cleanPath)
-	if err != nil || info.IsDir() {
+	if _, err := os.Stat(cleanPath); err != nil {
 		return okBool(false)
 	}
 	if d.isSensitiveInternalPath(cleanPath) {
@@ -774,21 +785,26 @@ func (d *Dispatcher) handleOnVisualThemeChanged(_ context.Context, args []json.R
 		return okVoid()
 	}
 	dark := low == config.ThemeModeDark
-	sysDark := d.GetSystemTheme() == config.ThemeModeDark
-	reconciled := config.ThemeModeLight
-	if dark == sysDark {
-		reconciled = config.ThemeModeSystem
-	} else if dark {
-		reconciled = config.ThemeModeDark
-	}
-	if reconciled != d.GetThemeMode() {
-		d.stateMu.Lock()
-		d.themeMode = reconciled
-		d.stateMu.Unlock()
-		if d.prefs != nil {
-			_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
-				p.Theme = reconciled
-			})
+	// Only reconcile persisted themeMode when the painted visual theme actually
+	// diverges from the current resolved mode — preserves explicit "dark"/"light"
+	// user pins when the OS happens to match.
+	if d.GetResolvedTheme() != low {
+		sysDark := d.GetSystemTheme() == config.ThemeModeDark
+		reconciled := config.ThemeModeLight
+		if dark == sysDark {
+			reconciled = config.ThemeModeSystem
+		} else if dark {
+			reconciled = config.ThemeModeDark
+		}
+		if reconciled != d.GetThemeMode() {
+			d.stateMu.Lock()
+			d.themeMode = reconciled
+			d.stateMu.Unlock()
+			if d.prefs != nil {
+				_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+					p.Theme = reconciled
+				})
+			}
 		}
 	}
 	if d.host != nil {
@@ -899,7 +915,13 @@ func (d *Dispatcher) invalidateCoreCloudCodeCache(wantProxy bool) bool {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set("X-Codeium-Csrf-Token", csrf)
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := d.loopbackClient
+	if client == nil {
+		client = &http.Client{
+			Timeout:   3 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
@@ -2428,6 +2450,9 @@ func (d *Dispatcher) runAsync(fn func()) {
 	d.bgWG.Add(1)
 	go func() {
 		defer d.bgWG.Done()
+		defer func() {
+			_ = recover()
+		}()
 		fn()
 	}()
 }
@@ -2436,6 +2461,8 @@ func (d *Dispatcher) restartCoreAndReloadSync() {
 	if d.core == nil {
 		return
 	}
+	d.coreRestartMu.Lock()
+	defer d.coreRestartMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := d.core.Restart(ctx); err == nil && d.core.IsReady() && d.host != nil {
@@ -2455,7 +2482,10 @@ func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
 		return false
 	}
 	cleanTarget := filepath.Clean(absPath)
-	sensitiveFiles := []string{
+	if resolved, err := filepath.EvalSymlinks(cleanTarget); err == nil && resolved != "" {
+		cleanTarget = filepath.Clean(resolved)
+	}
+	sensitivePaths := []string{
 		d.paths.GatewayTokenFile,
 		d.paths.BYOKConfigFile,
 		d.paths.GoogleAccountsFile,
@@ -2465,12 +2495,18 @@ func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
 		d.paths.MCPConfigFile,
 		d.paths.PrefsFile,
 		d.paths.LocalLLMConfigFile,
+		d.paths.GeminiConfigDir,
+		d.paths.LogsDir,
+		filepath.Dir(d.paths.OAuthUnifiedTokenFile),
 	}
-	for _, sf := range sensitiveFiles {
+	for _, sf := range sensitivePaths {
 		if sf == "" {
 			continue
 		}
 		cleanSF := filepath.Clean(sf)
+		if resolved, err := filepath.EvalSymlinks(cleanSF); err == nil && resolved != "" {
+			cleanSF = filepath.Clean(resolved)
+		}
 		if runtime.GOOS == "windows" {
 			if strings.EqualFold(cleanTarget, cleanSF) {
 				return true
@@ -2579,6 +2615,12 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+var windowsReservedDeviceNames = map[string]struct{}{
+	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
+}
+
 func sanitizeDownloadFilename(raw string) string {
 	name := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
 	if idx := strings.LastIndexByte(name, '/'); idx >= 0 {
@@ -2598,9 +2640,14 @@ func sanitizeDownloadFilename(raw string) string {
 			sb.WriteRune(r)
 		}
 	}
-	cleaned := strings.TrimSpace(sb.String())
+	cleaned := strings.Trim(strings.TrimSpace(sb.String()), " .")
 	if cleaned == "" || cleaned == "." || cleaned == ".." {
 		return ""
+	}
+	ext := filepath.Ext(cleaned)
+	stem := strings.TrimSuffix(cleaned, ext)
+	if _, reserved := windowsReservedDeviceNames[strings.ToUpper(strings.TrimSpace(stem))]; reserved {
+		cleaned = "_" + cleaned
 	}
 	return cleaned
 }

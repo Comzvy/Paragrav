@@ -591,6 +591,21 @@ func bindLoopbackCandidates(preferred int) (net.Listener, int, error) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			if s.logs != nil {
+				s.logs.Append("gateway", "ERROR", fmt.Sprintf("recovered panic in HTTP handler %s %s: %v", r.Method, r.URL.Path, rec))
+			}
+			writeGatewayJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "internal gateway error",
+			})
+		}
+	}()
+
 	// 1. Block ANY non-empty Origin header with HTTP 403 JSON (CSRF defense).
 	if HasNonEmptyOriginHeader(r.Header) {
 		writeGatewayJSON(w, http.StatusForbidden, map[string]any{
@@ -637,6 +652,13 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 6. Direct mount of agy/pkg/byok.HybridProxyServer on /cloudcode/*.
 	if cleanPath == "/cloudcode" || strings.HasPrefix(cleanPath, "/cloudcode/") {
+		if s.hybridProxy == nil {
+			writeGatewayJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"ok":    false,
+				"error": "hybrid proxy unavailable",
+			})
+			return
+		}
 		s.hybridProxy.ServeHTTP(w, r)
 		return
 	}

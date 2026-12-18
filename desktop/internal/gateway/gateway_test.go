@@ -1495,3 +1495,68 @@ func TestLocalAIAutoStartCatalogFloorAndOverflowRetry(t *testing.T) {
 		t.Fatalf("expected 503 on EnsureRunning failure, got (%d): %s", failResp.StatusCode, string(failBody))
 	}
 }
+
+type panickingWin32Host struct {
+	mockWin32Host
+	panicVal any
+}
+
+func (p *panickingWin32Host) ReadClipboard() (string, error) {
+	if p.panicVal != nil {
+		panic(p.panicVal)
+	}
+	panic("simulated win32 clipboard panic")
+}
+
+func TestGatewayPanicRecoveryNilHybridGuardAndExecTimeout(t *testing.T) {
+	// 1. Panic inside a gateway command handler is recovered into HTTP 500 JSON,
+	//    while http.ErrAbortHandler is re-panicked cleanly for net/http.
+	host := &panickingWin32Host{panicVal: "simulated win32 clipboard panic"}
+	srv, _ := newTestGateway(t, func(opts *Options) {
+		opts.Win32 = host
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/gateway", strings.NewReader(`{"command":"clipboard","payload":{"action":"get"}}`))
+	req.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	req.Header.Set("Content-Type", "application/json")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "internal gateway error") {
+		t.Fatalf("expected 500 JSON from panic recovery, got (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	host.panicVal = http.ErrAbortHandler
+	var rePanicked any
+	func() {
+		defer func() { rePanicked = recover() }()
+		reqAbort := httptest.NewRequest(http.MethodPost, "/gateway", strings.NewReader(`{"command":"clipboard","payload":{"action":"get"}}`))
+		reqAbort.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+		reqAbort.Header.Set("Content-Type", "application/json")
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), reqAbort)
+	}()
+	if rePanicked != http.ErrAbortHandler {
+		t.Fatalf("expected http.ErrAbortHandler to be re-panicked, got %v", rePanicked)
+	}
+
+	// 2. Nil hybridProxy on /cloudcode/* returns 503 JSON instead of panicking.
+	srv.hybridProxy = nil
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/cloudcode/v1internal:generateContent", strings.NewReader(`{}`))
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when hybridProxy is nil, got (%d): %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. ExecCommand with short timeout terminates process cleanly under Kill-On-Close Job Object.
+	cmdStr := "Start-Sleep -Seconds 15"
+	if runtime.GOOS != "windows" {
+		cmdStr = "sleep 15"
+	}
+	res := srv.ExecCommand(context.Background(), contracts.ExecRequest{
+		Cmd:       cmdStr,
+		Source:    "test",
+		TimeoutMs: 1000,
+	})
+	if res.Status != "TIMEOUT" {
+		t.Fatalf("expected TIMEOUT status, got %+v", res)
+	}
+}

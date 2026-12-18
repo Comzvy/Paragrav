@@ -1157,7 +1157,13 @@
         applyThemeClass();
       }
 
-      window.__agOnSystemThemeChanged = function () { applyThemeClass(); };
+      var prevThemeCb = window.__agOnSystemThemeChanged;
+      window.__agOnSystemThemeChanged = function () {
+        if (typeof prevThemeCb === 'function') {
+          try { prevThemeCb.apply(this, arguments); } catch (_) {}
+        }
+        applyThemeClass();
+      };
 
       document.getElementById('btn-quick-theme').addEventListener('click', function () {
         var order = ['system', 'light', 'dark'];
@@ -1773,12 +1779,37 @@
               var reader = resp.body.getReader();
               var decoder = new TextDecoder('utf-8');
               var buf = '';
+              var streamRaf = 0;
+              function flushStreamBubble() {
+                streamRaf = 0;
+                if (getActiveThread() !== th) return;
+                var nearBottom = (chatMessagesEl.scrollHeight - chatMessagesEl.scrollTop - chatMessagesEl.clientHeight) < 80;
+                var msgEls = chatMessagesEl.querySelectorAll('.msg.assistant .md-body');
+                var activeBody = msgEls.length ? msgEls[msgEls.length - 1] : null;
+                if (activeBody) {
+                  renderMarkdownInto(activeBody, assistantMsg.content || '');
+                  if (nearBottom) {
+                    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+                  }
+                } else {
+                  renderChat();
+                }
+              }
+              function scheduleStreamRender() {
+                if (streamRaf) return;
+                if (typeof window.requestAnimationFrame === 'function') {
+                  streamRaf = window.requestAnimationFrame(flushStreamBubble);
+                } else {
+                  flushStreamBubble();
+                }
+              }
               function readChunk() {
                 return reader.read().then(function (step) {
                   if (step.done) return;
                   buf += decoder.decode(step.value, { stream: true });
                   var lines = buf.split('\n');
                   buf = lines.pop() || '';
+                  var gotDelta = false;
                   for (var i = 0; i < lines.length; i++) {
                     var ln = lines[i].trim();
                     if (!ln.startsWith('data:')) continue;
@@ -1790,14 +1821,19 @@
                       var piece = (delta && delta.content) || (obj.choices && obj.choices[0] && obj.choices[0].text) || '';
                       if (piece) {
                         assistantMsg.content += piece;
-                        renderChat();
+                        gotDelta = true;
                       }
                     } catch (_) {}
                   }
+                  if (gotDelta) scheduleStreamRender();
                   return readChunk();
                 });
               }
               return readChunk().then(function () {
+                if (streamRaf && typeof window.cancelAnimationFrame === 'function') {
+                  window.cancelAnimationFrame(streamRaf);
+                  streamRaf = 0;
+                }
                 if (!assistantMsg.content) assistantMsg.content = '(Empty response)';
                 saveThreads();
                 renderChat();
@@ -2056,7 +2092,13 @@
         }
       }
 
-      window.__onAgLocalLlmEvent = function () { loadLocalAI(); };
+      var prevLocalLlmCb = window.__onAgLocalLlmEvent;
+      window.__onAgLocalLlmEvent = function () {
+        if (typeof prevLocalLlmCb === 'function') {
+          try { prevLocalLlmCb.apply(this, arguments); } catch (_) {}
+        }
+        loadLocalAI();
+      };
       window.__onAgLocalLlmScanResult = function (_reqId, res) {
         var found = (res && Array.isArray(res.files)) ? res.files.length : ((res && Array.isArray(res.models)) ? res.models.length : 0);
         setBanner('local-banner', 'ok', 'Scan complete. Found ' + found + ' model file(s).');

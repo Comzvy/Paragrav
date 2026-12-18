@@ -740,9 +740,20 @@ func SaveBlob(base64Data, filename, mimeType, targetDir string) (string, error) 
 	safeName := sanitizeBlobFilename(filename, mimeType)
 	outPath := resolveUniqueFilePath(dir, safeName)
 
-	tmpPath := outPath + ".tmp"
-	if err := os.WriteFile(tmpPath, decoded, 0o644); err != nil {
-		return "", fmt.Errorf("win32: write blob temp file: %w", err)
+	f, err := os.CreateTemp(dir, ".paragrav-blob-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("win32: create blob temp file: %w", err)
+	}
+	tmpPath := f.Name()
+	_, wErr := f.Write(decoded)
+	cErr := f.Close()
+	if wErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("win32: write blob temp file: %w", wErr)
+	}
+	if cErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("win32: close blob temp file: %w", cErr)
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		_ = os.Remove(tmpPath)

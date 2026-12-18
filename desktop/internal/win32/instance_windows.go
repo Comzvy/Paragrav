@@ -128,6 +128,10 @@ func activateExistingInstance(hwndFile string) {
 		return
 	}
 	_, _, _ = procPostMessageW.Call(hwnd, wmActivateInstance, 0, 0)
-	_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	// Only call SW_RESTORE when minimized; calling SW_RESTORE on a maximized
+	// window would un-maximize it. Hidden-to-tray windows are restored by wmActivateInstance.
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
 }

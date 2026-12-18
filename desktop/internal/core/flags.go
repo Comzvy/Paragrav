@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -111,8 +112,8 @@ func ParseHelpFlags(helpOutput string) map[string]bool {
 	return found
 }
 
-// ProbeFlags runs `<binPath> --help` (5s timeout) and, when `--stamp` is
-// supported, additionally probes any hidden candidate flags via
+// ProbeFlags runs `<binPath> --help` (10s timeout) and, when `--stamp` is
+// supported, additionally probes any hidden candidate flags concurrently via
 // `<binPath> --stamp <flag>` (exit 0 = supported).
 func ProbeFlags(ctx context.Context, binPath string) (*FlagCapabilities, error) {
 	if strings.TrimSpace(binPath) == "" {
@@ -122,7 +123,7 @@ func ProbeFlags(ctx context.Context, binPath string) (*FlagCapabilities, error) 
 	caps := &FlagCapabilities{}
 
 	// Step 1: Run `--help` once (Go flag.FlagSet prints help to stderr and exits 0 or 2).
-	helpOut, helpErr := runProbeCommand(ctx, 5*time.Second, binPath, "--help")
+	helpOut, helpErr := runProbeCommand(ctx, 10*time.Second, binPath, "--help")
 	caps.RawHelp = helpOut
 	advertised := ParseHelpFlags(helpOut)
 	for _, spec := range candidateFlags {
@@ -135,21 +136,33 @@ func ProbeFlags(ctx context.Context, binPath string) (*FlagCapabilities, error) 
 	}
 
 	// Step 2: Check whether `--stamp` exits 0 cleanly (never starts a server).
-	stampOut, stampErr := runProbeCommand(ctx, 5*time.Second, binPath, "--stamp")
+	stampOut, stampErr := runProbeCommand(ctx, 10*time.Second, binPath, "--stamp")
 	if stampErr == nil {
 		caps.Stamp = true
 		caps.StampOutput = strings.TrimSpace(stampOut)
 
-		// Step 3: Probe any candidate flags not already advertised in `--help`.
-		// Real v2.41.3 and v2.42.0 binaries accept hidden flags such as
-		// `--enable_sidecars` and `--read_hub_auth_secret_from_stdin` even
-		// though `--help` omits them.
-		for _, spec := range candidateFlags {
+		// Step 3: Probe any candidate flags not already advertised in `--help`
+		// concurrently so hidden flags (such as `--enable_sidecars` and
+		// `--read_hub_auth_secret_from_stdin`) are detected without adding
+		// sequential startup latency.
+		var wg sync.WaitGroup
+		results := make([]bool, len(candidateFlags))
+		for i, spec := range candidateFlags {
 			if spec.get(caps) {
 				continue
 			}
-			if _, err := runProbeCommand(ctx, 3*time.Second, binPath, "--stamp", spec.probeArg); err == nil {
-				spec.set(caps, true)
+			wg.Add(1)
+			go func(idx int, probeArg string) {
+				defer wg.Done()
+				if _, err := runProbeCommand(ctx, 6*time.Second, binPath, "--stamp", probeArg); err == nil {
+					results[idx] = true
+				}
+			}(i, spec.probeArg)
+		}
+		wg.Wait()
+		for i, supported := range results {
+			if supported {
+				candidateFlags[i].set(caps, true)
 			}
 		}
 	} else if helpOut == "" && helpErr != nil {

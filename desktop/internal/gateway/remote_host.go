@@ -491,6 +491,18 @@ func (rh *RemoteHost) untrackConn(sessionID string, c net.Conn) {
 // ---------------------------------------------------------------------------
 
 func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			writeGatewayJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "internal remote host error",
+			})
+		}
+	}()
+
 	rh.mu.RLock()
 	enabled := rh.enabled
 	expectedToken := rh.pairingToken
@@ -724,6 +736,7 @@ func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Reques
 	// Rewrite Origin to match loopback Workbench so Workbench's origin guard permits the tunnel.
 	upReq.Header.Set("Origin", target.Scheme+"://"+target.Host)
 
+	_ = upConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := upReq.Write(upConn); err != nil {
 		_ = upConn.Close()
 		writeGatewayJSON(w, http.StatusBadGateway, map[string]any{
@@ -803,14 +816,20 @@ func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Reques
 
 	// client -> upstream Workbench
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(upConn, clientSrc)
 		closeWrite(upConn)
 	}()
 
 	// upstream Workbench -> client
 	go func() {
-		defer wg.Done()
+		defer func() {
+			_ = recover()
+			wg.Done()
+		}()
 		_, _ = io.Copy(clientConn, upReader)
 		closeWrite(clientConn)
 	}()

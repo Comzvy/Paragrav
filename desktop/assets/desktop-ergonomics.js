@@ -120,7 +120,13 @@
   if (rootEl && typeof global.MutationObserver === 'function') {
     try {
       var attrObserver = new global.MutationObserver(function () {
-        if (rootEl.hasAttribute('data-agy-kb-open')) {
+        if (clearingKb) return;
+        var kbInset = rootEl.style && rootEl.style.getPropertyValue('--agy-kb-inset');
+        if (
+          rootEl.hasAttribute('data-agy-kb-open') ||
+          rootEl.getAttribute('data-agy-desktop-mode') !== 'true' ||
+          (kbInset && kbInset !== '0px')
+        ) {
           clearKeyboardState();
         }
       });
@@ -139,10 +145,16 @@
       resizeRaf = global.requestAnimationFrame(function () {
         resizeRaf = 0;
         clearKeyboardState();
-        enforceTopbarClearance();
+        try {
+          enforceTopbarClearance();
+          clampUsageFlyoutIntoViewport();
+        } catch (_) {}
       });
     } else {
-      enforceTopbarClearance();
+      try {
+        enforceTopbarClearance();
+        clampUsageFlyoutIntoViewport();
+      } catch (_) {}
     }
   }
   if (typeof global.addEventListener === 'function') {
@@ -400,7 +412,7 @@
         onClick: function () {
           closeAppMenu();
           if (isStandalonePage()) {
-            clickFirst(['#btn-new-chat', '.nav-btn[data-tab="chat"]']);
+            clickFirst(['#btn-new-thread', '#btn-new-chat', '.nav-btn[data-tab="chat"]']);
           } else {
             handleDesktopShortcut('new-conversation');
           }
@@ -1540,28 +1552,79 @@
     return out.length > 34 ? (out.slice(0, 33) + '\u2026') : out;
   }
 
-  function resolveKnownModelDisplayName(rawId) {
+  var STATUS_MODEL_CACHE_TTL_MS = 15000;
+  var localModelNameMap = null;
+  var localModelNameMapAt = 0;
+  var aiConfigSummaryCache = null;
+  var aiConfigSummaryAt = 0;
+
+  function invalidateStatusModelCache() {
+    localModelNameMapAt = 0;
+    aiConfigSummaryAt = 0;
+  }
+
+  function resolveKnownModelDisplayName(rawId, allowSyncFetch) {
     if (!rawId) return '';
     try {
-      var b = bridge();
-      if (b && typeof b.getLocalLlmState === 'function') {
-        var rawLocal = b.getLocalLlmState(tok());
-        var parsedLocal = rawLocal ? JSON.parse(rawLocal) : null;
-        if (parsedLocal && Array.isArray(parsedLocal.models)) {
-          var cleanId = String(rawId).replace(/^local-huggingface::/i, '');
-          for (var i = 0; i < parsedLocal.models.length; i++) {
-            var m = parsedLocal.models[i];
-            if (m && (m.id === rawId || m.id === cleanId) && m.displayName) {
-              return formatDesktopModelLabel(m.displayName);
+      var now = Date.now();
+      if (allowSyncFetch && (!localModelNameMap || (now - localModelNameMapAt) >= STATUS_MODEL_CACHE_TTL_MS)) {
+        var b = bridge();
+        if (b && typeof b.getLocalLlmState === 'function') {
+          var rawLocal = b.getLocalLlmState(tok());
+          var parsedLocal = rawLocal ? JSON.parse(rawLocal) : null;
+          var nextMap = Object.create(null);
+          if (parsedLocal && Array.isArray(parsedLocal.models)) {
+            for (var i = 0; i < parsedLocal.models.length; i++) {
+              var m = parsedLocal.models[i];
+              if (m && m.id && m.displayName) {
+                nextMap[String(m.id)] = formatDesktopModelLabel(m.displayName);
+              }
             }
           }
+          localModelNameMap = nextMap;
+          localModelNameMapAt = now;
         }
+      }
+      if (localModelNameMap) {
+        if (localModelNameMap[rawId]) return localModelNameMap[rawId];
+        var cleanId = String(rawId).replace(/^local-huggingface::/i, '');
+        if (localModelNameMap[cleanId]) return localModelNameMap[cleanId];
       }
     } catch (_) {}
     return '';
   }
 
-  function updateStatusBarModel() {
+  function readCachedAiConfigSummary(allowSyncFetch) {
+    var now = Date.now();
+    if (aiConfigSummaryCache !== null && (!allowSyncFetch || (now - aiConfigSummaryAt) < STATUS_MODEL_CACHE_TTL_MS)) {
+      return aiConfigSummaryCache;
+    }
+    if (!allowSyncFetch) return aiConfigSummaryCache;
+    try {
+      var b = bridge();
+      if (b && typeof b.getAiConfig === 'function') {
+        var raw = b.getAiConfig(tok());
+        var cfg = raw ? JSON.parse(raw) : null;
+        var summary = { label: '', title: '' };
+        if (cfg && cfg.enabled && Array.isArray(cfg.profiles)) {
+          for (var i = 0; i < cfg.profiles.length; i++) {
+            var p = cfg.profiles[i];
+            if (p && p.enabled !== false && (p.id === cfg.activeProfileId || !cfg.activeProfileId)) {
+              summary.label = p.defaultModel ? formatDesktopModelLabel(p.defaultModel) : (p.name || p.providerId || 'BYOK Active');
+              summary.title = 'Active profile: ' + (p.name || p.providerId || 'BYOK') + ' — Click to configure AI Models & API Keys';
+              break;
+            }
+          }
+        }
+        aiConfigSummaryCache = summary;
+        aiConfigSummaryAt = now;
+        return summary;
+      }
+    } catch (_) {}
+    return aiConfigSummaryCache;
+  }
+
+  function updateStatusBarModel(allowSyncFetch) {
     if (!doc) return;
     var el = doc.getElementById('agy-sb-model-text');
     var btn = doc.getElementById('agy-sb-model');
@@ -1569,7 +1632,7 @@
 
     var active = typeof global.__agActiveModelId === 'string' ? global.__agActiveModelId.trim() : '';
     if (active && active !== 'byok-setup-required') {
-      var known = resolveKnownModelDisplayName(active);
+      var known = resolveKnownModelDisplayName(active, allowSyncFetch === true);
       el.textContent = known || formatDesktopModelLabel(active);
       if (btn) btn.title = 'Active model: ' + active + ' — Click to configure AI Models & API Keys';
       return;
@@ -1586,24 +1649,12 @@
       }
     }
 
-    try {
-      var b = bridge();
-      if (b && typeof b.getAiConfig === 'function') {
-        var raw = b.getAiConfig(tok());
-        var cfg = raw ? JSON.parse(raw) : null;
-        if (cfg && cfg.enabled && Array.isArray(cfg.profiles)) {
-          for (var i = 0; i < cfg.profiles.length; i++) {
-            var p = cfg.profiles[i];
-            if (p && p.enabled !== false && (p.id === cfg.activeProfileId || !cfg.activeProfileId)) {
-              var label = p.defaultModel ? formatDesktopModelLabel(p.defaultModel) : (p.name || p.providerId || 'BYOK Active');
-              el.textContent = label;
-              if (btn) btn.title = 'Active profile: ' + (p.name || p.providerId || 'BYOK') + ' — Click to configure AI Models & API Keys';
-              return;
-            }
-          }
-        }
-      }
-    } catch (_) {}
+    var summary = readCachedAiConfigSummary(allowSyncFetch === true);
+    if (summary && summary.label) {
+      el.textContent = summary.label;
+      if (btn) btn.title = summary.title;
+      return;
+    }
     el.textContent = 'AI Models';
     if (btn) btn.title = 'Configure AI Models & API Keys';
   }
@@ -1671,8 +1722,7 @@
     var b = bridge();
     if (b && typeof b.setThemeByUser === 'function') {
       try { b.setThemeByUser(tok(), mode); } catch (_) {}
-    }
-    if (b && typeof b.onVisualThemeChanged === 'function') {
+    } else if (b && typeof b.onVisualThemeChanged === 'function') {
       try { b.onVisualThemeChanged(tok(), resolved); } catch (_) {}
     }
     try {
@@ -1728,7 +1778,8 @@
         var themeEl = doc.getElementById('agy-sb-theme-text');
         if (themeEl) themeEl.textContent = currentThemeLabel();
       }
-      updateStatusBarModel();
+      invalidateStatusModelCache();
+      updateStatusBarModel(true);
     }).catch(function () {});
   }
 
@@ -1849,7 +1900,7 @@
     doc.body.appendChild(bar);
 
     updateStatusBarZoom();
-    updateStatusBarModel();
+    updateStatusBarModel(true);
     refreshHealthForStatusBar();
     if (!statusPollTimer) {
       statusPollTimer = global.setInterval(function () {
@@ -4580,7 +4631,7 @@
       decorateTooltipsAndShortcutHints();
       attachPanelResizers();
       enhanceDarkModePluginIcons();
-      updateStatusBarModel();
+      updateStatusBarModel(false);
     }
 
     // Desktop modal close buttons, native desktop enhancements & scoped Android scrubbing
@@ -4682,15 +4733,6 @@
         });
         domObs.observe(doc.body, { childList: true, subtree: true });
       } catch (_) {}
-    }
-
-    if (typeof global.addEventListener === 'function') {
-      global.addEventListener('resize', function () {
-        try {
-          enforceTopbarClearance();
-          clampUsageFlyoutIntoViewport();
-        } catch (_) {}
-      });
     }
   }
 

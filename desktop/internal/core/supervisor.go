@@ -275,6 +275,8 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	if err := cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
 		if job != nil {
 			_ = job.Close()
 		}
@@ -379,9 +381,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.backendBaseURL = res.BaseURL
 	s.upstreamHTTPS = res.IsHTTPS
 	s.lastError = ""
+	readyPID := s.pid
 	s.stateMu.Unlock()
 
-	s.logs.Append("INFO", fmt.Sprintf("core ready at %s (pid=%d, https=%v)", res.BaseURL, s.pid, res.IsHTTPS))
+	s.logs.Append("INFO", fmt.Sprintf("core ready at %s (pid=%d, https=%v)", res.BaseURL, readyPID, res.IsHTTPS))
 	return nil
 }
 
@@ -417,6 +420,7 @@ func (s *Supervisor) stopLocked() {
 		s.logs.Append("INFO", "stopping core process")
 		s.terminateProcess(mp)
 	}
+	s.logs.Close()
 }
 
 func (s *Supervisor) terminateProcess(mp *managedProcess) {
@@ -460,6 +464,7 @@ func (s *Supervisor) terminateProcess(mp *managedProcess) {
 
 func (s *Supervisor) enterStandaloneLocked(reason, binPath, binVersion string) {
 	s.logs.Append("WARN", fmt.Sprintf("entering standalone fallback mode: %s", reason))
+	s.logs.Close()
 	s.stateMu.Lock()
 	s.proc = nil
 	s.mode = contracts.CoreModeStandalone

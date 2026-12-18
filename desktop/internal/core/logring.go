@@ -18,11 +18,13 @@ const (
 )
 
 type logRing struct {
-	mu      sync.Mutex
-	entries []contracts.LogEntry
-	cap     int
-	logPath string
-	secrets []string
+	mu       sync.Mutex
+	entries  []contracts.LogEntry
+	cap      int
+	logPath  string
+	secrets  []string
+	file     *os.File
+	fileSize int64
 }
 
 func newLogRing(capacity int, logPath string, secrets []string) *logRing {
@@ -37,23 +39,61 @@ func newLogRing(capacity int, logPath string, secrets []string) *logRing {
 	}
 }
 
+func (r *logRing) openFileLocked() (*os.File, error) {
+	if r.file != nil {
+		return r.file, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(r.logPath), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(r.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if info, sErr := f.Stat(); sErr == nil {
+		r.fileSize = info.Size()
+	} else {
+		r.fileSize = 0
+	}
+	r.file = f
+	return f, nil
+}
+
+func (r *logRing) closeFileLocked() {
+	if r.file != nil {
+		_ = r.file.Close()
+		r.file = nil
+	}
+	r.fileSize = 0
+}
+
 func (r *logRing) appendToFileLocked(tsMs int64, level, clean string) {
 	if r.logPath == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(r.logPath), 0o700)
-	if info, err := os.Stat(r.logPath); err == nil && info.Size() > maxCoreLogFileBytes {
+	if r.file != nil && r.fileSize > maxCoreLogFileBytes {
+		r.closeFileLocked()
 		prev := r.logPath + ".1"
 		_ = os.Remove(prev)
 		_ = os.Rename(r.logPath, prev)
+	} else if r.file == nil {
+		if info, err := os.Stat(r.logPath); err == nil && info.Size() > maxCoreLogFileBytes {
+			prev := r.logPath + ".1"
+			_ = os.Remove(prev)
+			_ = os.Rename(r.logPath, prev)
+		}
 	}
-	f, err := os.OpenFile(r.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := r.openFileLocked()
 	if err != nil {
 		return
 	}
 	ts := time.UnixMilli(tsMs).UTC().Format(time.RFC3339)
-	_, _ = fmt.Fprintf(f, "%s [%s] %s\n", ts, level, clean)
-	_ = f.Close()
+	n, wErr := fmt.Fprintf(f, "%s [%s] %s\n", ts, level, clean)
+	if wErr != nil {
+		r.closeFileLocked()
+		return
+	}
+	r.fileSize += int64(n)
 }
 
 func (r *logRing) Append(level, message string) {
@@ -111,7 +151,14 @@ func (r *logRing) TailLines(n int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (r *logRing) Close() {}
+func (r *logRing) Close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.closeFileLocked()
+	r.mu.Unlock()
+}
 
 func nonEmptyStrings(in []string) []string {
 	out := make([]string, 0, len(in))

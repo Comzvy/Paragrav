@@ -100,6 +100,8 @@ type Service struct {
 	starting            atomic.Bool
 	startDoneCh         chan struct{}
 	installing          atomic.Bool
+	installMu           sync.Mutex
+	installCancel       context.CancelFunc
 	serverState         string // stopped | starting | running | error
 	loadedModelID       string
 	loadedEngine        string
@@ -121,9 +123,11 @@ type Service struct {
 	startedAtMs         int64
 	idleStopCh          chan struct{}
 
-	logMu      sync.Mutex
-	recentLogs []string
-	logFile    string
+	logMu       sync.Mutex
+	recentLogs  []string
+	logFile     string
+	logHandle   *os.File
+	logFileSize int64
 }
 
 // NewService constructs a LocalAIService backed by isolated desktop paths.
@@ -1335,6 +1339,8 @@ func (s *Service) runStartServer(
 	s.appendLogLine(fmt.Sprintf("starting %s %s", llamaBin, strings.Join(args, " ")))
 
 	if err := cmd.Start(); err != nil {
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
 		if job != nil {
 			_ = job.Close()
 		}
@@ -1350,6 +1356,8 @@ func (s *Service) runStartServer(
 		job:  job,
 		done: make(chan struct{}),
 	}
+
+	s.openLogHandle()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -1378,6 +1386,9 @@ func (s *Service) runStartServer(
 			s.serverState = "stopped"
 			s.clearLoadedLocked()
 		}
+		if s.proc == nil || s.proc == mp {
+			s.closeLogHandle()
+		}
 		s.srvMu.Unlock()
 	}()
 
@@ -1388,11 +1399,14 @@ func (s *Service) runStartServer(
 
 	if err := s.waitForHealth(ctx, mp, launchOpts.Port); err != nil {
 		s.srvMu.Lock()
-		if s.proc == mp {
+		owned := s.proc == mp
+		if owned {
 			s.stopLocked()
 		}
 		s.srvMu.Unlock()
-		s.recordServerError(rec.ID, err.Error())
+		if owned {
+			s.recordServerError(rec.ID, err.Error())
+		}
 		return
 	}
 
@@ -1403,6 +1417,11 @@ func (s *Service) runStartServer(
 
 	nowMs := time.Now().UnixMilli()
 	s.srvMu.Lock()
+	if s.proc != mp {
+		// Stop() or a newer startup superseded this process while reading /props.
+		s.srvMu.Unlock()
+		return
+	}
 	s.serverState = "running"
 	s.loadedModelID = rec.ID
 	s.loadedEngine = "llama.cpp"
@@ -1628,9 +1647,19 @@ func (s *Service) Stop() error {
 		c()
 	}
 
+	// Cancel any in-flight runtime installation cleanly on shutdown.
+	s.installMu.Lock()
+	instCancel := s.installCancel
+	s.installCancel = nil
+	s.installMu.Unlock()
+	if instCancel != nil {
+		instCancel()
+	}
+
 	s.srvMu.Lock()
 	defer s.srvMu.Unlock()
 	s.stopLocked()
+	s.closeLogHandle()
 	s.serverState = "stopped"
 	s.lastError = ""
 	return nil
@@ -1807,9 +1836,22 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 	}
 	_, gpu := s.readDeviceResources()
 	chosenBackend := resolveInstallBackend(backend, gpu)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	installCtx, cancel := context.WithCancel(ctx)
+	s.installMu.Lock()
+	s.installCancel = cancel
+	s.installMu.Unlock()
 
 	go func() {
-		defer s.installing.Store(false)
+		defer func() {
+			cancel()
+			s.installMu.Lock()
+			s.installCancel = nil
+			s.installMu.Unlock()
+			s.installing.Store(false)
+		}()
 		startMsg := fmt.Sprintf("Starting official llama.cpp (%s) runtime installation...", strings.ToUpper(chosenBackend))
 		s.emitLocalEvent(map[string]any{
 			"type":    "install_start",
@@ -1819,7 +1861,7 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 			"message": startMsg,
 		})
 
-		meta, err := s.InstallRuntime(ctx, chosenBackend, func(p RuntimeInstallProgress) {
+		meta, err := s.InstallRuntime(installCtx, chosenBackend, func(p RuntimeInstallProgress) {
 			s.emitLocalEvent(map[string]any{
 				"type":            "install_log",
 				"backend":         chosenBackend,
@@ -1996,6 +2038,38 @@ func (s *Service) emitLocalEvent(ev map[string]any) {
 	})
 }
 
+func (s *Service) openLogHandle() {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	if s.logFile == "" || s.logHandle != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.logFile), 0o700)
+	if info, err := os.Stat(s.logFile); err == nil && info.Size() > maxLlamaLogFileBytes {
+		prev := s.logFile + ".1"
+		_ = os.Remove(prev)
+		_ = os.Rename(s.logFile, prev)
+	}
+	if f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		var sz int64
+		if st, sErr := f.Stat(); sErr == nil {
+			sz = st.Size()
+		}
+		s.logHandle = f
+		s.logFileSize = sz
+	}
+}
+
+func (s *Service) closeLogHandle() {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	if s.logHandle != nil {
+		_ = s.logHandle.Close()
+		s.logHandle = nil
+		s.logFileSize = 0
+	}
+}
+
 func (s *Service) appendLogLine(line string) {
 	clean := strings.TrimRight(line, "\r\n")
 	if clean == "" {
@@ -2009,17 +2083,38 @@ func (s *Service) appendLogLine(line string) {
 	} else {
 		s.recentLogs = append(s.recentLogs, clean)
 	}
-	if s.logFile != "" {
-		_ = os.MkdirAll(filepath.Dir(s.logFile), 0o700)
-		if info, err := os.Stat(s.logFile); err == nil && info.Size() > maxLlamaLogFileBytes {
+	if s.logFile == "" {
+		return
+	}
+	payload := clean + "\n"
+	if s.logHandle != nil {
+		if s.logFileSize+int64(len(payload)) > maxLlamaLogFileBytes {
+			_ = s.logHandle.Close()
+			s.logHandle = nil
+			s.logFileSize = 0
 			prev := s.logFile + ".1"
 			_ = os.Remove(prev)
 			_ = os.Rename(s.logFile, prev)
+			if f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				s.logHandle = f
+			}
 		}
-		if f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			_, _ = fmt.Fprintln(f, clean)
-			_ = f.Close()
+		if s.logHandle != nil {
+			if n, err := s.logHandle.WriteString(payload); err == nil {
+				s.logFileSize += int64(n)
+			}
+			return
 		}
+	}
+	_ = os.MkdirAll(filepath.Dir(s.logFile), 0o700)
+	if info, err := os.Stat(s.logFile); err == nil && info.Size() > maxLlamaLogFileBytes {
+		prev := s.logFile + ".1"
+		_ = os.Remove(prev)
+		_ = os.Rename(s.logFile, prev)
+	}
+	if f, err := os.OpenFile(s.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = f.WriteString(payload)
+		_ = f.Close()
 	}
 }
 

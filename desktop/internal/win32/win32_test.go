@@ -841,3 +841,61 @@ func TestHostAndHeadlessNotificationTrackingAndClick(t *testing.T) {
 		t.Fatalf("HeadlessHost click tag = %q, want agent-finished-cid-99-1", headlessClicked)
 	}
 }
+
+func TestDPIRoundingRightEdgeClampCOMQueryInterfaceAndPendingScriptCap(t *testing.T) {
+	// 1. scaleForDPI / unscaleForDPI round-trip cleanly without 1-2px truncation drift at 125% / 150%.
+	for _, dpi := range []uint32{96, 120, 144, 168, 192} {
+		for _, logical := range []int{960, 1025, 1281, 1440} {
+			phys := scaleForDPI(logical, dpi)
+			back := unscaleForDPI(phys, dpi)
+			if back != logical {
+				t.Fatalf("DPI=%d round-trip drifted: %d -> %d -> %d", dpi, logical, phys, back)
+			}
+		}
+	}
+
+	// 2. ClampWindowRectToMonitor keeps far-right off-screen windows fully inside the work area
+	//    so top-right window controls stay accessible.
+	work := getMonitorWorkRect(winRect{Left: 0, Top: 0, Right: 1000, Bottom: 700})
+	rx, ry, rw, rh := ClampWindowRectToMonitor(50000, 50000, 1000, 700, true, 960, 640)
+	if rx+rw > int(work.Right) || ry+rh > int(work.Bottom) || rx < int(work.Left) || ry < int(work.Top) {
+		t.Fatalf("far-right/bottom window not clamped inside work area %+v: got (%d,%d %dx%d)", work, rx, ry, rw, rh)
+	}
+
+	// 3. COM QueryInterface returns S_OK + this for IID_IUnknown, E_NOINTERFACE + NULL for unknown IIDs,
+	//    and E_POINTER for NULL ppvObject.
+	handler := &navStartingHandler{vtbl: &navStartingVtbl}
+	var outPtr uintptr = 0xdeadbeef
+	if hr := navStartingQueryInterface(handler, &iidIUnknown, &outPtr); hr != 0 || outPtr != uintptr(unsafe.Pointer(handler)) {
+		t.Fatalf("QI(IID_IUnknown) = (0x%x, 0x%x), want (0, %p)", hr, outPtr, handler)
+	}
+	otherGUID := windows.GUID{Data1: 0x12345678}
+	outPtr = 0xdeadbeef
+	if hr := navStartingQueryInterface(handler, &otherGUID, &outPtr); hr != comENoInterface || outPtr != 0 {
+		t.Fatalf("QI(unknown) = (0x%x, 0x%x), want (0x%x, 0)", hr, outPtr, comENoInterface)
+	}
+	if hr := navStartingQueryInterface(handler, &iidIUnknown, nil); hr != comEPointer {
+		t.Fatalf("QI(NULL ppv) = 0x%x, want 0x%x", hr, comEPointer)
+	}
+
+	// 4. EvalJS pending script queue is bounded by maxPendingScripts.
+	h, err := NewHost(WindowOptions{})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	for i := 0; i < maxPendingScripts+50; i++ {
+		if err := h.EvalJS(strconv.Itoa(i)); err != nil {
+			t.Fatalf("EvalJS(%d): %v", i, err)
+		}
+	}
+	h.uiMu.Lock()
+	qLen := len(h.pendingScripts)
+	last := h.pendingScripts[qLen-1]
+	h.uiMu.Unlock()
+	if qLen != maxPendingScripts {
+		t.Fatalf("pendingScripts len = %d, want %d", qLen, maxPendingScripts)
+	}
+	if last != strconv.Itoa(maxPendingScripts+49) {
+		t.Fatalf("pendingScripts tail = %q, want newest script", last)
+	}
+}

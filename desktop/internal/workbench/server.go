@@ -402,6 +402,18 @@ func (s *Server) effectiveBaseAndPort(r *http.Request) (string, int) {
 
 // serveHTTP is the central router for the Paragrav Desktop Workbench front-door.
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "internal workbench error",
+			})
+		}
+	}()
+
 	path := r.URL.Path
 
 	// 1. Paragrav Desktop internal endpoints (always handled locally).

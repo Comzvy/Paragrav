@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -90,9 +91,9 @@ func DefaultDesktopPrefs() DesktopPrefs {
 }
 
 // ClampZoomFactor clamps a WebView2 zoom multiplier to [MinZoomFactor, MaxZoomFactor]
-// (defaulting to 1.0 when <= 0).
+// (defaulting to 1.0 when <= 0, NaN, or Inf).
 func ClampZoomFactor(z float64) float64 {
-	if z <= 0 {
+	if math.IsNaN(z) || math.IsInf(z, 0) || z <= 0 {
 		return DefaultZoomFactor
 	}
 	if z < MinZoomFactor {

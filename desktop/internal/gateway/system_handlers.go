@@ -266,13 +266,43 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 	cmd := exec.CommandContext(execCtx, shellName, shellArgs...)
 	cmd.Dir = workDir
 	cmd.WaitDelay = 2 * time.Second
+	applyHiddenWindowAttr(cmd)
 
 	stdoutBuf := newCappedBuffer(MaxExecOutputBytes)
 	stderrBuf := newCappedBuffer(MaxExecOutputBytes)
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	runErr := cmd.Run()
+	job, _ := createKillOnCloseJob()
+	defer func() {
+		if job != nil {
+			_ = job.Close()
+		}
+	}()
+
+	var runErr error
+	if startErr := cmd.Start(); startErr != nil {
+		runErr = startErr
+	} else {
+		if job != nil && cmd.Process != nil {
+			_ = job.AssignPID(cmd.Process.Pid)
+		}
+		waitDone := make(chan struct{})
+		go func() {
+			select {
+			case <-execCtx.Done():
+				if job != nil {
+					_ = job.Close()
+				}
+			case <-waitDone:
+			}
+		}()
+		runErr = cmd.Wait()
+		close(waitDone)
+		if job != nil {
+			_ = job.Close()
+		}
+	}
 
 	exitCode := 0
 	status := "SUCCESS"

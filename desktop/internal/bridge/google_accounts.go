@@ -749,7 +749,11 @@ func fileExists(path string) bool {
 }
 
 func hasValidTokenFile(path string) bool {
-	if !fileExists(path) {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > maxOAuthTokenScanBytes {
 		return false
 	}
 	raw, err := os.ReadFile(path)

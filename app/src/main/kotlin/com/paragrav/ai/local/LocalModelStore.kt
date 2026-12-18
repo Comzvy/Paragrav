@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.os.StatFs
 import android.system.Os
 import android.system.OsConstants
@@ -37,6 +38,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 
 /**
@@ -77,11 +79,12 @@ object LocalModelStore {
 
     private val CONFIG_LOCK = Any()
     private val ACTIVE_CANCEL_FLAGS = ConcurrentHashMap<String, AtomicBoolean>()
+    private val ACTIVE_CONNECTIONS = ConcurrentHashMap<String, AtomicReference<HttpURLConnection?>>()
     private val ACTIVE_PROGRESS = ConcurrentHashMap<String, JSONObject>()
 
     private val DOWNLOAD_THREAD_SEQ = AtomicInteger(1)
     private val DOWNLOAD_EXECUTOR: ThreadPoolExecutor = ThreadPoolExecutor(
-        0,
+        2,
         2,
         60L,
         TimeUnit.SECONDS,
@@ -91,7 +94,9 @@ object LocalModelStore {
                 isDaemon = true
             }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     internal fun interface LogSink {
         fun onLog(level: String, message: String)
@@ -1336,12 +1341,14 @@ object LocalModelStore {
         for (fmt in LocalModelFormat.values()) {
             val modelFile = getModelFile(filesDir, cleanId, fmt)
             val partFile = File(modelFile.absolutePath + ".part")
+            val etagFile = File(modelFile.absolutePath + ".etag")
             if (safeDeleteManagedChild(modelsDirCanon, modelFile)) {
                 deletedAny = true
             }
             if (safeDeleteManagedChild(modelsDirCanon, partFile)) {
                 deletedAny = true
             }
+            safeDeleteManagedChild(modelsDirCanon, etagFile)
         }
 
         return DeleteModelResult(
@@ -1410,9 +1417,35 @@ object LocalModelStore {
         if (modelId.isNullOrBlank()) {
             return false
         }
-        val flag = ACTIVE_CANCEL_FLAGS[modelId.trim()]
+        val cleanId = modelId.trim()
+        val flag = ACTIVE_CANCEL_FLAGS[cleanId]
+        val connRef = ACTIVE_CONNECTIONS[cleanId]
         if (flag != null) {
             flag.set(true)
+            val conn = connRef?.getAndSet(null)
+            if (conn != null) {
+                val isMain = try {
+                    Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (isMain) {
+                    Thread({
+                        try {
+                            conn.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                    }, "AgyHfCancelDisc").apply {
+                        isDaemon = true
+                        start()
+                    }
+                } else {
+                    try {
+                        conn.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
             return true
         }
         return false
@@ -1440,6 +1473,8 @@ object LocalModelStore {
             listener?.onError(modelId, "Download already in progress for $modelId", false)
             return
         }
+        val connRef = AtomicReference<HttpURLConnection?>(null)
+        ACTIVE_CONNECTIONS[modelId] = connRef
 
         val hfToken = getHfToken(context)
         val targetFile = getModelFile(context, modelId, fmt)
@@ -1479,7 +1514,8 @@ object LocalModelStore {
                         override fun onComplete(modelId: String, modelRecord: JSONObject) {}
                         override fun onError(modelId: String, error: String?, cancelled: Boolean) {}
                     },
-                    fmt
+                    fmt,
+                    connRef
                 )
 
                 val targetHint = LocalModelFormat.parseArtifactTargetHint(filename, fmt)
@@ -1520,14 +1556,34 @@ object LocalModelStore {
                 )
                 record.put("downloadedAt", System.currentTimeMillis())
 
-                upsertDownloadedModel(context, record)
+                // Re-check cancelFlag inside CONFIG_LOCK so a concurrent deleteModelDetailed()
+                // cannot race and have the deleted model resurrected into config/disk.
+                val res = readDeviceResources(context)
+                synchronized(CONFIG_LOCK) {
+                    if (cancelFlag.get()) {
+                        try {
+                            val modelsDirCanon = getModelsDir(context.filesDir).canonicalFile
+                            safeDeleteManagedChild(modelsDirCanon, targetFile)
+                            safeDeleteManagedChild(modelsDirCanon, File(targetFile.absolutePath + ".part"))
+                            safeDeleteManagedChild(modelsDirCanon, File(targetFile.absolutePath + ".etag"))
+                        } catch (_: Throwable) {
+                        }
+                        throw DownloadCancelledException()
+                    }
+                    upsertDownloadedModel(context.filesDir, record, res.totalRamMb)
+                }
                 listener?.onComplete(modelId, record)
             } catch (_: DownloadCancelledException) {
                 listener?.onError(modelId, "Download cancelled", true)
             } catch (e: Exception) {
-                listener?.onError(modelId, redactSecret(e.message, hfToken, "Download failed"), false)
+                if (cancelFlag.get()) {
+                    listener?.onError(modelId, "Download cancelled", true)
+                } else {
+                    listener?.onError(modelId, redactSecret(e.message, hfToken, "Download failed"), false)
+                }
             } finally {
                 ACTIVE_PROGRESS.remove(modelId)
+                ACTIVE_CONNECTIONS.remove(modelId, connRef)
                 ACTIVE_CANCEL_FLAGS.remove(modelId, cancelFlag)
             }
         }
@@ -1535,10 +1591,55 @@ object LocalModelStore {
 
     internal class DownloadCancelledException : IOException("Download cancelled")
 
+    private fun parseContentRangeStart(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val trimmed = header.trim()
+        if (!trimmed.regionMatches(0, "bytes ", 0, 6, ignoreCase = true)) return null
+        val rangePart = trimmed.substring(6).trim().substringBefore('/')
+        val dash = rangePart.indexOf('-')
+        if (dash <= 0) return null
+        return rangePart.substring(0, dash).trim().toLongOrNull()
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val trimmed = header.trim()
+        if (!trimmed.regionMatches(0, "bytes ", 0, 6, ignoreCase = true)) return null
+        val slash = trimmed.indexOf('/')
+        if (slash < 0 || slash + 1 >= trimmed.length) return null
+        val totalStr = trimmed.substring(slash + 1).trim()
+        if (totalStr == "*") return null
+        return totalStr.toLongOrNull()
+    }
+
+    private fun normalizeStrongEtag(rawEtag: String?): String? {
+        val v = rawEtag?.trim().orEmpty()
+        return if (v.isNotEmpty() && !v.startsWith("W/", ignoreCase = true) && isSafeHeaderValue(v)) v else null
+    }
+
+    private fun readStrongEtag(etagFile: File): String? {
+        if (!etagFile.isFile || etagFile.length() <= 0L || etagFile.length() > 512L) return null
+        return try {
+            val v = FileInputStream(etagFile).use { String(it.readBytes(), StandardCharsets.UTF_8) }
+            normalizeStrongEtag(v)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeStrongEtag(etagFile: File, rawEtag: String?) {
+        val v = normalizeStrongEtag(rawEtag) ?: return
+        try {
+            FileOutputStream(etagFile, false).use { it.write(v.toByteArray(StandardCharsets.UTF_8)) }
+        } catch (_: Exception) {
+        }
+    }
+
     /**
      * Resumable download into `targetFile + ".part"` with manual redirect allowlisting,
-     * Authorization header stripping on cross-host redirects, format-aware binary magic
-     * verification (GGUF / LITERTLM / LITERT), and atomic rename.
+     * Authorization header stripping on cross-host redirects, ETag/`If-Range` & `Content-Range`
+     * verification, exact Content-Length EOF check, format-aware binary magic verification
+     * (GGUF / LITERTLM / LITERT), and atomic rename.
      */
     @JvmStatic
     @JvmOverloads
@@ -1550,155 +1651,239 @@ object LocalModelStore {
         cancelFlag: AtomicBoolean?,
         validator: RedirectValidator?,
         progressListener: DownloadListener?,
-        format: LocalModelFormat = LocalModelFormat.fromFilename(targetFile.name) ?: LocalModelFormat.GGUF
+        format: LocalModelFormat = LocalModelFormat.fromFilename(targetFile.name) ?: LocalModelFormat.GGUF,
+        activeConnRef: AtomicReference<HttpURLConnection?>? = null
     ): Long {
         val parent = targetFile.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
         val partFile = File(targetFile.absolutePath + ".part")
+        val etagFile = File(targetFile.absolutePath + ".etag")
         var offset = if (partFile.isFile) partFile.length() else 0L
 
-        var currentUrl = initialUrl
         val initialHost = extractHostLower(initialUrl)
         val cleanToken = hfToken?.trim() ?: ""
-        var sendAuth = cleanToken.isNotEmpty() && isSafeHeaderValue(cleanToken)
 
-        var conn: HttpURLConnection? = null
-        try {
-            var responseCode = -1
-            for (hop in 0..MAX_REDIRECTS) {
-                if (cancelFlag != null && cancelFlag.get()) {
-                    throw DownloadCancelledException()
-                }
-                if (validator != null && !validator.isAllowed(currentUrl)) {
-                    throw IOException("Blocked disallowed download URL.")
-                }
-                conn = URL(currentUrl).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = CONNECT_TIMEOUT_MS
-                conn.readTimeout = READ_TIMEOUT_MS
-                conn.requestMethod = "GET"
-                conn.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
-                val currentHost = extractHostLower(currentUrl)
-                if (sendAuth && initialHost != null && initialHost == currentHost) {
-                    conn.setRequestProperty("Authorization", "Bearer $cleanToken")
-                }
-                if (offset > 0L) {
-                    conn.setRequestProperty("Range", "bytes=$offset-")
-                }
-
-                responseCode = conn.responseCode
-                if (responseCode == 301 || responseCode == 302 || responseCode == 303 ||
-                    responseCode == 307 || responseCode == 308
-                ) {
-                    val location = conn.getHeaderField("Location")
-                    conn.disconnect()
-                    conn = null
-                    if (hop == MAX_REDIRECTS) {
-                        throw IOException("Too many redirects while downloading model.")
-                    }
-                    if (location.isNullOrBlank() || !isSafeHeaderValue(location)) {
-                        throw IOException("Redirect missing or invalid Location header.")
-                    }
-                    val nextUrl = try {
-                        URI.create(currentUrl).resolve(location.trim()).toString()
-                    } catch (_: IllegalArgumentException) {
-                        throw IOException("Invalid redirect Location header.")
-                    }
-                    if (validator != null && !validator.isAllowed(nextUrl)) {
-                        throw IOException("Blocked disallowed redirect URL.")
-                    }
-                    val nextHost = extractHostLower(nextUrl)
-                    if (initialHost == null || initialHost != nextHost) {
-                        sendAuth = false
-                    }
-                    currentUrl = nextUrl
-                    continue
-                }
-                break
-            }
-
-            if (responseCode == 401 || responseCode == 403) {
-                throw IOException(
-                    "Access denied (HTTP $responseCode). This model may be gated on Hugging Face — configure a valid HF token and accept the model license."
-                )
-            }
-            if (responseCode == 416 && offset > 0L) {
-                if (isValidModelHeader(partFile, format)) {
-                    moveAtomically(partFile, targetFile)
-                    return targetFile.length()
-                } else {
-                    partFile.delete()
-                    throw IOException("Existing partial file was corrupted and removed. Please retry download.")
-                }
-            }
-            if (responseCode != 200 && responseCode != 206) {
-                throw IOException("Download failed with HTTP $responseCode")
-            }
-
-            val append = responseCode == 206 && offset > 0L
-            if (!append) {
-                offset = 0L
-            }
-            val activeConn = conn ?: throw IOException("Download connection unavailable.")
-            val contentLength = getContentLengthLongSafe(activeConn)
-            val totalBytes = if (contentLength > 0L) offset + contentLength else -1L
-
-            val input: InputStream = activeConn.inputStream
-            val fos = FileOutputStream(partFile, append)
+        for (resumeAttempt in 0..1) {
+            var currentUrl = initialUrl
+            var sendAuth = cleanToken.isNotEmpty() && isSafeHeaderValue(cleanToken)
+            val savedEtag = if (offset > 0L) readStrongEtag(etagFile) else null
+            var conn: HttpURLConnection? = null
             try {
-                val buffer = ByteArray(64 * 1024)
-                var downloaded = offset
-                val startMs = System.currentTimeMillis()
-                var lastEmitMs = 0L
-                var bytesSinceStart = 0L
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n == -1) break
+                var responseCode = -1
+                for (hop in 0..MAX_REDIRECTS) {
                     if (cancelFlag != null && cancelFlag.get()) {
                         throw DownloadCancelledException()
                     }
-                    fos.write(buffer, 0, n)
-                    downloaded += n
-                    bytesSinceStart += n
-                    val now = System.currentTimeMillis()
-                    if (progressListener != null && now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
-                        val elapsedSec = maxOf(0.001, (now - startMs) / 1000.0)
-                        progressListener.onProgress("", downloaded, totalBytes, bytesSinceStart / elapsedSec)
-                        lastEmitMs = now
+                    if (validator != null && !validator.isAllowed(currentUrl)) {
+                        throw IOException("Blocked disallowed download URL.")
+                    }
+                    conn = URL(currentUrl).openConnection() as HttpURLConnection
+                    activeConnRef?.set(conn)
+                    if (cancelFlag != null && cancelFlag.get()) {
+                        activeConnRef?.compareAndSet(conn, null)
+                        conn.disconnect()
+                        conn = null
+                        throw DownloadCancelledException()
+                    }
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = CONNECT_TIMEOUT_MS
+                    conn.readTimeout = READ_TIMEOUT_MS
+                    conn.requestMethod = "GET"
+                    conn.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                    val currentHost = extractHostLower(currentUrl)
+                    if (sendAuth && initialHost != null && initialHost == currentHost) {
+                        conn.setRequestProperty("Authorization", "Bearer $cleanToken")
+                    }
+                    if (offset > 0L) {
+                        conn.setRequestProperty("Range", "bytes=$offset-")
+                        if (savedEtag != null) {
+                            conn.setRequestProperty("If-Range", savedEtag)
+                        }
+                    }
+
+                    responseCode = conn.responseCode
+                    if (responseCode == 301 || responseCode == 302 || responseCode == 303 ||
+                        responseCode == 307 || responseCode == 308
+                    ) {
+                        val location = conn.getHeaderField("Location")
+                        activeConnRef?.compareAndSet(conn, null)
+                        conn.disconnect()
+                        conn = null
+                        if (hop == MAX_REDIRECTS) {
+                            throw IOException("Too many redirects while downloading model.")
+                        }
+                        if (location.isNullOrBlank() || !isSafeHeaderValue(location)) {
+                            throw IOException("Redirect missing or invalid Location header.")
+                        }
+                        val nextUrl = try {
+                            URI.create(currentUrl).resolve(location.trim()).toString()
+                        } catch (_: IllegalArgumentException) {
+                            throw IOException("Invalid redirect Location header.")
+                        }
+                        if (validator != null && !validator.isAllowed(nextUrl)) {
+                            throw IOException("Blocked disallowed redirect URL.")
+                        }
+                        val nextHost = extractHostLower(nextUrl)
+                        if (initialHost == null || initialHost != nextHost) {
+                            sendAuth = false
+                        }
+                        currentUrl = nextUrl
+                        continue
+                    }
+                    break
+                }
+
+                if (responseCode == 401 || responseCode == 403) {
+                    throw IOException(
+                        "Access denied (HTTP $responseCode). This model may be gated on Hugging Face — configure a valid HF token and accept the model license."
+                    )
+                }
+                if (responseCode == 416 && offset > 0L) {
+                    val activeConn416 = conn
+                    val totalFromRange = parseContentRangeTotal(activeConn416?.getHeaderField("Content-Range"))
+                    if (cancelFlag != null && cancelFlag.get()) {
+                        partFile.delete()
+                        etagFile.delete()
+                        throw DownloadCancelledException()
+                    }
+                    if (totalFromRange != null && totalFromRange == offset && isValidModelHeader(partFile, format)) {
+                        moveAtomically(partFile, targetFile)
+                        etagFile.delete()
+                        return targetFile.length()
+                    } else {
+                        partFile.delete()
+                        etagFile.delete()
+                        if (resumeAttempt == 0) {
+                            offset = 0L
+                            continue
+                        }
+                        throw IOException("Existing partial file did not match remote size and was removed. Please retry download.")
                     }
                 }
-                fos.flush()
+                if (responseCode != 200 && responseCode != 206) {
+                    throw IOException("Download failed with HTTP $responseCode")
+                }
+
+                val activeConn = conn ?: throw IOException("Download connection unavailable.")
+                var append = responseCode == 206 && offset > 0L
+                if (append) {
+                    val contentRangeHeader = activeConn.getHeaderField("Content-Range")
+                    if (!contentRangeHeader.isNullOrBlank()) {
+                        val rangeStart = parseContentRangeStart(contentRangeHeader)
+                        if (rangeStart == null || rangeStart != offset) {
+                            // Upstream returned mismatched Content-Range; restart cleanly from 0 instead of splicing corrupt bytes.
+                            partFile.delete()
+                            etagFile.delete()
+                            if (resumeAttempt == 0) {
+                                offset = 0L
+                                continue
+                            }
+                            throw IOException("Server returned invalid Content-Range for resumed download.")
+                        }
+                    }
+                } else {
+                    offset = 0L
+                    append = false
+                }
+                val respEtag = activeConn.getHeaderField("ETag")
+                val strongRespEtag = normalizeStrongEtag(respEtag)
+                if (append && savedEtag != null && strongRespEtag != null && strongRespEtag != savedEtag) {
+                    // Server ignored If-Range and returned 206 for a changed blob; restart cleanly from 0.
+                    partFile.delete()
+                    etagFile.delete()
+                    if (resumeAttempt == 0) {
+                        offset = 0L
+                        continue
+                    }
+                    throw IOException("Server returned mismatched ETag while resuming download.")
+                }
+                if (!append) {
+                    etagFile.delete()
+                }
+                writeStrongEtag(etagFile, respEtag)
+
+                val contentLength = getContentLengthLongSafe(activeConn)
+                val totalBytes = if (contentLength > 0L) offset + contentLength else -1L
+
+                val input: InputStream = activeConn.inputStream
+                val fos = FileOutputStream(partFile, append)
+                var bytesSinceStart = 0L
                 try {
-                    fos.fd.sync()
-                } catch (_: IOException) {
+                    val buffer = ByteArray(64 * 1024)
+                    var downloaded = offset
+                    val startMs = System.currentTimeMillis()
+                    var lastEmitMs = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n == -1) break
+                        if (cancelFlag != null && cancelFlag.get()) {
+                            throw DownloadCancelledException()
+                        }
+                        fos.write(buffer, 0, n)
+                        downloaded += n
+                        bytesSinceStart += n
+                        val now = System.currentTimeMillis()
+                        if (progressListener != null && now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                            val elapsedSec = maxOf(0.001, (now - startMs) / 1000.0)
+                            progressListener.onProgress("", downloaded, totalBytes, bytesSinceStart / elapsedSec)
+                            lastEmitMs = now
+                        }
+                    }
+                    fos.flush()
+                    try {
+                        fos.fd.sync()
+                    } catch (_: IOException) {
+                    }
+                    if (progressListener != null) {
+                        val elapsedSec = maxOf(0.001, (System.currentTimeMillis() - startMs) / 1000.0)
+                        progressListener.onProgress("", downloaded, totalBytes, bytesSinceStart / elapsedSec)
+                    }
+                } finally {
+                    try {
+                        fos.close()
+                    } catch (_: IOException) {
+                    }
+                    try {
+                        input.close()
+                    } catch (_: IOException) {
+                    }
                 }
-                if (progressListener != null) {
-                    val elapsedSec = maxOf(0.001, (System.currentTimeMillis() - startMs) / 1000.0)
-                    progressListener.onProgress("", downloaded, totalBytes, bytesSinceStart / elapsedSec)
+
+                if (cancelFlag != null && cancelFlag.get()) {
+                    partFile.delete()
+                    etagFile.delete()
+                    throw DownloadCancelledException()
                 }
+                if (contentLength > 0L && bytesSinceStart != contentLength) {
+                    // Keep partFile + etagFile intact so user can seamlessly resume.
+                    throw IOException(
+                        "Download truncated ($bytesSinceStart of $contentLength bytes received). Please retry to resume."
+                    )
+                }
+                if (!isValidModelHeader(partFile, format)) {
+                    partFile.delete()
+                    etagFile.delete()
+                    throw IOException("Downloaded file is not a valid ${format.displayLabel} binary (bad magic header).")
+                }
+                if (cancelFlag != null && cancelFlag.get()) {
+                    partFile.delete()
+                    etagFile.delete()
+                    throw DownloadCancelledException()
+                }
+
+                moveAtomically(partFile, targetFile)
+                etagFile.delete()
+                return targetFile.length()
             } finally {
-                try {
-                    fos.close()
-                } catch (_: IOException) {
-                }
-                try {
-                    input.close()
-                } catch (_: IOException) {
+                if (conn != null) {
+                    activeConnRef?.compareAndSet(conn, null)
+                    conn.disconnect()
                 }
             }
-
-            if (!isValidModelHeader(partFile, format)) {
-                partFile.delete()
-                throw IOException("Downloaded file is not a valid ${format.displayLabel} binary (bad magic header).")
-            }
-
-            moveAtomically(partFile, targetFile)
-            return targetFile.length()
-        } finally {
-            conn?.disconnect()
         }
+        throw IOException("Download failed after resume reset.")
     }
 
     private fun getContentLengthLongSafe(conn: HttpURLConnection): Long {

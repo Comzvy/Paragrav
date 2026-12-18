@@ -8,8 +8,9 @@ if [ ! -f "$DEX" ]; then
   exit 1
 fi
 
-SDK=$(/system/bin/getprop ro.build.version.sdk 2>/dev/null || echo 0)
-if [ "$SDK" -ge 34 ]; then
+SDK=$(/system/bin/getprop ro.build.version.sdk 2>/dev/null)
+[ -z "$SDK" ] && SDK=0
+if [ "$SDK" -ge 34 ] 2>/dev/null; then
   if [ -w "$DEX" ]; then
     echo "On Android 14+, app_process cannot load writable dex."
     echo "Attempting to remove the write permission..."
@@ -22,6 +23,7 @@ if [ "$SDK" -ge 34 ]; then
   fi
 fi
 
-# Bundled with the AGY app: default to its own package id.
-[ -z "$RISH_APPLICATION_ID" ] && export RISH_APPLICATION_ID="com.paragrav"
-exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"
+# Bundled with the AGY app: default to its own package id (supporting standard + dev builds).
+[ -z "$RISH_APPLICATION_ID" ] && export RISH_APPLICATION_ID="${AGY_APPLICATION_ID:-com.paragrav}"
+unset LD_PRELOAD LD_LIBRARY_PATH
+exec /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"

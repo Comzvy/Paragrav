@@ -2,9 +2,12 @@ package com.paragrav.install
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.util.AtomicFileWriter
+import com.paragrav.util.IoUtil
+import com.paragrav.util.ProcessUtils
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -81,6 +84,14 @@ object SeedPackageInstaller {
         var updated = false
         var stateDirty = false
         for (packageName in packages) {
+            val expectedBinary = File(prefix, "bin/${resolveExecutableName(packageName)}")
+            if (state.getProperty("$packageName.status") == "ready" &&
+                !state.containsKey("$packageName.lastAttempt") &&
+                expectedBinary.isFile &&
+                expectedBinary.canExecute()
+            ) {
+                continue
+            }
             if (isPackageAvailable(context, prefix, packageName, logFile)) {
                 if (state.getProperty("$packageName.status") != "ready" ||
                     state.containsKey("$packageName.lastAttempt")
@@ -198,8 +209,9 @@ object SeedPackageInstaller {
             env["LANG"] = "C.UTF-8"
             applyProxyEnv(env, AiModelManager.resolveGatewayPort(context))
             process = builder.start()
-            if (!process.waitFor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
-                process.destroyForcibly()
+            IoUtil.closeQuietly(process.outputStream)
+            if (!ProcessUtils.waitFor(process, COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
+                ProcessUtils.destroyForciblyCompat(process)
                 appendLog(logFile, "\n[AGY] timed out running: $command\n")
                 return false
             }
@@ -209,7 +221,7 @@ object SeedPackageInstaller {
             }
             result == 0
         } catch (e: Exception) {
-            process?.destroyForcibly()
+            ProcessUtils.destroyForciblyCompat(process)
             appendLog(logFile, "\n[AGY] failed command=$command error=$e\n")
             Log.w(TAG, "cannot run pkg $command: ${e.message}")
             false
@@ -245,13 +257,14 @@ object SeedPackageInstaller {
                 env.remove("LD_PRELOAD")
             }
             process = builder.start()
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+            IoUtil.closeQuietly(process.outputStream)
+            if (!ProcessUtils.waitFor(process, 10, TimeUnit.SECONDS)) {
+                ProcessUtils.destroyForciblyCompat(process)
                 return false
             }
             process.exitValue() == 0
         } catch (_: Exception) {
-            process?.destroyForcibly()
+            ProcessUtils.destroyForciblyCompat(process)
             false
         }
     }
@@ -261,6 +274,13 @@ object SeedPackageInstaller {
         return try {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
+            val activeNet = manager.activeNetwork
+            if (activeNet != null) {
+                val caps = manager.getNetworkCapabilities(activeNet)
+                if (caps != null) {
+                    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
             val info = manager.activeNetworkInfo
             info != null && info.isConnected
         } catch (e: Exception) {

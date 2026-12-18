@@ -6,6 +6,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 /**
  * Seeds DevToolsActivePort and `$XDG_CONFIG_HOME/cd4a/config.json` so
@@ -194,11 +195,8 @@ object CdpConfigSeeder {
         if (dir != null && !dir.exists() && !dir.mkdirs()) {
             return
         }
-        val tmp = File(dir, "${target.name}.tmp")
+        val tmp = File(dir, ".${target.name}.${UUID.randomUUID()}.tmp")
         try {
-            if (tmp.exists()) {
-                deleteQuietly(tmp)
-            }
             if (tmp.createNewFile()) {
                 applyPrivateMode(tmp)
             }
@@ -208,7 +206,7 @@ object CdpConfigSeeder {
                 out.flush()
                 out.fd.sync()
             }
-            if (tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))) {
+            if (atomicRename(tmp, target)) {
                 applyPrivateMode(target)
                 return
             }
@@ -242,24 +240,51 @@ object CdpConfigSeeder {
         if (dir != null && !dir.exists() && !dir.mkdirs()) {
             return
         }
-        val tmp = File(dir, "${target.name}.tmp")
+        val tmp = File(dir, ".${target.name}.${UUID.randomUUID()}.tmp")
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(content.toByteArray(StandardCharsets.UTF_8))
                 out.flush()
                 out.fd.sync()
             }
+            if (atomicRename(tmp, target)) {
+                return
+            }
         } catch (_: IOException) {
-            deleteQuietly(tmp)
-            return
-        }
-        if (tmp.renameTo(target)) {
-            return
-        }
-        if (target.delete() && tmp.renameTo(target)) {
-            return
         }
         deleteQuietly(tmp)
+    }
+
+    private fun atomicRename(tmp: File, target: File): Boolean {
+        try {
+            val osClass = Class.forName("android.system.Os")
+            osClass.getMethod("rename", String::class.java, String::class.java)
+                .invoke(null, tmp.absolutePath, target.absolutePath)
+            if (!tmp.exists() && target.exists()) {
+                return true
+            }
+        } catch (_: Throwable) {
+        }
+        if (tmp.renameTo(target)) {
+            return true
+        }
+        try {
+            val filesClass = Class.forName("java.nio.file.Files")
+            val pathClass = Class.forName("java.nio.file.Path")
+            val copyOptClass = Class.forName("java.nio.file.CopyOption")
+            val stdCopyClass = Class.forName("java.nio.file.StandardCopyOption")
+            val replace = stdCopyClass.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == "REPLACE_EXISTING" }
+            if (replace != null) {
+                val opts = java.lang.reflect.Array.newInstance(copyOptClass, 1)
+                java.lang.reflect.Array.set(opts, 0, replace)
+                val toPath = File::class.java.getMethod("toPath")
+                val move = filesClass.getMethod("move", pathClass, pathClass, opts.javaClass)
+                move.invoke(null, toPath.invoke(tmp), toPath.invoke(target), opts)
+                return true
+            }
+        } catch (_: Throwable) {
+        }
+        return target.delete() && tmp.renameTo(target)
     }
 
     private fun deleteQuietly(file: File?) {

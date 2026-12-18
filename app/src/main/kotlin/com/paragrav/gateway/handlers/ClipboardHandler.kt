@@ -33,7 +33,7 @@ class ClipboardHandler(context: Context) {
                         if (cm != null && cm.hasPrimaryClip()) {
                             val clip = cm.primaryClip
                             if (clip != null && clip.itemCount > 0) {
-                                val text = clip.getItemAt(0).text
+                                val text = clip.getItemAt(0).coerceToText(context)
                                 if (text != null) {
                                     clipText.set(text.toString())
                                 }
@@ -45,7 +45,11 @@ class ClipboardHandler(context: Context) {
                         latch.countDown()
                     }
                 }
-                latch.await(1500, TimeUnit.MILLISECONDS)
+                if (!latch.await(1500, TimeUnit.MILLISECONDS)) {
+                    resp.put("ok", false)
+                    resp.put("error", "clipboard read timed out")
+                    return resp
+                }
                 resp.put("ok", true)
                 resp.put("text", clipText.get())
                 return resp

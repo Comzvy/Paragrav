@@ -43,7 +43,7 @@ object TarRunner {
             pb.redirectErrorStream(true)
             val p = pb.start()
             if (!ProcessUtils.drainAndWait(p, 120, TimeUnit.SECONDS)) {
-                p.destroyForcibly()
+                ProcessUtils.destroyForciblyCompat(p)
                 Log.w(TAG, "tar timed out: $cmd")
                 return false
             }

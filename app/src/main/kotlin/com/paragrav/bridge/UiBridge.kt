@@ -21,28 +21,48 @@ class UiBridge {
     fun onUiReady() {
         Log.i(TAG, "onUiReady() received from JavaScript; posting dismissSplash")
         val host = activityRef?.get() ?: return
-        host.runOnUiThread { host.dismissSplash() }
+        if (host.isFinishing || host.isDestroyed) return
+        host.runOnUiThread {
+            if (!host.isFinishing && !host.isDestroyed) {
+                host.dismissSplash()
+            }
+        }
     }
 
     fun onUiError(errorMessage: String?) {
         val safeError = SensitiveDataRedactor.redactLine(errorMessage)
         Log.e(TAG, "onUiError() received from JavaScript: $safeError")
         val host = activityRef?.get() ?: return
-        host.runOnUiThread { host.showFatalError(safeError) }
+        if (host.isFinishing || host.isDestroyed) return
+        host.runOnUiThread {
+            if (!host.isFinishing && !host.isDestroyed) {
+                host.showFatalError(safeError)
+            }
+        }
     }
 
     fun isDesktopMode(): Boolean = activityRef?.get()?.isDesktopMode() ?: true
 
     fun setDesktopMode(enabled: Boolean) {
         val host = activityRef?.get() ?: return
-        host.runOnUiThread { host.setDesktopMode(enabled) }
+        if (host.isFinishing || host.isDestroyed) return
+        host.runOnUiThread {
+            if (!host.isFinishing && !host.isDestroyed) {
+                host.setDesktopMode(enabled)
+            }
+        }
     }
 
     fun isKeepScreenOn(): Boolean = activityRef?.get()?.isKeepScreenOn() ?: false
 
     fun setKeepScreenOn(enabled: Boolean) {
         val host = activityRef?.get() ?: return
-        host.runOnUiThread { host.setKeepScreenOn(enabled) }
+        if (host.isFinishing || host.isDestroyed) return
+        host.runOnUiThread {
+            if (!host.isFinishing && !host.isDestroyed) {
+                host.setKeepScreenOn(enabled)
+            }
+        }
     }
 
     companion object {

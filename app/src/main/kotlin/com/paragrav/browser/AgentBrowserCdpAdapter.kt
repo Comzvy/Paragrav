@@ -97,6 +97,17 @@ class AgentBrowserCdpAdapter(
         CdpJsonUtil.namedDaemonFactory("AgyBrowserAdapter"),
     ).apply { allowCoreThreadTimeOut(true) }
 
+    // Dedicated pool for WebSocket upstream reader pumps so client handler threads never
+    // self-deadlock waiting for companion pump threads in the same bounded executor.
+    private val wsPumpExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        MAX_ADAPTER_THREADS,
+        MAX_ADAPTER_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(64),
+        CdpJsonUtil.namedDaemonFactory("AgyBrowserAdapterPump"),
+    ).apply { allowCoreThreadTimeOut(true) }
+
     @Volatile
     private var running: Boolean = false
 
@@ -158,6 +169,7 @@ class AgentBrowserCdpAdapter(
         IoUtil.closeQuietly(serverSocket)
         acceptThread?.interrupt()
         executor.shutdownNow()
+        wsPumpExecutor.shutdownNow()
     }
 
     fun getPort(): Int = port
@@ -395,7 +407,7 @@ class AgentBrowserCdpAdapter(
             }
 
             CdpWsInterceptor.bridgeBrowserWebSocket(
-                clientIn, clientOut, upstreamIn, upstreamOut, actions, executor,
+                clientIn, clientOut, upstreamIn, upstreamOut, actions, wsPumpExecutor,
             )
         } finally {
             IoUtil.closeQuietly(upstream)
@@ -411,72 +423,72 @@ class AgentBrowserCdpAdapter(
         path: String,
         headers: Map<String, String>,
     ) {
+        val cleanPath = path.substringBefore('?')
+        val pageId = cleanPath.removePrefix("/devtools/page/").trim()
+        val initialUrl = lookupPageUrlBestEffort(pageId)
+
         var upstream: LocalSocket? = null
         try {
             upstream = localClient.connect()
             val upstreamOut = upstream.outputStream
             val upstreamIn = BufferedInputStream(upstream.inputStream, SOCKET_BUF_BYTES)
 
-            val reqBuf = StringBuilder()
-            reqBuf.append("GET ").append(path).append(" HTTP/1.1\r\n")
-            for ((k, v) in headers) {
-                if ("origin".equals(k, ignoreCase = true) && v.trim().isNotEmpty()) {
-                    writeTextResponse(
-                        clientOut, 403, "Forbidden", "text/plain",
-                        "Forbidden: Origin header not allowed",
-                    )
-                    return
-                }
-                if ("host".equals(k, ignoreCase = true)
-                    || CdpLoopbackProxyCore.HEADER_ADAPTER_TOKEN.equals(k, ignoreCase = true)
-                ) {
-                    continue
-                }
-                reqBuf.append(k).append(": ").append(v).append("\r\n")
-            }
-            reqBuf.append("Host: localhost\r\n\r\n")
-            upstreamOut.write(reqBuf.toString().toByteArray(StandardCharsets.US_ASCII))
+            val keyBytes = ByteArray(16)
+            ThreadLocalRandom.current().nextBytes(keyBytes)
+            val wsKey = RelayCodec.base64Encode(keyBytes)
+
+            val upgradeReq = "GET $cleanPath HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Key: $wsKey\r\n" +
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            upstreamOut.write(upgradeReq.toByteArray(StandardCharsets.US_ASCII))
             upstreamOut.flush()
 
             val respHead = readHttpHead(upstreamIn)
-            if (respHead == null) {
-                writeTextResponse(clientOut, 502, "Bad Gateway", "text/plain", "Empty WS upgrade response")
+            if (respHead == null || !respHead.startLine.contains(" 101")) {
+                writeTextResponse(
+                    clientOut, 502, "Bad Gateway", "text/plain",
+                    "Upstream $cleanPath rejected WebSocket upgrade",
+                )
                 return
             }
-            val outHead = StringBuilder()
-            outHead.append(respHead.startLine).append("\r\n")
-            for ((k, v) in respHead.headers) {
-                outHead.append(k).append(": ").append(v).append("\r\n")
-            }
-            outHead.append("\r\n")
-            clientOut.write(outHead.toString().toByteArray(StandardCharsets.US_ASCII))
-            clientOut.flush()
-
-            if (!respHead.startLine.contains(" 101")) {
+            if (!RelayWebSocket.performServerHandshake(clientOut, headers)) {
+                writeTextResponse(clientOut, 400, "Bad Request", "text/plain", "Missing Sec-WebSocket-Key")
                 return
             }
 
             client.soTimeout = 0
             upstream.soTimeout = 0
 
-            val upstreamRef = upstream
-            val pump = executor.submit {
-                try {
-                    pipeWithFlush(upstreamIn, clientOut)
-                } catch (_: IOException) {
-                } finally {
-                    IoUtil.closeQuietly(client)
-                    IoUtil.closeQuietly(upstreamRef)
-                }
-            }
-            try {
-                pipeWithFlush(clientIn, upstreamOut)
-            } finally {
-                pump.cancel(true)
-            }
+            // Enforce the exact same CDP security guardrails on direct /devtools/page/<id> WS
+            // connections as /devtools/browser (URL allowlist, password vault block, paste block,
+            // upload path filtering).
+            CdpWsInterceptor.bridgePageWebSocket(
+                clientIn, clientOut, upstreamIn, upstreamOut, initialUrl, wsPumpExecutor,
+            )
         } finally {
             IoUtil.closeQuietly(upstream)
             IoUtil.closeQuietly(client)
+        }
+    }
+
+    private fun lookupPageUrlBestEffort(pageId: String): String {
+        if (pageId.isEmpty()) return "about:blank"
+        return try {
+            val listBody = localClient.httpGetBody("/json/list")
+            val arr = JSONArray(listBody)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (pageId == obj.optString("id", "")) {
+                    val u = obj.optString("url", "")
+                    if (u.isNotEmpty()) return u
+                }
+            }
+            "about:blank"
+        } catch (_: Exception) {
+            "about:blank"
         }
     }
 

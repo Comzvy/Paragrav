@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.util.Log
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -171,6 +172,13 @@ class AgyWebViewClient(
 
     override fun onPageFinished(v: WebView?, url: String?) {
         listener?.onPageFinished(url)
+    }
+
+    override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        val didCrash = detail?.didCrash() == true
+        Log.e(TAG, "Main WebView render process gone (didCrash=$didCrash); recovering")
+        listener?.onRenderProcessGone(didCrash)
+        return true
     }
 
     companion object {

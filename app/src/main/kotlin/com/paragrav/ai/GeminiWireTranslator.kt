@@ -23,6 +23,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Translates between CloudCode / Gemini `GenerateContentRequest` / `GenerateContentResponse`
@@ -53,7 +54,7 @@ object GeminiWireTranslator {
     internal var sseKeepaliveIntervalMs: Long = 12_000L
 
     private val SSE_KEEPALIVE_SCHEDULER: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor { r ->
+        Executors.newScheduledThreadPool(2) { r ->
             Thread(r, "AgySseKeepalive").apply { isDaemon = true }
         }
 
@@ -89,6 +90,28 @@ object GeminiWireTranslator {
      */
     private fun optNonNullString(obj: JSONObject?, key: String): String {
         return if (obj == null || obj.isNull(key)) "" else obj.optString(key, "")
+    }
+
+    private fun optFiniteDouble(obj: JSONObject?, vararg keys: String): Double? {
+        if (obj == null) return null
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val d = obj.optDouble(k, Double.NaN)
+                if (d.isFinite()) return d
+            }
+        }
+        return null
+    }
+
+    private fun optPositiveInt(obj: JSONObject?, vararg keys: String): Int {
+        if (obj == null) return 0
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val n = obj.optInt(k, 0)
+                if (n > 0) return n
+            }
+        }
+        return 0
     }
 
     /**
@@ -718,13 +741,11 @@ object GeminiWireTranslator {
         // GenerationConfig
         val genCfg = geminiReq.optJSONObject("generationConfig") ?: geminiReq.optJSONObject("generation_config")
         if (genCfg != null) {
-            if (genCfg.has("temperature")) out.put("temperature", genCfg.optDouble("temperature"))
-            if (genCfg.has("topP")) out.put("top_p", genCfg.optDouble("topP"))
-            if (genCfg.has("maxOutputTokens")) {
-                val maxOut = genCfg.optInt("maxOutputTokens", 0)
-                if (maxOut > 0) out.put("max_tokens", maxOut)
-            }
-            val stops = genCfg.optJSONArray("stopSequences")
+            optFiniteDouble(genCfg, "temperature")?.let { out.put("temperature", it) }
+            optFiniteDouble(genCfg, "topP", "top_p")?.let { out.put("top_p", it) }
+            val maxOut = optPositiveInt(genCfg, "maxOutputTokens", "max_output_tokens")
+            if (maxOut > 0) out.put("max_tokens", maxOut)
+            val stops = genCfg.optJSONArray("stopSequences") ?: genCfg.optJSONArray("stop_sequences")
             if (stops != null && stops.length() > 0) out.put("stop", stops)
 
             var respMime = optNonNullString(genCfg, "responseMimeType").trim()
@@ -1486,7 +1507,9 @@ object GeminiWireTranslator {
             }
 
             val totalValid = forced.size + prioritized.size + others.size
-            if (totalValid > limit || hadNullEntries) {
+            // Always place [forced, prioritized, others] in priority order so tail-trimming
+            // under stableToolsBudget evicts lowest-priority tools first even when totalValid <= limit.
+            if (totalValid > limit || hadNullEntries || forced.isNotEmpty() || prioritized.isNotEmpty()) {
                 val trimmed = JSONArray()
                 for (t in forced) {
                     if (trimmed.length() >= limit) break
@@ -1541,6 +1564,20 @@ object GeminiWireTranslator {
                         cleanupToolChoiceAfterEmptyTools(oaiReq)
                         tools = null
                         totalToolTokens = 0
+                    } else if (forcedToolName.isNotEmpty()) {
+                        var stillHasForced = false
+                        for (i in 0 until tools.length()) {
+                            val t = tools.optJSONObject(i) ?: continue
+                            val fn = t.optJSONObject("function")
+                            val n = if (fn != null) optNonNullString(fn, "name").trim() else optNonNullString(t, "name").trim()
+                            if (n == forcedToolName) {
+                                stillHasForced = true
+                                break
+                            }
+                        }
+                        if (!stillHasForced) {
+                            oaiReq.remove("tool_choice")
+                        }
                     }
                 }
             }
@@ -1832,6 +1869,7 @@ object GeminiWireTranslator {
         }
 
         val keepaliveMs = sseKeepaliveIntervalMs
+        val keepaliveFutureRef = AtomicReference<ScheduledFuture<*>?>(null)
         var keepaliveFuture: ScheduledFuture<*>? = null
         if (keepaliveMs > 0L) {
             val pollDelay = maxOf(50L, minOf(keepaliveMs, 2000L))
@@ -1847,10 +1885,13 @@ object GeminiWireTranslator {
                         lastWireWriteMs.set(System.currentTimeMillis())
                         metrics?.markActivity()
                     } catch (_: IOException) {
-                        // Main reader/writer loop surfaces broken pipe cleanly.
+                        // Stop firing keepalives on broken/stalled socket; main loop handles teardown.
+                        streamFinished.set(true)
+                        keepaliveFutureRef.get()?.cancel(false)
                     }
                 }
             }, pollDelay, pollDelay, TimeUnit.MILLISECONDS)
+            keepaliveFutureRef.set(keepaliveFuture)
         }
 
         val tcIds = HashMap<Int, String>()
@@ -2259,10 +2300,16 @@ object GeminiWireTranslator {
         var maxTokens = 0
         val genCfg = geminiReq.optJSONObject("generationConfig") ?: geminiReq.optJSONObject("generation_config")
         if (genCfg != null) {
-            maxTokens = genCfg.optInt("maxOutputTokens", 0)
-            if (genCfg.has("temperature")) out.put("temperature", genCfg.optDouble("temperature"))
-            if (genCfg.has("topP")) out.put("top_p", genCfg.optDouble("topP"))
-            val stops = genCfg.optJSONArray("stopSequences")
+            maxTokens = optPositiveInt(genCfg, "maxOutputTokens", "max_output_tokens")
+            // Anthropic rejects specifying both temperature and top_p; prefer temperature.
+            val temp = optFiniteDouble(genCfg, "temperature")
+            val topP = optFiniteDouble(genCfg, "topP", "top_p")
+            if (temp != null) {
+                out.put("temperature", temp)
+            } else if (topP != null) {
+                out.put("top_p", topP)
+            }
+            val stops = genCfg.optJSONArray("stopSequences") ?: genCfg.optJSONArray("stop_sequences")
             if (stops != null && stops.length() > 0) out.put("stop_sequences", stops)
         }
         if (maxTokens <= 0 && profileJson != null) {
@@ -2290,6 +2337,7 @@ object GeminiWireTranslator {
                 thinking.put("budget_tokens", budget)
                 out.put("thinking", thinking)
                 out.remove("temperature")
+                out.remove("top_p")
             }
         }
         out.put("max_tokens", maxTokens)
@@ -2304,17 +2352,20 @@ object GeminiWireTranslator {
 
         val contents = geminiReq.optJSONArray("contents")
         val anthMessages = JSONArray()
-        val lastCallIdByName = HashMap<String, String>()
+        val pendingCallIdsByName = HashMap<String, ArrayDeque<String>>()
+        val lastSeenCallIdByName = HashMap<String, String>()
         var toolSeq = 0
 
         if (contents != null) {
             for (i in 0 until contents.length()) {
                 val turn = contents.optJSONObject(i) ?: continue
                 val rawRole = turn.optString("role", "user").trim().lowercase(Locale.US)
-                var anthRole = if ("model" == rawRole || "assistant" == rawRole) "assistant" else "user"
+                val isAssistantTurn = "model" == rawRole || "assistant" == rawRole
                 val parts = turn.optJSONArray("parts") ?: continue
 
-                val blocks = JSONArray()
+                val assistantBlocks = JSONArray()
+                val userBlocks = JSONArray()
+                val toolResultBlocks = JSONArray()
                 for (j in 0 until parts.length()) {
                     val p = parts.optJSONObject(j) ?: continue
                     if (p.optBoolean("thought", false)) continue
@@ -2323,28 +2374,38 @@ object GeminiWireTranslator {
                         val name = optNonNullString(fc, "name").trim()
                         if (name.isEmpty()) continue
                         val callId = sanitizeToolCallId(optNonNullString(fc, "id"), "toolu_$name", ++toolSeq)
-                        lastCallIdByName[name] = callId
+                        pendingCallIdsByName.getOrPut(name) { ArrayDeque() }.addLast(callId)
+                        lastSeenCallIdByName[name] = callId
+                        var argsObj = fc.optJSONObject("args")
+                        if (argsObj == null && fc.opt("args") is String) {
+                            argsObj = parseStrictToolArgs(fc.opt("args") as String)
+                        }
                         val tu = JSONObject()
                         tu.put("type", "tool_use")
                         tu.put("id", callId)
                         tu.put("name", name)
-                        tu.put("input", fc.optJSONObject("args") ?: JSONObject())
-                        blocks.put(tu)
+                        tu.put("input", argsObj ?: JSONObject())
+                        assistantBlocks.put(tu)
                         continue
                     }
                     val fr = p.optJSONObject("functionResponse") ?: p.optJSONObject("function_response")
                     if (fr != null) {
                         val name = optNonNullString(fr, "name").trim()
                         var callId = optNonNullString(fr, "id").trim()
-                        if (callId.isEmpty()) callId = lastCallIdByName[name] ?: ""
-                        callId = sanitizeToolCallId(callId, "toolu_$name", ++toolSeq)
+                        if (callId.isEmpty()) {
+                            val q = pendingCallIdsByName[name]
+                            val pulled = if (q != null && q.isNotEmpty()) q.pollFirst() else lastSeenCallIdByName[name]
+                            callId = sanitizeToolCallId(pulled, "toolu_$name", ++toolSeq)
+                        } else {
+                            callId = sanitizeToolCallId(callId, "toolu_$name", ++toolSeq)
+                            pendingCallIdsByName[name]?.remove(callId)
+                        }
                         val respObj = fr.opt("response")
                         val tr = JSONObject()
                         tr.put("type", "tool_result")
                         tr.put("tool_use_id", callId)
-                        tr.put("content", respObj?.toString() ?: "{}")
-                        blocks.put(tr)
-                        anthRole = "user"
+                        tr.put("content", if (respObj != null && respObj !== JSONObject.NULL) respObj.toString() else "{}")
+                        toolResultBlocks.put(tr)
                         continue
                     }
                     val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
@@ -2361,7 +2422,7 @@ object GeminiWireTranslator {
                             src.put("media_type", mime)
                             src.put("data", data)
                             img.put("source", src)
-                            blocks.put(img)
+                            userBlocks.put(img)
                         }
                         continue
                     }
@@ -2370,15 +2431,57 @@ object GeminiWireTranslator {
                         val tb = JSONObject()
                         tb.put("type", "text")
                         tb.put("text", txt)
-                        blocks.put(tb)
+                        if (isAssistantTurn) {
+                            assistantBlocks.put(tb)
+                        } else {
+                            userBlocks.put(tb)
+                        }
                     }
                 }
-                if (blocks.length() > 0) {
-                    appendAnthropicMessage(anthMessages, anthRole, blocks)
+                if (isAssistantTurn) {
+                    if (assistantBlocks.length() > 0) {
+                        appendAnthropicMessage(anthMessages, "assistant", assistantBlocks)
+                    }
+                    if (toolResultBlocks.length() > 0) {
+                        appendAnthropicMessage(anthMessages, "user", toolResultBlocks)
+                    }
+                    if (userBlocks.length() > 0) {
+                        appendAnthropicMessage(anthMessages, "user", userBlocks)
+                    }
+                } else {
+                    if (assistantBlocks.length() > 0) {
+                        appendAnthropicMessage(anthMessages, "assistant", assistantBlocks)
+                    }
+                    val combinedUser = JSONArray()
+                    for (k in 0 until toolResultBlocks.length()) combinedUser.put(toolResultBlocks.get(k))
+                    for (k in 0 until userBlocks.length()) combinedUser.put(userBlocks.get(k))
+                    if (combinedUser.length() > 0) {
+                        appendAnthropicMessage(anthMessages, "user", combinedUser)
+                    }
                 }
             }
         }
-        out.put("messages", anthMessages)
+        // Anthropic requires non-empty messages starting with role "user".
+        if (anthMessages.length() == 0) {
+            val fallbackUser = JSONObject()
+                .put("role", "user")
+                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", " ")))
+            anthMessages.put(fallbackUser)
+        } else if ("user" != anthMessages.optJSONObject(0)?.optString("role", "")) {
+            val prefixed = JSONArray()
+            prefixed.put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", " ")))
+            )
+            for (k in 0 until anthMessages.length()) {
+                prefixed.put(anthMessages.get(k))
+            }
+            out.put("messages", prefixed)
+        }
+        if (!out.has("messages")) {
+            out.put("messages", anthMessages)
+        }
 
         // Tools
         val gTools = geminiReq.optJSONArray("tools")
@@ -2409,6 +2512,32 @@ object GeminiWireTranslator {
             }
             if (anthTools.length() > 0) {
                 out.put("tools", anthTools)
+                val toolCfg = geminiReq.optJSONObject("toolConfig") ?: geminiReq.optJSONObject("tool_config")
+                val fcc = toolCfg?.optJSONObject("functionCallingConfig")
+                    ?: toolCfg?.optJSONObject("function_calling_config")
+                if (fcc != null) {
+                    when (optNonNullString(fcc, "mode").trim().uppercase(Locale.US)) {
+                        "NONE" -> out.remove("tools")
+                        "AUTO" -> out.put("tool_choice", JSONObject().put("type", "auto"))
+                        "ANY" -> {
+                            val allowed = fcc.optJSONArray("allowedFunctionNames")
+                                ?: fcc.optJSONArray("allowed_function_names")
+                            if (allowed != null && allowed.length() == 1) {
+                                val onlyFn = allowed.optString(0, "").trim()
+                                if (onlyFn.isNotEmpty()) {
+                                    out.put(
+                                        "tool_choice",
+                                        JSONObject().put("type", "tool").put("name", onlyFn)
+                                    )
+                                } else {
+                                    out.put("tool_choice", JSONObject().put("type", "any"))
+                                }
+                            } else {
+                                out.put("tool_choice", JSONObject().put("type", "any"))
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -2417,22 +2546,81 @@ object GeminiWireTranslator {
 
     @Throws(Exception::class)
     private fun appendAnthropicMessage(messages: JSONArray, role: String, newBlocks: JSONArray) {
+        if (newBlocks.length() == 0) return
         if (messages.length() > 0) {
             val prev = messages.optJSONObject(messages.length() - 1)
             if (prev != null && role == prev.optString("role")) {
                 val prevContent = prev.optJSONArray("content")
                 if (prevContent != null) {
-                    for (i in 0 until newBlocks.length()) {
-                        prevContent.put(newBlocks.get(i))
+                    if ("user" == role) {
+                        // Anthropic requires tool_result blocks to precede text/image blocks in a user message.
+                        val toolResults = JSONArray()
+                        val others = JSONArray()
+                        for (i in 0 until prevContent.length()) {
+                            val b = prevContent.optJSONObject(i) ?: continue
+                            if ("tool_result" == optNonNullString(b, "type")) toolResults.put(b) else others.put(b)
+                        }
+                        for (i in 0 until newBlocks.length()) {
+                            val b = newBlocks.optJSONObject(i) ?: continue
+                            if ("tool_result" == optNonNullString(b, "type")) toolResults.put(b) else others.put(b)
+                        }
+                        val combined = JSONArray()
+                        for (i in 0 until toolResults.length()) combined.put(toolResults.get(i))
+                        for (i in 0 until others.length()) combined.put(others.get(i))
+                        prev.put("content", combined)
+                    } else {
+                        for (i in 0 until newBlocks.length()) {
+                            prevContent.put(newBlocks.get(i))
+                        }
                     }
                     return
                 }
             }
         }
+        val orderedBlocks = if ("user" == role) {
+            val toolResults = JSONArray()
+            val others = JSONArray()
+            for (i in 0 until newBlocks.length()) {
+                val b = newBlocks.optJSONObject(i) ?: continue
+                if ("tool_result" == optNonNullString(b, "type")) toolResults.put(b) else others.put(b)
+            }
+            val combined = JSONArray()
+            for (i in 0 until toolResults.length()) combined.put(toolResults.get(i))
+            for (i in 0 until others.length()) combined.put(others.get(i))
+            combined
+        } else {
+            newBlocks
+        }
         val msg = JSONObject()
         msg.put("role", role)
-        msg.put("content", newBlocks)
+        msg.put("content", orderedBlocks)
         messages.put(msg)
+    }
+
+    @Throws(Exception::class)
+    private fun buildAnthropicToolCallPart(
+        id: String,
+        name: String,
+        rawJson: String,
+        overflowed: Boolean
+    ): JSONObject {
+        val part = JSONObject()
+        if (overflowed) {
+            part.put("text", "[Tool call '$name' skipped: arguments exceeded size limit]")
+            return part
+        }
+        val trimmed = rawJson.trim()
+        val argsObj = if (trimmed.isEmpty()) JSONObject() else parseStrictToolArgs(trimmed)
+        if (argsObj == null) {
+            part.put("text", "[Tool call '$name' skipped: malformed JSON arguments from model]")
+            return part
+        }
+        val fc = JSONObject()
+        fc.put("id", id)
+        fc.put("name", name)
+        fc.put("args", argsObj)
+        part.put("functionCall", fc)
+        return part
     }
 
     @JvmStatic
@@ -2459,205 +2647,284 @@ object GeminiWireTranslator {
         metrics: CloudCodeHybridProxy.StreamMetrics?,
         approxPromptTokens: Int
     ) {
-        writeSseHeaders(clientOut, metrics)
+        val writeLock = Any()
+        val lastWireWriteMs = AtomicLong(System.currentTimeMillis())
+        val streamFinished = AtomicBoolean(false)
+        synchronized(writeLock) {
+            writeSseHeaders(clientOut, metrics)
+            lastWireWriteMs.set(System.currentTimeMillis())
+        }
+
+        val keepaliveMs = sseKeepaliveIntervalMs
+        val keepaliveFutureRef = AtomicReference<ScheduledFuture<*>?>(null)
+        var keepaliveFuture: ScheduledFuture<*>? = null
+        if (keepaliveMs > 0L) {
+            val pollDelay = maxOf(50L, minOf(keepaliveMs, 2000L))
+            keepaliveFuture = SSE_KEEPALIVE_SCHEDULER.scheduleWithFixedDelay({
+                if (streamFinished.get()) return@scheduleWithFixedDelay
+                val now = System.currentTimeMillis()
+                if (now - lastWireWriteMs.get() < keepaliveMs) return@scheduleWithFixedDelay
+                synchronized(writeLock) {
+                    if (streamFinished.get()) return@scheduleWithFixedDelay
+                    if (System.currentTimeMillis() - lastWireWriteMs.get() < keepaliveMs) return@scheduleWithFixedDelay
+                    try {
+                        CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_KEEPALIVE_BYTES)
+                        lastWireWriteMs.set(System.currentTimeMillis())
+                        metrics?.markActivity()
+                    } catch (_: IOException) {
+                        streamFinished.set(true)
+                        keepaliveFutureRef.get()?.cancel(false)
+                    }
+                }
+            }, pollDelay, pollDelay, TimeUnit.MILLISECONDS)
+            keepaliveFutureRef.set(keepaliveFuture)
+        }
+
         val toolIds = HashMap<Int, String>()
         val toolNames = TreeMap<Int, String>()
         val toolInputJson = HashMap<Int, StringBuilder>()
+        val toolOverflowed = HashSet<Int>()
+        var totalToolBlocksSeen = 0
         var inputTokens = 0
         var cacheReadTokens = 0
         var outputTokens = 0
         var approxOutputChars = 0
         var emittedUsage = false
 
-        BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), SSE_READER_BUFFER_CHARS).use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (!line.startsWith("data:")) continue
-                val data = line.substring(5).trim()
-                if (data.isEmpty() || "[DONE]" == data) continue
+        try {
+            BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), SSE_READER_BUFFER_CHARS).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.substring(5).trim()
+                    if (data.isEmpty() || "[DONE]" == data) continue
 
-                val ev: JSONObject = try {
-                    JSONObject(data)
-                } catch (_: Exception) {
-                    continue
-                }
-                when (optNonNullString(ev, "type")) {
-                    "error" -> {
-                        val errObj = ev.optJSONObject("error")
-                        val errType = optNonNullString(errObj, "type")
-                        val errMsg = optNonNullString(errObj, "message")
-                        val detail = when {
-                            errMsg.isNotEmpty() -> if (errType.isEmpty()) errMsg else "$errType: $errMsg"
-                            errType.isNotEmpty() -> errType
-                            else -> "upstream stream error"
-                        }
-                        throw IOException("Anthropic SSE error: $detail")
+                    val ev: JSONObject = try {
+                        JSONObject(data)
+                    } catch (_: Exception) {
+                        continue
                     }
-                    "message_start" -> {
-                        val msg = ev.optJSONObject("message")
-                        val u = msg?.optJSONObject("usage")
-                        if (u != null) {
-                            val baseIn = u.optInt("input_tokens", 0)
-                            val cacheCreate = u.optInt("cache_creation_input_tokens", 0)
-                            val cacheRead = u.optInt("cache_read_input_tokens", 0)
-                            inputTokens = baseIn + cacheCreate + cacheRead
-                            cacheReadTokens = cacheRead
+                    when (optNonNullString(ev, "type")) {
+                        "error" -> {
+                            val errObj = ev.optJSONObject("error")
+                            val errType = optNonNullString(errObj, "type")
+                            val errMsg = optNonNullString(errObj, "message")
+                            val detail = when {
+                                errMsg.isNotEmpty() -> if (errType.isEmpty()) errMsg else "$errType: $errMsg"
+                                errType.isNotEmpty() -> errType
+                                else -> "upstream stream error"
+                            }
+                            throw IOException("Anthropic SSE error: $detail")
                         }
-                    }
-                    "content_block_start" -> {
-                        val idx = ev.optInt("index", 0)
-                        val cb = ev.optJSONObject("content_block")
-                        if (cb != null && "tool_use" == optNonNullString(cb, "type")) {
-                            val cbId = optNonNullString(cb, "id")
-                            toolIds[idx] = if (cbId.isEmpty()) "toolu_$idx" else cbId
-                            toolNames[idx] = optNonNullString(cb, "name")
-                            toolInputJson[idx] = StringBuilder()
+                        "message_start" -> {
+                            val msg = ev.optJSONObject("message")
+                            val u = msg?.optJSONObject("usage")
+                            if (u != null) {
+                                val baseIn = u.optInt("input_tokens", 0)
+                                val cacheCreate = u.optInt("cache_creation_input_tokens", 0)
+                                val cacheRead = u.optInt("cache_read_input_tokens", 0)
+                                inputTokens = baseIn + cacheCreate + cacheRead
+                                cacheReadTokens = cacheRead
+                            }
                         }
-                    }
-                    "content_block_delta" -> {
-                        val idx = ev.optInt("index", 0)
-                        val delta = ev.optJSONObject("delta") ?: continue
-                        when (optNonNullString(delta, "type")) {
-                            "thinking_delta" -> {
-                                val th = optNonNullString(delta, "thinking")
-                                if (th.isNotEmpty()) {
-                                    approxOutputChars += th.length
-                                    val p = JSONObject()
-                                    p.put("text", th)
-                                    p.put("thought", true)
-                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                        "content_block_start" -> {
+                            val idx = ev.optInt("index", 0)
+                            val cb = ev.optJSONObject("content_block")
+                            if (cb != null && "tool_use" == optNonNullString(cb, "type")) {
+                                if (totalToolBlocksSeen < MAX_STREAM_TOOL_CALLS) {
+                                    totalToolBlocksSeen++
+                                    val cbId = optNonNullString(cb, "id")
+                                    toolIds[idx] = if (cbId.isEmpty()) "toolu_$idx" else cbId
+                                    toolNames[idx] = optNonNullString(cb, "name")
+                                    val initialInput = cb.optJSONObject("input")
+                                    val sb = StringBuilder()
+                                    if (initialInput != null && initialInput.length() > 0) {
+                                        sb.append(initialInput.toString())
+                                    }
+                                    toolInputJson[idx] = sb
                                 }
                             }
-                            "text_delta" -> {
-                                val txt = optNonNullString(delta, "text")
-                                if (txt.isNotEmpty()) {
-                                    approxOutputChars += txt.length
-                                    val p = JSONObject()
-                                    p.put("text", txt)
-                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                        }
+                        "content_block_delta" -> {
+                            val idx = ev.optInt("index", 0)
+                            val delta = ev.optJSONObject("delta") ?: continue
+                            when (optNonNullString(delta, "type")) {
+                                "thinking_delta" -> {
+                                    val th = optNonNullString(delta, "thinking")
+                                    if (th.isNotEmpty()) {
+                                        approxOutputChars += th.length
+                                        val p = JSONObject()
+                                        p.put("text", th)
+                                        p.put("thought", true)
+                                        synchronized(writeLock) {
+                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                            lastWireWriteMs.set(System.currentTimeMillis())
+                                        }
+                                    }
                                 }
-                            }
-                            "input_json_delta" -> {
-                                val frag = optNonNullString(delta, "partial_json")
-                                val sb = toolInputJson[idx]
-                                if (sb != null && frag.isNotEmpty()) {
-                                    approxOutputChars += frag.length
-                                    if (sb.length + frag.length <= MAX_TOOL_ARGS_CHARS) {
-                                        sb.append(frag)
+                                "text_delta" -> {
+                                    val txt = optNonNullString(delta, "text")
+                                    if (txt.isNotEmpty()) {
+                                        approxOutputChars += txt.length
+                                        val p = JSONObject()
+                                        p.put("text", txt)
+                                        synchronized(writeLock) {
+                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                            lastWireWriteMs.set(System.currentTimeMillis())
+                                        }
+                                    }
+                                }
+                                "input_json_delta" -> {
+                                    val frag = optNonNullString(delta, "partial_json")
+                                    val sb = toolInputJson[idx]
+                                    if (sb != null && frag.isNotEmpty() && !toolOverflowed.contains(idx)) {
+                                        approxOutputChars += frag.length
+                                        if (sb.length + frag.length > MAX_TOOL_ARGS_CHARS) {
+                                            toolOverflowed.add(idx)
+                                            sb.setLength(0)
+                                        } else {
+                                            sb.append(frag)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    "content_block_stop" -> {
-                        val idx = ev.optInt("index", 0)
-                        if (toolNames.containsKey(idx)) {
-                            val name = toolNames.remove(idx) ?: ""
-                            val id = toolIds.remove(idx) ?: "toolu_$idx"
-                            val sb = toolInputJson.remove(idx)
-                            val rawJson = sb?.toString() ?: "{}"
-                            val argsObj = try {
-                                if (rawJson.trim().isEmpty()) JSONObject() else JSONObject(rawJson)
-                            } catch (_: Exception) {
-                                JSONObject()
+                        "content_block_stop" -> {
+                            val idx = ev.optInt("index", 0)
+                            if (toolNames.containsKey(idx)) {
+                                val name = toolNames.remove(idx) ?: ""
+                                val id = toolIds.remove(idx) ?: "toolu_$idx"
+                                val sb = toolInputJson.remove(idx)
+                                val overflowed = toolOverflowed.remove(idx)
+                                val rawJson = sb?.toString() ?: ""
+                                val p = buildAnthropicToolCallPart(id, name, rawJson, overflowed)
+                                synchronized(writeLock) {
+                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                    lastWireWriteMs.set(System.currentTimeMillis())
+                                }
                             }
-                            val fc = JSONObject()
-                            fc.put("id", id)
-                            fc.put("name", name)
-                            fc.put("args", argsObj)
-                            val p = JSONObject()
-                            p.put("functionCall", fc)
-                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
                         }
-                    }
-                    "message_delta" -> {
-                        val delta = ev.optJSONObject("delta")
-                        val usage = ev.optJSONObject("usage")
-                        if (usage != null) {
-                            if (usage.has("input_tokens") ||
-                                usage.has("cache_creation_input_tokens") ||
-                                usage.has("cache_read_input_tokens")
-                            ) {
-                                val deltaIn = usage.optInt("input_tokens", 0) +
-                                    usage.optInt("cache_creation_input_tokens", 0) +
-                                    usage.optInt("cache_read_input_tokens", 0)
-                                if (deltaIn > inputTokens) {
-                                    inputTokens = deltaIn
+                        "message_delta" -> {
+                            val delta = ev.optJSONObject("delta")
+                            val usage = ev.optJSONObject("usage")
+                            if (usage != null) {
+                                if (usage.has("input_tokens") ||
+                                    usage.has("cache_creation_input_tokens") ||
+                                    usage.has("cache_read_input_tokens")
+                                ) {
+                                    val deltaIn = usage.optInt("input_tokens", 0) +
+                                        usage.optInt("cache_creation_input_tokens", 0) +
+                                        usage.optInt("cache_read_input_tokens", 0)
+                                    if (deltaIn > inputTokens) {
+                                        inputTokens = deltaIn
+                                    }
+                                    val deltaCacheRead = usage.optInt("cache_read_input_tokens", 0)
+                                    if (deltaCacheRead > cacheReadTokens) {
+                                        cacheReadTokens = deltaCacheRead
+                                    }
                                 }
-                                val deltaCacheRead = usage.optInt("cache_read_input_tokens", 0)
-                                if (deltaCacheRead > cacheReadTokens) {
-                                    cacheReadTokens = deltaCacheRead
+                                outputTokens = usage.optInt("output_tokens", outputTokens)
+                            }
+                            val stopReason = if (delta != null) optNonNullString(delta, "stop_reason") else ""
+                            if (stopReason.isNotEmpty() && "null" != stopReason) {
+                                // Flush any still-open tool blocks BEFORE emitting terminal finishReason.
+                                if (toolNames.isNotEmpty()) {
+                                    val pendingParts = JSONArray()
+                                    for ((idx, name) in toolNames) {
+                                        val id = toolIds[idx] ?: "toolu_$idx"
+                                        val rawJson = toolInputJson[idx]?.toString() ?: ""
+                                        pendingParts.put(
+                                            buildAnthropicToolCallPart(id, name, rawJson, toolOverflowed.contains(idx))
+                                        )
+                                    }
+                                    toolNames.clear()
+                                    toolIds.clear()
+                                    toolInputJson.clear()
+                                    toolOverflowed.clear()
+                                    if (pendingParts.length() > 0) {
+                                        synchronized(writeLock) {
+                                            writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics)
+                                            lastWireWriteMs.set(System.currentTimeMillis())
+                                        }
+                                    }
+                                }
+                                val effIn = if (inputTokens > 0) inputTokens else approxPromptTokens
+                                val effOut = if (outputTokens > 0) {
+                                    outputTokens
+                                } else if (approxOutputChars > 0) {
+                                    maxOf(1, (approxOutputChars + 3) / 4)
+                                } else {
+                                    0
+                                }
+                                var uObj: JSONObject? = null
+                                if (effIn > 0 || effOut > 0) {
+                                    uObj = JSONObject()
+                                    uObj.put("prompt_tokens", effIn)
+                                    uObj.put("completion_tokens", effOut)
+                                    uObj.put("total_tokens", effIn + effOut)
+                                    if (cacheReadTokens > 0) {
+                                        uObj.put("cached_content_tokens", cacheReadTokens)
+                                    }
+                                    emittedUsage = true
+                                }
+                                synchronized(writeLock) {
+                                    writeCloudCodePartsEvent(
+                                        clientOut, JSONArray(), mapAnthropicStopReason(stopReason), uObj, metrics
+                                    )
+                                    lastWireWriteMs.set(System.currentTimeMillis())
                                 }
                             }
-                            outputTokens = usage.optInt("output_tokens", outputTokens)
-                        }
-                        val stopReason = if (delta != null) optNonNullString(delta, "stop_reason") else ""
-                        if (stopReason.isNotEmpty() && "null" != stopReason) {
-                            val effIn = if (inputTokens > 0) inputTokens else approxPromptTokens
-                            val effOut = if (outputTokens > 0) {
-                                outputTokens
-                            } else if (approxOutputChars > 0) {
-                                maxOf(1, (approxOutputChars + 3) / 4)
-                            } else {
-                                0
-                            }
-                            var uObj: JSONObject? = null
-                            if (effIn > 0 || effOut > 0) {
-                                uObj = JSONObject()
-                                uObj.put("prompt_tokens", effIn)
-                                uObj.put("completion_tokens", effOut)
-                                uObj.put("total_tokens", effIn + effOut)
-                                if (cacheReadTokens > 0) {
-                                    uObj.put("cached_content_tokens", cacheReadTokens)
-                                }
-                                emittedUsage = true
-                            }
-                            writeCloudCodePartsEvent(clientOut, JSONArray(), mapAnthropicStopReason(stopReason), uObj, metrics)
                         }
                     }
                 }
             }
-        }
-        if (toolNames.isNotEmpty()) {
-            for ((idx, name) in toolNames) {
-                val id = toolIds[idx] ?: "toolu_$idx"
-                val sb = toolInputJson[idx]
-                val rawJson = sb?.toString() ?: "{}"
-                val argsObj = try {
-                    if (rawJson.trim().isEmpty()) JSONObject() else JSONObject(rawJson)
-                } catch (_: Exception) {
-                    JSONObject()
+            if (toolNames.isNotEmpty()) {
+                val pendingParts = JSONArray()
+                for ((idx, name) in toolNames) {
+                    val id = toolIds[idx] ?: "toolu_$idx"
+                    val rawJson = toolInputJson[idx]?.toString() ?: ""
+                    pendingParts.put(
+                        buildAnthropicToolCallPart(id, name, rawJson, toolOverflowed.contains(idx))
+                    )
                 }
-                val fc = JSONObject()
-                fc.put("id", id)
-                fc.put("name", name)
-                fc.put("args", argsObj)
-                val p = JSONObject()
-                p.put("functionCall", fc)
-                writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                if (pendingParts.length() > 0) {
+                    synchronized(writeLock) {
+                        writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics)
+                        lastWireWriteMs.set(System.currentTimeMillis())
+                    }
+                }
             }
+            if (!emittedUsage && (inputTokens > 0 || outputTokens > 0 || approxPromptTokens > 0)) {
+                val effIn = if (inputTokens > 0) inputTokens else approxPromptTokens
+                val effOut = if (outputTokens > 0) {
+                    outputTokens
+                } else if (approxOutputChars > 0) {
+                    maxOf(1, (approxOutputChars + 3) / 4)
+                } else {
+                    0
+                }
+                val uObj = JSONObject()
+                uObj.put("prompt_tokens", effIn)
+                uObj.put("completion_tokens", effOut)
+                uObj.put("total_tokens", effIn + effOut)
+                if (cacheReadTokens > 0) {
+                    uObj.put("cached_content_tokens", cacheReadTokens)
+                }
+                val resp = JSONObject()
+                resp.put("usageMetadata", openAiUsageToGemini(uObj))
+                synchronized(writeLock) {
+                    writeCloudCodeSseEvent(clientOut, resp, metrics)
+                    lastWireWriteMs.set(System.currentTimeMillis())
+                }
+            }
+            synchronized(writeLock) {
+                streamFinished.set(true)
+                CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+            }
+        } finally {
+            streamFinished.set(true)
+            keepaliveFuture?.cancel(false)
         }
-        if (!emittedUsage && (inputTokens > 0 || outputTokens > 0 || approxPromptTokens > 0)) {
-            val effIn = if (inputTokens > 0) inputTokens else approxPromptTokens
-            val effOut = if (outputTokens > 0) {
-                outputTokens
-            } else if (approxOutputChars > 0) {
-                maxOf(1, (approxOutputChars + 3) / 4)
-            } else {
-                0
-            }
-            val uObj = JSONObject()
-            uObj.put("prompt_tokens", effIn)
-            uObj.put("completion_tokens", effOut)
-            uObj.put("total_tokens", effIn + effOut)
-            if (cacheReadTokens > 0) {
-                uObj.put("cached_content_tokens", cacheReadTokens)
-            }
-            val resp = JSONObject()
-            resp.put("usageMetadata", openAiUsageToGemini(uObj))
-            writeCloudCodeSseEvent(clientOut, resp, metrics)
-        }
-        CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
     }
 
     @JvmStatic

@@ -2,6 +2,7 @@ package com.paragrav.theme
 
 import android.app.Activity
 import android.content.Context
+import com.paragrav.ui.MainActivity
 import com.paragrav.util.MainThreadPost
 
 /** Owns the persisted theme mode and resolved current context. */
@@ -50,7 +51,11 @@ class ThemeController(context: Context) {
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    ActivityPainter.apply(activity, dark)
+                    if (activity is MainActivity) {
+                        activity.applyNativeThemeColorsOnUiThread()
+                    } else {
+                        ActivityPainter.apply(activity, dark)
+                    }
                 }
             }
         }
@@ -81,13 +86,7 @@ class ThemeController(context: Context) {
         }
         val dark = ThemeColors.THEME_DARK.equals(visual, ignoreCase = true)
         val systemDark = isSystemDark()
-        val reconciled = if (dark == systemDark) {
-            ThemeColors.MODE_SYSTEM
-        } else if (dark) {
-            ThemeColors.MODE_DARK
-        } else {
-            ThemeColors.MODE_LIGHT
-        }
+        val reconciled = reconcileVisualThemeMode(mode, isDark(), dark, systemDark)
         if (reconciled != mode) {
             setMode(reconciled)
         }
@@ -96,7 +95,11 @@ class ThemeController(context: Context) {
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    ActivityPainter.apply(activity, dark)
+                    if (activity is MainActivity) {
+                        activity.applyNativeThemeColorsOnUiThread()
+                    } else {
+                        ActivityPainter.apply(activity, dark)
+                    }
                 }
             }
         }
@@ -126,5 +129,32 @@ class ThemeController(context: Context) {
 
     fun applyLauncherIcon() {
         LauncherIconSwitcher.apply(currentContext ?: appContext, isLauncherDark())
+    }
+
+    companion object {
+        /**
+         * Reconciles persisted theme mode when the Web UI paints a visual theme.
+         * When the current persisted mode already resolves to [visualDark] (e.g., an explicit
+         * dark pin while the OS is also dark), preserves [currentMode] so `theme_sync` callbacks
+         * never revert explicit user pins back to `MODE_SYSTEM`.
+         */
+        @JvmStatic
+        internal fun reconcileVisualThemeMode(
+            currentMode: Int,
+            currentIsDark: Boolean,
+            visualDark: Boolean,
+            systemDark: Boolean,
+        ): Int {
+            if (currentIsDark == visualDark) {
+                return currentMode
+            }
+            return if (visualDark == systemDark) {
+                ThemeColors.MODE_SYSTEM
+            } else if (visualDark) {
+                ThemeColors.MODE_DARK
+            } else {
+                ThemeColors.MODE_LIGHT
+            }
+        }
     }
 }

@@ -77,112 +77,130 @@ object RelayWebSocket {
     }
 
     /**
-     * Reads one complete logical WebSocket message (reassembling fragmented
-     * continuation frames). Returns null on clean EOF.
-     *
-     * Reads exact frame header byte counts without over-reading past the frame boundary
-     * so callers with either buffered or raw socket InputStreams never lose trailing frames.
+     * Stateful per-connection RFC 6455 frame reader that preserves fragmented message
+     * assembly state across interleaved control frames (PING/PONG/CLOSE) per RFC 6455 §5.4.
      */
-    @JvmStatic
-    @Throws(IOException::class)
-    fun readFrame(inStream: InputStream): Frame? {
-        var assembledOpcode = -1
-        var assembled: ByteArrayOutputStream? = null
-        val hdr = ByteArray(2)
-        val ext = ByteArray(12)
+    class FrameReader(private val inStream: InputStream) {
+        private var assembledOpcode: Int = -1
+        private var assembled: ByteArrayOutputStream? = null
+        private val hdr = ByteArray(2)
+        private val ext = ByteArray(12)
 
-        while (true) {
-            val first = inStream.read()
-            if (first < 0) {
-                return null
-            }
-            hdr[0] = first.toByte()
-            val second = inStream.read()
-            if (second < 0) {
-                throw EOFException("Unexpected EOF in WebSocket frame header")
-            }
-            hdr[1] = second.toByte()
-
-            val b0 = hdr[0].toInt() and 0xFF
-            val b1 = hdr[1].toInt() and 0xFF
-            val fin = (b0 and 0x80) != 0
-            val opcode = b0 and 0x0F
-            val masked = (b1 and 0x80) != 0
-            var len = (b1 and 0x7F).toLong()
-
-            val extLenBytes = when (len) {
-                126L -> 2
-                127L -> 8
-                else -> 0
-            }
-            val maskBytes = if (masked) 4 else 0
-            val totalExt = extLenBytes + maskBytes
-            if (totalExt > 0) {
-                readFully(inStream, ext, 0, totalExt)
-            }
-
-            if (extLenBytes == 2) {
-                len = ((ext[0].toLong() and 0xFFL) shl 8) or (ext[1].toLong() and 0xFFL)
-            } else if (extLenBytes == 8) {
-                len = 0L
-                for (i in 0 until 8) {
-                    len = (len shl 8) or (ext[i].toLong() and 0xFFL)
+        @Throws(IOException::class)
+        fun readFrame(): Frame? {
+            while (true) {
+                val first = inStream.read()
+                if (first < 0) {
+                    return null
                 }
-            }
+                hdr[0] = first.toByte()
+                val second = inStream.read()
+                if (second < 0) {
+                    throw EOFException("Unexpected EOF in WebSocket frame header")
+                }
+                hdr[1] = second.toByte()
 
-            if (len < 0L || len > MAX_FRAME_BYTES) {
-                throw IOException("WebSocket frame too large: $len")
-            }
+                val b0 = hdr[0].toInt() and 0xFF
+                val b1 = hdr[1].toInt() and 0xFF
+                val fin = (b0 and 0x80) != 0
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
 
-            val payloadLen = len.toInt()
-            val payload = ByteArray(payloadLen)
-            if (payloadLen > 0) {
-                readFully(inStream, payload, 0, payloadLen)
-                if (masked) {
-                    val m0 = ext[extLenBytes]
-                    val m1 = ext[extLenBytes + 1]
-                    val m2 = ext[extLenBytes + 2]
-                    val m3 = ext[extLenBytes + 3]
-                    var i = 0
-                    val limit4 = payloadLen and 3.inv()
-                    while (i < limit4) {
-                        payload[i] = (payload[i].toInt() xor m0.toInt()).toByte()
-                        payload[i + 1] = (payload[i + 1].toInt() xor m1.toInt()).toByte()
-                        payload[i + 2] = (payload[i + 2].toInt() xor m2.toInt()).toByte()
-                        payload[i + 3] = (payload[i + 3].toInt() xor m3.toInt()).toByte()
-                        i += 4
-                    }
-                    while (i < payloadLen) {
-                        payload[i] = (payload[i].toInt() xor ext[extLenBytes + (i and 3)].toInt()).toByte()
-                        i++
+                val extLenBytes = when (len) {
+                    126L -> 2
+                    127L -> 8
+                    else -> 0
+                }
+                val maskBytes = if (masked) 4 else 0
+                val totalExt = extLenBytes + maskBytes
+                if (totalExt > 0) {
+                    readFully(inStream, ext, 0, totalExt)
+                }
+
+                if (extLenBytes == 2) {
+                    len = ((ext[0].toLong() and 0xFFL) shl 8) or (ext[1].toLong() and 0xFFL)
+                } else if (extLenBytes == 8) {
+                    len = 0L
+                    for (i in 0 until 8) {
+                        len = (len shl 8) or (ext[i].toLong() and 0xFFL)
                     }
                 }
-            }
 
-            // Control frames (CLOSE/PING/PONG) may arrive mid-fragmentation; return directly.
-            if ((opcode and 0x08) != 0) {
-                return Frame(opcode, payload)
-            }
+                if (len < 0L || len > MAX_FRAME_BYTES) {
+                    throw IOException("WebSocket frame too large: $len")
+                }
 
-            if (opcode != OP_CONT) {
-                if (fin && assembled == null) {
+                val payloadLen = len.toInt()
+                val payload = ByteArray(payloadLen)
+                if (payloadLen > 0) {
+                    readFully(inStream, payload, 0, payloadLen)
+                    if (masked) {
+                        val m0 = ext[extLenBytes]
+                        val m1 = ext[extLenBytes + 1]
+                        val m2 = ext[extLenBytes + 2]
+                        val m3 = ext[extLenBytes + 3]
+                        var i = 0
+                        val limit4 = payloadLen and 3.inv()
+                        while (i < limit4) {
+                            payload[i] = (payload[i].toInt() xor m0.toInt()).toByte()
+                            payload[i + 1] = (payload[i + 1].toInt() xor m1.toInt()).toByte()
+                            payload[i + 2] = (payload[i + 2].toInt() xor m2.toInt()).toByte()
+                            payload[i + 3] = (payload[i + 3].toInt() xor m3.toInt()).toByte()
+                            i += 4
+                        }
+                        while (i < payloadLen) {
+                            payload[i] = (payload[i].toInt() xor ext[extLenBytes + (i and 3)].toInt()).toByte()
+                            i++
+                        }
+                    }
+                }
+
+                // Control frames (CLOSE/PING/PONG) may arrive mid-fragmentation; return directly
+                // while retaining any in-progress fragmented message state in this reader.
+                if ((opcode and 0x08) != 0) {
                     return Frame(opcode, payload)
                 }
-                assembledOpcode = opcode
-                assembled = ByteArrayOutputStream(payload.size)
-                assembled.write(payload)
-            } else {
-                val acc = assembled ?: throw IOException("Unexpected WebSocket continuation frame")
-                if (acc.size() + payload.size > MAX_FRAME_BYTES) {
-                    throw IOException("Assembled WebSocket message exceeds limit")
-                }
-                acc.write(payload)
-                if (fin) {
-                    return Frame(assembledOpcode, acc.toByteArray())
+
+                if (opcode != OP_CONT) {
+                    if (assembled != null) {
+                        throw IOException("Unexpected new WebSocket data frame during fragmentation")
+                    }
+                    if (fin) {
+                        return Frame(opcode, payload)
+                    }
+                    assembledOpcode = opcode
+                    assembled = ByteArrayOutputStream(payload.size).also { it.write(payload) }
+                } else {
+                    val acc = assembled ?: throw IOException("Unexpected WebSocket continuation frame")
+                    if (acc.size() + payload.size > MAX_FRAME_BYTES) {
+                        assembled = null
+                        assembledOpcode = -1
+                        throw IOException("Assembled WebSocket message exceeds limit")
+                    }
+                    acc.write(payload)
+                    if (fin) {
+                        val resultOpcode = assembledOpcode
+                        val bytes = acc.toByteArray()
+                        assembled = null
+                        assembledOpcode = -1
+                        return Frame(resultOpcode, bytes)
+                    }
                 }
             }
         }
     }
+
+    /**
+     * Reads one complete logical WebSocket message (reassembling fragmented
+     * continuation frames). Returns null on clean EOF.
+     *
+     * For long-lived connections that may interleave control frames (PING/PONG)
+     * mid-fragmentation, prefer [FrameReader].
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun readFrame(inStream: InputStream): Frame? = FrameReader(inStream).readFrame()
 
     @JvmStatic
     @Throws(IOException::class)

@@ -105,7 +105,7 @@ class LiteRtLmHttpServer(
     private val activeClients: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
     private val workerSeq = AtomicInteger(1)
     private val workerPool = ThreadPoolExecutor(
-        0,
+        4,
         4,
         30L,
         TimeUnit.SECONDS,
@@ -113,7 +113,9 @@ class LiteRtLmHttpServer(
         ThreadFactory { r ->
             Thread(r, "AgyLiteRtHttp-${workerSeq.getAndIncrement()}").apply { isDaemon = true }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     @Throws(IOException::class)
     fun start(): Int {
@@ -176,6 +178,16 @@ class LiteRtLmHttpServer(
     }
 
     fun getBoundPort(): Int = serverSocket?.localPort ?: port
+
+    /** Closes active HTTP client sockets without interrupting worker threads (safe before JNI engine unload). */
+    fun closeActiveClients() {
+        for (client in ArrayList(activeClients)) {
+            try {
+                client.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
 
     fun stop() {
         running.set(false)
@@ -315,9 +327,10 @@ class LiteRtLmHttpServer(
     private fun handleChatCompletion(reqJson: JSONObject, output: OutputStream) {
         val translated = translateOpenAiChatRequest(reqJson, reasoningBudgetProvider())
         val completionId = "chatcmpl-litert-${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val modelId = reqJson.optString("model", "").trim().ifEmpty { modelIdProvider().ifEmpty { "litert-local" } }
+        val modelId = optNonNullString(reqJson, "model").trim().ifEmpty { modelIdProvider().ifEmpty { "litert-local" } }
         val createdSec = System.currentTimeMillis() / 1000L
         val cancelled = AtomicBoolean(false)
+        val toolCallIndexCounter = AtomicInteger(0)
 
         if (translated.stream) {
             val sseLock = Any()
@@ -348,7 +361,7 @@ class LiteRtLmHttpServer(
                 listener = object : LiteRtLmEngineHost.StreamListener {
                     override fun onMessageJson(messageJson: String) {
                         if (cancelled.get()) return
-                        val parsed = parseLiteRtMessageChunk(messageJson)
+                        val parsed = parseLiteRtMessageChunk(messageJson, toolCallIndexCounter)
                         if (parsed.textDelta.isEmpty() && parsed.thinkingDelta.isEmpty() &&
                             (parsed.toolCalls == null || parsed.toolCalls.length() == 0)
                         ) {
@@ -437,7 +450,7 @@ class LiteRtLmHttpServer(
                 cancelled = cancelled,
                 listener = object : LiteRtLmEngineHost.StreamListener {
                     override fun onMessageJson(messageJson: String) {
-                        val parsed = parseLiteRtMessageChunk(messageJson)
+                        val parsed = parseLiteRtMessageChunk(messageJson, toolCallIndexCounter)
                         synchronized(accumLock) {
                             if (parsed.textDelta.isNotEmpty()) contentBuilder.append(parsed.textDelta)
                             if (parsed.thinkingDelta.isNotEmpty()) thinkingBuilder.append(parsed.thinkingDelta)
@@ -671,7 +684,9 @@ class LiteRtLmHttpServer(
             out.put("role", role)
 
             if (role == "tool") {
-                val toolName = msg.optString("name", msg.optString("tool_call_id", "tool")).ifBlank { "tool" }
+                val toolName = optNonNullString(msg, "name").ifBlank {
+                    optNonNullString(msg, "tool_call_id", "tool")
+                }.ifBlank { "tool" }
                 val rawContent = extractPlainTextFromContent(msg.opt("content"))
                 val responseVal: Any = try {
                     val trimmed = rawContent.trim()
@@ -749,6 +764,10 @@ class LiteRtLmHttpServer(
             return out
         }
 
+        private fun optNonNullString(obj: JSONObject, key: String, fallback: String = ""): String {
+            return if (obj.isNull(key)) fallback else obj.optString(key, fallback)
+        }
+
         private fun extractPlainTextFromContent(rawContent: Any?): String {
             if (rawContent == null || rawContent === JSONObject.NULL) return ""
             if (rawContent is String) return rawContent
@@ -756,8 +775,8 @@ class LiteRtLmHttpServer(
                 val sb = StringBuilder()
                 for (i in 0 until rawContent.length()) {
                     val part = rawContent.optJSONObject(i) ?: continue
-                    if (part.optString("type") == "text") {
-                        sb.append(part.optString("text", ""))
+                    if (optNonNullString(part, "type") == "text") {
+                        sb.append(optNonNullString(part, "text"))
                     }
                 }
                 return sb.toString()
@@ -769,7 +788,14 @@ class LiteRtLmHttpServer(
          * Parses an incremental JSON message string emitted by LiteRT-LM's `JniMessageCallback.onMessage`.
          */
         @JvmStatic
-        fun parseLiteRtMessageChunk(messageJsonString: String?): ParsedLiteRtChunk {
+        fun parseLiteRtMessageChunk(messageJsonString: String?): ParsedLiteRtChunk =
+            parseLiteRtMessageChunk(messageJsonString, null)
+
+        @JvmStatic
+        fun parseLiteRtMessageChunk(
+            messageJsonString: String?,
+            toolCallIndexCounter: AtomicInteger?
+        ): ParsedLiteRtChunk {
             if (messageJsonString.isNullOrBlank()) {
                 return ParsedLiteRtChunk("", "", null)
             }
@@ -780,8 +806,8 @@ class LiteRtLmHttpServer(
                 if (content is JSONArray) {
                     for (i in 0 until content.length()) {
                         val item = content.optJSONObject(i) ?: continue
-                        if (item.optString("type", "text") == "text") {
-                            textSb.append(item.optString("text", ""))
+                        if (optNonNullString(item, "type", "text") == "text") {
+                            textSb.append(optNonNullString(item, "text"))
                         }
                     }
                 } else if (content is String) {
@@ -791,9 +817,9 @@ class LiteRtLmHttpServer(
                 val thinkingSb = StringBuilder()
                 val channels = obj.optJSONObject("channels")
                 if (channels != null) {
-                    val thought = channels.optString("thought", "")
+                    val thought = optNonNullString(channels, "thought")
                     if (thought.isNotEmpty()) thinkingSb.append(thought)
-                    val thinking = channels.optString("thinking", "")
+                    val thinking = optNonNullString(channels, "thinking")
                     if (thinking.isNotEmpty()) thinkingSb.append(thinking)
                 }
 
@@ -804,18 +830,19 @@ class LiteRtLmHttpServer(
                     for (i in 0 until rawTc.length()) {
                         val tc = rawTc.optJSONObject(i) ?: continue
                         val fn = tc.optJSONObject("function") ?: continue
-                        val fnName = fn.optString("name", "")
+                        val fnName = optNonNullString(fn, "name")
                         val argsVal = fn.opt("arguments")
-                        val argsStr = when (argsVal) {
-                            is String -> argsVal
-                            is JSONObject -> argsVal.toString()
-                            null -> "{}"
+                        val argsStr = when {
+                            argsVal == null || argsVal === JSONObject.NULL -> "{}"
+                            argsVal is String -> argsVal
+                            argsVal is JSONObject -> argsVal.toString()
                             else -> argsVal.toString()
                         }
+                        val outIdx = toolCallIndexCounter?.getAndIncrement() ?: i
                         openAiToolCalls.put(
                             JSONObject().apply {
-                                put("index", i)
-                                put("id", "call_litert_${i}_${System.nanoTime() and 0xFFFF}")
+                                put("index", outIdx)
+                                put("id", "call_litert_${outIdx}_${System.nanoTime() and 0xFFFF}")
                                 put("type", "function")
                                 put("function", JSONObject().put("name", fnName).put("arguments", argsStr))
                             }

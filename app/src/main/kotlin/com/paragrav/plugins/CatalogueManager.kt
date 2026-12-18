@@ -1421,11 +1421,18 @@ object CatalogueManager {
             unzipSafely(zipFile, extractDir)
             val repoRoot = findSingleRootDir(extractDir)
 
-            deleteRecursive(targetDir)
-            copyDirectory(repoRoot, targetDir)
-            ensurePluginManifestAndRules(targetDir, safeId, name, description, repoRoot)
-            unpackContainerSkills(repoRoot, File(targetDir, "skills"), false, null, false)
-            makeScriptsExecutable(targetDir)
+            val stagingDir = createSiblingStagingDir(targetDir, ".stage_plugin_")
+            try {
+                copyDirectory(repoRoot, stagingDir)
+                ensurePluginManifestAndRules(stagingDir, safeId, name, description, repoRoot)
+                unpackContainerSkills(repoRoot, File(stagingDir, "skills"), false, null, false)
+                makeScriptsExecutable(stagingDir)
+                replaceDirectoryAtomically(stagingDir, targetDir)
+            } finally {
+                if (stagingDir.exists()) {
+                    deleteRecursive(stagingDir)
+                }
+            }
         } finally {
             deleteRecursive(workDir)
         }
@@ -1479,8 +1486,28 @@ object CatalogueManager {
                 if (!usrBin.isDirectory && !usrBin.mkdirs()) {
                     throw IOException("Cannot create usr/bin directory")
                 }
-                copyFile(foundBin, usrRtk)
-                FileModeUtil.setExec(usrRtk)
+                val tmpRtk = File(usrBin, ".rtk.${UUID.randomUUID()}.tmp")
+                try {
+                    copyFile(foundBin, tmpRtk)
+                    FileModeUtil.setExec(tmpRtk)
+                    if (!tmpRtk.renameTo(usrRtk)) {
+                        try {
+                            Os.rename(tmpRtk.path, usrRtk.path)
+                        } catch (_: Throwable) {
+                            if (usrRtk.exists()) {
+                                usrRtk.delete()
+                            }
+                            if (!tmpRtk.renameTo(usrRtk)) {
+                                copyFile(tmpRtk, usrRtk)
+                            }
+                        }
+                    }
+                    FileModeUtil.setExec(usrRtk)
+                } finally {
+                    if (tmpRtk.exists()) {
+                        tmpRtk.delete()
+                    }
+                }
                 activeRtk = usrRtk
             } finally {
                 deleteRecursive(workDir)
@@ -1538,8 +1565,8 @@ object CatalogueManager {
             pb.environment()["PATH"] =
                 "${filesDir.absolutePath}/usr/bin:${filesDir.absolutePath}/runtime/bin:/system/bin"
             runBoundedWithDrain(pb, 10_000L, "RtkInitDrain")
-        } catch (e: Exception) {
-            Log.w(TAG, "rtk init skipped: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "rtk init skipped: ${t.message}")
         }
     }
 
@@ -1573,9 +1600,22 @@ object CatalogueManager {
         drainer.isDaemon = true
         drainer.start()
 
-        val finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        val exited = java.util.concurrent.CountDownLatch(1)
+        val waiter = Thread({
+            try {
+                p.waitFor()
+            } catch (_: InterruptedException) {
+            } finally {
+                exited.countDown()
+            }
+        }, "${drainThreadName ?: "ProcessDrain"}-Waiter")
+        waiter.isDaemon = true
+        waiter.start()
+
+        val finished = exited.await(maxOf(0L, timeoutMs), TimeUnit.MILLISECONDS)
         if (!finished) {
-            p.destroyForcibly()
+            destroyProcessCompat(p)
+            waiter.interrupt()
         }
         try {
             drainer.join(1000L)
@@ -1583,6 +1623,62 @@ object CatalogueManager {
             Thread.currentThread().interrupt()
         }
         return finished
+    }
+
+    private fun destroyProcessCompat(p: Process) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            try {
+                p.destroyForcibly()
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            p.destroy()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun createSiblingStagingDir(targetDir: File, prefix: String): File {
+        val parent = targetDir.parentFile ?: throw IOException("Target has no parent directory")
+        if (!parent.isDirectory && !parent.mkdirs()) {
+            throw IOException("Cannot create parent directory: ${parent.absolutePath}")
+        }
+        val staging = File(parent, "$prefix${UUID.randomUUID()}")
+        if (!staging.mkdirs()) {
+            throw IOException("Cannot create staging directory: ${staging.absolutePath}")
+        }
+        return staging
+    }
+
+    @Throws(IOException::class)
+    private fun replaceDirectoryAtomically(stagingDir: File, targetDir: File) {
+        val parent = targetDir.parentFile ?: throw IOException("Target has no parent directory")
+        val backupDir = File(parent, ".bak_${targetDir.name}_${UUID.randomUUID()}")
+        var movedOldToBackup = false
+        try {
+            if (targetDir.exists() || isSymbolicLink(targetDir)) {
+                if (targetDir.renameTo(backupDir)) {
+                    movedOldToBackup = true
+                } else {
+                    deleteRecursive(targetDir)
+                }
+            }
+            if (!stagingDir.renameTo(targetDir)) {
+                copyDirectory(stagingDir, targetDir)
+                deleteRecursive(stagingDir)
+            }
+            if (movedOldToBackup) {
+                deleteRecursive(backupDir)
+            }
+        } catch (t: Throwable) {
+            if (movedOldToBackup && !targetDir.exists() && backupDir.exists()) {
+                backupDir.renameTo(targetDir)
+            }
+            if (t is IOException) throw t
+            throw IOException("Failed to swap installed directory: ${t.message}", t)
+        }
     }
 
     @Throws(IOException::class)
@@ -1640,7 +1736,8 @@ object CatalogueManager {
             unzipSafely(zipFile, extractDir)
             val repoRoot = findSingleRootDir(extractDir)
 
-            deleteRecursive(targetDir)
+            val sourceDir: File
+            val shouldUnpackContainerSkills: Boolean
             if (subPath.isNotEmpty()) {
                 val cleanSub = EDGE_SLASH_PATTERN.matcher(subPath.replace('\\', '/')).replaceAll("")
                 if (cleanSub.contains("..") || cleanSub.indexOf('\u0000') >= 0) {
@@ -1650,14 +1747,28 @@ object CatalogueManager {
                 if (!PathSafety.isInside(repoRoot, subDir) || !subDir.isDirectory) {
                     throw IOException("Skill subPath not found in repository: $cleanSub")
                 }
-                copyDirectory(subDir, targetDir)
+                sourceDir = subDir
+                shouldUnpackContainerSkills = false
             } else {
-                copyDirectory(repoRoot, targetDir)
+                sourceDir = repoRoot
+                shouldUnpackContainerSkills = true
+            }
+
+            val stagingDir = createSiblingStagingDir(targetDir, ".stage_skill_")
+            try {
+                copyDirectory(sourceDir, stagingDir)
+                ensureSkillMd(stagingDir, safeId, name, description)
+                makeScriptsExecutable(stagingDir)
+                replaceDirectoryAtomically(stagingDir, targetDir)
+            } finally {
+                if (stagingDir.exists()) {
+                    deleteRecursive(stagingDir)
+                }
+            }
+            if (shouldUnpackContainerSkills) {
                 // Also unpack individual child skills in vault repos so language_server discovers them directly
                 unpackContainerSkills(repoRoot, skillsDir, true, safeId, true)
             }
-            ensureSkillMd(targetDir, safeId, name, description)
-            makeScriptsExecutable(targetDir)
         } finally {
             deleteRecursive(workDir)
         }

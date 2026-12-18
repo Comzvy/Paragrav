@@ -1,16 +1,21 @@
 package com.paragrav.oauth
 
 import android.content.Context
+import android.system.Os
 import com.paragrav.util.AtomicFileWriter
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 /** Null-safe handle to the core's persisted OAuth token file. */
 object OAuthTokenStore {
 
     /** Longest token snapshot we inspect; the real file is a small JSON blob. */
-    private const val MAX_SCAN = 8192
+    private const val MAX_SCAN = 65536
 
     @JvmStatic
     fun unifiedTokenFile(context: Context?): File? {
@@ -88,8 +93,8 @@ object OAuthTokenStore {
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return false
             }
-            AtomicFileWriter.writeText(unified, tokenJson)
             val expected = tokenJson.toByteArray(StandardCharsets.UTF_8)
+            writePrivateBytesAtomic(unified, expected)
             if (!unified.isFile || unified.length() != expected.size.toLong()) {
                 return false
             }
@@ -227,43 +232,85 @@ object OAuthTokenStore {
         }
         return try {
             FileInputStream(file).use { input ->
-                val buf = ByteArray(minOf(file.length(), MAX_SCAN.toLong()).toInt())
-                val n = input.read(buf)
-                if (n <= 0) {
+                val out = ByteArrayOutputStream(minOf(file.length(), MAX_SCAN.toLong()).toInt())
+                val chunk = ByteArray(4096)
+                var remaining = MAX_SCAN
+                while (remaining > 0) {
+                    val n = input.read(chunk, 0, minOf(chunk.size, remaining))
+                    if (n < 0) break
+                    if (n == 0) continue
+                    out.write(chunk, 0, n)
+                    remaining -= n
+                }
+                if (out.size() == 0) {
                     return false
                 }
-                val text = String(buf, 0, n, StandardCharsets.UTF_8)
-                !isNullOrBlankToken(text)
+                val text = String(out.toByteArray(), StandardCharsets.UTF_8)
+                GoogleAccountPool.isValidTokenJson(text)
             }
         } catch (_: Exception) {
             false
         }
     }
 
-    /**
-     * True when `text` is missing a token or carries an explicit JSON
-     * `null` for it (the core's not-logged-in placeholder).
-     */
-    private fun isNullOrBlankToken(text: String?): Boolean {
-        if (text == null) {
-            return true
+    @Throws(IOException::class)
+    private fun writePrivateBytesAtomic(target: File, bytes: ByteArray) {
+        val parent = target.parentFile
+            ?: throw IOException("No parent directory for ${target.path}")
+        val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
+        var moved = false
+        try {
+            if (!tmp.createNewFile()) {
+                throw IOException("Failed to create temp token file: ${tmp.path}")
+            }
+            applyPrivateMode(tmp)
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: IOException) {
+                }
+            }
+            applyPrivateMode(tmp)
+            try {
+                Os.rename(tmp.absolutePath, target.absolutePath)
+                if (!tmp.exists() && target.exists()) {
+                    moved = true
+                }
+            } catch (_: Throwable) {
+            }
+            if (!moved) {
+                if (tmp.renameTo(target)) {
+                    moved = true
+                } else {
+                    if (target.exists()) {
+                        target.delete()
+                    }
+                    if (!tmp.renameTo(target)) {
+                        throw IOException("Failed to rename ${tmp.path} to ${target.path}")
+                    }
+                    moved = true
+                }
+            }
+        } finally {
+            if (!moved) {
+                tmp.delete()
+            }
         }
-        val t = text.trim()
-        if (t.isEmpty()) {
-            return true
+    }
+
+    private fun applyPrivateMode(file: File) {
+        try {
+            Os.chmod(file.absolutePath, 0x180) // 0600 (rw-------)
+        } catch (_: Throwable) {
         }
-        val at = t.indexOf("\"token\"")
-        if (at < 0) {
-            return false
+        try {
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(false, false)
+            file.setWritable(true, true)
+        } catch (_: Throwable) {
         }
-        val colon = t.indexOf(':', at)
-        if (colon < 0) {
-            return false
-        }
-        var i = colon + 1
-        while (i < t.length && t[i].isWhitespace()) {
-            i++
-        }
-        return t.startsWith("null", i)
     }
 }

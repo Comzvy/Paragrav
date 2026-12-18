@@ -6,6 +6,7 @@ import com.paragrav.util.ProcessUtils
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -76,7 +77,7 @@ object CoreReadyProbe {
                 val url = URL(
                     "${CoreUrl.baseUrl(port)}/exa.language_server_pb.LanguageServerService/Heartbeat"
                 )
-                connection = (url.openConnection() as HttpURLConnection).apply {
+                connection = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                     connectTimeout = HTTP_TIMEOUT_MS
                     readTimeout = HTTP_TIMEOUT_MS
                     useCaches = false
@@ -89,10 +90,12 @@ object CoreReadyProbe {
                     setFixedLengthStreamingMode(EMPTY_JSON_BODY.size)
                 }
                 connection.outputStream.use { os -> os.write(EMPTY_JSON_BODY) }
-                connection.responseCode == 200
+                val code = connection.responseCode
+                closeResponseQuietly(connection, code)
+                code == 200
             } else {
                 val url = URL("${CoreUrl.baseUrl(port)}/healthz")
-                connection = (url.openConnection() as HttpURLConnection).apply {
+                connection = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                     connectTimeout = HTTP_TIMEOUT_MS
                     readTimeout = HTTP_TIMEOUT_MS
                     useCaches = false
@@ -100,7 +103,9 @@ object CoreReadyProbe {
                     requestMethod = "GET"
                     connect()
                 }
-                connection.responseCode == 200
+                val code = connection.responseCode
+                closeResponseQuietly(connection, code)
+                code == 200
             }
             if (!ready) {
                 ProcessUtils.sleep(computeRetrySleepMs(elapsedMs))
@@ -111,6 +116,14 @@ object CoreReadyProbe {
             false
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    private fun closeResponseQuietly(conn: HttpURLConnection, statusCode: Int) {
+        try {
+            val stream = if (statusCode in 200..399) conn.inputStream else conn.errorStream
+            stream?.close()
+        } catch (_: Exception) {
         }
     }
 }

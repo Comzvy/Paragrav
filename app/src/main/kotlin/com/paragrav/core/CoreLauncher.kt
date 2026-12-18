@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Installs (phase 1 + phase 2) then launches the patched core process. */
 object CoreLauncher {
@@ -27,6 +28,57 @@ object CoreLauncher {
             if (c < '0' || c > '9') return false
         }
         return true
+    }
+
+    /**
+     * Checks whether a `/proc/<pid>/cmdline` buffer (NUL-delimited argv) belongs to an actual
+     * embedded `language_server` binary rather than an unrelated utility (e.g. `grep` or `tar`)
+     * that merely mentions `language_server` in an argument.
+     */
+    @JvmStatic
+    internal fun isCoreCmdline(buf: ByteArray, len: Int): Boolean {
+        if (len <= 0) return false
+        val limit = minOf(len, buf.size)
+        var firstNul = limit
+        for (i in 0 until limit) {
+            if (buf[i].toInt() == 0) {
+                firstNul = i
+                break
+            }
+        }
+        val argv0 = String(buf, 0, firstNul, StandardCharsets.ISO_8859_1)
+        val base0 = argv0.substringAfterLast('/')
+        if (isCoreExecutableName(base0)) return true
+        // Loader / dynamic linker invocation: argv[0] is linker/loader, argv[1] is the target binary.
+        if (isLoaderExecutableName(base0) && firstNul + 1 < limit) {
+            var secondNul = limit
+            for (i in (firstNul + 1) until limit) {
+                if (buf[i].toInt() == 0) {
+                    secondNul = i
+                    break
+                }
+            }
+            val argv1 = String(buf, firstNul + 1, secondNul - firstNul - 1, StandardCharsets.ISO_8859_1)
+            val base1 = argv1.substringAfterLast('/')
+            if (isCoreExecutableName(base1)) return true
+        }
+        return false
+    }
+
+    private fun isCoreExecutableName(basename: String): Boolean {
+        if (basename.isEmpty()) return false
+        return basename.startsWith("language_server") ||
+            basename.startsWith("liblanguage_server") ||
+            basename == "agy-core"
+    }
+
+    private fun isLoaderExecutableName(basename: String): Boolean {
+        if (basename.isEmpty()) return false
+        return basename == "linker" ||
+            basename == "linker64" ||
+            basename.startsWith("ld-linux") ||
+            basename.startsWith("ld-musl") ||
+            basename.startsWith("libagy_loader")
     }
 
     /** Terminate any leftover orphan core processes from previous sessions to prevent EADDRINUSE on fixed ports. */
@@ -52,13 +104,10 @@ object CoreLauncher {
                 val cmdlineFile = File(entry, "cmdline")
                 if (!cmdlineFile.canRead()) continue
                 val n = FileInputStream(cmdlineFile).use { fis -> fis.read(buf) }
-                if (n > 0) {
-                    val cmdline = String(buf, 0, n, StandardCharsets.ISO_8859_1)
-                    if (cmdline.contains("language_server") || cmdline.contains("liblanguage_server")) {
-                        Log.w(TAG, "Terminating orphan core process (PID $pid)")
-                        android.os.Process.sendSignal(pid, android.os.Process.SIGNAL_KILL)
-                        killedAny = true
-                    }
+                if (n > 0 && isCoreCmdline(buf, n)) {
+                    Log.w(TAG, "Terminating orphan core process (PID $pid)")
+                    android.os.Process.sendSignal(pid, android.os.Process.SIGNAL_KILL)
+                    killedAny = true
                 }
             } catch (_: Exception) {
             }
@@ -142,7 +191,12 @@ object CoreLauncher {
         // UI paint (with a 5s fallback for headless service boots) so background I/O
         // never competes with cold startup.
         val mainHandler = Handler(Looper.getMainLooper())
-        val triggerEnvInstall = Runnable { runtime.installEnvInBackground() }
+        val envInstallTriggered = AtomicBoolean(false)
+        val triggerEnvInstall = Runnable {
+            if (envInstallTriggered.compareAndSet(false, true)) {
+                runtime.installEnvInBackground()
+            }
+        }
         CoreRuntimeState.runAfterFirstPaint {
             mainHandler.postDelayed(triggerEnvInstall, 350L)
         }

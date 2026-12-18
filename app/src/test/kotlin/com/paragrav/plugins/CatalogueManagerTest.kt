@@ -307,19 +307,28 @@ class CatalogueManagerTest {
             Files.createDirectories(outside)
             val symExtract = root.resolve("sym-extract")
             Files.createDirectories(symExtract)
-            Files.createSymbolicLink(symExtract.resolve("sub"), outside)
-            val symZip = writeZip(
-                root.resolve("sym.zip"),
-                arrayOf(arrayOf("sub/pwn.txt", "escape"))
-            )
-            var threwSym = false
-            try {
-                CatalogueManager.unzipSafely(symZip, symExtract.toFile(), 1024L * 1024L, 32)
-            } catch (_: IOException) {
-                threwSym = true
+            val symlinksSupported = try {
+                Files.createSymbolicLink(symExtract.resolve("sub"), outside)
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
             }
-            assertTrue("symlink escape during unzip rejected", threwSym)
-            assertFalse("outside dir untouched on symlink escape", Files.exists(outside.resolve("pwn.txt")))
+            if (symlinksSupported) {
+                val symZip = writeZip(
+                    root.resolve("sym.zip"),
+                    arrayOf(arrayOf("sub/pwn.txt", "escape"))
+                )
+                var threwSym = false
+                try {
+                    CatalogueManager.unzipSafely(symZip, symExtract.toFile(), 1024L * 1024L, 32)
+                } catch (_: IOException) {
+                    threwSym = true
+                }
+                assertTrue("symlink escape during unzip rejected", threwSym)
+                assertFalse("outside dir untouched on symlink escape", Files.exists(outside.resolve("pwn.txt")))
+            }
         } finally {
             deleteTree(root)
         }
@@ -338,15 +347,24 @@ class CatalogueManagerTest {
             Files.createDirectories(pluginDir)
             Files.write(pluginDir.resolve("a.txt"), "delete-me".toByteArray(StandardCharsets.UTF_8))
             val dirLink = pluginDir.resolve("link-to-outside")
-            Files.createSymbolicLink(dirLink, outside)
             val danglingLink = pluginDir.resolve("dangling")
-            Files.createSymbolicLink(danglingLink, root.resolve("missing-target"))
+            val symlinksSupported = try {
+                Files.createSymbolicLink(dirLink, outside)
+                Files.createSymbolicLink(danglingLink, root.resolve("missing-target"))
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
+            }
 
             CatalogueManager.deleteRecursive(pluginDir.toFile())
 
             assertFalse("plugin dir deleted", Files.exists(pluginDir, LinkOption.NOFOLLOW_LINKS))
-            assertFalse("symlink unlinked", Files.exists(dirLink, LinkOption.NOFOLLOW_LINKS))
-            assertFalse("dangling symlink unlinked", Files.exists(danglingLink, LinkOption.NOFOLLOW_LINKS))
+            if (symlinksSupported) {
+                assertFalse("symlink unlinked", Files.exists(dirLink, LinkOption.NOFOLLOW_LINKS))
+                assertFalse("dangling symlink unlinked", Files.exists(danglingLink, LinkOption.NOFOLLOW_LINKS))
+            }
             assertTrue("outside dir preserved", Files.isDirectory(outside))
             assertTrue("outside sentinel preserved", Files.isRegularFile(sentinel))
         } finally {
@@ -1142,7 +1160,14 @@ class CatalogueManagerTest {
             val outsideTool = File(outsideDir, "evil-bin")
             Files.write(outsideTool.toPath(), "#!/bin/sh\n".toByteArray(StandardCharsets.UTF_8))
             val symlinkEscape = File(usrBin, "escape-mcp").toPath()
-            Files.createSymbolicLink(symlinkEscape, outsideTool.toPath())
+            val symlinksSupported = try {
+                Files.createSymbolicLink(symlinkEscape, outsideTool.toPath())
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
+            }
 
             // 1. ID validation
             val badIds = arrayOf<String?>(
@@ -1169,14 +1194,20 @@ class CatalogueManagerTest {
                     McpConfigManager.validateMcpCommand(filesDir, okCmd)
                 )
             }
-            val badCmds = arrayOf(
-                "", "sh", "bash", "zsh", "curl", "rm", "/bin/sh", "/system/bin/sh",
-                "npx; id", "npx && rm -rf /", "npx --version", "npx\nwhoami",
-                shellInUsrBin.absolutePath,
-                outsideTool.absolutePath,
-                symlinkEscape.toFile().absolutePath,
-                "${usrBin.absolutePath}/../outside/evil-bin"
-            )
+            val badCmds = ArrayList<String>().apply {
+                addAll(
+                    listOf(
+                        "", "sh", "bash", "zsh", "curl", "rm", "/bin/sh", "/system/bin/sh",
+                        "npx; id", "npx && rm -rf /", "npx --version", "npx\nwhoami",
+                        shellInUsrBin.absolutePath,
+                        outsideTool.absolutePath,
+                        "${usrBin.absolutePath}/../outside/evil-bin"
+                    )
+                )
+                if (symlinksSupported) {
+                    add(symlinkEscape.toFile().absolutePath)
+                }
+            }
             for (badCmd in badCmds) {
                 var threw = false
                 try {

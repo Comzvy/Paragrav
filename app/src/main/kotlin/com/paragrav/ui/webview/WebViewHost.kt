@@ -24,10 +24,14 @@ class WebViewHost @JvmOverloads constructor(
 
     interface Listener {
         fun onPageFinished(url: String?)
+        fun onRenderProcessGone(didCrash: Boolean) {}
     }
 
     private val webView: WebView = WebViewFactory.create(context, bridge, theme)
     private var listener: Listener? = null
+
+    @Volatile
+    private var destroyed: Boolean = false
 
     init {
         // The bundled UI needs a modern Chromium; report an old engine instead of
@@ -53,6 +57,10 @@ class WebViewHost @JvmOverloads constructor(
             object : Listener {
                 override fun onPageFinished(url: String?) {
                     listener?.onPageFinished(url)
+                }
+
+                override fun onRenderProcessGone(didCrash: Boolean) {
+                    listener?.onRenderProcessGone(didCrash)
                 }
             },
         )
@@ -83,18 +91,34 @@ class WebViewHost @JvmOverloads constructor(
         this.listener = listener
     }
 
+    fun markDestroyed() {
+        destroyed = true
+    }
+
     fun isDesktopMode(): Boolean = DesktopModePrefs.isDesktopMode(context)
 
     fun setDesktopMode(enabled: Boolean) {
         DesktopModePrefs.setDesktopMode(context, enabled)
         webView.post {
-            WebSettingsFactory.applyDesktopMode(webView, enabled)
-            webView.reload()
+            if (destroyed) {
+                return@post
+            }
+            try {
+                WebSettingsFactory.applyDesktopMode(webView, enabled)
+                // Re-inject our HTML document instead of webView.reload(): reloading a
+                // loadDataWithBaseURL page fetches the raw server URL and drops all
+                // injected boot globals (__APP_CONFIG__, native bridge token, CSP).
+                loadApp()
+            } catch (_: Throwable) {
+            }
         }
     }
 
     /** Loads our asset UI with the app config injected ahead of every app script. */
     fun loadApp() {
+        if (destroyed) {
+            return
+        }
         AppLoader.load(context, webView, theme, bridge)
     }
 

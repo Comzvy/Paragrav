@@ -33,6 +33,7 @@ object TarExtractor {
         val copyBuf = ByteArray(64 * 1024)
         val skipBuf = ByteArray(512)
         var pendingName: String? = null
+        var pendingLink: String? = null
         var links = 0
         while (TarHeader.readBlock(input, header)) {
             if (TarHeader.isZeroBlock(header)) {
@@ -42,7 +43,7 @@ object TarExtractor {
             val mode = TarHeader.readOctal(header, 100, 8)
             val size = TarHeader.readOctal(header, 124, 12)
             var type = header[156].toInt() and 0xff
-            val link = TarHeader.readField(header, 157, 100)
+            var link = TarHeader.readField(header, 157, 100)
             val dirPrefix = TarHeader.readField(header, 345, 155)
             if (type == 0) {
                 type = '0'.code
@@ -55,17 +56,31 @@ object TarExtractor {
                 ).trim { it <= ' ' }
                 continue
             }
-            if (type == 'K'.code || type == 'x'.code || type == 'g'.code) {
+            if (type == 'K'.code) {
+                // GNU LongLink target (>100 bytes) for the following symlink entry.
+                pendingLink = String(
+                    readEntry(input, size, copyBuf, skipBuf),
+                    StandardCharsets.UTF_8
+                ).trim { it <= ' ' }
+                continue
+            }
+            if (type == 'x'.code || type == 'g'.code) {
                 skipEntry(input, size, skipBuf)
                 continue
             }
+            val hadLongName = pendingName != null
             if (pendingName != null) {
                 name = pendingName
                 pendingName = null
-            }
-            if (dirPrefix.isNotEmpty()) {
+            } else if (dirPrefix.isNotEmpty()) {
                 name = "$dirPrefix/$name"
             }
+            if (pendingLink != null) {
+                link = pendingLink
+                pendingLink = null
+            }
+            @Suppress("UNUSED_VARIABLE")
+            val ignoredHadLongName = hadLongName
             name = TarPath.normalize(name)
             if (name == null) {
                 throw IOException("unsafe tar entry path")
@@ -120,6 +135,16 @@ object TarExtractor {
             val matcher = EnvPaths.TERMUX_ANY_PREFIX.matcher(target)
             if (!matcher.lookingAt()) {
                 throw IOException("absolute tar symlink escapes env prefix: $target")
+            }
+            val suffix = target.substring(matcher.end())
+            if (suffix.isNotEmpty()) {
+                if (!suffix.startsWith("/")) {
+                    throw IOException("absolute tar symlink escapes env prefix: $target")
+                }
+                val relSuffix = suffix.trimStart('/')
+                if (relSuffix.isNotEmpty() && !PathSafety.isInside(dest, File(dest, relSuffix))) {
+                    throw IOException("absolute tar symlink suffix escapes env prefix: $target")
+                }
             }
             return
         }

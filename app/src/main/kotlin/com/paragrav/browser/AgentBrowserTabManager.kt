@@ -2,6 +2,7 @@ package com.paragrav.browser
 
 import android.app.Presentation
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -17,6 +18,8 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -31,6 +34,7 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
 /**
@@ -50,6 +54,7 @@ class AgentBrowserTabManager {
 
     class TabEntry internal constructor(
         @JvmField val webView: WebView,
+        @JvmField val contextWrapper: MutableContextWrapper? = null,
     ) {
         @Volatile
         @JvmField
@@ -154,6 +159,8 @@ class AgentBrowserTabManager {
                     return
                 }
             }
+            // dm == null || vd == null || vd.display == null: clean up allocated thread/ImageReader/VirtualDisplay.
+            releaseOffscreenSurfaceOnly()
         } catch (t: Throwable) {
             Log.w(TAG, "VirtualDisplay Presentation unavailable, using measured FrameLayout fallback: ${t.message}")
             releaseOffscreenSurfaceOnly()
@@ -212,8 +219,9 @@ class AgentBrowserTabManager {
             val vd = virtualDisplay
             val handler = imageHandler
             if (vd != null && handler != null) {
+                var nextReader: ImageReader? = null
                 try {
-                    val nextReader = ImageReader.newInstance(clampedW, clampedH, PixelFormat.RGBA_8888, 2)
+                    nextReader = ImageReader.newInstance(clampedW, clampedH, PixelFormat.RGBA_8888, 2)
                     nextReader.setOnImageAvailableListener({ r ->
                         var img: Image? = null
                         try {
@@ -227,8 +235,13 @@ class AgentBrowserTabManager {
                     vd.resize(clampedW, clampedH, 160)
                     val prev = imageReader
                     imageReader = nextReader
+                    nextReader = null
                     prev?.close()
                 } catch (t: Throwable) {
+                    try {
+                        nextReader?.close()
+                    } catch (_: Throwable) {
+                    }
                     Log.w(TAG, "resize VirtualDisplay failed: ${t.message}")
                 }
             }
@@ -271,10 +284,11 @@ class AgentBrowserTabManager {
                 return@runOnMainSync
             }
             initOffscreenHost()
-            val wvCtx = displayContext ?: appContext ?: return@runOnMainSync
-            val wv = WebView(wvCtx)
+            val baseCtx = activityContainer?.context ?: displayContext ?: appContext ?: return@runOnMainSync
+            val ctxWrapper = MutableContextWrapper(baseCtx)
+            val wv = WebView(ctxWrapper)
             configureWebView(wv)
-            val entry = TabEntry(wv)
+            val entry = TabEntry(wv, ctxWrapper)
             entry.url = effectiveUrl
             attachTabClients(entry)
             tabs.add(entry)
@@ -397,6 +411,37 @@ class AgentBrowserTabManager {
                 val victim = tabs.firstOrNull { it.webView === window } ?: entry
                 closeTabEntryOnMain(victim)
             }
+
+            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                // Cancel JS dialogs when detached on offscreen VirtualDisplay to avoid WindowManager.BadTokenException / hang.
+                if (activityContainer == null) {
+                    result?.cancel()
+                    return true
+                }
+                return false
+            }
+
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                if (activityContainer == null) {
+                    result?.cancel()
+                    return true
+                }
+                return false
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                if (activityContainer == null) {
+                    result?.cancel()
+                    return true
+                }
+                return false
+            }
         }
     }
 
@@ -416,23 +461,42 @@ class AgentBrowserTabManager {
             val beforeIds = fetchTargetIdSet(client)
             val tab = createTabSync(effectiveUrl, true)
                 ?: throw IOException("Failed to create WebView tab")
-            val deadline = System.currentTimeMillis() + 5000L
-            while (System.currentTimeMillis() < deadline) {
-                val currentIds = fetchTargetIdsOrdered(client)
-                for (id in currentIds) {
-                    if (!beforeIds.contains(id)) {
-                        tab.targetId = id
-                        return id
+            var assignedId: String? = null
+            try {
+                val deadline = System.currentTimeMillis() + 5000L
+                while (System.currentTimeMillis() < deadline) {
+                    val currentEntries = fetchTargetEntriesOrdered(client)
+                    var fallbackNewId: String? = null
+                    for ((id, entryUrl) in currentEntries) {
+                        if (!beforeIds.contains(id)) {
+                            if (fallbackNewId == null) fallbackNewId = id
+                            if (entryUrl == effectiveUrl) {
+                                assignedId = id
+                                break
+                            }
+                        }
+                    }
+                    if (assignedId == null && fallbackNewId != null) {
+                        assignedId = fallbackNewId
+                    }
+                    if (assignedId != null) {
+                        tab.targetId = assignedId
+                        return assignedId
+                    }
+                    try {
+                        Thread.sleep(25)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("Interrupted waiting for new CDP target", e)
                     }
                 }
-                try {
-                    Thread.sleep(25)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("Interrupted waiting for new CDP target", e)
+                throw IOException("Timed out waiting for WebView CDP target registration")
+            } finally {
+                if (assignedId == null) {
+                    // Clean up the newly created WebView tab if target registration timed out or was interrupted.
+                    runOnMainSync { closeTabEntryOnMain(tab) }
                 }
             }
-            throw IOException("Timed out waiting for WebView CDP target registration")
         }
     }
 
@@ -544,6 +608,12 @@ class AgentBrowserTabManager {
             val offscreen = offscreenContainer
             if (tab != null && offscreen != null) {
                 reparentTabTo(tab, offscreen, false)
+            } else if (tab != null) {
+                detachFromParent(tab.webView)
+                val fallbackCtx = displayContext ?: appContext
+                if (fallbackCtx != null) {
+                    tab.contextWrapper?.baseContext = fallbackCtx
+                }
             }
         }
     }
@@ -595,7 +665,11 @@ class AgentBrowserTabManager {
             activityContainer = null
             uiListener = null
             activeTab = null
+            val fallbackCtx = appContext
             for (entry in tabs) {
+                if (fallbackCtx != null) {
+                    entry.contextWrapper?.baseContext = fallbackCtx
+                }
                 teardownTabWebViewOnMain(entry.webView)
             }
             tabs.clear()
@@ -620,7 +694,36 @@ class AgentBrowserTabManager {
     private fun reparentTabTo(entry: TabEntry, host: FrameLayout, matchParent: Boolean) {
         detachFromParent(entry.webView)
         if (matchParent) {
+            // Move any displaced tab WebViews back into offscreenContainer instead of orphaning them
+            // detached from all surfaces (which breaks CDP screenshots/rAF/layout on background tabs).
+            val offscreen = offscreenContainer
+            val fallbackCtx = displayContext ?: appContext
+            val displaced = ArrayList<View>(host.childCount)
+            for (i in 0 until host.childCount) {
+                val child = host.getChildAt(i)
+                if (child !== entry.webView) {
+                    displaced.add(child)
+                }
+            }
             host.removeAllViews()
+            if (offscreen != null) {
+                for (child in displaced) {
+                    if (child is WebView) {
+                        val displacedEntry = tabs.firstOrNull { it.webView === child }
+                        if (displacedEntry != null) {
+                            if (fallbackCtx != null) {
+                                displacedEntry.contextWrapper?.baseContext = fallbackCtx
+                            }
+                            if (child.parent !== offscreen) {
+                                detachFromParent(child)
+                                offscreen.addView(child, FrameLayout.LayoutParams(viewportWidth, viewportHeight))
+                            }
+                        }
+                    }
+                }
+                layoutOffscreenContainer()
+            }
+            entry.contextWrapper?.baseContext = host.context
             host.addView(
                 entry.webView,
                 FrameLayout.LayoutParams(
@@ -629,6 +732,10 @@ class AgentBrowserTabManager {
                 ),
             )
         } else {
+            val fallbackCtx = displayContext ?: appContext
+            if (fallbackCtx != null) {
+                entry.contextWrapper?.baseContext = fallbackCtx
+            }
             host.addView(entry.webView, FrameLayout.LayoutParams(viewportWidth, viewportHeight))
             layoutOffscreenContainer()
         }
@@ -671,10 +778,15 @@ class AgentBrowserTabManager {
     private fun fetchTargetIdSet(client: AgentBrowserCdpAdapter.LocalDevToolsClient?): Set<String> =
         HashSet(fetchTargetIdsOrdered(client))
 
-    private fun fetchTargetIdsOrdered(client: AgentBrowserCdpAdapter.LocalDevToolsClient?): List<String> {
-        val ids = ArrayList<String>()
+    private fun fetchTargetIdsOrdered(client: AgentBrowserCdpAdapter.LocalDevToolsClient?): List<String> =
+        fetchTargetEntriesOrdered(client).map { it.first }
+
+    private fun fetchTargetEntriesOrdered(
+        client: AgentBrowserCdpAdapter.LocalDevToolsClient?,
+    ): List<Pair<String, String>> {
+        val entries = ArrayList<Pair<String, String>>()
         if (client == null) {
-            return ids
+            return entries
         }
         try {
             val raw = client.httpGetBody("/json/list")
@@ -684,13 +796,13 @@ class AgentBrowserTabManager {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("id", "")
                     if (id.isNotEmpty()) {
-                        ids.add(id)
+                        entries.add(id to obj.optString("url", ""))
                     }
                 }
             }
         } catch (_: Throwable) {
         }
-        return ids
+        return entries
     }
 
     private fun runOnMainSync(r: Runnable) {
@@ -700,16 +812,22 @@ class AgentBrowserTabManager {
             return
         }
         val latch = CountDownLatch(1)
+        val timedOut = AtomicBoolean(false)
         handler.post {
             try {
-                r.run()
+                if (!timedOut.get()) {
+                    r.run()
+                }
             } finally {
                 latch.countDown()
             }
         }
         try {
-            latch.await(5, TimeUnit.SECONDS)
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                timedOut.set(true)
+            }
         } catch (_: InterruptedException) {
+            timedOut.set(true)
             Thread.currentThread().interrupt()
         }
     }

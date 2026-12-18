@@ -86,19 +86,23 @@ object AppHtmlInjector {
             }
             val resolvedTheme = theme?.getTheme() ?: "light"
             val systemTheme = theme?.getSystemTheme() ?: "light"
+            val safeConfig = AndroidBridge.escapeJsonForEvaluateJavascript(config.toString())
+            val safeEndpoints = AndroidBridge.escapeJsonForEvaluateJavascript(endpoints.toString())
+            val safeCsrf = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(bridge.getCsrfToken()))
+            val safeToken = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(bridge.getBlobBridgeToken()))
             boot = "<meta http-equiv=\"Content-Security-Policy\" content=\"$CSP\">" +
                 "<script>(function(){" +
-                "window.__APP_CONFIG__=${config};" +
-                "window.__AG_ENDPOINTS__=${endpoints};" +
-                "window.__AG_CSRF__=${JSONObject.quote(bridge.getCsrfToken())};" +
+                "window.__APP_CONFIG__=$safeConfig;" +
+                "window.__AG_ENDPOINTS__=$safeEndpoints;" +
+                "window.__AG_CSRF__=$safeCsrf;" +
                 "window.__AG_HOST_THEME__=${JSONObject.quote(hostTheme)};" +
                 "window.__AG_RESOLVED_THEME__=${JSONObject.quote(resolvedTheme)};" +
                 "window.__AG_SYSTEM_THEME__=${JSONObject.quote(systemTheme)};" +
-                "window.__AG_NATIVE_BRIDGE_TOKEN__=${JSONObject.quote(bridge.getBlobBridgeToken())};" +
+                "window.__AG_NATIVE_BRIDGE_TOKEN__=$safeToken;" +
                 "window.__AG_TOUCH_HAPTICS_ENABLED__=${bridge.isTouchHapticsEnabled()};" +
                 "window.__AG_KEEP_SCREEN_ON__=${bridge.isKeepScreenOnEnabled()};" +
                 "window.AndroidBridge=window.Android;" +
-                "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{resolve(null);}});}};" +
+                "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){window.__onDirectoryPicked=null;resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{window.__onDirectoryPicked=null;resolve(null);}});}};" +
                 "})();</script>" +
                 // Signals first paint back to native (AndroidBridge.onUiReady)
                 // so the splash is dismissed on real content, not a timer.
@@ -107,10 +111,13 @@ object AppHtmlInjector {
             Log.w(TAG, "config injection failed", e)
             return versionedHtml
         }
-        val head = versionedHtml.indexOf("<head>")
-        if (head >= 0) {
-            val at = head + "<head>".length
-            return versionedHtml.substring(0, at) + "\n" + boot + versionedHtml.substring(at)
+        val headStart = versionedHtml.indexOf("<head", ignoreCase = true)
+        if (headStart >= 0) {
+            val headEnd = findTagEnd(versionedHtml, headStart)
+            if (headEnd >= 0) {
+                val at = headEnd + 1
+                return versionedHtml.substring(0, at) + "\n" + boot + versionedHtml.substring(at)
+            }
         }
         return boot + versionedHtml
     }

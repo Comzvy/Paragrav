@@ -2516,13 +2516,30 @@ export function geminiToOpenAiRequest(
       ? req.generation_config
       : null;
   if (genCfg) {
-    if (typeof genCfg.temperature === 'number') out.temperature = genCfg.temperature;
-    if (typeof genCfg.topP === 'number') out.top_p = genCfg.topP;
-    if (typeof genCfg.maxOutputTokens === 'number' && genCfg.maxOutputTokens > 0) {
-      out.max_tokens = Math.trunc(genCfg.maxOutputTokens);
+    const baseModelName = String(actualModelId || '').split('/').pop() || '';
+    const isOpenAiReasoning = /^(?:o1|o3|o4)(?:$|[-_.])/i.test(baseModelName);
+    const tempVal = genCfg.temperature;
+    const topPVal = typeof genCfg.topP === 'number' ? genCfg.topP : genCfg.top_p;
+    const maxOutVal =
+      typeof genCfg.maxOutputTokens === 'number' ? genCfg.maxOutputTokens : genCfg.max_output_tokens;
+    const stopSeqs = Array.isArray(genCfg.stopSequences)
+      ? genCfg.stopSequences
+      : Array.isArray(genCfg.stop_sequences)
+        ? genCfg.stop_sequences
+        : null;
+    if (!isOpenAiReasoning) {
+      if (typeof tempVal === 'number' && Number.isFinite(tempVal)) out.temperature = tempVal;
+      if (typeof topPVal === 'number' && Number.isFinite(topPVal)) out.top_p = topPVal;
     }
-    if (Array.isArray(genCfg.stopSequences) && genCfg.stopSequences.length > 0) {
-      out.stop = genCfg.stopSequences;
+    if (typeof maxOutVal === 'number' && Number.isFinite(maxOutVal) && maxOutVal > 0) {
+      if (isOpenAiReasoning) {
+        out.max_completion_tokens = Math.trunc(maxOutVal);
+      } else {
+        out.max_tokens = Math.trunc(maxOutVal);
+      }
+    }
+    if (stopSeqs && stopSeqs.length > 0) {
+      out.stop = stopSeqs;
     }
   }
 
@@ -2828,13 +2845,25 @@ export function geminiToAnthropicRequest(
       ? req.generation_config
       : null;
   if (genCfg) {
-    if (typeof genCfg.maxOutputTokens === 'number' && genCfg.maxOutputTokens > 0) {
-      maxTokens = Math.trunc(genCfg.maxOutputTokens);
+    const maxOutVal =
+      typeof genCfg.maxOutputTokens === 'number' ? genCfg.maxOutputTokens : genCfg.max_output_tokens;
+    const tempVal = genCfg.temperature;
+    const topPVal = typeof genCfg.topP === 'number' ? genCfg.topP : genCfg.top_p;
+    const stopSeqs = Array.isArray(genCfg.stopSequences)
+      ? genCfg.stopSequences
+      : Array.isArray(genCfg.stop_sequences)
+        ? genCfg.stop_sequences
+        : null;
+    if (typeof maxOutVal === 'number' && Number.isFinite(maxOutVal) && maxOutVal > 0) {
+      maxTokens = Math.trunc(maxOutVal);
     }
-    if (typeof genCfg.temperature === 'number') out.temperature = genCfg.temperature;
-    if (typeof genCfg.topP === 'number') out.top_p = genCfg.topP;
-    if (Array.isArray(genCfg.stopSequences) && genCfg.stopSequences.length > 0) {
-      out.stop_sequences = genCfg.stopSequences;
+    if (typeof tempVal === 'number' && Number.isFinite(tempVal)) {
+      out.temperature = tempVal;
+    } else if (typeof topPVal === 'number' && Number.isFinite(topPVal)) {
+      out.top_p = topPVal;
+    }
+    if (stopSeqs && stopSeqs.length > 0) {
+      out.stop_sequences = stopSeqs;
     }
   }
 
@@ -2883,8 +2912,10 @@ export function geminiToAnthropicRequest(
   for (const turn of contents) {
     if (!isPlainObject(turn) || !Array.isArray(turn.parts)) continue;
     const rawRole = String(turn.role || 'user').trim().toLowerCase();
-    let anthRole = rawRole === 'model' || rawRole === 'assistant' ? 'assistant' : 'user';
-    const blocks = [];
+    const isAssistantTurn = rawRole === 'model' || rawRole === 'assistant';
+    const assistantBlocks = [];
+    const toolResultBlocks = [];
+    const userBlocks = [];
 
     for (const p of turn.parts) {
       if (!isPlainObject(p)) continue;
@@ -2900,7 +2931,7 @@ export function geminiToAnthropicRequest(
         if (!name) continue;
         const callId = sanitizeToolCallId(fc.id || '', `toolu_${name}`, ++toolSeq);
         callIdTracker.recordCall(name, callId);
-        blocks.push({
+        assistantBlocks.push({
           type: 'tool_use',
           id: callId,
           name,
@@ -2921,12 +2952,11 @@ export function geminiToAnthropicRequest(
           typeof fr.id === 'string' ? fr.id.trim() : '',
         );
         callId = sanitizeToolCallId(callId, `toolu_${name}`, ++toolSeq);
-        blocks.push({
+        toolResultBlocks.push({
           type: 'tool_result',
           tool_use_id: callId,
           content: stringifyToolResponse(fr.response),
         });
-        anthRole = 'user';
         continue;
       }
 
@@ -2939,26 +2969,49 @@ export function geminiToAnthropicRequest(
         const mime = inline.mimeType || inline.mime_type || 'image/png';
         const data = typeof inline.data === 'string' ? inline.data : '';
         if (data) {
-          blocks.push({
+          const imgBlock = {
             type: 'image',
             source: {
               type: 'base64',
               media_type: mime,
               data,
             },
-          });
+          };
+          if (isAssistantTurn) {
+            assistantBlocks.push(imgBlock);
+          } else {
+            userBlocks.push(imgBlock);
+          }
         }
         continue;
       }
 
       const txt = typeof p.text === 'string' ? p.text : '';
       if (txt) {
-        blocks.push({ type: 'text', text: txt });
+        const txtBlock = { type: 'text', text: txt };
+        if (isAssistantTurn) {
+          assistantBlocks.push(txtBlock);
+        } else {
+          userBlocks.push(txtBlock);
+        }
       }
     }
 
-    if (blocks.length > 0) {
-      appendAnthropicMessage(anthMessages, anthRole, blocks);
+    if (isAssistantTurn) {
+      if (assistantBlocks.length > 0) {
+        appendAnthropicMessage(anthMessages, 'assistant', assistantBlocks);
+      }
+      if (toolResultBlocks.length > 0) {
+        appendAnthropicMessage(anthMessages, 'user', toolResultBlocks);
+      }
+    } else {
+      if (toolResultBlocks.length > 0 || userBlocks.length > 0) {
+        // Anthropic requires tool_result blocks to precede text/image blocks in a user message.
+        appendAnthropicMessage(anthMessages, 'user', [...toolResultBlocks, ...userBlocks]);
+      }
+      if (assistantBlocks.length > 0) {
+        appendAnthropicMessage(anthMessages, 'assistant', assistantBlocks);
+      }
     }
   }
   out.messages = anthMessages;
@@ -4089,12 +4142,19 @@ function readIncomingBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
     const chunks = [];
     let total = 0;
     let settled = false;
+    const cleanup = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+    };
     const onData = (chunk) => {
       if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
         settled = true;
-        req.removeListener('data', onData);
+        cleanup();
         req.pause();
         const err = new Error(`Request body exceeds maximum allowed size (${maxBytes} bytes)`);
         err.statusCode = 413;
@@ -4104,19 +4164,43 @@ function readIncomingBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
       }
       chunks.push(chunk);
     };
-    req.on('data', onData);
-    req.on('end', () => {
+    const onEnd = () => {
       if (!settled) {
         settled = true;
+        cleanup();
         resolve(Buffer.concat(chunks));
       }
-    });
-    req.on('error', (err) => {
+    };
+    const onError = (err) => {
       if (!settled) {
         settled = true;
+        cleanup();
         reject(err);
       }
-    });
+    };
+    const onAborted = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        const err = new Error('Client aborted request before body completed');
+        err.code = 'ERR_CLIENT_ABORTED';
+        reject(err);
+      }
+    };
+    const onClose = () => {
+      if (!settled && !req.complete) {
+        settled = true;
+        cleanup();
+        const err = new Error('Client closed connection before body completed');
+        err.code = 'ERR_CLIENT_ABORTED';
+        reject(err);
+      }
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -4467,7 +4551,22 @@ export function createHybridProxyServer(options = {}) {
     }
     if (!configPath) return state;
     try {
-      if (!fs.existsSync(configPath)) return state;
+      if (!fs.existsSync(configPath)) {
+        if (state.configHash || (Array.isArray(state.config.profiles) && state.config.profiles.length > 0)) {
+          const emptyCfg = migrateAndNormalizeConfig({});
+          clearHealthForChangedProfiles(state.config, emptyCfg);
+          state = {
+            config: emptyCfg,
+            slotMap: {},
+            mtimeMs: 0,
+            ctimeMs: 0,
+            size: 0,
+            ino: 0,
+            configHash: '',
+          };
+        }
+        return state;
+      }
       const st = fs.statSync(configPath);
       if (
         st.mtimeMs !== state.mtimeMs ||
@@ -5513,8 +5612,19 @@ async function runCli() {
   });
 }
 
+function canonicalExecPath(p) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync(p);
+  } catch {
+    resolved = path.resolve(p);
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 const isDirectExecution =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) &&
+  canonicalExecPath(process.argv[1]) === canonicalExecPath(fileURLToPath(import.meta.url));
 
 if (isDirectExecution) {
   runCli().catch((err) => {

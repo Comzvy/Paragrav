@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.DownloadListener
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -31,6 +32,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Dual-WebView Native Remote Desktop Workspace Host.
@@ -81,6 +83,11 @@ class RemoteSessionHost(
 
     @Volatile
     private var activeSessionId: String = ""
+
+    @Volatile
+    private var destroyed: Boolean = false
+
+    private val connectGeneration = AtomicLong(0L)
 
     init {
         this.authClient = RemoteAuthClient(
@@ -171,11 +178,14 @@ class RemoteSessionHost(
                 val res = relayClient.listInstances()
                 val reqId = requestId ?: ""
                 activity.runOnUiThread {
+                    if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     val target = if (fromRemoteWebView) remoteWebView else activity.getWebView()
                     if (target == null) return@runOnUiThread
                     try {
+                        val safeReqId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(reqId))
+                        val safeRes = AndroidBridge.escapeJsonForEvaluateJavascript(res.toString())
                         val js = "window.__onAgRemoteInstancesResult&&window.__onAgRemoteInstancesResult(" +
-                            JSONObject.quote(reqId) + "," + res.toString() + ");"
+                            "$safeReqId,$safeRes);"
                         target.evaluateJavascript(js, null)
                     } catch (_: Throwable) {
                     }
@@ -202,9 +212,17 @@ class RemoteSessionHost(
             "Desktop ($shortId)"
         }
 
+        if (destroyed || activity.isFinishing || activity.isDestroyed) {
+            return
+        }
+        val gen = connectGeneration.incrementAndGet()
+
         // Instant 0ms switch when already connected to the exact same Desktop PC
         if (uuid == connectedUuid && remoteWebView != null && relayServer.isRunning()) {
             activity.runOnUiThread {
+                if (destroyed || connectGeneration.get() != gen || activity.isFinishing || activity.isDestroyed) {
+                    return@runOnUiThread
+                }
                 connectedName = fallbackName
                 showDesktopWebView()
                 broadcastWorkspaceState()
@@ -218,7 +236,13 @@ class RemoteSessionHost(
         try {
             bgExecutor.submit {
                 try {
+                    if (destroyed || connectGeneration.get() != gen) {
+                        return@submit
+                    }
                     val probe = relayClient.checkInstanceReachable(uuid)
+                    if (destroyed || connectGeneration.get() != gen) {
+                        return@submit
+                    }
                     if (!probe.reachable) {
                         Log.w(TAG, "Refusing connect to unreachable/offline desktop $uuid: ${probe.error}")
                         broadcastConnectResult(
@@ -241,20 +265,35 @@ class RemoteSessionHost(
                     )
                     RemoteDesktopManager.setLastRemoteUuid(activity, uuid)
 
+                    if (destroyed || connectGeneration.get() != gen) {
+                        return@submit
+                    }
                     val prevUuid = connectedUuid
                     val switchingDifferentPc = prevUuid.isNotEmpty() && prevUuid != uuid
                     if (switchingDifferentPc) {
                         // Reset previous Desktop's CloudCodeURL & stop LAN bridge BEFORE switching target
                         byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
                     }
+                    if (destroyed || connectGeneration.get() != gen) {
+                        return@submit
+                    }
                     relayServer.cancelAllActiveStreams()
                     val port = relayServer.start()
+                    if (destroyed || connectGeneration.get() != gen) {
+                        if (destroyed) {
+                            relayServer.stop()
+                        }
+                        return@submit
+                    }
                     val origin = "http://127.0.0.1:$port"
                     val sessionId = "agy-rc-${UUID.randomUUID()}"
 
                     relayServer.setActiveTarget(uuid, displayName, sessionId, remoteBridgeToken, themeManager)
 
                     activity.runOnUiThread {
+                        if (destroyed || connectGeneration.get() != gen || activity.isFinishing || activity.isDestroyed) {
+                            return@runOnUiThread
+                        }
                         val container = remoteContainer ?: return@runOnUiThread
                         if (switchingDifferentPc) {
                             // Clear remote origin storage so Desktop A's drafts/state never bleed into Desktop B.
@@ -313,6 +352,7 @@ class RemoteSessionHost(
         error: String?,
     ) {
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             try {
                 val ev = JSONObject()
                 ev.put("ok", ok)
@@ -321,13 +361,15 @@ class RemoteSessionHost(
                 ev.put("offline", offline)
                 ev.put("authRequired", authRequired)
                 ev.put("error", error ?: "")
-                val js = "window.__onAgRemoteConnectResult&&window.__onAgRemoteConnectResult(${ev});"
+                val safeEv = AndroidBridge.escapeJsonForEvaluateJavascript(ev.toString())
+                val js = "window.__onAgRemoteConnectResult&&window.__onAgRemoteConnectResult($safeEv);"
                 activity.getWebView()?.evaluateJavascript(js, null)
                 remoteWebView?.evaluateJavascript(js, null)
             } catch (_: Throwable) {
             }
             if (!ok && !error.isNullOrEmpty()) {
-                Toast.makeText(activity, error, Toast.LENGTH_LONG).show()
+                val toastCtx = activity.applicationContext ?: activity
+                Toast.makeText(toastCtx, error, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -335,6 +377,7 @@ class RemoteSessionHost(
     /** Switches instantly back to the local Android workspace while keeping the Desktop WebView warm. */
     fun switchToLocal() {
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             activeWorkspace = "local"
             remoteContainer?.visibility = View.GONE
             remoteWebView?.onPause()
@@ -348,10 +391,12 @@ class RemoteSessionHost(
 
     /** Disconnects the active Desktop session, resets Remote BYOK, cancels streams, frees WebView RAM, and returns to Android. */
     fun disconnectDesktop() {
+        connectGeneration.incrementAndGet()
         val prevUuid = connectedUuid
         byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             connectedUuid = ""
             connectedName = ""
             activeSessionId = ""
@@ -409,6 +454,7 @@ class RemoteSessionHost(
             Log.i(TAG, "onTrimMemory($level): freeing hidden Remote WebView")
             relayServer.cancelAllActiveStreams()
             activity.runOnUiThread {
+                if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 if (!isShowing()) {
                     destroyRemoteWebViewOnly()
                 }
@@ -418,6 +464,7 @@ class RemoteSessionHost(
 
     fun setDesktopMode(enabled: Boolean) {
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             val wv = remoteWebView
             if (wv != null) {
                 WebSettingsFactory.applyDesktopMode(wv, enabled)
@@ -452,6 +499,8 @@ class RemoteSessionHost(
     }
 
     fun destroy() {
+        destroyed = true
+        connectGeneration.incrementAndGet()
         val prevUuid = connectedUuid
         byokCoordinator.destroy(prevUuid)
         relayServer.stop()
@@ -475,10 +524,12 @@ class RemoteSessionHost(
 
     private fun dispatchRemoteByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             val target = remoteWebView ?: return@runOnUiThread
             try {
+                val safeState = AndroidBridge.escapeJsonForEvaluateJavascript(stateJson)
                 val js = "window.__onAgRemoteByokStateChanged&&window.__onAgRemoteByokStateChanged(" +
-                    "$stateJson,${if (triggerUserStatusRefresh) "true" else "false"});"
+                    "$safeState,${if (triggerUserStatusRefresh) "true" else "false"});"
                 target.evaluateJavascript(js, null)
             } catch (_: Throwable) {
             }
@@ -487,10 +538,13 @@ class RemoteSessionHost(
 
     private fun dispatchRemoteByokResult(requestId: String?, stateJson: String) {
         activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             val target = remoteWebView ?: return@runOnUiThread
             try {
+                val safeReqId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: ""))
+                val safeState = AndroidBridge.escapeJsonForEvaluateJavascript(stateJson)
                 val js = "window.__onAgRemoteByokResult&&window.__onAgRemoteByokResult(" +
-                    "${JSONObject.quote(requestId ?: "")},$stateJson);"
+                    "$safeReqId,$safeState);"
                 target.evaluateJavascript(js, null)
             } catch (_: Throwable) {
             }
@@ -547,10 +601,8 @@ class RemoteSessionHost(
     @SuppressLint("SetJavaScriptEnabled")
     private fun createNativeRemoteWebView(relayPort: Int): WebView {
         val wv = WebView(activity)
-        try {
-            wv.clearCache(true)
-        } catch (_: Throwable) {
-        }
+        // Do NOT call wv.clearCache(true): WebView disk cache is process-global and clearing it
+        // evicts MainActivity's local IDE assets; RemoteRelayServer already sends Cache-Control: no-store.
         WebSettingsFactory.configure(wv)
         wv.overScrollMode = View.OVER_SCROLL_ALWAYS
         wv.isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(activity)
@@ -605,6 +657,15 @@ class RemoteSessionHost(
             override fun onPageFinished(view: WebView?, url: String?) {
                 broadcastWorkspaceState()
                 byokCoordinator.broadcastCurrentState()
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                Log.e(TAG, "Remote Desktop WebView renderer gone (didCrash=${detail?.didCrash()}); returning to local")
+                if (!destroyed && !activity.isFinishing && !activity.isDestroyed) {
+                    destroyRemoteWebViewOnly()
+                    activity.switchToLocalWorkspace()
+                }
+                return true
             }
         }
 

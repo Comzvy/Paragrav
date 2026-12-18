@@ -12,6 +12,7 @@ import com.paragrav.log.CrashRecorder
 import com.paragrav.log.LogRingBuffer
 import com.paragrav.util.AtomicFileWriter
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -29,7 +30,9 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Arrays
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
@@ -76,6 +79,8 @@ class SystemGatewayServer {
 
     @Volatile
     private var serverSocket: ServerSocket? = null
+
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
 
     private var acceptThread: Thread? = null
 
@@ -180,6 +185,13 @@ class SystemGatewayServer {
                 try {
                     boundSocket = bindLoopbackSocket(requestedPort)
                     serverSocket = boundSocket
+                    if (!running) {
+                        try {
+                            boundSocket.close()
+                        } catch (_: Exception) {
+                        }
+                        return@Thread
+                    }
                     val boundPort = boundSocket.localPort
                     port = boundPort
                     logInfo("System Gateway listening on http://127.0.0.1:$boundPort/gateway")
@@ -194,31 +206,47 @@ class SystemGatewayServer {
                     readyLatch.countDown()
                 }
 
-                while (running && !boundSocket.isClosed) {
-                    try {
-                        val client = boundSocket.accept()
-                        client.soTimeout = 3000
+                try {
+                    while (running && !boundSocket.isClosed) {
                         try {
-                            executor.submit { handleClient(client) }
-                        } catch (_: RejectedExecutionException) {
-                            logWarn("Gateway worker pool saturated; rejecting connection")
-                            try {
-                                writeJsonHttpResponse(
-                                    client.getOutputStream(),
-                                    503,
-                                    "Service Unavailable",
-                                    """{"ok":false,"error":"Gateway busy"}""",
-                                )
-                            } catch (_: Exception) {
-                            } finally {
+                            val client = boundSocket.accept()
+                            if (!running) {
                                 try {
                                     client.close()
                                 } catch (_: Exception) {
                                 }
+                                break
                             }
+                            client.soTimeout = 3000
+                            activeSockets.add(client)
+                            try {
+                                executor.submit { handleClient(client) }
+                            } catch (_: RejectedExecutionException) {
+                                activeSockets.remove(client)
+                                logWarn("Gateway worker pool saturated; rejecting connection")
+                                try {
+                                    writeJsonHttpResponse(
+                                        client.getOutputStream(),
+                                        503,
+                                        "Service Unavailable",
+                                        """{"ok":false,"error":"Gateway busy"}""",
+                                    )
+                                } catch (_: Exception) {
+                                } finally {
+                                    try {
+                                        client.close()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            if (!running) break
                         }
+                    }
+                } finally {
+                    try {
+                        boundSocket.close()
                     } catch (_: Exception) {
-                        if (!running) break
                     }
                 }
             },
@@ -244,6 +272,7 @@ class SystemGatewayServer {
         running = false
         ready = false
         val sock = serverSocket
+        serverSocket = null
         if (sock != null) {
             try {
                 sock.close()
@@ -251,6 +280,14 @@ class SystemGatewayServer {
             }
         }
         acceptThread?.interrupt()
+        // Close active client/tunnel sockets so blocked SocketInputStream.read() calls unblock immediately.
+        for (client in ArrayList(activeSockets)) {
+            try {
+                client.close()
+            } catch (_: Exception) {
+            }
+        }
+        activeSockets.clear()
         dispatcher?.releaseResources()
         executor.shutdownNow()
         tunnelPumpExecutor.shutdownNow()
@@ -264,6 +301,14 @@ class SystemGatewayServer {
                     sock.getOutputStream().use { out ->
                         try {
                             handleClientStreams(sock, input, out)
+                        } catch (br: BadRequestException) {
+                            logDebug("Gateway bad request: ${br.message}")
+                            writeJsonHttpResponse(
+                                out,
+                                400,
+                                "Bad Request",
+                                JSONObject().put("ok", false).put("error", br.message ?: "bad request").toString(),
+                            )
                         } catch (ptl: PayloadTooLargeException) {
                             logWarn("Gateway request payload too large: ${ptl.message}")
                             writeJsonHttpResponse(
@@ -286,6 +331,8 @@ class SystemGatewayServer {
             logWarn("Gateway client stream error (${err.javaClass.simpleName}): ${err.message}")
         } catch (err: StackOverflowError) {
             logWarn("Gateway client stream error (${err.javaClass.simpleName}): ${err.message}")
+        } finally {
+            activeSockets.remove(client)
         }
     }
 
@@ -320,9 +367,14 @@ class SystemGatewayServer {
         var providedBearerToken: String? = null
         var providedApiKeyToken: String? = null
         val headersMap = LinkedHashMap<String, String>()
+        var headerCount = 0
         while (true) {
             val line = readHeaderLine(input)
             if (line == null || line.isEmpty()) break
+            headerCount++
+            if (headerCount > MAX_HEADER_COUNT) {
+                throw BadRequestException("too many headers")
+            }
             val colonIdx = line.indexOf(':')
             if (colonIdx > 0) {
                 val hName = line.substring(0, colonIdx).trim()
@@ -344,9 +396,13 @@ class SystemGatewayServer {
             }
             val lowerLine = line.lowercase(Locale.US)
             if (lowerLine.startsWith("content-length:")) {
-                val parsedLen = line.substring(15).trim().toLong()
+                val parsedLen = try {
+                    line.substring(15).trim().toLong()
+                } catch (_: NumberFormatException) {
+                    throw BadRequestException("invalid Content-Length")
+                }
                 if (parsedLen < 0L) {
-                    throw IOException("Invalid Content-Length: $parsedLen")
+                    throw BadRequestException("invalid Content-Length")
                 }
                 if (parsedLen > MAX_BODY_BYTES.toLong()) {
                     throw PayloadTooLargeException("Payload too large: $parsedLen")
@@ -358,7 +414,7 @@ class SystemGatewayServer {
         }
 
         if (contentLength < 0) {
-            throw IOException("Invalid Content-Length: $contentLength")
+            throw BadRequestException("invalid Content-Length")
         }
         if (contentLength > MAX_BODY_BYTES) {
             throw PayloadTooLargeException("Payload too large: $contentLength")
@@ -384,7 +440,7 @@ class SystemGatewayServer {
             return
         }
 
-        if (path.startsWith("http://")) {
+        if (path.regionMatches(0, "http://", 0, 7, ignoreCase = true)) {
             sock.soTimeout = 30_000
             val bodyBytes = readRequestBodyBytes(input, contentLength, isChunked)
             CoreServerService.acquireWakeLease(
@@ -522,7 +578,15 @@ class SystemGatewayServer {
             responseJson.put("crash", crash ?: JSONObject.NULL)
         } else if ("POST" == method && path.startsWith("/gateway")) {
             val bodyStr = readRequestBody(input, contentLength, isChunked)
-            val req = if (bodyStr.isNotEmpty()) JSONObject(bodyStr) else JSONObject()
+            val req = if (bodyStr.isNotEmpty()) {
+                try {
+                    JSONObject(bodyStr)
+                } catch (_: JSONException) {
+                    throw BadRequestException("invalid JSON body")
+                }
+            } else {
+                JSONObject()
+            }
             val cmd = req.optString("command", "")
             val payload = req.optJSONObject("payload")
             if (dispatcher != null) {
@@ -602,6 +666,7 @@ class SystemGatewayServer {
     }
 
     internal class PayloadTooLargeException(message: String) : IOException(message)
+    internal class BadRequestException(message: String) : IOException(message)
 
     companion object {
         private const val TAG = "SystemGateway"
@@ -626,6 +691,7 @@ class SystemGatewayServer {
         private const val EXECUTOR_KEEP_ALIVE_SEC = 60L
 
         private const val MAX_HEADER_LINE_BYTES = 8192
+        private const val MAX_HEADER_COUNT = 256
         const val MAX_BODY_BYTES = 64 * 1024 * 1024
         private const val CHUNK_READ_BUFFER_BYTES = 16 * 1024
         private const val MAX_INITIAL_CHUNK_CAPACITY = 1024 * 1024
@@ -778,7 +844,8 @@ class SystemGatewayServer {
                 var baos: DirectByteArrayOutputStream? = null
                 var chunkBuf: ByteArray? = null
                 while (true) {
-                    var sizeLine = readHeaderLine(input) ?: break
+                    var sizeLine = readHeaderLine(input)
+                        ?: throw IOException("Unexpected EOF in chunked body")
                     val semi = sizeLine.indexOf(';')
                     if (semi >= 0) {
                         sizeLine = sizeLine.substring(0, semi)

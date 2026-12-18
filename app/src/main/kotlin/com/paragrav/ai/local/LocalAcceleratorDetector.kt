@@ -638,24 +638,12 @@ object LocalAcceleratorDetector {
             reader.start()
 
             val finished = try {
-                if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    proc.waitFor(DEVICE_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                } else {
-                    val deadline = System.currentTimeMillis() + DEVICE_PROBE_TIMEOUT_MS
-                    while (System.currentTimeMillis() < deadline && proc.isAlive) {
-                        Thread.sleep(40L)
-                    }
-                    !proc.isAlive
-                }
+                com.paragrav.util.ProcessUtils.waitFor(proc, DEVICE_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
                 false
             }
             if (!finished) {
-                try {
-                    proc.destroyForcibly()
-                } catch (_: Throwable) {
-                    proc.destroy()
-                }
+                com.paragrav.util.ProcessUtils.destroyForciblyCompat(proc)
                 return RuntimeDeviceProbeResult(
                     probed = false,
                     devices = emptyList(),
@@ -691,10 +679,19 @@ object LocalAcceleratorDetector {
         } finally {
             if (proc != null) {
                 try {
-                    if (proc.isAlive) {
-                        proc.destroyForcibly()
-                    }
+                    proc.outputStream.close()
                 } catch (_: Throwable) {
+                }
+                val stillAlive = try {
+                    proc.exitValue()
+                    false
+                } catch (_: IllegalThreadStateException) {
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (stillAlive) {
+                    com.paragrav.util.ProcessUtils.destroyForciblyCompat(proc)
                 }
             }
         }

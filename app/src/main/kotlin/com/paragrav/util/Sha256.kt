@@ -22,7 +22,10 @@ object Sha256 {
     @JvmStatic
     @Throws(Exception::class)
     fun of(file: File?): String {
-        if (file != null && AgyNative.isAvailable()) {
+        if (file == null) {
+            throw IllegalArgumentException("file is null")
+        }
+        if (AgyNative.isAvailable()) {
             val nativeHex = AgyNative.nativeSha256File(file.absolutePath)
             if (nativeHex != null && nativeHex.length == 64) {
                 return nativeHex
@@ -30,11 +33,11 @@ object Sha256 {
         }
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = digestBuffer.get() ?: ByteArray(64 * 1024)
-        FileInputStream(file!!).use { input ->
+        FileInputStream(file).use { input ->
             while (true) {
                 val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
             }
         }
         return toHex(digest.digest())
@@ -47,8 +50,8 @@ object Sha256 {
         val buffer = digestBuffer.get() ?: ByteArray(64 * 1024)
         while (true) {
             val read = input.read(buffer)
-            if (read <= 0) break
-            digest.update(buffer, 0, read)
+            if (read < 0) break
+            if (read > 0) digest.update(buffer, 0, read)
         }
         return toHex(digest.digest())
     }

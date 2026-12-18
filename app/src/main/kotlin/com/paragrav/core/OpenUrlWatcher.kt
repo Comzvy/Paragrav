@@ -25,10 +25,9 @@ class OpenUrlWatcher(context: Context) {
     private val oauth = OAuthManager()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    @Volatile
+    private val dedupeLock = Any()
+    private var registered: Boolean = false
     private var lastDispatchedUrl: String = ""
-
-    @Volatile
     private var lastDispatchedTime: Long = 0L
 
     private val openUrlReceiver = object : BroadcastReceiver() {
@@ -42,7 +41,9 @@ class OpenUrlWatcher(context: Context) {
         }
     }
 
+    @Synchronized
     fun start() {
+        if (registered) return
         try {
             val filter = IntentFilter("com.paragrav.ACTION_OPEN_URL")
             // The /system/bin/am shim is launched by the app-owned core process.
@@ -56,13 +57,17 @@ class OpenUrlWatcher(context: Context) {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 appContext.registerReceiver(openUrlReceiver, filter, senderPermission, null)
             }
+            registered = true
             Log.i(TAG, "registered protected ACTION_OPEN_URL receiver")
         } catch (t: Throwable) {
             Log.w(TAG, "failed to register ACTION_OPEN_URL receiver: ${t.message}")
         }
     }
 
+    @Synchronized
     fun stop() {
+        if (!registered) return
+        registered = false
         try {
             appContext.unregisterReceiver(openUrlReceiver)
         } catch (_: Throwable) {
@@ -118,11 +123,13 @@ class OpenUrlWatcher(context: Context) {
         }
 
         val now = System.currentTimeMillis()
-        if (url == lastDispatchedUrl && (now - lastDispatchedTime) < 1500L) {
-            return
+        synchronized(dedupeLock) {
+            if (url == lastDispatchedUrl && (now - lastDispatchedTime) < 1500L) {
+                return
+            }
+            lastDispatchedUrl = url
+            lastDispatchedTime = now
         }
-        lastDispatchedUrl = url
-        lastDispatchedTime = now
         if (GoogleAccountManager.isPendingAddAccount(appContext)) {
             url = GoogleAccountPool.ensureSelectAccountPrompt(url)
         }

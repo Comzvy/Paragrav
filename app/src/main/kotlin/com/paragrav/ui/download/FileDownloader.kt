@@ -23,6 +23,7 @@ import com.paragrav.bridge.AndroidBridge
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.ui.MainActivity
+import com.paragrav.util.MainThreadPost
 import com.paragrav.util.PathSafety
 import com.paragrav.util.SensitiveDataRedactor
 import com.paragrav.util.TrustedCoreOrigin
@@ -68,7 +69,7 @@ object FileDownloader {
 
     /** Bounded shared daemon pool replacing ad-hoc per-download Thread spawns. */
     private val downloadExecutor: ExecutorService = ThreadPoolExecutor(
-        0,
+        4,
         4,
         30L,
         TimeUnit.SECONDS,
@@ -78,8 +79,8 @@ object FileDownloader {
                 isDaemon = true
             }
         },
-        ThreadPoolExecutor.CallerRunsPolicy(),
-    )
+        ThreadPoolExecutor.AbortPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     @JvmStatic
     internal fun isStoragePermissionGrantedForSdk(
@@ -161,7 +162,7 @@ object FileDownloader {
 
     @JvmStatic
     fun requestStoragePermission(activity: Activity?, task: DownloadTask?) {
-        if (activity == null || task == null) {
+        if (activity == null || task == null || activity.isFinishing || activity.isDestroyed) {
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -263,7 +264,7 @@ object FileDownloader {
     }
 
     private fun executeTask(activity: Activity?, webView: WebView?, task: DownloadTask?) {
-        if (task == null || activity == null) {
+        if (task == null || activity == null || activity.isFinishing || activity.isDestroyed) {
             return
         }
 
@@ -278,7 +279,19 @@ object FileDownloader {
             return
         }
 
-        // Case 2: blob: URL -> extract data via JS in WebView
+        // Case 2a: base64 data: URL -> decode directly off main thread without bouncing through WebView JS
+        if (rawUrl.startsWith("data:", ignoreCase = true)) {
+            val comma = rawUrl.indexOf(',')
+            val header = if (comma > 0) rawUrl.substring(5, comma) else ""
+            if (comma > 0 && header.contains(";base64", ignoreCase = true)) {
+                val inferredMime = header.substringBefore(';').trim().ifEmpty { task.mimeType }
+                val safeName = URLUtil.guessFileName("data:download", task.contentDisposition, inferredMime)
+                saveBase64ToDownloads(activity, rawUrl, safeName, inferredMime)
+                return
+            }
+        }
+
+        // Case 2b: blob: or non-base64 data: URL -> extract data via JS in WebView
         if (rawUrl.startsWith("blob:") || rawUrl.startsWith("data:")) {
             if (webView != null) {
                 val safeName = URLUtil.guessFileName(rawUrl, task.contentDisposition, task.mimeType)
@@ -390,55 +403,71 @@ object FileDownloader {
         mimeType: String?,
     ) {
         val appContext = context.applicationContext ?: context
-        downloadExecutor.execute {
-            try {
-                var base64 = dataUrlOrBase64
-                val comma = base64.indexOf(',')
-                if (comma >= 0) {
-                    base64 = base64.substring(comma + 1)
-                }
-                val estimatedBytes = (base64.length.toLong() * 3L) / 4L
-                if (estimatedBytes > MAX_BLOB_BYTES) {
-                    throw IOException("blob exceeds the 64 MiB download limit")
-                }
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
+        try {
+            downloadExecutor.execute {
+                var targetFile: File? = null
+                var completed = false
+                try {
+                    var base64 = dataUrlOrBase64
+                    val comma = base64.indexOf(',')
+                    if (comma >= 0) {
+                        base64 = base64.substring(comma + 1)
+                    }
+                    val estimatedBytes = (base64.length.toLong() * 3L) / 4L
+                    if (estimatedBytes > MAX_BLOB_BYTES) {
+                        throw IOException("blob exceeds the 64 MiB download limit")
+                    }
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
 
-                @Suppress("DEPRECATION")
-                val downloadsDir =
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!downloadsDir.exists() && !downloadsDir.mkdirs() && !downloadsDir.isDirectory) {
-                    throw IOException("cannot create Downloads directory")
-                }
+                    @Suppress("DEPRECATION")
+                    val downloadsDir =
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!downloadsDir.exists() && !downloadsDir.mkdirs() && !downloadsDir.isDirectory) {
+                        throw IOException("cannot create Downloads directory")
+                    }
 
-                var name = safeFileName(filename)
-                if (name.isEmpty()) {
-                    name = "download_${System.currentTimeMillis()}"
-                }
-                val target = getSafeUniqueFile(downloadsDir, name)
+                    var name = safeFileName(filename)
+                    if (name.isEmpty()) {
+                        name = "download_${System.currentTimeMillis()}"
+                    }
+                    val target = getSafeUniqueFile(downloadsDir, name)
+                    targetFile = target
 
-                FileOutputStream(target).use { fos ->
-                    fos.write(bytes)
-                    fos.flush()
-                }
+                    FileOutputStream(target).use { fos ->
+                        fos.write(bytes)
+                        fos.flush()
+                    }
+                    completed = true
 
-                MediaScannerConnection.scanFile(
-                    appContext,
-                    arrayOf(target.absolutePath),
-                    null,
-                    null,
-                )
-
-                notifyDownloadSaved(appContext, target, mimeType)
-                Log.i(TAG, "Blob saved to: ${target.absolutePath}")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to save blob", e)
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(
+                    MediaScannerConnection.scanFile(
                         appContext,
-                        "Failed to save file: ${e.message}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                        arrayOf(target.absolutePath),
+                        null,
+                        null,
+                    )
+
+                    notifyDownloadSaved(appContext, target, mimeType)
+                    Log.i(TAG, "Blob saved to: ${target.absolutePath}")
+                } catch (e: Exception) {
+                    if (!completed) {
+                        try {
+                            targetFile?.delete()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    Log.e(TAG, "Failed to save blob", e)
+                    MainThreadPost.post {
+                        Toast.makeText(
+                            appContext,
+                            "Failed to save file: ${e.message}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
+            }
+        } catch (_: Exception) {
+            MainThreadPost.post {
+                Toast.makeText(appContext, "Download queue busy, please retry", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -450,74 +479,98 @@ object FileDownloader {
         mimeType: String?,
     ) {
         val appContext = activity.applicationContext ?: activity
-        downloadExecutor.execute {
-            var conn: HttpURLConnection? = null
-            try {
-                val u = URL(fileUrl)
-                conn = u.openConnection() as HttpURLConnection
-                conn.connectTimeout = 15000
-                conn.readTimeout = 30000
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 Paragrav")
-                conn.connect()
-
-                if (conn.responseCode >= 400) {
-                    throw RuntimeException("HTTP ${conn.responseCode}")
-                }
-
-                var disp = conn.getHeaderField("Content-Disposition")
-                if (disp.isNullOrEmpty()) {
-                    disp = contentDisposition
-                }
-                var type = conn.contentType
-                if (type.isNullOrEmpty()) {
-                    type = mimeType
-                }
-
-                var fileName = safeFileName(URLUtil.guessFileName(fileUrl, disp, type))
-                if (fileName.isEmpty()) {
-                    fileName = "download_${System.currentTimeMillis()}"
-                }
-                @Suppress("DEPRECATION")
-                val downloadsDir =
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!downloadsDir.exists() && !downloadsDir.mkdirs() && !downloadsDir.isDirectory) {
-                    throw IOException("cannot create Downloads directory")
-                }
-
-                val target = getSafeUniqueFile(downloadsDir, fileName)
-
-                conn.inputStream.use { input ->
-                    FileOutputStream(target).use { out ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            out.write(buffer, 0, read)
-                        }
-                        out.flush()
+        val cookies = try {
+            CookieManager.getInstance().getCookie(fileUrl)
+        } catch (_: Throwable) {
+            null
+        }
+        try {
+            downloadExecutor.execute {
+                var conn: HttpURLConnection? = null
+                var targetFile: File? = null
+                var completed = false
+                try {
+                    val u = URL(fileUrl)
+                    conn = u.openConnection() as HttpURLConnection
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 Paragrav")
+                    if (!cookies.isNullOrEmpty()) {
+                        conn.setRequestProperty("Cookie", cookies)
                     }
-                }
+                    conn.connect()
 
-                MediaScannerConnection.scanFile(
-                    appContext,
-                    arrayOf(target.absolutePath),
-                    null,
-                    null,
-                )
+                    if (conn.responseCode >= 400) {
+                        throw RuntimeException("HTTP ${conn.responseCode}")
+                    }
 
-                notifyDownloadSaved(appContext, target, type)
-                Log.i(TAG, "Direct download saved: ${target.absolutePath}")
-            } catch (e: Exception) {
-                Log.e(TAG, "Direct download failed", e)
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(
+                    var disp = conn.getHeaderField("Content-Disposition")
+                    if (disp.isNullOrEmpty()) {
+                        disp = contentDisposition
+                    }
+                    var type = conn.contentType
+                    if (type.isNullOrEmpty()) {
+                        type = mimeType
+                    }
+
+                    var fileName = safeFileName(URLUtil.guessFileName(fileUrl, disp, type))
+                    if (fileName.isEmpty()) {
+                        fileName = "download_${System.currentTimeMillis()}"
+                    }
+                    @Suppress("DEPRECATION")
+                    val downloadsDir =
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!downloadsDir.exists() && !downloadsDir.mkdirs() && !downloadsDir.isDirectory) {
+                        throw IOException("cannot create Downloads directory")
+                    }
+
+                    val target = getSafeUniqueFile(downloadsDir, fileName)
+                    targetFile = target
+
+                    conn.inputStream.use { input ->
+                        FileOutputStream(target).use { out ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                out.write(buffer, 0, read)
+                            }
+                            out.flush()
+                        }
+                    }
+                    completed = true
+
+                    MediaScannerConnection.scanFile(
                         appContext,
-                        "Download failed: ${e.message}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                        arrayOf(target.absolutePath),
+                        null,
+                        null,
+                    )
+
+                    notifyDownloadSaved(appContext, target, type)
+                    Log.i(TAG, "Direct download saved: ${target.absolutePath}")
+                } catch (e: Exception) {
+                    if (!completed) {
+                        try {
+                            targetFile?.delete()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    Log.e(TAG, "Direct download failed", e)
+                    MainThreadPost.post {
+                        Toast.makeText(
+                            appContext,
+                            "Download failed: ${e.message}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                } finally {
+                    conn?.disconnect()
                 }
-            } finally {
-                conn?.disconnect()
+            }
+        } catch (_: Exception) {
+            MainThreadPost.post {
+                Toast.makeText(appContext, "Download queue busy, please retry", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -554,7 +607,7 @@ object FileDownloader {
 
     private fun notifyDownloadSaved(context: Context, savedFile: File, mimeType: String?) {
         val autoOpen = shouldAutoOpenDownloadedFile(savedFile, mimeType)
-        Handler(Looper.getMainLooper()).post {
+        MainThreadPost.post {
             if (autoOpen) {
                 Toast.makeText(context, "Saved to Downloads: ${savedFile.name}", Toast.LENGTH_LONG).show()
                 UriDispatcher.openFile(context, savedFile)

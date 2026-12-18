@@ -19,16 +19,15 @@ object TouchHapticsPrefs {
     @JvmStatic
     fun isEnabled(context: Context?): Boolean {
         cachedEnabled?.let { return it }
-        val resolved = try {
-            val appCtx = context?.applicationContext ?: context
-            appCtx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                ?.getBoolean(KEY_TOUCH_HAPTICS, true)
-                ?: true
+        val appCtx = context?.applicationContext ?: context ?: return true
+        return try {
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) ?: return true
+            val resolved = prefs.getBoolean(KEY_TOUCH_HAPTICS, true)
+            cachedEnabled = resolved
+            resolved
         } catch (_: Throwable) {
             true
         }
-        cachedEnabled = resolved
-        return resolved
     }
 
     @JvmStatic

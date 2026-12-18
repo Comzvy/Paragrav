@@ -505,11 +505,24 @@ object LiteRtLmRuntimeStore {
                         )
                     }
                     applyMode0755(tmpOut)
-                    if (target.exists()) {
-                        target.delete()
+                    var moved = false
+                    try {
+                        Os.rename(tmpOut.absolutePath, target.absolutePath)
+                        if (!tmpOut.exists() && target.exists()) {
+                            moved = true
+                        }
+                    } catch (_: Throwable) {
                     }
-                    if (!tmpOut.renameTo(target)) {
-                        throw IOException("Failed to move verified library into place: $safeName")
+                    if (!moved && tmpOut.renameTo(target)) {
+                        moved = true
+                    }
+                    if (!moved) {
+                        if (target.exists()) {
+                            target.delete()
+                        }
+                        if (!tmpOut.renameTo(target)) {
+                            throw IOException("Failed to move verified library into place: $safeName")
+                        }
                     }
                     applyMode0755(target)
                     extractedNames.add(safeName)

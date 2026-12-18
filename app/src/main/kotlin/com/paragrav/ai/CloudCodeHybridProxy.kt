@@ -161,7 +161,7 @@ object CloudCodeHybridProxy {
 
     private val BG_SEQ = AtomicInteger(1)
     private val BG_EXECUTOR = ThreadPoolExecutor(
-        0,
+        4,
         4,
         30L,
         TimeUnit.SECONDS,
@@ -171,7 +171,9 @@ object CloudCodeHybridProxy {
                 isDaemon = true
             }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     private val ACCOUNT_CACHE = ConcurrentHashMap<String, CachedAccountAuth>()
     private val AUTH_REFRESH_LOCK = Any()
@@ -1832,7 +1834,9 @@ object CloudCodeHybridProxy {
         } catch (_: Exception) {
             return -1
         }
-        if (slot < AiProfileStore.BYOK_PLACEHOLDER_START && slot != AiProfileStore.BYOK_ORCHESTRATOR_SLOT) {
+        if (slot != AiProfileStore.BYOK_ORCHESTRATOR_SLOT &&
+            (slot < AiProfileStore.BYOK_PLACEHOLDER_START || slot >= AiProfileStore.BYOK_PLACEHOLDER_MAX)
+        ) {
             return -1
         }
         return slot
@@ -2006,7 +2010,8 @@ object CloudCodeHybridProxy {
             )
             if (res.outcome == AttemptOutcome.SUCCEEDED) {
                 health.recordSuccess(cand.id, System.currentTimeMillis())
-                if (!explicitLocalHf && (i > 0 || cand.id != activeProfileId)) {
+                val isAutoSelection = preferredProfileId.isEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
+                if (!explicitLocalHf && (i > 0 || (isAutoSelection && cand.id != activeProfileId))) {
                     val fromSpec = if (i > 0) primary else configuredActive
                     val reason = if (lastReason.isNotEmpty()) {
                         lastReason
@@ -2096,14 +2101,21 @@ object CloudCodeHybridProxy {
             if (app != null) {
                 try {
                     val cfg = AiModelManager.getConfig(app)
-                    val spec = findSpecById(AiProfileStore.extractSpecs(cfg), pid)
+                    val allSpecs = AiProfileStore.extractSpecs(cfg)
+                    val spec = if (pid.isEmpty() || AiProfileStore.AUTO_PROFILE_ID == pid) {
+                        AiProfileStore.selectFirstHealthyProfile(
+                            AiModelManager.filterUsableSpecs(allSpecs),
+                            cfg.optString("activeProfileId", ""),
+                            AiProfileHealth.getInstance(),
+                            System.currentTimeMillis()
+                        )
+                    } else {
+                        findSpecById(allSpecs, pid)
+                    }
                     if (spec != null) {
                         isCompactedLocal = isLocalProfile(spec) && shouldCompactLocalPrompt(spec)
                         if (isCompactedLocal) {
-                            val entry = findModelEntry(spec, mid)
-                            if (entry != null && entry.optLong("maxTokens", 0L) > 0L) {
-                                localCtx = minOf(Int.MAX_VALUE.toLong(), entry.optLong("maxTokens")).toInt()
-                            }
+                            localCtx = resolveLiveLocalContextTokens(app, spec, mid, localModelLoader)
                         }
                     }
                 } catch (_: Throwable) {
@@ -3003,7 +3015,13 @@ object CloudCodeHybridProxy {
             conn.disconnect()
             throw IOException("Client cancelled request")
         }
-        conn.requestMethod = method
+        if ("PATCH" == method) {
+            // Android's HttpURLConnection rejects PATCH with ProtocolException; tunnel via POST + override header.
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+        } else {
+            conn.requestMethod = method
+        }
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = resolveReadTimeoutMs(subPath, false)
         if (forceClose) {
@@ -3085,9 +3103,9 @@ object CloudCodeHybridProxy {
         if (lca == null) return ""
         val obj = lca.optJSONObject("cloudaicompanionProject")
         if (obj != null) {
-            return obj.optString("id", "").trim()
+            return if (obj.isNull("id")) "" else obj.optString("id", "").trim()
         }
-        return lca.optString("cloudaicompanionProject", "").trim()
+        return if (lca.isNull("cloudaicompanionProject")) "" else lca.optString("cloudaicompanionProject", "").trim()
     }
 
     @JvmOverloads

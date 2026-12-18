@@ -57,9 +57,9 @@ object EnvPaths {
     /** Directory that holds the reusable post-install path fixer. */
     const val FIX_PATHS_REL: String = "bin/agy-fix-paths"
 
-    /** Directories that hold shell scripts; bin + libexec are the ones exec'd. */
+    /** Directories that hold shell scripts and text configs; aligned with native env_tree.rs. */
     @JvmField
-    val SCRIPT_DIRS: Array<String> = arrayOf("bin", "libexec", "etc", "share", "var")
+    val SCRIPT_DIRS: Array<String> = arrayOf("bin", "libexec", "etc", "lib", "share", "include", "var")
 
     const val TOYBOX: String = "/system/bin/toybox"
     const val TAR: String = "/system/bin/tar"

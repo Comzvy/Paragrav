@@ -15,6 +15,8 @@ import com.paragrav.ui.MainActivity
 object BackNavigator {
 
     private const val EXIT_CONFIRM_WINDOW_MS = 2000L
+
+    @Volatile
     private var lastBackPressMs: Long = 0L
 
     /** Returns true when the back press was consumed (always handled asynchronously when WebView exists). */
@@ -31,34 +33,57 @@ object BackNavigator {
             webView.evaluateJavascript(
                 "(function(){try{return !!(window.__agHandleAndroidBack&&window.__agHandleAndroidBack());}catch(e){return false;}})()"
             ) { value ->
+                if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+                    return@evaluateJavascript
+                }
                 if ("true" == value) {
                     return@evaluateJavascript
                 }
-                if (webView.canGoBack()) {
-                    webView.goBack()
+                val navigatedBack = try {
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                        true
+                    } else {
+                        false
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+                if (navigatedBack) {
                     return@evaluateJavascript
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackPressMs < EXIT_CONFIRM_WINDOW_MS) {
                     lastBackPressMs = 0L
-                    if (fallbackBackAction != null) {
-                        fallbackBackAction.run()
-                    } else {
-                        activity?.moveTaskToBack(true)
+                    try {
+                        if (fallbackBackAction != null) {
+                            fallbackBackAction.run()
+                        } else {
+                            activity?.moveTaskToBack(true)
+                        }
+                    } catch (_: Throwable) {
                     }
                 } else {
                     lastBackPressMs = now
-                    if (activity != null) {
-                        Toast.makeText(activity, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                    if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                        try {
+                            val toastCtx = activity.applicationContext ?: activity
+                            Toast.makeText(toastCtx, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
             true
         } catch (_: Throwable) {
-            if (webView.canGoBack()) {
-                webView.goBack()
-                true
-            } else {
+            try {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
                 false
             }
         }

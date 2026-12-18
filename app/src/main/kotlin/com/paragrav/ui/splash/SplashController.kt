@@ -324,10 +324,11 @@ class SplashController(
         // instantly interactive like native Gemini without waiting for fade completion.
         container.isClickable = false
         container.isFocusable = false
+        container.animate().cancel()
         container.animate()
             .alpha(0f)
             .setDuration(DISMISS_DURATION_MS)
-            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+            .setInterpolator(DISMISS_INTERPOLATOR)
             .withEndAction {
                 if (!dismissed || destroyed) {
                     return@withEndAction
@@ -468,6 +469,8 @@ class SplashController(
         const val MODE_ERROR = 2
 
         internal const val DISMISS_DURATION_MS = 140L
+
+        private val DISMISS_INTERPOLATOR: PathInterpolator by lazy { PathInterpolator(0.2f, 0f, 0f, 1f) }
 
         private const val FG_DARK = 0xFFE3E3E3.toInt()
         private const val FG_LIGHT = 0xFF000000.toInt()

@@ -412,15 +412,32 @@ class LiteRtLocalAiTest {
         try {
             val linkDir = File(dir, "links")
             val litertWithLm = writeBytes(File(dir, "custom.litert"), makeValidLiteRtLmBytes())
-            val bridgedLm = LiteRtLmEngineHost.prepareModelPathForLiteRt(linkDir, litertWithLm, "local-custom-litert", LocalModelFormat.LITERT)
-            assertTrue("bridged .litert (LITERTLM magic) ends with .litertlm", bridgedLm.name.endsWith(".litertlm"))
-            assertTrue("bridged symlink exists", bridgedLm.exists())
-            assertTrue("bridged path is symbolic link (zero-copy)", Files.isSymbolicLink(bridgedLm.toPath()))
+            val probeLink = File(dir, "probe.link").toPath()
+            val symlinksSupported = try {
+                Files.createSymbolicLink(probeLink, litertWithLm.toPath())
+                Files.deleteIfExists(probeLink)
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
+            }
 
+            val bridgedLm = LiteRtLmEngineHost.prepareModelPathForLiteRt(linkDir, litertWithLm, "local-custom-litert", LocalModelFormat.LITERT)
             val litertWithZip = writeBytes(File(dir, "bundle.litert"), makeValidZipLiteRtBytes())
             val bridgedZip = LiteRtLmEngineHost.prepareModelPathForLiteRt(linkDir, litertWithZip, "local-bundle-litert", LocalModelFormat.LITERT)
-            assertTrue("bridged .litert (ZIP magic) ends with .task", bridgedZip.name.endsWith(".task"))
-            assertTrue("bridged ZIP symlink is zero-copy", Files.isSymbolicLink(bridgedZip.toPath()))
+            if (symlinksSupported) {
+                assertTrue("bridged .litert (LITERTLM magic) ends with .litertlm", bridgedLm.name.endsWith(".litertlm"))
+                assertTrue("bridged symlink exists", bridgedLm.exists())
+                assertTrue("bridged path is symbolic link (zero-copy)", Files.isSymbolicLink(bridgedLm.toPath()))
+
+                assertTrue("bridged .litert (ZIP magic) ends with .task", bridgedZip.name.endsWith(".task"))
+                assertTrue("bridged ZIP symlink is zero-copy", Files.isSymbolicLink(bridgedZip.toPath()))
+            } else {
+                // Non-elevated Windows JVM: prepareModelPathForLiteRt gracefully falls back to source file.
+                assertEquals("fallback returns original .litert file", litertWithLm, bridgedLm)
+                assertEquals("fallback returns original zip .litert file", litertWithZip, bridgedZip)
+            }
         } finally {
             deleteRecursive(dir)
         }
@@ -690,8 +707,22 @@ class LiteRtLocalAiTest {
 
             // Create a temporary .litert symlink under litert_runtime/links/ to confirm cleanup never deletes target
             val linkDir = File(LiteRtLmRuntimeStore.getRuntimeDir(filesDir), "links")
+            val symProbe = File(rootDir, "probe-ext.link").toPath()
+            val symlinksSupported = try {
+                Files.createSymbolicLink(symProbe, extLiteRt.toPath())
+                Files.deleteIfExists(symProbe)
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
+            }
             val sym = LiteRtLmEngineHost.prepareModelPathForLiteRt(linkDir, extLiteRt, id2, LocalModelFormat.LITERT)
-            assertTrue("symlink created for .litert", Files.isSymbolicLink(sym.toPath()))
+            if (symlinksSupported) {
+                assertTrue("symlink created for .litert", Files.isSymbolicLink(sym.toPath()))
+            } else {
+                assertEquals("fallback returns original external .litert file", extLiteRt, sym)
+            }
 
             // CRITICAL SAFETY TEST: deleting externally linked models MUST NEVER delete original user files!
             for ((modelId, origFile, origBytes) in listOf(
@@ -707,7 +738,11 @@ class LiteRtLocalAiTest {
                 assertTrue("CRITICAL: original file STILL EXISTS: ${origFile.name}", origFile.isFile)
                 assertTrue("CRITICAL: original file bytes UNTOUCHED: ${origFile.name}", origFile.readBytes().contentEquals(origBytes))
             }
-            assertFalse("temporary .litert symlink cleaned up", Files.exists(sym.toPath()))
+            if (symlinksSupported) {
+                assertFalse("temporary .litert symlink cleaned up", Files.exists(sym.toPath()))
+            } else {
+                assertTrue("external .litert file preserved after registry removal", extLiteRt.isFile)
+            }
             assertEquals("registry empty after removing all 3 external models", 0, LocalModelStore.getDownloadedModels(filesDir, 12288).length())
 
             // Contrast test: deleting an app-managed downloaded file DOES delete the managed file inside local_models/

@@ -35,6 +35,8 @@ import java.util.concurrent.atomic.AtomicInteger
 object LogExporter {
 
     private const val MAX_LOG_BYTES = 300_000
+    // Keep Intent.EXTRA_TEXT safely below Android Binder's 1 MiB transaction limit (~128 KiB UTF-16).
+    internal const val MAX_SHARE_EXTRA_TEXT_CHARS = 64_000
 
     @Volatile
     private var mainHandler: Handler? = null
@@ -43,7 +45,7 @@ object LogExporter {
 
     /** Bounded shared daemon pool replacing ad-hoc per-export Thread spawns. */
     private val exportExecutor: ExecutorService = ThreadPoolExecutor(
-        0,
+        2,
         2,
         30L,
         TimeUnit.SECONDS,
@@ -53,8 +55,8 @@ object LogExporter {
                 isDaemon = true
             }
         },
-        ThreadPoolExecutor.CallerRunsPolicy(),
-    )
+        ThreadPoolExecutor.AbortPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     private fun mainHandler(): Handler {
         var h = mainHandler
@@ -125,12 +127,26 @@ object LogExporter {
                 val skipBytes = maxOf(0L, len - MAX_LOG_BYTES)
                 FileInputStream(logFile).use { fis ->
                     if (skipBytes > 0L) {
-                        val skipped = fis.skip(skipBytes)
+                        var skipped = 0L
+                        try {
+                            fis.channel.position(skipBytes)
+                            skipped = skipBytes
+                        } catch (_: Throwable) {
+                            while (skipped < skipBytes) {
+                                val step = fis.skip(skipBytes - skipped)
+                                if (step <= 0L) break
+                                skipped += step
+                            }
+                        }
                         sb.append("... [truncated ").append(skipped)
-                            .append(" bytes; showing last ").append(len - skipped)
+                            .append(" bytes; showing last ").append(maxOf(0L, len - skipped))
                             .append(" bytes of ").append(len).append(" total] ...\n")
                     }
                     BufferedReader(InputStreamReader(fis, StandardCharsets.UTF_8)).use { reader ->
+                        if (skipBytes > 0L) {
+                            // Discard partial line / split UTF-8 codepoint after mid-file seek.
+                            reader.readLine()
+                        }
                         while (true) {
                             val line = reader.readLine() ?: break
                             sb.append(SensitiveDataRedactor.redactLine(line)).append('\n')
@@ -150,32 +166,60 @@ object LogExporter {
             return
         }
         val appCtx = context.applicationContext ?: context
-        exportExecutor.execute {
-            try {
-                val report = collectDiagnostics(appCtx)
-                val bounded = if (report.length > AndroidBridge.MAX_CLIPBOARD_CHARS) {
-                    report.substring(0, AndroidBridge.MAX_CLIPBOARD_CHARS)
-                } else {
-                    report
-                }
-                mainHandler().post {
-                    try {
-                        val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        if (cm != null) {
-                            val clip = ClipData.newPlainText("Paragrav Logs", bounded)
-                            cm.setPrimaryClip(clip)
-                            Toast.makeText(appCtx, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+        try {
+            exportExecutor.execute {
+                try {
+                    val report = collectDiagnostics(appCtx)
+                    val bounded = if (report.length > AndroidBridge.MAX_CLIPBOARD_CHARS) {
+                        report.substring(0, AndroidBridge.MAX_CLIPBOARD_CHARS)
+                    } else {
+                        report
+                    }
+                    mainHandler().post {
+                        try {
+                            val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (cm != null) {
+                                val clip = ClipData.newPlainText("Paragrav Logs", bounded)
+                                cm.setPrimaryClip(clip)
+                                Toast.makeText(appCtx, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (e: Exception) {
+                            Toast.makeText(appCtx, "Failed to copy logs: ${e.message}", Toast.LENGTH_SHORT).show()
                         }
-                    } catch (e: Exception) {
+                    }
+                } catch (e: Exception) {
+                    mainHandler().post {
                         Toast.makeText(appCtx, "Failed to copy logs: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
-            } catch (e: Exception) {
-                mainHandler().post {
-                    Toast.makeText(appCtx, "Failed to copy logs: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+            }
+        } catch (_: Exception) {
+            mainHandler().post {
+                Toast.makeText(appCtx, "Log export busy, please retry", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    @JvmStatic
+    internal fun buildShareText(report: String, savedPath: String?): String {
+        if (report.isBlank()) {
+            return if (!savedPath.isNullOrEmpty()) {
+                "Diagnostics saved to $savedPath"
+            } else {
+                "(No diagnostics available)"
+            }
+        }
+        if (report.length <= MAX_SHARE_EXTRA_TEXT_CHARS) {
+            return report
+        }
+        val header = if (!savedPath.isNullOrEmpty()) {
+            "[Showing tail of diagnostics; full log saved to $savedPath]\n\n"
+        } else {
+            "[Showing tail of diagnostics]\n\n"
+        }
+        val tailBudget = maxOf(0, MAX_SHARE_EXTRA_TEXT_CHARS - header.length)
+        val tailStart = maxOf(0, report.length - tailBudget)
+        return header + report.substring(tailStart)
     }
 
     @JvmStatic
@@ -184,40 +228,16 @@ object LogExporter {
             return
         }
         val appCtx = context.applicationContext ?: context
-        exportExecutor.execute {
-            try {
-                val report = collectDiagnostics(appCtx)
-                var savedFile: File? = null
+        try {
+            exportExecutor.execute {
+                try {
+                    val report = collectDiagnostics(appCtx)
+                    var savedFile: File? = null
 
-                @Suppress("DEPRECATION")
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (downloadsDir != null && (downloadsDir.exists() || downloadsDir.mkdirs())) {
-                    val target = File(downloadsDir, "paragrav-core.log")
-                    try {
-                        OutputStreamWriter(FileOutputStream(target), StandardCharsets.UTF_8).use { writer ->
-                            writer.write(report)
-                            savedFile = target
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                if (savedFile == null) {
                     @Suppress("DEPRECATION")
-                    val direct = File(Environment.getExternalStorageDirectory(), "Download/paragrav-core.log")
-                    try {
-                        OutputStreamWriter(FileOutputStream(direct), StandardCharsets.UTF_8).use { writer ->
-                            writer.write(report)
-                            savedFile = direct
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                if (savedFile == null) {
-                    val appExternal = appCtx.getExternalFilesDir(null)
-                    if (appExternal != null && (appExternal.exists() || appExternal.mkdirs())) {
-                        val target = File(appExternal, "paragrav-core.log")
+                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (downloadsDir != null && (downloadsDir.exists() || downloadsDir.mkdirs())) {
+                        val target = File(downloadsDir, "paragrav-core.log")
                         try {
                             OutputStreamWriter(FileOutputStream(target), StandardCharsets.UTF_8).use { writer ->
                                 writer.write(report)
@@ -226,37 +246,70 @@ object LogExporter {
                         } catch (_: Exception) {
                         }
                     }
-                }
 
-                val finalSavedFile = savedFile
-                mainHandler().post {
-                    try {
-                        if (finalSavedFile != null) {
+                    if (savedFile == null) {
+                        @Suppress("DEPRECATION")
+                        val direct = File(Environment.getExternalStorageDirectory(), "Download/paragrav-core.log")
+                        try {
+                            OutputStreamWriter(FileOutputStream(direct), StandardCharsets.UTF_8).use { writer ->
+                                writer.write(report)
+                                savedFile = direct
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    if (savedFile == null) {
+                        val appExternal = appCtx.getExternalFilesDir(null)
+                        if (appExternal != null && (appExternal.exists() || appExternal.mkdirs())) {
+                            val target = File(appExternal, "paragrav-core.log")
+                            try {
+                                OutputStreamWriter(FileOutputStream(target), StandardCharsets.UTF_8).use { writer ->
+                                    writer.write(report)
+                                    savedFile = target
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+
+                    val finalSavedFile = savedFile
+                    val shareText = buildShareText(report, finalSavedFile?.absolutePath)
+                    mainHandler().post {
+                        try {
+                            if (finalSavedFile != null) {
+                                Toast.makeText(
+                                    appCtx,
+                                    "Logs saved to ${finalSavedFile.absolutePath}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    appCtx,
+                                    "Could not write logs to Downloads",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Paragrav Logs")
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            val chooser = Intent.createChooser(sendIntent, "Share logs")
+                            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            appCtx.startActivity(chooser)
+                        } catch (e: Exception) {
                             Toast.makeText(
                                 appCtx,
-                                "Logs saved to ${finalSavedFile.absolutePath}",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        } else {
-                            Toast.makeText(
-                                appCtx,
-                                "Could not write logs to Downloads",
+                                "Failed to export logs: ${e.message}",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
-
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "Paragrav Logs")
-                            if (report.length < MAX_LOG_BYTES) {
-                                putExtra(Intent.EXTRA_TEXT, report)
-                            }
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        val chooser = Intent.createChooser(sendIntent, "Share logs")
-                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        appCtx.startActivity(chooser)
-                    } catch (e: Exception) {
+                    }
+                } catch (e: Exception) {
+                    mainHandler().post {
                         Toast.makeText(
                             appCtx,
                             "Failed to export logs: ${e.message}",
@@ -264,14 +317,10 @@ object LogExporter {
                         ).show()
                     }
                 }
-            } catch (e: Exception) {
-                mainHandler().post {
-                    Toast.makeText(
-                        appCtx,
-                        "Failed to export logs: ${e.message}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
+            }
+        } catch (_: Exception) {
+            mainHandler().post {
+                Toast.makeText(appCtx, "Log export busy, please retry", Toast.LENGTH_SHORT).show()
             }
         }
     }

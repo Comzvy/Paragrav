@@ -10,12 +10,16 @@ import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.core.CoreServerService
-import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.IoUtil
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -32,9 +36,14 @@ object GoogleAccountManager {
     private const val VAULT_FILE_NAME = "agy-google-accounts.json"
 
     private val LOCK = Any()
+    /** Serializes account-switch / logout / core-restart transitions (lock order: SWITCH_LOCK -> LOCK). */
+    private val SWITCH_LOCK = Any()
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val asyncSyncInFlight = AtomicBoolean(false)
     private var cachedState: GoogleAccountPool.PoolState? = null
+    private var vaultLoadFailedTransiently: Boolean = false
+    @Volatile
+    private var cachedPendingAddAccount: Boolean? = null
 
     @JvmStatic
     fun vaultFile(context: Context?): File? {
@@ -47,6 +56,10 @@ object GoogleAccountManager {
 
     @JvmStatic
     fun isPendingAddAccount(context: Context?): Boolean {
+        val cached = cachedPendingAddAccount
+        if (cached != null) {
+            return cached
+        }
         if (context == null) {
             return false
         }
@@ -70,23 +83,25 @@ object GoogleAccountManager {
         }
         val app = context.applicationContext ?: context
         var newEmailToast: String? = null
-        synchronized(LOCK) {
-            val state = loadStateLocked(app)
-            val diskToken = readDiskTokenLocked(app)
-            val now = System.currentTimeMillis()
-            val preserveActive = CloudCodeHybridProxy.hasSwitchedAccountOverride()
-            val sync = GoogleAccountPool.syncDiskTokenIntoPool(state, diskToken, now, preserveActive)
-            if (sync.changed && sync.entry != null) {
-                if (sync.completedPendingAdd) {
-                    newEmailToast = if (sync.entry.email.isNotEmpty()) {
-                        "Added Google account: ${sync.entry.email}"
-                    } else {
-                        "Added new Google account"
+        synchronized(SWITCH_LOCK) {
+            synchronized(LOCK) {
+                val state = loadStateLocked(app)
+                val diskToken = readDiskTokenLocked(app)
+                val now = System.currentTimeMillis()
+                val preserveActive = CloudCodeHybridProxy.hasSwitchedAccountOverride()
+                val sync = GoogleAccountPool.syncDiskTokenIntoPool(state, diskToken, now, preserveActive)
+                if (sync.changed && sync.entry != null) {
+                    if (sync.completedPendingAdd) {
+                        newEmailToast = if (sync.entry.email.isNotEmpty()) {
+                            "Added Google account: ${sync.entry.email}"
+                        } else {
+                            "Added new Google account"
+                        }
+                    } else if (sync.activeChanged) {
+                        Log.i(TAG, "Active Google account synced: ${sync.entry.id}")
                     }
-                } else if (sync.activeChanged) {
-                    Log.i(TAG, "Active Google account synced: ${sync.entry.id}")
+                    saveStateLocked(app, state)
                 }
-                saveStateLocked(app, state)
             }
         }
         if (newEmailToast != null) {
@@ -276,24 +291,26 @@ object GoogleAccountManager {
             return """{"ok":false,"error":"null context"}"""
         }
         val app = context.applicationContext ?: context
-        synchronized(LOCK) {
-            val now = System.currentTimeMillis()
-            val state = loadStateLocked(app)
-            syncActiveTokenLocked(app, state, now)
+        synchronized(SWITCH_LOCK) {
+            synchronized(LOCK) {
+                val now = System.currentTimeMillis()
+                val state = loadStateLocked(app)
+                syncActiveTokenLocked(app, state, now)
 
-            if (state.activeAccountId.trim().isNotEmpty()) {
-                state.previousAccountId = state.activeAccountId.trim()
-            }
-            state.pendingAddAccount = true
-            saveStateLocked(app, state)
+                if (state.activeAccountId.trim().isNotEmpty()) {
+                    state.previousAccountId = state.activeAccountId.trim()
+                }
+                state.pendingAddAccount = true
+                saveStateLocked(app, state)
 
-            if (!OAuthTokenStore.deleteTokenFiles(app)) {
-                Log.w(TAG, "Could not delete disk token file before adding account")
+                if (!OAuthTokenStore.deleteTokenFiles(app)) {
+                    Log.w(TAG, "Could not delete disk token file before adding account")
+                }
+                Log.i(TAG, "Starting add-account flow (previous=${state.previousAccountId})")
             }
-            Log.i(TAG, "Starting add-account flow (previous=${state.previousAccountId})")
+            CloudCodeHybridProxy.clearSwitchedAccountOverride()
+            CoreServerService.restartCore(app)
         }
-        CloudCodeHybridProxy.clearSwitchedAccountOverride()
-        CoreServerService.restartCore(app)
         return getAccountsStatusJson(app)
     }
 
@@ -333,37 +350,39 @@ object GoogleAccountManager {
             return """{"ok":false,"error":"null context"}"""
         }
         val app = context.applicationContext ?: context
-        var restored = false
-        val wasPending: Boolean
-        synchronized(LOCK) {
-            val now = System.currentTimeMillis()
-            val state = loadStateLocked(app)
-            wasPending = state.pendingAddAccount
-            state.pendingAddAccount = false
+        synchronized(SWITCH_LOCK) {
+            var restored = false
+            val wasPending: Boolean
+            synchronized(LOCK) {
+                val now = System.currentTimeMillis()
+                val state = loadStateLocked(app)
+                wasPending = state.pendingAddAccount
+                state.pendingAddAccount = false
 
-            var target = GoogleAccountPool.findById(state, state.previousAccountId)
-            if (target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
-                target = GoogleAccountPool.findById(state, state.activeAccountId)
-            }
-            if ((target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) &&
-                state.accounts.isNotEmpty()
-            ) {
-                target = state.accounts[0]
-            }
-            state.previousAccountId = ""
-
-            if (target != null && GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
-                if (writeDiskTokenLocked(app, target.tokenJson)) {
-                    state.activeAccountId = target.id
-                    target.lastUsedAtMs = now
-                    restored = true
+                var target = GoogleAccountPool.findById(state, state.previousAccountId)
+                if (target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
+                    target = GoogleAccountPool.findById(state, state.activeAccountId)
                 }
+                if ((target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) &&
+                    state.accounts.isNotEmpty()
+                ) {
+                    target = state.accounts[0]
+                }
+                state.previousAccountId = ""
+
+                if (target != null && GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
+                    if (writeDiskTokenLocked(app, target.tokenJson)) {
+                        state.activeAccountId = target.id
+                        target.lastUsedAtMs = now
+                        restored = true
+                    }
+                }
+                saveStateLocked(app, state)
             }
-            saveStateLocked(app, state)
-        }
-        if (restored || wasPending) {
-            CloudCodeHybridProxy.clearSwitchedAccountOverride()
-            CoreServerService.restartCore(app)
+            if (restored || wasPending) {
+                CloudCodeHybridProxy.clearSwitchedAccountOverride()
+                CoreServerService.restartCore(app)
+            }
         }
         return getAccountsStatusJson(app)
     }
@@ -394,18 +413,20 @@ object GoogleAccountManager {
             return false
         }
         val app = context.applicationContext ?: context
-        synchronized(LOCK) {
-            val now = System.currentTimeMillis()
-            val state = loadStateLocked(app)
-            syncActiveTokenLocked(app, state, now)
-            GoogleAccountPool.markLocalByokEntered(state)
-            saveStateLocked(app, state)
-            if (!OAuthTokenStore.deleteTokenFiles(app)) {
-                Log.w(TAG, "Could not delete disk token file when entering BYOK mode")
+        synchronized(SWITCH_LOCK) {
+            synchronized(LOCK) {
+                val now = System.currentTimeMillis()
+                val state = loadStateLocked(app)
+                syncActiveTokenLocked(app, state, now)
+                GoogleAccountPool.markLocalByokEntered(state)
+                saveStateLocked(app, state)
+                if (!OAuthTokenStore.deleteTokenFiles(app)) {
+                    Log.w(TAG, "Could not delete disk token file when entering BYOK mode")
+                }
             }
+            CloudCodeHybridProxy.clearSwitchedAccountOverride()
+            CoreServerService.restartCore(app)
         }
-        CloudCodeHybridProxy.clearSwitchedAccountOverride()
-        CoreServerService.restartCore(app)
         return true
     }
 
@@ -483,88 +504,90 @@ object GoogleAccountManager {
         var errorMsg: String? = null
         var switchedTargetCopy: GoogleAccountPool.AccountEntry? = null
 
-        synchronized(LOCK) {
-            val now = System.currentTimeMillis()
-            val state = loadStateLocked(app)
-            syncActiveTokenLocked(app, state, now)
+        synchronized(SWITCH_LOCK) {
+            synchronized(LOCK) {
+                val now = System.currentTimeMillis()
+                val state = loadStateLocked(app)
+                syncActiveTokenLocked(app, state, now)
 
-            val target = GoogleAccountPool.findById(state, accountId.trim())
-            if (target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
-                errorMsg = "Target Google account not found or missing token"
-            } else {
-                val current = GoogleAccountPool.findById(state, state.activeAccountId)
-                if (writeDiskTokenLocked(app, target.tokenJson)) {
-                    val fromId = current?.id ?: ""
-                    val fromEmail = current?.email ?: ""
-                    state.activeAccountId = target.id
-                    state.pendingAddAccount = false
-                    state.previousAccountId = ""
-                    target.lastUsedAtMs = now
-                    if (automatic) {
-                        state.lastAutoSwitchAtMs = now
-                    }
-                    GoogleAccountPool.recordSwitchEvent(
-                        state,
-                        GoogleAccountPool.SwitchEvent(
-                            now,
-                            fromId,
-                            fromEmail,
-                            target.id,
-                            target.email,
-                            reason ?: if (automatic) "Quota exhausted" else "Manual switch",
-                            automatic,
-                        ),
-                    )
-                    saveStateLocked(app, state)
-                    switched = true
-                    switchedTargetCopy = target.copy()
-                    val label = target.email.ifEmpty { target.id }
-                    toastMsg = if (automatic) {
-                        "Quota limit reached \u2014 switched to $label"
-                    } else {
-                        "Switched Google account to $label"
-                    }
-                    Log.i(TAG, "Switched active account -> ${target.id} (auto=$automatic)")
+                val target = GoogleAccountPool.findById(state, accountId.trim())
+                if (target == null || !GoogleAccountPool.isValidTokenJson(target.tokenJson)) {
+                    errorMsg = "Target Google account not found or missing token"
                 } else {
-                    errorMsg = "Failed to write OAuth token file"
+                    val current = GoogleAccountPool.findById(state, state.activeAccountId)
+                    if (writeDiskTokenLocked(app, target.tokenJson)) {
+                        val fromId = current?.id ?: ""
+                        val fromEmail = current?.email ?: ""
+                        state.activeAccountId = target.id
+                        state.pendingAddAccount = false
+                        state.previousAccountId = ""
+                        target.lastUsedAtMs = now
+                        if (automatic) {
+                            state.lastAutoSwitchAtMs = now
+                        }
+                        GoogleAccountPool.recordSwitchEvent(
+                            state,
+                            GoogleAccountPool.SwitchEvent(
+                                now,
+                                fromId,
+                                fromEmail,
+                                target.id,
+                                target.email,
+                                reason ?: if (automatic) "Quota exhausted" else "Manual switch",
+                                automatic,
+                            ),
+                        )
+                        saveStateLocked(app, state)
+                        switched = true
+                        switchedTargetCopy = target.copy()
+                        val label = target.email.ifEmpty { target.id }
+                        toastMsg = if (automatic) {
+                            "Quota limit reached \u2014 switched to $label"
+                        } else {
+                            "Switched Google account to $label"
+                        }
+                        Log.i(TAG, "Switched active account -> ${target.id} (auto=$automatic)")
+                    } else {
+                        errorMsg = "Failed to write OAuth token file"
+                    }
                 }
             }
-        }
 
-        if (switched) {
-            showToast(app, toastMsg)
-            val canSeamless = CoreRuntimeState.serverUrl != null && !AiModelManager.isCoreRunningInGatewayMode()
-            val targetCopy = switchedTargetCopy
-            if (canSeamless && targetCopy != null) {
-                val res = CloudCodeHybridProxy.onActiveAccountSwitched(app, targetCopy)
-                if (CloudCodeHybridProxy.shouldRestartCoreAfterFailedTransition(app, res)) {
-                    Log.w(TAG, "Seamless Direct->Proxy switch failed; restarting core for account ${targetCopy.id}")
-                    CoreServerService.restartCore(app)
-                    seamless = false
-                } else if (res == CloudCodeHybridProxy.TransitionResult.SKIPPED_CORE_RESTARTING) {
-                    Log.i(TAG, "Core already restarting during account switch to ${targetCopy.id}; skipping duplicate restart")
-                    seamless = false
-                } else if (res == CloudCodeHybridProxy.TransitionResult.RPC_FAILED) {
-                    val stillRunning = CoreRuntimeState.serverUrl != null && !CoreRuntimeState.restarting
-                    if (stillRunning && CloudCodeHybridProxy.isCoreRoutedThroughProxy()) {
-                        Log.w(
-                            TAG,
-                            "Proxy->Proxy SetCloudCodeURL cache invalidation RPC failed for account ${targetCopy.id}; " +
-                                "local proxy token override remains active without core restart",
-                        )
-                        seamless = true
-                    } else {
-                        Log.i(
-                            TAG,
-                            "Core restarting after SetCloudCodeURL RPC failure for account ${targetCopy.id}; skipping duplicate restart",
-                        )
+            if (switched) {
+                showToast(app, toastMsg)
+                val canSeamless = CoreRuntimeState.serverUrl != null && !AiModelManager.isCoreRunningInGatewayMode()
+                val targetCopy = switchedTargetCopy
+                if (canSeamless && targetCopy != null) {
+                    val res = CloudCodeHybridProxy.onActiveAccountSwitched(app, targetCopy)
+                    if (CloudCodeHybridProxy.shouldRestartCoreAfterFailedTransition(app, res)) {
+                        Log.w(TAG, "Seamless Direct->Proxy switch failed; restarting core for account ${targetCopy.id}")
+                        CoreServerService.restartCore(app)
                         seamless = false
+                    } else if (res == CloudCodeHybridProxy.TransitionResult.SKIPPED_CORE_RESTARTING) {
+                        Log.i(TAG, "Core already restarting during account switch to ${targetCopy.id}; skipping duplicate restart")
+                        seamless = false
+                    } else if (res == CloudCodeHybridProxy.TransitionResult.RPC_FAILED) {
+                        val stillRunning = CoreRuntimeState.serverUrl != null && !CoreRuntimeState.restarting
+                        if (stillRunning && CloudCodeHybridProxy.isCoreRoutedThroughProxy()) {
+                            Log.w(
+                                TAG,
+                                "Proxy->Proxy SetCloudCodeURL cache invalidation RPC failed for account ${targetCopy.id}; " +
+                                    "local proxy token override remains active without core restart",
+                            )
+                            seamless = true
+                        } else {
+                            Log.i(
+                                TAG,
+                                "Core restarting after SetCloudCodeURL RPC failure for account ${targetCopy.id}; skipping duplicate restart",
+                            )
+                            seamless = false
+                        }
+                    } else {
+                        seamless = true
                     }
                 } else {
-                    seamless = true
+                    CoreServerService.restartCore(app)
                 }
-            } else {
-                CoreServerService.restartCore(app)
             }
         }
 
@@ -706,43 +729,45 @@ object GoogleAccountManager {
             return """{"ok":false}"""
         }
         val app = context.applicationContext ?: context
-        var needRestart = false
-        synchronized(LOCK) {
-            val now = System.currentTimeMillis()
-            val state = loadStateLocked(app)
-            val id = accountId.trim()
-            val wasActive = id == state.activeAccountId
+        synchronized(SWITCH_LOCK) {
+            var needRestart = false
+            synchronized(LOCK) {
+                val now = System.currentTimeMillis()
+                val state = loadStateLocked(app)
+                val id = accountId.trim()
+                val wasActive = id == state.activeAccountId
 
-            var removed: GoogleAccountPool.AccountEntry? = null
-            for (i in state.accounts.indices) {
-                if (id == state.accounts[i].id) {
-                    removed = state.accounts.removeAt(i)
-                    break
-                }
-            }
-            if (removed != null) {
-                GoogleAccountPool.renumberPriorities(state)
-                if (wasActive) {
-                    state.activeAccountId = ""
-                    var replacement = GoogleAccountPool.selectNextHealthyAccount(state, "", now)
-                    if (replacement == null && state.accounts.isNotEmpty()) {
-                        replacement = state.accounts[0]
-                    }
-                    if (replacement != null && writeDiskTokenLocked(app, replacement.tokenJson)) {
-                        state.activeAccountId = replacement.id
-                        replacement.lastUsedAtMs = now
-                        needRestart = true
-                    } else {
-                        OAuthTokenStore.deleteTokenFiles(app)
-                        needRestart = true
+                var removed: GoogleAccountPool.AccountEntry? = null
+                for (i in state.accounts.indices) {
+                    if (id == state.accounts[i].id) {
+                        removed = state.accounts.removeAt(i)
+                        break
                     }
                 }
-                saveStateLocked(app, state)
+                if (removed != null) {
+                    GoogleAccountPool.renumberPriorities(state)
+                    if (wasActive) {
+                        state.activeAccountId = ""
+                        var replacement = GoogleAccountPool.selectNextHealthyAccount(state, "", now)
+                        if (replacement == null && state.accounts.isNotEmpty()) {
+                            replacement = state.accounts[0]
+                        }
+                        if (replacement != null && writeDiskTokenLocked(app, replacement.tokenJson)) {
+                            state.activeAccountId = replacement.id
+                            replacement.lastUsedAtMs = now
+                            needRestart = true
+                        } else {
+                            OAuthTokenStore.deleteTokenFiles(app)
+                            needRestart = true
+                        }
+                    }
+                    saveStateLocked(app, state)
+                }
             }
-        }
-        if (needRestart) {
-            CloudCodeHybridProxy.clearSwitchedAccountOverride()
-            CoreServerService.restartCore(app)
+            if (needRestart) {
+                CloudCodeHybridProxy.clearSwitchedAccountOverride()
+                CoreServerService.restartCore(app)
+            }
         }
         return getAccountsStatusJson(app)
     }
@@ -764,31 +789,55 @@ object GoogleAccountManager {
                     if (raw.trim().isNotEmpty()) {
                         val loaded = GoogleAccountPool.fromVaultJson(JSONObject(raw))
                         loaded.autoSwitchEnabled = false
+                        vaultLoadFailedTransiently = false
                         cachedState = loaded
+                        cachedPendingAddAccount = loaded.pendingAddAccount
                         return loaded
                     }
                 }
+            } catch (e: JSONException) {
+                Log.w(TAG, "Corrupt Google account vault JSON; backing up before reset: ${e.message}")
+                try {
+                    val backup = File(f.parentFile, "${f.name}.corrupt.${System.currentTimeMillis()}")
+                    f.renameTo(backup)
+                } catch (_: Throwable) {
+                }
+            } catch (e: IOException) {
+                // Transient read error: do NOT cache an empty state or overwrite the existing disk vault.
+                Log.w(TAG, "Transient I/O error reading Google account vault: ${e.message}")
+                vaultLoadFailedTransiently = true
+                return GoogleAccountPool.PoolState().apply {
+                    autoSwitchEnabled = false
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to load Google account vault: ${e.message}")
+                vaultLoadFailedTransiently = true
+                return GoogleAccountPool.PoolState().apply {
+                    autoSwitchEnabled = false
+                }
             }
         }
         val fresh = GoogleAccountPool.PoolState().apply {
             autoSwitchEnabled = false
         }
+        vaultLoadFailedTransiently = false
         cachedState = fresh
+        cachedPendingAddAccount = fresh.pendingAddAccount
         return fresh
     }
 
     private fun saveStateLocked(app: Context, state: GoogleAccountPool.PoolState) {
+        val f = vaultFile(app)
+        if (vaultLoadFailedTransiently && state.accounts.isEmpty() && f != null && f.isFile && f.length() > 0L) {
+            Log.w(TAG, "Skipping vault overwrite after transient load failure to preserve existing accounts")
+            return
+        }
         cachedState = state
-        val f = vaultFile(app) ?: return
+        cachedPendingAddAccount = state.pendingAddAccount
+        if (f == null) return
         try {
-            val parent = f.parentFile
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs()
-            }
-            AtomicFileWriter.writeText(f, "${GoogleAccountPool.toVaultJson(state).toString(2)}\n")
-            applyPrivateMode(f)
+            writeSecretFileAtomic(f, "${GoogleAccountPool.toVaultJson(state).toString(2)}\n")
+            vaultLoadFailedTransiently = false
         } catch (e: Exception) {
             Log.w(TAG, "Failed to save Google account vault: ${e.message}")
         }
@@ -840,13 +889,63 @@ object GoogleAccountManager {
             // Keep legacy path consistent if it exists (or remove stale copy).
             val legacy = OAuthTokenStore.legacyTokenFile(app)
             if (legacy != null && legacy.exists() && !legacy.delete()) {
-                AtomicFileWriter.writeText(legacy, tokenJson)
-                applyPrivateMode(legacy)
+                writeSecretFileAtomic(legacy, tokenJson)
             }
             true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to sync legacy disk OAuth token: ${e.message}")
             true
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun writeSecretFileAtomic(target: File, content: String) {
+        val parent = target.parentFile
+            ?: throw IOException("No parent directory for ${target.path}")
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("Failed to create parent directory: ${parent.path}")
+        }
+        val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
+        var moved = false
+        try {
+            if (!tmp.createNewFile()) {
+                throw IOException("Failed to create temp file: ${tmp.path}")
+            }
+            // Enforce owner-only 0600 permissions BEFORE writing any secret bytes.
+            applyPrivateMode(tmp)
+            FileOutputStream(tmp).use { out ->
+                out.write(content.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: IOException) {
+                }
+            }
+            applyPrivateMode(tmp)
+            try {
+                Os.rename(tmp.absolutePath, target.absolutePath)
+                if (!tmp.exists() && target.exists()) {
+                    moved = true
+                }
+            } catch (_: Throwable) {
+            }
+            if (!moved) {
+                if (tmp.renameTo(target)) {
+                    moved = true
+                } else {
+                    if (target.exists()) {
+                        target.delete()
+                    }
+                    if (!tmp.renameTo(target)) {
+                        throw IOException("Failed to move ${tmp.path} to ${target.path}")
+                    }
+                    moved = true
+                }
+            }
+        } finally {
+            if (!moved) {
+                tmp.delete()
+            }
         }
     }
 

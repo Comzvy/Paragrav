@@ -16,6 +16,8 @@ class NotificationHandler(context: Context) {
     private val context: Context = context.applicationContext ?: context
     private val manager: NotificationManager? =
         this.context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    @Volatile
+    private var cachedSmallIcon: Int = 0
 
     init {
         initChannels()
@@ -46,8 +48,9 @@ class NotificationHandler(context: Context) {
     fun handle(payload: JSONObject): JSONObject {
         val resp = JSONObject()
         try {
-            val action = payload.optString("action", "post")
-            val tag = payload.optString("tag", "agy_task")
+            val action = if (payload.isNull("action")) "post" else payload.optString("action", "post")
+            val rawTag = if (payload.isNull("tag")) "" else payload.optString("tag", "").trim()
+            val tag = rawTag.ifEmpty { "agy_task" }
             val id = payload.optInt("id", (System.currentTimeMillis() % 100_000L).toInt())
 
             if ("cancel".equals(action, ignoreCase = true)) {
@@ -57,11 +60,12 @@ class NotificationHandler(context: Context) {
                 return resp
             }
 
-            val title = payload.optString("title", "Paragrav")
-            val message = payload.optString("message", "")
+            val title = if (payload.isNull("title")) "Paragrav" else payload.optString("title", "Paragrav")
+            val message = if (payload.isNull("message")) "" else payload.optString("message", "")
             val progress = payload.optInt("progress", -1)
             val ongoing = payload.optBoolean("ongoing", false)
-            val channel = payload.optString("channel", CHANNEL_TASKS)
+            val rawChannel = if (payload.isNull("channel")) CHANNEL_TASKS else payload.optString("channel", CHANNEL_TASKS).trim()
+            val channel = if (rawChannel == CHANNEL_ALERTS) CHANNEL_ALERTS else CHANNEL_TASKS
 
             val mgr = manager
             if (mgr == null) {
@@ -70,20 +74,24 @@ class NotificationHandler(context: Context) {
                 return resp
             }
 
-            var icon = context.resources.getIdentifier(
-                "ic_stat_antigravity",
-                "drawable",
-                context.packageName,
-            )
+            var icon = cachedSmallIcon
             if (icon == 0) {
                 icon = context.resources.getIdentifier(
-                    "ic_notification",
+                    "ic_stat_antigravity",
                     "drawable",
                     context.packageName,
                 )
-            }
-            if (icon == 0) {
-                icon = android.R.drawable.ic_dialog_info
+                if (icon == 0) {
+                    icon = context.resources.getIdentifier(
+                        "ic_notification",
+                        "drawable",
+                        context.packageName,
+                    )
+                }
+                if (icon == 0) {
+                    icon = android.R.drawable.ic_dialog_info
+                }
+                cachedSmallIcon = icon
             }
 
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -27,8 +27,8 @@ object IoUtil {
         val buffer = copyBuffer.get() ?: ByteArray(64 * 1024)
         while (true) {
             val read = input.read(buffer)
-            if (read <= 0) break
-            out.write(buffer, 0, read)
+            if (read < 0) break
+            if (read > 0) out.write(buffer, 0, read)
         }
     }
 
@@ -39,8 +39,8 @@ object IoUtil {
         val buffer = readBuffer.get() ?: ByteArray(8192)
         while (true) {
             val read = input.read(buffer)
-            if (read <= 0) break
-            out.write(buffer, 0, read)
+            if (read < 0) break
+            if (read > 0) out.write(buffer, 0, read)
         }
         return out.toByteArray()
     }

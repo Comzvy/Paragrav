@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.util.Log
 import com.paragrav.nativebridge.AgyNative
+import com.paragrav.runtime.OverlaySync
 import com.paragrav.util.AssetPicker
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.FileModeUtil
 import com.paragrav.util.PathSafety
+import com.paragrav.util.ProcessUtils
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -179,7 +181,12 @@ object EnvInstaller {
         val overlayChanged = manifest.overlaySha256 != oldOverlay
         val pkgChanged = manifest.pkgSha256 != oldPkg
         if (overlayChanged) {
-            OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix)
+            // Prefer atomic tmp + Os.rename via OverlaySync to avoid ETXTBSY on a running agy-daemon.
+            val syncResult = OverlaySync.syncIfNeeded(context)
+            val syncedSha = readState(File(prefix, OverlaySync.SYNC_MARKER)).getProperty("overlay_sha256")
+            if (!syncResult.changed && syncedSha != manifest.overlaySha256) {
+                OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix)
+            }
         }
         if (pkgChanged || !File(prefix, "bin/pkg").isFile) {
             PkgInstaller.install(assets, prefix, targetPrefix)
@@ -373,13 +380,13 @@ object EnvInstaller {
             }
             env["AGY_APPLICATION_ID"] = context.packageName
             process = builder.start()
-            if (!process.waitFor(15, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+            if (!ProcessUtils.drainAndWait(process, 15, TimeUnit.SECONDS)) {
+                ProcessUtils.destroyForciblyCompat(process)
                 return false
             }
             process.exitValue() == 0
         } catch (e: Exception) {
-            process?.destroyForcibly()
+            ProcessUtils.destroyForciblyCompat(process)
             Log.w(TAG, "bash smoke test failed: ${e.message}")
             false
         }

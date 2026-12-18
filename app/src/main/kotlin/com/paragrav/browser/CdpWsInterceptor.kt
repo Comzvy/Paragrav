@@ -8,9 +8,11 @@ import java.io.OutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Bidirectional CDP WebSocket bridge between an external Puppeteer client and
@@ -106,44 +108,54 @@ object CdpWsInterceptor {
         executor: ExecutorService,
     ) {
         val state = BridgeState(clientOut, upstreamOut, tabs)
+        val upstreamReaderFrame = RelayWebSocket.FrameReader(upstreamIn)
+        val clientReaderFrame = RelayWebSocket.FrameReader(clientIn)
 
-        val upstreamReader = executor.submit {
-            try {
-                while (true) {
-                    val frame = RelayWebSocket.readFrame(upstreamIn) ?: break
-                    when (frame.opcode) {
-                        RelayWebSocket.OP_PING -> {
-                            synchronized(state.upstreamWriteLock) {
-                                RelayWebSocket.writeMaskedFrame(upstreamOut, RelayWebSocket.OP_PONG, frame.payload)
+        val upstreamReader = try {
+            executor.submit {
+                try {
+                    while (true) {
+                        val frame = upstreamReaderFrame.readFrame() ?: break
+                        when (frame.opcode) {
+                            RelayWebSocket.OP_PING -> {
+                                synchronized(state.upstreamWriteLock) {
+                                    RelayWebSocket.writeMaskedFrame(upstreamOut, RelayWebSocket.OP_PONG, frame.payload)
+                                }
                             }
-                        }
-                        RelayWebSocket.OP_CLOSE -> {
-                            sendClientCloseQuietly(state)
-                            break
-                        }
-                        RelayWebSocket.OP_TEXT -> handleUpstreamText(state, frame.text())
-                        RelayWebSocket.OP_BINARY -> {
-                            synchronized(state.clientWriteLock) {
-                                RelayWebSocket.writeBinaryFrame(clientOut, frame.payload)
+                            RelayWebSocket.OP_CLOSE -> {
+                                sendClientCloseQuietly(state)
+                                break
+                            }
+                            RelayWebSocket.OP_TEXT -> handleUpstreamText(state, frame.text())
+                            RelayWebSocket.OP_BINARY -> {
+                                synchronized(state.clientWriteLock) {
+                                    RelayWebSocket.writeBinaryFrame(clientOut, frame.payload)
+                                }
                             }
                         }
                     }
+                } catch (_: IOException) {
+                } finally {
+                    val closed = IOException("Upstream WebSocket closed")
+                    for (fut in state.internalPending.values) {
+                        fut.completeExceptionally(closed)
+                    }
+                    state.internalPending.clear()
+                    IoUtil.closeQuietly(clientIn)
+                    IoUtil.closeQuietly(clientOut)
                 }
-            } catch (_: IOException) {
-            } finally {
-                val closed = IOException("Upstream WebSocket closed")
-                for (fut in state.internalPending.values) {
-                    fut.completeExceptionally(closed)
-                }
-                state.internalPending.clear()
-                IoUtil.closeQuietly(clientIn)
-                IoUtil.closeQuietly(clientOut)
             }
+        } catch (_: RejectedExecutionException) {
+            IoUtil.closeQuietly(upstreamIn)
+            IoUtil.closeQuietly(upstreamOut)
+            IoUtil.closeQuietly(clientIn)
+            IoUtil.closeQuietly(clientOut)
+            return
         }
 
         try {
             while (true) {
-                val frame = RelayWebSocket.readFrame(clientIn) ?: break
+                val frame = clientReaderFrame.readFrame() ?: break
                 when (frame.opcode) {
                     RelayWebSocket.OP_PING -> {
                         synchronized(state.clientWriteLock) {
@@ -174,6 +186,187 @@ object CdpWsInterceptor {
             IoUtil.closeQuietly(upstreamOut)
             upstreamReader.cancel(true)
         }
+    }
+
+    /**
+     * Bridges a direct `/devtools/page/<id>` WebSocket session while enforcing the same
+     * URL allowlist, password-manager vault protections, paste shortcut blocking, and
+     * sensitive file-upload filtering as `/devtools/browser`.
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun bridgePageWebSocket(
+        clientIn: InputStream,
+        clientOut: OutputStream,
+        upstreamIn: InputStream,
+        upstreamOut: OutputStream,
+        initialUrl: String?,
+        executor: ExecutorService,
+    ) {
+        val state = BridgeState(clientOut, upstreamOut, null)
+        val currentUrl = AtomicReference(initialUrl?.ifBlank { "about:blank" } ?: "about:blank")
+        val upstreamReaderFrame = RelayWebSocket.FrameReader(upstreamIn)
+        val clientReaderFrame = RelayWebSocket.FrameReader(clientIn)
+
+        val upstreamReader = try {
+            executor.submit {
+                try {
+                    while (true) {
+                        val frame = upstreamReaderFrame.readFrame() ?: break
+                        when (frame.opcode) {
+                            RelayWebSocket.OP_PING -> {
+                                synchronized(state.upstreamWriteLock) {
+                                    RelayWebSocket.writeMaskedFrame(upstreamOut, RelayWebSocket.OP_PONG, frame.payload)
+                                }
+                            }
+                            RelayWebSocket.OP_CLOSE -> {
+                                sendClientCloseQuietly(state)
+                                break
+                            }
+                            RelayWebSocket.OP_TEXT -> {
+                                val text = frame.text()
+                                updateTrackedPageUrlFromUpstreamEvent(text, currentUrl)
+                                sendClientText(state, text)
+                            }
+                            RelayWebSocket.OP_BINARY -> {
+                                synchronized(state.clientWriteLock) {
+                                    RelayWebSocket.writeBinaryFrame(clientOut, frame.payload)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: IOException) {
+                } finally {
+                    IoUtil.closeQuietly(clientIn)
+                    IoUtil.closeQuietly(clientOut)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            IoUtil.closeQuietly(upstreamIn)
+            IoUtil.closeQuietly(upstreamOut)
+            IoUtil.closeQuietly(clientIn)
+            IoUtil.closeQuietly(clientOut)
+            return
+        }
+
+        try {
+            while (true) {
+                val frame = clientReaderFrame.readFrame() ?: break
+                when (frame.opcode) {
+                    RelayWebSocket.OP_PING -> {
+                        synchronized(state.clientWriteLock) {
+                            RelayWebSocket.writePongFrame(clientOut, frame.payload)
+                        }
+                    }
+                    RelayWebSocket.OP_PONG -> Unit
+                    RelayWebSocket.OP_CLOSE -> {
+                        synchronized(state.upstreamWriteLock) {
+                            try {
+                                RelayWebSocket.writeMaskedFrame(upstreamOut, RelayWebSocket.OP_CLOSE, frame.payload)
+                            } catch (_: IOException) {
+                            }
+                        }
+                        sendClientCloseQuietly(state)
+                        break
+                    }
+                    RelayWebSocket.OP_BINARY -> {
+                        synchronized(state.upstreamWriteLock) {
+                            RelayWebSocket.writeMaskedFrame(upstreamOut, RelayWebSocket.OP_BINARY, frame.payload)
+                        }
+                    }
+                    RelayWebSocket.OP_TEXT -> handlePageClientText(state, currentUrl, frame.text())
+                }
+            }
+        } finally {
+            IoUtil.closeQuietly(upstreamIn)
+            IoUtil.closeQuietly(upstreamOut)
+            upstreamReader.cancel(true)
+        }
+    }
+
+    private fun updateTrackedPageUrlFromUpstreamEvent(text: String, currentUrl: AtomicReference<String>) {
+        val method = CdpJsonUtil.extractStringField(text, "method") ?: return
+        val params = CdpJsonUtil.extractRawField(text, "params") ?: return
+        when (method) {
+            "Page.frameNavigated" -> {
+                val frameObj = CdpJsonUtil.extractRawField(params, "frame") ?: return
+                // Only update top-level frame URL (subframes have a non-empty parentId).
+                val parentId = CdpJsonUtil.extractStringField(frameObj, "parentId")
+                if (parentId.isNullOrEmpty()) {
+                    val u = CdpJsonUtil.extractStringField(frameObj, "url")
+                    if (!u.isNullOrEmpty()) currentUrl.set(u)
+                }
+            }
+            "Page.navigatedWithinDocument" -> {
+                val u = CdpJsonUtil.extractStringField(params, "url")
+                if (!u.isNullOrEmpty()) currentUrl.set(u)
+            }
+            "Target.targetInfoChanged" -> {
+                val info = CdpJsonUtil.extractRawField(params, "targetInfo") ?: return
+                val u = CdpJsonUtil.extractStringField(info, "url")
+                if (!u.isNullOrEmpty()) currentUrl.set(u)
+            }
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun handlePageClientText(
+        state: BridgeState,
+        currentUrl: AtomicReference<String>,
+        text: String,
+    ) {
+        val id = CdpJsonUtil.extractIntField(text, "id")
+        val method = CdpJsonUtil.extractStringField(text, "method")
+        if (id == null || method == null) {
+            sendUpstreamText(state, text)
+            return
+        }
+        val sessionId = CdpJsonUtil.extractStringField(text, "sessionId")
+        val paramsJson = CdpJsonUtil.extractRawField(text, "params")
+
+        if ("Page.navigate" == method && paramsJson != null) {
+            val navUrl = CdpJsonUtil.extractStringField(paramsJson, "url")
+            if (navUrl != null) {
+                if (CdpJsonUtil.isProtectedPasswordManagerUrl(navUrl)) {
+                    sendClientText(
+                        state,
+                        buildErrorJson(id, sessionId, -32000, "Blocked access to protected password manager domain"),
+                    )
+                    return
+                }
+                if (!CdpJsonUtil.isAllowedNavigationUrl(navUrl)) {
+                    sendClientText(state, buildErrorJson(id, sessionId, -32000, "Disallowed URL scheme"))
+                    return
+                }
+                currentUrl.set(navUrl)
+            }
+        }
+        if (CdpJsonUtil.isProtectedPasswordManagerUrl(currentUrl.get()) &&
+            PROTECTED_VAULT_BLOCKED_METHODS.contains(method)
+        ) {
+            sendClientText(
+                state,
+                buildErrorJson(id, sessionId, -32000, "Blocked agent action on protected password manager domain"),
+            )
+            return
+        }
+        if ("Input.dispatchKeyEvent" == method && CdpJsonUtil.isBlockedAgentPasteKeyEvent(paramsJson)) {
+            sendClientText(state, buildResultJson(id, sessionId, "{}"))
+            return
+        }
+        if ("DOM.setFileInputFiles" == method && paramsJson != null) {
+            val files = CdpJsonUtil.extractStringArrayField(paramsJson, "files")
+            for (filePath in files) {
+                if (CdpJsonUtil.isBlockedAgentUploadFilePath(filePath)) {
+                    sendClientText(
+                        state,
+                        buildErrorJson(id, sessionId, -32000, "Blocked file upload for restricted path"),
+                    )
+                    return
+                }
+            }
+        }
+        sendUpstreamText(state, text)
     }
 
     @Throws(IOException::class)
@@ -533,7 +726,8 @@ object CdpWsInterceptor {
                     return
                 }
             }
-            sendClientText(state, CdpJsonUtil.normalizeWebViewTypeInJson(text) ?: text)
+            // Do not blindly rewrite "type":"webview" inside non-Target responses (e.g. Runtime.evaluate).
+            sendClientText(state, text)
             return
         }
 
@@ -592,7 +786,11 @@ object CdpWsInterceptor {
             }
         }
 
-        sendClientText(state, CdpJsonUtil.normalizeWebViewTypeInJson(text) ?: text)
+        if (method != null && method.startsWith("Target.")) {
+            sendClientText(state, CdpJsonUtil.normalizeWebViewTypeInJson(text) ?: text)
+        } else {
+            sendClientText(state, text)
+        }
     }
 
     private fun refreshTargetsFromUpstream(state: BridgeState) {

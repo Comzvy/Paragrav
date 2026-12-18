@@ -83,17 +83,24 @@ class NativeSplashDotsView @JvmOverloads constructor(
         if (released) {
             return
         }
+        if (pulseAnimator?.isRunning == true) {
+            return
+        }
         stopAnimation()
 
-        // 1. Smooth Gemini emphasized decelerate entrance fade-in (280ms)
-        entranceAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 280L
-            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
-            addUpdateListener { anim ->
-                entranceAlpha = (anim.animatedValue as Float)
-                invalidate()
+        // 1. Smooth emphasized decelerate entrance fade-in (280ms) if not yet faded in
+        if (entranceAlpha < 0.99f) {
+            entranceAnimator = ValueAnimator.ofFloat(entranceAlpha.coerceIn(0f, 1f), 1f).apply {
+                duration = 280L
+                interpolator = ENTRANCE_INTERPOLATOR
+                addUpdateListener { anim ->
+                    entranceAlpha = (anim.animatedValue as Float)
+                    invalidate()
+                }
+                start()
             }
-            start()
+        } else {
+            entranceAlpha = 1f
         }
 
         // 2. Slow, gentle continuous breathing animation (2400ms per phase)
@@ -101,7 +108,7 @@ class NativeSplashDotsView @JvmOverloads constructor(
             duration = 2400L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
+            interpolator = PULSE_INTERPOLATOR
             addUpdateListener { anim ->
                 pulseAlpha = (anim.animatedValue as Float)
                 invalidate()
@@ -198,5 +205,10 @@ class NativeSplashDotsView @JvmOverloads constructor(
         canvas.drawCircle(centerX - spacing, centerY, radius, fallbackDotPaint)
         canvas.drawCircle(centerX, centerY, radius, fallbackDotPaint)
         canvas.drawCircle(centerX + spacing, centerY, radius, fallbackDotPaint)
+    }
+
+    companion object {
+        private val ENTRANCE_INTERPOLATOR: PathInterpolator by lazy { PathInterpolator(0.2f, 0f, 0f, 1f) }
+        private val PULSE_INTERPOLATOR: AccelerateDecelerateInterpolator by lazy { AccelerateDecelerateInterpolator() }
     }
 }

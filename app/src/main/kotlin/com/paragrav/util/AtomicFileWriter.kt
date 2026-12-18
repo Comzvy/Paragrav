@@ -71,7 +71,12 @@ object AtomicFileWriter {
         val dir = file.parentFile
         var tmp: File? = null
         return try {
-            tmp = File.createTempFile("${file.name}.", ".tmp", dir)
+            val safeName = file.name.ifEmpty { "tmp" }
+            tmp = if (dir != null) {
+                File(dir, ".$safeName.${UUID.randomUUID()}.tmp")
+            } else {
+                File(".$safeName.${UUID.randomUUID()}.tmp")
+            }
             FileOutputStream(tmp).use { out ->
                 out.write(data)
             }

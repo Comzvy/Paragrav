@@ -28,8 +28,8 @@ object WebViewFactory {
         view.addJavascriptInterface(bridge, "Android")
         // Android WebView needs an explicit focus grant for the soft keyboard to show.
         view.setOnTouchListener { v, event ->
-            if (event.action == MotionEvent.ACTION_DOWN && !v.hasFocus()) {
-                (v as WebView).requestFocus(View.FOCUS_DOWN)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && !v.hasFocus()) {
+                v.requestFocus(View.FOCUS_DOWN)
             }
             false
         }

@@ -15,7 +15,7 @@ object StreamDrain {
     @Throws(IOException::class)
     fun drain(input: InputStream) {
         val buffer = drainBuffer.get() ?: ByteArray(8192)
-        while (input.read(buffer) > 0) {
+        while (input.read(buffer) >= 0) {
             // discard process output
         }
     }

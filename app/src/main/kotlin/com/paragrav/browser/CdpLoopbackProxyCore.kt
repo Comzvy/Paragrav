@@ -31,11 +31,20 @@ class CdpLoopbackProxyCore(
     private val backendResolver: BackendResolver,
 ) {
 
+    data class BuiltinEndpoint(
+        val port: Int,
+        val adapterToken: String?,
+    )
+
     fun interface BackendResolver {
         @Throws(IOException::class)
         fun ensureBuiltinBackendPort(): Int
 
         fun getBuiltinAdapterToken(): String? = null
+
+        @Throws(IOException::class)
+        fun resolveBuiltinEndpoint(): BuiltinEndpoint =
+            BuiltinEndpoint(ensureBuiltinBackendPort(), getBuiltinAdapterToken())
     }
 
     private class BackendTarget(
@@ -62,6 +71,17 @@ class CdpLoopbackProxyCore(
         TimeUnit.SECONDS,
         LinkedBlockingQueue(64),
         CdpJsonUtil.namedDaemonFactory("AgyCdpRouter"),
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    // Separate pool for reverse WebSocket pumps so 32 active client handlers can never
+    // deadlock waiting on their companion pump threads in the same bounded executor.
+    private val wsPumpExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        MAX_ROUTER_THREADS,
+        MAX_ROUTER_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(64),
+        CdpJsonUtil.namedDaemonFactory("AgyCdpRouterPump"),
     ).apply { allowCoreThreadTimeOut(true) }
 
     @Volatile
@@ -152,6 +172,7 @@ class CdpLoopbackProxyCore(
         actualPort = -1
         acceptThread?.interrupt()
         executor.shutdownNow()
+        wsPumpExecutor.shutdownNow()
         CdpConfigSeeder.removeDevToolsActivePort(filesDir)
     }
 
@@ -296,9 +317,8 @@ class CdpLoopbackProxyCore(
                 return BackendTarget(extPort, "external", extBrowserWsPath, null)
             }
         }
-        val builtinPort = backendResolver.ensureBuiltinBackendPort()
-        val adapterToken = backendResolver.getBuiltinAdapterToken()
-        return BackendTarget(builtinPort, "builtin", null, adapterToken)
+        val ep = backendResolver.resolveBuiltinEndpoint()
+        return BackendTarget(ep.port, "builtin", null, ep.adapterToken)
     }
 
     @Throws(IOException::class)
@@ -363,14 +383,18 @@ class CdpLoopbackProxyCore(
             client.soTimeout = 0
             upstream.soTimeout = 0
 
-            val pump = executor.submit {
-                try {
-                    pipeWithFlush(upstreamIn, clientOut)
-                } catch (_: IOException) {
-                } finally {
-                    IoUtil.closeQuietly(client)
-                    IoUtil.closeQuietly(upstream)
+            val pump = try {
+                wsPumpExecutor.submit {
+                    try {
+                        pipeWithFlush(upstreamIn, clientOut)
+                    } catch (_: IOException) {
+                    } finally {
+                        IoUtil.closeQuietly(client)
+                        IoUtil.closeQuietly(upstream)
+                    }
                 }
+            } catch (_: RejectedExecutionException) {
+                return
             }
             try {
                 pipeWithFlush(clientIn, upstreamOut)

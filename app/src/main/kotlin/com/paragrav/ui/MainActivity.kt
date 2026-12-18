@@ -44,6 +44,7 @@ import com.paragrav.ui.lifecycle.AppLifecycle
 import com.paragrav.ui.lifecycle.BackNavigator
 import com.paragrav.ui.lifecycle.ThemeRefresher
 import com.paragrav.ui.splash.SplashController
+import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.touch.TouchMotionHelper
 import com.paragrav.ui.webview.AgyWebChromeClient
 import com.paragrav.ui.webview.AppLoader
@@ -137,6 +138,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private var initialResumeCompleted: Boolean = false
     private var pendingBatteryOptPrompt: Boolean = false
     private var pendingFatalError: String? = null
+    private var rendererCrashCount: Int = 0
+    private var rendererCrashWindowStartMs: Long = 0L
 
     private val handler: Handler = Handler(Looper.getMainLooper())
 
@@ -218,6 +221,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     }
                     preloadedLaunchGeneration = activeGen
                     host.loadApp()
+                } else {
+                    dispatchPendingNotificationClick()
                 }
                 handler.removeCallbacks(splashWatchdog)
                 handler.postDelayed(splashWatchdog, 10000L)
@@ -260,6 +265,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         if (KeepScreenOnPrefs.isEnabled(this)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        try {
+            window.decorView.isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(this)
+        } catch (_: Throwable) {
         }
 
         val storageSettled = isStoragePermissionSettled()
@@ -416,6 +425,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     /** Retry re-runs install + start: stop the service, then start it again. */
     private fun retryCore() {
         pendingFatalError = null
+        rendererCrashCount = 0
+        rendererCrashWindowStartMs = 0L
         splash?.clearFatal()
         appLoaded = false
         loadedGeneration = -1
@@ -451,6 +462,57 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         syncRemoteDesktopShowingOnUiThread()
         notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
         dispatchPendingNotificationClick()
+    }
+
+    override fun onRenderProcessGone(didCrash: Boolean) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        val now = WakeLockHolder.monotonicNowMs()
+        if (rendererCrashWindowStartMs == 0L || now - rendererCrashWindowStartMs > RENDERER_CRASH_WINDOW_MS) {
+            rendererCrashWindowStartMs = now
+            rendererCrashCount = 1
+        } else {
+            rendererCrashCount++
+        }
+        Log.e(TAG, "Main WebView renderer gone (didCrash=$didCrash, count=$rendererCrashCount)")
+
+        val deadHost = webViewHost
+        webViewHost = null
+        if (deadHost != null) {
+            deadHost.markDestroyed()
+            val deadWv = deadHost.getWebView()
+            try {
+                rootLayout?.removeView(deadWv)
+            } catch (_: Throwable) {
+            }
+            try {
+                deadWv.stopLoading()
+                deadWv.webChromeClient = null
+                deadWv.webViewClient = WebViewClient()
+                deadWv.setDownloadListener(null)
+                deadWv.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+        androidBridge?.resetTerminalContext()
+        appLoaded = false
+        loadedGeneration = -1
+        preloadedLaunchGeneration = -1
+
+        if (rendererCrashCount > MAX_RENDERER_CRASH_RECOVERIES) {
+            showFatalError("WebView renderer crashed repeatedly. Tap Retry to restart.")
+            return
+        }
+        splash?.clearFatal()
+        splash?.showLoading()
+        splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+        handler.post {
+            if (!isFinishing && !isDestroyed) {
+                ensureWebViewHost()
+                watchCore()
+            }
+        }
     }
 
     /** Idempotent; called by `AndroidBridge.onUiReady()` on the main thread. */
@@ -590,6 +652,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     private fun syncVoiceWindowAndIdleState() {
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             val activeNow = isVoiceModeActive()
             applyKeepScreenOnWindowFlag(activeNow)
             if (!activeNow && !activityStarted) {
@@ -599,6 +662,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     private fun applyKeepScreenOnWindowFlag(voiceActive: Boolean = isVoiceModeActive()) {
+        if (isFinishing || isDestroyed) {
+            return
+        }
         val keepOn = KeepScreenOnPrefs.shouldKeepScreenOn(
             prefEnabled = KeepScreenOnPrefs.isEnabled(this),
             voiceModeActive = voiceActive,
@@ -615,7 +681,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     fun setKeepScreenOn(enabled: Boolean) {
         KeepScreenOnPrefs.setEnabled(this, enabled)
-        val apply = Runnable { applyKeepScreenOnWindowFlag() }
+        val apply = Runnable {
+            if (!isFinishing && !isDestroyed) {
+                applyKeepScreenOnWindowFlag()
+            }
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             apply.run()
         } else {
@@ -676,6 +746,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private fun notifyHostForegroundState(foreground: Boolean) {
         val wv = webViewHost?.getWebView() ?: return
         val task = Runnable {
+            if (isFinishing || isDestroyed) return@Runnable
             try {
                 val state = if (foreground) "true" else "false"
                 wv.evaluateJavascript(
@@ -762,6 +833,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
         val attempt = ++pendingNotificationAttempts
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             try {
                 val safeTagArg = JSONObject.quote(tag ?: "")
                 val safeCascadeArg = JSONObject.quote(cascadeId ?: "")
@@ -836,6 +908,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private fun deliverNotificationPermissionResult(granted: Boolean) {
         val wv = webViewHost?.getWebView() ?: return
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             try {
                 wv.evaluateJavascript(
                     "window.__onAgNotificationPermissionResult && window.__onAgNotificationPermissionResult(" +
@@ -940,8 +1013,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         remoteSessionHost?.destroy()
         remoteSessionHost = null
         rootLayout?.removeAllViews()
-        val wv = webViewHost?.getWebView()
+        val hostToDestroy = webViewHost
         webViewHost = null
+        hostToDestroy?.markDestroyed()
+        val wv = hostToDestroy?.getWebView()
         if (wv != null) {
             try {
                 wv.stopLoading()
@@ -1148,6 +1223,16 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         return true
     }
 
+    /** Atomically repaints all native surfaces (bars, root, splash, WebViews) after an in-app theme switch. */
+    internal fun applyNativeThemeColorsOnUiThread() {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        val tm = themeManager
+        ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
+        remoteSessionHost?.applyTheme(tm)
+    }
+
     private fun refreshTheme() {
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
@@ -1249,7 +1334,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         filePathCallback: ValueCallback<Array<Uri>>?,
         fileChooserParams: WebChromeClient.FileChooserParams?,
     ): Boolean {
-        this.filePathCallback?.onReceiveValue(null)
+        this.filePathCallback?.let { prev ->
+            try {
+                prev.onReceiveValue(null)
+            } catch (_: Throwable) {
+            }
+        }
         this.filePathCallback = filePathCallback
 
         var chooserIntent: Intent? = null
@@ -1335,10 +1425,20 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         } catch (t: Throwable) {
             suppressLauncherSwitchOnStop = false
             Log.w(TAG, "Cannot launch directory picker: ${t.message}")
-            webViewHost?.getWebView()?.evaluateJavascript(
-                "window.__onDirectoryPicked && window.__onDirectoryPicked(null);",
-                null,
-            )
+            val wv = webViewHost?.getWebView()
+            if (wv != null && !isFinishing && !isDestroyed) {
+                wv.post {
+                    if (!isFinishing && !isDestroyed) {
+                        try {
+                            wv.evaluateJavascript(
+                                "window.__onDirectoryPicked && window.__onDirectoryPicked(null);",
+                                null,
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1391,17 +1491,36 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     fun ensureRecordAudioPermission(onGranted: Runnable?, onDenied: Runnable?) {
+        if (isFinishing || isDestroyed) {
+            onDenied?.run()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
+                val prevDenied = pendingAudioDeniedCallback
                 pendingAudioGrantedCallback = onGranted
                 pendingAudioDeniedCallback = onDenied
+                prevDenied?.let {
+                    try {
+                        it.run()
+                    } catch (_: Throwable) {
+                    }
+                }
                 suppressLauncherSwitchOnStop = true
-                requestPermissions(
-                    arrayOf(Manifest.permission.RECORD_AUDIO),
-                    REQUEST_RECORD_AUDIO,
-                )
+                try {
+                    requestPermissions(
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQUEST_RECORD_AUDIO,
+                    )
+                } catch (t: Throwable) {
+                    suppressLauncherSwitchOnStop = false
+                    pendingAudioGrantedCallback = null
+                    pendingAudioDeniedCallback = null
+                    Log.w(TAG, "requestPermissions(RECORD_AUDIO) failed: ${t.message}")
+                    onDenied?.run()
+                }
                 return
             }
         }
@@ -1411,6 +1530,13 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     fun handleWebPermissionRequest(request: PermissionRequest?) {
         runOnUiThread {
             if (request == null) {
+                return@runOnUiThread
+            }
+            if (isFinishing || isDestroyed) {
+                try {
+                    request.deny()
+                } catch (_: Throwable) {
+                }
                 return@runOnUiThread
             }
             val expectedCorePort = getTrustedCorePort()
@@ -1455,9 +1581,26 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     missing.add(Manifest.permission.CAMERA)
                 }
                 if (missing.isNotEmpty()) {
+                    val prev = pendingWebPermissionRequest
+                    if (prev != null && prev !== request) {
+                        try {
+                            prev.deny()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     pendingWebPermissionRequest = request
                     suppressLauncherSwitchOnStop = true
-                    requestPermissions(missing.toTypedArray(), REQUEST_WEBVIEW_AUDIO)
+                    try {
+                        requestPermissions(missing.toTypedArray(), REQUEST_WEBVIEW_AUDIO)
+                    } catch (t: Throwable) {
+                        suppressLauncherSwitchOnStop = false
+                        pendingWebPermissionRequest = null
+                        Log.w(TAG, "requestPermissions(WebView media) failed: ${t.message}")
+                        try {
+                            request.deny()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     return@runOnUiThread
                 }
             }
@@ -1470,8 +1613,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     fun cancelWebPermissionRequest(request: PermissionRequest?) {
-        if (pendingWebPermissionRequest === request) {
-            pendingWebPermissionRequest = null
+        runOnUiThread {
+            if (pendingWebPermissionRequest === request) {
+                pendingWebPermissionRequest = null
+            }
         }
     }
 
@@ -1510,15 +1655,19 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             if (wv != null) {
                 val path = realPath
                 wv.post {
-                    val jsArg = if (path != null) {
-                        AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(path))
-                    } else {
-                        "null"
+                    if (isFinishing || isDestroyed) return@post
+                    try {
+                        val jsArg = if (path != null) {
+                            AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(path))
+                        } else {
+                            "null"
+                        }
+                        wv.evaluateJavascript(
+                            "window.__onDirectoryPicked && window.__onDirectoryPicked($jsArg);",
+                            null,
+                        )
+                    } catch (_: Throwable) {
                     }
-                    wv.evaluateJavascript(
-                        "window.__onDirectoryPicked && window.__onDirectoryPicked($jsArg);",
-                        null,
-                    )
                 }
             }
             return
@@ -1551,56 +1700,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     put("name", pickedName)
                 },
             )
-            Thread({
-                val res = LocalModelStore.importModelFromContentUri(
-                    appCtx,
-                    fileUri,
-                    object : LocalModelStore.DownloadListener {
-                        override fun onProgress(
-                            modelId: String,
-                            downloadedBytes: Long,
-                            totalBytes: Long,
-                            bytesPerSec: Double,
-                        ) {
-                            emitLocalModelEventToWeb(
-                                JSONObject().apply {
-                                    put("type", "local_model_import_progress")
-                                    put("modelId", modelId)
-                                    put("name", pickedName)
-                                    put("copiedBytes", downloadedBytes)
-                                    put("bytesPerSec", bytesPerSec)
-                                },
-                            )
-                        }
-
-                        override fun onComplete(modelId: String, modelRecord: JSONObject) {
-                        }
-
-                        override fun onError(modelId: String, error: String?, cancelled: Boolean) {
-                        }
-                    },
-                )
-                if (res.optBoolean("ok", false)) {
-                    LocalLlmManager.syncAiProfile(appCtx)
-                    emitLocalModelEventToWeb(
-                        JSONObject().apply {
-                            put("type", "local_model_imported")
-                            put("ok", true)
-                            put("linkedZeroCopy", res.optBoolean("linkedZeroCopy", false))
-                            put("modelId", res.optString("modelId", ""))
-                            put("model", res.optJSONObject("model"))
-                        },
-                    )
-                } else {
-                    emitLocalModelEventToWeb(
-                        JSONObject().apply {
-                            put("type", "local_model_import_error")
-                            put("ok", false)
-                            put("error", res.optString("error", "Failed to open selected model file."))
-                        },
-                    )
-                }
-            }, "AgyLocalModelImport").apply { isDaemon = true }.start()
+            // Run import without capturing the Activity instance strongly so rotation/destroy
+            // during multi-GB copies never leaks MainActivity and events still reach a recreated host.
+            startLocalModelImportWorker(appCtx, fileUri, pickedName)
             return
         }
         if (requestCode == REQUEST_FILE_CHOOSER) {
@@ -1748,6 +1850,65 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         private const val SPLASH_TIMEOUT_MS = 60000L
         private const val POLL_STARTUP_INTERVAL_MS = 50L
         private const val POLL_READY_INTERVAL_MS = 1000L
+        private const val RENDERER_CRASH_WINDOW_MS = 30_000L
+        private const val MAX_RENDERER_CRASH_RECOVERIES = 3
+
+        private fun startLocalModelImportWorker(
+            appCtx: android.content.Context,
+            fileUri: Uri,
+            pickedName: String,
+        ) {
+            Thread({
+                val res = LocalModelStore.importModelFromContentUri(
+                    appCtx,
+                    fileUri,
+                    object : LocalModelStore.DownloadListener {
+                        override fun onProgress(
+                            modelId: String,
+                            downloadedBytes: Long,
+                            totalBytes: Long,
+                            bytesPerSec: Double,
+                        ) {
+                            activeActivity?.emitLocalModelEventToWeb(
+                                JSONObject().apply {
+                                    put("type", "local_model_import_progress")
+                                    put("modelId", modelId)
+                                    put("name", pickedName)
+                                    put("copiedBytes", downloadedBytes)
+                                    put("bytesPerSec", bytesPerSec)
+                                },
+                            )
+                        }
+
+                        override fun onComplete(modelId: String, modelRecord: JSONObject) {
+                        }
+
+                        override fun onError(modelId: String, error: String?, cancelled: Boolean) {
+                        }
+                    },
+                )
+                if (res.optBoolean("ok", false)) {
+                    LocalLlmManager.syncAiProfile(appCtx)
+                    activeActivity?.emitLocalModelEventToWeb(
+                        JSONObject().apply {
+                            put("type", "local_model_imported")
+                            put("ok", true)
+                            put("linkedZeroCopy", res.optBoolean("linkedZeroCopy", false))
+                            put("modelId", res.optString("modelId", ""))
+                            put("model", res.optJSONObject("model"))
+                        },
+                    )
+                } else {
+                    activeActivity?.emitLocalModelEventToWeb(
+                        JSONObject().apply {
+                            put("type", "local_model_import_error")
+                            put("ok", false)
+                            put("error", res.optString("error", "Failed to open selected model file."))
+                        },
+                    )
+                }
+            }, "AgyLocalModelImport").apply { isDaemon = true }.start()
+        }
 
         @Volatile
         @JvmField
@@ -1763,7 +1924,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         @JvmStatic
         fun notifyCoreRestarting() {
             val act = activeActivity ?: return
+            if (act.isFinishing || act.isDestroyed) return
             act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 act.handler.removeCallbacks(act.splashWatchdog)
                 act.splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
                 val sp = act.splash
@@ -1888,7 +2051,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         @JvmStatic
         fun onBackgroundStreamingIdle() {
             val act = activeActivity ?: return
-            act.runOnUiThread { act.maybeSuspendIdleWebView() }
+            if (act.isFinishing || act.isDestroyed) return
+            act.runOnUiThread {
+                if (!act.isFinishing && !act.isDestroyed) {
+                    act.maybeSuspendIdleWebView()
+                }
+            }
         }
     }
 }

@@ -18,6 +18,8 @@ import java.util.regex.Matcher
 object TermuxPrefixRewriter {
 
     private const val TAG = "TermuxPrefixRewriter"
+    private const val MAX_TEXT_FILE_BYTES = 4L * 1024L * 1024L
+    private const val BINARY_PROBE_BYTES = 4096
 
     @JvmStatic
     fun rewrite(prefix: File) {
@@ -27,10 +29,10 @@ object TermuxPrefixRewriter {
     /** Rewrites a staging tree while emitting paths for its eventual install location. */
     @JvmStatic
     fun rewrite(root: File, targetPrefix: String) {
-        val magicBuf = ByteArray(4)
+        val probeBuf = ByteArray(BINARY_PROBE_BYTES)
         var rewritten = 0
         for (dir in EnvPaths.SCRIPT_DIRS) {
-            rewritten += rewriteIn(File(root, dir), targetPrefix, magicBuf)
+            rewritten += rewriteIn(File(root, dir), targetPrefix, probeBuf)
         }
         if (rewritten > 0) {
             try {
@@ -40,7 +42,7 @@ object TermuxPrefixRewriter {
         }
     }
 
-    private fun rewriteIn(dir: File, newPrefix: String, magicBuf: ByteArray): Int {
+    private fun rewriteIn(dir: File, newPrefix: String, probeBuf: ByteArray): Int {
         val children = dir.listFiles() ?: return 0
         var rewritten = 0
         for (child in children) {
@@ -48,44 +50,48 @@ object TermuxPrefixRewriter {
                 continue
             }
             if (child.isDirectory) {
-                rewritten += rewriteIn(child, newPrefix, magicBuf)
-            } else if (child.isFile && rewriteFile(child, newPrefix, magicBuf)) {
+                rewritten += rewriteIn(child, newPrefix, probeBuf)
+            } else if (child.isFile && rewriteFile(child, newPrefix, probeBuf)) {
                 rewritten++
             }
         }
         return rewritten
     }
 
-    private fun rewriteFile(file: File, newPrefix: String, magicBuf: ByteArray): Boolean {
-        if (file.length() == 0L) {
+    private fun rewriteFile(file: File, newPrefix: String, probeBuf: ByteArray): Boolean {
+        val len = file.length()
+        if (len <= 0L || len > MAX_TEXT_FILE_BYTES) {
             return false
         }
         val full: ByteArray = try {
             FileInputStream(file).use { input ->
-                // Fast 4-byte \x7fELF (and NUL) rejection before reading whole file into memory.
-                val headRead = IoUtil.readFully(input, magicBuf)
+                // Fast ELF + 4 KiB NUL-byte binary probe before allocating/reading whole file into heap.
+                val headRead = IoUtil.readFully(input, probeBuf)
                 if (headRead == 0) {
                     return false
                 }
                 if (headRead >= 4 &&
-                    magicBuf[0] == 0x7f.toByte() &&
-                    magicBuf[1] == 'E'.code.toByte() &&
-                    magicBuf[2] == 'L'.code.toByte() &&
-                    magicBuf[3] == 'F'.code.toByte()
+                    probeBuf[0] == 0x7f.toByte() &&
+                    probeBuf[1] == 'E'.code.toByte() &&
+                    probeBuf[2] == 'L'.code.toByte() &&
+                    probeBuf[3] == 'F'.code.toByte()
                 ) {
                     return false
                 }
                 for (i in 0 until headRead) {
-                    if (magicBuf[i] == 0.toByte()) {
+                    if (probeBuf[i] == 0.toByte()) {
                         return false
                     }
                 }
                 val rest = IoUtil.readAllBytes(input)
                 if (rest.isEmpty()) {
-                    magicBuf.copyOf(headRead)
+                    probeBuf.copyOf(headRead)
                 } else {
+                    if (headRead.toLong() + rest.size.toLong() > MAX_TEXT_FILE_BYTES) {
+                        return false
+                    }
                     val combined = ByteArray(headRead + rest.size)
-                    System.arraycopy(magicBuf, 0, combined, 0, headRead)
+                    System.arraycopy(probeBuf, 0, combined, 0, headRead)
                     System.arraycopy(rest, 0, combined, headRead, rest.size)
                     combined
                 }

@@ -22,6 +22,7 @@ import java.io.File
 class AgentBrowserService : Service() {
 
     private val binder: IBinder = Binder()
+    private val stateLock = Any()
     private var tabManager: AgentBrowserTabManager? = null
     private var cdpAdapter: AgentBrowserCdpAdapter? = null
     private var readyWaiter: Thread? = null
@@ -44,6 +45,10 @@ class AgentBrowserService : Service() {
             adapter.start()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start AgentBrowserCdpAdapter: ${e.message}", e)
+            cdpAdapter = null
+            tm.destroyAll()
+            tabManager = null
+            stopSelf()
             return
         }
 
@@ -57,10 +62,12 @@ class AgentBrowserService : Service() {
 
     private fun publishWhenLocalCdpReady(adapter: AgentBrowserCdpAdapter, adapterPort: Int) {
         val deadline = System.currentTimeMillis() + 5000L
+        var ready = false
         while (!destroyed && System.currentTimeMillis() < deadline) {
             try {
                 val body = adapter.getLocalClient().httpGetBody("/json/version")
                 if (body.contains("Browser")) {
+                    ready = true
                     break
                 }
             } catch (_: Exception) {
@@ -72,14 +79,20 @@ class AgentBrowserService : Service() {
                 return
             }
         }
-        if (destroyed) {
+        if (!ready) {
+            Log.w(TAG, "Timed out waiting for local @webview_devtools_remote readiness; skipping state publish")
             return
         }
-        val stateFile = getStateFile(filesDir)
-        CdpConfigSeeder.writeSecretTextAtomic(
-            stateFile,
-            "${Process.myPid()}\n$adapterPort\n${adapter.getAdapterToken()}\n",
-        )
+        synchronized(stateLock) {
+            if (destroyed) {
+                return
+            }
+            val stateFile = getStateFile(filesDir)
+            CdpConfigSeeder.writeSecretTextAtomic(
+                stateFile,
+                "${Process.myPid()}\n$adapterPort\n${adapter.getAdapterToken()}\n",
+            )
+        }
         Log.i(TAG, "AgentBrowser ready pid=${Process.myPid()} adapterPort=$adapterPort")
     }
 
@@ -123,8 +136,19 @@ class AgentBrowserService : Service() {
 
     override fun onDestroy() {
         destroyed = true
-        readyWaiter?.interrupt()
-        IoUtil.deleteQuietly(getStateFile(filesDir))
+        val waiter = readyWaiter
+        readyWaiter = null
+        waiter?.interrupt()
+        if (waiter != null && waiter !== Thread.currentThread()) {
+            try {
+                waiter.join(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        synchronized(stateLock) {
+            IoUtil.deleteQuietly(getStateFile(filesDir))
+        }
         cancelNotification()
         cdpAdapter?.stop()
         tabManager?.destroyAll()

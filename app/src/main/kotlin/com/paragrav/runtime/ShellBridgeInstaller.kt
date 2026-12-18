@@ -13,6 +13,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Arrays
+import java.util.UUID
 
 /**
  * Materializes the bionic bridges in getFilesDir()/runtime/bin. Must run after
@@ -38,18 +39,20 @@ object ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private const val BRIDGE_MARKER = ".agy-bridges"
-    private const val BRIDGE_FORMAT = 9
+    private const val BRIDGE_FORMAT = 10
 
     private const val FALLBACK_SHELL_SCRIPT =
         "#!/system/bin/sh\n# AGY fallback shell\nexec /system/bin/sh \"\$@\"\n"
 
-    private const val BRIDGE_ENV_BODY =
-        "if [ -f \"\$PREFIX/lib/libtermux-exec.so\" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then\n" +
+    private const val BRIDGE_PRELOAD_GUARD =
+        "if [ -f \"\$PREFIX/lib/libtermux-exec.so\" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /system/bin/houdini ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then\n" +
             "  export LD_PRELOAD=\"\$PREFIX/lib/libtermux-exec.so\"\n" +
             "else\n" +
             "  unset LD_PRELOAD\n" +
-            "fi\n" +
-            "export LD_LIBRARY_PATH=\"\$PREFIX/lib\"\n" +
+            "fi\n"
+
+    private const val BRIDGE_ENV_TAIL =
+        "export LD_LIBRARY_PATH=\"\$PREFIX/lib\"\n" +
             "export PATH=\"\${ANTIGRAVITY_PLUGIN_SHIM_DIR:+\$ANTIGRAVITY_PLUGIN_SHIM_DIR:}\${ANTIGRAVITY_APP_DATA_DIR:+\$ANTIGRAVITY_APP_DATA_DIR/bin:}\$PREFIX/bin:/system/bin\"\n" +
             "unset GODEBUG\n" +
             "export npm_config_update_notifier=\"false\"\n" +
@@ -252,17 +255,36 @@ object ShellBridgeInstaller {
     private fun isOpenUrlShim(name: String): Boolean = OPEN_URL_SHIM_SET.contains(name)
 
     /**
-     * Builds the AGY URL opener shim. It prints markers for the core stdout
-     * reader and sends one signature-protected internal broadcast as a shell-side fallback.
+     * Builds the AGY URL opener shim. It scans argv for the first URL (skipping flags like
+     * `--new-window`), prints markers for the core stdout reader, and sends one signature-protected
+     * internal broadcast as a shell-side fallback.
      */
     private fun buildOpenUrlShim(context: Context?): String {
-        val pkg = context?.packageName ?: "com.paragrav"
+        val pkg = ShellQuote.quote(context?.packageName ?: "com.paragrav")
         return "#!/system/bin/sh\n" +
             "# AGY URL opener shim (xdg-open / open / sensible-browser).\n" +
             "unset LD_PRELOAD\n" +
             "unset LD_LIBRARY_PATH\n" +
-            "URL=\"\$1\"\n" +
-            "[ -z \"\$URL\" ] && URL=\"\$2\"\n" +
+            "URL=\"\"\n" +
+            "for arg in \"\$@\"; do\n" +
+            "  case \"\$arg\" in\n" +
+            "    http://*|https://*)\n" +
+            "      URL=\"\$arg\"\n" +
+            "      break\n" +
+            "      ;;\n" +
+            "  esac\n" +
+            "done\n" +
+            "if [ -z \"\$URL\" ]; then\n" +
+            "  for arg in \"\$@\"; do\n" +
+            "    case \"\$arg\" in\n" +
+            "      -*|\"\") ;;\n" +
+            "      *)\n" +
+            "        URL=\"\$arg\"\n" +
+            "        break\n" +
+            "        ;;\n" +
+            "    esac\n" +
+            "  done\n" +
+            "fi\n" +
             "[ -z \"\$URL\" ] && exit 0\n" +
             "echo \"AGY_OPEN_URL=\$URL\"\n" +
             "echo \"ANTIGRAVITY_OPEN_URL: \$URL\"\n" +
@@ -278,6 +300,11 @@ object ShellBridgeInstaller {
         val dataDir = ShellQuote.quote(
             prefix.parentFile?.absolutePath ?: prefix.absolutePath
         )
+        val preloadSection = if (EnvPaths.shouldUseTermuxExecPreload()) {
+            BRIDGE_PRELOAD_GUARD
+        } else {
+            "unset LD_PRELOAD\n"
+        }
         return StringBuilder(1024)
             .append("PREFIX=").append(p).append('\n')
             .append("TERMUX__PREFIX=").append(p).append('\n')
@@ -285,7 +312,8 @@ object ShellBridgeInstaller {
             .append("TERMUX_APP__DATA_DIR=").append(dataDir).append('\n')
             .append("AGY_APPLICATION_ID=").append(ShellQuote.quote(appId)).append('\n')
             .append("export PREFIX TERMUX__PREFIX TERMUX__ROOTFS TERMUX_APP__DATA_DIR AGY_APPLICATION_ID\n")
-            .append(BRIDGE_ENV_BODY)
+            .append(preloadSection)
+            .append(BRIDGE_ENV_TAIL)
             .toString()
     }
 
@@ -400,14 +428,22 @@ object ShellBridgeInstaller {
      * LD_PRELOAD/PATH for the bionic child only and execs it.
      */
     private fun writeBridge(bridge: File, commonBody: String, target: String) {
-        val sb = StringBuilder(commonBody.length + target.length * 3 + 160)
+        val quotedTarget = ShellQuote.quote(target)
+        val commentTarget = target.replace('\n', ' ').replace('\r', ' ')
+        val isShell = target == "bash" || target == "sh"
+        val sb = StringBuilder(commonBody.length + quotedTarget.length * 3 + 180)
         sb.append("#!/system/bin/sh\n")
-        sb.append("# AGY bridge -> bionic \$PREFIX/bin/").append(target).append('\n')
+        sb.append("# AGY bridge -> bionic \$PREFIX/bin/").append(commentTarget).append('\n')
         sb.append(commonBody)
-        sb.append("if [ -x \"\$PREFIX/bin/").append(target).append("\" ]; then\n")
-        sb.append("  exec \"\$PREFIX/bin/").append(target).append("\" \"\$@\"\n")
+        sb.append("if [ -x \"\$PREFIX/bin/\"").append(quotedTarget).append(" ]; then\n")
+        sb.append("  exec \"\$PREFIX/bin/\"").append(quotedTarget).append(" \"\$@\"\n")
         sb.append("else\n")
-        sb.append("  exec /system/bin/sh \"\$@\"\n")
+        if (isShell) {
+            sb.append("  exec /system/bin/sh \"\$@\"\n")
+        } else {
+            sb.append("  printf '%s: not found in %s/bin\\n' ").append(quotedTarget).append(" \"\$PREFIX\" >&2\n")
+            sb.append("  exit 127\n")
+        }
         sb.append("fi\n")
         writeScript(bridge, sb.toString())
     }
@@ -429,19 +465,65 @@ object ShellBridgeInstaller {
             } catch (_: IOException) {
             }
         }
+        val parent = bridge.parentFile
+        val tmp = if (parent != null) {
+            File(parent, ".${bridge.name}.${UUID.randomUUID()}.tmp")
+        } else {
+            File(".${bridge.name}.${UUID.randomUUID()}.tmp")
+        }
+        var committed = false
         try {
-            FileOutputStream(bridge).use { out ->
+            FileOutputStream(tmp).use { out ->
                 out.write(bytes)
             }
+            applyExecutableMode(tmp)
+            var renamed = false
+            try {
+                Os.rename(tmp.absolutePath, bridge.absolutePath)
+                if (!tmp.exists() && bridge.exists()) {
+                    renamed = true
+                }
+            } catch (_: Throwable) {
+            }
+            if (!renamed && tmp.renameTo(bridge)) {
+                renamed = true
+            }
+            if (!renamed) {
+                if (bridge.exists()) {
+                    bridge.delete()
+                }
+                if (tmp.renameTo(bridge)) {
+                    renamed = true
+                }
+            }
+            if (!renamed) {
+                // Fallback direct write if rename across filesystem is refused
+                FileOutputStream(bridge).use { out ->
+                    out.write(bytes)
+                }
+                applyExecutableMode(bridge)
+            }
+            committed = true
         } catch (e: IOException) {
             Log.w(TAG, "cannot write bridge $bridge: ${e.message}")
-            return
+        } finally {
+            if (!committed || tmp.exists()) {
+                IoUtil.deleteQuietly(tmp)
+            }
         }
-        bridge.setReadable(true, false)
-        bridge.setExecutable(true, false)
+    }
+
+    private fun applyExecutableMode(file: File) {
+        var chmodOk = false
         try {
-            Os.chmod(bridge.absolutePath, MODE_0755)
+            Os.chmod(file.absolutePath, MODE_0755)
+            chmodOk = true
         } catch (_: Throwable) {
+        }
+        if (!chmodOk) {
+            file.setReadable(true, false)
+            file.setWritable(true, true)
+            file.setExecutable(true, false)
         }
     }
 }

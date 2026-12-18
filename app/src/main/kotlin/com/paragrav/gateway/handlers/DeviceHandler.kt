@@ -45,7 +45,7 @@ class DeviceHandler(context: Context) {
             if (cm != null) {
                 val net = cm.activeNetworkInfo
                 if (net != null && net.isConnected) {
-                    resp.put("network", net.typeName.lowercase(Locale.US))
+                    resp.put("network", net.typeName?.lowercase(Locale.US) ?: "unknown")
                 } else {
                     resp.put("network", "offline")
                 }
@@ -74,7 +74,7 @@ class DeviceHandler(context: Context) {
         try {
             val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             if (vibrator != null && vibrator.hasVibrator()) {
-                val duration = payload.optLong("duration_ms", 100L)
+                val duration = payload.optLong("duration_ms", 100L).coerceIn(1L, 5_000L)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     vibrator.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE))
                 } else {
@@ -101,7 +101,10 @@ class DeviceHandler(context: Context) {
             val message = payload.optString("message", "")
             val isLong = "long".equals(payload.optString("duration"), ignoreCase = true)
             mainHandler.post {
-                Toast.makeText(context, message, if (isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+                try {
+                    Toast.makeText(context, message, if (isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {
+                }
             }
             resp.put("ok", true)
         } catch (e: Exception) {

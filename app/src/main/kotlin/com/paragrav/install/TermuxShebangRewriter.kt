@@ -1,10 +1,10 @@
 package com.paragrav.install
 
 import android.util.Log
+import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.IoUtil
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.regex.Matcher
@@ -112,21 +112,26 @@ object TermuxShebangRewriter {
             replaced = EnvPaths.TERMUX_SHEBANG_LINES.matcher(replaced)
                 .replaceAll("#!$quotedPrefix\$2")
         }
-        if (isEnv || EnvPaths.ENV_SHEBANG_LINES.matcher(replaced).find()) {
-            replaced = EnvPaths.ENV_SHEBANG_LINES.matcher(replaced)
-                .replaceAll("#!$quotedPrefix/bin/\$1\$2")
+        val envMatcher = EnvPaths.ENV_SHEBANG_LINES.matcher(replaced)
+        if (envMatcher.find()) {
+            val sb = StringBuffer(replaced.length + 64)
+            do {
+                val tok = envMatcher.group(1) ?: ""
+                val rest = envMatcher.group(2) ?: ""
+                val rep = if (tok.startsWith("-") || tok.contains('=')) {
+                    // Preserve `env` flags/assignments (e.g. `#!/usr/bin/env -S python3 -u`).
+                    "#!$quotedPrefix/bin/env ${Matcher.quoteReplacement(tok)}${Matcher.quoteReplacement(rest)}"
+                } else {
+                    "#!$quotedPrefix/bin/${Matcher.quoteReplacement(tok)}${Matcher.quoteReplacement(rest)}"
+                }
+                envMatcher.appendReplacement(sb, rep)
+            } while (envMatcher.find())
+            envMatcher.appendTail(sb)
+            replaced = sb.toString()
         }
         if (replaced == content) {
             return false
         }
-        return try {
-            FileOutputStream(file).use { out ->
-                out.write(replaced.toByteArray(StandardCharsets.ISO_8859_1))
-            }
-            true
-        } catch (e: IOException) {
-            logWarn("cannot rewrite shebang $file: $e")
-            false
-        }
+        return AtomicFileWriter.writeBytes(file, replaced.toByteArray(StandardCharsets.ISO_8859_1))
     }
 }

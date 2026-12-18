@@ -44,10 +44,11 @@ enum class LocalModelFormat(
         const val CONTAINER_UNKNOWN = "unknown"
 
         private val SAFE_BASENAME_SEGMENT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$")
-        private val QUALCOMM_HINT = Regex("(?i)(?:^|[-_.])(qualcomm|qcom|qnn|hexagon|sm\\d{4}|qcs\\d{4}|sd\\d{3,4})(?:$|[-_.])")
-        private val MEDIATEK_HINT = Regex("(?i)(?:^|[-_.])(mediatek|mtk|dimensity|mt\\d{4}[a-z0-9]*)(?:$|[-_.])")
-        private val GOOGLE_TENSOR_HINT = Regex("(?i)(?:^|[-_.])(google[_-]?tensor|tensor[_-]?g\\d|gs\\d{3}|zuma|laguna)(?:$|[-_.])")
-        private val NON_ANDROID_HINT = Regex("(?i)(?:^|[-_.])(coreai|apple|macos|ios|intel|lnl|ptl|nvidia|web)(?:$|[-_.])")
+        private val QUALCOMM_HINT = Regex("(?i)(?:^|[-_./])(qualcomm|qcom|qnn|hexagon|sm\\d{4}|qcs\\d{4}|sd\\d{3,4})(?:$|[-_./])")
+        private val MEDIATEK_HINT = Regex("(?i)(?:^|[-_./])(mediatek|mtk|dimensity|mt\\d{4}[a-z0-9]*)(?:$|[-_./])")
+        private val GOOGLE_TENSOR_HINT = Regex("(?i)(?:^|[-_./])(google[_-]?tensor|tensor[_-]?g\\d|gs\\d{3}|zuma|laguna)(?:$|[-_./])")
+        private val NON_ANDROID_HINT = Regex("(?i)(?:^|[-_./])(coreai|apple|macos|ios|intel|lnl|ptl|nvidia|web)(?:$|[-_./])")
+        private val GPU_HINT = Regex("(?i)(?:^|[-_./])gpu(?:$|[-_./])")
 
         @JvmStatic
         fun fromId(raw: String?): LocalModelFormat? {
@@ -282,7 +283,7 @@ enum class LocalModelFormat(
                     androidCompatible = true
                 )
             }
-            if (lower.contains("-gpu") || lower.contains("_gpu") || lower.contains(".gpu.")) {
+            if (GPU_HINT.containsMatchIn(lower)) {
                 return ArtifactTargetHint(
                     acceleratorHint = "gpu",
                     targetVendor = "any",

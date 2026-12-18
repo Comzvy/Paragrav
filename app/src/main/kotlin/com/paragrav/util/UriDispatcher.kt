@@ -44,7 +44,7 @@ object UriDispatcher {
                 context.startActivity(intent)
                 true
             } catch (e: Exception) {
-                Log.w(TAG, "Cannot open web uri: $trimmed", e)
+                Log.w(TAG, "Cannot open web uri: ${SensitiveDataRedactor.safeUrl(trimmed)}", e)
                 false
             }
         }
@@ -79,7 +79,7 @@ object UriDispatcher {
             context.startActivity(intent)
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Cannot open generic uri: $trimmed", e)
+            Log.w(TAG, "Cannot open generic uri: ${SensitiveDataRedactor.safeUrl(trimmed)}", e)
             false
         }
     }
@@ -169,8 +169,12 @@ object UriDispatcher {
     }
 
     private fun postToast(context: Context, message: String) {
+        val appCtx = context.applicationContext ?: context
         MainThreadPost.post {
-            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            try {
+                Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) {
+            }
         }
     }
 }

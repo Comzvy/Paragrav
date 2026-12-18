@@ -53,7 +53,31 @@ class AgentBrowserCdpRouter(context: Context) : CdpLoopbackProxyCore.BackendReso
             Log.w(TAG, "AgentBrowserService disconnected; will re-bind on next CDP call")
             synchronized(bindLock) {
                 bound = false
+                cachedAdapterToken = null
             }
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            Log.w(TAG, "AgentBrowserService binding died; unbinding to allow fresh re-bind")
+            unbindQuietlyLocked()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            Log.w(TAG, "AgentBrowserService returned null binding; unbinding")
+            unbindQuietlyLocked()
+        }
+    }
+
+    private fun unbindQuietlyLocked() {
+        synchronized(bindLock) {
+            if (bound) {
+                try {
+                    appContext.unbindService(serviceConnection)
+                } catch (_: Throwable) {
+                }
+            }
+            bound = false
+            cachedAdapterToken = null
         }
     }
 
@@ -97,22 +121,27 @@ class AgentBrowserCdpRouter(context: Context) : CdpLoopbackProxyCore.BackendReso
     override fun getBuiltinAdapterToken(): String? = cachedAdapterToken
 
     @Throws(IOException::class)
-    override fun ensureBuiltinBackendPort(): Int {
+    override fun ensureBuiltinBackendPort(): Int = resolveBuiltinEndpoint().port
+
+    @Throws(IOException::class)
+    override fun resolveBuiltinEndpoint(): CdpLoopbackProxyCore.BuiltinEndpoint {
         val stateFile = AgentBrowserService.getStateFile(appContext.filesDir)
         val existing = readReachableAdapterEndpoint(stateFile)
         if (existing != null) {
             cachedAdapterToken = existing.token
-            return existing.port
+            return CdpLoopbackProxyCore.BuiltinEndpoint(existing.port, existing.token)
         }
 
-        ensureServiceBound()
+        // If bound was already true while endpoint is unreachable (e.g. :browser died or adapter failed),
+        // force unbind+rebind so Android restarts AgentBrowserService cleanly.
+        ensureServiceBound(forceRebind = bound)
 
         val deadline = System.currentTimeMillis() + 10000L
         while (System.currentTimeMillis() < deadline) {
             val ep = readReachableAdapterEndpoint(stateFile)
             if (ep != null) {
                 cachedAdapterToken = ep.token
-                return ep.port
+                return CdpLoopbackProxyCore.BuiltinEndpoint(ep.port, ep.token)
             }
             try {
                 Thread.sleep(100)
@@ -125,10 +154,18 @@ class AgentBrowserCdpRouter(context: Context) : CdpLoopbackProxyCore.BackendReso
     }
 
     @Throws(IOException::class)
-    private fun ensureServiceBound() {
+    private fun ensureServiceBound(forceRebind: Boolean) {
         synchronized(bindLock) {
             if (bound) {
-                return
+                if (!forceRebind) {
+                    return
+                }
+                try {
+                    appContext.unbindService(serviceConnection)
+                } catch (_: Throwable) {
+                }
+                bound = false
+                cachedAdapterToken = null
             }
             val intent = Intent(appContext, AgentBrowserService::class.java)
             val ok = appContext.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)

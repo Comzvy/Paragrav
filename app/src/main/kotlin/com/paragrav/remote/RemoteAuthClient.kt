@@ -85,6 +85,10 @@ class RemoteAuthClient(
     )
 
     private val appContext: Context? = context?.applicationContext
+    private val tokenLock = Any()
+    private val selfIdLock = Any()
+
+    @Volatile
     private var cachedToken: String? = null
     private var cachedExpiryMs: Long = 0L
     private var cachedRefreshTokenHash: String = ""
@@ -92,14 +96,16 @@ class RemoteAuthClient(
     private var cachedSelfInstanceId: String? = null
     private var selfInstanceFetchedAtMs: Long = 0L
 
-    @Synchronized
     fun invalidate() {
         val tok = cachedToken
-        if (!tok.isNullOrEmpty()) {
-            lastRejectedToken = tok
-        }
         cachedToken = null
-        cachedExpiryMs = 0L
+        synchronized(tokenLock) {
+            if (!tok.isNullOrEmpty()) {
+                lastRejectedToken = tok
+            }
+            cachedToken = null
+            cachedExpiryMs = 0L
+        }
         clearPersistedRefreshedToken()
     }
 
@@ -110,9 +116,8 @@ class RemoteAuthClient(
         return OAuthTokenStore.hasToken(appContext)
     }
 
-    @Synchronized
     @Throws(AuthRequiredException::class, IOException::class)
-    fun getAccessToken(forceRefresh: Boolean): String {
+    fun getAccessToken(forceRefresh: Boolean): String = synchronized(tokenLock) {
         val now = System.currentTimeMillis()
         val disk = readTokenFromStore()
         val rtHash = if (disk != null && disk.refreshToken.isNotEmpty()) {
@@ -189,8 +194,8 @@ class RemoteAuthClient(
         // 3. Fallback: query live in-memory token from local core (GetHubOAuthAccessToken).
         val hub = tryGetHubOAuthToken()
         if (hub != null && hub.accessToken.isNotEmpty()
-            && (!forceRefresh || hub.accessToken != lastRejectedToken
-                || (hub.expiryMs - REFRESH_MARGIN_MS) > now)
+            && (!forceRefresh || hub.accessToken != lastRejectedToken)
+            && ((hub.expiryMs - REFRESH_MARGIN_MS) > now || hub.accessToken != lastRejectedToken)
         ) {
             cachedToken = hub.accessToken
             cachedExpiryMs = hub.expiryMs
@@ -237,8 +242,7 @@ class RemoteAuthClient(
      * Best-effort lookup of this Android device's own Remote Control instance ID
      * so discovery filters Android itself out of the Desktop list.
      */
-    @Synchronized
-    fun getSelfInstanceId(): String {
+    fun getSelfInstanceId(): String = synchronized(selfIdLock) {
         val now = System.currentTimeMillis()
         val cached = cachedSelfInstanceId
         if (cached != null && (now - selfInstanceFetchedAtMs) < 30_000L) {

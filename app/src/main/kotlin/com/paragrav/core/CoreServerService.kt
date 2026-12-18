@@ -18,11 +18,13 @@ import com.paragrav.runtime.RuntimeManager
 import com.paragrav.theme.LauncherIconSwitcher
 import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.MainActivity
+import com.paragrav.util.ProcessUtils
 import com.paragrav.util.StreamDrain
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground host for the patched core (language_server). Manages adaptive
@@ -51,6 +53,9 @@ class CoreServerService : Service() {
     @Volatile private var llamaStopThread: Thread? = null
     @Volatile private var destroyed: Boolean = false
     @Volatile private var stoppingByUser: Boolean = false
+    private val serviceGeneration: Long = serviceGenSeq.incrementAndGet()
+    private val supervisorRunGeneration = AtomicLong(0L)
+    @Volatile private var restartDuringStopRequested: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -176,12 +181,13 @@ class CoreServerService : Service() {
                     openUrlWatcher = watcher
 
                     val rm = runtime ?: return@Thread
+                    val runGen = supervisorRunGeneration.incrementAndGet()
                     val sup = CoreProcessSupervisor(
                         this@CoreServerService,
                         rm,
                         watcher,
                         buf,
-                        Runnable { onSupervisorTerminated() }
+                        Runnable { onSupervisorTerminated(runGen) }
                     )
                     supervisor = sup
                     sup.start()
@@ -308,9 +314,9 @@ class CoreServerService : Service() {
         }
     }
 
-    private fun onSupervisorTerminated() {
+    private fun onSupervisorTerminated(runGen: Long) {
         mainHandler.post {
-            if (destroyed || stoppingByUser) return@post
+            if (destroyed || stoppingByUser || supervisorRunGeneration.get() != runGen) return@post
             val err = CoreRuntimeState.lastError ?: "core supervisor stopped unexpectedly"
             CoreRuntimeState.markCoreError(err, false)
             wakeLock?.releaseAll()
@@ -330,25 +336,36 @@ class CoreServerService : Service() {
      */
     private fun cleanupCoreResources(asyncLlmStop: Boolean) {
         if (!cleanedUp.compareAndSet(false, true)) return
+        val superseded = isSupersededByNewerService()
         synchronized(lifecycleLock) {
             mainHandler.removeCallbacksAndMessages(null)
             gatewayServer?.stop()
             browserCdpRouter?.stop()
-            if (asyncLlmStop) {
-                llamaStopThread = startLocalLlmStop()
-            } else {
-                try {
-                    LocalLlmManager.stopServer()
-                } catch (_: Throwable) {
+            if (!superseded) {
+                if (asyncLlmStop) {
+                    llamaStopThread = startLocalLlmStop()
+                } else {
+                    try {
+                        LocalLlmManager.stopServer()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             // Intentional stop: the watchdog must not treat the exit as a crash.
-            supervisor?.stop()
+            // Never kill orphan core processes if a newer CoreServerService already owns them.
+            supervisor?.stop(killOrphans = !superseded)
         }
         openUrlWatcher?.stop()
         wakeLock?.shutdown()
         runtime?.stopNetworkMonitor()
-        CoreRuntimeState.markStopped()
+        if (!superseded) {
+            CoreRuntimeState.markStopped()
+        }
+    }
+
+    private fun isSupersededByNewerService(): Boolean {
+        val current = activeService
+        return current != null && current !== this && current.serviceGeneration > this.serviceGeneration
     }
 
     private fun handleStopApp() {
@@ -360,11 +377,16 @@ class CoreServerService : Service() {
         ForegroundNotification.cancel(this)
         Thread({
             cleanupCoreResources(true)
-            stopBackgroundDaemon()
-            awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
+            if (!isSupersededByNewerService()) {
+                stopBackgroundDaemon()
+                awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
+            }
             mainHandler.post {
+                val reopened = restartDuringStopRequested ||
+                    isSupersededByNewerService() ||
+                    MainActivity.getActiveLauncherClass() != null
                 try {
-                    if (shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
+                    if (!reopened && shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
                         val appCtx = applicationContext ?: this@CoreServerService
                         LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeManager(appCtx).isDark())
                     }
@@ -372,7 +394,11 @@ class CoreServerService : Service() {
                 }
                 ForegroundNotification.cancel(this@CoreServerService)
                 stopSelf()
-                scheduleProcessExit()
+                if (!reopened) {
+                    scheduleProcessExit()
+                } else {
+                    Log.i(TAG, "App reopened during Stop App teardown; skipping process exit")
+                }
             }
         }, "AgyStopThread").start()
     }
@@ -385,12 +411,16 @@ class CoreServerService : Service() {
         ForegroundNotification.cancel(this)
         val alreadyStopping = stoppingByUser
         Thread({
-            if (!alreadyStopping) {
+            // Tear down this instance's local supervisor/gateway/CDP FIRST before slow daemon stop
+            // so a rapid retryCore() starting a new service instance never races with old cleanup.
+            cleanupCoreResources(true)
+            if (!alreadyStopping && !isSupersededByNewerService()) {
                 stopBackgroundDaemon()
             }
-            cleanupCoreResources(true)
             // Bounded wait so a kill right after onDestroy cannot orphan llama-server.
-            awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
+            if (!isSupersededByNewerService()) {
+                awaitLocalLlmStop(llamaStopThread, LLAMA_STOP_JOIN_MS)
+            }
         }, "AgyStopThread").start()
         super.onDestroy()
     }
@@ -408,14 +438,21 @@ class CoreServerService : Service() {
             }
             return START_STICKY
         }
-        if (!destroyed && !stoppingByUser) {
-            val now = WakeLockHolder.monotonicNowMs()
-            val isInitialStartRightAfterOnCreate =
-                startId == 1 && (now - lastNotificationPostedAtMs) < NOTIFICATION_REPOST_DEBOUNCE_MS
-            if (!isInitialStartRightAfterOnCreate) {
-                ForegroundNotification.repostIfActive(this)
-                lastNotificationPostedAtMs = now
-            }
+        if (destroyed || stoppingByUser) {
+            // Re-opened via startForegroundService() while Stop App teardown is still draining:
+            // satisfy Android's 5s startForeground() contract to prevent ForegroundServiceDidNotStartInTimeException
+            // and cancel any pending process termination.
+            restartDuringStopRequested = true
+            cancelPendingProcessExit()
+            ForegroundNotification.start(this, ForegroundNotification.defaultRunningTitle())
+            return START_NOT_STICKY
+        }
+        val now = WakeLockHolder.monotonicNowMs()
+        val isInitialStartRightAfterOnCreate =
+            startId == 1 && (now - lastNotificationPostedAtMs) < NOTIFICATION_REPOST_DEBOUNCE_MS
+        if (!isInitialStartRightAfterOnCreate) {
+            ForegroundNotification.repostIfActive(this)
+            lastNotificationPostedAtMs = now
         }
         return START_STICKY
     }
@@ -474,6 +511,8 @@ class CoreServerService : Service() {
         @JvmField
         val ACTION_REPOST_NOTIFICATION: String = "${BuildConfig.APPLICATION_ID}.action.REPOST_NOTIFICATION"
 
+        private val serviceGenSeq = AtomicLong(0L)
+
         @Volatile
         private var activeService: CoreServerService? = null
         private var processExitHandler: Handler? = null
@@ -502,6 +541,9 @@ class CoreServerService : Service() {
                 synchronized(this@Companion) {
                     pendingProcessExit = null
                 }
+                if (MainActivity.getActiveLauncherClass() != null || activeService?.destroyed == false) {
+                    return@Runnable
+                }
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
             pendingProcessExit = task
@@ -513,6 +555,7 @@ class CoreServerService : Service() {
         fun restartCore(context: Context?): Boolean {
             val svc = activeService
             if (svc != null && !svc.destroyed && svc.supervisor != null) {
+                svc.openUrlWatcher?.start()
                 svc.supervisor?.restart()
                 svc.mainHandler.post {
                     if (!svc.destroyed && !svc.stoppingByUser) {
@@ -581,9 +624,9 @@ class CoreServerService : Service() {
                     start()
                 }
             }
-            val finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            val finished = ProcessUtils.waitFor(p, timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
-                p.destroyForcibly()
+                ProcessUtils.destroyForciblyCompat(p)
             }
             if (drainer != null) {
                 try {

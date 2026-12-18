@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -272,17 +273,28 @@ object LoopbackHttpProxy {
             // Pump upstream -> client on current thread.
             pumpStream(upstreamIn, clientOut, clientSocket, finalUpstream, onTrafficActivity)
 
-            // Wait for client -> upstream direction before closing sockets in finally.
+            // Wait (bounded) for client -> upstream direction before closing sockets in finally.
+            // A non-FINing peer after half-close must not leak a worker + pump thread indefinitely.
             if (clientToUpstreamFuture != null) {
                 try {
-                    clientToUpstreamFuture.get()
+                    clientToUpstreamFuture.get(5L, TimeUnit.SECONDS)
+                } catch (_: TimeoutException) {
+                    clientToUpstreamFuture.cancel(true)
+                    closeQuietly(clientSocket)
+                    closeQuietly(upstream)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
+                    clientToUpstreamFuture.cancel(true)
                 } catch (_: Exception) {
                 }
             } else if (fallbackThread != null) {
                 try {
-                    fallbackThread.join()
+                    fallbackThread.join(5_000L)
+                    if (fallbackThread.isAlive) {
+                        closeQuietly(clientSocket)
+                        closeQuietly(upstream)
+                        fallbackThread.interrupt()
+                    }
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
@@ -617,13 +629,13 @@ object LoopbackHttpProxy {
                     continue
                 }
                 if ("host" == lower) {
-                    if (value.isEmpty()) {
+                    if (value.isEmpty() || hasHost) {
                         continue
                     }
                     hasHost = true
                 }
                 if ("content-length" == lower) {
-                    if (bodyBytes != null && bodyBytes.isNotEmpty()) {
+                    if ((bodyBytes != null && bodyBytes.isNotEmpty()) || wroteContentLength) {
                         continue
                     }
                     wroteContentLength = true

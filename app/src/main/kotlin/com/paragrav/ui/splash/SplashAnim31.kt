@@ -83,15 +83,14 @@ object SplashAnim31 {
             } else {
                 reflectVoid(provider, "remove")
             }
+            // Keep dotSplash opaque (alpha = 1f) beneath the fading OS splash so
+            // simultaneous half-alpha layers never expose unpainted WebView frames;
+            // NativeSplashDotsView drives its own smooth logo entrance fade.
             if (dotSplash != null &&
                 dotSplash.visibility == View.VISIBLE &&
                 !isDismissed(dotSplash)
             ) {
-                dotSplash.alpha = 0f
-                dotSplash.animate()
-                    .alpha(1f)
-                    .setDuration(EXIT_DURATION_MS)
-                    .start()
+                dotSplash.alpha = 1f
             }
         } catch (_: Throwable) {
         }

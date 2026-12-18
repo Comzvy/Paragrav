@@ -151,7 +151,8 @@ class PowerHandler {
             }
         }
         activeTags.clear()
-        fallbackHolder?.releaseAll()
+        fallbackHolder?.shutdown()
+        fallbackHolder = null
     }
 
     @Synchronized

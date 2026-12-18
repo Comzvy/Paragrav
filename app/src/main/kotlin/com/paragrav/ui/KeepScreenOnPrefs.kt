@@ -19,16 +19,15 @@ object KeepScreenOnPrefs {
     @JvmStatic
     fun isEnabled(context: Context?): Boolean {
         cachedEnabled?.let { return it }
-        val resolved = try {
-            val appCtx = context?.applicationContext ?: context
-            appCtx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                ?.getBoolean(KEY_KEEP_SCREEN_ON, false)
-                ?: false
+        val appCtx = context?.applicationContext ?: context ?: return false
+        return try {
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) ?: return false
+            val resolved = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
+            cachedEnabled = resolved
+            resolved
         } catch (_: Throwable) {
             false
         }
-        cachedEnabled = resolved
-        return resolved
     }
 
     @JvmStatic

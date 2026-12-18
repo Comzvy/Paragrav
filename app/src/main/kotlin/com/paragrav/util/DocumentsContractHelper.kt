@@ -98,7 +98,7 @@ object DocumentsContractHelper {
                         val col = cursor.getColumnIndex("_data")
                         if (col >= 0) {
                             val dataPath = cursor.getString(col)?.trim()
-                            if (!dataPath.isNullOrEmpty() && File(dataPath).isFile) {
+                            if (!dataPath.isNullOrEmpty() && !hasTraversalSegment(dataPath) && File(dataPath).isFile) {
                                 return dataPath
                             }
                         }
@@ -137,6 +137,10 @@ object DocumentsContractHelper {
     private fun hasTraversalSegment(path: String): Boolean {
         if (path.indexOf('\u0000') >= 0 || path.contains('\\')) return true
         val colonIdx = path.indexOf(':')
+        if (colonIdx >= 0) {
+            val vol = path.substring(0, colonIdx)
+            if (vol == ".." || vol == ".") return true
+        }
         val sub = if (colonIdx >= 0) path.substring(colonIdx + 1) else path
         return path.split('/').any { it == ".." } || sub.split('/').any { it == ".." }
     }
@@ -166,42 +170,47 @@ object DocumentsContractHelper {
         return null
     }
 
+    private fun joinStoragePath(base: String, sub: String): String {
+        val cleanSub = sub.trimStart('/')
+        if (cleanSub.isEmpty()) {
+            return base
+        }
+        if (base.startsWith("/")) {
+            return "${base.trimEnd('/')}/$cleanSub"
+        }
+        return File(base, cleanSub).absolutePath
+    }
+
     @JvmStatic
     internal fun resolveExternalDocumentId(documentId: String, baseStorage: String): String? {
         if (hasTraversalSegment(documentId)) return null
         // Format is often "primary:Documents/my-project" or "<volume-uuid>:folder/model.litertlm"
         if (documentId.startsWith("primary:")) {
-            var subPath = documentId.substring("primary:".length)
-            if (subPath.startsWith("/")) {
-                subPath = subPath.substring(1)
-            }
-            return if (subPath.isEmpty()) baseStorage else File(baseStorage, subPath).absolutePath
+            val subPath = documentId.substring("primary:".length).trimStart('/')
+            return if (subPath.isEmpty()) baseStorage else joinStoragePath(baseStorage, subPath)
         }
 
         val colon = documentId.indexOf(':')
         if (colon > 0) {
             val volume = documentId.substring(0, colon)
-            var subPath = documentId.substring(colon + 1)
-            if (subPath.startsWith("/")) {
-                subPath = subPath.substring(1)
-            }
+            val subPath = documentId.substring(colon + 1).trimStart('/')
             if (volume.equals("primary", ignoreCase = true)) {
-                return if (subPath.isEmpty()) baseStorage else File(baseStorage, subPath).absolutePath
+                return if (subPath.isEmpty()) baseStorage else joinStoragePath(baseStorage, subPath)
             }
             if (volume.equals("home", ignoreCase = true)) {
-                val docsDir = File(baseStorage, "Documents")
-                return if (subPath.isEmpty()) docsDir.absolutePath else File(docsDir, subPath).absolutePath
+                val docsDir = joinStoragePath(baseStorage, "Documents")
+                return if (subPath.isEmpty()) docsDir else joinStoragePath(docsDir, subPath)
             }
-            if (!volume.contains('/')) {
-                val external = File("/storage/$volume/$subPath")
-                if (external.exists()) {
-                    return external.absolutePath
+            if (volume.isNotEmpty() && volume != "." && volume != ".." && !volume.contains('/')) {
+                val externalPath = joinStoragePath("/storage/$volume", subPath)
+                if (File(externalPath).exists()) {
+                    return externalPath
                 }
             }
-            return if (subPath.isEmpty()) baseStorage else File(baseStorage, subPath).absolutePath
+            return if (subPath.isEmpty()) baseStorage else joinStoragePath(baseStorage, subPath)
         }
 
-        val cleanDocId = if (documentId.startsWith("/")) documentId.substring(1) else documentId
-        return if (cleanDocId.isEmpty()) baseStorage else File(baseStorage, cleanDocId).absolutePath
+        val cleanDocId = documentId.trimStart('/')
+        return if (cleanDocId.isEmpty()) baseStorage else joinStoragePath(baseStorage, cleanDocId)
     }
 }

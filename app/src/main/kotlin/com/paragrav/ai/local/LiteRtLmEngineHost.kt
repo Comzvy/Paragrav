@@ -469,12 +469,14 @@ object LiteRtLmEngineHost {
                 }
             }
             // Fallback for pure JVM tests (SDK_INT == 0) or API 26+ NIO symlink
-            try {
-                java.nio.file.Files.createSymbolicLink(linkFile.toPath(), modelFile.toPath())
-                if (linkFile.exists()) {
-                    return linkFile
+            if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    java.nio.file.Files.createSymbolicLink(linkFile.toPath(), modelFile.toPath())
+                    if (linkFile.exists()) {
+                        return linkFile
+                    }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
             }
         } catch (_: Throwable) {
         }
@@ -486,8 +488,10 @@ object LiteRtLmEngineHost {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val st = Os.lstat(file.path)
                 st != null && android.system.OsConstants.S_ISLNK(st.st_mode)
-            } else {
+            } else if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 java.nio.file.Files.isSymbolicLink(file.toPath())
+            } else {
+                false
             }
         } catch (_: Throwable) {
             false
@@ -746,6 +750,42 @@ object LiteRtLmEngineHost {
         }
     }
 
+    private fun awaitCallbackDrainAfterCancel(convHandle: Long, latch: CountDownLatch): Boolean {
+        val wasInterrupted = Thread.interrupted()
+        try {
+            // Re-issue cancel and wait up to 60s so native C++ SendMessageAsync exits cleanly
+            // before deleting Conversation / releasing INFERENCE_LOCK (prevents native UAF/SIGSEGV).
+            for (attempt in 0 until 60) {
+                cancelConversationLocked(convHandle)
+                try {
+                    if (latch.await(1_000L, TimeUnit.MILLISECONDS)) {
+                        return true
+                    }
+                } catch (_: InterruptedException) {
+                    // Preserve interruption only after drain completes.
+                }
+            }
+            return latch.count == 0L
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun scheduleDeferredConversationDelete(convHandle: Long) {
+        if (convHandle == 0L) return
+        Thread({
+            try {
+                nativeOps.deleteConversation(convHandle)
+            } catch (_: Throwable) {
+            }
+        }, "AgyLiteRtConvCleanup").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     /**
      * Runs one streaming LiteRT-LM chat turn using an OpenAI-style preface array,
      * tools schema array, and final message JSON.
@@ -769,6 +809,11 @@ object LiteRtLmEngineHost {
             }
 
             var convHandle = 0L
+            var asyncDispatched = false
+            val latch = CountDownLatch(1)
+            val callbackFinished = AtomicBoolean(false)
+            val deferredDeleteRequested = AtomicBoolean(false)
+            val deferredDeleteStarted = AtomicBoolean(false)
             try {
                 convHandle = nativeOps.createConversation(
                     enginePointer = eng,
@@ -782,6 +827,7 @@ object LiteRtLmEngineHost {
                     listener.onError("Failed to create LiteRT-LM conversation session.")
                     return
                 }
+                val handleForCallbacks = convHandle
                 synchronized(CONVERSATION_LOCK) {
                     ACTIVE_CONVERSATION_HANDLE.set(convHandle)
                 }
@@ -790,22 +836,25 @@ object LiteRtLmEngineHost {
                     return
                 }
 
-                val latch = CountDownLatch(1)
                 val callbackError = AtomicReference<String?>(null)
                 val callback = object : LiteRtLmJni.JniMessageCallback {
                     override fun onMessage(messageJsonString: String) {
                         if (cancelled.get() || engineUnloading) {
-                            cancelConversationLocked(convHandle)
+                            cancelConversationLocked(handleForCallbacks)
                             return
                         }
                         listener.onMessageJson(messageJsonString)
                         if (cancelled.get() || engineUnloading) {
-                            cancelConversationLocked(convHandle)
+                            cancelConversationLocked(handleForCallbacks)
                         }
                     }
 
                     override fun onDone() {
+                        callbackFinished.set(true)
                         latch.countDown()
+                        if (deferredDeleteRequested.get() && deferredDeleteStarted.compareAndSet(false, true)) {
+                            scheduleDeferredConversationDelete(handleForCallbacks)
+                        }
                     }
 
                     override fun onError(statusCode: Int, message: String) {
@@ -814,7 +863,11 @@ object LiteRtLmEngineHost {
                                 if (message.isNotBlank()) message else "LiteRT-LM inference error (code=$statusCode)"
                             )
                         }
+                        callbackFinished.set(true)
                         latch.countDown()
+                        if (deferredDeleteRequested.get() && deferredDeleteStarted.compareAndSet(false, true)) {
+                            scheduleDeferredConversationDelete(handleForCallbacks)
+                        }
                     }
                 }
 
@@ -825,6 +878,7 @@ object LiteRtLmEngineHost {
                     maxOutputTokens = maxOutputTokens,
                     thinkingConfig = thinkingConfig
                 )
+                asyncDispatched = true
                 if (cancelled.get() || engineUnloading) {
                     cancelConversationLocked(convHandle)
                 }
@@ -833,27 +887,12 @@ object LiteRtLmEngineHost {
                     latch.await(STREAM_TIMEOUT_MIN, TimeUnit.MINUTES)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    cancelConversationLocked(convHandle)
-                    // Briefly await callback drain before deleting native conversation pointer
-                    val wasInterrupted = Thread.interrupted()
-                    try {
-                        latch.await(1_500L, TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                    } finally {
-                        if (wasInterrupted) {
-                            Thread.currentThread().interrupt()
-                        }
-                    }
+                    awaitCallbackDrainAfterCancel(convHandle, latch)
                     listener.onError("LiteRT-LM generation interrupted.")
                     return
                 }
                 if (!finished) {
-                    cancelConversationLocked(convHandle)
-                    try {
-                        latch.await(1_500L, TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                    }
+                    awaitCallbackDrainAfterCancel(convHandle, latch)
                     listener.onError("LiteRT-LM generation timed out.")
                     return
                 }
@@ -865,16 +904,34 @@ object LiteRtLmEngineHost {
                 }
             } catch (t: Throwable) {
                 if (convHandle != 0L) {
-                    cancelConversationLocked(convHandle)
+                    if (asyncDispatched && !callbackFinished.get()) {
+                        awaitCallbackDrainAfterCancel(convHandle, latch)
+                    } else {
+                        cancelConversationLocked(convHandle)
+                    }
                 }
                 listener.onError(t.message ?: t.javaClass.simpleName)
             } finally {
+                // Release CONVERSATION_LOCK BEFORE deleting native Conversation so ~Conversation()
+                // joining a callback thread that calls cancelConversationLocked() cannot AB-BA deadlock.
                 synchronized(CONVERSATION_LOCK) {
                     ACTIVE_CONVERSATION_HANDLE.compareAndSet(convHandle, 0L)
-                    if (convHandle != 0L) {
+                }
+                if (convHandle != 0L) {
+                    if (!asyncDispatched || callbackFinished.get() || latch.count == 0L) {
                         try {
                             nativeOps.deleteConversation(convHandle)
                         } catch (_: Throwable) {
+                        }
+                    } else {
+                        deferredDeleteRequested.set(true)
+                        if (callbackFinished.get() && deferredDeleteStarted.compareAndSet(false, true)) {
+                            try {
+                                nativeOps.deleteConversation(convHandle)
+                            } catch (_: Throwable) {
+                            }
+                        } else {
+                            safeLogW("LiteRT-LM callback did not finish within cancel drain; deferring native conversation delete")
                         }
                     }
                 }

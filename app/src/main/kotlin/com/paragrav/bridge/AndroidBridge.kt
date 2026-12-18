@@ -164,7 +164,12 @@ class AndroidBridge {
     fun openDirectoryPicker(token: String?) {
         if (!matchesNativeBridgeToken(token)) return
         val act = currentActivity() ?: return
-        act.runOnUiThread { act.launchDirectoryPicker() }
+        if (act.isFinishing || act.isDestroyed) return
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.launchDirectoryPicker()
+            }
+        }
     }
 
     /** Launches the built-in native Android AgentBrowserActivity viewer (token-gated, no arbitrary URL arg). */
@@ -176,11 +181,13 @@ class AndroidBridge {
             val act = currentActivity()
             val ctx: Context = act ?: ctxApp
             val intent = Intent(ctx, AgentBrowserActivity::class.java)
-            if (act != null) {
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
-                    try {
-                        act.startActivity(intent)
-                    } catch (_: Exception) {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        try {
+                            act.startActivity(intent)
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             } else {
@@ -227,8 +234,12 @@ class AndroidBridge {
             if (!insideAllowed) return false
             val act = currentActivity()
             val ctx: Context = act ?: ctxApp
-            if (act != null) {
-                act.runOnUiThread { UriDispatcher.openFile(ctx, target) }
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                act.runOnUiThread {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        UriDispatcher.openFile(ctx, target)
+                    }
+                }
             } else {
                 UriDispatcher.openFile(ctx, target)
             }
@@ -252,19 +263,19 @@ class AndroidBridge {
     @JavascriptInterface
     fun setTheme(token: String?, mode: String?): Boolean {
         if (!matchesNativeBridgeToken(token)) return false
-        return themeBridge!!.setTheme(mode)
+        return themeBridge?.setTheme(mode) ?: false
     }
 
     @JavascriptInterface
     fun setThemeByUser(token: String?, mode: String?): Boolean {
         if (!matchesNativeBridgeToken(token)) return false
-        return themeBridge!!.setThemeByUser(mode)
+        return themeBridge?.setThemeByUser(mode) ?: false
     }
 
     @JavascriptInterface
     fun onVisualThemeChanged(token: String?, visual: String?) {
         if (!matchesNativeBridgeToken(token)) return
-        themeBridge!!.onVisualThemeChanged(visual)
+        themeBridge?.onVisualThemeChanged(visual)
     }
 
     @JavascriptInterface
@@ -488,7 +499,11 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) return false
         val act = currentActivity() ?: return false
         if (act.isFinishing || act.isDestroyed) return false
-        act.runOnUiThread { act.launchLocalModelFilePicker() }
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.launchLocalModelFilePicker()
+            }
+        }
         return true
     }
 
@@ -1233,6 +1248,7 @@ class AndroidBridge {
         TouchHapticsPrefs.setEnabled(appContext, enabled)
         val act = currentActivity() ?: return
         act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
             try {
                 act.getWebView()?.isHapticFeedbackEnabled = enabled
                 act.window?.decorView?.isHapticFeedbackEnabled = enabled
@@ -1257,6 +1273,7 @@ class AndroidBridge {
         if (!touchHapticsEnabled) return
         val act = currentActivity() ?: return
         act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
             try {
                 val decor = act.window?.decorView ?: return@runOnUiThread
                 val feedbackConstant = when {
@@ -1302,8 +1319,10 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || message.isNullOrBlank()) return
         val act = currentActivity() ?: return
         act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
             try {
-                Toast.makeText(act, message, Toast.LENGTH_SHORT).show()
+                val toastCtx = appContext ?: act.applicationContext ?: act
+                Toast.makeText(toastCtx, message, Toast.LENGTH_SHORT).show()
             } catch (_: Throwable) {
             }
         }
@@ -1460,7 +1479,11 @@ class AndroidBridge {
         }
         val act = currentActivity()
         if (act == null || act.isFinishing || act.isDestroyed) return false
-        act.runOnUiThread { act.requestPostNotificationsPermission() }
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.requestPostNotificationsPermission()
+            }
+        }
         return true
     }
 
@@ -1548,7 +1571,7 @@ class AndroidBridge {
 
         /** Bounded daemon pool replacing ad-hoc per-call Thread spawns across bridge async jobs. */
         private val bridgeExecutor: ExecutorService = ThreadPoolExecutor(
-            0,
+            4,
             4,
             30L,
             TimeUnit.SECONDS,
@@ -1559,7 +1582,7 @@ class AndroidBridge {
                 }
             },
             ThreadPoolExecutor.CallerRunsPolicy(),
-        )
+        ).apply { allowCoreThreadTimeOut(true) }
 
         @JvmStatic
         internal fun clampClipboardText(cs: CharSequence?): String {

@@ -62,6 +62,9 @@ class RemoteRelayServer {
     private var running: Boolean = false
 
     @Volatile
+    private var stopped: Boolean = false
+
+    @Volatile
     private var boundPort: Int = 0
 
     @Volatile
@@ -109,6 +112,9 @@ class RemoteRelayServer {
     @Synchronized
     @Throws(IOException::class)
     fun start(): Int {
+        if (stopped) {
+            throw IOException("RemoteRelayServer has been stopped")
+        }
         val existing = serverSocket
         if (running && boundPort > 0 && existing != null && !existing.isClosed) {
             return boundPort
@@ -169,6 +175,7 @@ class RemoteRelayServer {
 
     @Synchronized
     fun stop() {
+        stopped = true
         running = false
         cancelAllActiveStreams()
         for (s in activeSockets) {
@@ -372,10 +379,11 @@ class RemoteRelayServer {
         sock.soTimeout = 0
         val writeLock = Any()
         val connStreams = ConcurrentHashMap<Int, RemoteRelayClient.CancelHandle>()
+        val wsReader = RelayWebSocket.FrameReader(input)
 
         try {
             while (running && !sock.isClosed) {
-                val frame = RelayWebSocket.readFrame(input) ?: break
+                val frame = wsReader.readFrame() ?: break
                 when (frame.opcode) {
                     RelayWebSocket.OP_CLOSE -> {
                         synchronized(writeLock) {
@@ -455,7 +463,13 @@ class RemoteRelayServer {
                 }
             } else if ("stream" == type) {
                 val handle = RemoteRelayClient.CancelHandle()
-                connStreams[id] = handle
+                connStreams.put(id, handle)?.let { previous ->
+                    allActiveStreams.remove(previous)
+                    try {
+                        previous.cancel()
+                    } catch (_: Throwable) {
+                    }
+                }
                 allActiveStreams.add(handle)
                 try {
                     exec.submit {

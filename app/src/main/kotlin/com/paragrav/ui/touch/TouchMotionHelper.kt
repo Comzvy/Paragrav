@@ -126,7 +126,30 @@ object TouchMotionHelper {
                 .start()
         }
 
+        view.addOnAttachStateChangeListener(
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (pressed || v.scaleX != 1f || v.scaleY != 1f) {
+                        pressed = false
+                        v.animate().cancel()
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                    }
+                }
+            },
+        )
+
         view.setOnTouchListener { v, event ->
+            if (!v.isEnabled) {
+                if (pressed) {
+                    pressed = false
+                    animateTo(v, 1f, 120L, isPress = false)
+                }
+                return@setOnTouchListener false
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x

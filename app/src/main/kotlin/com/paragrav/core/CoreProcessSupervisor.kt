@@ -47,22 +47,32 @@ class CoreProcessSupervisor(
     @Volatile
     private var worker: Thread? = null
 
-    fun start() {
+    private val controlLock = Any()
+
+    fun start() = synchronized(controlLock) {
+        val existing = worker
+        if (existing != null && existing.isAlive && !stopping) {
+            return@synchronized
+        }
         stopping = false
         restartRequested = false
         worker = Thread({ runCore() }, "CoreServerThread").also { it.start() }
     }
 
-    fun stop() {
+    fun stop(killOrphans: Boolean = true) = synchronized(controlLock) {
         stopping = true
         restartRequested = false
-        destroy(process)
+        if (killOrphans) {
+            destroy(process)
+        } else {
+            terminateProcessOnly(process)
+        }
         worker?.interrupt()
     }
 
     /** Cleanly restarts language_server to apply new AI Provider / API Key / Model settings. */
-    fun restart() {
-        if (stopping) return
+    fun restart() = synchronized(controlLock) {
+        if (stopping) return@synchronized
         Log.i(TAG, "Intentional core restart requested to apply new configuration")
         restartRequested = true
         CoreRuntimeState.markCoreRestarting()
@@ -71,6 +81,8 @@ class CoreProcessSupervisor(
         if (w == null || !w.isAlive) {
             restartRequested = false
             start()
+        } else {
+            w.interrupt()
         }
     }
 
@@ -141,7 +153,15 @@ class CoreProcessSupervisor(
                 try {
                     proc.waitFor()
                 } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
+                    // Clear interrupt flag if waking for an intentional restart; keep if stopping.
+                    if (stopping) {
+                        Thread.currentThread().interrupt()
+                    }
+                } finally {
+                    try {
+                        proc.outputStream.close()
+                    } catch (_: Throwable) {
+                    }
                 }
                 if (stopping) {
                     destroy(proc)
@@ -189,7 +209,9 @@ class CoreProcessSupervisor(
                 )
                 CoreLogWriter.closeQuietly(log)
                 log = null
-                sleepInterruptible(delay)
+                if (sleepInterruptible(delay)) {
+                    attempt = 0
+                }
             } catch (e: Exception) {
                 if (stopping) break
                 Log.e(TAG, "core start failed", e)
@@ -266,13 +288,32 @@ class CoreProcessSupervisor(
         }
     }
 
-    private fun sleepInterruptible(ms: Long) {
+    /** Returns true if woken early by an intentional [restartRequested]. */
+    private fun sleepInterruptible(ms: Long): Boolean {
         val end = System.currentTimeMillis() + ms
         while (!stopping) {
+            if (restartRequested) {
+                restartRequested = false
+                // Clear any pending interrupt from restart() so next launch isn't immediately interrupted.
+                Thread.interrupted()
+                return true
+            }
             val left = end - System.currentTimeMillis()
-            if (left <= 0L) return
-            ProcessUtils.sleep(minOf(left, 250L))
+            if (left <= 0L) return false
+            try {
+                Thread.sleep(minOf(left, 250L))
+            } catch (_: InterruptedException) {
+                if (restartRequested && !stopping) {
+                    restartRequested = false
+                    return true
+                }
+                if (stopping) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
         }
+        return false
     }
 
     companion object {
@@ -297,10 +338,7 @@ class CoreProcessSupervisor(
                     proc.destroy()
                 } catch (_: Exception) {
                 }
-                try {
-                    proc.destroyForcibly()
-                } catch (_: Exception) {
-                }
+                ProcessUtils.destroyForciblyCompat(proc)
             }
         }
 
@@ -309,20 +347,36 @@ class CoreProcessSupervisor(
             CoreLauncher.killOrphanCoreProcesses()
         }
 
-        private fun getLastLinesFromLog(filesDir: File, maxLines: Int): String {
+        private const val TAIL_READ_BYTES = 32 * 1024L
+
+        internal fun getLastLinesFromLog(filesDir: File, maxLines: Int): String {
             val logFile = File(filesDir, "logs/core.log")
             if (!logFile.isFile) return ""
             val lines = ArrayDeque<String>(maxLines + 1)
             try {
-                BufferedReader(
-                    InputStreamReader(FileInputStream(logFile), StandardCharsets.UTF_8)
-                ).use { br ->
-                    while (true) {
-                        val l = br.readLine() ?: break
-                        if (lines.size >= maxLines) {
-                            lines.pollFirst()
+                FileInputStream(logFile).use { fis ->
+                    val len = logFile.length()
+                    val skip = maxOf(0L, len - TAIL_READ_BYTES)
+                    if (skip > 0L) {
+                        try {
+                            fis.channel.position(skip)
+                        } catch (_: Throwable) {
+                            fis.skip(skip)
                         }
-                        lines.addLast(SensitiveDataRedactor.redactLine(l))
+                    }
+                    BufferedReader(
+                        InputStreamReader(fis, StandardCharsets.UTF_8)
+                    ).use { br ->
+                        if (skip > 0L) {
+                            br.readLine()
+                        }
+                        while (true) {
+                            val l = br.readLine() ?: break
+                            if (lines.size >= maxLines) {
+                                lines.pollFirst()
+                            }
+                            lines.addLast(l)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -332,7 +386,7 @@ class CoreProcessSupervisor(
             var first = true
             for (line in lines) {
                 if (!first) sb.append('\n')
-                sb.append(line)
+                sb.append(SensitiveDataRedactor.redactLine(line))
                 first = false
             }
             return sb.toString()

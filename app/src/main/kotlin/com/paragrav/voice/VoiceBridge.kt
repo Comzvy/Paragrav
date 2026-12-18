@@ -41,6 +41,7 @@ object VoiceBridge {
     private var lastPartialSegment: String = ""
     private var pendingRestartRunnable: Runnable? = null
     private var pendingStopTimeoutRunnable: Runnable? = null
+    private var consecutiveSilentErrorRestarts: Int = 0
 
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
@@ -162,6 +163,10 @@ object VoiceBridge {
         continuous: Boolean,
         lang: String?
     ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            notifySttEnded(activity)
+            return
+        }
         destroyRecognizerInternal()
 
         activeSessionId = sessionId
@@ -171,6 +176,7 @@ object VoiceBridge {
         stopRequested = false
         hasReceivedAnySpeech = false
         usingActivityDialog = false
+        consecutiveSilentErrorRestarts = 0
         accumulatedTranscript.setLength(0)
         lastPartialSegment = ""
 
@@ -208,6 +214,7 @@ object VoiceBridge {
 
                 override fun onBeginningOfSpeech() {
                     hasReceivedAnySpeech = true
+                    consecutiveSilentErrorRestarts = 0
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
@@ -230,6 +237,7 @@ object VoiceBridge {
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                     ) {
                         if (isListening && !stopRequested) {
+                            consecutiveSilentErrorRestarts++
                             restartSegmentListening(activity, sessionId)
                             return
                         }
@@ -272,6 +280,7 @@ object VoiceBridge {
 
                     if (segment.isNotEmpty()) {
                         hasReceivedAnySpeech = true
+                        consecutiveSilentErrorRestarts = 0
                         if (activeContinuous) {
                             emitEvent(activity, sessionId, "final_segment", segment.trim(), null)
                         } else {
@@ -296,6 +305,7 @@ object VoiceBridge {
                         return
                     }
                     hasReceivedAnySpeech = true
+                    consecutiveSilentErrorRestarts = 0
                     lastPartialSegment = partial
                     val combined = buildCombinedPreview(partial)
                     emitEvent(activity, sessionId, "partial", combined, null)
@@ -319,14 +329,26 @@ object VoiceBridge {
         }
     }
 
+    internal fun computeSilentRestartDelayMs(consecutiveErrors: Int): Long = when {
+        consecutiveErrors <= 1 -> 80L
+        consecutiveErrors == 2 -> 200L
+        consecutiveErrors == 3 -> 400L
+        else -> 800L
+    }
+
     private fun restartSegmentListening(activity: MainActivity, sessionId: String?) {
         clearPendingRestartCallback()
+        val delayMs = computeSilentRestartDelayMs(consecutiveSilentErrorRestarts)
         val task = object : Runnable {
             override fun run() {
                 if (pendingRestartRunnable === this) {
                     pendingRestartRunnable = null
                 }
                 if (!isListening || stopRequested || activeSessionId != sessionId) {
+                    return
+                }
+                if (activity.isFinishing || activity.isDestroyed) {
+                    finishSessionSuccess(activity, sessionId)
                     return
                 }
                 try {
@@ -342,17 +364,21 @@ object VoiceBridge {
             }
         }
         pendingRestartRunnable = task
-        mainHandler().postDelayed(task, 80L)
+        mainHandler().postDelayed(task, delayMs)
     }
 
     @JvmStatic
     fun stopListening(activity: MainActivity?, sessionId: String?) {
         mainHandler().post(Runnable {
-            if (activeSessionId == null) {
+            val currentSession = activeSessionId
+            if (currentSession == null) {
                 notifySttEnded(activity)
                 return@Runnable
             }
-            val targetSession = if (!sessionId.isNullOrEmpty()) sessionId else activeSessionId
+            if (!sessionId.isNullOrEmpty() && sessionId != currentSession) {
+                return@Runnable
+            }
+            val targetSession = currentSession
             stopRequested = true
             isListening = false
             clearPendingRestartCallback()
@@ -388,6 +414,10 @@ object VoiceBridge {
     @JvmStatic
     fun cancelListening(activity: MainActivity?, sessionId: String?) {
         mainHandler().post(Runnable {
+            val currentSession = activeSessionId
+            if (!sessionId.isNullOrEmpty() && currentSession != null && sessionId != currentSession) {
+                return@Runnable
+            }
             clearPendingCallbacks()
             resetSessionState()
             destroyRecognizerInternal()
@@ -418,6 +448,9 @@ object VoiceBridge {
         sessionId: String?,
         lang: String?
     ): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) {
+            return false
+        }
         try {
             val intent = buildRecognizerIntent(activity, lang)
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now...")
@@ -489,6 +522,7 @@ object VoiceBridge {
         stopRequested = false
         hasReceivedAnySpeech = false
         usingActivityDialog = false
+        consecutiveSilentErrorRestarts = 0
         accumulatedTranscript.setLength(0)
         lastPartialSegment = ""
     }
@@ -639,14 +673,19 @@ object VoiceBridge {
                 pendingTtsLang = lang
                 val gen = ++ttsGeneration
                 val created = arrayOfNulls<TextToSpeech>(1)
-                val engine = TextToSpeech(context.applicationContext) { status ->
-                    mainHandler().post(Runnable {
-                        onTtsInitResult(gen, status, created[0])
-                    })
+                try {
+                    val engine = TextToSpeech(context.applicationContext) { status ->
+                        mainHandler().post(Runnable {
+                            onTtsInitResult(gen, status, created[0])
+                        })
+                    }
+                    created[0] = engine
+                    installUtteranceProgressListener(engine)
+                    ttsEngine = engine
+                } catch (t: Throwable) {
+                    Log.w(TAG, "TextToSpeech init threw: ${t.message}")
+                    shutdownTtsInternal()
                 }
-                created[0] = engine
-                installUtteranceProgressListener(engine)
-                ttsEngine = engine
             } else if (ttsReady) {
                 speakTextInternal(text, lang)
             } else {

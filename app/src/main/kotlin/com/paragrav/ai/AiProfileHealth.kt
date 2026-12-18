@@ -754,7 +754,7 @@ class AiProfileHealth {
             }
 
             val mIso = ISO_UTC_PATTERN.matcher(responseBody)
-            if (mIso.find()) {
+            while (mIso.find()) {
                 try {
                     val isoStr = mIso.group(1)
                     if (isoStr != null) {

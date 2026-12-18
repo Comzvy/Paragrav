@@ -380,20 +380,46 @@ class AndroidBridgeSecurityTest {
         bridge.resetTerminalContext()
         assertFalse("resetTerminalContext clears flag", bridge.isTerminalContextActive())
 
-        // Confirm valid token passes guard into themeBridge (null -> NPE)
-        assertThrowsNpe("valid token passes guard into setTheme") { bridge.setTheme(validToken, "dark") }
-        assertThrowsNpe("valid token passes guard into setThemeByUser") { bridge.setThemeByUser(validToken, "light") }
-        assertThrowsNpe("valid token passes guard into onVisualThemeChanged") { bridge.onVisualThemeChanged(validToken, "dark") }
-    }
+        // Confirm null themeBridge fails safely without NPE even with a valid token
+        assertFalse("null themeBridge setTheme returns false safely", bridge.setTheme(validToken, "dark"))
+        assertFalse("null themeBridge setThemeByUser returns false safely", bridge.setThemeByUser(validToken, "light"))
+        bridge.onVisualThemeChanged(validToken, "dark")
+        passed++
 
-    private fun assertThrowsNpe(label: String, block: () -> Unit) {
-        var threw = false
-        try {
-            block()
-        } catch (_: NullPointerException) {
-            threw = true
-        }
-        assertTrue(label, threw)
+        // Confirm valid token passes guard into themeBridge while bad tokens never reach it
+        var seenSetTheme: String? = null
+        var seenSetThemeByUser: String? = null
+        var seenVisual: String? = null
+        val spyBridge = AndroidBridge(
+            object : ThemeBridge(null) {
+                override fun setTheme(mode: String?): Boolean {
+                    seenSetTheme = mode
+                    return true
+                }
+
+                override fun setThemeByUser(mode: String?): Boolean {
+                    seenSetThemeByUser = mode
+                    return true
+                }
+
+                override fun onVisualThemeChanged(visual: String?) {
+                    seenVisual = visual
+                }
+            },
+        )
+        val spyToken = spyBridge.getBlobBridgeToken()
+        assertFalse("bad token blocked before spy setTheme", spyBridge.setTheme("wrong-token", "dark"))
+        assertFalse("bad token blocked before spy setThemeByUser", spyBridge.setThemeByUser("wrong-token", "light"))
+        spyBridge.onVisualThemeChanged("wrong-token", "dark")
+        assertTrue("bad token never invoked spy theme methods", seenSetTheme == null && seenSetThemeByUser == null && seenVisual == null)
+
+        assertTrue("valid token passes guard into setTheme", spyBridge.setTheme(spyToken, "dark"))
+        assertTrue("valid token passes guard into setThemeByUser", spyBridge.setThemeByUser(spyToken, "light"))
+        spyBridge.onVisualThemeChanged(spyToken, "dark")
+        assertTrue(
+            "valid token forwarded exact args to ThemeBridge",
+            seenSetTheme == "dark" && seenSetThemeByUser == "light" && seenVisual == "dark",
+        )
     }
 
     private fun testClipboardBoundsAndPlainText() {

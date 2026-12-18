@@ -235,10 +235,57 @@ object GoogleAccountPool {
         return "acct_${sha256Hex(norm).substring(0, 12)}"
     }
 
+    /** Extracts the OAuth `refresh_token` from the nested `token` object, or `""` if absent. */
+    @JvmStatic
+    fun extractRefreshTokenFromTokenJson(rawJson: String?): String {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return ""
+        }
+        return try {
+            val root = JSONObject(rawJson)
+            val tok = root.optJSONObject("token") ?: return ""
+            if (tok.isNull("refresh_token")) "" else tok.optString("refresh_token", "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun computeAccountId(email: String, refreshToken: String, rawTokenJson: String): String {
+        if (email.isNotEmpty()) {
+            return makeAccountId(email)
+        }
+        if (refreshToken.isNotEmpty()) {
+            return makeAccountId("rt:$refreshToken")
+        }
+        return "acct_${sha256Hex(rawTokenJson.trim()).substring(0, 12)}"
+    }
+
+    private fun findMatchingAccount(
+        state: PoolState,
+        email: String,
+        id: String,
+        refreshToken: String,
+    ): AccountEntry? {
+        for (entry in state.accounts) {
+            if (email.isNotEmpty() && email.equals(entry.email, ignoreCase = true)) {
+                return entry
+            }
+            if (id == entry.id) {
+                return entry
+            }
+            if (refreshToken.isNotEmpty() &&
+                refreshToken == extractRefreshTokenFromTokenJson(entry.tokenJson)
+            ) {
+                return entry
+            }
+        }
+        return null
+    }
+
     /**
      * Inserts or updates an account in `state` using `rawTokenJson`.
-     * Deduplicates by case-insensitive email, preserves priority/enabled/metadata,
-     * clears [STATUS_AUTH_ERROR], and re-numbers priorities `0..N-1`.
+     * Deduplicates by case-insensitive email, stable account id, or `refresh_token`,
+     * preserves priority/enabled/metadata, clears [STATUS_AUTH_ERROR], and re-numbers priorities `0..N-1`.
      */
     @JvmStatic
     fun upsertToken(
@@ -255,23 +302,10 @@ object GoogleAccountPool {
         if (email.isEmpty() && fallbackEmail != null) {
             email = fallbackEmail.trim()
         }
-        val id = if (email.isNotEmpty()) {
-            makeAccountId(email)
-        } else {
-            "acct_${sha256Hex(rawTokenJson.trim()).substring(0, 12)}"
-        }
+        val refreshToken = extractRefreshTokenFromTokenJson(rawTokenJson)
+        val id = computeAccountId(email, refreshToken, rawTokenJson)
 
-        var target: AccountEntry? = null
-        for (entry in state.accounts) {
-            if (email.isNotEmpty() && email.equals(entry.email, ignoreCase = true)) {
-                target = entry
-                break
-            }
-            if (id == entry.id) {
-                target = entry
-                break
-            }
-        }
+        var target: AccountEntry? = findMatchingAccount(state, email, id, refreshToken)
 
         if (target == null) {
             target = AccountEntry().apply {
@@ -339,22 +373,9 @@ object GoogleAccountPool {
 
         if (preserveActiveOnSeamlessOverride && !wasPending && prevActiveId.isNotEmpty()) {
             val diskEmail = extractEmailFromTokenJson(diskToken)
-            val diskId = if (diskEmail.isNotEmpty()) {
-                makeAccountId(diskEmail)
-            } else {
-                "acct_${sha256Hex(diskToken.trim()).substring(0, 12)}"
-            }
-            var existing: AccountEntry? = null
-            for (entry in state.accounts) {
-                if (diskEmail.isNotEmpty() && diskEmail.equals(entry.email, ignoreCase = true)) {
-                    existing = entry
-                    break
-                }
-                if (diskId == entry.id) {
-                    existing = entry
-                    break
-                }
-            }
+            val diskRefreshToken = extractRefreshTokenFromTokenJson(diskToken)
+            val diskId = computeAccountId(diskEmail, diskRefreshToken, diskToken)
+            val existing = findMatchingAccount(state, diskEmail, diskId, diskRefreshToken)
             val belongsToOtherAccount = if (existing != null) {
                 existing.id != prevActiveId
             } else {

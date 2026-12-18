@@ -156,15 +156,22 @@ class AppFileProviderTest {
 
             // Symlinks trying to evade the denylist or escape allowed roots
             val symToPrefs = cacheDir.resolve("innocent.xml")
-            Files.createSymbolicLink(symToPrefs, aiPrefs)
             val symToGateway = filesDir.resolve("public.txt")
-            Files.createSymbolicLink(symToGateway, gwToken)
             val symToOutside = filesDir.resolve("escape.txt")
-            Files.createSymbolicLink(symToOutside, outsideSecret)
             val symToLocalLlm = cacheDir.resolve("local-llm.json")
-            Files.createSymbolicLink(symToLocalLlm, localLlmConfig)
             val symToBackup = cacheDir.resolve("backup.tar.gz")
-            Files.createSymbolicLink(symToBackup, agyBackupArchive)
+            val symlinksSupported = try {
+                Files.createSymbolicLink(symToPrefs, aiPrefs)
+                Files.createSymbolicLink(symToGateway, gwToken)
+                Files.createSymbolicLink(symToOutside, outsideSecret)
+                Files.createSymbolicLink(symToLocalLlm, localLlmConfig)
+                Files.createSymbolicLink(symToBackup, agyBackupArchive)
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            } catch (_: java.nio.file.FileSystemException) {
+                false
+            }
 
             val fFiles = filesDir.toFile()
             val fCache = cacheDir.toFile()
@@ -235,11 +242,13 @@ class AppFileProviderTest {
             )
 
             // 4. Symlink bypasses blocked
-            assertBlocked("symlink to shared_prefs", symToPrefs.toString(), fFiles, fCache, fAppData, fExt)
-            assertBlocked("symlink to gateway.token", symToGateway.toString(), fFiles, fCache, fAppData, fExt)
-            assertBlocked("symlink outside roots", symToOutside.toString(), fFiles, fCache, fAppData, fExt)
-            assertBlocked("symlink to local_llm_config.json", symToLocalLlm.toString(), fFiles, fCache, fAppData, fExt)
-            assertBlocked("symlink to agy-backups/latest.tar.gz", symToBackup.toString(), fFiles, fCache, fAppData, fExt)
+            if (symlinksSupported) {
+                assertBlocked("symlink to shared_prefs", symToPrefs.toString(), fFiles, fCache, fAppData, fExt)
+                assertBlocked("symlink to gateway.token", symToGateway.toString(), fFiles, fCache, fAppData, fExt)
+                assertBlocked("symlink outside roots", symToOutside.toString(), fFiles, fCache, fAppData, fExt)
+                assertBlocked("symlink to local_llm_config.json", symToLocalLlm.toString(), fFiles, fCache, fAppData, fExt)
+                assertBlocked("symlink to agy-backups/latest.tar.gz", symToBackup.toString(), fFiles, fCache, fAppData, fExt)
+            }
 
             // 5. Fallback when appDataDir is null still derives parent/shared_prefs from filesDir
             assertBlocked(

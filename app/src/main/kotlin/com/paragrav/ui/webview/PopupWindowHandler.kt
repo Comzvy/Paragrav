@@ -1,6 +1,7 @@
 package com.paragrav.ui.webview
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
@@ -9,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.util.Log
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -52,11 +54,14 @@ class PopupWindowHandler(
         if (ctx == null || oauthMgr == null || transport == null) {
             return false
         }
+        if (ctx is Activity && (ctx.isFinishing || ctx.isDestroyed)) {
+            return false
+        }
 
         val popup = WebView(ctx)
         configurePopupSettings(popup.settings)
 
-        val mainHandler = Handler(Looper.getMainLooper())
+        val mainHandler = sharedMainHandler()
         val opened = AtomicBoolean(false)
         val destroyed = AtomicBoolean(false)
         val timeoutRef = arrayOfNulls<Runnable>(1)
@@ -132,6 +137,12 @@ class PopupWindowHandler(
                 sslHandler?.cancel()
                 cleanup.run()
             }
+
+            override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                Log.w(TAG, "popup WebView renderer gone (didCrash=${detail?.didCrash()})")
+                cleanup.run()
+                return true
+            }
         }
 
         transport.webView = popup
@@ -142,6 +153,16 @@ class PopupWindowHandler(
     companion object {
         private const val TAG = "WebViewHost"
         internal const val POPUP_TIMEOUT_MS = 15_000L
+
+        @Volatile
+        private var cachedMainHandler: Handler? = null
+
+        private fun sharedMainHandler(): Handler {
+            cachedMainHandler?.let { return it }
+            return synchronized(this) {
+                cachedMainHandler ?: Handler(Looper.getMainLooper()).also { cachedMainHandler = it }
+            }
+        }
 
         /**
          * Pure-JVM popup URL classification: allows `about:blank` as an initial

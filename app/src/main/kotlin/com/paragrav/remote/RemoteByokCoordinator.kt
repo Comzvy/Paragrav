@@ -1,6 +1,7 @@
 package com.paragrav.remote
 
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileHealth
@@ -16,6 +17,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -252,8 +254,8 @@ class RemoteByokCoordinator internal constructor(
         notifyStateChanged(buildCurrentStateJson(true, null), false)
 
         try {
-            val selfFuture = AtomicReference<Future<*>?>(null)
-            val submitted = workerExecutor.submit {
+            lateinit var task: FutureTask<Unit>
+            task = FutureTask {
                 try {
                     runEnableFlow(targetUuid, prefs, reqId, myGen, myJobToken)
                 } catch (t: Throwable) {
@@ -265,17 +267,15 @@ class RemoteByokCoordinator internal constructor(
                     )
                     finishEnableFailure(reqId, "Failed to enable Android API keys: $safeMsg", false, myGen, myJobToken)
                 } finally {
-                    val f = selfFuture.get()
-                    if (f != null) {
-                        activeWorkerFuture.compareAndSet(f, null)
-                    }
+                    activeWorkerFuture.compareAndSet(task, null)
                 }
             }
-            selfFuture.set(submitted)
-            activeWorkerFuture.set(submitted)
+            activeWorkerFuture.set(task)
+            workerExecutor.execute(task)
         } catch (_: RejectedExecutionException) {
             // destroy() shut the worker down between the CAS above and this submit: never leave
             // busy state held (which would permanently wedge every later enable attempt).
+            activeWorkerFuture.set(null)
             releaseBusyToken(myJobToken)
             notifyRequestResult(reqId, buildCurrentStateJson(false, "Remote session is closed."), false)
         }
@@ -315,8 +315,8 @@ class RemoteByokCoordinator internal constructor(
         notifyStateChanged(buildCurrentStateJson(true, null), false)
 
         try {
-            val selfFuture = AtomicReference<Future<*>?>(null)
-            val submitted = workerExecutor.submit {
+            lateinit var task: FutureTask<Unit>
+            task = FutureTask {
                 var resetOk = true
                 var errMessage = ""
                 try {
@@ -335,10 +335,7 @@ class RemoteByokCoordinator internal constructor(
                     resetOk = false
                     errMessage = redactDiagnosticMessage(t.message ?: t.javaClass.simpleName, "")
                 } finally {
-                    val f = selfFuture.get()
-                    if (f != null) {
-                        activeWorkerFuture.compareAndSet(f, null)
-                    }
+                    activeWorkerFuture.compareAndSet(task, null)
                     val stillCurrent = !destroyed && sessionGen.get() == disableGen
                     synchronized(stateLock) {
                         if (stillCurrent) {
@@ -363,9 +360,10 @@ class RemoteByokCoordinator internal constructor(
                     }
                 }
             }
-            selfFuture.set(submitted)
-            activeWorkerFuture.set(submitted)
+            activeWorkerFuture.set(task)
+            workerExecutor.execute(task)
         } catch (_: RejectedExecutionException) {
+            activeWorkerFuture.set(null)
             lanServer.stop()
             releaseBusyToken(myJobToken)
             notifyRequestResult(reqId, buildCurrentStateJson(false, "Remote session is closed."), false)
@@ -392,11 +390,23 @@ class RemoteByokCoordinator internal constructor(
                 message = ""
             }
         }
-        notifyStateChanged(buildCurrentStateJson(true, null), false)
-
-        val prefs = RemoteDesktopManager.getByokPrefs(appContext)
-        if (prefs.autoSync && hasEnabledAndroidProfilesForAutoSync()) {
-            enableAsync(null, "")
+        val runSync = Runnable {
+            if (destroyed) {
+                return@Runnable
+            }
+            notifyStateChanged(buildCurrentStateJson(true, null), false)
+            val prefs = RemoteDesktopManager.getByokPrefs(appContext)
+            if (prefs.autoSync && hasEnabledAndroidProfilesForAutoSync()) {
+                enableAsync(null, "")
+            }
+        }
+        if (isOnAndroidMainThread()) {
+            try {
+                STATE_BROADCAST_EXECUTOR.submit(runSync)
+            } catch (_: RejectedExecutionException) {
+            }
+        } else {
+            runSync.run()
         }
     }
 
@@ -405,7 +415,19 @@ class RemoteByokCoordinator internal constructor(
         if (destroyed) {
             return
         }
-        notifyStateChanged(buildCurrentStateJson(true, null), false)
+        val push = Runnable {
+            if (!destroyed) {
+                notifyStateChanged(buildCurrentStateJson(true, null), false)
+            }
+        }
+        if (isOnAndroidMainThread()) {
+            try {
+                STATE_BROADCAST_EXECUTOR.submit(push)
+            } catch (_: RejectedExecutionException) {
+            }
+        } else {
+            push.run()
+        }
     }
 
     /**
@@ -875,111 +897,116 @@ class RemoteByokCoordinator internal constructor(
         val outputBuf = StringBuilder()
         val frameAcc = ConnectFrameAccumulator()
 
-        TERM_STREAM_EXECUTOR.submit {
-            try {
-                val streamReq = JSONObject()
-                streamReq.put("terminalId", terminalId)
-                streamReq.put("resumeOffset", 0)
-                val framedBody = encodeConnectJsonFrame(
-                    streamReq.toString().toByteArray(StandardCharsets.UTF_8),
-                )
-                val streamHeaders = HashMap<String, String>()
-                streamHeaders["content-type"] = "application/connect+json"
-                streamHeaders["connect-protocol-version"] = "1"
-
-                client.streamProxyCommand(
-                    targetUuid,
-                    RPC_STREAM_TERMINAL_OUTPUT,
-                    streamHeaders,
-                    framedBody,
-                    object : RemoteRelayClient.StreamListener {
-                        override fun onChunk(payload: ByteArray, headers: Map<String, String>) {
-                            // Detect embedded non-2xx upstream status in relay chunk headers
-                            val hdrErr = parseStreamHeaderErrorOutcome(headers, payload)
-                            if (hdrErr != null) {
-                                outcomeRef.compareAndSet(null, hdrErr)
-                                streamCancel.cancel()
-                                doneLatch.countDown()
-                                return
-                            }
-
-                            val frames = frameAcc.feedFrames(payload)
-                            for (frame in frames) {
-                                if (frame.isEndStream()) {
-                                    val endErr = parseEndStreamErrorOutcome(frame.json)
-                                    if (endErr != null) {
-                                        outcomeRef.compareAndSet(null, endErr)
-                                        streamCancel.cancel()
-                                        doneLatch.countDown()
-                                        return
-                                    }
-                                    continue
-                                }
-                                val text = extractTerminalOutputText(frame.json)
-                                if (text.isEmpty()) {
-                                    continue
-                                }
-                                synchronized(outputBuf) {
-                                    if (outputBuf.length < MAX_TERMINAL_OUTPUT_CHARS) {
-                                        outputBuf.append(text)
-                                    }
-                                    val parsed = parseTerminalLaunchOutcome(outputBuf.toString(), runNonce)
-                                    if (parsed != null) {
-                                        outcomeRef.compareAndSet(null, parsed)
-                                        streamCancel.cancel()
-                                        doneLatch.countDown()
-                                        return
-                                    }
-                                }
-                            }
-                        }
-
-                        override fun onDone() {
-                            doneLatch.countDown()
-                        }
-
-                        override fun onError(status: Int, canonicalCode: Int, errorText: String?) {
-                            if (!streamCancel.isCancelled()) {
-                                val blocked = isBoqBlockedResult(
-                                    RemoteRelayClient.UnaryResult.error(status, canonicalCode, errorText),
-                                )
-                                outcomeRef.compareAndSet(
-                                    null,
-                                    TerminalLaunchOutcome(
-                                        false,
-                                        true,
-                                        "STREAM_ERROR",
-                                        "Terminal output stream error ($status): ${redactDiagnosticMessage(errorText, "")}",
-                                        0,
-                                        blocked,
-                                    ),
-                                )
-                            }
-                            doneLatch.countDown()
-                        }
-                    },
-                    streamCancel,
-                )
-            } catch (t: Throwable) {
-                if (!streamCancel.isCancelled()) {
-                    outcomeRef.compareAndSet(
-                        null,
-                        TerminalLaunchOutcome(
-                            false, true, "STREAM_ERROR",
-                            redactDiagnosticMessage(t.message, ""), 0, false,
-                        ),
-                    )
-                }
-                doneLatch.countDown()
-            }
-        }
-
         try {
+            TERM_STREAM_EXECUTOR.submit {
+                try {
+                    val streamReq = JSONObject()
+                    streamReq.put("terminalId", terminalId)
+                    streamReq.put("resumeOffset", 0)
+                    val framedBody = encodeConnectJsonFrame(
+                        streamReq.toString().toByteArray(StandardCharsets.UTF_8),
+                    )
+                    val streamHeaders = HashMap<String, String>()
+                    streamHeaders["content-type"] = "application/connect+json"
+                    streamHeaders["connect-protocol-version"] = "1"
+
+                    client.streamProxyCommand(
+                        targetUuid,
+                        RPC_STREAM_TERMINAL_OUTPUT,
+                        streamHeaders,
+                        framedBody,
+                        object : RemoteRelayClient.StreamListener {
+                            override fun onChunk(payload: ByteArray, headers: Map<String, String>) {
+                                // Detect embedded non-2xx upstream status in relay chunk headers
+                                val hdrErr = parseStreamHeaderErrorOutcome(headers, payload)
+                                if (hdrErr != null) {
+                                    outcomeRef.compareAndSet(null, hdrErr)
+                                    streamCancel.cancel()
+                                    doneLatch.countDown()
+                                    return
+                                }
+
+                                val frames = frameAcc.feedFrames(payload)
+                                for (frame in frames) {
+                                    if (frame.isEndStream()) {
+                                        val endErr = parseEndStreamErrorOutcome(frame.json)
+                                        if (endErr != null) {
+                                            outcomeRef.compareAndSet(null, endErr)
+                                            streamCancel.cancel()
+                                            doneLatch.countDown()
+                                            return
+                                        }
+                                        continue
+                                    }
+                                    val text = extractTerminalOutputText(frame.json)
+                                    if (text.isEmpty()) {
+                                        continue
+                                    }
+                                    synchronized(outputBuf) {
+                                        outputBuf.append(text)
+                                        if (outputBuf.length > MAX_TERMINAL_OUTPUT_CHARS) {
+                                            outputBuf.delete(0, outputBuf.length - MAX_TERMINAL_OUTPUT_CHARS)
+                                        }
+                                        val parsed = parseTerminalLaunchOutcome(outputBuf.toString(), runNonce)
+                                        if (parsed != null) {
+                                            outcomeRef.compareAndSet(null, parsed)
+                                            streamCancel.cancel()
+                                            doneLatch.countDown()
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onDone() {
+                                doneLatch.countDown()
+                            }
+
+                            override fun onError(status: Int, canonicalCode: Int, errorText: String?) {
+                                if (!streamCancel.isCancelled()) {
+                                    val blocked = isBoqBlockedResult(
+                                        RemoteRelayClient.UnaryResult.error(status, canonicalCode, errorText),
+                                    )
+                                    outcomeRef.compareAndSet(
+                                        null,
+                                        TerminalLaunchOutcome(
+                                            false,
+                                            true,
+                                            "STREAM_ERROR",
+                                            "Terminal output stream error ($status): ${redactDiagnosticMessage(errorText, "")}",
+                                            0,
+                                            blocked,
+                                        ),
+                                    )
+                                }
+                                doneLatch.countDown()
+                            }
+                        },
+                        streamCancel,
+                    )
+                } catch (t: Throwable) {
+                    if (!streamCancel.isCancelled()) {
+                        outcomeRef.compareAndSet(
+                            null,
+                            TerminalLaunchOutcome(
+                                false, true, "STREAM_ERROR",
+                                redactDiagnosticMessage(t.message, ""), 0, false,
+                            ),
+                        )
+                    }
+                    doneLatch.countDown()
+                }
+            }
+
             // Brief yield so StreamTerminalOutput subscribes before the command echoes/exits
             try {
                 Thread.sleep(200L)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                return TerminalLaunchOutcome(
+                    false, true, "CANCELLED",
+                    "Remote BYOK sync cancelled.", 0, false,
+                )
             }
 
             val inputReq = JSONObject()
@@ -1003,7 +1030,15 @@ class RemoteByokCoordinator internal constructor(
                 )
             }
 
-            doneLatch.await(TERMINAL_READY_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            try {
+                doneLatch.await(TERMINAL_READY_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return TerminalLaunchOutcome(
+                    false, true, "CANCELLED",
+                    "Remote BYOK sync cancelled.", 0, false,
+                )
+            }
             outcomeRef.get()?.let { return it }
             synchronized(outputBuf) {
                 parseTerminalLaunchOutcome(outputBuf.toString(), runNonce)?.let { return it }
@@ -1794,6 +1829,10 @@ class RemoteByokCoordinator internal constructor(
                 "        }\n" +
                 "      }\n" +
                 "    }\n" +
+                "    if (await checkHealth()) {\n" +
+                "      console.log(ERR_PREFIX + 'PORT_IN_USE:' + PORT);\n" +
+                "      process.exit(1);\n" +
+                "    }\n" +
                 "  } else if (existing) {\n" +
                 "    console.log(ERR_PREFIX + 'PORT_IN_USE:' + PORT);\n" +
                 "    process.exit(1);\n" +
@@ -1808,7 +1847,7 @@ class RemoteByokCoordinator internal constructor(
                 "  while (Date.now() < deadline) {\n" +
                 "    await new Promise((r) => setTimeout(r, 150));\n" +
                 "    const h = await checkHealth();\n" +
-                "    if (h && h.ok === true && h.service === 'agy-remote-byok-proxy') {\n" +
+                "    if (h && h.ok === true && h.service === 'agy-remote-byok-proxy' && path.resolve(String(h.configPath || '')) === path.resolve(configPath) && h.configHash === expectedHash) {\n" +
                 "      console.log(READY_PREFIX + JSON.stringify({ modelCount: h.modelCount || 0, reused: false }));\n" +
                 "      return;\n" +
                 "    }\n" +
@@ -2169,6 +2208,24 @@ class RemoteByokCoordinator internal constructor(
             out = BEARER_REDACT_RE.matcher(out).replaceAll("\$1[REDACTED]")
             out = KEY_PREFIX_REDACT_RE.matcher(out).replaceAll("[REDACTED]")
             return out
+        }
+
+        private val STATE_BROADCAST_EXECUTOR: ExecutorService = ThreadPoolExecutor(
+            2,
+            2,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(16),
+            RelayCodec.namedDaemonFactory("AgyRemoteByokState"),
+        ).apply { allowCoreThreadTimeOut(true) }
+
+        private fun isOnAndroidMainThread(): Boolean {
+            return try {
+                val mainLooper = Looper.getMainLooper()
+                mainLooper != null && mainLooper.thread === Thread.currentThread()
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         private fun buildUnaryJsonHeaders(): Map<String, String> {

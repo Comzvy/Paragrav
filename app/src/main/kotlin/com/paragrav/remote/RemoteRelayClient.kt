@@ -517,8 +517,7 @@ class RemoteRelayClient(
 
                 var conn: HttpURLConnection? = null
                 try {
-                    conn = openPost(fullUrl, token, reqBytes, STREAM_READ_TIMEOUT_MS, true)
-                    handle.attach(conn)
+                    conn = openPost(fullUrl, token, reqBytes, STREAM_READ_TIMEOUT_MS, true, handle)
                     val status = conn.responseCode
                     if (status == 401 && !retriedAuth) {
                         retriedAuth = true
@@ -676,30 +675,44 @@ class RemoteRelayClient(
         reqBytes: ByteArray,
         readTimeoutMs: Int,
         sse: Boolean,
+        cancelHandle: CancelHandle? = null,
     ): HttpURLConnection {
         val conn = URL(fullUrl).openConnection() as HttpURLConnection
-        if (conn is HttpsURLConnection) {
-            conn.sslSocketFactory = getKeepAliveSslFactory()
+        try {
+            if (conn is HttpsURLConnection) {
+                conn.sslSocketFactory = getKeepAliveSslFactory()
+            }
+            conn.requestMethod = "POST"
+            val connTimeout = if (readTimeoutMs > 0) minOf(CONNECT_TIMEOUT_MS, readTimeoutMs) else CONNECT_TIMEOUT_MS
+            conn.connectTimeout = connTimeout
+            conn.readTimeout = readTimeoutMs
+            conn.useCaches = false
+            conn.doOutput = true
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
+            if (sse) {
+                conn.setRequestProperty("Accept", "text/event-stream")
+            }
+            conn.setRequestProperty("User-Agent", userAgent)
+            conn.setFixedLengthStreamingMode(reqBytes.size)
+            cancelHandle?.attach(conn)
+            if (cancelHandle?.isCancelled() == true) {
+                throw IOException("Relay request cancelled")
+            }
+            conn.outputStream.use { os ->
+                os.write(reqBytes)
+                os.flush()
+            }
+            return conn
+        } catch (t: Throwable) {
+            try {
+                conn.disconnect()
+            } catch (_: Throwable) {
+            }
+            if (t is IOException) throw t
+            throw IOException(t.message ?: t.javaClass.simpleName, t)
         }
-        conn.requestMethod = "POST"
-        val connTimeout = if (readTimeoutMs > 0) minOf(CONNECT_TIMEOUT_MS, readTimeoutMs) else CONNECT_TIMEOUT_MS
-        conn.connectTimeout = connTimeout
-        conn.readTimeout = readTimeoutMs
-        conn.useCaches = false
-        conn.doOutput = true
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        conn.setRequestProperty("Cache-Control", "no-cache, no-store")
-        if (sse) {
-            conn.setRequestProperty("Accept", "text/event-stream")
-        }
-        conn.setRequestProperty("User-Agent", userAgent)
-        conn.setFixedLengthStreamingMode(reqBytes.size)
-        conn.outputStream.use { os ->
-            os.write(reqBytes)
-            os.flush()
-        }
-        return conn
     }
 
     companion object {

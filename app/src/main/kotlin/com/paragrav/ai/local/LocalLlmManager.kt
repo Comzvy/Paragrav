@@ -63,10 +63,15 @@ object LocalLlmManager {
     private val STARTING = AtomicBoolean(false)
     private val TRIM_STOPPING = AtomicBoolean(false)
     private val IN_FLIGHT_REQUESTS = AtomicInteger(0)
+    // Tracks in-flight request leases held by the current thread so switching models or checking
+    // /health on the same request thread never self-deadlocks against its own lease.
+    private val THREAD_IN_FLIGHT_LEASES = object : ThreadLocal<Int>() {
+        override fun initialValue(): Int = 0
+    }
 
     private val LIFECYCLE_SEQ = AtomicInteger(1)
     private val LIFECYCLE_EXECUTOR = ThreadPoolExecutor(
-        0,
+        4,
         4,
         60L,
         TimeUnit.SECONDS,
@@ -76,11 +81,29 @@ object LocalLlmManager {
                 isDaemon = true
             }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
+
+    private val TRIM_SEQ = AtomicInteger(1)
+    private val TRIM_EXECUTOR = ThreadPoolExecutor(
+        2,
+        2,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(),
+        ThreadFactory { r ->
+            Thread(r, "AgyLlamaTrim-${TRIM_SEQ.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     private val HELPER_SEQ = AtomicInteger(1)
     private val HELPER_EXECUTOR = ThreadPoolExecutor(
-        0,
+        4,
         4,
         30L,
         TimeUnit.SECONDS,
@@ -90,7 +113,9 @@ object LocalLlmManager {
                 isDaemon = true
             }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     @Volatile private var serverProcess: Process? = null
     @Volatile private var liteRtHttpServer: LiteRtLmHttpServer? = null
@@ -515,6 +540,7 @@ object LocalLlmManager {
     @JvmStatic
     fun beginRequest() {
         IN_FLIGHT_REQUESTS.incrementAndGet()
+        THREAD_IN_FLIGHT_LEASES.set((THREAD_IN_FLIGHT_LEASES.get() ?: 0) + 1)
         lastActivityMs = System.currentTimeMillis()
     }
 
@@ -524,11 +550,25 @@ object LocalLlmManager {
         if (value < 0) {
             IN_FLIGHT_REQUESTS.set(0)
         }
+        val rem = (THREAD_IN_FLIGHT_LEASES.get() ?: 0) - 1
+        if (rem <= 0) {
+            THREAD_IN_FLIGHT_LEASES.remove()
+        } else {
+            THREAD_IN_FLIGHT_LEASES.set(rem)
+        }
         lastActivityMs = System.currentTimeMillis()
     }
 
     @JvmStatic
     internal fun getInFlightRequestCount(): Int = maxOf(0, IN_FLIGHT_REQUESTS.get())
+
+    /** In-flight requests held by threads OTHER than the current thread. */
+    @JvmStatic
+    internal fun getOtherInFlightRequestCount(): Int {
+        val total = maxOf(0, IN_FLIGHT_REQUESTS.get())
+        val own = maxOf(0, THREAD_IN_FLIGHT_LEASES.get() ?: 0)
+        return maxOf(0, total - own)
+    }
 
     @JvmStatic
     internal fun getLastActivityMsForTest(): Long = lastActivityMs
@@ -536,6 +576,7 @@ object LocalLlmManager {
     @JvmStatic
     internal fun resetInFlightForTest() {
         IN_FLIGHT_REQUESTS.set(0)
+        THREAD_IN_FLIGHT_LEASES.remove()
     }
 
     /**
@@ -1232,7 +1273,7 @@ object LocalLlmManager {
             return false
         }
         if (isProcessAlive() && targetModelId == loadedModelId) {
-            if (IN_FLIGHT_REQUESTS.get() > 0 ||
+            if (getOtherInFlightRequestCount() > 0 ||
                 probeHealth(activePort, PROBE_HEALTH_EXISTING_READ_TIMEOUT_MS)
             ) {
                 lastActivityMs = System.currentTimeMillis()
@@ -1560,17 +1601,17 @@ object LocalLlmManager {
                 idleTimeoutSecCached = cfg.optInt("idleTimeoutSec", LocalModelStore.DEFAULT_IDLE_TIMEOUT_SEC)
 
                 val alive = isProcessAlive()
-                val inFlight = maxOf(0, IN_FLIGHT_REQUESTS.get())
+                val otherInFlight = getOtherInFlightRequestCount()
                 val ctxMatches = (effectiveContextSize == ctxSize) ||
                     (requestedContextSize > 0 && requestedContextSize == ctxSize)
                 val launchParamsMatch = (loadedThreads == threads) &&
                     kvQuant.equals(loadedKvQuant, ignoreCase = true) &&
                     (loadedReasoningBudget == reasoningBudget)
-                val healthOk = alive && (inFlight > 0 || probeHealth(port, PROBE_HEALTH_EXISTING_READ_TIMEOUT_MS))
+                val healthOk = alive && (otherInFlight > 0 || probeHealth(port, PROBE_HEALTH_EXISTING_READ_TIMEOUT_MS))
 
                 if (shouldReuseRunningServer(
                         alive, targetId, loadedModelId, requestedBackend, loadedBackend, requestedBackendLoaded,
-                        port, activePort, ctxMatches, launchParamsMatch, inFlight, healthOk, reuseMatchingLoadedModel
+                        port, activePort, ctxMatches, launchParamsMatch, otherInFlight, healthOk, reuseMatchingLoadedModel
                     )
                 ) {
                     if (!reuseMatchingLoadedModel && requestedBackend == loadedBackend && requestedBackendLoaded != requestedBackend) {
@@ -1589,8 +1630,8 @@ object LocalLlmManager {
                     return result
                 }
 
-                // NEVER kill an alive server while inference requests are in-flight!
-                if (alive && inFlight > 0) {
+                // NEVER kill an alive server while OTHER inference requests are in-flight!
+                if (alive && otherInFlight > 0) {
                     serverState = "running"
                     result.put("ok", false)
                     result.put("busy", true)
@@ -1861,12 +1902,12 @@ object LocalLlmManager {
                 loadedThreads = threads
                 loadedKvQuant = kvQuant
                 loadedReasoningBudget = reasoningBudget
-                serverState = "running"
-                startedAtMs = System.currentTimeMillis()
-                lastActivityMs = startedAtMs
                 val probedCtx = readEffectiveContextFromProps(port)
                 requestedContextSize = originalRequestedCtx
                 effectiveContextSize = if (probedCtx > 0) probedCtx else ctxSize
+                serverState = "running"
+                startedAtMs = System.currentTimeMillis()
+                lastActivityMs = startedAtMs
 
                 // Persist active model choice
                 val patch = JSONObject()
@@ -1899,6 +1940,7 @@ object LocalLlmManager {
                 result.put("status", getStatusJsonObject())
                 return result
             } catch (e: Exception) {
+                stopServerLocked()
                 lastError = e.message ?: "Failed to start llama-server"
                 serverState = "error"
                 try {
@@ -1970,6 +2012,11 @@ object LocalLlmManager {
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
 
+        if (probeHealth(port, 400)) {
+            lastError = "Port $port is already occupied by another server process."
+            return false
+        }
+
         val proc = pb.start()
         serverProcess = proc
 
@@ -1990,7 +2037,7 @@ object LocalLlmManager {
                 }
                 return false
             }
-            if (probeHealth(port)) {
+            if (probeHealth(port) && isAlive(proc)) {
                 return true
             }
             try {
@@ -2051,7 +2098,7 @@ object LocalLlmManager {
         if (!TRIM_STOPPING.compareAndSet(false, true)) {
             return
         }
-        LIFECYCLE_EXECUTOR.execute {
+        TRIM_EXECUTOR.execute {
             try {
                 if (forceStop) {
                     safeLogW("onTrimMemory($level): force-stopping llama-server to avoid LMK SIGKILL")
@@ -2082,22 +2129,37 @@ object LocalLlmManager {
                 proc.destroy()
                 if (!waitForCompat(proc, 3_000L)) {
                     destroyForciblyCompat(proc)
+                    waitForCompat(proc, 2_000L)
                 }
             } catch (_: Throwable) {
                 destroyForciblyCompat(proc)
+                try {
+                    waitForCompat(proc, 2_000L)
+                } catch (_: Throwable) {
+                }
             }
         }
         val http = liteRtHttpServer
         liteRtHttpServer = null
-        if (http != null) {
+        if (http != null || LiteRtLmEngineHost.isEngineLoaded() || loadedEngine == "litert-lm") {
+            // Cancel active inference and close client sockets to unblock SSE writes BEFORE
+            // unloading the native engine (without interrupting the JNI worker thread via shutdownNow).
             try {
-                http.stop()
+                LiteRtLmEngineHost.cancelActiveInference()
+            } catch (_: Throwable) {
+            }
+            try {
+                http?.closeActiveClients()
+            } catch (_: Throwable) {
+            }
+            try {
+                LiteRtLmEngineHost.unloadModel()
             } catch (_: Throwable) {
             }
         }
-        if (http != null || LiteRtLmEngineHost.isEngineLoaded() || loadedEngine == "litert-lm") {
+        if (http != null) {
             try {
-                LiteRtLmEngineHost.unloadModel()
+                http.stop()
             } catch (_: Throwable) {
             }
         }
@@ -2307,11 +2369,8 @@ object LocalLlmManager {
             } else {
                 localCfg.optInt("contextSize", 8192)
             }
-            val saved = synchronized(AiModelManager::class.java) {
-                val raw = AiModelManager.getConfigJson(ctx)
-                val existingCfg = if (raw.trim().isNotEmpty()) JSONObject(raw) else JSONObject()
-                val updated = buildProfileConfig(existingCfg, localCfg, downloaded, ctxSize)
-                AiModelManager.saveConfigJson(ctx, updated.toString())
+            val saved = AiModelManager.updateConfigLocked(ctx) { existingCfg ->
+                buildProfileConfig(existingCfg, localCfg, downloaded, ctxSize)
             }
             if (saved) {
                 try {

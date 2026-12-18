@@ -1,12 +1,12 @@
 package com.paragrav.gateway.handlers
 
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.paragrav.BuildConfig
 import com.paragrav.log.CommandHistory
 import com.paragrav.log.CommandRecord
 import com.paragrav.log.LogRingBuffer
+import com.paragrav.util.ProcessUtils
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
@@ -35,7 +35,8 @@ class ExecHandler(
     fun handle(payload: JSONObject): JSONObject {
         val cmd = payload.optString("cmd", "").trim()
         val source = payload.optString("source", "agent")
-        val timeoutMs = payload.optLong("timeout_ms", 30_000L)
+        val rawTimeout = payload.optLong("timeout_ms", DEFAULT_TIMEOUT_MS)
+        val timeoutMs = rawTimeout.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         val useRish = payload.optBoolean("rish", false)
         val cwdPath = payload.optString("cwd", context.filesDir.absolutePath)
 
@@ -59,9 +60,11 @@ class ExecHandler(
         }
 
         var exitCode = -1
-        val stdoutBuf = StringBuilder()
-        val stderrBuf = StringBuilder()
+        val stdoutBuf = BoundedStringBuffer(MAX_OUTPUT_CHARS)
+        val stderrBuf = BoundedStringBuffer(MAX_OUTPUT_CHARS)
         var status = "ERROR"
+        var proc: Process? = null
+        var finished = false
 
         try {
             val pb = if (useRish) {
@@ -79,47 +82,69 @@ class ExecHandler(
             val env = pb.environment()
             env["HOME"] = home
             val inheritedPath = System.getenv("PATH")
-            val basePath = "$home/usr/bin:$home/runtime/bin:/system/bin"
+            // runtime/bin MUST precede usr/bin so Bionic bridge wrappers set LD_LIBRARY_PATH cleanly.
+            val basePath = "$home/runtime/bin:$home/usr/bin:/system/bin"
             env["PATH"] = if (inheritedPath == null || inheritedPath.trim().isEmpty()) {
                 basePath
             } else {
                 "$basePath:$inheritedPath"
             }
             env["RISH_APPLICATION_ID"] = context.packageName
+            env["AGY_APPLICATION_ID"] = context.packageName
             env.remove("LD_LIBRARY_PATH")
+            env.remove("LD_PRELOAD")
 
-            val proc = pb.start()
+            val startedProc = pb.start()
+            proc = startedProc
+            try {
+                startedProc.outputStream.close()
+            } catch (_: Throwable) {
+            }
 
             // Drain stdout and stderr concurrently on bounded named daemon threads to avoid pipe deadlocks.
-            val awaitStdout = startDrain(proc.inputStream, stdoutBuf, "AgyExecStdout")
-            val awaitStderr = startDrain(proc.errorStream, stderrBuf, "AgyExecStderr")
+            val awaitStdout = startDrain(startedProc.inputStream, stdoutBuf, "AgyExecStdout")
+            val awaitStderr = startDrain(startedProc.errorStream, stderrBuf, "AgyExecStderr")
 
-            val finished = waitForProcess(proc, timeoutMs)
-            if (finished) {
-                exitCode = proc.exitValue()
-                awaitStdout()
-                awaitStderr()
-                status = if (exitCode == 0) "SUCCESS" else "FAILED"
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    proc.destroyForcibly()
+            try {
+                finished = ProcessUtils.waitFor(startedProc, timeoutMs, TimeUnit.MILLISECONDS)
+                if (finished) {
+                    exitCode = startedProc.exitValue()
+                    awaitStdout()
+                    awaitStderr()
+                    status = if (exitCode == 0) "SUCCESS" else "FAILED"
                 } else {
-                    proc.destroy()
+                    ProcessUtils.destroyForciblyCompat(startedProc)
+                    closeProcessPipesQuietly(startedProc)
+                    awaitStdout()
+                    awaitStderr()
+                    status = "TIMEOUT"
+                    stderrBuf.appendNote("\n[Process timed out after ${timeoutMs}ms]")
                 }
-                awaitStdout()
-                awaitStderr()
-                status = "TIMEOUT"
-                stderrBuf.append("\n[Process timed out after ").append(timeoutMs).append("ms]")
+            } catch (ie: InterruptedException) {
+                Thread.currentThread().interrupt()
+                ProcessUtils.destroyForciblyCompat(startedProc)
+                closeProcessPipesQuietly(startedProc)
+                status = "ERROR"
+                stderrBuf.appendNote("\nExecution interrupted")
+            } finally {
+                if (!finished) {
+                    ProcessUtils.destroyForciblyCompat(startedProc)
+                }
+                closeProcessPipesQuietly(startedProc)
             }
         } catch (e: Exception) {
+            proc?.let {
+                ProcessUtils.destroyForciblyCompat(it)
+                closeProcessPipesQuietly(it)
+            }
             status = "ERROR"
-            stderrBuf.append("\nExecution exception: ").append(e.message)
+            stderrBuf.appendNote("\nExecution exception: ${e.message}")
             Log.w(TAG, "exec error: ${e.message}")
         }
 
         val durationMs = System.currentTimeMillis() - startTime
-        val stdoutStr = stdoutBuf.toString().trim()
-        val stderrStr = stderrBuf.toString().trim()
+        val stdoutStr = stdoutBuf.snapshot().trim()
+        val stderrStr = stderrBuf.snapshot().trim()
 
         val record = CommandRecord(cmdId, startTime, cmd, exitCode, durationMs, stdoutStr, stderrStr, status, source)
         history?.record(record)
@@ -163,8 +188,45 @@ class ExecHandler(
         return File(files, "usr/bin/rish").absolutePath
     }
 
+    private class BoundedStringBuffer(private val maxChars: Int) {
+        private val sb = StringBuilder()
+        private var truncated = false
+
+        @Synchronized
+        fun appendLine(line: String) {
+            if (truncated) return
+            val sep = if (sb.isNotEmpty()) 1 else 0
+            val remaining = maxChars - sb.length - sep
+            if (remaining <= 0) {
+                truncated = true
+                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
+                return
+            }
+            if (sep > 0) sb.append('\n')
+            if (line.length <= remaining) {
+                sb.append(line)
+            } else {
+                sb.append(line, 0, remaining)
+                truncated = true
+                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
+            }
+        }
+
+        @Synchronized
+        fun appendNote(note: String) {
+            sb.append(note)
+        }
+
+        @Synchronized
+        fun snapshot(): String = sb.toString()
+    }
+
     companion object {
         private const val TAG = "ExecHandler"
+        private const val MIN_TIMEOUT_MS = 1_000L
+        private const val DEFAULT_TIMEOUT_MS = 30_000L
+        private const val MAX_TIMEOUT_MS = 300_000L
+        private const val MAX_OUTPUT_CHARS = 512 * 1024
         private const val DRAIN_MAX_THREADS = 32
         private const val DRAIN_KEEP_ALIVE_SEC = 30L
         private const val DRAIN_JOIN_TIMEOUT_MS = 500L
@@ -184,7 +246,22 @@ class ExecHandler(
             ThreadPoolExecutor.AbortPolicy(),
         )
 
-        private fun startDrain(stream: InputStream, out: StringBuilder, fallbackName: String): () -> Unit {
+        private fun closeProcessPipesQuietly(proc: Process) {
+            try {
+                proc.inputStream.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                proc.errorStream.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                proc.outputStream.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun startDrain(stream: InputStream, out: BoundedStringBuffer, fallbackName: String): () -> Unit {
             val task = Runnable { drainStream(stream, out) }
             return try {
                 val future = DRAIN_EXECUTOR.submit(task)
@@ -194,6 +271,7 @@ class ExecHandler(
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                     } catch (_: Exception) {
+                        future.cancel(true)
                     }
                 }
                 awaitFuture
@@ -211,34 +289,12 @@ class ExecHandler(
             }
         }
 
-        private fun waitForProcess(proc: Process, timeoutMs: Long): Boolean {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                return proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            }
-            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxOf(0L, timeoutMs))
-            while (true) {
-                try {
-                    proc.exitValue()
-                    return true
-                } catch (_: IllegalThreadStateException) {
-                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-                    if (remainingMs <= 0L) {
-                        return false
-                    }
-                    Thread.sleep(minOf(25L, remainingMs))
-                }
-            }
-        }
-
-        private fun drainStream(input: InputStream, out: StringBuilder) {
+        private fun drainStream(input: InputStream, out: BoundedStringBuffer) {
             try {
                 BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
-                        if (out.isNotEmpty()) {
-                            out.append('\n')
-                        }
-                        out.append(line)
+                        out.appendLine(line)
                     }
                 }
             } catch (_: Exception) {

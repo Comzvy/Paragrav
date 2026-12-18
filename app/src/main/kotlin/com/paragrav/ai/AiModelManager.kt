@@ -85,6 +85,8 @@ object AiModelManager {
 
     private val CAPABILITY_SYNCED_PROFILES: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val CAPABILITY_SYNC_IN_FLIGHT: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val CACHED_MODEL_CAPABILITIES: ConcurrentHashMap<String, Map<String, JSONObject>> =
         ConcurrentHashMap()
 
@@ -169,6 +171,27 @@ object AiModelManager {
 
     @JvmStatic
     fun getConfigJson(context: Context?): String = getConfig(context).toString()
+
+    /**
+     * Atomically reads, transforms, and persists the AI configuration under [CONFIG_LOCK]
+     * so concurrent writers (e.g. `LocalLlmManager.syncAiProfile` vs UI saves or failover)
+     * cannot lose updates via TOCTOU read-modify-write races.
+     */
+    @JvmStatic
+    internal fun updateConfigLocked(context: Context?, mutator: (JSONObject) -> JSONObject): Boolean {
+        if (context == null) return false
+        val appContext = context.applicationContext ?: context
+        return synchronized(CONFIG_LOCK) {
+            try {
+                val existing = getConfig(appContext)
+                val updated = mutator(existing)
+                saveConfigJson(appContext, updated.toString())
+            } catch (e: Exception) {
+                logErrorSafe("Failed to atomically update AI config: ${e.message}")
+                false
+            }
+        }
+    }
 
     @JvmStatic
     fun saveConfigJson(context: Context?, jsonStr: String?): Boolean {
@@ -435,33 +458,38 @@ object AiModelManager {
         return try {
             var byId = CACHED_MODEL_CAPABILITIES[syncKey]
             if (byId == null) {
-                if (!CAPABILITY_SYNCED_PROFILES.add(syncKey)) {
+                if (CAPABILITY_SYNCED_PROFILES.contains(syncKey) || !CAPABILITY_SYNC_IN_FLIGHT.add(syncKey)) {
                     return false
                 }
-                val raw = fetchModelsFromProviderInternal(
-                    spec.providerId, spec.baseUrl, spec.apiKey, spec.wireProtocol, 4000, 5000
-                )
-                val res = JSONObject(raw)
-                if (!res.optBoolean("ok", false)) {
-                    return false
-                }
-                val fetched = res.optJSONArray("models")
-                if (fetched == null || fetched.length() == 0) {
-                    return false
-                }
-                val built = HashMap<String, JSONObject>(fetched.length() * 2)
-                for (i in 0 until fetched.length()) {
-                    val fm = fetched.optJSONObject(i) ?: continue
-                    val fid = fm.optString("modelId", "").trim()
-                    if (fid.isNotEmpty()) {
-                        built[fid.lowercase(Locale.US)] = fm
+                try {
+                    val raw = fetchModelsFromProviderInternal(
+                        spec.providerId, spec.baseUrl, spec.apiKey, spec.wireProtocol, 4000, 5000
+                    )
+                    val res = JSONObject(raw)
+                    if (!res.optBoolean("ok", false)) {
+                        return false
                     }
+                    val fetched = res.optJSONArray("models")
+                    if (fetched == null || fetched.length() == 0) {
+                        return false
+                    }
+                    val built = HashMap<String, JSONObject>(fetched.length() * 2)
+                    for (i in 0 until fetched.length()) {
+                        val fm = fetched.optJSONObject(i) ?: continue
+                        val fid = fm.optString("modelId", "").trim()
+                        if (fid.isNotEmpty()) {
+                            built[fid.lowercase(Locale.US)] = fm
+                        }
+                    }
+                    if (built.isEmpty()) {
+                        return false
+                    }
+                    CACHED_MODEL_CAPABILITIES[syncKey] = built
+                    CAPABILITY_SYNCED_PROFILES.add(syncKey)
+                    byId = built
+                } finally {
+                    CAPABILITY_SYNC_IN_FLIGHT.remove(syncKey)
                 }
-                if (built.isEmpty()) {
-                    return false
-                }
-                CACHED_MODEL_CAPABILITIES[syncKey] = built
-                byId = built
             }
 
             val specManagedLocal = CloudCodeHybridProxy.isManagedLocalProfile(spec)
@@ -563,6 +591,18 @@ object AiModelManager {
                         chosen = victimSlot
                     } else {
                         chosen = AiProfileStore.BYOK_PLACEHOLDER_START
+                        // Evict any existing occupant of BYOK_PLACEHOLDER_START so slot map stays 1:1.
+                        val toRemove = ArrayList<String>()
+                        val dupIt = map.keys()
+                        while (dupIt.hasNext()) {
+                            val k = dupIt.next()
+                            if (map.optInt(k, -1) == chosen) {
+                                toRemove.add(k)
+                            }
+                        }
+                        for (k in toRemove) {
+                            map.remove(k)
+                        }
                     }
                 }
 
@@ -1952,7 +1992,8 @@ object AiModelManager {
 
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
-                    if (!explicitLocalHf && (i > 0 || cand.id != activeProfileId)) {
+                    val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
+                    if (!explicitLocalHf && (i > 0 || (isAutoSelection && cand.id != activeProfileId))) {
                         val fromSpec = if (i > 0) primary else configuredActive
                         val reason = if (lastReason.isNotEmpty()) {
                             lastReason
@@ -2283,7 +2324,8 @@ object AiModelManager {
                 val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
-                    if (i > 0 || cand.id != activeProfileId) {
+                    val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
+                    if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
                         val fromSpec = if (i > 0) primary else configuredActive
                         val reason = if (lastReason.isNotEmpty()) {
                             lastReason
@@ -2492,7 +2534,8 @@ object AiModelManager {
                 val res = attemptNativeGenAi(cand, candPath, requestBody, cooldownMs, trackedOut)
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
-                    if (i > 0 || cand.id != activeProfileId) {
+                    val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
+                    if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
                         val fromSpec = if (i > 0) primary else configuredActive
                         val reason = if (lastReason.isNotEmpty()) {
                             lastReason
@@ -3018,11 +3061,20 @@ object AiModelManager {
             }
         }
 
+        var wroteTemperature = false
         if (openAiReq.has("temperature") && !openAiReq.isNull("temperature")) {
-            out.put("temperature", openAiReq.optDouble("temperature", 1.0))
+            val t = openAiReq.optDouble("temperature", Double.NaN)
+            if (t.isFinite()) {
+                out.put("temperature", t)
+                wroteTemperature = true
+            }
         }
-        if (openAiReq.has("top_p") && !openAiReq.isNull("top_p")) {
-            out.put("top_p", openAiReq.optDouble("top_p", 1.0))
+        // Anthropic rejects requests specifying both temperature and top_p.
+        if (!wroteTemperature && openAiReq.has("top_p") && !openAiReq.isNull("top_p")) {
+            val p = openAiReq.optDouble("top_p", Double.NaN)
+            if (p.isFinite()) {
+                out.put("top_p", p)
+            }
         }
 
         return out
@@ -3188,10 +3240,10 @@ object AiModelManager {
             }
         }
 
-        val stopReason = anthResp.optString("stop_reason", "end_turn")
+        val stopReason = if (anthResp.isNull("stop_reason")) "end_turn" else anthResp.optString("stop_reason", "end_turn")
         val finishReason = when {
-            "tool_use" == stopReason || toolCalls.length() > 0 -> "tool_calls"
             "max_tokens" == stopReason -> "length"
+            "tool_use" == stopReason || toolCalls.length() > 0 -> "tool_calls"
             else -> "stop"
         }
 
@@ -3299,9 +3351,9 @@ object AiModelManager {
 
                     "content_block_delta" -> {
                         val d = ev.optJSONObject("delta") ?: continue
-                        when (d.optString("type", "")) {
+                        when (if (d.isNull("type")) "" else d.optString("type", "")) {
                             "text_delta" -> {
-                                val text = d.optString("text", "")
+                                val text = if (d.isNull("text")) "" else d.optString("text", "")
                                 if (text.isNotEmpty()) {
                                     val delta = JSONObject()
                                     if (!sentRoleChunk) {
@@ -3314,7 +3366,7 @@ object AiModelManager {
                             }
 
                             "thinking_delta" -> {
-                                val thinking = d.optString("thinking", "")
+                                val thinking = if (d.isNull("thinking")) "" else d.optString("thinking", "")
                                 if (thinking.isNotEmpty()) {
                                     val delta = JSONObject()
                                     if (!sentRoleChunk) {
@@ -3327,7 +3379,7 @@ object AiModelManager {
                             }
 
                             "input_json_delta" -> {
-                                val partialJson = d.optString("partial_json", "")
+                                val partialJson = if (d.isNull("partial_json")) "" else d.optString("partial_json", "")
                                 if (partialJson.isNotEmpty()) {
                                     val fn = JSONObject().put("arguments", partialJson)
                                     val tc = JSONObject()
@@ -3346,18 +3398,24 @@ object AiModelManager {
                         if (u != null) {
                             outputTokens = u.optInt("output_tokens", outputTokens)
                         }
-                        val stopReason = d?.optString("stop_reason", "end_turn") ?: "end_turn"
-                        val finishReason = when {
-                            "tool_use" == stopReason || currentToolCallIndex >= 0 -> "tool_calls"
-                            "max_tokens" == stopReason -> "length"
-                            else -> "stop"
+                        val stopReason = if (d == null || d.isNull("stop_reason")) {
+                            ""
+                        } else {
+                            d.optString("stop_reason", "").trim()
                         }
-                        val usageObj = JSONObject().apply {
-                            put("prompt_tokens", inputTokens)
-                            put("completion_tokens", outputTokens)
-                            put("total_tokens", inputTokens + outputTokens)
+                        if (stopReason.isNotEmpty()) {
+                            val finishReason = when {
+                                "max_tokens" == stopReason -> "length"
+                                "tool_use" == stopReason || currentToolCallIndex >= 0 -> "tool_calls"
+                                else -> "stop"
+                            }
+                            val usageObj = JSONObject().apply {
+                                put("prompt_tokens", inputTokens)
+                                put("completion_tokens", outputTokens)
+                                put("total_tokens", inputTokens + outputTokens)
+                            }
+                            writeOpenAiSseChunk(clientOut, msgId, created, modelName, JSONObject(), finishReason, usageObj)
                         }
-                        writeOpenAiSseChunk(clientOut, msgId, created, modelName, JSONObject(), finishReason, usageObj)
                     }
 
                     "error" -> {

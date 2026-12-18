@@ -34,7 +34,7 @@ Official Paragrav release APKs (`v1.0.0+`, plus historical `v2.38.3+` releases) 
 - **Verify Signature:** `apksigner verify --verbose --print-certs paragrav-vX.Y.Z-arm64.apk`
 - **Verify SLSA Provenance:** `gh attestation verify paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav`
 
-> **Bundled Core Loopback TLS Certificate (`agy_core_cert.pem`):** `app/src/main/res/raw/agy_core_cert.pem` (`notAfter: 2027-03-26`) is the public certificate matching the TLS certificate embedded inside Google's upstream `language_server` binary. No private key exists in this repository; it must be updated in sync when upstream Google rotates the certificate in a newer `language_server` release (monitored automatically by CI: warning at `<60` days, failure at `<30` days).
+> **Loopback Core Transport & Bundled TLS Certificate (`agy_core_cert.pem`):** Starting in upstream `language_server` `v2.42.0`, Google replaced its static embedded localhost certificate with an ephemeral per-boot self-signed certificate while serving the identical ConnectRPC + `/connect-websocket` mux on `--http_server_port`. Paragrav binds `language_server` on loopback `http://127.0.0.1:<port>` (a W3C/Chromium Secure Context), gated by a per-boot random CSRF token (`ANTIGRAVITY_SERVER_CSRF_TOKEN`), 256-bit `hubAuthSecret`, and exact loopback `Origin` checks. `app/src/main/res/raw/agy_core_cert.pem` (`notAfter: 2027-03-26`) contains only a public certificate (no private key exists in this repository) and is retained for legacy TLS pin helper tests.
 
 ## Out of Scope
 

@@ -128,7 +128,10 @@ class RuntimeManager(context: Context) {
         cmd.add(CORE_VERSION)
         cmd.add("--override_user_agent_name")
         cmd.add("antigravity")
-        cmd.add("--https_server_port")
+        // Upstream v2.42.0+ generates an ephemeral in-memory self-signed TLS cert on every boot
+        // (incompatible with Android WebView static network_security_config subresource trust)
+        // and serves the identical ConnectRPC + /connect-websocket + UI mux on --http_server_port.
+        cmd.add("--http_server_port")
         cmd.add(getHttpsPort().toString())
         // CSRF token is passed via ANTIGRAVITY_SERVER_CSRF_TOKEN in applyEnvironment()
         // (read and immediately unset by language_server's ResolveCsrfTokensFromEnv)

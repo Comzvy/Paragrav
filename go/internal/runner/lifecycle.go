@@ -321,7 +321,7 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 		"--subclient_type", "hub",
 		"--override_ide_version", coreVer,
 		"--override_user_agent_name", "antigravity",
-		"--https_server_port", strconv.Itoa(port),
+		"--http_server_port", strconv.Itoa(port),
 		"--app_data_dir", "antigravity-app-standalone",
 		"--enable_sidecars",
 	)

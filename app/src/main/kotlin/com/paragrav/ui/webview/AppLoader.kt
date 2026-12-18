@@ -9,6 +9,7 @@ import com.paragrav.runtime.RuntimePaths
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
 import com.paragrav.util.AssetReader
+import com.paragrav.util.CoreUrl
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -119,7 +120,7 @@ object AppLoader {
             ThemeColors.MODE_LIGHT -> "light"
             else -> "system"
         }
-        val origin = "https://127.0.0.1:$port/"
+        val origin = CoreUrl.startUrl(port)
         val defaultThemeParam = if (hostTheme == "system") "&defaultThemeMode=system" else ""
         val appUrl = "$origin?hostTheme=$hostTheme$defaultThemeParam&wsTransport=3"
         webView.stopLoading()

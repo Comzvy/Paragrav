@@ -26,14 +26,14 @@ Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.0
 ```mermaid
 flowchart LR
   UI["Kotlin Android Host (com.paragrav)\nWebViewHost · AndroidBridge · Gemini 2026 UI & Themes · TouchMotion · KeepScreenOn · SidecarAuthProxy"]
-  CORE["Core Server (https://127.0.0.1:45257)\nPatched language_server + glibc + Rust liblse_compat.so"]
+  CORE["Core Server (http://127.0.0.1:45257)\nPatched language_server + glibc + Rust liblse_compat.so"]
   GW["System & AI Gateway (http://127.0.0.1:45260)\nSystemGatewayServer · LoopbackHttpProxy · CloudCodeHybridProxy · BYOK"]
   LLM["Local AI (http://127.0.0.1:45272)\nLiteRT-LM NPU/GPU/CPU (.litertlm/.litert) + llama-server (.gguf)"]
   REM["Remote Relay (http://127.0.0.1:45262)\nRemoteRelayServer · $rpc Cloud Relay · RemoteByokLanServer"]
   CDP["Agent Browser CDP (http://127.0.0.1:45270)\nIsolated :browser WebView · DevToolsActivePort"]
   BIONIC["Bionic $PREFIX (ARMv8.0-A)\nPTY Bash · Go agy-pkg/agy-env/agy-bus/agy-runner · Rust agy-daemon/notify/fix-paths/upgrade"]
 
-  UI <-->|"HTTPS / WS (?wsTransport=3) + Token-Gated JS Bridge"| CORE
+  UI <-->|"Loopback HTTP / WS (?wsTransport=3) + Per-Boot CSRF + Token-Gated JS Bridge"| CORE
   UI <-->|"HTTP / SSE + 0600 Gateway Token"| GW
   CORE <-->|"/cloudcode/* Hybrid Proxy + HTTP_PROXY"| GW
   GW <-->|"OpenAI-compat Loopback"| LLM

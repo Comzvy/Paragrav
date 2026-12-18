@@ -206,8 +206,8 @@ class AgyWebChromeClient private constructor(
 
         /**
          * Pure-JVM origin validation for WebView media permissions (usable on pure JVM tests
-         * and Android runtime). Only the exact local core origin (`https://127.0.0.1:<port>`)
-         * with no userInfo is trusted; arbitrary `https://` iframes and other loopback ports
+         * and Android runtime). Only the exact local core origin (`http://127.0.0.1:<port>`)
+         * with no userInfo is trusted; arbitrary `http(s)://` iframes and other loopback ports
          * are denied.
          */
         @JvmStatic
@@ -219,7 +219,7 @@ class AgyWebChromeClient private constructor(
             expectedPort: Int,
         ): Boolean =
             expectedPort in 1..65535 &&
-                "https".equals(scheme, ignoreCase = true) &&
+                "http".equals(scheme, ignoreCase = true) &&
                 "127.0.0.1" == host &&
                 userInfo == null &&
                 port == expectedPort

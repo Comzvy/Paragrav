@@ -212,8 +212,8 @@ class LocalAssetServerTest {
 
     private fun testLoopbackOriginCorsHeaders() {
         assertEq(
-            "exact loopback HTTPS origin for valid port",
-            "https://127.0.0.1:45257",
+            "exact loopback HTTP origin for valid port",
+            "http://127.0.0.1:45257",
             LocalAssetServer.resolveAllowedOrigin(45257),
         )
         assertEq("unset port 0 omits origin", null, LocalAssetServer.resolveAllowedOrigin(0))
@@ -225,7 +225,7 @@ class LocalAssetServerTest {
         )
         assertEq(
             "ACAO pinned to exact loopback origin",
-            "https://127.0.0.1:45257",
+            "http://127.0.0.1:45257",
             headers["Access-Control-Allow-Origin"],
         )
         assertFalse("ACAO is never wildcard *", "*" == headers["Access-Control-Allow-Origin"])

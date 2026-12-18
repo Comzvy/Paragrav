@@ -999,11 +999,46 @@ object CloudCodeHybridProxy {
         cloudCodeUrl: String,
         wantProxy: Boolean
     ): Boolean {
+        return postSetCloudCodeUrlHttp(port, csrf, cloudCodeUrl, wantProxy)
+    }
+
+    @JvmStatic
+    internal fun postSetCloudCodeUrlHttp(
+        port: Int,
+        csrf: String?,
+        cloudCodeUrl: String,
+        wantProxy: Boolean
+    ): Boolean {
+        var conn: HttpURLConnection? = null
         return try {
-            postSetCloudCodeUrl(port, csrf, cloudCodeUrl, wantProxy, getLoopbackSslFactory(context))
+            val url = URL(
+                "http://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/SetCloudCodeURL"
+            )
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Connect-Protocol-Version", "1")
+                setRequestProperty("X-Codeium-Csrf-Token", csrf ?: "")
+            }
+
+            val body = JSONObject().put("url", cloudCodeUrl)
+            val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+            val code = conn.responseCode
+            logInfo("SetCloudCodeURL (${if (wantProxy) "proxy" else "direct"}) -> HTTP $code")
+            code in 200..299
         } catch (e: Exception) {
-            logWarn("SetCloudCodeURL SSL pinning setup failed: ${e.message}")
+            logWarn("SetCloudCodeURL cache invalidation failed: ${e.message}")
             false
+        } finally {
+            conn?.disconnect()
         }
     }
 

@@ -31,7 +31,7 @@
 
 | Service | Loopback Address (Standard / Dev) | Notes |
 | :--- | :--- | :--- |
-| Core (`language_server`) | `https://127.0.0.1:45257` / `45258` | Bundled glibc + `liblse_compat.so`, env-only CSRF, dynamic free-port fallback |
+| Core (`language_server`) | `http://127.0.0.1:45257` / `45258` | Bundled glibc + `liblse_compat.so`, env-only per-boot CSRF + `/connect-websocket` multiplexing, dynamic free-port fallback |
 | System & AI Gateway | `http://127.0.0.1:45260` / `45261` *(fallback `45266`/`45268`)* | Per-boot `0600` token, SSRF-guarded `LoopbackHttpProxy`, BYOK/Hybrid |
 | Remote Desktop Relay | `http://127.0.0.1:45262` | Boot-token -> `HttpOnly; SameSite=Strict` cookie + RFC 6455 WS |
 | Desktop BYOK Loopback | `http://127.0.0.1:45269` | Remote Desktop Mode A loopback companion proxy |

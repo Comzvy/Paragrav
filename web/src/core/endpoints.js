@@ -141,18 +141,18 @@ function setEndpoint(name, value) {
   return ENDPOINTS[name];
 }
 
-// The base origin of the core server. Prefer full injected URLs (the core
-// serves ConnectRPC over TLS) over a bare port, which must map to https.
+// The base origin of the core server. Prefer full injected URLs over a bare
+// port, which maps to loopback http (v2.42.0+ serves ConnectRPC + WS on --http_server_port).
 function baseOrigin() {
   if (CONFIG.engineBaseUrl && isLoopbackHttpUrl(CONFIG.engineBaseUrl)) return String(CONFIG.engineBaseUrl).replace(/\/$/, '');
   if (ENDPOINTS.core && isLoopbackHttpUrl(ENDPOINTS.core)) return String(ENDPOINTS.core).replace(/\/$/, '');
-  if (ENDPOINTS.core_https && isLoopbackHttpUrl(ENDPOINTS.core_https)) return String(ENDPOINTS.core_https).replace(/\/$/, '');
-  if (CONFIG.apiPrefix && isLoopbackHttpUrl(CONFIG.apiPrefix)) return String(CONFIG.apiPrefix).replace(/\/$/, '');
   if (ENDPOINTS.core_http && isLoopbackHttpUrl(ENDPOINTS.core_http)) return String(ENDPOINTS.core_http).replace(/\/$/, '');
+  if (CONFIG.apiPrefix && isLoopbackHttpUrl(CONFIG.apiPrefix)) return String(CONFIG.apiPrefix).replace(/\/$/, '');
+  if (ENDPOINTS.core_https && isLoopbackHttpUrl(ENDPOINTS.core_https)) return String(ENDPOINTS.core_https).replace(/\/$/, '');
   var cfgPort = parseValidPort(CONFIG.enginePort);
-  if (cfgPort) return 'https://127.0.0.1:' + cfgPort;
+  if (cfgPort) return 'http://127.0.0.1:' + cfgPort;
   var epPort = parseValidPort(ENDPOINTS.enginePort);
-  if (epPort) return 'https://127.0.0.1:' + epPort;
+  if (epPort) return 'http://127.0.0.1:' + epPort;
   return '';
 }
 
@@ -162,7 +162,7 @@ function coreBase() {
     || parseValidPort(global.__APP_CONFIG__ && global.__APP_CONFIG__.enginePort)
     || parseValidPort(global.__AG_ENDPOINTS__ && global.__AG_ENDPOINTS__.enginePort)
     || '45257';
-  return (baseOrigin() || ('https://127.0.0.1:' + p)).replace(/\/$/, '');
+  return (baseOrigin() || ('http://127.0.0.1:' + p)).replace(/\/$/, '');
 }
 
 function ensureCsrf(headers) {

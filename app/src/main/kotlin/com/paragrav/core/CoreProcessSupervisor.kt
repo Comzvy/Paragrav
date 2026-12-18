@@ -216,7 +216,7 @@ class CoreProcessSupervisor(
             if (!ProcessUtils.isAlive(proc)) {
                 return recordPrematureExitBeforeReady(proc, log)
             }
-            if (CoreReadyProbe.probeOnce(appContext, port, elapsed)) {
+            if (CoreReadyProbe.probeOnce(appContext, port, elapsed, csrf)) {
                 // Re-verify our own spawned core process is still alive so a foreign
                 // UID process occupying `port` can never trigger a false-positive `core ready`.
                 if (!confirmReadyProcessAlive(READY_CONFIRM_ALIVE_DELAY_MS) {

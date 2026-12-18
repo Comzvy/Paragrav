@@ -7,6 +7,7 @@ import android.webkit.WebResourceResponse
 import com.paragrav.BuildConfig
 import com.paragrav.core.CoreReadyProbe
 import com.paragrav.core.CoreRuntimeState
+import com.paragrav.util.CoreUrl
 import com.paragrav.util.MimeTypes
 import com.paragrav.util.TrustedCoreOrigin
 import java.io.BufferedInputStream
@@ -310,7 +311,7 @@ class LocalAssetServer {
          */
         @JvmStatic
         internal fun resolveAllowedOrigin(enginePort: Int): String? =
-            if (enginePort in 1..65535) "https://127.0.0.1:$enginePort" else null
+            if (enginePort in 1..65535) CoreUrl.baseUrl(enginePort) else null
 
         /** Builds HTTP response headers for an intercepted local web asset. */
         @JvmStatic

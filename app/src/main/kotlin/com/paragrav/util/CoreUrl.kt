@@ -1,10 +1,10 @@
 package com.paragrav.util
 
-/** Builds the core's loopback https URLs. */
+/** Builds the core's loopback HTTP URLs (v2.42.0+ uses ephemeral TLS on HTTPS and identical mux on HTTP). */
 object CoreUrl {
 
     @JvmStatic
-    fun startUrl(port: Int): String = "https://127.0.0.1:$port/"
+    fun startUrl(port: Int): String = "http://127.0.0.1:$port/"
 
     @JvmStatic
     fun startUrl(port: Int, csrfToken: String?): String {
@@ -13,5 +13,5 @@ object CoreUrl {
     }
 
     @JvmStatic
-    fun baseUrl(port: Int): String = "https://127.0.0.1:$port"
+    fun baseUrl(port: Int): String = "http://127.0.0.1:$port"
 }

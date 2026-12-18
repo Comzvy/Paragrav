@@ -250,7 +250,7 @@ class RemoteAuthClient(
             return cached ?: ""
         }
         try {
-            val url = "https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetRemoteControlInfo"
+            val url = "http://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetRemoteControlInfo"
             val res = postLocalCore(url, csrf, "{}", null, null)
             if (res.status in 200..299 && res.body != null) {
                 val obj = JSONObject(res.body)
@@ -358,7 +358,7 @@ class RemoteAuthClient(
         if (port <= 0 || csrf.isEmpty()) {
             return
         }
-        val base = "https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/"
+        val base = "http://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/"
         try {
             postLocalCore(base + "GetUserStatus", csrf, "{}", null, null)
         } catch (t: Throwable) {
@@ -379,10 +379,10 @@ class RemoteAuthClient(
             return null
         }
         try {
-            val url = "https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetHubOAuthAccessToken"
+            val url = "http://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetHubOAuthAccessToken"
             var res = postLocalCore(url, csrf, "{}", null, hubSecret)
             if (res.status == 403) {
-                res = postLocalCore(url, csrf, "{}", "https://127.0.0.1:$port", hubSecret)
+                res = postLocalCore(url, csrf, "{}", "http://127.0.0.1:$port", hubSecret)
             }
             if (res.status in 200..299 && res.body != null) {
                 val obj = JSONObject(res.body)

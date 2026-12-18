@@ -1,79 +1,88 @@
 <div align="center">
-  <img src="docs/assets/logo.png" alt="Paragrav for Android" width="56" />
-  <h1>Paragrav for Android (Kotlin · Rust · Go)</h1>
-  <p>Ultra-lightweight ARM64 Android AI Workbench — engineered in Kotlin, Rust, and Go with Gemini 2026 UI &amp; custom theme parity, Paragrav wing emblem iconography, on-device LiteRT-LM NPU/GPU/CPU &amp; GGUF Local AI, and responsive 1:1 finger-tracking touchscreen gestures, running Linux AArch64 <code>language_server</code> directly on Bionic with no PRoot, chroot, or root.</p>
+  <img src="docs/assets/logo.png" alt="Paragrav" width="56" />
+  <h1>Paragrav</h1>
+  <p>Ultra-lightweight AI workbench for <strong>Android (ARM64)</strong> and <strong>Windows 11 Desktop</strong> — pairing a clean Light/Dark/System &amp; custom-themed UI with BYOK multi-provider routing, on-device Local AI, Multi-Account OAuth, Skills/Plugins/MCP Catalogue, and Remote Control, powered locally by upstream <code>language_server</code> <code>v2.42.0</code>.</p>
   <p>
-    <img src="https://img.shields.io/badge/Android%207.0%2B-ARM64%20(v8.0--A%2B)-3DDC84?style=flat-square" alt="Android 7.0+ ARM64 v8.0-A+" />
-    <img src="https://img.shields.io/badge/Stack-Kotlin%20%7C%20Rust%20%7C%20Go-7F52FF?style=flat-square" alt="Kotlin Rust Go" />
-    <img src="https://img.shields.io/badge/UX-Gemini%202026%20UI%20%2B%201%3A1%20Touch%20Gestures-38BDF8?style=flat-square" alt="Gemini 2026 UI + 1:1 Touch Gestures" />
+    <img src="https://img.shields.io/badge/Android%207.0%2B-ARM64%20(v8.0--A%2B)-3DDC84?style=flat-square" alt="Android 7.0+ ARM64" />
+    <img src="https://img.shields.io/badge/Windows%2011-x64%20WebView2-0078D4?style=flat-square" alt="Windows 11 x64 WebView2" />
+    <img src="https://img.shields.io/badge/Core-v2.42.0%20%7C%20Local%20AI%20%2B%20BYOK-38BDF8?style=flat-square" alt="Core v2.42.0 Local AI + BYOK" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-F59E0B?style=flat-square" alt="Apache-2.0 License" /></a>
   </p>
-  <p><a href="docs/usage.md">Usage Guide</a> · <a href="docs/ARCHITECTURE.md">Architecture</a> · <a href="#touchscreen-ux--themes">UI &amp; Touch UX</a> · <a href="#build--test">Build &amp; Test</a> · <a href=".github/SECURITY.md">Security</a> · <a href="RELEASE_NOTES.md">Release Notes</a></p>
+  <p>
+    <a href="#platforms">Platforms</a> ·
+    <a href="#key-features">Features</a> ·
+    <a href="#ui-ux--themes">UI &amp; Themes</a> ·
+    <a href="#local-ports--security">Ports &amp; Security</a> ·
+    <a href="#build--test">Build &amp; Test</a> ·
+    <a href="docs/usage.md">Usage Guide</a> ·
+    <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+    <a href=".github/SECURITY.md">Security</a> ·
+    <a href="RELEASE_NOTES.md">Release Notes</a>
+  </p>
 </div>
 
-## Overview
+## Platforms
 
-**Paragrav** (`com.paragrav`, `minSdk 24`, `targetSdk 28`, `compileSdk 34`, ARM64 v8.0-A+) is a polyglot Android AI workbench engineered across three compiled languages with zero runtime bloat:
+Paragrav delivers one unified workbench across mobile and desktop with strictly isolated per-app state:
 
-- **Kotlin (`app/src/main/kotlin/**`)**: Native zero-bloat Android host (176 main files, 42 dual-runner unit test suites; pure Android Framework API 34 + `kotlin-stdlib`, zero AndroidX/Compose overhead) covering parallel Core/WebView startup, Runtime & Bionic `$PREFIX` installers, BYOK 10-provider AI Gateway & Hybrid Orchestrator, on-device **Local AI** (Google LiteRT-LM `.litertlm`/`.litert` NPU/GPU/CPU inference + `llama-server` `.gguf` supervisor + zero-copy shared storage model discovery/import), Multi-Account OAuth vault, Remote Desktop dual-WebView relay & BYOK bridge, `:browser` CDP server, 4-tab Plugins/Skills/MCP Catalogue, Voice Mode, Shizuku `rish` bridge, Gemini 2026 Light/Dark/System & custom theme parity, **Keep Screen On** (`KeepScreenOnPrefs`), native **Touch Vibration** (`TouchHapticsPrefs`), and 1:1 touchscreen motion helpers (`TouchMotionHelper`).
-- **Rust (`rust/**`)**: Nine zero-dependency crates compiled with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, and `strip = true`:
-  - Shared zero-bloat primitives: `agy-common` (`rlib`).
-  - On-device ARMv8.0-A (`-lse`) Bionic runtime: `agy-daemon`, `agy-fix-paths`, `agy-notify`, `agy-upgrade`, `libagy_native` (JNI).
-  - ARMv8.0-A glibc SIGILL emulator: `liblse-compat` (`#![no_std]` `cdylib`).
-  - Host & on-device ELF & runtime tooling: `agy-patcher` (11 fail-closed ELF patches) and `agy-core-kit` (unpack/validate/manifest/bundle).
-- **Go (`go/**`)**: Zero-dependency Go 1.22 module (`module agy`) powering:
-  - `agy-byok-proxy` (cross-platform Desktop Companion Hybrid BYOK Proxy, `agy-byok-bundle-v1`)
-  - `agy-build` (master APK/web/env build orchestrator producing `dist/paragrav.apk` & `dist/paragrav-dev.apk`)
-  - `agy-pkg` (fast `linux/arm64` Bionic package manager)
-  - `agy-env`, `agy-bus`, `agy-runner`, `agy-test` (diagnostics, clipboard bridge, IO event bus, core supervisor, and unified test gate).
-
-## Local Ports & Security Invariants
-
-| Service | Loopback Address (Standard / Dev) | Notes |
+| Capability | Paragrav for Android (`com.paragrav`) | Paragrav for Desktop (`paragrav-desktop.exe`) |
 | :--- | :--- | :--- |
-| Core (`language_server`) | `http://127.0.0.1:45257` / `45258` | Bundled glibc + `liblse_compat.so`, env-only per-boot CSRF + `/connect-websocket` multiplexing, dynamic free-port fallback |
-| System & AI Gateway | `http://127.0.0.1:45260` / `45261` *(fallback `45266`/`45268`)* | Per-boot `0600` token, SSRF-guarded `LoopbackHttpProxy`, BYOK/Hybrid |
-| Remote Desktop Relay | `http://127.0.0.1:45262` | Boot-token -> `HttpOnly; SameSite=Strict` cookie + RFC 6455 WS |
-| Desktop BYOK Loopback | `http://127.0.0.1:45269` | Remote Desktop Mode A loopback companion proxy |
-| Agent Browser CDP | `http://127.0.0.1:45270` / `45271` *(ext. default `9222`)* | Isolated `:browser` process, `DevToolsActivePort` secret path |
-| Local AI (`LiteRT-LM` / `llama-server`) | `http://127.0.0.1:45272` | On-demand Google LiteRT-LM NPU/GPU/CPU (`.litertlm`/`.litert`) & managed `$PREFIX/bin/llama-server` (`.gguf`), zero-copy storage models, idle auto-unload |
+| **Target OS** | Android 7.0+ (API 24–34, `targetSdk 28`, ARM64 v8.0-A+) | Windows 11 x64 (native Win32 + Edge WebView2) |
+| **Core Runtime** | Runs Linux ARM64 `language_server` directly on Bionic (no PRoot/chroot/root; ARMv8.0-A LSE emulation via `liblse_compat.so`) | Supervises Windows `language_server.exe` (auto-discovery or `--install-core` extractor, Job Object zero-orphan teardown) with automatic **Standalone Mode** (`--no-core`) fallback |
+| **On-Device Local AI** | **LiteRT-LM** (`.litertlm`/`.litert`, Tensor/Hexagon/NeuroPilot NPU → GPU → CPU) + **`llama-server`** (`.gguf`) + zero-copy `/storage/emulated/0/` models | **CUDA / Vulkan / CPU `llama-server.exe`** (1-click official installer & GPU/VRAM telemetry) + **Ollama** auto-discovery + Hugging Face & local disk `.gguf` manager |
+| **Native Integration** | Bionic `$PREFIX` terminal, `pkg` manager, event-driven `agy-daemon`, `agy-upgrade` backups, `:browser` CDP, Voice Mode, optional Shizuku (`rish`) | Unified 38px DWM frameless titlebar (`--native-titlebar` option), Per-Monitor V2 DPI, system tray, single-instance lock, Explorer pickers, Action Center notifications, `--headless` mode |
+| **Remote Control** | Dual-WebView **Android ⇄ Desktop** switcher, QR/link pairing, and Android BYOK bridge (Loopback Mode A / LAN Mode B) | Opt-in LAN **Remote Control Host** (`0.0.0.0:45263`) with 64-hex pairing token, QR/link sharing, and `HttpOnly; SameSite=Strict` session cookies |
+| **Isolated Data** | App-private sandbox (`/data/user/0/com.paragrav/files`) | `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`) with owner-only Windows ACLs; never touches host user profile |
 
-All services bind strictly to `127.0.0.1` (except opt-in Mode B LAN server gated by a per-session 64-hex constant-time path token).
+## Key Features
 
-<a id="touchscreen-ux--stock-theme"></a>
-## Touchscreen UX & Themes
+- **No-Login BYOK & Hybrid Orchestrator:** Works immediately without a Google account (**Without Account**) across **10 provider presets** (Google GenAI API, OpenRouter, OpenAI, Anthropic Claude, Custom Anthropic, DeepSeek, Groq, xAI Grok, Mistral/Codestral, and Custom/Ollama) with drag-to-reorder priority failover, per-model max-context tuning, passphrase-encrypted `agy-byok-bundle-v1` export/import, and **Hybrid Orchestrator** pairing Google, Local, and BYOK Planner/Executor models.
+- **On-Device Local AI (`127.0.0.1:45272`):** Offline inference with automatic hardware detection, on-demand loading, idle auto-unload, and zero-copy external model discovery — LiteRT-LM + `llama.cpp` on Android, CUDA/Vulkan/CPU `llama.cpp` + Ollama on Windows 11.
+- **Multi-Account Google OAuth:** Isolated `0600` / owner-ACL account vault with per-account Weekly & 5-Hour quota bars and instant account switching without restarting the core server.
+- **Catalogue (Plugins, Skills & MCP):** 4-tab manager (**Installed**, **Plugins**, **Skills**, **MCP**) with 15-category filtering, secret-redacted `mcp_config.json`, and live ConnectRPC sync — embedded natively in **Settings ➔ Catalogue** and accessible via the Marketplace modal.
+- **Remote Desktop & Companion Proxy:** Pair Android and Windows Desktop over QR/link, share Android BYOK profiles with any desktop via 1-tap Loopback or Direct LAN/Tailscale, or run the standalone cross-platform `agy-byok-proxy` CLI.
+- **Fast Cold/Warm Startup:** Parallel core/UI initialization, frame-0 theme-matched splash screens, immutable fingerprinted static asset caching, and zero-orphan shutdown.
 
-- **Gemini 2026 UI & Custom Theme Parity:** Pairs crisp Gemini 2026 Light (`#FBF9F7` / `#FFFFFF` / `#3185FF`), Dark (`#131314` / `#1E1F20` / `#8AB4F8`), and System palettes with full custom theme/preset passthrough (`data-agy-custom-theme`), synchronized across Android system bars, real launcher splash activities (`LauncherDarkActivity` / `LauncherLightActivity`), and the WebView workbench — branded with the Paragrav 3D-faceted wing emblem.
-- **Zero-Flash Mobile Polish & Ergonomics:** Unified 100vw push-drawers (Conversations, Settings, Right panel) with GPU-composited 1D parallax, permanent GPU compositing & opaque shield layers eliminating 1-frame modal/search/filter flashes, unified Hybrid Orchestrator bottom-sheet pickers replacing native Android `<select>` popups, universal `×` search clear buttons, durable sidebar **Group By** persistence, and full multi-line model label wrapping.
-- **Native Display & Haptic Controls:** Includes persisted **Settings ➔ General ➔ Screen ➔ Keep Screen On** (`FLAG_KEEP_SCREEN_ON`, synced with Voice Mode) and natively rendered **Settings ➔ General ➔ Touch & Haptics ➔ Touch Vibration** (`TouchHapticsPrefs`, wired across WebView and native Kotlin haptics).
-- **1:1 Finger-Tracking Interactive Gestures:**
-  - **Edge-Swipe Push-Drawers:** Real-time GPU-composited (`translate3d`) left-edge open and horizontal close gestures with touch-slop axis locking, rAF-coalesced drag frames, backdrop opacity scrubbing, smart exclusion for horizontal scrollers/code/terminals, and velocity-aware settle.
-  - **Drag-to-Dismiss Sheets & Modals:** 1:1 vertical drag tracking with upward rubber-band resistance, backdrop dimming, and fling-to-dismiss physics across Settings sheets and overlays.
-  - **Lightbox Drag & Pinch (`media_zoom`):** Smooth vertical drag-to-dismiss with proportional scale/fade alongside two-finger pinch-zoom, edge resistance, and inertial pan.
-  - **Inertial Terminal Scroll & Keyboard Tracking:** Momentum finger scrolling in the mobile terminal (`terminal_mobile`), smooth API 30+ `WindowInsetsAnimation.Callback` IME keyboard inset gliding (`TouchMotionHelper`), `>= 44–48dp` mobile hit targets, and tactile press feedback.
+## UI, UX & Themes
+
+- **Paragrav Theme System:** Clean **Light** (`#FBF9F7` / `#FFFFFF` / `#3185FF`), **Dark** (`#131314` / `#1E1F20` / `#8AB4F8`), and **System** palettes with custom theme passthrough (`data-agy-custom-theme`), Paragrav 3D-faceted wing emblem iconography, and **30 localized UI languages** — synced across Android system bars/splash activities and Windows 11 DWM titlebar/rounded corners.
+- **Android Touch Ergonomics:** 1:1 finger-tracking edge-swipe 100vw push-drawers with 1D parallax, drag-to-dismiss sheets & media lightbox (`media_zoom` pinch-zoom), inertial terminal scroll, API 30+ smooth IME keyboard tracking, **Keep Screen On**, and native **Touch Vibration**.
+- **Windows 11 Desktop Ergonomics:** Unified 38px integrated titlebar with Aero Snap, 24px bottom status bar (workspace, core/gateway health, model, zoom, theme, shortcuts), resizable left/right panels, global shortcuts (`Ctrl+N`, `Ctrl+K`, `Ctrl+B`, `Ctrl+,`, `Ctrl+/`, `F11`, `F12`, `Esc`), solid zero-shift pickers, and Minimize-to-Tray.
+
+## Local Ports & Security
+
+| Service | Address (Standard / Dev) | Notes |
+| :--- | :--- | :--- |
+| Core (`language_server`) | `127.0.0.1:45257` / `45258` | Dynamic free-port fallback; per-boot CSRF token; loopback ConnectRPC + `/connect-websocket` (Android HTTP; Windows HTTPS + ephemeral HTTP behind `:45259`) |
+| Desktop Workbench | `127.0.0.1:45259` *(fallback `45263`/`45265`)* | Windows Desktop front-door, `/__paragrav_bridge/*` & SSE `/__paragrav_events` |
+| System & AI Gateway | `127.0.0.1:45260` / `45261` *(fallback `45266`/`45268`)* | Per-boot `0600`/owner-ACL token, `403` browser `Origin`, 64 MiB cap, SSRF-guarded proxy, BYOK/Hybrid |
+| Remote Relay / Host | `127.0.0.1:45262` (Android) · `0.0.0.0:45263` (Desktop opt-in) | Boot/pairing 64-hex token → `HttpOnly; SameSite=Strict` cookie + WebSocket proxy |
+| Desktop BYOK Proxy | `127.0.0.1:45269` | Companion loopback proxy (`agy-byok-proxy` / Mode A) |
+| Agent Browser CDP | `127.0.0.1:45270` / `45271` *(ext. `9222`)* | Android isolated `:browser` process with vault-domain, paste, and file-input guards |
+| Local AI Server | `127.0.0.1:45272` | On-demand LiteRT-LM / `llama-server` (Android) or `llama-server.exe` (Windows) |
+
+All services bind strictly to `127.0.0.1` by default (except opt-in LAN Remote Host / Mode B servers gated by constant-time 64-hex tokens). Mutating JS bridges (86 Android / 103 Desktop methods) enforce constant-time per-session token auth, sensitive paths are denylisted from file/CDP exposure, and hand-written WebView CSS enforces zero `:has()` selectors.
 
 ## Build & Test
 
-Requires JDK 17, Kotlin 2.1 / Gradle 8.10+, Rust stable (`aarch64-linux-android` + Android NDK `r26d`), and Go 1.22+.
+Prerequisites: **Windows 11 Desktop** requires Go 1.26+ and Microsoft Edge WebView2 Runtime; **Android** builds require JDK 17, Gradle 8.10+, Rust stable (`aarch64-linux-android` + NDK `r26d`), Go 1.22+, and Node.js 18+.
 
 ```bash
-# 1. Build & test Rust workspace (host unit tests for all 9 crates)
+# Windows 11 Desktop — verify, test & build GUI executable
+(cd desktop && go vet ./... && go test ./... && go build -trimpath -ldflags="-s -w -H=windowsgui" -o paragrav-desktop.exe ./cmd/paragrav-desktop)
+
+# Core tools & Android unit tests
 cargo test --manifest-path rust/Cargo.toml --workspace
-
-# 2. Build & test Go platform tools
-(cd go && go test ./...)
-
-# 3. Run Kotlin Android host unit tests (Gradle — all 42 dual-runner suites)
+(cd go && go vet ./... && go test ./...)
 gradle :app:testStandardDebugUnitTest
 
-# 4. Build full signed Paragrav APK via Go orchestrator (dist/paragrav.apk or dist/paragrav-dev.apk)
+# Build Android APK (dist/paragrav.apk or dist/paragrav-dev.apk)
 (cd go && go run ./cmd/agy-build apk --gradle)
 (cd go && go run ./cmd/agy-build apk --dev --gradle)
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full component contracts, cross-package interfaces, and CI/local toolchain details.
+## Documentation & License
 
-## License & Notices
-
-- **Paragrav code ([`LICENSE`](LICENSE)):** Original Kotlin, Rust, Go, CSS/JS patches, custom Paragrav iconography, and documentation are licensed under **Apache-2.0**.
-- **Upstream & third-party ([`NOTICE`](NOTICE) · [`LICENSES/`](LICENSES/)):** Google's upstream `language_server` binary and upstream workbench web assets (`web/main.js`, `web/compiled_tailwind.css`, etc.) are **proprietary to Google LLC** (not Apache-2.0); bundled open-source components and the optional on-demand Google AI Edge LiteRT-LM Maven runtime are attributed in [`NOTICE`](NOTICE) and [`LICENSES/`](LICENSES/).
+- **Docs:** [Usage Guide](docs/usage.md) · [Architecture](docs/ARCHITECTURE.md) · [Docs Index](docs/README.md) · [Native Engine (`rust/`)](rust/README.md) · [Contributing](.github/CONTRIBUTING.md) · [Security Policy](.github/SECURITY.md) · [Release Notes](RELEASE_NOTES.md)
+- **Paragrav code ([`LICENSE`](LICENSE)):** Original Android, Windows Desktop, native runtime, web UI patches, iconography, and documentation are licensed under **Apache-2.0**.
+- **Upstream & third-party ([`NOTICE`](NOTICE) · [`LICENSES/`](LICENSES/)):** Upstream `language_server` binaries and workbench web bundles (`web/main.js`, `web/compiled_tailwind.css`, etc.) are **proprietary to Google LLC** (not Apache-2.0); bundled open-source components and optional on-demand runtimes are attributed in [`NOTICE`](NOTICE) and [`LICENSES/`](LICENSES/).

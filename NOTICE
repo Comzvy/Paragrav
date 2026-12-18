@@ -1,4 +1,4 @@
-Paragrav for Android (ARM64)
+Paragrav (Android ARM64 & Windows 11 Desktop)
 Copyright 2026 Comzvy and contributors
 
 This project includes original source code licensed under the Apache License,
@@ -13,20 +13,29 @@ Unless otherwise noted in individual files, the original source code, build
 pipelines, patches, and documentation in this repository are licensed under the
 Apache License, Version 2.0:
 
-  - app/               Paragrav Android native host (Kotlin), Gemini 2026 UI &
+  - app/               Paragrav Android native host, Paragrav Light/Dark/System &
                        custom theme parity, native touchscreen gesture/haptic &
                        Keep Screen On helpers, AI gateway, hybrid proxy,
                        on-device Local AI (LiteRT-LM JNI bridge & llama-server
                        GGUF supervisor), multi-account OAuth vault, Remote
                        Desktop relay, Browser CDP, SidecarAuthProxy,
                        CatalogueManager, and foreground service
-  - rust/              Zero-dependency ARMv8.0-A & ELF Rust workspace (agy-common,
-                       agy-daemon, agy-fix-paths, agy-notify, agy-upgrade,
-                       libagy_native, liblse-compat, agy-patcher, agy-core-kit)
-  - go/                Zero-dependency Go platform workspace (agy-byok-proxy,
-                       agy-build, agy-pkg, agy-env, agy-bus, agy-runner, agy-test)
-  - web/src/,          Modular web UI patches, Gemini 2026 & custom theme CSS,
-    web/jetbox.css     1:1 finger-tracking touch gestures, and boot guards
+  - desktop/           Paragrav Desktop (Windows 11) native Win32/WebView2 host,
+                       DWM frameless titlebar & theme sync, system tray,
+                       isolated runtime & Job Object supervision, System & AI
+                       Gateway, opt-in LAN Remote Control Host, Local AI
+                       (CUDA/Vulkan/CPU llama.cpp & Ollama) manager, Catalogue,
+                       and 103-method workbench bridge
+  - rust/              Zero-dependency ARMv8.0-A & ELF native engine workspace
+                       (agy-common, agy-daemon, agy-fix-paths, agy-notify,
+                       agy-upgrade, libagy_native, liblse-compat, agy-patcher,
+                       agy-core-kit)
+  - go/                Zero-dependency platform CLI & shared BYOK module
+                       (agy-byok-proxy, agy-build, agy-pkg, agy-env, agy-bus,
+                       agy-runner, agy-test, pkg/byok)
+  - web/src/,          Modular web UI patches, Paragrav Light/Dark/System &
+    web/jetbox.css     custom theme CSS, 1:1 finger-tracking touch gestures,
+                       and boot guards
   - env/, modules/     Bionic userland bootstrap packaging, overlay configs,
                        and runtime shims
   - config/, .github/  Build constants and CI/release automation scripts
@@ -46,7 +55,9 @@ in the LICENSES/ directory alongside the repository root LICENSE (Apache-2.0):
   - LICENSES/MPL-2.0.txt
 
   1. Upstream Antigravity Core & Web Workbench Assets (Google LLC)
-     - Linux ARM64 `language_server` binary (hydrated during CI / build)
+     - Linux ARM64 `language_server` binary (hydrated during Android CI / build)
+       and optional Windows `language_server.exe` binary (user-supplied or
+       extracted via `--install-core` on Windows Desktop)
      - Upstream workbench bundle and static assets (web/main.js, upstream
        workbench CSS, and notification audio)
      Provided by Google LLC and governed by Google's applicable Terms of
@@ -165,6 +176,37 @@ in the LICENSES/ directory alongside the repository root LICENSE (Apache-2.0):
         https://github.com/google-ai-edge/LiteRT-LM
         https://dl.google.com/dl/android/maven2/com/google/ai/edge/
 
+  15. Wails go-webview2 — desktop/go.mod
+      - Module: github.com/wailsapp/go-webview2 v1.0.23
+      - Copyright (c) 2020 John Chadwick; some portions Copyright (c) 2017
+        Serge Zaitsev; webviewloader/ Copyright (c) 2020 John Chadwick and
+        Copyright (c) 2022 Wails Project Developers.
+      - Licenses: MIT License (see LICENSES/MIT.txt); webviewloader/ is
+        licensed under the ISC License.
+      - Note: Interfaces at runtime with the system-installed Microsoft Edge
+        WebView2 Runtime, which is provided by Microsoft Corporation under
+        Microsoft's applicable license terms.
+      - Upstream Source: https://github.com/wailsapp/go-webview2
+
+  16. Go x/sys — desktop/go.mod
+      - Module: golang.org/x/sys v0.51.0
+      - Copyright 2009 The Go Authors.
+      - License: BSD-3-Clause License.
+      - Upstream Source: https://cs.opensource.google/go/x/sys
+
+  17. go-winloader — desktop/go.mod (indirect dependency of go-webview2)
+      - Module: github.com/jchv/go-winloader v0.0.0-20210711035445-715c2860da7e
+      - Copyright (c) 2021 John Chadwick.
+      - License: ISC License.
+      - Upstream Source: https://github.com/jchv/go-winloader
+
+  18. Optional On-Demand llama.cpp Runtime
+      - Artifacts (NOT bundled in this repository or releases; optionally
+        installed on demand by the user via Android `pkg` or Windows Desktop
+        installer from official ggml-org/llama.cpp releases).
+      - License: MIT License (see LICENSES/MIT.txt).
+      - Upstream Source: https://github.com/ggml-org/llama.cpp
+
 ===============================================================================
 3. Written Offer for Corresponding Source Code (LGPL / GPL Compliance)
 ===============================================================================
@@ -187,8 +229,9 @@ binaries included in the Termux bootstrap userland:
 4. Disclaimer & Trademarks
 ===============================================================================
 
-Paragrav for Android is an independent, unofficial community project and is not
-affiliated with, endorsed by, or sponsored by Google LLC or any third-party AI
-provider. All product names, logos, and trademarks belong to their respective
-owners. When using Bring-Your-Own-Key (BYOK) endpoints or OAuth sign-in, you
-are responsible for complying with each provider's Terms of Service.
+Paragrav (for Android and Windows Desktop) is an independent, unofficial
+community project and is not affiliated with, endorsed by, or sponsored by
+Google LLC or any third-party AI provider. All product names, logos, and
+trademarks belong to their respective owners. When using Bring-Your-Own-Key
+(BYOK) endpoints or OAuth sign-in, you are responsible for complying with each
+provider's Terms of Service.

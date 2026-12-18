@@ -1,13 +1,23 @@
 name: Feature Request
-description: Suggest a new capability, theme enhancement, or UX improvement for Paragrav on Android.
+description: Suggest a new capability, theme enhancement, or UX improvement for Paragrav (Android or Windows Desktop).
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target Platform
+      options:
+        - Both Android & Windows Desktop
+        - Android (ARM64)
+        - Windows 11 Desktop (x64)
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
       label: Problem or Motivation
-      description: What workflow or pain point on Android would this solve?
+      description: What workflow or pain point would this solve?
     validations:
       required: true
   - type: textarea

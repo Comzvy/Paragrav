@@ -1,4 +1,4 @@
-name: Build and Release Paragrav APKs (Kotlin + Rust + Go)
+name: Build and Release Paragrav
 
 on:
   push:
@@ -49,7 +49,7 @@ env:
 
 jobs:
   test:
-    name: Run Automated Tests (Rust, Go, Kotlin, Web)
+    name: Run Automated Tests
     runs-on: ubuntu-24.04
 
     steps:
@@ -179,7 +179,7 @@ jobs:
           wait "$PROXY_PID" || true
           echo "[OK] Go agy-byok-proxy smoke test passed"
 
-      - name: Setup Gradle & Run Kotlin Unit Tests (34+ Suites)
+      - name: Setup Gradle & Run Android Host Unit Tests (42 Suites)
         uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f96741894 # v4.3.1
         with:
           gradle-version: '8.10.2'

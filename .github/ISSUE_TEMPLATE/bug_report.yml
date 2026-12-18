@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a crash, startup failure, proxy issue, theme glitch, or unexpected behavior on Android.
+description: Report a crash, startup failure, proxy issue, theme glitch, or unexpected behavior on Android or Windows 11 Desktop.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -7,20 +7,30 @@ body:
     attributes:
       value: |
         Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/Comzvy/Paragrav/security/advisories/new) instead of a public issue.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android (ARM64)
+        - Windows 11 Desktop (x64)
+        - Both Android & Windows Desktop
+    validations:
+      required: true
   - type: input
     id: app_version
     attributes:
       label: App Version
-      description: "Release tag or APK version (e.g. `v1.0.0` — check Settings -> About or GitHub Releases)."
+      description: "Release tag, APK version, or `paragrav-desktop.exe --version` output (e.g. `v1.0.0`)."
       placeholder: "v1.0.0"
     validations:
       required: true
   - type: input
     id: device_info
     attributes:
-      label: Device, Android Version & SoC
-      description: Include phone/tablet model, Android version (API level), and SoC if known (helps triage ARMv8.0-A / OEM seccomp / touch or IME inset issues).
-      placeholder: "e.g., Pixel 8 / OPPO CPH2185, Android 14 (API 34), Snapdragon 680"
+      label: Device / OS Version & Hardware
+      description: "Android: phone/tablet model, Android version (API level), and SoC. Windows: Windows 11 build, WebView2 version, and GPU (if using Local AI)."
+      placeholder: "e.g., Pixel 8, Android 14 (API 34), Tensor G3 — or Windows 11 24H2 x64, RTX 4060"
     validations:
       required: true
   - type: dropdown
@@ -31,11 +41,12 @@ body:
         - Without Account (BYOK Only)
         - Google Account (OAuth)
         - Hybrid (Google + BYOK / Hybrid Orchestrator)
-        - Local AI (LiteRT-LM NPU/GPU/CPU & GGUF llama-server)
-        - Remote Desktop / Companion Proxy
-        - Gemini 2026 UI / Themes / Touch Gestures & IME
-        - Terminal / agy-pkg / Rust & Go CLI
-        - Startup / Install / Upgrade
+        - Local AI (Android LiteRT-LM/GGUF or Windows CUDA/Vulkan/CPU/Ollama)
+        - Remote Control / Companion Proxy
+        - UI / Themes / Touch Gestures / Desktop Window & Ergonomics
+        - Catalogue (Plugins / Skills / MCP)
+        - Terminal / Package Manager / CLI / Daemon
+        - Startup / Install / Upgrade / Standalone Mode
     validations:
       required: true
   - type: textarea
@@ -52,12 +63,12 @@ body:
       placeholder: |
         1. Open Paragrav
         2. Go to ...
-        3. Tap ...
+        3. Tap/click ...
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Relevant Logs (Redact Secrets First)
-      description: Paste relevant lines from `agy-logs` or `logcat` (NEVER paste API keys, OAuth tokens, or cookies).
+      description: "Paste relevant lines from `agy-logs` / `logcat` (Android) or `%LOCALAPPDATA%\\Paragrav\\logs\\desktop.log` / `core.log` (Windows). NEVER paste API keys, OAuth tokens, or cookies."
       render: text

@@ -985,7 +985,7 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 		priority = n
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"id":            id,
 		"name":          name,
 		"providerId":    providerID,
@@ -997,6 +997,16 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 		"enabled":       enabled,
 		"priority":      priority,
 	}
+	if b, ok := src["managedLocalLlm"].(bool); ok {
+		out["managedLocalLlm"] = b
+	}
+	if b, ok := src["compactLocalPrompt"].(bool); ok {
+		out["compactLocalPrompt"] = b
+	}
+	if n, ok := asInt(src["maxLocalTools"]); ok && n > 0 {
+		out["maxLocalTools"] = n
+	}
+	return out
 }
 
 func findProfileJSONInSlice(arr []any, profileID string) map[string]any {

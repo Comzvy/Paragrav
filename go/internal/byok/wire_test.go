@@ -353,3 +353,172 @@ func TestAnthropicAndGenAIWireTranslation(t *testing.T) {
 		t.Fatalf("expected 1 GenAI event, got %d", len(genEvents))
 	}
 }
+
+func TestNormalizeSchemaTypesProto3AndLlamaCppStrictness(t *testing.T) {
+	// Reproduces language_server.exe v2.42.0 proto3 JSON where int64 schema keywords
+	// (such as #/properties/steps.maxItems = "12") are encoded as JSON strings,
+	// plus Gemini-specific flags, proto formats, conflicting bounds, and properties
+	// literally named after JSON Schema keywords.
+	protoSchema := map[string]any{
+		"type":             "OBJECT",
+		"nullable":         false,
+		"propertyOrdering": []any{"steps", "format", "maxItems"},
+		"minProperties":    "1",
+		"maxProperties":    "10",
+		"properties": map[string]any{
+			"steps": map[string]any{
+				"type":     "ARRAY",
+				"minItems": "1",
+				"maxItems": "12",
+				"items": map[string]any{
+					"type":      "STRING",
+					"minLength": "2",
+					"maxLength": "256",
+					"format":    "enum",
+				},
+			},
+			"badBounds": map[string]any{
+				"type":          "ARRAY",
+				"minItems":      "10",
+				"maxItems":      "3", // conflicts with minItems -> dropped
+				"minLength":     "-5",
+				"maxLength":     "not-a-number",
+				"minProperties": "5.5", // fractional -> dropped
+			},
+			"numericField": map[string]any{
+				"type":             "NUMBER",
+				"format":           "double", // proto numeric format -> dropped
+				"minimum":          "-10",
+				"maximum":          "99.5",
+				"exclusiveMinimum": "0",
+				"exclusiveMaximum": "100.25",
+				"multipleOf":       "0.5",
+			},
+			"badMultiple": map[string]any{
+				"type":       "INTEGER",
+				"format":     "int64", // dropped
+				"multipleOf": "0",     // must be > 0 -> dropped
+				"minimum":    "20",
+				"maximum":    "10", // conflicts with minimum -> dropped
+			},
+			"timestamp": map[string]any{
+				"type":   "STRING",
+				"format": "date-time", // standard JSON Schema format -> preserved
+			},
+			// Tool parameters literally named after JSON Schema keywords must NOT be dropped/mangled!
+			"nullable": map[string]any{"type": "BOOLEAN"},
+			"format":   map[string]any{"type": "STRING"},
+			"maxItems": map[string]any{"type": "INTEGER", "format": "int32"},
+			"type":     map[string]any{"type": "STRING"},
+		},
+		"$defs": map[string]any{
+			"nullable": map[string]any{
+				"type":      "STRING",
+				"maxLength": "64",
+			},
+		},
+	}
+
+	oaiReq, err := GeminiToOpenAIRequest(map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "plan"}}},
+		},
+		"tools": []any{
+			map[string]any{
+				"functionDeclarations": []any{
+					map[string]any{
+						"name":        "update_steps",
+						"description": "Updates checklist steps",
+						"parameters":  protoSchema,
+					},
+				},
+			},
+		},
+	}, "qwen3-1.7b", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest failed: %v", err)
+	}
+
+	rawBytes, err := marshalJSONNoEscape(oaiReq)
+	if err != nil {
+		t.Fatalf("marshalJSONNoEscape failed: %v", err)
+	}
+	rawJSON := string(rawBytes)
+	if !strings.Contains(rawJSON, `"maxItems":12`) || !strings.Contains(rawJSON, `"minItems":1`) {
+		t.Fatalf("expected integer maxItems/minItems in serialized tool schema, got: %s", rawJSON)
+	}
+	if strings.Contains(rawJSON, `"maxItems":"12"`) {
+		t.Fatalf("proto3 stringified maxItems leaked into serialized JSON: %s", rawJSON)
+	}
+
+	tools := oaiReq["tools"].([]any)
+	params := tools[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
+	if _, has := params["propertyOrdering"]; has {
+		t.Fatalf("propertyOrdering must be stripped")
+	}
+	if params["minProperties"] != int64(1) || params["maxProperties"] != int64(10) {
+		t.Fatalf("expected int64 minProperties=1, maxProperties=10, got %#v / %#v", params["minProperties"], params["maxProperties"])
+	}
+
+	props := params["properties"].(map[string]any)
+	steps := props["steps"].(map[string]any)
+	if steps["minItems"] != int64(1) || steps["maxItems"] != int64(12) {
+		t.Fatalf("expected steps minItems=1 maxItems=12, got %+v", steps)
+	}
+	stepItems := steps["items"].(map[string]any)
+	if stepItems["minLength"] != int64(2) || stepItems["maxLength"] != int64(256) {
+		t.Fatalf("expected stepItems minLength=2 maxLength=256, got %+v", stepItems)
+	}
+	if _, has := stepItems["format"]; has {
+		t.Fatalf("proto format 'enum' must be stripped: %+v", stepItems)
+	}
+
+	badBounds := props["badBounds"].(map[string]any)
+	if badBounds["minItems"] != int64(10) {
+		t.Fatalf("expected badBounds.minItems=10, got %+v", badBounds)
+	}
+	for _, omitted := range []string{"maxItems", "minLength", "maxLength", "minProperties"} {
+		if _, has := badBounds[omitted]; has {
+			t.Fatalf("expected invalid/conflicting bound %q omitted, got %+v", omitted, badBounds)
+		}
+	}
+
+	num := props["numericField"].(map[string]any)
+	if _, has := num["format"]; has {
+		t.Fatalf("proto format 'double' must be stripped")
+	}
+	if num["minimum"] != int64(-10) || num["maximum"] != 99.5 || num["exclusiveMinimum"] != int64(0) || num["exclusiveMaximum"] != 100.25 || num["multipleOf"] != 0.5 {
+		t.Fatalf("unexpected numeric bounds: %+v", num)
+	}
+
+	badMult := props["badMultiple"].(map[string]any)
+	if _, has := badMult["format"]; has {
+		t.Fatalf("proto format 'int64' must be stripped")
+	}
+	if _, has := badMult["multipleOf"]; has {
+		t.Fatalf("non-positive multipleOf must be stripped: %+v", badMult)
+	}
+	if _, has := badMult["maximum"]; has {
+		t.Fatalf("conflicting maximum < minimum must be stripped: %+v", badMult)
+	}
+
+	ts := props["timestamp"].(map[string]any)
+	if ts["format"] != "date-time" {
+		t.Fatalf("standard JSON Schema format 'date-time' must be preserved, got %+v", ts)
+	}
+
+	// Verify properties & $defs named after schema keywords were preserved intact
+	for _, propName := range []string{"nullable", "format", "maxItems", "type"} {
+		if _, exists := props[propName]; !exists {
+			t.Fatalf("property named %q inside properties map was erroneously stripped", propName)
+		}
+	}
+	if _, has := props["maxItems"].(map[string]any)["format"]; has {
+		t.Fatalf("proto format 'int32' inside property named 'maxItems' must still be stripped")
+	}
+	defs := params["$defs"].(map[string]any)
+	defNullable, ok := defs["nullable"].(map[string]any)
+	if !ok || defNullable["type"] != "string" || defNullable["maxLength"] != int64(64) {
+		t.Fatalf("$defs entry named 'nullable' must be preserved and normalized, got %+v", defs)
+	}
+}

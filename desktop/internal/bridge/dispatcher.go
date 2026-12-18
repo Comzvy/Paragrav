@@ -1,0 +1,2773 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"agy/pkg/byok"
+	"paragrav-desktop/internal/config"
+	"paragrav-desktop/internal/contracts"
+)
+
+const (
+	// MaxClipboardChars matches AndroidBridge.MAX_CLIPBOARD_CHARS (256,000 chars).
+	MaxClipboardChars = 256_000
+	// MaxBlobBytes matches FileDownloader.MAX_BLOB_BYTES (64 MiB).
+	MaxBlobBytes = 64 * 1024 * 1024
+
+	maxHapticPrefChars = 32
+
+	// Exact unauthorized JSON payloads matching AndroidBridge.kt & board #8.
+	UnauthorizedJSON       = `{"ok":false,"error":"Unauthorized bridge call"}`
+	UnauthorizedSwitchJSON = `{"ok":false,"switched":false,"error":"Unauthorized bridge call"}`
+	UnauthorizedConfigJSON = `{}`
+)
+
+type configReloader interface {
+	ReloadConfig() error
+}
+
+type blobSaver interface {
+	SaveBlob(base64Data, filename, mimeType string) (string, error)
+}
+
+type trayMinimizeSetter interface {
+	SetMinimizeToTray(enabled bool)
+}
+
+// NotificationSender is an optional native notification backend with
+// (title, body, tag, silent) parameter order. When nil, Dispatcher delegates
+// directly to Options.Host.ShowNotification(tag, title, body, silent).
+type NotificationSender interface {
+	ShowNotification(title, body, tag string, silent bool) error
+}
+
+type methodHandler func(ctx context.Context, args []json.RawMessage) contracts.BridgeResult
+
+type methodSpec struct {
+	name             string
+	requiresToken    bool
+	returnKind       string // "void" | "bool" | "string" | "json"
+	unauthorizedVal  any
+	handler          methodHandler
+}
+
+// Options wires the Paragrav Desktop subsystems into the BridgeDispatcher.
+type Options struct {
+	Paths          *config.Paths
+	Prefs          *config.PrefsStore
+	Tokens         *config.SessionTokens
+	Ports          config.PortPlan
+	Events         contracts.EventPublisher
+	Host           contracts.Win32Host
+	Window         contracts.WindowController
+	Notifications  NotificationSender
+	Core           contracts.CoreSupervisor
+	Gateway        contracts.GatewayService
+	LocalAI        contracts.LocalAIService
+	Catalogue      contracts.CatalogueService
+	RemoteHost     contracts.RemoteHostService
+	GoogleVault    *GoogleAccountVault
+	OnUIReady      func()
+	OnUIError      func(msg string)
+	OnOpenBrowser  func() bool
+	OnNotification func(tag, title, body, cascadeID string, silent bool)
+}
+
+// Dispatcher implements contracts.BridgeDispatcher for all window.Android
+// methods (86 baseline + getAiSlotMap/saveAiSlotMap) plus the 15 Windows
+// desktop shell, preference, notification & remote host methods (103 total).
+type Dispatcher struct {
+	paths          *config.Paths
+	prefs          *config.PrefsStore
+	tokens         *config.SessionTokens
+	ports          config.PortPlan
+	events         contracts.EventPublisher
+	host           contracts.Win32Host
+	window         contracts.WindowController
+	notifications  NotificationSender
+	core           contracts.CoreSupervisor
+	gateway        contracts.GatewayService
+	localAI        contracts.LocalAIService
+	catalogue      contracts.CatalogueService
+	remoteHost     contracts.RemoteHostService
+	googleVault    *GoogleAccountVault
+	onUIReady      func()
+	onUIError      func(msg string)
+	onOpenBrowser  func() bool
+	onNotification func(tag, title, body, cascadeID string, silent bool)
+
+	// Fallback BYOK health tracker & lock when GatewayService is nil (e.g. unit tests).
+	byokMu         sync.Mutex
+	byokHealth     *byok.AiProfileHealth
+	cloudCodeEpoch atomic.Int64
+	coreConfigMu   sync.Mutex
+
+	// In-memory mirrored preferences & notification tracking.
+	stateMu               sync.RWMutex
+	themeMode             string
+	keepScreenOn          bool
+	desktopMode           bool
+	touchHapticsEnabled   bool
+	zoomFactor            float64
+	minimizeToTray        bool
+	sidebarWidth          int
+	rightPanelWidth       int
+	workspaceRoot         string
+	terminalContextActive atomic.Bool
+
+	notifMu          sync.Mutex
+	notifSeq         atomic.Int64
+	cascadeNotifTags map[string]map[string]bool
+	tagToCascade     map[string]string
+
+	methods map[string]methodSpec
+	bgWG    sync.WaitGroup
+}
+
+var _ contracts.BridgeDispatcher = (*Dispatcher)(nil)
+
+// NewDispatcher constructs a BridgeDispatcher with all 103 registered bridge
+// methods (88 Android + 15 Windows desktop shell/pref/notification/remote-host methods).
+func NewDispatcher(opts Options) *Dispatcher {
+	vault := opts.GoogleVault
+	if vault == nil && opts.Paths != nil {
+		vault = NewGoogleAccountVault(opts.Paths)
+	}
+	initPrefs := config.DefaultDesktopPrefs()
+	if opts.Prefs != nil {
+		initPrefs = opts.Prefs.Get()
+	}
+	winCtrl := opts.Window
+	if winCtrl == nil && opts.Host != nil {
+		if wc, ok := opts.Host.(contracts.WindowController); ok {
+			winCtrl = wc
+		}
+	}
+
+	d := &Dispatcher{
+		paths:               opts.Paths,
+		prefs:               opts.Prefs,
+		tokens:              opts.Tokens,
+		ports:               opts.Ports,
+		events:              opts.Events,
+		host:                opts.Host,
+		window:              winCtrl,
+		notifications:       opts.Notifications,
+		core:                opts.Core,
+		gateway:             opts.Gateway,
+		localAI:             opts.LocalAI,
+		catalogue:           opts.Catalogue,
+		remoteHost:          opts.RemoteHost,
+		googleVault:         vault,
+		onUIReady:           opts.OnUIReady,
+		onUIError:           opts.OnUIError,
+		onOpenBrowser:       opts.OnOpenBrowser,
+		onNotification:      opts.OnNotification,
+		byokHealth:          byok.NewAiProfileHealth(),
+		themeMode:           config.NormalizeThemeMode(initPrefs.Theme),
+		keepScreenOn:        initPrefs.KeepScreenOn,
+		desktopMode:         initPrefs.DesktopMode,
+		touchHapticsEnabled: false, // desktop default
+		zoomFactor:          config.ClampZoomFactor(initPrefs.ZoomFactor),
+		minimizeToTray:      initPrefs.MinimizeToTray,
+		sidebarWidth:        config.ClampSidebarWidth(initPrefs.SidebarWidth),
+		rightPanelWidth:     config.ClampRightPanelWidth(initPrefs.RightPanelWidth),
+		workspaceRoot:       initPrefs.WorkspaceRoot,
+		cascadeNotifTags:    make(map[string]map[string]bool),
+		tagToCascade:        make(map[string]string),
+		methods:             make(map[string]methodSpec, 103),
+	}
+	d.registerAllMethods()
+	return d
+}
+
+// WaitBackground waits for any async bridge goroutines to complete (useful in tests/shutdown).
+func (d *Dispatcher) WaitBackground() {
+	d.bgWG.Wait()
+}
+
+// GoogleVault returns the dispatcher's isolated GoogleAccountVault.
+func (d *Dispatcher) GoogleVault() *GoogleAccountVault {
+	return d.googleVault
+}
+
+// ObserveCoreLogLine forwards core stdout/stderr lines to the Google account vault
+// so completed OAuth logins are vaulted immediately.
+func (d *Dispatcher) ObserveCoreLogLine(line string) {
+	if d.googleVault != nil {
+		d.googleVault.ObserveCoreLogLine(line)
+	}
+}
+
+// RegisteredMethods returns a sorted list of all registered window.Android method names.
+func (d *Dispatcher) RegisteredMethods() []string {
+	names := make([]string, 0, len(d.methods))
+	for name := range d.methods {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// IsTouchHapticsEnabled returns the synced touch haptics preference state.
+func (d *Dispatcher) IsTouchHapticsEnabled() bool {
+	d.stateMu.RLock()
+	v := d.touchHapticsEnabled
+	d.stateMu.RUnlock()
+	return v
+}
+
+// IsTerminalContextActive returns the current terminal selection context flag.
+func (d *Dispatcher) IsTerminalContextActive() bool {
+	return d.terminalContextActive.Load()
+}
+
+// BridgeToken returns the per-session constant-time bridge token.
+func (d *Dispatcher) BridgeToken() string {
+	if d.tokens == nil {
+		return ""
+	}
+	return d.tokens.BridgeToken
+}
+
+// GetThemeMode returns the persisted theme preference ("system", "dark", or "light").
+func (d *Dispatcher) GetThemeMode() string {
+	if d.prefs != nil {
+		return config.NormalizeThemeMode(d.prefs.Get().Theme)
+	}
+	d.stateMu.RLock()
+	m := d.themeMode
+	d.stateMu.RUnlock()
+	return config.NormalizeThemeMode(m)
+}
+
+// GetSystemTheme returns the live OS theme as "dark" or "light".
+func (d *Dispatcher) GetSystemTheme() string {
+	if d.host != nil {
+		raw := strings.ToLower(strings.TrimSpace(d.host.GetSystemTheme()))
+		if raw == config.ThemeModeLight || raw == config.ThemeModeDark {
+			return raw
+		}
+	}
+	return config.ThemeModeDark
+}
+
+// GetResolvedTheme returns the effective theme ("dark" or "light"), resolving "system".
+func (d *Dispatcher) GetResolvedTheme() string {
+	mode := d.GetThemeMode()
+	if mode == config.ThemeModeLight || mode == config.ThemeModeDark {
+		return mode
+	}
+	return d.GetSystemTheme()
+}
+
+// IsKeepScreenOn returns the persisted keep-screen-on preference.
+func (d *Dispatcher) IsKeepScreenOn() bool {
+	if d.prefs != nil {
+		return d.prefs.Get().KeepScreenOn
+	}
+	d.stateMu.RLock()
+	v := d.keepScreenOn
+	d.stateMu.RUnlock()
+	return v
+}
+
+// IsDesktopMode returns whether desktop viewport mode is enabled (true on Windows Desktop).
+func (d *Dispatcher) IsDesktopMode() bool {
+	if d.prefs != nil {
+		return d.prefs.Get().DesktopMode
+	}
+	d.stateMu.RLock()
+	v := d.desktopMode
+	d.stateMu.RUnlock()
+	return v
+}
+
+// NotifySystemThemeChanged updates the native window titlebar when in "system"
+// theme mode and emits __agOnSystemThemeChanged() to the frontend.
+func (d *Dispatcher) NotifySystemThemeChanged() {
+	if d.host != nil {
+		d.host.SetTitleBarTheme(d.GetResolvedTheme() == config.ThemeModeDark)
+	}
+	d.publishEvent(CallbackSystemThemeChanged)
+}
+
+// GetEngineConfigJSON serializes window.__APP_CONFIG__ with real Windows paths
+// and front-door workbench endpoints (avoiding /storage/emulated/0 defaults).
+func (d *Dispatcher) GetEngineConfigJSON(workbenchBaseURL string, workbenchPort int) string {
+	csrf := ""
+	if d.tokens != nil {
+		csrf = d.tokens.CSRFToken
+	}
+	homeDir := ""
+	filesDir := ""
+	appDataDir := ""
+	tmpDir := ""
+	runtimeDir := ""
+	workspaceRoot := ""
+	if d.paths != nil {
+		homeDir = d.paths.HomeDir
+		filesDir = d.paths.HomeDir
+		appDataDir = d.paths.AppDataDir
+		tmpDir = d.paths.TmpDir
+		runtimeDir = d.paths.CoreDir
+		workspaceRoot = d.paths.WorkspaceDir
+	}
+	if d.prefs != nil {
+		if custom := strings.TrimSpace(d.prefs.Get().WorkspaceRoot); custom != "" {
+			workspaceRoot = custom
+		}
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(workbenchBaseURL), "/")
+	if baseURL == "" && workbenchPort > 0 {
+		baseURL = fmt.Sprintf("http://127.0.0.1:%d", workbenchPort)
+	}
+
+	cfg := map[string]any{
+		"productName":      config.AppName,
+		"csrfToken":        csrf,
+		"appVersion":       config.AppVersionName,
+		"appVersionCode":   config.AppVersionCode,
+		"coreVersion":      config.CoreVersion,
+		"releaseChannel":   "stable",
+		"devMode":          false,
+		"enginePort":       workbenchPort,
+		"engineBaseUrl":    baseURL,
+		"filesDir":         filesDir,
+		"runtimeDir":       runtimeDir,
+		"home":             homeDir,
+		"tmpDir":           tmpDir,
+		"appDataDir":       appDataDir,
+		"workspaceRoot":    workspaceRoot,
+		"shizukuAvailable": false,
+		"theme":            d.GetResolvedTheme(),
+		"desktopPlatform":  runtime.GOOS,
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// GetEndpointsJSON serializes window.__AG_ENDPOINTS__ pointing at the HTTP front-door.
+func (d *Dispatcher) GetEndpointsJSON(workbenchBaseURL string, workbenchPort int) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(workbenchBaseURL), "/")
+	if baseURL == "" && workbenchPort > 0 {
+		baseURL = fmt.Sprintf("http://127.0.0.1:%d", workbenchPort)
+	}
+	b, err := json.Marshal(map[string]any{
+		"core":       baseURL,
+		"core_http":  baseURL,
+		"enginePort": workbenchPort,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// Dispatch invokes a registered window.Android method with strict constant-time
+// token verification and exact Android return/unauthorized shapes.
+func (d *Dispatcher) Dispatch(
+	ctx context.Context,
+	method string,
+	args []json.RawMessage,
+	headerToken string,
+) contracts.BridgeResult {
+	spec, ok := d.methods[method]
+	if !ok {
+		return contracts.BridgeResult{
+			OK:         false,
+			StatusCode: http.StatusNotFound,
+			ReturnKind: "void",
+			Error:      "unknown bridge method: " + method,
+		}
+	}
+	if spec.requiresToken && !d.verifyToken(args, headerToken) {
+		return contracts.BridgeResult{
+			OK:         false,
+			StatusCode: http.StatusUnauthorized,
+			ReturnKind: spec.returnKind,
+			Value:      spec.unauthorizedVal,
+			Error:      "Unauthorized bridge call",
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return spec.handler(ctx, args)
+}
+
+func (d *Dispatcher) verifyToken(args []json.RawMessage, headerToken string) bool {
+	expected := d.BridgeToken()
+	if expected == "" {
+		return false
+	}
+	if headerToken != "" && !config.ConstantTimeEqual(expected, headerToken) {
+		return false
+	}
+	if len(args) > 0 {
+		argTok, ok := decodeStringArg(args, 0)
+		if !ok || !config.ConstantTimeEqual(expected, argTok) {
+			return false
+		}
+		return true
+	}
+	return config.ConstantTimeEqual(expected, headerToken)
+}
+
+func (d *Dispatcher) register(name string, requiresToken bool, returnKind string, unauthorizedVal any, handler methodHandler) {
+	d.methods[name] = methodSpec{
+		name:            name,
+		requiresToken:   requiresToken,
+		returnKind:      returnKind,
+		unauthorizedVal: unauthorizedVal,
+		handler:         handler,
+	}
+}
+
+func (d *Dispatcher) registerAllMethods() {
+	// -------------------------------------------------------------------------
+	// 1. UI / Files / Navigation (7 methods)
+	// -------------------------------------------------------------------------
+	d.register("onUiReady", true, "void", nil, d.handleOnUIReady)
+	d.register("onUiError", true, "void", nil, d.handleOnUIError)
+	d.register("openDirectoryPicker", true, "void", nil, d.handleOpenDirectoryPicker)
+	d.register("openAgentBrowser", true, "bool", false, d.handleOpenAgentBrowser)
+	d.register("openLocalFile", true, "bool", false, d.handleOpenLocalFile)
+	d.register("isDesktopMode", false, "bool", false, d.handleIsDesktopMode)
+	d.register("setDesktopMode", true, "void", nil, d.handleSetDesktopMode)
+
+	// -------------------------------------------------------------------------
+	// 2. Theme (5 methods)
+	// -------------------------------------------------------------------------
+	d.register("getTheme", false, "string", "", d.handleGetTheme)
+	d.register("getSystemTheme", false, "string", "", d.handleGetSystemTheme)
+	d.register("setTheme", true, "bool", false, d.handleSetTheme)
+	d.register("setThemeByUser", true, "bool", false, d.handleSetThemeByUser)
+	d.register("onVisualThemeChanged", true, "void", nil, d.handleOnVisualThemeChanged)
+
+	// -------------------------------------------------------------------------
+	// 3. AI / BYOK & Engine Ready (12 methods)
+	// -------------------------------------------------------------------------
+	d.register("isHybridAiMode", true, "bool", false, d.handleIsHybridAIMode)
+	d.register("enterLocalByokMode", true, "bool", false, d.handleEnterLocalByokMode)
+	d.register("getAiConfig", true, "json", UnauthorizedConfigJSON, d.handleGetAIConfig)
+	d.register("saveAiConfig", true, "bool", false, d.handleSaveAIConfig)
+	d.register("getAiSlotMap", true, "json", UnauthorizedConfigJSON, d.handleGetAISlotMap)
+	d.register("saveAiSlotMap", true, "bool", false, d.handleSaveAISlotMap)
+	d.register("fetchAiModels", true, "json", UnauthorizedJSON, d.handleFetchAIModels)
+	d.register("testAiProfile", true, "json", UnauthorizedJSON, d.handleTestAIProfile)
+	d.register("testAiProfileAsync", true, "void", nil, d.handleTestAIProfileAsync)
+	d.register("getAiProfileHealth", true, "json", UnauthorizedJSON, d.handleGetAIProfileHealth)
+	d.register("resetAiProfileHealth", true, "bool", false, d.handleResetAIProfileHealth)
+	d.register("checkEngineReady", true, "bool", false, d.handleCheckEngineReady)
+
+	// -------------------------------------------------------------------------
+	// 4. Local AI / Hugging Face / LiteRT-LM (16 methods)
+	// -------------------------------------------------------------------------
+	d.register("getLocalLlmState", true, "json", UnauthorizedJSON, d.handleGetLocalLLMState)
+	d.register("installLocalLlmRuntime", true, "void", nil, d.handleInstallLocalLLMRuntime)
+	d.register("installLiteRtRuntime", true, "void", nil, d.handleInstallLiteRTRuntime)
+	d.register("searchHuggingFaceModels", true, "void", nil, d.handleSearchHuggingFaceModels)
+	d.register("searchHuggingFaceModelsWithFormat", true, "void", nil, d.handleSearchHuggingFaceModelsWithFormat)
+	d.register("openLocalModelFilePicker", true, "bool", false, d.handleOpenLocalModelFilePicker)
+	d.register("scanExternalLocalModels", true, "void", nil, d.handleScanExternalLocalModels)
+	d.register("importLocalModelPath", true, "json", UnauthorizedJSON, d.handleImportLocalModelPath)
+	d.register("listHuggingFaceRepoFiles", true, "void", nil, d.handleListHuggingFaceRepoFiles)
+	d.register("downloadLocalLlmModel", true, "void", nil, d.handleDownloadLocalLLMModel)
+	d.register("cancelLocalLlmDownload", true, "bool", false, d.handleCancelLocalLLMDownload)
+	d.register("deleteLocalLlmModel", true, "json", UnauthorizedJSON, d.handleDeleteLocalLLMModel)
+	d.register("startLocalLlmServer", true, "json", UnauthorizedJSON, d.handleStartLocalLLMServer)
+	d.register("startLocalLlmServerWithOptions", true, "json", UnauthorizedJSON, d.handleStartLocalLLMServerWithOptions)
+	d.register("stopLocalLlmServer", true, "json", UnauthorizedJSON, d.handleStopLocalLLMServer)
+	d.register("saveLocalLlmSettings", true, "json", UnauthorizedJSON, d.handleSaveLocalLLMSettings)
+
+	// -------------------------------------------------------------------------
+	// 5. Google Accounts OAuth (13 methods)
+	// -------------------------------------------------------------------------
+	d.register("getGoogleAccounts", true, "json", UnauthorizedJSON, d.handleGetGoogleAccounts)
+	d.register("beginAddGoogleAccount", true, "json", UnauthorizedJSON, d.handleBeginAddGoogleAccount)
+	d.register("resumeOrAddGoogleAccount", true, "json", UnauthorizedSwitchJSON, d.handleResumeOrAddGoogleAccount)
+	d.register("cancelAddGoogleAccount", true, "json", UnauthorizedJSON, d.handleCancelAddGoogleAccount)
+	d.register("switchGoogleAccount", true, "json", UnauthorizedSwitchJSON, d.handleSwitchGoogleAccount)
+	d.register("removeGoogleAccount", true, "json", UnauthorizedJSON, d.handleRemoveGoogleAccount)
+	d.register("setGoogleAccountEnabled", true, "json", UnauthorizedJSON, d.handleSetGoogleAccountEnabled)
+	d.register("moveGoogleAccountPriority", true, "json", UnauthorizedJSON, d.handleMoveGoogleAccountPriority)
+	d.register("resetGoogleAccountCooldown", true, "json", UnauthorizedJSON, d.handleResetGoogleAccountCooldown)
+	d.register("saveGoogleAccountSettings", true, "json", UnauthorizedJSON, d.handleSaveGoogleAccountSettings)
+	d.register("reportGoogleQuotaExhausted", true, "json", UnauthorizedSwitchJSON, d.handleReportGoogleQuotaExhausted)
+	d.register("syncGoogleAccountMetadata", true, "void", nil, d.handleSyncGoogleAccountMetadata)
+	d.register("syncGoogleAccountQuotaDetails", true, "void", nil, d.handleSyncGoogleAccountQuotaDetails)
+
+	// -------------------------------------------------------------------------
+	// 6. Voice (7 methods)
+	// -------------------------------------------------------------------------
+	d.register("isVoiceRecognitionAvailable", false, "bool", false, d.handleIsVoiceRecognitionAvailable)
+	d.register("startVoiceRecognition", true, "bool", false, d.handleStartVoiceRecognition)
+	d.register("stopVoiceRecognition", true, "void", nil, d.handleStopVoiceRecognition)
+	d.register("cancelVoiceRecognition", true, "void", nil, d.handleCancelVoiceRecognition)
+	d.register("transcribeAudio", true, "json", UnauthorizedJSON, d.handleTranscribeAudio)
+	d.register("speakText", true, "void", nil, d.handleSpeakText)
+	d.register("stopSpeaking", true, "void", nil, d.handleStopSpeaking)
+
+	// -------------------------------------------------------------------------
+	// 7. Catalogue & Local Plugins (6 methods)
+	// -------------------------------------------------------------------------
+	d.register("listInstalledCatalogue", true, "json", UnauthorizedJSON, d.handleListInstalledCatalogue)
+	d.register("installCatalogueItem", true, "json", UnauthorizedJSON, d.handleInstallCatalogueItem)
+	d.register("uninstallCatalogueItem", true, "json", UnauthorizedJSON, d.handleUninstallCatalogueItem)
+	d.register("restartCoreForCatalogue", true, "bool", false, d.handleRestartCoreForCatalogue)
+	d.register("installLocalPlugin", true, "json", UnauthorizedJSON, d.handleInstallLocalPlugin)
+	d.register("removeLocalPlugin", true, "json", UnauthorizedJSON, d.handleRemoveLocalPlugin)
+
+	// -------------------------------------------------------------------------
+	// 8. Remote Desktop (9 methods)
+	// -------------------------------------------------------------------------
+	d.register("getRemoteConfig", true, "json", UnauthorizedJSON, d.handleGetRemoteConfig)
+	d.register("saveRemoteDesktop", true, "json", UnauthorizedJSON, d.handleSaveRemoteDesktop)
+	d.register("deleteRemoteDesktop", true, "json", UnauthorizedJSON, d.handleDeleteRemoteDesktop)
+	d.register("setRemotePreferences", true, "json", UnauthorizedJSON, d.handleSetRemotePreferences)
+	d.register("connectRemoteDesktop", true, "bool", false, d.handleConnectRemoteDesktop)
+	d.register("getRemoteWorkspaceState", true, "json", UnauthorizedJSON, d.handleGetRemoteWorkspaceState)
+	d.register("fetchRemoteInstancesAsync", true, "void", nil, d.handleFetchRemoteInstancesAsync)
+	d.register("switchToLocalWorkspace", true, "void", nil, d.handleSwitchToLocalWorkspace)
+	d.register("disconnectRemoteDesktop", true, "void", nil, d.handleDisconnectRemoteDesktop)
+
+	// -------------------------------------------------------------------------
+	// 9. Haptics / Clipboard / Terminal / Notifications / Download (13 methods)
+	// -------------------------------------------------------------------------
+	d.register("performHapticFeedback", true, "void", nil, d.handlePerformHapticFeedback)
+	d.register("performTouchHaptic", false, "void", nil, d.handlePerformTouchHaptic)
+	d.register("showToast", true, "void", nil, d.handleShowToast)
+	d.register("copyToClipboard", true, "bool", false, d.handleCopyToClipboard)
+	d.register("readClipboard", true, "string", "", d.handleReadClipboard)
+	d.register("setTerminalContextActive", true, "void", nil, d.handleSetTerminalContextActive)
+	d.register("hasNotificationPermission", true, "bool", false, d.handleHasNotificationPermission)
+	d.register("requestNotificationPermission", true, "bool", false, d.handleRequestNotificationPermission)
+	d.register("showAgentNotification", true, "bool", false, d.handleShowAgentNotification)
+	d.register("cancelAgentNotification", true, "void", nil, d.handleCancelAgentNotification)
+	d.register("cancelAgentNotificationsForConversation", true, "void", nil, d.handleCancelAgentNotificationsForConversation)
+	d.register("isAppInForeground", true, "bool", false, d.handleIsAppInForeground)
+	d.register("saveBlob", true, "void", nil, d.handleSaveBlob)
+
+	// -------------------------------------------------------------------------
+	// 10. Windows Desktop Chrome, Zoom, Fullscreen, UI Prefs, Notifications & Remote Host (15 methods)
+	// -------------------------------------------------------------------------
+	d.register("desktopStartDrag", true, "void", nil, d.handleDesktopStartDrag)
+	d.register("desktopMinimize", true, "void", nil, d.handleDesktopMinimize)
+	d.register("desktopToggleMaximize", true, "bool", false, d.handleDesktopToggleMaximize)
+	d.register("desktopClose", true, "void", nil, d.handleDesktopClose)
+	d.register("desktopToggleFullscreen", true, "bool", false, d.handleDesktopToggleFullscreen)
+	d.register("desktopSetZoom", true, "json", UnauthorizedJSON, d.handleDesktopSetZoom)
+	d.register("desktopGetWindowState", true, "json", UnauthorizedJSON, d.handleDesktopGetWindowState)
+	d.register("desktopOpenDevTools", true, "bool", false, d.handleDesktopOpenDevTools)
+	d.register("desktopRestartCore", true, "bool", false, d.handleDesktopRestartCore)
+	d.register("desktopSetPref", true, "bool", false, d.handleDesktopSetPref)
+	d.register("desktopGetPrefs", true, "json", UnauthorizedJSON, d.handleDesktopGetPrefs)
+	d.register("desktopGetRemoteHostState", true, "json", UnauthorizedJSON, d.handleDesktopGetRemoteHostState)
+	d.register("desktopSetRemoteHostEnabled", true, "json", UnauthorizedJSON, d.handleDesktopSetRemoteHostEnabled)
+	d.register("desktopRotateRemoteHostToken", true, "json", UnauthorizedJSON, d.handleDesktopRotateRemoteHostToken)
+	d.register("desktopShowNotification", true, "bool", false, d.handleDesktopShowNotification)
+}
+
+// ---------------------------------------------------------------------------
+// 1. UI / Files / Navigation Handlers
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleOnUIReady(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.onUIReady != nil {
+		d.onUIReady()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleOnUIError(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	msg, _ := decodeStringArg(args, 1)
+	if d.onUIError != nil {
+		d.onUIError(msg)
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleOpenDirectoryPicker(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	d.runAsync(func() {
+		if d.host == nil {
+			d.publishEvent(CallbackDirectoryPicked, nil)
+			return
+		}
+		initialDir := ""
+		if d.prefs != nil {
+			initialDir = strings.TrimSpace(d.prefs.Get().WorkspaceRoot)
+		}
+		if initialDir == "" && d.paths != nil {
+			initialDir = d.paths.WorkspaceDir
+		}
+		picked, err := d.host.PickDirectory("Select Workspace Directory", initialDir)
+		if err != nil || strings.TrimSpace(picked) == "" {
+			d.publishEvent(CallbackDirectoryPicked, nil)
+			return
+		}
+		d.publishEvent(CallbackDirectoryPicked, picked)
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) handleOpenAgentBrowser(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.onOpenBrowser != nil {
+		return okBool(d.onOpenBrowser())
+	}
+	return okBool(false)
+}
+
+func (d *Dispatcher) handleOpenLocalFile(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	raw, _ := decodeStringArg(args, 1)
+	if d.host == nil {
+		return okBool(false)
+	}
+	cleanPath, ok := normalizeLocalFilePath(raw)
+	if !ok {
+		return okBool(false)
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil || info.IsDir() {
+		return okBool(false)
+	}
+	if d.isSensitiveInternalPath(cleanPath) {
+		return okBool(false)
+	}
+	if err := d.host.OpenLocalFile(cleanPath); err != nil {
+		return okBool(false)
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleIsDesktopMode(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okBool(d.IsDesktopMode())
+}
+
+func (d *Dispatcher) handleSetDesktopMode(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	enabled := decodeBoolArg(args, 1, true)
+	d.stateMu.Lock()
+	d.desktopMode = enabled
+	d.stateMu.Unlock()
+	if d.prefs != nil {
+		_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+			p.DesktopMode = enabled
+		})
+	}
+	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Theme Handlers
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetTheme(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okString(d.GetResolvedTheme())
+}
+
+func (d *Dispatcher) handleGetSystemTheme(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okString(d.GetSystemTheme())
+}
+
+func (d *Dispatcher) applyExplicitTheme(rawMode string) bool {
+	var normalized string
+	switch strings.ToLower(strings.TrimSpace(rawMode)) {
+	case config.ThemeModeLight:
+		normalized = config.ThemeModeLight
+	case config.ThemeModeDark:
+		normalized = config.ThemeModeDark
+	case config.ThemeModeSystem, "default":
+		normalized = config.ThemeModeSystem
+	default:
+		return false
+	}
+	d.stateMu.Lock()
+	d.themeMode = normalized
+	d.stateMu.Unlock()
+	if d.prefs != nil {
+		_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+			p.Theme = normalized
+		})
+	}
+	d.syncThemeToCoreConfig(normalized)
+	if d.host != nil {
+		d.host.SetTitleBarTheme(d.GetResolvedTheme() == config.ThemeModeDark)
+	}
+	return true
+}
+
+func (d *Dispatcher) syncThemeToCoreConfig(normalizedMode string) {
+	if d.paths == nil || strings.TrimSpace(d.paths.GeminiConfigDir) == "" {
+		return
+	}
+	var coreEnum string
+	switch normalizedMode {
+	case config.ThemeModeDark:
+		coreEnum = "THEME_MODE_DARK"
+	case config.ThemeModeLight:
+		coreEnum = "THEME_MODE_LIGHT"
+	default:
+		coreEnum = "THEME_MODE_INHERIT"
+	}
+
+	d.coreConfigMu.Lock()
+	defer d.coreConfigMu.Unlock()
+
+	configFile := filepath.Join(d.paths.GeminiConfigDir, "config.json")
+	root := make(map[string]any)
+	if raw, err := os.ReadFile(configFile); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+			root = parsed
+		}
+	}
+	userSettings, ok := root["userSettings"].(map[string]any)
+	if !ok || userSettings == nil {
+		userSettings = make(map[string]any)
+		root["userSettings"] = userSettings
+	}
+	if prev, _ := userSettings["themeMode"].(string); prev == coreEnum {
+		return
+	}
+	userSettings["themeMode"] = coreEnum
+	encoded, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return
+	}
+	encoded = append(encoded, '\n')
+	_ = config.WriteTextFileAtomic(configFile, encoded)
+}
+
+func (d *Dispatcher) handleSetTheme(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	mode, _ := decodeStringArg(args, 1)
+	return okBool(d.applyExplicitTheme(mode))
+}
+
+func (d *Dispatcher) handleSetThemeByUser(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	mode, _ := decodeStringArg(args, 1)
+	return okBool(d.applyExplicitTheme(mode))
+}
+
+func (d *Dispatcher) handleOnVisualThemeChanged(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	visual, _ := decodeStringArg(args, 1)
+	low := strings.ToLower(strings.TrimSpace(visual))
+	if low != config.ThemeModeDark && low != config.ThemeModeLight {
+		return okVoid()
+	}
+	dark := low == config.ThemeModeDark
+	sysDark := d.GetSystemTheme() == config.ThemeModeDark
+	reconciled := config.ThemeModeLight
+	if dark == sysDark {
+		reconciled = config.ThemeModeSystem
+	} else if dark {
+		reconciled = config.ThemeModeDark
+	}
+	if reconciled != d.GetThemeMode() {
+		d.stateMu.Lock()
+		d.themeMode = reconciled
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.Theme = reconciled
+			})
+		}
+	}
+	if d.host != nil {
+		d.host.SetTitleBarTheme(dark)
+	}
+	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 3. AI / BYOK & Engine Ready Handlers
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleIsHybridAIMode(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okBool(false)
+	}
+	return okBool(d.googleVault.HasDiskToken())
+}
+
+func (d *Dispatcher) handleEnterLocalByokMode(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okBool(false)
+	}
+	ok := d.googleVault.EnterLocalByokMode()
+	if ok {
+		d.restartCoreAndReloadAsync()
+	}
+	return okBool(ok)
+}
+
+func (d *Dispatcher) currentAIConfig() map[string]any {
+	if d.gateway != nil {
+		if cfg := d.gateway.GetAIConfig(); cfg != nil {
+			return cfg
+		}
+	}
+	return d.loadFallbackBYOKConfig()
+}
+
+func (d *Dispatcher) isBYOKEnabled() bool {
+	cfg := d.currentAIConfig()
+	enabled, _ := cfg["enabled"].(bool)
+	return enabled
+}
+
+func shouldUseLocalCloudCodeProxy(cfg map[string]any) bool {
+	if cfg == nil {
+		return false
+	}
+	enabled, _ := cfg["enabled"].(bool)
+	if !enabled {
+		return false
+	}
+	return len(byok.FilterUsableSpecs(byok.ExtractSpecs(cfg))) > 0
+}
+
+func (d *Dispatcher) resolveGatewayPort() int {
+	if d.gateway != nil && d.gateway.Port() > 0 {
+		return d.gateway.Port()
+	}
+	if d.ports.GatewayPort > 0 {
+		return d.ports.GatewayPort
+	}
+	return config.DefaultGatewayPort
+}
+
+// invalidateCoreCloudCodeCache mirrors CloudCodeHybridProxy.invalidateCoreCaches:
+// posts SetCloudCodeURL to language_server's local HTTP ConnectRPC port so it
+// flushes CodeAssistClient caches and switches Direct <-> Local /cloudcode Proxy
+// routing in-place without restarting the core process.
+func (d *Dispatcher) invalidateCoreCloudCodeCache(wantProxy bool) bool {
+	if d.core == nil || !d.core.IsReady() {
+		return false
+	}
+	httpPort := d.core.HTTPPort()
+	csrf := ""
+	if d.tokens != nil {
+		csrf = strings.TrimSpace(d.tokens.CSRFToken)
+	}
+	if httpPort <= 0 || csrf == "" {
+		return false
+	}
+	var targetURL string
+	if wantProxy {
+		gwPort := d.resolveGatewayPort()
+		if gwPort <= 0 {
+			return false
+		}
+		epoch := d.cloudCodeEpoch.Add(1)
+		targetURL = fmt.Sprintf("http://127.0.0.1:%d/cloudcode/s%d", gwPort, epoch)
+	} else {
+		if len(byok.DefaultCloudCodeHosts) == 0 {
+			return false
+		}
+		targetURL = byok.DefaultCloudCodeHosts[0]
+	}
+	body, err := json.Marshal(map[string]string{"url": targetURL})
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/SetCloudCodeURL", httpPort)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("X-Codeium-Csrf-Token", csrf)
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func (d *Dispatcher) loadFallbackBYOKConfig() map[string]any {
+	d.byokMu.Lock()
+	defer d.byokMu.Unlock()
+	if d.paths != nil && d.paths.BYOKConfigFile != "" {
+		if st, err := byok.LoadStoredState(d.paths.BYOKConfigFile); err == nil && st != nil && st.Config != nil {
+			return st.Config
+		}
+	}
+	return byok.BuildDefaultConfig()
+}
+
+func (d *Dispatcher) handleGetAIConfig(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.gateway != nil {
+		raw := strings.TrimSpace(d.gateway.GetAIConfigJSON())
+		if raw != "" {
+			return okJSON(raw)
+		}
+	}
+	cfg := d.loadFallbackBYOKConfig()
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return okJSON("{}")
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleSaveAIConfig(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	rawJSON, _ := decodeStringArg(args, 1)
+	if strings.TrimSpace(rawJSON) == "" {
+		return okBool(false)
+	}
+
+	prevCfg := d.currentAIConfig()
+	prevEnabled, _ := prevCfg["enabled"].(bool)
+	prevShouldProxy := shouldUseLocalCloudCodeProxy(prevCfg)
+	saved := false
+	if d.gateway != nil {
+		ok, err := d.gateway.SaveAIConfigJSON(rawJSON)
+		if err != nil || !ok {
+			return okBool(false)
+		}
+		saved = true
+		if reloader, ok := d.gateway.(configReloader); ok {
+			_ = reloader.ReloadConfig()
+		}
+	} else {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil || parsed == nil {
+			return okBool(false)
+		}
+		normalized := byok.MigrateAndNormalizeConfig(parsed)
+		if d.paths != nil && d.paths.BYOKConfigFile != "" {
+			d.byokMu.Lock()
+			var existingSlots map[string]int
+			if st, err := byok.LoadStoredState(d.paths.BYOKConfigFile); err == nil && st != nil {
+				existingSlots = st.SlotMap
+			}
+			_, err := byok.SaveStoredState(d.paths.BYOKConfigFile, normalized, existingSlots)
+			d.byokMu.Unlock()
+			if err != nil {
+				return okBool(false)
+			}
+		}
+		saved = true
+	}
+
+	if saved {
+		if d.googleVault != nil && !d.googleVault.HasDiskToken() && d.googleVault.IsPendingAddAccount() {
+			d.googleVault.ClearPendingAddAccount()
+		}
+		newCfg := d.currentAIConfig()
+		newEnabled, _ := newCfg["enabled"].(bool)
+		newShouldProxy := shouldUseLocalCloudCodeProxy(newCfg)
+		hasGoogleToken := d.googleVault != nil && d.googleVault.HasDiskToken()
+
+		if !hasGoogleToken {
+			// Pure BYOK mode: restart core and reload workbench so updated models/keys take effect.
+			d.restartCoreAndReloadAsync()
+		} else if newShouldProxy || prevShouldProxy || prevEnabled != newEnabled {
+			// Hybrid Google + BYOK mode: invalidate core's CloudCode catalog caches in-place via
+			// SetCloudCodeURL (AndroidBridge.kt parity), falling back to restart+reload if RPC fails
+			// when proxy routing changed.
+			routingChanged := prevShouldProxy != newShouldProxy || prevEnabled != newEnabled
+			d.runAsync(func() {
+				if d.invalidateCoreCloudCodeCache(newShouldProxy) {
+					return
+				}
+				if routingChanged {
+					d.restartCoreAndReloadSync()
+				}
+			})
+		}
+	}
+	return okBool(saved)
+}
+
+func (d *Dispatcher) handleGetAISlotMap(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	slots := map[string]int{}
+	if d.paths != nil && d.paths.BYOKConfigFile != "" {
+		d.byokMu.Lock()
+		st, err := byok.LoadStoredState(d.paths.BYOKConfigFile)
+		d.byokMu.Unlock()
+		if err == nil && st != nil && st.SlotMap != nil {
+			slots = byok.SanitizeSlotMapInt(st.SlotMap)
+		}
+	}
+	b, err := json.Marshal(slots)
+	if err != nil {
+		return okJSON("{}")
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleSaveAISlotMap(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	rawJSON, _ := decodeStringArg(args, 1)
+	if strings.TrimSpace(rawJSON) == "" {
+		return okBool(false)
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &rawMap); err != nil || rawMap == nil {
+		return okBool(false)
+	}
+	clean := byok.SanitizeSlotMap(rawMap)
+	if len(rawMap) > 0 && len(clean) == 0 {
+		return okBool(false)
+	}
+
+	if d.paths != nil && d.paths.BYOKConfigFile != "" {
+		cfg := d.currentAIConfig()
+		d.byokMu.Lock()
+		if cfg == nil {
+			if st, err := byok.LoadStoredState(d.paths.BYOKConfigFile); err == nil && st != nil && st.Config != nil {
+				cfg = st.Config
+			} else {
+				cfg = byok.BuildDefaultConfig()
+			}
+		}
+		_, err := byok.SaveStoredState(d.paths.BYOKConfigFile, cfg, clean)
+		d.byokMu.Unlock()
+		if err != nil {
+			return okBool(false)
+		}
+	}
+
+	if d.gateway != nil {
+		if reloader, ok := d.gateway.(configReloader); ok {
+			_ = reloader.ReloadConfig()
+		}
+	}
+	if d.googleVault != nil && d.googleVault.HasDiskToken() && shouldUseLocalCloudCodeProxy(d.currentAIConfig()) {
+		d.runAsync(func() {
+			d.invalidateCoreCloudCodeCache(true)
+		})
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleFetchAIModels(ctx context.Context, args []json.RawMessage) contracts.BridgeResult {
+	providerID, _ := decodeStringArg(args, 1)
+	baseURL, _ := decodeStringArg(args, 2)
+	apiKey, _ := decodeStringArg(args, 3)
+	wireProtocol, _ := decodeStringArg(args, 4)
+
+	if d.gateway != nil {
+		return okJSON(d.gateway.FetchAIModelsJSON(ctx, providerID, baseURL, apiKey, wireProtocol))
+	}
+	res := byok.FetchModelsFromProvider(ctx, providerID, baseURL, apiKey, wireProtocol)
+	return okJSON(byok.MarshalFetchModelsResult(res))
+}
+
+func (d *Dispatcher) runTestAIProfile(ctx context.Context, profileID, providerID, baseURL, apiKey, wireProtocol string) string {
+	if d.gateway != nil {
+		return d.gateway.TestAIProfileJSON(ctx, profileID, providerID, baseURL, apiKey, wireProtocol)
+	}
+	cfg := d.loadFallbackBYOKConfig()
+	res := byok.TestProfileAndFetchModels(ctx, d.byokHealth, cfg, profileID, providerID, baseURL, apiKey, wireProtocol)
+	return byok.MarshalFetchModelsResult(res)
+}
+
+func (d *Dispatcher) handleTestAIProfile(ctx context.Context, args []json.RawMessage) contracts.BridgeResult {
+	profileID, _ := decodeStringArg(args, 1)
+	providerID, _ := decodeStringArg(args, 2)
+	baseURL, _ := decodeStringArg(args, 3)
+	apiKey, _ := decodeStringArg(args, 4)
+	wireProtocol, _ := decodeStringArg(args, 5)
+	return okJSON(d.runTestAIProfile(ctx, profileID, providerID, baseURL, apiKey, wireProtocol))
+}
+
+func (d *Dispatcher) handleTestAIProfileAsync(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	profileID, _ := decodeStringArg(args, 2)
+	providerID, _ := decodeStringArg(args, 3)
+	baseURL, _ := decodeStringArg(args, 4)
+	apiKey, _ := decodeStringArg(args, 5)
+	wireProtocol, _ := decodeStringArg(args, 6)
+
+	d.runAsync(func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		raw := d.runTestAIProfile(bgCtx, profileID, providerID, baseURL, apiKey, wireProtocol)
+		d.publishEvent(CallbackAiProfileTestResult, requestID, parseJSONObjectArg(raw))
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) handleGetAIProfileHealth(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.gateway != nil {
+		return okJSON(d.gateway.GetAIProfileHealthJSON())
+	}
+	cfg := d.loadFallbackBYOKConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	snap := d.byokHealth.ToStatusJSON(time.Now().UnixMilli(), activeID)
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize health"}`)
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleResetAIProfileHealth(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	profileID, _ := decodeStringArg(args, 1)
+	if d.gateway != nil {
+		d.gateway.ResetAIProfileHealth(profileID)
+		return okBool(true)
+	}
+	if strings.TrimSpace(profileID) == "" {
+		d.byokHealth.ClearAll()
+	} else {
+		d.byokHealth.ClearProfile(strings.TrimSpace(profileID))
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleCheckEngineReady(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.core == nil {
+		return okBool(false)
+	}
+	return okBool(d.core.IsReady())
+}
+
+// ---------------------------------------------------------------------------
+// 4. Local AI / Hugging Face / LiteRT-LM Handlers (16 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetLocalLLMState(ctx context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.GetStateJSON(ctx))
+}
+
+func (d *Dispatcher) handleInstallLocalLLMRuntime(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	backend, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+			"type":  "runtime_error",
+			"ok":    false,
+			"error": "Local AI service unavailable",
+		})
+		return okVoid()
+	}
+	d.localAI.InstallRuntimeAsync(context.Background(), backend)
+	return okVoid()
+}
+
+func (d *Dispatcher) handleInstallLiteRTRuntime(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.localAI == nil {
+		d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+			"type":  "runtime_error",
+			"ok":    false,
+			"error": "LiteRT-LM NPU runtime is Android-only; use llama.cpp or Ollama on Windows Desktop",
+		})
+		return okVoid()
+	}
+	d.localAI.InstallRuntimeAsync(context.Background(), "litert")
+	return okVoid()
+}
+
+func (d *Dispatcher) handleSearchHuggingFaceModels(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	query, _ := decodeStringArg(args, 2)
+	d.searchHuggingFaceAsync(requestID, query, "all")
+	return okVoid()
+}
+
+func (d *Dispatcher) handleSearchHuggingFaceModelsWithFormat(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	query, _ := decodeStringArg(args, 2)
+	format, _ := decodeStringArg(args, 3)
+	if strings.TrimSpace(format) == "" {
+		format = "all"
+	}
+	d.searchHuggingFaceAsync(requestID, query, format)
+	return okVoid()
+}
+
+func (d *Dispatcher) searchHuggingFaceAsync(requestID, query, format string) {
+	d.runAsync(func() {
+		if d.localAI == nil {
+			d.publishEvent(CallbackLocalLlmSearchResult, requestID, map[string]any{
+				"ok":     false,
+				"error":  "Local AI service unavailable",
+				"models": []any{},
+			})
+			return
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		raw := d.localAI.SearchHuggingFace(bgCtx, query, format)
+		d.publishEvent(CallbackLocalLlmSearchResult, requestID, parseJSONObjectArg(raw))
+	})
+}
+
+func (d *Dispatcher) handleOpenLocalModelFilePicker(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		initialDir := ""
+		if d.paths != nil {
+			initialDir = d.paths.ModelsDir
+		}
+		picked, err := d.host.PickModelFile("Select Local Model File (.gguf)", initialDir)
+		if err != nil {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":  "local_model_import_error",
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		if strings.TrimSpace(picked) == "" {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type": "local_model_import_cancelled",
+			})
+			return
+		}
+		if d.localAI == nil {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":  "local_model_import_error",
+				"ok":    false,
+				"error": "Local AI service unavailable",
+			})
+			return
+		}
+		raw := d.localAI.ImportLocalModelPath(picked)
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed == nil {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":  "local_model_import_error",
+				"ok":    false,
+				"error": "Failed to parse import result",
+			})
+			return
+		}
+		if okVal, _ := parsed["ok"].(bool); okVal {
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":           "local_model_imported",
+				"ok":             true,
+				"linkedZeroCopy": parsed["linkedZeroCopy"],
+				"modelId":        parsed["modelId"],
+				"model":          parsed["model"],
+			})
+		} else {
+			errMsg, _ := parsed["error"].(string)
+			if errMsg == "" {
+				errMsg = "Failed to open selected model file."
+			}
+			d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+				"type":  "local_model_import_error",
+				"ok":    false,
+				"error": errMsg,
+			})
+		}
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleScanExternalLocalModels(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	d.runAsync(func() {
+		if d.localAI == nil {
+			d.publishEvent(CallbackLocalLlmScanResult, requestID, map[string]any{
+				"ok":    false,
+				"error": "Local AI service unavailable",
+				"files": []any{},
+			})
+			return
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		raw := d.localAI.ScanLocalModels(bgCtx)
+		d.publishEvent(CallbackLocalLlmScanResult, requestID, parseJSONObjectArg(raw))
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) handleImportLocalModelPath(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	filePath, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.ImportLocalModelPath(filePath))
+}
+
+func (d *Dispatcher) handleListHuggingFaceRepoFiles(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	repoID, _ := decodeStringArg(args, 2)
+	d.runAsync(func() {
+		if d.localAI == nil {
+			d.publishEvent(CallbackLocalLlmFilesResult, requestID, map[string]any{
+				"ok":    false,
+				"error": "Local AI service unavailable",
+				"files": []any{},
+			})
+			return
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		raw := d.localAI.ListHuggingFaceRepoFiles(bgCtx, repoID)
+		d.publishEvent(CallbackLocalLlmFilesResult, requestID, parseJSONObjectArg(raw))
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) handleDownloadLocalLLMModel(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	specJSON, _ := decodeStringArg(args, 1)
+	trimmed := strings.TrimSpace(specJSON)
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+			"type":  "download_error",
+			"error": "Invalid download spec JSON",
+		})
+		return okVoid()
+	}
+	if d.localAI == nil {
+		d.publishEvent(CallbackLocalLlmEvent, map[string]any{
+			"type":  "download_error",
+			"error": "Local AI service unavailable",
+		})
+		return okVoid()
+	}
+	d.localAI.DownloadModelAsync(context.Background(), trimmed)
+	return okVoid()
+}
+
+func (d *Dispatcher) handleCancelLocalLLMDownload(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	modelID, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		return okBool(false)
+	}
+	return okBool(d.localAI.CancelDownload(modelID))
+}
+
+func (d *Dispatcher) handleDeleteLocalLLMModel(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	modelID, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.DeleteModelAsync(modelID))
+}
+
+func (d *Dispatcher) handleStartLocalLLMServer(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	modelID, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.StartServerAsync(context.Background(), modelID, "", 0))
+}
+
+func (d *Dispatcher) handleStartLocalLLMServerWithOptions(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	modelID, _ := decodeStringArg(args, 1)
+	runtimeMode, _ := decodeStringArg(args, 2)
+	ctxOverride := decodeIntArg(args, 3, 0)
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.StartServerAsync(context.Background(), modelID, runtimeMode, ctxOverride))
+}
+
+func (d *Dispatcher) handleStopLocalLLMServer(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.StopServerAsync())
+}
+
+func (d *Dispatcher) handleSaveLocalLLMSettings(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	settingsJSON, _ := decodeStringArg(args, 1)
+	if d.localAI == nil {
+		return okJSON(`{"ok":false,"error":"Local AI service unavailable"}`)
+	}
+	return okJSON(d.localAI.SaveSettingsJSON(settingsJSON))
+}
+
+// ---------------------------------------------------------------------------
+// 5. Google Accounts OAuth Handlers (13 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetGoogleAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	return okJSON(d.googleVault.GetAccountsStatusJSON(d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleBeginAddGoogleAccount(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	out, needRestart := d.googleVault.BeginAddAccount(d.isBYOKEnabled())
+	if needRestart {
+		d.restartCoreAndReloadAsync()
+	}
+	return okJSON(out)
+}
+
+func (d *Dispatcher) handleResumeOrAddGoogleAccount(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"switched":false,"error":"Google account vault unavailable"}`)
+	}
+	out, needRestart := d.googleVault.ResumeOrAddAccount(d.isBYOKEnabled())
+	if needRestart {
+		d.restartCoreAndReloadAsync()
+	}
+	return okJSON(out)
+}
+
+func (d *Dispatcher) handleCancelAddGoogleAccount(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	out, needRestart := d.googleVault.CancelAddAccount(d.isBYOKEnabled())
+	if needRestart {
+		d.restartCoreAndReloadAsync()
+	}
+	return okJSON(out)
+}
+
+func (d *Dispatcher) handleSwitchGoogleAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"switched":false,"error":"Google account vault unavailable"}`)
+	}
+	out, _, needRestart := d.googleVault.SwitchToAccount(accountID, "Manual switch", false, d.isBYOKEnabled())
+	if needRestart {
+		d.restartCoreAndReloadAsync()
+	}
+	return okJSON(out)
+}
+
+func (d *Dispatcher) handleRemoveGoogleAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	out, needRestart := d.googleVault.RemoveAccount(accountID, d.isBYOKEnabled())
+	if needRestart {
+		d.restartCoreAndReloadAsync()
+	}
+	return okJSON(out)
+}
+
+func (d *Dispatcher) handleSetGoogleAccountEnabled(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	enabled := decodeBoolArg(args, 2, true)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	return okJSON(d.googleVault.SetAccountEnabled(accountID, enabled, d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleMoveGoogleAccountPriority(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	delta := decodeIntArg(args, 2, 0)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	return okJSON(d.googleVault.MoveAccountPriority(accountID, delta, d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleResetGoogleAccountCooldown(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	return okJSON(d.googleVault.ResetAccountCooldown(accountID, d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleSaveGoogleAccountSettings(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	autoSwitch := decodeBoolArg(args, 1, false)
+	defaultCooldown := decodeIntArg(args, 2, googleDefaultCooldownSec)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"error":"Google account vault unavailable"}`)
+	}
+	return okJSON(d.googleVault.UpdateSettings(autoSwitch, defaultCooldown, d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleReportGoogleQuotaExhausted(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	modelLabel, _ := decodeStringArg(args, 1)
+	resetTimestamp, _ := decodeStringArg(args, 2)
+	reason, _ := decodeStringArg(args, 3)
+	if d.googleVault == nil {
+		return okJSON(`{"ok":false,"switched":false}`)
+	}
+	return okJSON(d.googleVault.ReportQuotaExhausted(modelLabel, resetTimestamp, reason, d.isBYOKEnabled()))
+}
+
+func (d *Dispatcher) handleSyncGoogleAccountMetadata(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	email, _ := decodeStringArg(args, 1)
+	displayName, _ := decodeStringArg(args, 2)
+	planName, _ := decodeStringArg(args, 3)
+	quotaSummary, _ := decodeStringArg(args, 4)
+	if d.googleVault != nil {
+		d.googleVault.UpdateUserMetadata(email, displayName, planName, quotaSummary, "")
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleSyncGoogleAccountQuotaDetails(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	email, _ := decodeStringArg(args, 1)
+	displayName, _ := decodeStringArg(args, 2)
+	planName, _ := decodeStringArg(args, 3)
+	quotaSummary, _ := decodeStringArg(args, 4)
+	quotaModelsJSON, _ := decodeStringArg(args, 5)
+	if d.googleVault != nil {
+		d.googleVault.UpdateUserMetadata(email, displayName, planName, quotaSummary, quotaModelsJSON)
+	}
+	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 6. Voice Handlers (7 methods — honest Windows Desktop capability reporting)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleIsVoiceRecognitionAvailable(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okBool(false)
+}
+
+func (d *Dispatcher) handleStartVoiceRecognition(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	sessionID, _ := decodeStringArg(args, 1)
+	d.publishEvent(CallbackVoiceEvent, map[string]any{
+		"sessionId": sessionID,
+		"type":      "fallback_webaudio",
+		"error":     "Native Windows speech recognition unavailable; using browser audio capture",
+	})
+	return okBool(false)
+}
+
+func (d *Dispatcher) handleStopVoiceRecognition(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okVoid()
+}
+
+func (d *Dispatcher) handleCancelVoiceRecognition(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okVoid()
+}
+
+func (d *Dispatcher) handleTranscribeAudio(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okJSON(`{"ok":false,"error":"Voice transcription is not configured on Windows Desktop"}`)
+}
+
+func (d *Dispatcher) handleSpeakText(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okVoid()
+}
+
+func (d *Dispatcher) handleStopSpeaking(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 7. Catalogue & Local Plugins Handlers (6 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleListInstalledCatalogue(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.catalogue == nil {
+		return okJSON(`{"ok":false,"error":"Catalogue service unavailable"}`)
+	}
+	return okJSON(d.catalogue.ListInstalledJSON())
+}
+
+func (d *Dispatcher) handleInstallCatalogueItem(ctx context.Context, args []json.RawMessage) contracts.BridgeResult {
+	itemJSON, _ := decodeStringArg(args, 1)
+	if d.catalogue == nil {
+		return okJSON(`{"ok":false,"error":"Catalogue service unavailable"}`)
+	}
+	return okJSON(d.catalogue.InstallItemAsync(ctx, itemJSON))
+}
+
+func (d *Dispatcher) handleUninstallCatalogueItem(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	isPlugin := decodeBoolArg(args, 2, false)
+	if d.catalogue == nil {
+		return okJSON(`{"ok":false,"error":"Catalogue service unavailable"}`)
+	}
+	return okJSON(d.catalogue.UninstallItem(id, isPlugin))
+}
+
+func (d *Dispatcher) handleRestartCoreForCatalogue(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.core == nil {
+		return okBool(false)
+	}
+	d.restartCoreAndReloadAsync()
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleInstallLocalPlugin(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	uid, _ := decodeStringArg(args, 1)
+	name, _ := decodeStringArg(args, 2)
+	desc, _ := decodeStringArg(args, 3)
+	if d.catalogue == nil {
+		return okJSON(`{"ok":false,"error":"Catalogue service unavailable"}`)
+	}
+	return okJSON(d.catalogue.InstallLocalPlugin(uid, name, desc))
+}
+
+func (d *Dispatcher) handleRemoveLocalPlugin(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	uid, _ := decodeStringArg(args, 1)
+	if d.catalogue == nil {
+		return okJSON(`{"ok":false,"error":"Catalogue service unavailable"}`)
+	}
+	return okJSON(d.catalogue.RemoveLocalPlugin(uid))
+}
+
+// ---------------------------------------------------------------------------
+// 8. Remote Desktop Handlers (9 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetRemoteConfig(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okJSON(buildRemoteConfigJSON(d.prefs))
+}
+
+func (d *Dispatcher) handleSaveRemoteDesktop(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	rawJSON, _ := decodeStringArg(args, 1)
+	return okJSON(saveRemoteDesktopJSON(d.prefs, rawJSON))
+}
+
+func (d *Dispatcher) handleDeleteRemoteDesktop(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	return okJSON(deleteRemoteDesktopByID(d.prefs, id))
+}
+
+func (d *Dispatcher) handleSetRemotePreferences(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	rawJSON, _ := decodeStringArg(args, 1)
+	return okJSON(setRemotePreferencesJSON(d.prefs, rawJSON))
+}
+
+func (d *Dispatcher) handleConnectRemoteDesktop(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	urlOrUUID, _ := decodeStringArg(args, 1)
+	name, _ := decodeStringArg(args, 2)
+	uuid := ExtractInstanceID(urlOrUUID)
+	if uuid == "" {
+		return okBool(false)
+	}
+	if d.prefs != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"instanceId": uuid,
+			"name":       name,
+			"url":        NormalizeRemoteURL(urlOrUUID),
+		})
+		_ = saveRemoteDesktopJSON(d.prefs, string(payload))
+		_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+			p.RemotePrefs.LastRemoteUUID = uuid
+		})
+	}
+	d.runAsync(func() {
+		d.publishEvent(CallbackRemoteConnectResult, map[string]any{
+			"ok":    false,
+			"uuid":  uuid,
+			"error": "Remote Desktop sessions are initiated from mobile clients; this Windows host is already in local desktop mode.",
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleGetRemoteWorkspaceState(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okJSON(localWorkspaceStateJSON())
+}
+
+func (d *Dispatcher) handleFetchRemoteInstancesAsync(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	d.runAsync(func() {
+		d.publishEvent(CallbackRemoteInstancesResult, requestID, map[string]any{
+			"ok":        true,
+			"instances": []any{},
+		})
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) handleSwitchToLocalWorkspace(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	d.publishEvent(CallbackWorkspaceState, localWorkspaceStateMap())
+	return okVoid()
+}
+
+func (d *Dispatcher) handleDisconnectRemoteDesktop(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	d.publishEvent(CallbackWorkspaceState, localWorkspaceStateMap())
+	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 9. Haptics / Clipboard / Terminal / Notifications / Download (13 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handlePerformHapticFeedback(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	kind, _ := decodeStringArg(args, 1)
+	if keepOn, matched := parseKeepScreenOnPrefDirective(kind); matched {
+		d.stateMu.Lock()
+		d.keepScreenOn = keepOn
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.KeepScreenOn = keepOn
+			})
+		}
+		if d.host != nil {
+			_ = d.host.SetKeepScreenOn(keepOn)
+		}
+		return okVoid()
+	}
+	if hapticsOn, matched := parseTouchHapticsPrefDirective(kind); matched {
+		d.stateMu.Lock()
+		d.touchHapticsEnabled = hapticsOn
+		d.stateMu.Unlock()
+		return okVoid()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handlePerformTouchHaptic(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	// Desktop has no touch vibration motor; clean no-op.
+	return okVoid()
+}
+
+func (d *Dispatcher) handleShowToast(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	// Clean non-blocking desktop no-op.
+	return okVoid()
+}
+
+func (d *Dispatcher) handleCopyToClipboard(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	text, _ := decodeStringArg(args, 1)
+	if d.host == nil {
+		return okBool(false)
+	}
+	if len([]rune(text)) > MaxClipboardChars {
+		return okBool(false)
+	}
+	if err := d.host.WriteClipboard(text); err != nil {
+		return okBool(false)
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleReadClipboard(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okString("")
+	}
+	text, err := d.host.ReadClipboard()
+	if err != nil {
+		return okString("")
+	}
+	return okString(clampClipboardText(text))
+}
+
+func (d *Dispatcher) handleSetTerminalContextActive(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	active := decodeBoolArg(args, 1, false)
+	d.terminalContextActive.Store(active)
+	return okVoid()
+}
+
+func (d *Dispatcher) handleHasNotificationPermission(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleRequestNotificationPermission(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	d.publishEvent(CallbackNotificationPermissionResult, true)
+	return okBool(false) // Already granted on Windows (matches Android ALREADY_GRANTED return)
+}
+
+// NotifyNotificationClicked resolves tag -> cascadeID and emits
+// window.__onAgNotificationClick(tag, cascadeId) to WebView2 so clicking a
+// Windows toast/balloon navigates straight to the originating conversation.
+func (d *Dispatcher) NotifyNotificationClicked(tag string) {
+	cleanTag := strings.TrimSpace(tag)
+	var cascadeID string
+	if cleanTag != "" {
+		d.notifMu.Lock()
+		if cid, ok := d.tagToCascade[cleanTag]; ok {
+			cascadeID = cid
+			delete(d.tagToCascade, cleanTag)
+			if tags := d.cascadeNotifTags[cid]; tags != nil {
+				delete(tags, cleanTag)
+				if len(tags) == 0 {
+					delete(d.cascadeNotifTags, cid)
+				}
+			}
+		}
+		d.notifMu.Unlock()
+		if cascadeID == "" {
+			cascadeID = extractCascadeIDFromNotificationTag(cleanTag)
+		}
+	}
+	d.publishEvent(CallbackNotificationClick, cleanTag, cascadeID)
+}
+
+func extractCascadeIDFromNotificationTag(tag string) string {
+	const prefix = "agent-finished-"
+	if !strings.HasPrefix(tag, prefix) {
+		return ""
+	}
+	rest := tag[len(prefix):]
+	lastDash := strings.LastIndexByte(rest, '-')
+	if lastDash <= 0 || lastDash >= len(rest)-1 {
+		return ""
+	}
+	stepPart := rest[lastDash+1:]
+	for i := 0; i < len(stepPart); i++ {
+		if stepPart[i] < '0' || stepPart[i] > '9' {
+			return ""
+		}
+	}
+	return strings.TrimSpace(rest[:lastDash])
+}
+
+func (d *Dispatcher) dispatchNotification(tag, title, body string, silent bool, cascadeID string) bool {
+	cleanTitle := strings.TrimSpace(title)
+	cleanBody := strings.TrimSpace(body)
+	if cleanTitle == "" && cleanBody == "" {
+		return false
+	}
+	if cleanTitle == "" {
+		cleanTitle = config.AppName
+	}
+	cleanTag := strings.TrimSpace(tag)
+	if cleanTag == "" {
+		cleanTag = fmt.Sprintf("agy-notif-%d", d.notifSeq.Add(1))
+	}
+	cleanCascade := strings.TrimSpace(cascadeID)
+	if cleanCascade == "" {
+		cleanCascade = extractCascadeIDFromNotificationTag(cleanTag)
+	}
+
+	var err error
+	if d.notifications != nil {
+		err = d.notifications.ShowNotification(cleanTitle, cleanBody, cleanTag, silent)
+	} else if d.host != nil {
+		err = d.host.ShowNotification(cleanTag, cleanTitle, cleanBody, silent)
+	} else {
+		return false
+	}
+	if err != nil {
+		return false
+	}
+
+	if cleanCascade != "" {
+		d.notifMu.Lock()
+		if len(d.tagToCascade) >= 256 {
+			// Bound tracking map for long-running desktop sessions.
+			d.tagToCascade = make(map[string]string)
+			d.cascadeNotifTags = make(map[string]map[string]bool)
+		}
+		if d.cascadeNotifTags[cleanCascade] == nil {
+			d.cascadeNotifTags[cleanCascade] = make(map[string]bool)
+		}
+		d.cascadeNotifTags[cleanCascade][cleanTag] = true
+		d.tagToCascade[cleanTag] = cleanCascade
+		d.notifMu.Unlock()
+	}
+	if d.onNotification != nil {
+		d.onNotification(cleanTag, cleanTitle, cleanBody, cleanCascade, silent)
+	}
+	return true
+}
+
+func (d *Dispatcher) handleShowAgentNotification(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	tag, _ := decodeStringArg(args, 1)
+	title, _ := decodeStringArg(args, 2)
+	body, _ := decodeStringArg(args, 3)
+	silent := decodeBoolArg(args, 4, false)
+	cascadeID, _ := decodeStringArg(args, 5)
+	return okBool(d.dispatchNotification(tag, title, body, silent, cascadeID))
+}
+
+func (d *Dispatcher) handleCancelAgentNotification(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	tag, _ := decodeStringArg(args, 1)
+	cleanTag := strings.TrimSpace(tag)
+	if d.host != nil && cleanTag != "" {
+		_ = d.host.CancelNotification(cleanTag)
+	}
+	if cleanTag != "" {
+		d.notifMu.Lock()
+		if cid, ok := d.tagToCascade[cleanTag]; ok {
+			delete(d.tagToCascade, cleanTag)
+			if tags := d.cascadeNotifTags[cid]; tags != nil {
+				delete(tags, cleanTag)
+				if len(tags) == 0 {
+					delete(d.cascadeNotifTags, cid)
+				}
+			}
+		}
+		d.notifMu.Unlock()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleCancelAgentNotificationsForConversation(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	cascadeID, _ := decodeStringArg(args, 1)
+	cleanCascade := strings.TrimSpace(cascadeID)
+	if cleanCascade == "" {
+		return okVoid()
+	}
+	d.notifMu.Lock()
+	var tags []string
+	if tagSet := d.cascadeNotifTags[cleanCascade]; tagSet != nil {
+		for tag := range tagSet {
+			tags = append(tags, tag)
+			delete(d.tagToCascade, tag)
+		}
+		delete(d.cascadeNotifTags, cleanCascade)
+	}
+	d.notifMu.Unlock()
+
+	if d.host != nil {
+		for _, tag := range tags {
+			_ = d.host.CancelNotification(tag)
+		}
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleIsAppInForeground(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(true)
+	}
+	return okBool(d.host.IsForeground())
+}
+
+func (d *Dispatcher) handleSaveBlob(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	rawBase64, _ := decodeStringArg(args, 1)
+	filename, _ := decodeStringArg(args, 2)
+	mimeType, _ := decodeStringArg(args, 3)
+	if strings.TrimSpace(rawBase64) == "" {
+		return okVoid()
+	}
+	d.runAsync(func() {
+		if saver, ok := d.host.(blobSaver); ok {
+			_, _ = saver.SaveBlob(rawBase64, filename, mimeType)
+			return
+		}
+		_, _ = d.saveBlobFallback(rawBase64, filename)
+	})
+	return okVoid()
+}
+
+func (d *Dispatcher) saveBlobFallback(dataURLOrBase64, filename string) (string, error) {
+	b64 := strings.TrimSpace(dataURLOrBase64)
+	if comma := strings.IndexByte(b64, ','); comma >= 0 {
+		b64 = b64[comma+1:]
+	}
+	b64 = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, b64)
+	if int64(len(b64))*3/4 > MaxBlobBytes {
+		return "", fmt.Errorf("blob exceeds 64 MiB limit")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(b64)
+		if err != nil {
+			return "", err
+		}
+	}
+	if int64(len(decoded)) > MaxBlobBytes {
+		return "", fmt.Errorf("blob exceeds 64 MiB limit")
+	}
+
+	destDir := d.resolveDownloadsDir()
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	safeName := sanitizeDownloadFilename(filename)
+	if safeName == "" {
+		safeName = fmt.Sprintf("download_%d", time.Now().UnixMilli())
+	}
+	target := uniqueFilePath(destDir, safeName)
+	if err := os.WriteFile(target, decoded, 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (d *Dispatcher) resolveDownloadsDir() string {
+	if d.paths != nil && d.paths.WorkspaceDir != "" {
+		return filepath.Join(d.paths.WorkspaceDir, "Downloads")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "Downloads")
+	}
+	return os.TempDir()
+}
+
+// ---------------------------------------------------------------------------
+// 10. Windows Desktop Chrome, Zoom, Fullscreen & UI Prefs (11 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) windowController() contracts.WindowController {
+	if d.window != nil {
+		return d.window
+	}
+	if d.host != nil {
+		if wc, ok := d.host.(contracts.WindowController); ok {
+			return wc
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) currentDesktopPrefs() config.DesktopPrefs {
+	if d.prefs != nil {
+		return d.prefs.Get()
+	}
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+	p := config.DefaultDesktopPrefs()
+	p.Theme = config.NormalizeThemeMode(d.themeMode)
+	p.KeepScreenOn = d.keepScreenOn
+	p.DesktopMode = d.desktopMode
+	p.ZoomFactor = config.ClampZoomFactor(d.zoomFactor)
+	p.MinimizeToTray = d.minimizeToTray
+	p.SidebarWidth = config.ClampSidebarWidth(d.sidebarWidth)
+	p.RightPanelWidth = config.ClampRightPanelWidth(d.rightPanelWidth)
+	p.WorkspaceRoot = d.workspaceRoot
+	return p
+}
+
+func (d *Dispatcher) handleDesktopStartDrag(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if win := d.windowController(); win != nil {
+		win.StartWindowDrag()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleDesktopMinimize(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if win := d.windowController(); win != nil {
+		win.MinimizeWindow()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleDesktopToggleMaximize(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	win := d.windowController()
+	if win == nil {
+		return okBool(false)
+	}
+	return okBool(win.ToggleMaximizeWindow())
+}
+
+func (d *Dispatcher) handleDesktopClose(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if win := d.windowController(); win != nil {
+		win.CloseWindow()
+	}
+	return okVoid()
+}
+
+func (d *Dispatcher) handleDesktopToggleFullscreen(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	win := d.windowController()
+	if win == nil {
+		return okBool(false)
+	}
+	return okBool(win.ToggleFullscreen())
+}
+
+func (d *Dispatcher) applyZoomFactor(raw float64) float64 {
+	applied := config.ClampZoomFactor(raw)
+	if win := d.windowController(); win != nil {
+		if ret := win.SetZoomFactor(applied); ret > 0 {
+			applied = config.ClampZoomFactor(ret)
+		}
+	}
+	d.stateMu.Lock()
+	d.zoomFactor = applied
+	d.stateMu.Unlock()
+	if d.prefs != nil {
+		_, _ = d.prefs.Update(func(p *config.DesktopPrefs) {
+			p.ZoomFactor = applied
+		})
+	}
+	return applied
+}
+
+func (d *Dispatcher) handleDesktopSetZoom(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	factor, ok := decodeFloatArgStrict(args, 1)
+	if !ok {
+		factor = config.DefaultZoomFactor
+	}
+	applied := d.applyZoomFactor(factor)
+	b, err := json.Marshal(map[string]any{
+		"ok":         true,
+		"zoomFactor": applied,
+	})
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize zoom state"}`)
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleDesktopGetWindowState(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	prefs := d.currentDesktopPrefs()
+	st := contracts.WindowState{
+		ZoomFactor:     config.ClampZoomFactor(prefs.ZoomFactor),
+		MinimizeToTray: prefs.MinimizeToTray,
+	}
+	if win := d.windowController(); win != nil {
+		st = win.GetWindowState()
+		if st.ZoomFactor <= 0 {
+			st.ZoomFactor = config.ClampZoomFactor(prefs.ZoomFactor)
+		}
+	}
+	minToTray := st.MinimizeToTray
+	if d.prefs != nil {
+		minToTray = prefs.MinimizeToTray
+	}
+	b, err := json.Marshal(map[string]any{
+		"ok":              true,
+		"maximized":       st.Maximized,
+		"fullscreen":      st.Fullscreen,
+		"zoomFactor":      st.ZoomFactor,
+		"nativeTitlebar":  st.NativeTitlebar,
+		"minimizeToTray":  minToTray,
+		"sidebarWidth":    config.ClampSidebarWidth(prefs.SidebarWidth),
+		"rightPanelWidth": config.ClampRightPanelWidth(prefs.RightPanelWidth),
+	})
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize window state"}`)
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleDesktopOpenDevTools(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	win := d.windowController()
+	if win == nil {
+		return okBool(false)
+	}
+	return okBool(win.OpenDevTools() == nil)
+}
+
+func (d *Dispatcher) handleDesktopRestartCore(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.core == nil {
+		return okBool(false)
+	}
+	d.restartCoreAndReloadAsync()
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleDesktopSetPref(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	key, ok := decodeStringArg(args, 1)
+	if !ok {
+		return okBool(false)
+	}
+	switch strings.TrimSpace(key) {
+	case "sidebarWidth":
+		w, valid := decodeIntArgStrict(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		clamped := config.ClampSidebarWidth(w)
+		d.stateMu.Lock()
+		d.sidebarWidth = clamped
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.SidebarWidth = clamped
+			}); err != nil {
+				return okBool(false)
+			}
+		}
+		return okBool(true)
+
+	case "rightPanelWidth":
+		w, valid := decodeIntArgStrict(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		clamped := config.ClampRightPanelWidth(w)
+		d.stateMu.Lock()
+		d.rightPanelWidth = clamped
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.RightPanelWidth = clamped
+			}); err != nil {
+				return okBool(false)
+			}
+		}
+		return okBool(true)
+
+	case "minimizeToTray":
+		enabled, valid := decodeBoolArgStrict(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		d.stateMu.Lock()
+		d.minimizeToTray = enabled
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.MinimizeToTray = enabled
+			}); err != nil {
+				return okBool(false)
+			}
+		}
+		if win := d.windowController(); win != nil {
+			if setter, ok := win.(trayMinimizeSetter); ok {
+				setter.SetMinimizeToTray(enabled)
+			}
+		}
+		return okBool(true)
+
+	case "zoomFactor":
+		z, valid := decodeFloatArgStrict(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		d.applyZoomFactor(z)
+		return okBool(true)
+
+	case "keepScreenOn":
+		enabled, valid := decodeBoolArgStrict(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		d.stateMu.Lock()
+		d.keepScreenOn = enabled
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.KeepScreenOn = enabled
+			}); err != nil {
+				return okBool(false)
+			}
+		}
+		if d.host != nil {
+			_ = d.host.SetKeepScreenOn(enabled)
+		}
+		return okBool(true)
+
+	case "theme":
+		mode, valid := decodeStringArg(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		return okBool(d.applyExplicitTheme(mode))
+
+	case "workspaceRoot":
+		root, valid := decodeStringArg(args, 2)
+		if !valid {
+			return okBool(false)
+		}
+		trimmed := strings.TrimSpace(root)
+		for i := 0; i < len(trimmed); i++ {
+			if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+				return okBool(false)
+			}
+		}
+		d.stateMu.Lock()
+		d.workspaceRoot = trimmed
+		d.stateMu.Unlock()
+		if d.prefs != nil {
+			if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+				p.WorkspaceRoot = trimmed
+			}); err != nil {
+				return okBool(false)
+			}
+		}
+		return okBool(true)
+
+	default:
+		return okBool(false)
+	}
+}
+
+func (d *Dispatcher) handleDesktopGetPrefs(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	prefs := d.currentDesktopPrefs()
+	workspaceRoot := strings.TrimSpace(prefs.WorkspaceRoot)
+	if workspaceRoot == "" && d.paths != nil {
+		workspaceRoot = d.paths.WorkspaceDir
+	}
+	b, err := json.Marshal(map[string]any{
+		"ok":              true,
+		"sidebarWidth":    config.ClampSidebarWidth(prefs.SidebarWidth),
+		"rightPanelWidth": config.ClampRightPanelWidth(prefs.RightPanelWidth),
+		"minimizeToTray":  prefs.MinimizeToTray,
+		"zoomFactor":      config.ClampZoomFactor(prefs.ZoomFactor),
+		"theme":           config.NormalizeThemeMode(prefs.Theme),
+		"resolvedTheme":   d.GetResolvedTheme(),
+		"keepScreenOn":    prefs.KeepScreenOn,
+		"workspaceRoot":   workspaceRoot,
+	})
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize desktop prefs"}`)
+	}
+	return okJSON(string(b))
+}
+
+func marshalRemoteHostStateJSON(st contracts.RemoteHostState, ok bool, fallbackErr string) string {
+	ips := st.LANIPs
+	if ips == nil {
+		ips = []string{}
+	}
+	errMsg := strings.TrimSpace(st.Error)
+	if errMsg == "" {
+		errMsg = strings.TrimSpace(fallbackErr)
+	}
+	payload := map[string]any{
+		"ok":               ok,
+		"enabled":          st.Enabled,
+		"port":             st.Port,
+		"lanIps":           ips,
+		"primaryUrl":       st.PrimaryURL,
+		"token":            st.Token,
+		"connectedClients": st.ConnectedClients,
+	}
+	if errMsg != "" {
+		payload["error"] = errMsg
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return `{"ok":false,"enabled":false,"port":0,"lanIps":[],"connectedClients":0,"error":"failed to serialize remote host state"}`
+	}
+	return string(b)
+}
+
+func (d *Dispatcher) handleDesktopGetRemoteHostState(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.remoteHost == nil {
+		return okJSON(marshalRemoteHostStateJSON(contracts.RemoteHostState{}, false, "Remote Control Host unavailable"))
+	}
+	return okJSON(marshalRemoteHostStateJSON(d.remoteHost.State(), true, ""))
+}
+
+func (d *Dispatcher) handleDesktopSetRemoteHostEnabled(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	enabled, valid := decodeBoolArgStrict(args, 1)
+	if !valid {
+		return okJSON(marshalRemoteHostStateJSON(contracts.RemoteHostState{}, false, "enabled must be a boolean"))
+	}
+	if d.remoteHost == nil {
+		return okJSON(marshalRemoteHostStateJSON(contracts.RemoteHostState{}, false, "Remote Control Host unavailable"))
+	}
+	var err error
+	if enabled {
+		// Use background context so the LAN listener outlives this synchronous bridge HTTP call.
+		err = d.remoteHost.Start(context.Background())
+	} else {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = d.remoteHost.Stop(stopCtx)
+		cancel()
+	}
+	st := d.remoteHost.State()
+	if err != nil {
+		return okJSON(marshalRemoteHostStateJSON(st, false, err.Error()))
+	}
+	return okJSON(marshalRemoteHostStateJSON(st, true, ""))
+}
+
+func (d *Dispatcher) handleDesktopRotateRemoteHostToken(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.remoteHost == nil {
+		return okJSON(marshalRemoteHostStateJSON(contracts.RemoteHostState{}, false, "Remote Control Host unavailable"))
+	}
+	st, err := d.remoteHost.RotateToken()
+	if err != nil {
+		return okJSON(marshalRemoteHostStateJSON(st, false, err.Error()))
+	}
+	return okJSON(marshalRemoteHostStateJSON(st, true, ""))
+}
+
+type desktopNotificationPayload struct {
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Tag       string `json:"tag"`
+	CascadeID string `json:"cascadeId"`
+	Silent    bool   `json:"silent"`
+}
+
+func (d *Dispatcher) handleDesktopShowNotification(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	if len(args) < 2 {
+		return okBool(false)
+	}
+	var payload desktopNotificationPayload
+	if rawStr, ok := decodeStringArg(args, 1); ok {
+		trimmed := strings.TrimSpace(rawStr)
+		if trimmed == "" || json.Unmarshal([]byte(trimmed), &payload) != nil {
+			return okBool(false)
+		}
+	} else {
+		if err := json.Unmarshal(args[1], &payload); err != nil {
+			return okBool(false)
+		}
+	}
+	return okBool(d.dispatchNotification(payload.Tag, payload.Title, payload.Body, payload.Silent, payload.CascadeID))
+}
+
+// ---------------------------------------------------------------------------
+// Internal Helpers
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) publishEvent(callback string, args ...any) {
+	if d.events == nil {
+		return
+	}
+	d.events.Publish(contracts.BridgeEvent{
+		Callback: callback,
+		Args:     args,
+	})
+}
+
+func (d *Dispatcher) runAsync(fn func()) {
+	d.bgWG.Add(1)
+	go func() {
+		defer d.bgWG.Done()
+		fn()
+	}()
+}
+
+func (d *Dispatcher) restartCoreAndReloadSync() {
+	if d.core == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := d.core.Restart(ctx); err == nil && d.core.IsReady() && d.host != nil {
+		_ = d.host.EvalJS("window.location.reload();")
+	}
+}
+
+func (d *Dispatcher) restartCoreAndReloadAsync() {
+	if d.core == nil {
+		return
+	}
+	d.runAsync(d.restartCoreAndReloadSync)
+}
+
+func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
+	if d.paths == nil {
+		return false
+	}
+	cleanTarget := filepath.Clean(absPath)
+	sensitiveFiles := []string{
+		d.paths.GatewayTokenFile,
+		d.paths.BYOKConfigFile,
+		d.paths.GoogleAccountsFile,
+		d.paths.OAuthUnifiedTokenFile,
+		d.paths.OAuthUnifiedSessionFile,
+		d.paths.OAuthLegacyTokenFile,
+		d.paths.MCPConfigFile,
+		d.paths.PrefsFile,
+		d.paths.LocalLLMConfigFile,
+	}
+	for _, sf := range sensitiveFiles {
+		if sf == "" {
+			continue
+		}
+		cleanSF := filepath.Clean(sf)
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(cleanTarget, cleanSF) {
+				return true
+			}
+		} else if cleanTarget == cleanSF {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseKeepScreenOnPrefDirective parses "__pref:keep_screen_on=1|0|true|false".
+func parseKeepScreenOnPrefDirective(raw string) (bool, bool) {
+	if len(raw) > maxHapticPrefChars {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "__pref:keep_screen_on=1", "__pref:keep_screen_on=true":
+		return true, true
+	case "__pref:keep_screen_on=0", "__pref:keep_screen_on=false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// ParseTouchHapticsPrefDirective parses "__pref:touch_haptics=1|0|true|false".
+func parseTouchHapticsPrefDirective(raw string) (bool, bool) {
+	if len(raw) > maxHapticPrefChars {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "__pref:touch_haptics=1", "__pref:touch_haptics=true":
+		return true, true
+	case "__pref:touch_haptics=0", "__pref:touch_haptics=false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func clampClipboardText(s string) string {
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > MaxClipboardChars {
+		return string(runes[:MaxClipboardChars])
+	}
+	return s
+}
+
+func normalizeLocalFilePath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", false
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	var candidate string
+	switch {
+	case strings.HasPrefix(lower, "file://"):
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return "", false
+		}
+		// Reject remote UNC hosts in file://host/share.
+		if h := strings.ToLower(strings.TrimSpace(u.Hostname())); h != "" && h != "localhost" {
+			return "", false
+		}
+		unescaped, err := url.PathUnescape(u.Path)
+		if err != nil {
+			unescaped = u.Path
+		}
+		// file:///C:/Users/... -> C:/Users/...
+		if len(unescaped) >= 3 && unescaped[0] == '/' && isASCIIAlpha(unescaped[1]) && unescaped[2] == ':' {
+			unescaped = unescaped[1:]
+		}
+		candidate = unescaped
+	case len(trimmed) >= 3 && trimmed[0] == '/' && isASCIIAlpha(trimmed[1]) && trimmed[2] == ':':
+		// /C:/Users/... -> C:/Users/...
+		candidate = trimmed[1:]
+	case len(trimmed) >= 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/'):
+		candidate = trimmed
+	case strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//"):
+		candidate = trimmed
+	default:
+		return "", false
+	}
+
+	if strings.HasPrefix(candidate, `\\`) || strings.HasPrefix(candidate, "//") {
+		return "", false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(candidate))
+	if !filepath.IsAbs(cleaned) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func sanitizeDownloadFilename(raw string) string {
+	name := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	if idx := strings.LastIndexByte(name, '/'); idx >= 0 {
+		name = name[idx+1:]
+	}
+	var sb strings.Builder
+	for _, r := range name {
+		if sb.Len() >= 180 {
+			break
+		}
+		switch {
+		case r < 0x20 || r == 0x7f:
+			sb.WriteByte('_')
+		case r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|':
+			sb.WriteByte('_')
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(sb.String())
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return ""
+	}
+	return cleaned
+}
+
+func uniqueFilePath(dir, name string) string {
+	initial := filepath.Join(dir, name)
+	if _, err := os.Stat(initial); os.IsNotExist(err) {
+		return initial
+	}
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for i := 1; i < 10000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s_%d%s", base, time.Now().UnixNano(), ext))
+}
+
+func decodeStringArg(args []json.RawMessage, idx int) (string, bool) {
+	if idx < 0 || idx >= len(args) {
+		return "", false
+	}
+	raw := strings.TrimSpace(string(args[idx]))
+	if raw == "" || raw == "null" {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(args[idx], &s); err == nil {
+		return s, true
+	}
+	return "", false
+}
+
+func decodeBoolArg(args []json.RawMessage, idx int, fallback bool) bool {
+	if idx < 0 || idx >= len(args) {
+		return fallback
+	}
+	var b bool
+	if err := json.Unmarshal(args[idx], &b); err == nil {
+		return b
+	}
+	var s string
+	if err := json.Unmarshal(args[idx], &s); err == nil {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "true", "1":
+			return true
+		case "false", "0":
+			return false
+		}
+	}
+	return fallback
+}
+
+func decodeIntArg(args []json.RawMessage, idx int, fallback int) int {
+	if v, ok := decodeIntArgStrict(args, idx); ok {
+		return v
+	}
+	return fallback
+}
+
+func decodeIntArgStrict(args []json.RawMessage, idx int) (int, bool) {
+	if idx < 0 || idx >= len(args) {
+		return 0, false
+	}
+	raw := strings.TrimSpace(string(args[idx]))
+	if raw == "" || raw == "null" {
+		return 0, false
+	}
+	var n int
+	if err := json.Unmarshal(args[idx], &n); err == nil {
+		return n, true
+	}
+	var f float64
+	if err := json.Unmarshal(args[idx], &f); err == nil {
+		return int(f), true
+	}
+	var s string
+	if err := json.Unmarshal(args[idx], &s); err == nil {
+		trimmed := strings.TrimSpace(s)
+		if parsed, err := strconv.Atoi(trimmed); err == nil {
+			return parsed, true
+		}
+		if parsedF, err := strconv.ParseFloat(trimmed, 64); err == nil {
+			return int(parsedF), true
+		}
+	}
+	return 0, false
+}
+
+func decodeFloatArgStrict(args []json.RawMessage, idx int) (float64, bool) {
+	if idx < 0 || idx >= len(args) {
+		return 0, false
+	}
+	raw := strings.TrimSpace(string(args[idx]))
+	if raw == "" || raw == "null" {
+		return 0, false
+	}
+	var f float64
+	if err := json.Unmarshal(args[idx], &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return f, true
+	}
+	var s string
+	if err := json.Unmarshal(args[idx], &s); err == nil {
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func decodeBoolArgStrict(args []json.RawMessage, idx int) (bool, bool) {
+	if idx < 0 || idx >= len(args) {
+		return false, false
+	}
+	raw := strings.TrimSpace(string(args[idx]))
+	if raw == "" || raw == "null" {
+		return false, false
+	}
+	var b bool
+	if err := json.Unmarshal(args[idx], &b); err == nil {
+		return b, true
+	}
+	var s string
+	if err := json.Unmarshal(args[idx], &s); err == nil {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "true", "1":
+			return true, true
+		case "false", "0":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func okVoid() contracts.BridgeResult {
+	return contracts.BridgeResult{
+		OK:         true,
+		StatusCode: http.StatusOK,
+		ReturnKind: "void",
+	}
+}
+
+func okBool(v bool) contracts.BridgeResult {
+	return contracts.BridgeResult{
+		OK:         true,
+		StatusCode: http.StatusOK,
+		ReturnKind: "bool",
+		Value:      v,
+	}
+}
+
+func okString(v string) contracts.BridgeResult {
+	return contracts.BridgeResult{
+		OK:         true,
+		StatusCode: http.StatusOK,
+		ReturnKind: "string",
+		Value:      v,
+	}
+}
+
+func okJSON(v string) contracts.BridgeResult {
+	return contracts.BridgeResult{
+		OK:         true,
+		StatusCode: http.StatusOK,
+		ReturnKind: "json",
+		Value:      v,
+	}
+}

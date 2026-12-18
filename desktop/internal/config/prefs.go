@@ -1,0 +1,244 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+)
+
+const (
+	PrefsSchemaVersion     = 1
+	ThemeModeSystem        = "system"
+	ThemeModeDark          = "dark"
+	ThemeModeLight         = "light"
+	DefaultWindowWidth     = 1360
+	DefaultWindowHeight    = 860
+	MinWindowWidth         = 960
+	MinWindowHeight        = 640
+	DefaultZoomFactor      = 1.0
+	MinZoomFactor          = 0.5
+	MaxZoomFactor          = 2.0
+	DefaultSidebarWidth    = 260
+	MinSidebarWidth        = 180
+	MaxSidebarWidth        = 480
+	DefaultRightPanelWidth = 380
+	MinRightPanelWidth     = 260
+	MaxRightPanelWidth     = 720
+)
+
+// RemoteDesktopEntry mirrors Android RemoteDesktopManager's saved desktop record.
+type RemoteDesktopEntry struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	UUID          string `json:"uuid"`
+	URL           string `json:"url,omitempty"`
+	LastConnected int64  `json:"lastConnected,omitempty"`
+}
+
+// RemoteDesktopPrefs mirrors Android RemoteDesktopManager's BYOK/workspace preferences.
+type RemoteDesktopPrefs struct {
+	LastRemoteUUID  string `json:"lastRemoteUuid,omitempty"`
+	ByokMode        string `json:"byokMode"`
+	ByokAutoSync    bool   `json:"byokAutoSync"`
+	LanHostOverride string `json:"lanHostOverride,omitempty"`
+}
+
+// DesktopPrefs is persisted in <DataDir>/config/desktop-prefs.json.
+type DesktopPrefs struct {
+	SchemaVersion   int                  `json:"schemaVersion"`
+	Theme           string               `json:"theme"`
+	KeepScreenOn    bool                 `json:"keepScreenOn"`
+	DesktopMode     bool                 `json:"desktopMode"`
+	WindowX         int                  `json:"windowX"`
+	WindowY         int                  `json:"windowY"`
+	HasWindowPos    bool                 `json:"hasWindowPos"`
+	WindowWidth     int                  `json:"windowWidth"`
+	WindowHeight    int                  `json:"windowHeight"`
+	WindowMaximized bool                 `json:"windowMaximized"`
+	ZoomFactor      float64              `json:"zoomFactor,omitempty"`
+	MinimizeToTray  bool                 `json:"minimizeToTray,omitempty"`
+	SidebarWidth    int                  `json:"sidebarWidth,omitempty"`
+	RightPanelWidth int                  `json:"rightPanelWidth,omitempty"`
+	CoreBinaryPath  string               `json:"coreBinaryPath,omitempty"`
+	WorkspaceRoot   string               `json:"workspaceRoot,omitempty"`
+	RemoteConfigs   []RemoteDesktopEntry `json:"remoteConfigs"`
+	RemotePrefs     RemoteDesktopPrefs   `json:"remotePrefs"`
+}
+
+// DefaultDesktopPrefs returns sane desktop defaults matching Paragrav's
+// System-theme default and Windows desktop viewport behavior.
+func DefaultDesktopPrefs() DesktopPrefs {
+	return DesktopPrefs{
+		SchemaVersion:   PrefsSchemaVersion,
+		Theme:           ThemeModeSystem,
+		KeepScreenOn:    false,
+		DesktopMode:     true,
+		WindowWidth:     DefaultWindowWidth,
+		WindowHeight:    DefaultWindowHeight,
+		ZoomFactor:      DefaultZoomFactor,
+		MinimizeToTray:  false,
+		SidebarWidth:    DefaultSidebarWidth,
+		RightPanelWidth: DefaultRightPanelWidth,
+		RemoteConfigs:   []RemoteDesktopEntry{},
+		RemotePrefs: RemoteDesktopPrefs{
+			ByokMode:     "loopback",
+			ByokAutoSync: true,
+		},
+	}
+}
+
+// ClampZoomFactor clamps a WebView2 zoom multiplier to [MinZoomFactor, MaxZoomFactor]
+// (defaulting to 1.0 when <= 0).
+func ClampZoomFactor(z float64) float64 {
+	if z <= 0 {
+		return DefaultZoomFactor
+	}
+	if z < MinZoomFactor {
+		return MinZoomFactor
+	}
+	if z > MaxZoomFactor {
+		return MaxZoomFactor
+	}
+	return z
+}
+
+// ClampSidebarWidth clamps the desktop left sidebar width to [MinSidebarWidth, MaxSidebarWidth].
+func ClampSidebarWidth(w int) int {
+	if w <= 0 {
+		return DefaultSidebarWidth
+	}
+	if w < MinSidebarWidth {
+		return MinSidebarWidth
+	}
+	if w > MaxSidebarWidth {
+		return MaxSidebarWidth
+	}
+	return w
+}
+
+// ClampRightPanelWidth clamps the desktop right panel width to [MinRightPanelWidth, MaxRightPanelWidth].
+func ClampRightPanelWidth(w int) int {
+	if w <= 0 {
+		return DefaultRightPanelWidth
+	}
+	if w < MinRightPanelWidth {
+		return MinRightPanelWidth
+	}
+	if w > MaxRightPanelWidth {
+		return MaxRightPanelWidth
+	}
+	return w
+}
+
+// NormalizeThemeMode maps any user/bridge theme string to "system", "dark", or "light".
+func NormalizeThemeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ThemeModeDark:
+		return ThemeModeDark
+	case ThemeModeLight:
+		return ThemeModeLight
+	default:
+		return ThemeModeSystem
+	}
+}
+
+func normalizeDesktopPrefs(p DesktopPrefs) DesktopPrefs {
+	p.SchemaVersion = PrefsSchemaVersion
+	p.Theme = NormalizeThemeMode(p.Theme)
+	if p.WindowWidth < MinWindowWidth {
+		p.WindowWidth = DefaultWindowWidth
+	}
+	if p.WindowHeight < MinWindowHeight {
+		p.WindowHeight = DefaultWindowHeight
+	}
+	p.ZoomFactor = ClampZoomFactor(p.ZoomFactor)
+	p.SidebarWidth = ClampSidebarWidth(p.SidebarWidth)
+	p.RightPanelWidth = ClampRightPanelWidth(p.RightPanelWidth)
+	if p.RemoteConfigs == nil {
+		p.RemoteConfigs = []RemoteDesktopEntry{}
+	}
+	if p.RemotePrefs.ByokMode != "lan" {
+		p.RemotePrefs.ByokMode = "loopback"
+	}
+	return p
+}
+
+// PrefsStore provides thread-safe, atomic persistence for DesktopPrefs.
+type PrefsStore struct {
+	mu       sync.RWMutex
+	filePath string
+	prefs    DesktopPrefs
+}
+
+// LoadPrefsStore reads filePath if present, falling back to DefaultDesktopPrefs
+// when missing or malformed.
+func LoadPrefsStore(filePath string) (*PrefsStore, error) {
+	store := &PrefsStore{
+		filePath: filePath,
+		prefs:    DefaultDesktopPrefs(),
+	}
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return store, nil
+		}
+		return store, fmt.Errorf("read prefs %s: %w", filePath, err)
+	}
+	var parsed DesktopPrefs
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		// Recover cleanly to defaults on corrupt JSON rather than crashing startup.
+		return store, nil
+	}
+	store.prefs = normalizeDesktopPrefs(parsed)
+	return store, nil
+}
+
+// Get returns a defensive copy of the current preferences.
+func (s *PrefsStore) Get() DesktopPrefs {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cp := s.prefs
+	cp.RemoteConfigs = append([]RemoteDesktopEntry(nil), s.prefs.RemoteConfigs...)
+	return cp
+}
+
+// Update mutates the preferences under lock, normalizes them, and atomically
+// persists them to disk.
+func (s *PrefsStore) Update(fn func(p *DesktopPrefs)) (DesktopPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.prefs
+	next.RemoteConfigs = append([]RemoteDesktopEntry(nil), s.prefs.RemoteConfigs...)
+	if fn != nil {
+		fn(&next)
+	}
+	next = normalizeDesktopPrefs(next)
+	if err := s.saveLocked(next); err != nil {
+		return s.prefs, err
+	}
+	s.prefs = next
+	cp := next
+	cp.RemoteConfigs = append([]RemoteDesktopEntry(nil), next.RemoteConfigs...)
+	return cp, nil
+}
+
+// Save atomically persists the current preferences to disk.
+func (s *PrefsStore) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(s.prefs)
+}
+
+func (s *PrefsStore) saveLocked(p DesktopPrefs) error {
+	if strings.TrimSpace(s.filePath) == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal prefs: %w", err)
+	}
+	data = append(data, '\n')
+	return WriteSecretFileAtomic(s.filePath, data)
+}

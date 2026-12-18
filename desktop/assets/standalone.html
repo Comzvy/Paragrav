@@ -1,0 +1,2338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paragrav Desktop — Standalone</title>
+  <link rel="icon" type="image/x-icon" href="/__paragrav_assets/paragrav.ico" />
+  <style>
+    :root {
+      --bg-canvas: #FBF9F7;
+      --bg-sidebar: #F3F1EE;
+      --bg-card: #FFFFFF;
+      --bg-tonal: #EFECE8;
+      --bg-pill: #E8ECF4;
+      --bg-user-bubble: #EFECE8;
+      --bg-code: #F4F2EF;
+      --bg-code-head: #EAE7E2;
+      --border: rgba(17, 17, 17, 0.10);
+      --border-strong: rgba(17, 17, 17, 0.16);
+      --text-primary: #141416;
+      --text-secondary: #343638;
+      --text-muted: #504F4C;
+      --accent: #3185FF;
+      --accent-ink: #FFFFFF;
+      --accent-soft: rgba(49, 133, 255, 0.12);
+      --ok: #137333;
+      --ok-bg: rgba(19, 115, 51, 0.12);
+      --warn: #B06000;
+      --warn-bg: rgba(176, 96, 0, 0.12);
+      --err: #C5221F;
+      --err-bg: rgba(197, 34, 31, 0.12);
+      --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.04), 0 0 0 1px var(--border);
+      --shadow-composer: 0 4px 18px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--border);
+      --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Google Sans Text", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+      --sidebar-w: 224px;
+      color-scheme: light;
+    }
+
+    html.dark {
+      --bg-canvas: #131314;
+      --bg-sidebar: #18191B;
+      --bg-card: #1E1F20;
+      --bg-tonal: #27292C;
+      --bg-pill: #2F3135;
+      --bg-user-bubble: #282A2C;
+      --bg-code: #161719;
+      --bg-code-head: #222427;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #EEF0F3;
+      --text-secondary: #D4D8DE;
+      --text-muted: #B0B6BE;
+      --accent: #8AB4F8;
+      --accent-ink: #062E6F;
+      --accent-soft: rgba(138, 180, 248, 0.15);
+      --ok: #81C995;
+      --ok-bg: rgba(129, 201, 149, 0.14);
+      --warn: #FDD663;
+      --warn-bg: rgba(253, 214, 99, 0.14);
+      --err: #F28B82;
+      --err-bg: rgba(242, 139, 130, 0.14);
+      --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.30), 0 0 0 1px var(--border);
+      --shadow-composer: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border);
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 450;
+      font-variation-settings: "wght" 450;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    button, select, .nav-btn, .status-pill {
+      font-weight: 500;
+      font-variation-settings: "wght" 500;
+    }
+
+    h1, h2, h3, h4, strong, b {
+      font-weight: 600;
+      font-variation-settings: "wght" 600;
+    }
+
+    code, pre {
+      font-weight: 450;
+      font-variation-settings: "wght" 450;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) 1fr;
+      grid-template-rows: 38px 1fr 24px;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .app-shell.sidebar-collapsed {
+      grid-template-columns: 0px 1fr;
+    }
+
+    .app-shell.sidebar-collapsed .sidebar {
+      display: none;
+    }
+
+    /* Integrated 38px Windows 11 Titlebar */
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 38px;
+      padding: 0 148px 0 10px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+      user-select: none;
+    }
+
+    html[data-agy-native-titlebar="true"] .topbar {
+      padding-right: 12px;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .icon-btn:hover { background: var(--bg-tonal); color: var(--text-primary); }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-family: inherit;
+      font-weight: 600;
+      font-size: 13.5px;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+      background: transparent;
+      border: 1px solid transparent;
+    }
+
+    .brand-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .topbar-drag {
+      flex: 1;
+      height: 100%;
+      min-width: 24px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+    .status-dot.ok { background: var(--ok); }
+    .status-dot.err { background: var(--err); }
+
+    /* Resizable Fluent Sidebar */
+    .sidebar {
+      position: relative;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .sidebar-sash {
+      position: absolute;
+      top: 0;
+      right: -3px;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      z-index: 20;
+    }
+    .sidebar-sash::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      width: 2px;
+      background: transparent;
+      transition: background 120ms ease;
+    }
+    .sidebar-sash:hover::after,
+    .sidebar-sash.dragging::after {
+      background: var(--accent);
+    }
+
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .nav-btn:hover { background: var(--bg-tonal); color: var(--text-primary); }
+    .nav-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .nav-btn svg { flex-shrink: 0; opacity: 0.85; }
+    .nav-shortcut {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      opacity: 0.75;
+    }
+
+    .sidebar-section {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .sidebar-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .thread-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-right: 2px;
+    }
+
+    .thread-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      transition: background 100ms ease, color 100ms ease;
+    }
+    .thread-row:hover { background: var(--bg-tonal); color: var(--text-primary); }
+    .thread-row.active { background: var(--bg-card); color: var(--text-primary); font-weight: 500; box-shadow: 0 0 0 1px var(--border); }
+    .thread-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .thread-del {
+      opacity: 0;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 4px;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .thread-row:hover .thread-del { opacity: 0.85; }
+    .thread-del:hover { background: var(--err-bg); color: var(--err); opacity: 1; }
+
+    /* Main Content Area */
+    .main {
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-canvas);
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .panel {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 18px 24px;
+    }
+    .panel.active { display: flex; flex-direction: column; gap: 14px; }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .panel-header h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .panel-subtitle {
+      margin: 2px 0 0;
+      color: var(--text-muted);
+      font-size: 12.5px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+    }
+
+    .form-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-bottom: 10px;
+    }
+    .form-row label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    input[type="text"], input[type="password"], select, textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 110ms ease, filter 110ms ease;
+    }
+    .btn:hover { background: var(--bg-tonal); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--accent); filter: brightness(1.06); }
+    .btn-danger {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: transparent;
+    }
+    .btn-danger:hover { filter: brightness(0.95); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+
+    /* Chat Panel */
+    .chat-layout {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+      gap: 12px;
+      width: 100%;
+      max-width: 860px;
+      margin: 0 auto;
+    }
+    .chat-messages {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 6px 4px;
+    }
+    .msg {
+      max-width: 780px;
+      padding: 11px 15px;
+      border-radius: 12px;
+      word-break: break-word;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: var(--bg-user-bubble);
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+    }
+    .msg.assistant {
+      align-self: flex-start;
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      width: min(780px, 100%);
+    }
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+      font-weight: 600;
+    }
+
+    /* Rich Markdown inside assistant messages */
+    .md-body p { margin: 0 0 8px; }
+    .md-body p:last-child { margin-bottom: 0; }
+    .md-body h1, .md-body h2, .md-body h3 { margin: 10px 0 6px; font-weight: 600; line-height: 1.3; }
+    .md-body h1 { font-size: 17px; }
+    .md-body h2 { font-size: 15.5px; }
+    .md-body h3 { font-size: 14px; }
+    .md-body ul, .md-body ol { margin: 4px 0 8px; padding-left: 20px; }
+    .md-body li { margin-bottom: 3px; }
+    .md-body code.md-inline {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+    }
+    .md-code-wrap {
+      margin: 8px 0;
+      border-radius: 9px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+    }
+    .md-code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 10px;
+      background: var(--bg-code-head);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .md-code-copy {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .md-code-copy:hover { background: var(--bg-tonal); color: var(--text-primary); }
+    .md-code-wrap pre {
+      margin: 0;
+      padding: 10px 12px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+
+    /* Onboarding Empty State */
+    .onboarding-box {
+      margin: auto;
+      max-width: 560px;
+      width: 100%;
+      text-align: center;
+      padding: 28px 24px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .onboarding-box h2 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .onboarding-box p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+      max-width: 440px;
+    }
+
+    .composer {
+      background: var(--bg-card);
+      border-radius: 14px;
+      padding: 8px 10px 8px 14px;
+      box-shadow: var(--shadow-composer);
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+      border: 1px solid var(--border);
+    }
+    .composer:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 6px 22px rgba(49, 133, 255, 0.12), 0 0 0 2px var(--accent-soft);
+    }
+    .composer textarea {
+      border: none;
+      background: transparent;
+      box-shadow: none !important;
+      resize: none;
+      min-height: 36px;
+      max-height: 160px;
+      padding: 6px 2px;
+      font-size: 13.5px;
+    }
+
+    .mono-box {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-x: auto;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+    }
+    .list-item-title { font-weight: 600; font-size: 13px; }
+    .list-item-sub { font-size: 12px; color: var(--text-muted); }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--bg-pill);
+      color: var(--text-secondary);
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); }
+    .chip.ok { background: var(--ok-bg); color: var(--ok); }
+    .chip.err { background: var(--err-bg); color: var(--err); }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .toggle-row:last-child { border-bottom: none; }
+
+    .banner {
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      display: none;
+    }
+    .banner.show { display: block; }
+    .banner.ok { background: var(--ok-bg); color: var(--ok); }
+    .banner.err { background: var(--err-bg); color: var(--err); }
+    .banner.warn { background: var(--warn-bg); color: var(--warn); }
+
+    /* Unified 24px Bottom Desktop Status Bar */
+    .statusbar {
+      grid-column: 1 / -1;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      background: var(--bg-sidebar);
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      user-select: none;
+    }
+    .sb-group { display: flex; align-items: center; gap: 2px; min-width: 0; }
+    .sb-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 7px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sb-item:hover { background: var(--bg-tonal); color: var(--text-primary); }
+    .sb-sep { width: 1px; height: 11px; background: var(--border-strong); margin: 0 2px; }
+  </style>
+</head>
+<body data-paragrav-standalone="1">
+  <div class="app-shell" id="app-shell">
+    <!-- 38px Integrated Win11 Titlebar -->
+    <header class="topbar" data-agy-drag-region="1">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn" id="btn-toggle-sidebar" title="Toggle Sidebar (Ctrl+B)" aria-label="Toggle Sidebar">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+        <button type="button" class="brand agy-app-menu-trigger" id="btn-app-menu" data-no-drag="1" data-agy-app-menu-trigger="1" aria-haspopup="menu" aria-expanded="false" title="Paragrav Menu">
+          <svg width="20" height="20" viewBox="1.6 1.6 20.8 20.8" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="pg-t" x1="20%" y1="0%" x2="90%" y2="60%">
+                <stop offset="0%" stop-color="#8AB4F8" />
+                <stop offset="100%" stop-color="#3185FF" />
+              </linearGradient>
+              <linearGradient id="pg-m" x1="0%" y1="35%" x2="100%" y2="65%">
+                <stop offset="0%" stop-color="#5B9BFF" />
+                <stop offset="100%" stop-color="#2563EB" />
+              </linearGradient>
+              <linearGradient id="pg-b" x1="20%" y1="50%" x2="70%" y2="100%">
+                <stop offset="0%" stop-color="#2563EB" />
+                <stop offset="100%" stop-color="#1D4ED8" />
+              </linearGradient>
+            </defs>
+            <path fill="url(#pg-t)" d="M5.29,3.26C5.20,2.99 5.30,2.70 5.52,2.53C5.74,2.37 6.05,2.36 6.28,2.51L19.47,11.16C19.75,11.35 19.92,11.66 19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74L7.18,14.63L5.28,12.73C4.88,12.33 4.88,11.67 5.28,11.27L7.18,9.37Z" />
+            <path fill="url(#pg-m)" d="M7.18,9.37L19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74L7.18,14.63L5.28,12.73C4.88,12.33 4.88,11.67 5.28,11.27Z" />
+            <path fill="url(#pg-b)" d="M7.18,14.63L19.92,12.00C19.92,12.34 19.75,12.65 19.47,12.84L6.28,21.49C6.05,21.64 5.74,21.63 5.52,21.47C5.30,21.30 5.20,21.01 5.29,20.74Z" />
+          </svg>
+          <span>Paragrav</span>
+          <span class="brand-badge">Standalone</span>
+          <svg class="agy-brand-chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div class="topbar-drag" data-agy-drag-region="1"></div>
+      <div class="topbar-right">
+        <div class="status-pill" id="core-status-pill">
+          <span class="status-dot" id="core-status-dot"></span>
+          <span id="core-status-text">Checking status...</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-open-workbench" style="display:none;">Launch Core Mode</button>
+      </div>
+    </header>
+
+    <!-- Collapsible & Resizable Fluent Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-sash" id="sidebar-sash" title="Drag to resize (double-click to reset)"></div>
+      <button type="button" class="nav-btn active" data-tab="chat">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H6l-3.5 2v-9.5a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        <span>AI Chat</span>
+        <span class="nav-shortcut">Ctrl+N</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="providers">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M10.5 6.5a3.5 3.5 0 1 1-2.9 3.45L4.5 13H2.5v-2l3.05-3.1A3.5 3.5 0 0 1 10.5 6.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        <span>BYOK Providers</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="localai">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M6 6h4v4H6z" stroke="currentColor" stroke-width="1.2"/></svg>
+        <span>Local AI</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="catalogue">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3"/><rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3"/></svg>
+        <span>Catalogue &amp; MCP</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="terminal">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M4.5 6.5l2 1.8-2 1.8M8 10h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>PowerShell</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <span>Settings</span>
+        <span class="nav-shortcut">Ctrl+,</span>
+      </button>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-head">
+          <span>Conversations</span>
+          <button type="button" class="btn btn-sm" id="btn-new-thread" title="New Conversation (Ctrl+N)" style="height:20px;padding:0 6px;font-size:11px;">+ New</button>
+        </div>
+        <div class="thread-list" id="thread-list"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- 1. Direct BYOK / Local AI Chat -->
+      <section class="panel active" id="panel-chat">
+        <div class="panel-header">
+          <div>
+            <h1>Direct AI Chat</h1>
+            <p class="panel-subtitle">Streaming chat through Paragrav's local Gateway (BYOK &amp; Local AI)</p>
+          </div>
+          <div class="btn-row">
+            <select id="chat-model-select" style="width:240px;"></select>
+            <button type="button" class="btn" id="btn-refresh-models">Refresh</button>
+            <button type="button" class="btn" id="btn-clear-chat">Clear</button>
+          </div>
+        </div>
+        <div class="banner" id="chat-banner"></div>
+        <div class="chat-layout">
+          <div class="chat-messages" id="chat-messages"></div>
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" placeholder="Message Paragrav (Enter to send, Shift+Enter for newline)..."></textarea>
+            <button type="button" class="btn btn-danger" id="btn-chat-stop" style="display:none;">Stop</button>
+            <button type="submit" class="btn btn-primary" id="btn-chat-send">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- 2. BYOK Providers & Model Tester -->
+      <section class="panel" id="panel-providers">
+        <div class="panel-header">
+          <div>
+            <h1>BYOK Providers &amp; Model Tester</h1>
+            <p class="panel-subtitle">Manage API keys, base URLs, live model discovery, and profile health</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="btn-reload-providers">Reload</button>
+            <button type="button" class="btn" id="btn-reset-health">Reset Health</button>
+          </div>
+        </div>
+        <div class="banner" id="provider-banner"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h2>Provider Profile</h2>
+            <div class="form-row">
+              <label for="prov-id">Provider</label>
+              <select id="prov-id">
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="groq">Groq</option>
+                <option value="xai">xAI</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="local-huggingface">Local AI (llama-server)</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="prov-protocol">Wire Protocol</label>
+              <select id="prov-protocol">
+                <option value="openai">OpenAI Chat Completions</option>
+                <option value="anthropic">Anthropic Messages</option>
+                <option value="gemini">Google GenAI</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="prov-baseurl">Base URL</label>
+              <input type="text" id="prov-baseurl" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="form-row">
+              <label for="prov-apikey">API Key</label>
+              <input type="password" id="prov-apikey" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="form-row">
+              <label for="prov-model">Default Model ID</label>
+              <input type="text" id="prov-model" placeholder="gpt-4o-mini" />
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn" id="btn-test-provider">Test &amp; Fetch Models</button>
+              <button type="button" class="btn btn-primary" id="btn-save-provider">Save Profile</button>
+            </div>
+            <div id="prov-models-list" style="margin-top:12px;display:flex;flex-wrap:wrap;gap:6px;"></div>
+          </div>
+          <div class="card">
+            <h2>Active Configuration &amp; Health</h2>
+            <div class="list" id="prov-profiles-list"></div>
+            <h2 style="margin-top:14px;">Profile Health</h2>
+            <div class="mono-box" id="prov-health-json">Loading...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Local AI Status & Scanner -->
+      <section class="panel" id="panel-localai">
+        <div class="panel-header">
+          <div>
+            <h1>Local AI (Windows GGUF &amp; Ollama)</h1>
+            <p class="panel-subtitle" id="local-hw-subtitle">Discover local GGUF models, run llama-server / Ollama, and search Hugging Face</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="btn-local-refresh">Refresh</button>
+            <button type="button" class="btn" id="btn-local-scan">Scan Windows Folders</button>
+            <button type="button" class="btn" id="btn-local-import">Import .gguf</button>
+            <button type="button" class="btn btn-danger" id="btn-local-stop">Stop Server</button>
+          </div>
+        </div>
+        <div class="banner" id="local-banner"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h2>Installed &amp; Discovered Models</h2>
+            <div class="list" id="local-models-list"></div>
+          </div>
+          <div class="card">
+            <h2>Runtime Status &amp; Hugging Face Search</h2>
+            <div class="mono-box" id="local-state-summary" style="margin-bottom:12px;">Loading...</div>
+            <div class="btn-row" style="margin-bottom:10px;">
+              <input type="text" id="hf-query" placeholder="Search Hugging Face GGUF models (e.g. qwen2.5-coder)..." style="flex:1;" />
+              <button type="button" class="btn btn-primary" id="btn-hf-search">Search</button>
+            </div>
+            <div class="list" id="hf-results"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Catalogue & MCP Viewer -->
+      <section class="panel" id="panel-catalogue">
+        <div class="panel-header">
+          <div>
+            <h1>Catalogue, Skills &amp; MCP Servers</h1>
+            <p class="panel-subtitle">Isolated configuration under Paragrav's ~/.gemini/config (secrets redacted)</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="btn-cat-refresh">Refresh</button>
+          </div>
+        </div>
+        <div class="banner" id="cat-banner"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h2>Installed Items</h2>
+            <div class="list" id="cat-items-list"></div>
+          </div>
+          <div class="card">
+            <h2>Register Local Plugin</h2>
+            <div class="form-row">
+              <label for="cat-uid">Plugin UID</label>
+              <input type="text" id="cat-uid" placeholder="my-desktop-helper" />
+            </div>
+            <div class="form-row">
+              <label for="cat-name">Display Name</label>
+              <input type="text" id="cat-name" placeholder="My Desktop Helper" />
+            </div>
+            <div class="form-row">
+              <label for="cat-desc">Description</label>
+              <input type="text" id="cat-desc" placeholder="Local skill &amp; plugin definition" />
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-cat-install-local">Install Local Plugin</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. PowerShell Terminal Runner -->
+      <section class="panel" id="panel-terminal">
+        <div class="panel-header">
+          <div>
+            <h1>PowerShell Terminal</h1>
+            <p class="panel-subtitle">Execute commands through Paragrav's Windows System Gateway (Up/Down history, Ctrl+L clear)</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="chip" data-quick-cmd="git status">git status</button>
+            <button type="button" class="chip" data-quick-cmd="dir">dir</button>
+            <button type="button" class="chip" data-quick-cmd="Get-ComputerInfo | Select-Object CsName, OsName, OsVersion, CsNumberOfLogicalProcessors">System Info</button>
+            <button type="button" class="chip" id="btn-term-open-ws">Open Workspace</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="btn-row" style="margin-bottom:8px;">
+            <select id="term-shell" style="width:148px;">
+              <option value="powershell">PowerShell</option>
+              <option value="cmd">Command Prompt</option>
+            </select>
+            <input type="text" id="term-cwd" placeholder="Working directory (defaults to workspace)" style="flex:1;" />
+            <button type="button" class="btn" id="btn-term-browse">Browse...</button>
+          </div>
+          <form class="btn-row" id="term-form">
+            <input type="text" id="term-cmd" placeholder="Enter PowerShell command (Up/Down for history, Ctrl+L to clear)" style="flex:1;font-family:var(--font-mono);" autocomplete="off" />
+            <button type="submit" class="btn btn-primary" id="btn-term-run">Run</button>
+          </form>
+        </div>
+        <div class="card" style="flex:1;display:flex;flex-direction:column;gap:8px;min-height:220px;">
+          <div class="panel-header">
+            <h2 style="margin:0;">Output</h2>
+            <div class="btn-row">
+              <span class="chip" id="term-meta">Idle</span>
+              <button type="button" class="btn btn-sm" id="btn-term-clear" title="Clear output (Ctrl+L)">Clear</button>
+              <button type="button" class="btn btn-sm" id="btn-term-copy">Copy Output</button>
+            </div>
+          </div>
+          <div class="mono-box" id="term-output" style="flex:1;max-height:none;">Ready.</div>
+        </div>
+      </section>
+
+      <!-- 6. Settings & Diagnostics -->
+      <section class="panel" id="panel-settings">
+        <div class="panel-header">
+          <div>
+            <h1>Settings &amp; System Status</h1>
+            <p class="panel-subtitle">Appearance, power management, tray behavior, and live Paragrav Desktop diagnostics</p>
+          </div>
+          <button type="button" class="btn" id="btn-health-refresh">Refresh Diagnostics</button>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h2>Desktop Preferences</h2>
+            <div class="toggle-row">
+              <div>
+                <div class="list-item-title">Theme</div>
+                <div class="list-item-sub">Follow Windows Dark/Light mode or pick a fixed palette</div>
+              </div>
+              <select id="settings-theme" style="width:140px;">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+            <div class="toggle-row" id="agy-keep-screen-on-row">
+              <div>
+                <div class="list-item-title">Keep Screen On</div>
+                <div class="list-item-sub">Prevent Windows from sleeping while Paragrav is open</div>
+              </div>
+              <input type="checkbox" id="settings-keep-screen-on" style="width:18px;height:18px;cursor:pointer;" />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="list-item-title">Minimize to System Tray on Close</div>
+                <div class="list-item-sub">Keep Paragrav running in the notification area when closing the window</div>
+              </div>
+              <input type="checkbox" id="settings-minimize-tray" style="width:18px;height:18px;cursor:pointer;" />
+            </div>
+          </div>
+          <div class="card">
+            <h2>Core &amp; Service Diagnostics</h2>
+            <div class="mono-box" id="settings-health-json">Loading...</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 24px Bottom Desktop Status Bar -->
+    <footer class="statusbar" id="standalone-statusbar">
+      <div class="sb-group">
+        <button type="button" class="sb-item" id="sb-workspace" title="Change Workspace Folder">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5h4.5l1.5 1.5h7v7.5h-13z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>
+          <span id="sb-workspace-text">Workspace</span>
+        </button>
+        <span class="sb-sep"></span>
+        <button type="button" class="sb-item" id="sb-service" title="Refresh Service Status">
+          <span class="status-dot" id="sb-health-dot"></span>
+          <span id="sb-service-text">Standalone</span>
+        </button>
+      </div>
+      <div class="sb-group">
+        <button type="button" class="sb-item" id="sb-model" title="Open BYOK Providers">
+          <span id="sb-model-text">No model configured</span>
+        </button>
+        <button type="button" class="sb-item" id="sb-zoom" style="display:none;" title="Reset zoom to 100% (Ctrl+0)">100%</button>
+        <span class="sb-sep"></span>
+        <button type="button" class="sb-item" id="btn-quick-theme" title="Cycle theme (System / Light / Dark)">Theme: System</button>
+        <button type="button" class="sb-item" id="sb-shortcuts" title="Keyboard Shortcuts (Ctrl+/)">?</button>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      function tok() {
+        return typeof window.__AG_NATIVE_BRIDGE_TOKEN__ === 'string'
+          ? window.__AG_NATIVE_BRIDGE_TOKEN__
+          : '';
+      }
+
+      function bridge() {
+        return window.Android || window.AndroidBridge || window.Paragrav || null;
+      }
+
+      function apiHeaders() {
+        var h = { 'Content-Type': 'application/json' };
+        var t = tok();
+        if (t) h['X-Paragrav-Bridge-Token'] = t;
+        return h;
+      }
+
+      function setBanner(id, kind, text) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        if (!text) {
+          el.className = 'banner';
+          el.textContent = '';
+          return;
+        }
+        el.className = 'banner show ' + (kind || 'ok');
+        el.textContent = text;
+      }
+
+      function shortenPath(p) {
+        if (!p) return 'Workspace';
+        var s = String(p).replace(/[\\/]+$/, '');
+        var parts = s.split(/[\\/]/);
+        return parts[parts.length - 1] || s;
+      }
+
+      // --- Theme Management ---
+      var themeMode = window.__AG_HOST_THEME__ || 'system';
+
+      function applyThemeClass() {
+        var b = bridge();
+        var resolved = 'dark';
+        if (themeMode === 'light' || themeMode === 'dark') {
+          resolved = themeMode;
+        } else if (b && typeof b.getSystemTheme === 'function') {
+          resolved = b.getSystemTheme() === 'light' ? 'light' : 'dark';
+        } else if (window.__AG_SYSTEM_THEME__ === 'light' || window.__AG_SYSTEM_THEME__ === 'dark') {
+          resolved = window.__AG_SYSTEM_THEME__;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          resolved = 'light';
+        }
+        document.documentElement.classList.remove('light', 'dark');
+        document.documentElement.classList.add(resolved);
+        document.documentElement.style.colorScheme = resolved;
+        var label = themeMode.charAt(0).toUpperCase() + themeMode.slice(1);
+        var quickBtn = document.getElementById('btn-quick-theme');
+        if (quickBtn) quickBtn.textContent = 'Theme: ' + label;
+        var sel = document.getElementById('settings-theme');
+        if (sel) sel.value = themeMode;
+      }
+
+      function updateThemeMode(nextMode) {
+        themeMode = (nextMode === 'light' || nextMode === 'dark') ? nextMode : 'system';
+        window.__AG_HOST_THEME__ = themeMode;
+        var b = bridge();
+        if (b && typeof b.setThemeByUser === 'function') {
+          try { b.setThemeByUser(tok(), themeMode); } catch (_) {}
+        }
+        applyThemeClass();
+      }
+
+      window.__agOnSystemThemeChanged = function () { applyThemeClass(); };
+
+      document.getElementById('btn-quick-theme').addEventListener('click', function () {
+        var order = ['system', 'light', 'dark'];
+        updateThemeMode(order[(order.indexOf(themeMode) + 1) % order.length]);
+      });
+
+      document.getElementById('settings-theme').addEventListener('change', function (ev) {
+        updateThemeMode(ev.target.value);
+      });
+
+      // Keep Screen On & Minimize to Tray
+      var keepScreenEl = document.getElementById('settings-keep-screen-on');
+      var trayEl = document.getElementById('settings-minimize-tray');
+      keepScreenEl.checked = Boolean(window.__AG_KEEP_SCREEN_ON__);
+      keepScreenEl.addEventListener('change', function () {
+        var b = bridge();
+        if (b && typeof b.desktopSetPref === 'function') {
+          b.desktopSetPref(tok(), 'keepScreenOn', keepScreenEl.checked ? 'true' : 'false');
+        }
+        if (b && typeof b.performHapticFeedback === 'function') {
+          b.performHapticFeedback(tok(), '__pref:keep_screen_on=' + (keepScreenEl.checked ? '1' : '0'));
+        }
+      });
+      trayEl.addEventListener('change', function () {
+        var b = bridge();
+        if (b && typeof b.desktopSetPref === 'function') {
+          b.desktopSetPref(tok(), 'minimizeToTray', trayEl.checked ? 'true' : 'false');
+        }
+      });
+
+      // Sync persisted desktop prefs (sidebar width, minimizeToTray, zoom)
+      function syncDesktopPrefs() {
+        var b = bridge();
+        if (!b || typeof b.desktopGetPrefs !== 'function') return;
+        try {
+          var raw = b.desktopGetPrefs(tok());
+          var p = raw ? JSON.parse(raw) : null;
+          if (!p || p.ok === false) return;
+          if (typeof p.minimizeToTray === 'boolean') trayEl.checked = p.minimizeToTray;
+          if (typeof p.keepScreenOn === 'boolean') keepScreenEl.checked = p.keepScreenOn;
+          if (typeof p.sidebarWidth === 'number' && p.sidebarWidth >= 180 && p.sidebarWidth <= 380) {
+            document.documentElement.style.setProperty('--sidebar-w', p.sidebarWidth + 'px');
+          }
+          if (typeof p.zoomFactor === 'number') updateZoomPill(p.zoomFactor);
+        } catch (_) {}
+      }
+
+      function updateZoomPill(factor) {
+        var zEl = document.getElementById('sb-zoom');
+        if (!zEl) return;
+        var pct = Math.round((factor || 1.0) * 100);
+        if (pct === 100) {
+          zEl.style.display = 'none';
+        } else {
+          zEl.style.display = 'inline-flex';
+          zEl.textContent = pct + '%';
+        }
+      }
+
+      window.addEventListener('paragrav:window-state', function (ev) {
+        if (ev && ev.detail && typeof ev.detail.zoomFactor === 'number') {
+          updateZoomPill(ev.detail.zoomFactor);
+        }
+      });
+
+      document.getElementById('sb-zoom').addEventListener('click', function () {
+        if (window.__agDesktopErgonomics && typeof window.__agDesktopErgonomics.setDesktopZoom === 'function') {
+          window.__agDesktopErgonomics.setDesktopZoom(1.0);
+          return;
+        }
+        var b = bridge();
+        if (b && typeof b.desktopSetZoom === 'function') {
+          b.desktopSetZoom(tok(), 1.0);
+          updateZoomPill(1.0);
+        }
+      });
+
+      document.getElementById('sb-shortcuts').addEventListener('click', function () {
+        if (window.__agDesktopErgonomics && typeof window.__agDesktopErgonomics.toggleShortcutsModal === 'function') {
+          window.__agDesktopErgonomics.toggleShortcutsModal();
+        }
+      });
+
+      // Sidebar Collapse & Resize
+      var shellEl = document.getElementById('app-shell');
+      function toggleSidebar() {
+        shellEl.classList.toggle('sidebar-collapsed');
+      }
+      document.getElementById('btn-toggle-sidebar').addEventListener('click', toggleSidebar);
+
+      (function initSidebarResize() {
+        var sash = document.getElementById('sidebar-sash');
+        var sidebar = document.getElementById('sidebar');
+        if (!sash || !sidebar) return;
+        var savedW = parseInt(window.__AG_INITIAL_SIDEBAR_WIDTH__ || localStorage.getItem('pg_sa_sidebar_w') || '224', 10);
+        if (savedW >= 180 && savedW <= 380) {
+          document.documentElement.style.setProperty('--sidebar-w', savedW + 'px');
+        }
+        sash.addEventListener('dblclick', function () {
+          document.documentElement.style.setProperty('--sidebar-w', '224px');
+          try { localStorage.setItem('pg_sa_sidebar_w', '224'); } catch (_) {}
+          var b = bridge();
+          if (b && typeof b.desktopSetPref === 'function') b.desktopSetPref(tok(), 'sidebarWidth', '224');
+        });
+        sash.addEventListener('mousedown', function (ev) {
+          if (ev.button !== 0) return;
+          ev.preventDefault();
+          sash.classList.add('dragging');
+          var startX = ev.clientX;
+          var startW = sidebar.getBoundingClientRect().width || 224;
+          function onMove(mv) {
+            var next = Math.max(180, Math.min(380, Math.round(startW + (mv.clientX - startX))));
+            document.documentElement.style.setProperty('--sidebar-w', next + 'px');
+          }
+          function onUp() {
+            sash.classList.remove('dragging');
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            var finalW = Math.max(180, Math.min(380, Math.round(sidebar.getBoundingClientRect().width || 224)));
+            try { localStorage.setItem('pg_sa_sidebar_w', String(finalW)); } catch (_) {}
+            var b = bridge();
+            if (b && typeof b.desktopSetPref === 'function') b.desktopSetPref(tok(), 'sidebarWidth', String(finalW));
+          }
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+      })();
+
+      // --- Tab Navigation ---
+      var navBtns = document.querySelectorAll('.nav-btn');
+      function switchTab(tab) {
+        for (var j = 0; j < navBtns.length; j++) {
+          navBtns[j].classList.toggle('active', navBtns[j].getAttribute('data-tab') === tab);
+        }
+        var panels = document.querySelectorAll('.panel');
+        for (var k = 0; k < panels.length; k++) {
+          panels[k].classList.toggle('active', panels[k].id === 'panel-' + tab);
+        }
+        if (tab === 'providers') loadProviders();
+        if (tab === 'localai') loadLocalAI();
+        if (tab === 'catalogue') loadCatalogue();
+        if (tab === 'settings') loadHealth();
+      }
+      for (var i = 0; i < navBtns.length; i++) {
+        navBtns[i].addEventListener('click', function () {
+          switchTab(this.getAttribute('data-tab'));
+        });
+      }
+
+      document.getElementById('sb-model').addEventListener('click', function () {
+        switchTab('providers');
+      });
+
+      // Workspace picker in status bar
+      var wsRoot = (window.__APP_CONFIG__ && window.__APP_CONFIG__.workspaceRoot) || '';
+      var sbWsText = document.getElementById('sb-workspace-text');
+      var sbWsBtn = document.getElementById('sb-workspace');
+      if (wsRoot) {
+        sbWsText.textContent = shortenPath(wsRoot);
+        sbWsBtn.title = 'Workspace: ' + wsRoot + ' (click to change)';
+        var termCwdEl = document.getElementById('term-cwd');
+        if (termCwdEl && !termCwdEl.value) termCwdEl.value = wsRoot;
+      }
+      sbWsBtn.addEventListener('click', function () {
+        if (window.dialog && typeof window.dialog.showOpenDialog === 'function') {
+          window.dialog.showOpenDialog().then(function (dir) {
+            if (dir) {
+              wsRoot = dir;
+              sbWsText.textContent = shortenPath(dir);
+              sbWsBtn.title = 'Workspace: ' + dir + ' (click to change)';
+              var tc = document.getElementById('term-cwd');
+              if (tc) tc.value = dir;
+            }
+          });
+        }
+      });
+
+      // Desktop shortcut bridge listener
+      window.addEventListener('paragrav:shortcut', function (ev) {
+        var act = String((ev && ev.detail) || '').toLowerCase();
+        if (act === 'new-conversation') { createNewThread(); switchTab('chat'); }
+        else if (act === 'toggle-sidebar') { toggleSidebar(); }
+        else if (act === 'settings') { switchTab('settings'); }
+        else if (act === 'search') { switchTab('chat'); var ci = document.getElementById('chat-input'); if (ci) ci.focus(); }
+      });
+
+      // --- Health / Core Status ---
+      function loadHealth() {
+        return fetch('/__paragrav_health', { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            var dot = document.getElementById('core-status-dot');
+            var txt = document.getElementById('core-status-text');
+            var sbDot = document.getElementById('sb-health-dot');
+            var sbTxt = document.getElementById('sb-service-text');
+            var wbBtn = document.getElementById('btn-open-workbench');
+            var healthPre = document.getElementById('settings-health-json');
+
+            var coreReady = Boolean(data && data.coreStatus && data.coreStatus.ready);
+            var mode = (data && data.mode) || 'standalone';
+            if (coreReady && mode === 'real') {
+              dot.className = 'status-dot ok';
+              sbDot.className = 'status-dot ok';
+              txt.textContent = 'Core Ready :' + (data.coreStatus.httpsPort || data.coreStatus.httpPort || '');
+              sbTxt.textContent = 'Core Ready | GW :' + (data.gatewayPort || 45260);
+              wbBtn.style.display = 'inline-flex';
+            } else {
+              dot.className = 'status-dot ok';
+              sbDot.className = 'status-dot ok';
+              txt.textContent = 'Gateway :' + (data.gatewayPort || 45260);
+              sbTxt.textContent = 'Standalone | GW :' + (data.gatewayPort || 45260) + ' | Local :' + (data.localAiPort || 45272);
+              wbBtn.style.display = coreReady ? 'inline-flex' : 'none';
+            }
+            if (healthPre) healthPre.textContent = JSON.stringify(data, null, 2);
+          })
+          .catch(function (err) {
+            var txt = document.getElementById('core-status-text');
+            if (txt) txt.textContent = 'Health unavailable';
+            var healthPre = document.getElementById('settings-health-json');
+            if (healthPre) healthPre.textContent = String(err);
+          });
+      }
+
+      document.getElementById('btn-open-workbench').addEventListener('click', function () {
+        window.location.href = '/?hostTheme=' + encodeURIComponent(themeMode);
+      });
+      document.getElementById('btn-health-refresh').addEventListener('click', loadHealth);
+      document.getElementById('sb-service').addEventListener('click', loadHealth);
+
+      // --- Safe Markdown + Code Block Renderer ---
+      function escapeHtml(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function formatInlineMarkdown(text) {
+        var s = escapeHtml(text);
+        s = s.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>');
+        s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+        return s;
+      }
+
+      function renderMarkdownInto(container, rawText) {
+        container.innerHTML = '';
+        var src = String(rawText || '');
+        var parts = src.split(/(```[\s\S]*?```)/g);
+        for (var i = 0; i < parts.length; i++) {
+          var part = parts[i];
+          if (!part) continue;
+          if (part.indexOf('```') === 0 && part.lastIndexOf('```') > 2) {
+            var inner = part.slice(3, -3);
+            var nl = inner.indexOf('\n');
+            var lang = nl >= 0 ? inner.slice(0, nl).trim() : '';
+            var code = nl >= 0 ? inner.slice(nl + 1) : inner;
+
+            var wrap = document.createElement('div');
+            wrap.className = 'md-code-wrap';
+            var head = document.createElement('div');
+            head.className = 'md-code-head';
+            var langSpan = document.createElement('span');
+            langSpan.textContent = lang || 'code';
+            var copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'md-code-copy';
+            copyBtn.textContent = 'Copy';
+            (function (codeCopy, btn) {
+              btn.addEventListener('click', function () {
+                var b = bridge();
+                if (b && typeof b.copyToClipboard === 'function') {
+                  b.copyToClipboard(tok(), codeCopy);
+                } else if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(codeCopy).catch(function () {});
+                }
+                btn.textContent = 'Copied!';
+                setTimeout(function () { btn.textContent = 'Copy'; }, 1400);
+              });
+            })(code, copyBtn);
+            head.appendChild(langSpan);
+            head.appendChild(copyBtn);
+
+            var pre = document.createElement('pre');
+            var codeEl = document.createElement('code');
+            codeEl.textContent = code;
+            pre.appendChild(codeEl);
+            wrap.appendChild(head);
+            wrap.appendChild(pre);
+            container.appendChild(wrap);
+          } else {
+            var lines = part.split('\n');
+            var pBuf = [];
+            function flushP() {
+              if (!pBuf.length) return;
+              var p = document.createElement('p');
+              p.innerHTML = formatInlineMarkdown(pBuf.join('\n')).replace(/\n/g, '<br>');
+              container.appendChild(p);
+              pBuf = [];
+            }
+            for (var l = 0; l < lines.length; l++) {
+              var line = lines[l];
+              var hm = line.match(/^(#{1,3})\s+(.*)$/);
+              if (hm) {
+                flushP();
+                var h = document.createElement('h' + hm[1].length);
+                h.innerHTML = formatInlineMarkdown(hm[2]);
+                container.appendChild(h);
+              } else if (!line.trim()) {
+                flushP();
+              } else {
+                pBuf.push(line);
+              }
+            }
+            flushP();
+          }
+        }
+      }
+
+      // --- Multi-Thread Chat History (localStorage) ---
+      var THREADS_KEY = 'paragrav_standalone_threads_v1';
+      var threads = [];
+      var activeThreadId = '';
+      var hasConfiguredModel = false;
+      var activeAbortController = null;
+
+      function loadThreads() {
+        try {
+          var raw = localStorage.getItem(THREADS_KEY);
+          var parsed = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            threads = parsed;
+            activeThreadId = threads[0].id;
+            return;
+          }
+        } catch (_) {}
+        createNewThread(true);
+      }
+
+      function saveThreads() {
+        try {
+          localStorage.setItem(THREADS_KEY, JSON.stringify(threads.slice(0, 30)));
+        } catch (_) {}
+      }
+
+      function getActiveThread() {
+        for (var i = 0; i < threads.length; i++) {
+          if (threads[i].id === activeThreadId) return threads[i];
+        }
+        if (!threads.length) createNewThread(true);
+        activeThreadId = threads[0].id;
+        return threads[0];
+      }
+
+      function createNewThread(silent) {
+        var id = 'th_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+        threads.unshift({ id: id, title: 'New Conversation', messages: [], updatedAt: Date.now() });
+        activeThreadId = id;
+        saveThreads();
+        if (!silent) {
+          renderThreads();
+          renderChat();
+        }
+      }
+
+      function deleteThread(id) {
+        threads = threads.filter(function (t) { return t.id !== id; });
+        if (!threads.length) createNewThread(true);
+        if (activeThreadId === id) activeThreadId = threads[0].id;
+        saveThreads();
+        renderThreads();
+        renderChat();
+      }
+
+      function renderThreads() {
+        var list = document.getElementById('thread-list');
+        if (!list) return;
+        list.textContent = '';
+        for (var i = 0; i < threads.length; i++) {
+          (function (th) {
+            var row = document.createElement('div');
+            row.className = 'thread-row' + (th.id === activeThreadId ? ' active' : '');
+            var title = document.createElement('span');
+            title.className = 'thread-title';
+            title.textContent = th.title || 'New Conversation';
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'thread-del';
+            del.title = 'Delete conversation';
+            del.textContent = '×';
+            del.addEventListener('click', function (ev) {
+              ev.stopPropagation();
+              deleteThread(th.id);
+            });
+            row.addEventListener('click', function () {
+              activeThreadId = th.id;
+              switchTab('chat');
+              renderThreads();
+              renderChat();
+            });
+            row.appendChild(title);
+            row.appendChild(del);
+            list.appendChild(row);
+          })(threads[i]);
+        }
+      }
+
+      document.getElementById('btn-new-thread').addEventListener('click', function () {
+        createNewThread(false);
+        switchTab('chat');
+        document.getElementById('chat-input').focus();
+      });
+
+      // --- Direct BYOK / Local AI Chat (with SSE Streaming) ---
+      var chatMessagesEl = document.getElementById('chat-messages');
+      var chatModelSelect = document.getElementById('chat-model-select');
+
+      function renderChat() {
+        var th = getActiveThread();
+        var history = th.messages || [];
+        chatMessagesEl.textContent = '';
+        if (history.length === 0) {
+          var box = document.createElement('div');
+          box.className = 'onboarding-box';
+          var h2 = document.createElement('h2');
+          var p = document.createElement('p');
+          var actions = document.createElement('div');
+          actions.className = 'btn-row';
+          actions.style.marginTop = '6px';
+
+          if (!hasConfiguredModel) {
+            h2.textContent = 'Configure an API Key or Local Model';
+            p.textContent = 'Connect OpenAI, Anthropic, Gemini, OpenRouter, or a local GGUF / Ollama model to start chatting right away.';
+            var b1 = document.createElement('button');
+            b1.type = 'button';
+            b1.className = 'btn btn-primary';
+            b1.textContent = 'Configure BYOK API Key →';
+            b1.addEventListener('click', function () { switchTab('providers'); });
+            var b2 = document.createElement('button');
+            b2.type = 'button';
+            b2.className = 'btn';
+            b2.textContent = 'Setup Local AI (GGUF) →';
+            b2.addEventListener('click', function () { switchTab('localai'); });
+            actions.appendChild(b1);
+            actions.appendChild(b2);
+          } else {
+            h2.textContent = 'Paragrav Standalone Chat';
+            p.textContent = 'Ask anything using ' + (chatModelSelect.value || 'your active model') + '. Press Enter to send, Shift+Enter for newline.';
+          }
+
+          box.appendChild(h2);
+          box.appendChild(p);
+          if (actions.children.length) box.appendChild(actions);
+          chatMessagesEl.appendChild(box);
+          return;
+        }
+
+        for (var i = 0; i < history.length; i++) {
+          var item = history[i];
+          var div = document.createElement('div');
+          div.className = 'msg ' + item.role;
+          var meta = document.createElement('div');
+          meta.className = 'msg-meta';
+          meta.textContent = item.role === 'user' ? 'You' : (item.model || 'Paragrav');
+          var body = document.createElement('div');
+          if (item.role === 'assistant') {
+            body.className = 'md-body';
+            renderMarkdownInto(body, item.content || '');
+          } else {
+            body.textContent = item.content || '';
+          }
+          div.appendChild(meta);
+          div.appendChild(body);
+          chatMessagesEl.appendChild(div);
+        }
+        chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+      }
+
+      function isPlaceholderModelId(id) {
+        var s = String(id || '').toLowerCase().trim();
+        return !s || s === 'byok-setup-required' || s === 'setup-required' || s === 'none';
+      }
+
+      function updateStatusBarModelLabel() {
+        var el = document.getElementById('sb-model-text');
+        if (!el) return;
+        el.textContent = hasConfiguredModel && chatModelSelect.value
+          ? chatModelSelect.value
+          : 'Configure Model';
+      }
+
+      function refreshChatModels() {
+        setBanner('chat-banner', '', '');
+        return fetch('/__paragrav_ai/v1/models', { headers: apiHeaders(), cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            var rawModels = [];
+            if (data && Array.isArray(data.data)) {
+              rawModels = data.data.map(function (m) { return m.id || m.name; });
+            } else if (data && Array.isArray(data.models)) {
+              rawModels = data.models.map(function (m) { return m.id || m.name; });
+            }
+            var models = rawModels.filter(function (id) { return !isPlaceholderModelId(id); });
+            chatModelSelect.textContent = '';
+            if (models.length === 0) {
+              hasConfiguredModel = false;
+              var opt = document.createElement('option');
+              opt.value = '';
+              opt.textContent = 'Configure API Key or Local Model...';
+              chatModelSelect.appendChild(opt);
+            } else {
+              hasConfiguredModel = true;
+              for (var i = 0; i < models.length; i++) {
+                var o = document.createElement('option');
+                o.value = models[i];
+                o.textContent = models[i];
+                chatModelSelect.appendChild(o);
+              }
+            }
+            updateStatusBarModelLabel();
+            renderChat();
+          })
+          .catch(function () {
+            hasConfiguredModel = false;
+            chatModelSelect.textContent = '';
+            var opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = 'No models available';
+            chatModelSelect.appendChild(opt);
+            updateStatusBarModelLabel();
+            renderChat();
+          });
+      }
+
+      chatModelSelect.addEventListener('change', updateStatusBarModelLabel);
+      document.getElementById('btn-refresh-models').addEventListener('click', refreshChatModels);
+      document.getElementById('btn-clear-chat').addEventListener('click', function () {
+        var th = getActiveThread();
+        th.messages = [];
+        th.title = 'New Conversation';
+        saveThreads();
+        renderThreads();
+        renderChat();
+      });
+
+      var chatInput = document.getElementById('chat-input');
+      chatInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          document.getElementById('chat-form').dispatchEvent(new Event('submit'));
+        }
+      });
+
+      var sendBtn = document.getElementById('btn-chat-send');
+      var stopBtn = document.getElementById('btn-chat-stop');
+
+      stopBtn.addEventListener('click', function () {
+        if (activeAbortController) {
+          try { activeAbortController.abort(); } catch (_) {}
+          activeAbortController = null;
+        }
+      });
+
+      document.getElementById('chat-form').addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var prompt = chatInput.value.trim();
+        if (!prompt) return;
+        if (!hasConfiguredModel || !chatModelSelect.value) {
+          setBanner('chat-banner', 'warn', 'Configure a BYOK API key or Local AI model first.');
+          switchTab('providers');
+          return;
+        }
+        var model = chatModelSelect.value;
+        chatInput.value = '';
+        setBanner('chat-banner', '', '');
+
+        var th = getActiveThread();
+        if (!th.messages.length) {
+          th.title = prompt.slice(0, 42);
+        }
+        th.messages.push({ role: 'user', content: prompt });
+        var assistantMsg = { role: 'assistant', model: model, content: 'Thinking...' };
+        th.messages.push(assistantMsg);
+        th.updatedAt = Date.now();
+        saveThreads();
+        renderThreads();
+        renderChat();
+
+        sendBtn.style.display = 'none';
+        stopBtn.style.display = 'inline-flex';
+        activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+
+        var payloadMessages = th.messages.slice(0, -1).map(function (m) {
+          return { role: m.role, content: m.content };
+        });
+
+        fetch('/__paragrav_ai/v1/chat/completions', {
+          method: 'POST',
+          headers: apiHeaders(),
+          signal: activeAbortController ? activeAbortController.signal : undefined,
+          body: JSON.stringify({ model: model, messages: payloadMessages, stream: true })
+        })
+          .then(function (resp) {
+            if (!resp.ok) {
+              return resp.text().then(function (txt) {
+                throw new Error('HTTP ' + resp.status + ': ' + txt.slice(0, 300));
+              });
+            }
+            var ct = (resp.headers.get('Content-Type') || '').toLowerCase();
+            if (ct.indexOf('text/event-stream') !== -1 && resp.body && typeof resp.body.getReader === 'function') {
+              assistantMsg.content = '';
+              var reader = resp.body.getReader();
+              var decoder = new TextDecoder('utf-8');
+              var buf = '';
+              function readChunk() {
+                return reader.read().then(function (step) {
+                  if (step.done) return;
+                  buf += decoder.decode(step.value, { stream: true });
+                  var lines = buf.split('\n');
+                  buf = lines.pop() || '';
+                  for (var i = 0; i < lines.length; i++) {
+                    var ln = lines[i].trim();
+                    if (!ln.startsWith('data:')) continue;
+                    var dataStr = ln.slice(5).trim();
+                    if (!dataStr || dataStr === '[DONE]') continue;
+                    try {
+                      var obj = JSON.parse(dataStr);
+                      var delta = obj.choices && obj.choices[0] && obj.choices[0].delta;
+                      var piece = (delta && delta.content) || (obj.choices && obj.choices[0] && obj.choices[0].text) || '';
+                      if (piece) {
+                        assistantMsg.content += piece;
+                        renderChat();
+                      }
+                    } catch (_) {}
+                  }
+                  return readChunk();
+                });
+              }
+              return readChunk().then(function () {
+                if (!assistantMsg.content) assistantMsg.content = '(Empty response)';
+                saveThreads();
+                renderChat();
+              });
+            }
+
+            // Standard non-streaming JSON fallback
+            return resp.text().then(function (txt) {
+              var json = JSON.parse(txt);
+              var text = '';
+              if (json.choices && json.choices[0]) {
+                var c = json.choices[0];
+                text = (c.message && c.message.content) || c.text || '';
+              } else if (json.content && Array.isArray(json.content) && json.content[0]) {
+                text = json.content[0].text || '';
+              } else {
+                text = txt;
+              }
+              assistantMsg.content = text || '(Empty response)';
+              saveThreads();
+              renderChat();
+            });
+          })
+          .catch(function (err) {
+            if (err && err.name === 'AbortError') {
+              assistantMsg.content = (assistantMsg.content && assistantMsg.content !== 'Thinking...' ? assistantMsg.content + '\n\n*(Stopped)*' : '*(Stopped)*');
+            } else {
+              assistantMsg.content = 'Error: ' + (err && err.message ? err.message : String(err));
+              setBanner('chat-banner', 'err', 'Chat request failed: ' + (err && err.message ? err.message : String(err)));
+            }
+            saveThreads();
+            renderChat();
+          })
+          .finally(function () {
+            activeAbortController = null;
+            stopBtn.style.display = 'none';
+            sendBtn.style.display = 'inline-flex';
+          });
+      });
+
+      // --- BYOK Providers ---
+      var currentAiConfig = {};
+      var pendingTestReqId = '';
+
+      function loadProviders() {
+        var b = bridge();
+        if (!b) return;
+        try {
+          var raw = b.getAiConfig(tok());
+          currentAiConfig = raw ? JSON.parse(raw) : {};
+        } catch (_) { currentAiConfig = {}; }
+        var listEl = document.getElementById('prov-profiles-list');
+        listEl.textContent = '';
+        var profiles = Array.isArray(currentAiConfig.profiles) ? currentAiConfig.profiles : [];
+        if (profiles.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'list-item-sub';
+          empty.textContent = 'No BYOK profiles configured yet. Add one on the left.';
+          listEl.appendChild(empty);
+        } else {
+          for (var i = 0; i < profiles.length; i++) {
+            (function (p) {
+              var row = document.createElement('div');
+              row.className = 'list-item';
+              var info = document.createElement('div');
+              var title = document.createElement('div');
+              title.className = 'list-item-title';
+              title.textContent = (p.name || p.providerId || p.id || 'Profile') + (p.id === currentAiConfig.activeProfileId ? ' (Active)' : '');
+              var sub = document.createElement('div');
+              sub.className = 'list-item-sub';
+              sub.textContent = (p.baseUrl || '') + ' | model: ' + (p.model || p.defaultModel || '-');
+              info.appendChild(title);
+              info.appendChild(sub);
+              var editBtn = document.createElement('button');
+              editBtn.type = 'button';
+              editBtn.className = 'btn btn-sm';
+              editBtn.textContent = 'Load';
+              editBtn.addEventListener('click', function () {
+                document.getElementById('prov-id').value = p.providerId || 'custom';
+                document.getElementById('prov-protocol').value = p.wireProtocol || 'openai';
+                document.getElementById('prov-baseurl').value = p.baseUrl || '';
+                document.getElementById('prov-model').value = p.model || p.defaultModel || '';
+              });
+              row.appendChild(info);
+              row.appendChild(editBtn);
+              listEl.appendChild(row);
+            })(profiles[i]);
+          }
+        }
+        try {
+          var healthRaw = b.getAiProfileHealth(tok());
+          document.getElementById('prov-health-json').textContent = JSON.stringify(JSON.parse(healthRaw || '{}'), null, 2);
+        } catch (_) {
+          document.getElementById('prov-health-json').textContent = '{}';
+        }
+      }
+
+      function renderFetchedModels(res) {
+        var box = document.getElementById('prov-models-list');
+        box.textContent = '';
+        if (!res || !res.ok) {
+          setBanner('provider-banner', 'err', (res && res.error) || 'Provider test failed');
+          return;
+        }
+        var models = Array.isArray(res.models) ? res.models : [];
+        setBanner('provider-banner', 'ok', 'Connected! Discovered ' + models.length + ' models.');
+        for (var i = 0; i < Math.min(models.length, 40); i++) {
+          (function (m) {
+            var id = typeof m === 'string' ? m : (m.id || m.name || '');
+            if (!id) return;
+            var chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'chip';
+            chip.textContent = id;
+            chip.addEventListener('click', function () {
+              document.getElementById('prov-model').value = id;
+            });
+            box.appendChild(chip);
+          })(models[i]);
+        }
+      }
+
+      window.__onAgAiProfileTestResult = function (reqId, res) {
+        if (pendingTestReqId && reqId !== pendingTestReqId) return;
+        pendingTestReqId = '';
+        renderFetchedModels(res);
+      };
+
+      document.getElementById('btn-test-provider').addEventListener('click', function () {
+        var b = bridge();
+        if (!b) return;
+        var providerId = document.getElementById('prov-id').value;
+        var baseUrl = document.getElementById('prov-baseurl').value.trim();
+        var apiKey = document.getElementById('prov-apikey').value.trim();
+        var wireProtocol = document.getElementById('prov-protocol').value;
+        setBanner('provider-banner', 'warn', 'Testing provider endpoint...');
+        pendingTestReqId = 'req_' + Date.now();
+        if (typeof b.testAiProfileAsync === 'function') {
+          b.testAiProfileAsync(tok(), pendingTestReqId, providerId, providerId, baseUrl, apiKey, wireProtocol);
+        } else {
+          try {
+            var res = JSON.parse(b.fetchAiModels(tok(), providerId, baseUrl, apiKey, wireProtocol) || '{}');
+            renderFetchedModels(res);
+          } catch (err) {
+            setBanner('provider-banner', 'err', String(err));
+          }
+        }
+      });
+
+      document.getElementById('btn-save-provider').addEventListener('click', function () {
+        var b = bridge();
+        if (!b) return;
+        var providerId = document.getElementById('prov-id').value;
+        var baseUrl = document.getElementById('prov-baseurl').value.trim();
+        var apiKey = document.getElementById('prov-apikey').value.trim();
+        var wireProtocol = document.getElementById('prov-protocol').value;
+        var model = document.getElementById('prov-model').value.trim();
+        var cfg = Object.assign({}, currentAiConfig);
+        if (!Array.isArray(cfg.profiles)) cfg.profiles = [];
+        var profile = {
+          id: providerId,
+          name: providerId,
+          providerId: providerId,
+          wireProtocol: wireProtocol,
+          baseUrl: baseUrl,
+          model: model,
+          enabled: true
+        };
+        if (apiKey) profile.apiKey = apiKey;
+        var idx = -1;
+        for (var i = 0; i < cfg.profiles.length; i++) {
+          if (cfg.profiles[i] && cfg.profiles[i].id === providerId) {
+            idx = i;
+            break;
+          }
+        }
+        if (idx >= 0) {
+          cfg.profiles[idx] = Object.assign({}, cfg.profiles[idx], profile);
+        } else {
+          cfg.profiles.push(profile);
+        }
+        cfg.enabled = true;
+        cfg.activeProfileId = providerId;
+        var ok = b.saveAiConfig(tok(), JSON.stringify(cfg));
+        if (ok) {
+          setBanner('provider-banner', 'ok', 'BYOK profile saved.');
+          document.getElementById('prov-apikey').value = '';
+          loadProviders();
+          refreshChatModels();
+        } else {
+          setBanner('provider-banner', 'err', 'Failed to save BYOK configuration.');
+        }
+      });
+
+      document.getElementById('btn-reload-providers').addEventListener('click', loadProviders);
+      document.getElementById('btn-reset-health').addEventListener('click', function () {
+        var b = bridge();
+        if (b && b.resetAiProfileHealth(tok(), '')) {
+          setBanner('provider-banner', 'ok', 'Profile health cooldowns cleared.');
+          loadProviders();
+        }
+      });
+
+      // --- Local AI ---
+      function loadLocalAI() {
+        var b = bridge();
+        if (!b) return;
+        var state = {};
+        try { state = JSON.parse(b.getLocalLlmState(tok()) || '{}'); } catch (_) {}
+        var hwSub = document.getElementById('local-hw-subtitle');
+        if (hwSub && state.device && state.device.hardwareSummary) {
+          hwSub.textContent = 'Hardware: ' + state.device.hardwareSummary;
+        }
+        document.getElementById('local-state-summary').textContent = JSON.stringify({
+          server: state.server || {},
+          runtimes: state.runtimes || state.runtime || {},
+          device: state.device || {}
+        }, null, 2);
+
+        var listEl = document.getElementById('local-models-list');
+        listEl.textContent = '';
+        var models = Array.isArray(state.models) ? state.models : [];
+        if (models.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'list-item-sub';
+          empty.textContent = 'No local GGUF models registered yet. Click Scan Windows Folders or Import .gguf.';
+          listEl.appendChild(empty);
+        } else {
+          for (var i = 0; i < models.length; i++) {
+            (function (m) {
+              var row = document.createElement('div');
+              row.className = 'list-item';
+              var info = document.createElement('div');
+              var title = document.createElement('div');
+              title.className = 'list-item-title';
+              title.textContent = m.displayName || m.name || m.id || 'Model';
+              var sub = document.createElement('div');
+              sub.className = 'list-item-sub';
+              sub.textContent = m.path || m.filePath || m.id || '';
+              info.appendChild(title);
+              info.appendChild(sub);
+              var startBtn = document.createElement('button');
+              startBtn.type = 'button';
+              startBtn.className = 'btn btn-sm btn-primary';
+              startBtn.textContent = 'Start';
+              startBtn.addEventListener('click', function () {
+                var res = b.startLocalLlmServer(tok(), m.id || m.modelId || '');
+                setBanner('local-banner', 'ok', 'Start requested: ' + res);
+                setTimeout(loadLocalAI, 600);
+              });
+              row.appendChild(info);
+              row.appendChild(startBtn);
+              listEl.appendChild(row);
+            })(models[i]);
+          }
+        }
+      }
+
+      window.__onAgLocalLlmEvent = function () { loadLocalAI(); };
+      window.__onAgLocalLlmScanResult = function (_reqId, res) {
+        var found = (res && Array.isArray(res.files)) ? res.files.length : ((res && Array.isArray(res.models)) ? res.models.length : 0);
+        setBanner('local-banner', 'ok', 'Scan complete. Found ' + found + ' model file(s).');
+        loadLocalAI();
+      };
+      window.__onAgLocalLlmSearchResult = function (_reqId, res) {
+        var box = document.getElementById('hf-results');
+        box.textContent = '';
+        var items = (res && Array.isArray(res.models)) ? res.models : ((res && Array.isArray(res.items)) ? res.items : []);
+        if (items.length === 0) {
+          var e = document.createElement('div');
+          e.className = 'list-item-sub';
+          e.textContent = (res && res.error) ? ('Search error: ' + res.error) : 'No Hugging Face results.';
+          box.appendChild(e);
+          return;
+        }
+        for (var i = 0; i < Math.min(items.length, 12); i++) {
+          var item = items[i];
+          var row = document.createElement('div');
+          row.className = 'list-item';
+          var info = document.createElement('div');
+          var t = document.createElement('div');
+          t.className = 'list-item-title';
+          t.textContent = item.id || item.repoId || item.name || 'Model';
+          var s = document.createElement('div');
+          s.className = 'list-item-sub';
+          s.textContent = 'Downloads: ' + (item.downloads || 0) + ' | Likes: ' + (item.likes || 0);
+          info.appendChild(t);
+          info.appendChild(s);
+          row.appendChild(info);
+          box.appendChild(row);
+        }
+      };
+
+      document.getElementById('btn-local-refresh').addEventListener('click', loadLocalAI);
+      document.getElementById('btn-local-scan').addEventListener('click', function () {
+        var b = bridge();
+        if (!b) return;
+        setBanner('local-banner', 'warn', 'Scanning local Windows model folders...');
+        b.scanExternalLocalModels(tok(), 'scan_' + Date.now());
+      });
+      document.getElementById('btn-local-import').addEventListener('click', function () {
+        var b = bridge();
+        if (b) b.openLocalModelFilePicker(tok());
+      });
+      document.getElementById('btn-local-stop').addEventListener('click', function () {
+        var b = bridge();
+        if (b) {
+          b.stopLocalLlmServer(tok());
+          setBanner('local-banner', 'ok', 'Stopping local AI server...');
+          setTimeout(loadLocalAI, 400);
+        }
+      });
+      document.getElementById('btn-hf-search').addEventListener('click', function () {
+        var b = bridge();
+        var q = document.getElementById('hf-query').value.trim();
+        if (b && q) {
+          setBanner('local-banner', 'warn', 'Searching Hugging Face...');
+          b.searchHuggingFaceModels(tok(), 'hf_' + Date.now(), q);
+        }
+      });
+
+      // --- Catalogue & MCP ---
+      function loadCatalogue() {
+        var b = bridge();
+        if (!b) return;
+        var data = {};
+        try { data = JSON.parse(b.listInstalledCatalogue(tok()) || '{}'); } catch (_) {}
+        var listEl = document.getElementById('cat-items-list');
+        listEl.textContent = '';
+
+        var combined = [];
+        if (Array.isArray(data.skills)) {
+          data.skills.forEach(function (s) { combined.push({ kind: 'Skill', id: s.id || s.name, name: s.name || s.id, desc: s.description || '', isPlugin: false }); });
+        }
+        if (Array.isArray(data.plugins)) {
+          data.plugins.forEach(function (p) { combined.push({ kind: 'Plugin', id: p.uid || p.id || p.name, name: p.name || p.uid || p.id, desc: p.description || '', isPlugin: true }); });
+        }
+        if (data.mcpServers && typeof data.mcpServers === 'object') {
+          Object.keys(data.mcpServers).forEach(function (k) {
+            var srv = data.mcpServers[k] || {};
+            combined.push({ kind: 'MCP', id: k, name: k, desc: srv.command || srv.url || 'MCP server', isPlugin: false });
+          });
+        }
+        if (combined.length === 0) {
+          var e = document.createElement('div');
+          e.className = 'list-item-sub';
+          e.textContent = 'No skills, plugins, or MCP servers installed in this isolated profile.';
+          listEl.appendChild(e);
+          return;
+        }
+        combined.forEach(function (item) {
+          var row = document.createElement('div');
+          row.className = 'list-item';
+          var info = document.createElement('div');
+          var t = document.createElement('div');
+          t.className = 'list-item-title';
+          t.textContent = '[' + item.kind + '] ' + item.name;
+          var s = document.createElement('div');
+          s.className = 'list-item-sub';
+          s.textContent = item.desc;
+          info.appendChild(t);
+          info.appendChild(s);
+          row.appendChild(info);
+          if (item.kind !== 'MCP') {
+            var rmBtn = document.createElement('button');
+            rmBtn.type = 'button';
+            rmBtn.className = 'btn btn-sm btn-danger';
+            rmBtn.textContent = 'Remove';
+            rmBtn.addEventListener('click', function () {
+              b.uninstallCatalogueItem(tok(), item.id, item.isPlugin);
+              loadCatalogue();
+            });
+            row.appendChild(rmBtn);
+          }
+          listEl.appendChild(row);
+        });
+      }
+
+      window.__onAgCatalogueEvent = function () { loadCatalogue(); };
+
+      document.getElementById('btn-cat-refresh').addEventListener('click', loadCatalogue);
+      document.getElementById('btn-cat-install-local').addEventListener('click', function () {
+        var b = bridge();
+        if (!b) return;
+        var uid = document.getElementById('cat-uid').value.trim();
+        var name = document.getElementById('cat-name').value.trim();
+        var desc = document.getElementById('cat-desc').value.trim();
+        if (!uid) {
+          setBanner('cat-banner', 'err', 'Plugin UID is required.');
+          return;
+        }
+        var raw = b.installLocalPlugin(tok(), uid, name || uid, desc);
+        try {
+          var res = JSON.parse(raw || '{}');
+          setBanner('cat-banner', res.ok ? 'ok' : 'err', res.ok ? 'Local plugin installed.' : (res.error || 'Install failed'));
+        } catch (_) {}
+        loadCatalogue();
+      });
+
+      // --- PowerShell Terminal Runner (History + Quick Chips + Ctrl+L Clear) ---
+      var termHistory = [];
+      var termHistIdx = -1;
+      try {
+        var savedHist = JSON.parse(localStorage.getItem('pg_sa_term_hist') || '[]');
+        if (Array.isArray(savedHist)) termHistory = savedHist;
+      } catch (_) {}
+
+      var termCmdEl = document.getElementById('term-cmd');
+      var termOutEl = document.getElementById('term-output');
+
+      function clearTerminalOutput() {
+        termOutEl.textContent = 'Ready.';
+        var meta = document.getElementById('term-meta');
+        meta.className = 'chip';
+        meta.textContent = 'Idle';
+      }
+
+      termCmdEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'ArrowUp' && termHistory.length > 0) {
+          ev.preventDefault();
+          if (termHistIdx < termHistory.length - 1) termHistIdx++;
+          termCmdEl.value = termHistory[termHistory.length - 1 - termHistIdx] || '';
+        } else if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (termHistIdx > 0) {
+            termHistIdx--;
+            termCmdEl.value = termHistory[termHistory.length - 1 - termHistIdx] || '';
+          } else {
+            termHistIdx = -1;
+            termCmdEl.value = '';
+          }
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') {
+          ev.preventDefault();
+          clearTerminalOutput();
+        }
+      });
+
+      document.getElementById('btn-term-clear').addEventListener('click', clearTerminalOutput);
+      document.getElementById('btn-term-browse').addEventListener('click', function () {
+        if (window.dialog && typeof window.dialog.showOpenDialog === 'function') {
+          window.dialog.showOpenDialog().then(function (dir) {
+            if (dir) document.getElementById('term-cwd').value = dir;
+          });
+        }
+      });
+      document.getElementById('btn-term-open-ws').addEventListener('click', function () {
+        var b = bridge();
+        var dir = document.getElementById('term-cwd').value.trim() || wsRoot;
+        if (b && dir && typeof b.openLocalFile === 'function') {
+          b.openLocalFile(tok(), dir);
+        }
+      });
+      document.getElementById('btn-term-copy').addEventListener('click', function () {
+        var b = bridge();
+        var out = termOutEl.textContent || '';
+        if (b && typeof b.copyToClipboard === 'function') {
+          b.copyToClipboard(tok(), out);
+        }
+      });
+
+      function executeTermCommand(cmd) {
+        if (!cmd) return;
+        termHistory.push(cmd);
+        if (termHistory.length > 50) termHistory.shift();
+        termHistIdx = -1;
+        try { localStorage.setItem('pg_sa_term_hist', JSON.stringify(termHistory)); } catch (_) {}
+
+        var shell = document.getElementById('term-shell').value || 'powershell';
+        var cwd = document.getElementById('term-cwd').value.trim();
+        var runBtn = document.getElementById('btn-term-run');
+        var meta = document.getElementById('term-meta');
+
+        runBtn.disabled = true;
+        meta.className = 'chip';
+        meta.textContent = 'Running...';
+        termOutEl.textContent = '> ' + cmd + '\n';
+
+        fetch('/__paragrav_sys/exec', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: JSON.stringify({ cmd: cmd, shell: shell, cwd: cwd, source: 'standalone-ui' })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (res) {
+            var code = typeof res.exit_code === 'number' ? res.exit_code : (res.ok ? 0 : 1);
+            var dur = typeof res.duration_ms === 'number' ? res.duration_ms + 'ms' : '';
+            meta.className = 'chip ' + (code === 0 ? 'ok' : 'err');
+            meta.textContent = 'Exit ' + code + (dur ? ' (' + dur + ')' : '');
+            var lines = [];
+            if (res.stdout) lines.push(res.stdout);
+            if (res.stderr) lines.push('[stderr]\n' + res.stderr);
+            if (res.error && !res.stderr) lines.push('[error] ' + res.error);
+            termOutEl.textContent = lines.length ? lines.join('\n') : '(no output)';
+          })
+          .catch(function (err) {
+            meta.className = 'chip err';
+            meta.textContent = 'Failed';
+            termOutEl.textContent = 'Gateway exec error: ' + err.message;
+          })
+          .finally(function () {
+            runBtn.disabled = false;
+          });
+      }
+
+      document.getElementById('term-form').addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var cmd = termCmdEl.value.trim();
+        if (!cmd) return;
+        termCmdEl.value = '';
+        executeTermCommand(cmd);
+      });
+
+      var quickChips = document.querySelectorAll('[data-quick-cmd]');
+      for (var q = 0; q < quickChips.length; q++) {
+        quickChips[q].addEventListener('click', function () {
+          var cmd = this.getAttribute('data-quick-cmd');
+          termCmdEl.value = cmd;
+          executeTermCommand(cmd);
+        });
+      }
+
+      // Boot Standalone UI
+      applyThemeClass();
+      syncDesktopPrefs();
+      loadThreads();
+      renderThreads();
+      renderChat();
+      loadHealth();
+      refreshChatModels();
+
+      var b = bridge();
+      if (b && typeof b.onUiReady === 'function') {
+        try { b.onUiReady(tok()); } catch (_) {}
+      }
+    })();
+  </script>
+</body>
+</html>

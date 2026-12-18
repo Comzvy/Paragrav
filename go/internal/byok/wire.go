@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -173,9 +175,23 @@ func NormalizeJSONSchemaType(rawType string) string {
 	}
 }
 
-// NormalizeSchemaTypes recursively normalizes JSON Schema types, strips Gemini's `nullable`
-// and prototype-polluting keys, and enforces MaxSchemaNestingDepth (32).
+const (
+	schemaMinInt64Float = -9223372036854775808.0 // -2^63
+	schemaMaxInt64Float = 9223372036854775808.0  //  2^63 (strict upper bound for float64 -> int64)
+)
+
+// NormalizeSchemaTypes recursively normalizes Gemini protobuf JSON Schema nodes for
+// strict OpenAI/Anthropic/llama.cpp validators: lowercases schema types, strips Gemini-only
+// keys (`nullable`, `propertyOrdering`) and proto numeric/enum `format` values, coerces
+// proto3-stringified int64/numeric bounds (`maxItems`, `minItems`, `maxLength`, `minLength`,
+// `maxProperties`, `minProperties`, `minimum`, `maximum`, `exclusiveMinimum`,
+// `exclusiveMaximum`, `multipleOf`), drops conflicting `min > max` bounds, strips
+// prototype-polluting keys, and enforces MaxSchemaNestingDepth (32).
 func NormalizeSchemaTypes(node any, depth int) (any, error) {
+	return normalizeSchemaTypesRec(node, false, depth)
+}
+
+func normalizeSchemaTypesRec(node any, isPropertiesMap bool, depth int) (any, error) {
 	if depth > MaxSchemaNestingDepth {
 		return nil, fmt.Errorf("Tool schema nesting depth exceeded %d", MaxSchemaNestingDepth)
 	}
@@ -183,7 +199,7 @@ func NormalizeSchemaTypes(node any, depth int) (any, error) {
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
-			norm, err := NormalizeSchemaTypes(item, depth+1)
+			norm, err := normalizeSchemaTypesRec(item, false, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -196,25 +212,255 @@ func NormalizeSchemaTypes(node any, depth int) (any, error) {
 			if IsDangerousPropKey(k) {
 				continue
 			}
-			if k == "nullable" {
+			if isPropertiesMap {
+				norm, err := normalizeSchemaTypesRec(val, false, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				dst[k] = norm
 				continue
 			}
-			if k == "type" {
+			switch k {
+			case "type":
 				if s, ok := val.(string); ok {
 					dst[k] = NormalizeJSONSchemaType(s)
 					continue
 				}
+			case "nullable", "propertyOrdering", "property_ordering":
+				// Omit Gemini-specific schema flags when forwarding to strict OpenAI/Anthropic/llama.cpp schemas.
+				continue
+			case "format":
+				if s, ok := val.(string); ok {
+					switch strings.ToLower(strings.TrimSpace(s)) {
+					case "enum", "int32", "int64", "uint32", "uint64", "float", "double":
+						continue
+					}
+					dst[k] = s
+					continue
+				}
+			case "maxItems", "minItems", "maxLength", "minLength", "maxProperties", "minProperties":
+				if parsed, ok := parseSchemaNonNegativeInt64(val); ok {
+					dst[k] = parsed
+				}
+				continue
+			case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf":
+				if parsed, fVal, ok := parseSchemaFiniteNumber(val); ok {
+					if k != "multipleOf" || fVal > 0 {
+						dst[k] = parsed
+					}
+				}
+				continue
+			case "properties", "$defs", "definitions":
+				if sub, ok := val.(map[string]any); ok {
+					norm, err := normalizeSchemaTypesRec(sub, true, depth+1)
+					if err != nil {
+						return nil, err
+					}
+					dst[k] = norm
+					continue
+				}
 			}
-			norm, err := NormalizeSchemaTypes(val, depth+1)
+			norm, err := normalizeSchemaTypesRec(val, false, depth+1)
 			if err != nil {
 				return nil, err
 			}
 			dst[k] = norm
 		}
+		if !isPropertiesMap {
+			dropConflictingSchemaMaxIntBound(dst, "minItems", "maxItems")
+			dropConflictingSchemaMaxIntBound(dst, "minLength", "maxLength")
+			dropConflictingSchemaMaxIntBound(dst, "minProperties", "maxProperties")
+			dropConflictingSchemaMaxFloatBound(dst, "minimum", "maximum")
+		}
 		return dst, nil
 	default:
 		return node, nil
 	}
+}
+
+func dropConflictingSchemaMaxIntBound(obj map[string]any, minKey, maxKey string) {
+	minRaw, hasMin := obj[minKey]
+	maxRaw, hasMax := obj[maxKey]
+	if !hasMin || !hasMax {
+		return
+	}
+	minVal, okMin := minRaw.(int64)
+	maxVal, okMax := maxRaw.(int64)
+	if okMin && okMax && minVal > maxVal {
+		delete(obj, maxKey)
+	}
+}
+
+func dropConflictingSchemaMaxFloatBound(obj map[string]any, minKey, maxKey string) {
+	minRaw, hasMin := obj[minKey]
+	maxRaw, hasMax := obj[maxKey]
+	if !hasMin || !hasMax {
+		return
+	}
+	_, minVal, okMin := parseSchemaFiniteNumber(minRaw)
+	_, maxVal, okMax := parseSchemaFiniteNumber(maxRaw)
+	if okMin && okMax && minVal > maxVal {
+		delete(obj, maxKey)
+	}
+}
+
+func parseSchemaNonNegativeInt64(v any) (int64, bool) {
+	if v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		if n >= 0 {
+			return int64(n), true
+		}
+		return 0, false
+	case int8:
+		if n >= 0 {
+			return int64(n), true
+		}
+		return 0, false
+	case int16:
+		if n >= 0 {
+			return int64(n), true
+		}
+		return 0, false
+	case int32:
+		if n >= 0 {
+			return int64(n), true
+		}
+		return 0, false
+	case int64:
+		if n >= 0 {
+			return n, true
+		}
+		return 0, false
+	case uint:
+		if uint64(n) <= math.MaxInt64 {
+			return int64(n), true
+		}
+		return 0, false
+	case uint8:
+		return int64(n), true
+	case uint16:
+		return int64(n), true
+	case uint32:
+		return int64(n), true
+	case uint64:
+		if n <= math.MaxInt64 {
+			return int64(n), true
+		}
+		return 0, false
+	case float32:
+		d := float64(n)
+		if math.IsNaN(d) || math.IsInf(d, 0) || d < 0 || d >= schemaMaxInt64Float || math.Trunc(d) != d {
+			return 0, false
+		}
+		return int64(d), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n >= schemaMaxInt64Float || math.Trunc(n) != n {
+			return 0, false
+		}
+		return int64(n), true
+	case json.Number:
+		return parseSchemaNonNegativeInt64String(n.String())
+	case string:
+		return parseSchemaNonNegativeInt64String(n)
+	default:
+		return 0, false
+	}
+}
+
+func parseSchemaNonNegativeInt64String(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if n >= 0 {
+			return n, true
+		}
+		return 0, false
+	}
+	d, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(d) || math.IsInf(d, 0) || d < 0 || d >= schemaMaxInt64Float || math.Trunc(d) != d {
+		return 0, false
+	}
+	return int64(d), true
+}
+
+func parseSchemaFiniteNumber(v any) (any, float64, bool) {
+	if v == nil {
+		return nil, 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return int64(n), float64(n), true
+	case int8:
+		return int64(n), float64(n), true
+	case int16:
+		return int64(n), float64(n), true
+	case int32:
+		return int64(n), float64(n), true
+	case int64:
+		return n, float64(n), true
+	case uint:
+		if uint64(n) <= math.MaxInt64 {
+			return int64(n), float64(n), true
+		}
+		return float64(n), float64(n), true
+	case uint8:
+		return int64(n), float64(n), true
+	case uint16:
+		return int64(n), float64(n), true
+	case uint32:
+		return int64(n), float64(n), true
+	case uint64:
+		if n <= math.MaxInt64 {
+			return int64(n), float64(n), true
+		}
+		return float64(n), float64(n), true
+	case float32:
+		d := float64(n)
+		if math.IsNaN(d) || math.IsInf(d, 0) {
+			return nil, 0, false
+		}
+		if math.Trunc(d) == d && d >= schemaMinInt64Float && d < schemaMaxInt64Float {
+			return int64(d), d, true
+		}
+		return d, d, true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, 0, false
+		}
+		if math.Trunc(n) == n && n >= schemaMinInt64Float && n < schemaMaxInt64Float {
+			return int64(n), n, true
+		}
+		return n, n, true
+	case json.Number:
+		return parseSchemaFiniteNumberString(n.String())
+	case string:
+		return parseSchemaFiniteNumberString(n)
+	default:
+		return nil, 0, false
+	}
+}
+
+func parseSchemaFiniteNumberString(raw string) (any, float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, 0, false
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n, float64(n), true
+	}
+	d, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(d) || math.IsInf(d, 0) {
+		return nil, 0, false
+	}
+	if math.Trunc(d) == d && d >= schemaMinInt64Float && d < schemaMaxInt64Float {
+		return int64(d), d, true
+	}
+	return d, d, true
 }
 
 func extractPartsText(parts []any) string {
@@ -652,7 +898,7 @@ func GeminiToOpenAIRequest(
 				if desc := asString(fd["description"]); desc != "" {
 					fnObj["description"] = desc
 				}
-				params := firstMap(fd["parameters"], fd["parametersJsonSchema"])
+				params := firstMap(fd["parameters"], firstMap(fd["parametersJsonSchema"], fd["parameters_json_schema"]))
 				if params != nil {
 					normParams, err := NormalizeSchemaTypes(params, 0)
 					if err != nil {
@@ -1289,7 +1535,7 @@ func GeminiToAnthropicRequest(
 				if desc := asString(fd["description"]); desc != "" {
 					toolObj["description"] = desc
 				}
-				params := firstMap(fd["parameters"], fd["parametersJsonSchema"])
+				params := firstMap(fd["parameters"], firstMap(fd["parametersJsonSchema"], fd["parameters_json_schema"]))
 				if params != nil {
 					normParams, err := NormalizeSchemaTypes(params, 0)
 					if err != nil {

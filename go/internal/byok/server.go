@@ -112,6 +112,7 @@ type ActiveByokEntry struct {
 	ModelKey         string `json:"modelKey"`
 	DisplayName      string `json:"displayName"`
 	SupportsThinking bool   `json:"supportsThinking"`
+	SupportsImages   bool   `json:"-"`
 	MaxTokens        int    `json:"-"`
 	MaxOutputTokens  int    `json:"-"`
 	TagTitle         string `json:"-"`
@@ -146,6 +147,11 @@ type ServerOptions struct {
 	MaxRequestBodyBytes int64
 	Health              *AiProfileHealth
 	Logger              Logger
+
+	// EnsureLocalModel is an optional callback invoked before dialing a managed
+	// local LLM profile (e.g. local-huggingface) so the host runtime can
+	// auto-start llama-server.exe on demand.
+	EnsureLocalModel func(ctx context.Context, modelID string) error
 }
 
 // StartInfo describes the active bound listener endpoints returned by HybridProxyServer.Start.
@@ -441,6 +447,7 @@ func buildCatalogModelEntry(
 	displayName string,
 	modelEnumName string,
 	supportsThinking bool,
+	supportsImages bool,
 	maxTokens int,
 	maxOutputTokens int,
 	tagTitle string,
@@ -449,6 +456,12 @@ func buildCatalogModelEntry(
 	effectiveMaxTokens := maxTokens
 	if effectiveMaxTokens <= 0 {
 		effectiveMaxTokens = 128000
+	}
+	// Defensive EVERGREEN safety floor: language_server.exe computes
+	// MaxTokenLimit = maxTokens - 40000 and fails with
+	// "maxMessageTokens must be positive, got 0" if maxTokens <= 40000.
+	if effectiveMaxTokens < MinEvergreenCatalogMaxTokens {
+		effectiveMaxTokens = CompactLocalCatalogMaxTokensFloor
 	}
 	desiredMaxOutputTokens := maxOutputTokens
 	if desiredMaxOutputTokens <= 0 {
@@ -467,32 +480,42 @@ func buildCatalogModelEntry(
 	if disabled {
 		remFrac = 0.0
 	}
+	supportedMimeTypes := map[string]any{
+		"text/plain": true,
+	}
+	if supportsImages {
+		supportedMimeTypes["image/png"] = true
+		supportedMimeTypes["image/jpeg"] = true
+		supportedMimeTypes["image/webp"] = true
+		supportedMimeTypes["application/pdf"] = true
+	}
 	info := map[string]any{
-		"displayName":      displayName,
-		"model":            modelEnumName,
-		"apiProvider":      "API_PROVIDER_GOOGLE_EVERGREEN",
-		"modelProvider":    "MODEL_PROVIDER_GOOGLE",
-		"supportsThinking": supportsThinking,
-		"supportsImages":   true,
-		"recommended":      true,
-		"maxTokens":        effectiveMaxTokens,
-		"maxOutputTokens":  effectiveMaxOutputTokens,
+		"displayName":        displayName,
+		"model":              modelEnumName,
+		"apiProvider":        "API_PROVIDER_GOOGLE_EVERGREEN",
+		"modelProvider":      "MODEL_PROVIDER_GOOGLE",
+		"supportsThinking":   supportsThinking,
+		"supportsImages":     supportsImages,
+		"recommended":        true,
+		"maxTokens":          effectiveMaxTokens,
+		"maxOutputTokens":    effectiveMaxOutputTokens,
 		"quotaInfo": map[string]any{
 			"remainingFraction": remFrac,
 		},
-		"supportedMimeTypes": map[string]any{
-			"text/plain":      true,
-			"image/png":       true,
-			"image/jpeg":      true,
-			"image/webp":      true,
-			"application/pdf": true,
-		},
+		"supportedMimeTypes": supportedMimeTypes,
 	}
 	if disabled {
 		info["disabled"] = true
 	}
 	if supportsThinking {
-		info["thinkingBudget"] = 16384
+		thinkingBudget := effectiveMaxTokens / 4
+		if thinkingBudget < 1024 {
+			thinkingBudget = 1024
+		}
+		if thinkingBudget > 16384 {
+			thinkingBudget = 16384
+		}
+		info["thinkingBudget"] = thinkingBudget
 	}
 	if tagTitle != "" {
 		info["tagTitle"] = tagTitle
@@ -544,8 +567,15 @@ func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *
 		if spec.RawJSON == nil {
 			continue
 		}
+		isManagedLocal := IsManagedLocalProfile(&spec)
+		isLocal := IsLocalProfile(&spec)
+		compactLocal := ShouldCompactLocalPrompt(&spec)
+
 		blocked := health != nil && health.IsHardBlocked(spec.ID, nowMs)
 		tag := "API Key"
+		if isManagedLocal {
+			tag = "Local"
+		}
 		if blocked {
 			statusCat := ""
 			if health != nil {
@@ -591,13 +621,30 @@ func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *
 				baseDisp = fmt.Sprintf("%s [%s]", baseDisp, spec.Name)
 			}
 			supportsThinking := asBool(m["supportsThinking"], false)
-			maxTokens, _ := asInt(m["maxTokens"])
-			if maxTokens <= 0 {
-				maxTokens = 128000
+			supportsImages := ResolveModelSupportsImages(&spec, rawID)
+			rawMaxTokens, _ := asInt(m["maxTokens"])
+			realContextTokens := rawMaxTokens
+			if realContextTokens <= 0 {
+				if isLocal {
+					realContextTokens = defaultLocalContextTokens
+				} else {
+					realContextTokens = 128000
+				}
 			}
+			maxTokens := ResolveCatalogMaxTokens(rawMaxTokens, isLocal, compactLocal)
 			maxOutputTokens, _ := asInt(m["maxOutputTokens"])
 			if maxOutputTokens <= 0 {
-				maxOutputTokens = 16384
+				if isLocal {
+					maxOutputTokens = realContextTokens / 2
+					if maxOutputTokens < 512 {
+						maxOutputTokens = 512
+					}
+					if maxOutputTokens > 4096 {
+						maxOutputTokens = 4096
+					}
+				} else {
+					maxOutputTokens = 16384
+				}
 			}
 
 			efforts := ExtractCanonicalEfforts(m)
@@ -613,6 +660,7 @@ func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *
 						ModelKey:         efKey,
 						DisplayName:      fmt.Sprintf("%s (%s)", baseDisp, FormatEffortDisplayName(ef)),
 						SupportsThinking: ef != "none",
+						SupportsImages:   supportsImages,
 						MaxTokens:        maxTokens,
 						MaxOutputTokens:  maxOutputTokens,
 						TagTitle:         tag,
@@ -635,6 +683,7 @@ func BuildActiveByokEntries(cfg map[string]any, slotMap map[string]int, health *
 					ModelKey:         modelKey,
 					DisplayName:      baseDisp,
 					SupportsThinking: supportsThinking,
+					SupportsImages:   supportsImages,
 					MaxTokens:        maxTokens,
 					MaxOutputTokens:  maxOutputTokens,
 					TagTitle:         tag,
@@ -777,6 +826,7 @@ func InjectHybridModelsIntoCatalog(
 			entry.DisplayName,
 			entry.EnumName,
 			entry.SupportsThinking,
+			entry.SupportsImages,
 			entry.MaxTokens,
 			entry.MaxOutputTokens,
 			entry.TagTitle,
@@ -791,6 +841,7 @@ func InjectHybridModelsIntoCatalog(
 		modelsObj[ByokOrchestratorModelID] = buildCatalogModelEntry(
 			"Orchestrator",
 			orchEnum,
+			true,
 			true,
 			1048576,
 			32768,
@@ -1086,6 +1137,9 @@ type HybridProxyServer struct {
 	health              *AiProfileHealth
 	logger              Logger
 
+	ensureMu         sync.RWMutex
+	ensureLocalModel func(ctx context.Context, modelID string) error
+
 	stateMu      sync.Mutex
 	state        serverState
 	runtimeState CatalogRuntimeState
@@ -1177,6 +1231,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		getExternalState:    opts.GetState,
 		health:              health,
 		logger:              logger,
+		ensureLocalModel:    opts.EnsureLocalModel,
 		state: serverState{
 			config:  MigrateAndNormalizeConfig(opts.InitialConfig),
 			slotMap: SanitizeSlotMapInt(opts.InitialSlotMap),
@@ -1286,6 +1341,38 @@ func (s *HybridProxyServer) BoundPort() int {
 	s.listenerMu.Lock()
 	defer s.listenerMu.Unlock()
 	return s.boundPort
+}
+
+// SetBoundPort sets the active loopback port reported by BoundPort and /health
+// when HybridProxyServer is embedded inside an outer http.Handler without calling Start.
+func (s *HybridProxyServer) SetBoundPort(port int) {
+	if port < 0 || port > 65535 {
+		return
+	}
+	s.listenerMu.Lock()
+	s.boundPort = port
+	s.listenerMu.Unlock()
+}
+
+// SetEnsureLocalModel attaches or clears the on-demand Local AI auto-start callback.
+func (s *HybridProxyServer) SetEnsureLocalModel(fn func(ctx context.Context, modelID string) error) {
+	s.ensureMu.Lock()
+	s.ensureLocalModel = fn
+	s.ensureMu.Unlock()
+}
+
+func (s *HybridProxyServer) getEnsureLocalModel() func(ctx context.Context, modelID string) error {
+	s.ensureMu.RLock()
+	fn := s.ensureLocalModel
+	s.ensureMu.RUnlock()
+	return fn
+}
+
+// ServeHTTP handles /health and /cloudcode/* HTTP requests directly, allowing
+// callers (such as the Paragrav Desktop System Gateway) to embed the proxy
+// without opening an extra loopback TCP listener.
+func (s *HybridProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveHTTP(w, r)
 }
 
 // GetState snapshots the current normalized config, slotMap, and configHash (live-reloading from disk if needed).
@@ -1758,12 +1845,40 @@ func (s *HybridProxyServer) executeByokAttempt(
 ) attemptResult {
 	proto := cand.WireProtocol
 	selfPort := s.BoundPort()
+	isManagedLocal := IsManagedLocalProfile(cand)
+	isLocal := IsLocalProfile(cand)
+	compactLocal := ShouldCompactLocalPrompt(cand)
+	supportsImages := ResolveModelSupportsImages(cand, actualModelID)
 	var rawCustom map[string]any
 	if cand.RawJSON != nil {
 		rawCustom, _ = cand.RawJSON["customHeaders"].(map[string]any)
 	}
 	sanitizedCustom := SanitizeCustomHeaders(rawCustom)
 	activeSecrets := collectAttemptSecrets(cand, sanitizedCustom)
+
+	// On-demand auto-start for Paragrav-managed Local AI (llama-server.exe) BEFORE
+	// probing /props or dialing chat/completions.
+	if isManagedLocal {
+		if ensureFn := s.getEnsureLocalModel(); ensureFn != nil {
+			if ensureErr := ensureFn(ctx, actualModelID); ensureErr != nil {
+				if ctx.Err() != nil {
+					return attemptResult{outcome: "COMMITTED_ERROR"}
+				}
+				errBytes, _ := marshalJSONNoEscape(map[string]any{
+					"error": map[string]any{
+						"message": "Local AI server failed to start: " + RedactSensitiveTokens(ensureErr.Error(), activeSecrets),
+						"code":    http.StatusServiceUnavailable,
+					},
+				})
+				return attemptResult{
+					outcome:     "TERMINAL_ERROR",
+					httpStatus:  http.StatusServiceUnavailable,
+					contentType: "application/json; charset=utf-8",
+					errorBody:   string(errBytes),
+				}
+			}
+		}
+	}
 
 	reqHeaders := make(http.Header)
 	setHTTPHeaderCaseInsensitive(reqHeaders, "Content-Type", "application/json; charset=utf-8")
@@ -1777,6 +1892,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 	var targetURL string
 	var outPayload map[string]any
 	var buildErr error
+	currentLocalCtxBudget := 0
 
 	switch proto {
 	case "genai":
@@ -1810,11 +1926,25 @@ func (s *HybridProxyServer) executeByokAttempt(
 		if buildErr == nil {
 			outPayload, buildErr = GeminiToOpenAIRequest(innerGeminiReq, actualModelID, isStream, effectiveEffort, cand.ProviderID)
 		}
-		if buildErr == nil && cand.APIKey != "" {
-			setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
-			if cand.ProviderID == "openrouter" {
-				setHTTPHeaderCaseInsensitive(reqHeaders, "HTTP-Referer", "https://paragrav.app")
-				setHTTPHeaderCaseInsensitive(reqHeaders, "X-Title", "Paragrav Desktop BYOK Proxy")
+		if buildErr == nil {
+			SanitizeOpenAIMessages(outPayload)
+			if !supportsImages {
+				StripUnsupportedMediaForTextOnlyModel(outPayload)
+			}
+			if isLocal {
+				configuredCtx := ResolveConfiguredLocalContextTokens(cand, actualModelID)
+				currentLocalCtxBudget = QueryLiveLocalContextTokens(ctx, s.httpClient, cand.BaseURL, configuredCtx)
+				ClampLocalMaxTokens(outPayload, cand, actualModelID, currentLocalCtxBudget)
+				if compactLocal {
+					CompactOpenAIRequestForLocal(outPayload, ResolveMaxLocalTools(cand), currentLocalCtxBudget)
+				}
+			}
+			if cand.APIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+				if cand.ProviderID == "openrouter" {
+					setHTTPHeaderCaseInsensitive(reqHeaders, "HTTP-Referer", "https://paragrav.app")
+					setHTTPHeaderCaseInsensitive(reqHeaders, "X-Title", "Paragrav Desktop BYOK Proxy")
+				}
 			}
 		}
 	}
@@ -1859,31 +1989,66 @@ func (s *HybridProxyServer) executeByokAttempt(
 	}
 
 	approxPromptTokens := EstimateApproxPromptTokens(innerGeminiReq)
+	if isLocal && compactLocal && proto != "genai" && proto != "anthropic" {
+		if est := estimateOpenAIPromptTokens(outPayload); est > 0 {
+			approxPromptTokens = est
+		}
+	}
 	timeout := generateReadTimeout
 	if isStream {
 		timeout = streamReadTimeout
 	}
 
-	resp, cancel, err := s.openHTTPRequest(ctx, targetURL, http.MethodPost, reqHeaders, outBytes, timeout, isStream)
-	if err != nil {
-		if ctx.Err() != nil {
-			return attemptResult{outcome: "COMMITTED_ERROR"}
-		}
-		decision := ClassifyNetworkFailure(err, cooldownMs, activeSecrets)
-		return attemptResult{
-			outcome:     "FAILOVER_RETRYABLE",
-			decision:    &decision,
-			httpStatus:  http.StatusBadGateway,
-			contentType: "application/json; charset=utf-8",
-		}
+	maxLocalAttempts := 1
+	if isLocal && proto != "genai" && proto != "anthropic" {
+		maxLocalAttempts = 2
 	}
-	defer cancel()
-	defer resp.Body.Close()
 
-	status := resp.StatusCode
-	ce := resp.Header.Get("Content-Encoding")
-	if status < 200 || status >= 300 {
+	var resp *http.Response
+	var cancel context.CancelFunc
+	var ce string
+
+	for localAttempt := 0; localAttempt < maxLocalAttempts; localAttempt++ {
+		var openErr error
+		resp, cancel, openErr = s.openHTTPRequest(ctx, targetURL, http.MethodPost, reqHeaders, outBytes, timeout, isStream)
+		if openErr != nil {
+			if ctx.Err() != nil {
+				return attemptResult{outcome: "COMMITTED_ERROR"}
+			}
+			if isManagedLocal {
+				errBytes, _ := marshalJSONNoEscape(map[string]any{
+					"error": map[string]any{
+						"message": "Local AI server unreachable: " + RedactSensitiveTokens(openErr.Error(), activeSecrets),
+						"code":    http.StatusServiceUnavailable,
+					},
+				})
+				return attemptResult{
+					outcome:     "TERMINAL_ERROR",
+					httpStatus:  http.StatusServiceUnavailable,
+					contentType: "application/json; charset=utf-8",
+					errorBody:   string(errBytes),
+				}
+			}
+			decision := ClassifyNetworkFailure(openErr, cooldownMs, activeSecrets)
+			return attemptResult{
+				outcome:     "FAILOVER_RETRYABLE",
+				decision:    &decision,
+				httpStatus:  http.StatusBadGateway,
+				contentType: "application/json; charset=utf-8",
+			}
+		}
+
+		status := resp.StatusCode
+		ce = resp.Header.Get("Content-Encoding")
+		if status >= 200 && status < 300 {
+			break
+		}
+
 		rawErr, readErr := readLimitedBody(resp.Body, MaxErrorBodyBytes)
+		retryAfter := resp.Header.Get("Retry-After")
+		_ = resp.Body.Close()
+		cancel()
+
 		var errBody string
 		var decodeErr error
 		if readErr == nil {
@@ -1917,9 +2082,29 @@ func (s *HybridProxyServer) executeByokAttempt(
 			}
 		}
 
-		retryAfter := resp.Header.Get("Retry-After")
+		if localAttempt == 0 && maxLocalAttempts > 1 {
+			if overflow := ParseContextOverflowError(status, errBody); overflow != nil {
+				tighterCtx := ComputeTighterRetryContextBudget(overflow, currentLocalCtxBudget)
+				s.logger.Warn(fmt.Sprintf(
+					"Local model context overflow (n_ctx=%d, n_prompt=%d); retrying once with tighter budget %d",
+					overflow.NCtx, overflow.NPromptTokens, tighterCtx,
+				))
+				currentLocalCtxBudget = tighterCtx
+				ClampLocalMaxTokens(outPayload, cand, actualModelID, currentLocalCtxBudget)
+				CompactOpenAIRequestForLocal(outPayload, ResolveMaxLocalTools(cand), currentLocalCtxBudget)
+				reBytes, reErr := marshalJSONNoEscape(outPayload)
+				if reErr == nil {
+					outBytes = reBytes
+					if est := estimateOpenAIPromptTokens(outPayload); est > 0 {
+						approxPromptTokens = est
+					}
+					continue
+				}
+			}
+		}
+
 		decision := ClassifyHTTPFailure(status, errBody, retryAfter, cooldownMs, time.Now().UnixMilli(), activeSecrets)
-		if decision.ShouldFailover {
+		if decision.ShouldFailover && !isManagedLocal {
 			return attemptResult{
 				outcome:     "FAILOVER_RETRYABLE",
 				decision:    &decision,
@@ -1935,6 +2120,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 			errorBody:   RedactSensitiveTokens(errBody, activeSecrets),
 		}
 	}
+	defer cancel()
+	defer resp.Body.Close()
 
 	decodedStream, decErr := NewDecodedReadCloser(resp.Body, ce, s.maxRequestBodyBytes)
 	if decErr != nil {
@@ -2235,6 +2422,25 @@ func (s *HybridProxyServer) resolveFallbackByokKeyFromConfig() string {
 	return ""
 }
 
+func (s *HybridProxyServer) estimateCountTokensForByokModel(modelKey string, innerMap map[string]any, fallbackTarget any) int {
+	if preferredProfileID, baseModelID, ok := ParseByokModelKey(modelKey); ok {
+		cfg, _, _ := s.GetState()
+		allSpecs := ExtractSpecs(cfg)
+		activeProfileID := asString(cfg["activeProfileId"])
+		autoFailover := asBool(cfg["autoFailover"], true)
+		chain := BuildCandidateChain(allSpecs, activeProfileID, preferredProfileID, "", autoFailover, s.health, time.Now().UnixMilli())
+		if len(chain) > 0 {
+			primary := &chain[0]
+			if IsLocalProfile(primary) && ShouldCompactLocalPrompt(primary) {
+				actualModelID := ResolveModelForProfile(primary, baseModelID, primary.ProviderID, IsReasoningModelID(baseModelID))
+				localCtx := ResolveConfiguredLocalContextTokens(primary, actualModelID)
+				return EstimateCompactedLocalGeminiTokens(innerMap, localCtx)
+			}
+		}
+	}
+	return EstimateApproxPromptTokens(fallbackTarget)
+}
+
 func (s *HybridProxyServer) handleModelInference(
 	ctx context.Context,
 	r *http.Request,
@@ -2309,10 +2515,12 @@ func (s *HybridProxyServer) handleModelInference(
 	if strings.HasPrefix(model, ByokModelPrefix) {
 		if strings.HasPrefix(subPath, "/v1internal:countTokens") {
 			target := any(reqJSON)
+			innerMap := reqJSON
 			if inner, ok := reqJSON["request"].(map[string]any); ok && inner != nil {
 				target = inner
+				innerMap = inner
 			}
-			approxTokens := EstimateApproxPromptTokens(target)
+			approxTokens := s.estimateCountTokensForByokModel(model, innerMap, target)
 			if approxTokens < 1 {
 				approxTokens = 1
 			}

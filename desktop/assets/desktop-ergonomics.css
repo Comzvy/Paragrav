@@ -1,0 +1,2703 @@
+/*
+ * Paragrav Desktop (Windows 11) Ergonomics & Fluent Polish Stylesheet
+ *
+ * Preserves Paragrav's Gemini 2026 Light/Dark/System palette & 3D wing branding
+ * (including user custom themes), while transforming the web workbench into a
+ * true native Windows 11 desktop experience:
+ *   - Unified 38px integrated Win11 titlebar (zero double top bar)
+ *   - 24px bottom desktop status bar + keyboard shortcuts cheat-sheet modal
+ *   - Compact Fluent desktop sidebar, Settings, and popover density
+ *   - Centered desktop dialogs with crisp close buttons (no mobile sheets/handles)
+ *   - GPU-accelerated Fluent backdrop blur + thin 6px scrollbars
+ *   - Resizable panel sash hover highlights & Android-only UI cleanup
+ *
+ * High-specificity `html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"]`
+ * prefixes ensure desktop metrics cleanly override late-injected Android stylesheets.
+ */
+
+/* ============================================================================
+ * 1. Root Desktop Variables, Titlebar Integration & Shell Geometry
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"] {
+  --agy-kb-inset: 0px !important;
+  --agy-desktop-titlebar-h: 38px;
+  --agy-desktop-statusbar-h: 24px;
+  --agy-fluent-radius-sm: 6px;
+  --agy-fluent-radius: 8px;
+  --agy-fluent-radius-md: 12px;
+  --agy-fluent-radius-lg: 14px;
+}
+
+/* Integrated 38px Win11 titlebar mode (Option A default when !NativeTitlebar) */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) {
+  --pane-titlebar-height: 38px !important;
+  --pane-titlebar-top-padding: 0px !important;
+  --right-cluster-width: 192px !important;
+}
+
+/* Override local .agy-layout-vars (--right-cluster-width: 44px) and shift the
+   floating right-panel toggle cluster left of #agy-win-controls (138px) so
+   titlebar-more-actions (⋮), toggle-maximize-pane (⛶), toggle-aux-sidebar (◫),
+   and right-panel tabs / + NEVER collide with Minimize / Maximize / Close. */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) .agy-layout-vars,
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-testid="pane-titlebar-toolbar"],
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip] {
+  --right-cluster-width: 192px !important;
+}
+
+/* When the right panel is open (toggle-maximize-pane + toggle-aux-sidebar both shown, ~60px
+   total to the left of the 138px window controls), reserve 208px so tabs & '+' never overlap. */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) .agy-layout-vars,
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) [data-testid="pane-titlebar-toolbar"],
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]):has([data-testid="toggle-maximize-pane"]) [data-side-panel-strip] {
+  --right-cluster-width: 208px !important;
+}
+
+/* Hide redundant Electron window/avatar spacers inside the top-right aux button cluster */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) [data-testid="window-controls-reserve"],
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) [aria-hidden="true"][style*="width: 73"] {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) {
+  right: 140px !important;
+  top: 0 !important;
+  height: 38px !important;
+  padding-right: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  background: transparent !important;
+  z-index: 99950 !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) div.absolute.right-0:has([data-testid="toggle-aux-sidebar"]) > div {
+  background: transparent !important;
+  box-shadow: none !important;
+  padding-right: 0 !important;
+}
+
+/* Keep the 38px right-panel header strip visible even on the '+' New Tab screen so
+   "Search tabs, files and more" NEVER slides underneath ⛶, ◫, or #agy-win-controls!
+   CRITICAL (#118): width/max-width: 100% + overflow: hidden prevents padding-right
+   from ever inflating the strip past its parent panel width! */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip] {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  align-items: center !important;
+  padding-right: var(--right-cluster-width, 208px) !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+
+/* Ensure open right-panel tab pills (New Side Question, Terminal, Swarm, etc.) ALWAYS render
+   visibly with clean desktop pill sizing and smooth horizontal scrolling. */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip] [data-testid="side-panel-tab-strip-scroller"] {
+  display: flex !important;
+  align-items: center !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: calc(100% - 34px) !important;
+  gap: 4px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: none !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip] .agy-aux-tab {
+  display: flex !important;
+  align-items: center !important;
+  flex-shrink: 0 !important;
+  min-height: 26px !important;
+  height: 26px !important;
+  max-width: 210px !important;
+  border-radius: 7px !important;
+  font-size: 12.5px !important;
+}
+
+/* Adaptive 2-row tab strip when right side panel is narrow (< ~400px) with open tabs:
+   top 38px cleanly holds ⛶, ◫, and Win11 ─ ❐ ✕ controls; bottom 36px gives open tab
+   pills + '+' 100% full panel width with zero crushing and zero overlap! */
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip].agy-strip-below-controls {
+  height: 74px !important;
+  min-height: 74px !important;
+  padding-top: 38px !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  padding-bottom: 4px !important;
+  align-items: center !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip].agy-strip-below-controls::before {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip].agy-gem-strip-empty {
+  display: flex !important;
+  align-items: center !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08)) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-side-panel-strip].agy-gem-strip-empty {
+  border-bottom-color: var(--border, rgba(255, 255, 255, 0.08)) !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-testid="side-panel-new-tab-view"] {
+  padding-top: 20px !important;
+  padding-inline: 16px !important;
+}
+
+html[data-agy-desktop-platform="windows"] [data-testid="sidecar-iframe"] {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--background, transparent);
+}
+
+/* Fallback --native-titlebar mode hides injected HTML caption controls */
+html[data-agy-desktop-platform="windows"][data-agy-native-titlebar="true"] #agy-win-controls {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"] body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Google Sans Text", system-ui, -apple-system, sans-serif;
+  font-weight: 450;
+  font-variation-settings: "wght" 450;
+}
+
+/* Item #3 (#123): Crisper, slightly bolder & higher-contrast Windows DirectWrite typography */
+html:not(.dark)[data-agy-desktop-platform="windows"] {
+  --muted-foreground: #504F4C;
+  --secondary-foreground: #2A2B2E;
+}
+
+html.dark[data-agy-desktop-platform="windows"] {
+  --foreground: #EEF0F3;
+  --muted-foreground: #B0B6BE;
+  --secondary-foreground: #D7DCE2;
+}
+
+html[data-agy-desktop-platform="windows"] body p,
+html[data-agy-desktop-platform="windows"] body li,
+html[data-agy-desktop-platform="windows"] body input,
+html[data-agy-desktop-platform="windows"] body textarea,
+html[data-agy-desktop-platform="windows"] body select,
+html[data-agy-desktop-platform="windows"] body .font-normal,
+html[data-agy-desktop-platform="windows"] body [data-testid="conversation-view"] {
+  font-weight: 450;
+  font-variation-settings: "wght" 450;
+}
+
+html[data-agy-desktop-platform="windows"] body button,
+html[data-agy-desktop-platform="windows"] body .font-medium,
+html[data-agy-desktop-platform="windows"] body [role="menuitem"],
+html[data-agy-desktop-platform="windows"] body [role="menuitemradio"],
+html[data-agy-desktop-platform="windows"] body [role="menuitemcheckbox"],
+html[data-agy-desktop-platform="windows"] body [role="option"],
+html[data-agy-desktop-platform="windows"] body [role="tab"],
+html[data-agy-desktop-platform="windows"] body .agy-aux-tab,
+html[data-agy-desktop-platform="windows"] body .agy-composer-footer button,
+html[data-agy-desktop-platform="windows"] body [data-testid="sidebar-navigation-items"] button,
+html[data-agy-desktop-platform="windows"] body [data-testid="sidebar-navigation-items"] a,
+html[data-agy-desktop-platform="windows"] body [data-testid="settings-sidebar"] [data-testid^="settings-nav-item-"],
+html[data-agy-desktop-platform="windows"] body #agy-desktop-statusbar {
+  font-weight: 500;
+  font-variation-settings: "wght" 500;
+}
+
+html[data-agy-desktop-platform="windows"] body h1,
+html[data-agy-desktop-platform="windows"] body h2,
+html[data-agy-desktop-platform="windows"] body h3,
+html[data-agy-desktop-platform="windows"] body h4,
+html[data-agy-desktop-platform="windows"] body strong,
+html[data-agy-desktop-platform="windows"] body b,
+html[data-agy-desktop-platform="windows"] body .font-semibold,
+html[data-agy-desktop-platform="windows"] body .agy-rh-title {
+  font-weight: 600;
+  font-variation-settings: "wght" 600;
+}
+
+/* Preserve Material Symbols / Google Symbols variable icon font axes untouched */
+html[data-agy-desktop-platform="windows"] body .google-symbols,
+html[data-agy-desktop-platform="windows"] body .material-symbols-outlined,
+html[data-agy-desktop-platform="windows"] body .material-icons {
+  font-variation-settings: normal;
+}
+
+html:not(.dark)[data-agy-desktop-platform="windows"] body ::placeholder {
+  color: #5C5B58;
+  opacity: 0.84;
+}
+
+html.dark[data-agy-desktop-platform="windows"] body ::placeholder {
+  color: #9EA5AE;
+  opacity: 0.86;
+}
+
+html:not(.dark)[data-agy-desktop-platform="windows"] body #agy-desktop-statusbar {
+  color: #4A4946;
+}
+
+html.dark[data-agy-desktop-platform="windows"] body #agy-desktop-statusbar {
+  color: #B4BAC2;
+}
+
+html:not(.dark)[data-agy-desktop-platform="windows"] body .text-muted-foreground {
+  color: #504F4C;
+}
+
+html.dark[data-agy-desktop-platform="windows"] body .text-muted-foreground {
+  color: #B0B6BE;
+}
+
+/* Reserve exact 24px bottom bar for Core workbench (Standalone manages its own grid) */
+html[data-agy-desktop-platform="windows"] body:not([data-paragrav-standalone="1"]) {
+  overflow: hidden !important;
+}
+
+html[data-agy-desktop-platform="windows"] body:not([data-paragrav-standalone="1"]) #root,
+html[data-agy-desktop-platform="windows"] body:not([data-paragrav-standalone="1"]) .agy-shell {
+  height: calc(100vh - 24px) !important;
+  max-height: calc(100vh - 24px) !important;
+  min-height: 0 !important;
+}
+
+html[data-agy-desktop-platform="windows"]:not([data-agy-native-titlebar="true"]) body:not([data-paragrav-standalone="1"]) [data-testid="pane-title-bar"] {
+  height: 38px !important;
+  min-height: 38px !important;
+  padding-top: 0 !important;
+}
+
+/* ============================================================================
+ * 2. Integrated Windows 11 Fluent Window Controls (Top-Right 138x38)
+ * ============================================================================ */
+#agy-win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 138px;
+  height: 38px;
+  display: flex;
+  align-items: stretch;
+  z-index: 99999;
+  pointer-events: auto;
+  user-select: none;
+}
+
+#agy-win-controls .agy-win-btn {
+  width: 46px;
+  height: 38px;
+  border: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--foreground, #1C1B1F);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  outline: none;
+  border-radius: 0;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+html.dark #agy-win-controls .agy-win-btn {
+  color: var(--foreground, #E3E3E3);
+}
+
+#agy-win-controls .agy-win-btn:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+#agy-win-controls .agy-win-btn:active {
+  background-color: rgba(0, 0, 0, 0.11);
+}
+
+html.dark #agy-win-controls .agy-win-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark #agy-win-controls .agy-win-btn:active {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+#agy-win-controls .agy-win-btn-close:hover {
+  background-color: #C42B1C !important;
+  color: #FFFFFF !important;
+}
+
+#agy-win-controls .agy-win-btn-close:active {
+  background-color: #B22416 !important;
+  color: #FFFFFF !important;
+}
+
+#agy-win-controls .agy-win-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--primary, #3185FF);
+}
+
+/* ============================================================================
+ * 3. Subtle 24px Windows Desktop Status Bar (Core Workbench)
+ * ============================================================================ */
+#agy-desktop-statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  z-index: 99990;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--sidebar, #F3F1EE);
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  color: var(--muted-foreground, #6B6A68);
+  font-size: 11.5px;
+  line-height: 1.3;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+html.dark #agy-desktop-statusbar {
+  background: var(--sidebar, #18191B);
+  border-top-color: var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--muted-foreground, #9AA0A6);
+}
+
+#agy-desktop-statusbar .agy-sb-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+#agy-desktop-statusbar .agy-sb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+#agy-desktop-statusbar .agy-sb-item:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--foreground, #111111);
+}
+
+html.dark #agy-desktop-statusbar .agy-sb-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--foreground, #E8EAED);
+}
+
+#agy-desktop-statusbar .agy-sb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #D97706;
+  flex-shrink: 0;
+}
+
+#agy-desktop-statusbar .agy-sb-dot.ok {
+  background: #16A34A;
+}
+
+#agy-desktop-statusbar .agy-sb-dot.err {
+  background: #DC2626;
+}
+
+#agy-desktop-statusbar .agy-sb-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+  padding-bottom: 1px;
+}
+
+#agy-desktop-statusbar .agy-sb-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--border, rgba(0, 0, 0, 0.12));
+  margin: 0 2px;
+}
+
+html.dark #agy-desktop-statusbar .agy-sb-sep {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* ============================================================================
+ * 4. Compact Windows Desktop Sidebar & Navigation Density
+ *    (Replaces Android's unconditional 48px / 15.5px / 9999px touch pills)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] {
+  gap: 2px !important;
+  padding-inline: 8px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] button,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] a,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="sidebar-navigation-items"] [aria-current="page"] {
+  min-height: 34px !important;
+  height: 34px !important;
+  font-size: 13.5px !important;
+  line-height: 1.3 !important;
+  border-radius: 8px !important;
+  padding: 0 10px !important;
+  gap: 10px !important;
+  font-weight: 500 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-sidebar-row,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-row-history"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-list-sidebar"] [data-testid^="conversation-row"] {
+  min-height: 32px !important;
+  font-size: 13px !important;
+  line-height: 1.35 !important;
+  border-radius: 8px !important;
+  padding: 4px 10px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-button"] {
+  min-height: 34px !important;
+  height: 34px !important;
+  font-size: 13.5px !important;
+  border-radius: 8px !important;
+  padding: 0 10px !important;
+  gap: 10px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="new-tab-search-input"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input.agy-field,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input[type="search"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] input[type="text"] {
+  height: 32px !important;
+  min-height: 32px !important;
+  font-size: 13px !important;
+  border-radius: 8px !important;
+}
+
+/* Subtle right-aligned keyboard shortcut badges injected into sidebar buttons */
+.agy-kbd-hint {
+  margin-left: auto;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted-foreground, #706E6C);
+  opacity: 0.72;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.045);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+html.dark .agy-kbd-hint {
+  color: var(--muted-foreground, #9AA0A6);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ============================================================================
+ * 5. Settings Modal, Wider 248px Nav Sidebar & Unclipped Account Footer (#41 #5)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container {
+  max-width: min(1060px, calc(100vw - 64px)) !important;
+  max-height: min(86vh, calc(100vh - 88px)) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12)) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.10) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+}
+
+/* Widen mad SplitPane's OUTER first pane from 224px -> 248px (fixing #112 Issue #1:
+   previously only the inner child was 248px inside a 224px overflow:hidden split pane,
+   slicing off the right 24px of Search settings, nav pills, and the vertical divider!). */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child:has([data-testid="settings-sidebar"]) {
+  width: 248px !important;
+  min-width: 248px !important;
+  max-width: 248px !important;
+  flex: 0 0 248px !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:first-child:has([data-testid="settings-sidebar"]) > div {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .settings-modal-container [data-split-root="true"] > div:last-child:has([data-testid="settings-main-scroller"]) {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  width: auto !important;
+  max-width: calc(100% - 248px) !important;
+}
+
+/* Antigravity Desktop Settings left sidebar: subtle surface tint + continuous full-height 1px vertical divider */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
+  background-color: color-mix(in srgb, var(--background, #FFFFFF) 98.2%, #000000) !important;
+  border-right: 1px solid var(--border, rgba(0, 0, 0, 0.10)) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] {
+  background-color: color-mix(in srgb, var(--background, #131314) 98.2%, #FFFFFF) !important;
+  border-right-color: var(--border, rgba(255, 255, 255, 0.10)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div:first-child {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding-bottom: 14px !important;
+  box-sizing: border-box !important;
+  background-color: transparent !important;
+}
+
+/* Symmetric 12px left & right padding on Search settings pill & blue focus ring */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .sticky.top-0 {
+  padding: 10px 12px 8px 12px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  background-color: color-mix(in srgb, var(--background, #FFFFFF) 98.2%, #000000) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .sticky.top-0 {
+  background-color: color-mix(in srgb, var(--background, #131314) 98.2%, #FFFFFF) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  border-radius: 9999px !important;
+  box-sizing: border-box !important;
+  overflow: hidden !important;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14)) !important;
+  box-shadow: none !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field:focus-within {
+  border-color: var(--primary, #3185FF) !important;
+  box-shadow: inset 0 0 0 1px var(--primary, #3185FF) !important;
+  outline: none !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field > .google-symbols,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field > svg {
+  left: 10px !important;
+  font-size: 16px !important;
+  width: 16px !important;
+  height: 16px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field input[data-testid="settings-search-input"] {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding-left: 34px !important;
+  padding-right: 30px !important;
+  font-size: 13px !important;
+  box-sizing: border-box !important;
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Consistent SVG / Google Symbols icon sizing inside Settings sidebar nav items */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-nav-svg-icon {
+  width: 18px !important;
+  height: 18px !important;
+  flex-shrink: 0 !important;
+  opacity: 0.78;
+}
+
+/* Symmetric 12px horizontal margins so active/hover pills have crisp rounded corners on BOTH sides */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .group\/nav-item,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] [data-agy-catalogue-nav],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] [data-agy-remote-nav] {
+  margin-left: 12px !important;
+  margin-right: 12px !important;
+  width: auto !important;
+  max-width: calc(100% - 24px) !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] [data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-Account"]) {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  font-size: 13px !important;
+  line-height: 1.3 !important;
+  border-radius: 8px !important;
+  padding: 0 10px !important;
+  gap: 8px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* Full-width edge-to-edge horizontal divider above bottom Account footer meeting vertical border-right */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div:has([data-testid="settings-nav-item-Account"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > button[data-testid="settings-nav-item-Account"] {
+  flex-shrink: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 8px 12px !important;
+  box-sizing: border-box !important;
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.10)) !important;
+  background-color: transparent !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > div:has([data-testid="settings-nav-item-Account"]),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] > button[data-testid="settings-nav-item-Account"] {
+  border-top-color: var(--border, rgba(255, 255, 255, 0.10)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-nav-item-Account"] {
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  min-height: 36px !important;
+  height: auto !important;
+  border-radius: 8px !important;
+  padding: 6px 10px !important;
+  font-size: 13px !important;
+  box-shadow: none !important;
+  box-sizing: border-box !important;
+}
+
+/* Settings content column density & Fluent card radii */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-main-scroller"] .max-w-2xl {
+  max-width: 760px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-main-scroller"] .bg-card,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-main-scroller"] .agy-card,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-agy-ai-models-card],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-agy-google-accounts-card],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-agy-catalogue-card],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-agy-remote-card] {
+  border-radius: 12px !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-main-scroller"] .agy-card > div,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-main-scroller"] .bg-card > div {
+  min-height: 44px;
+}
+
+/* ============================================================================
+ * 6. Home Screen, Composer & Conversation Typography Polish
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="home-greeting"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-home h1 {
+  max-width: 640px !important;
+  font-size: clamp(26px, 2.3vw, 34px) !important;
+  line-height: 1.24 !important;
+  letter-spacing: -0.025em !important;
+}
+
+/* Balanced desktop composer width & crisp Gemini capsule frame.
+   CRITICAL (Item #5 Seasonal Touch): Keep overflow: visible on .surface-composer
+   and transparent background on .surface-composer-card (exact parity with Android
+   gemini_ui/composer.js) so the snowdrift & frost overlays render unclipped! */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-home [data-testid="agent-input-box"] {
+  max-width: 780px !important;
+  width: 100% !important;
+  margin-inline: auto !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-composer,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] .surface-composer {
+  border-radius: 22px !important;
+  padding: 3px !important;
+  overflow: visible !important;
+  isolation: isolate;
+  background-color: var(--card, #FFFFFF) !important;
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.12)) !important;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-composer,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] .surface-composer {
+  background-color: var(--card, #1E1F20) !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-composer > .surface-composer-card,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] .surface-composer > .surface-composer-card {
+  border-radius: 19px !important;
+  background-color: transparent !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* Honor Seasonal Touches On/Off toggle reliably across composer frost & snow canvases */
+html[data-agy-desktop-platform="windows"] #appearance-seasonal-touches,
+html[data-agy-desktop-platform="windows"] [data-testid="seasonal-touches-setting-row"] {
+  display: block !important;
+}
+
+html[data-agy-desktop-platform="windows"] body.agy-seasonal-off [data-testid="holiday-frost-overlay"],
+html[data-agy-desktop-platform="windows"] body.agy-seasonal-off [data-agy-seasonal-canvas="1"] {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-composer:focus-within,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] .surface-composer:focus-within {
+  border-color: rgba(49, 133, 255, 0.42) !important;
+  box-shadow: 0 6px 24px rgba(49, 133, 255, 0.12), 0 0 0 2px rgba(49, 133, 255, 0.12) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-composer:focus-within,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body[data-agy-theme] .surface-composer:focus-within {
+  border-color: rgba(138, 180, 248, 0.40) !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.56), 0 0 0 2px rgba(138, 180, 248, 0.16) !important;
+}
+
+/* Conversation prose & code readability */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-view"] pre,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-view"] code {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace !important;
+  font-weight: 450;
+  font-variation-settings: "wght" 450;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-view"] pre {
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+  border-radius: 8px !important;
+}
+
+/* ============================================================================
+ * 7. Solid Opaque Desktop Popovers, Nested Submenu Escaping & Zero Hover Shift
+ *    CRITICAL (Items #6A, #6B, #138, #152):
+ *    - NEVER apply backdrop-filter, contain:layout, transform, or translate to
+ *      .surface-glass, parent .agy-overlay, or [data-testid="model-selector-panel"]!
+ *    - ALWAYS scope submenu :has(...) selectors with :not(:has([data-testid="model-selector-panel"]))
+ *      (and Effort with :not(:has([data-testid="orchestrator-picker-row"]))) because Base UI
+ *      renders submenus inline inside the parent .agy-overlay — unscoped :has(...) rules match
+ *      the parent Model Picker on hover and cause width/padding jumps!
+ *    - Use 100% solid opaque hex surfaces (#FFFFFF Light / #1E2024 Dark), fixed non-jittering
+ *      widths, invariant font-weight/padding/gap across all hover/highlighted/open states, and
+ *      fixed 18px trailing icon slots so check <-> chevron_right swaps shift by 0px.
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.animate-slideIn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup].animate-slideIn,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-glass,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="permissions-menu"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  contain: none !important;
+  border-radius: 10px !important;
+}
+
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass,
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]),
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+  --card: #FFFFFF;
+  --background: #FFFFFF;
+  --color-card: #FFFFFF;
+  background-color: #FFFFFF !important;
+  background-image: none !important;
+  border: 1px solid #DCDCE0 !important;
+  border-radius: 10px !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+  --card: #1E2024;
+  --background: #1E2024;
+  --color-card: #1E2024;
+  background-color: #1E2024 !important;
+  background-image: none !important;
+  border: 1px solid #32363E !important;
+  border-radius: 10px !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.36) !important;
+}
+
+/* Fixed, non-jittering box geometry for main Model Picker & strictly scoped child submenus (#152) */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-panel"]) {
+  min-width: 336px !important;
+  width: 336px !important;
+  max-width: min(336px, calc(100vw - 24px)) !important;
+  max-height: calc(100vh - 84px) !important;
+  padding: 6px !important;
+  border-radius: 10px !important;
+  overflow: visible !important;
+  contain: none !important;
+  transform: none !important;
+  translate: none !important;
+  will-change: auto !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"]:has([data-testid="orchestrator-picker-row"]):not(:has([data-testid="model-selector-panel"])) {
+  min-width: 264px !important;
+  width: 264px !important;
+  max-width: min(264px, calc(100vw - 24px)) !important;
+  padding: 6px !important;
+  border-radius: 10px !important;
+  overflow: visible !important;
+  contain: none !important;
+  transform: none !important;
+  will-change: auto !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([role="menuitemradio"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"]:has([data-testid="orchestrator-picker-effort"]):not(:has([data-testid="orchestrator-picker-row"])):not(:has([data-testid="model-selector-panel"])) {
+  min-width: 184px !important;
+  width: 184px !important;
+  max-width: min(184px, calc(100vw - 24px)) !important;
+  max-height: calc(100vh - 84px) !important;
+  padding: 6px !important;
+  border-radius: 10px !important;
+  overflow-y: auto !important;
+  contain: none !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] {
+  width: 100% !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  border: none !important;
+  background-color: #FFFFFF !important;
+  overflow: visible !important;
+  contain: none !important;
+  transform: none !important;
+  translate: none !important;
+  box-sizing: border-box !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] {
+  background-color: #1E2024 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-header"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="byok-section-header"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="local-hf-section-header"] {
+  padding: 4px 8px 3px !important;
+  font-size: 11.5px !important;
+  line-height: 1.25 !important;
+  font-weight: 600 !important;
+  font-variation-settings: "wght" 600 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="separator"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay [role="separator"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="separator"] {
+  margin: 4px 4px !important;
+  background-color: #E6E7EB !important;
+  border-color: #E6E7EB !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="separator"],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay [role="separator"],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="separator"] {
+  background-color: #2E323A !important;
+  border-color: #2E323A !important;
+}
+
+/* Override gemini_ui.js 50px mobile rows -> crisp 29px single-line desktop rows across main picker & ALL flyout submenus.
+   LOCK font-weight, font-variation-settings, padding, gap, border, and height 100% INVARIANT across
+   resting, :hover, :focus, [data-highlighted], [data-popup-open], and [aria-expanded="true"] states (#152)! */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="option"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-effort-group-row"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-orchestrator"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="orchestrator-picker-row"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] .agy-overlay-item,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [data-testid="orchestrator-picker-row"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup] [role="menuitem"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup] [role="menuitemradio"] {
+  min-height: 29px !important;
+  height: 29px !important;
+  padding: 0 8px !important;
+  margin: 0 !important;
+  gap: 6px !important;
+  border: 0 solid transparent !important;
+  border-radius: 6px !important;
+  font-size: 12.5px !important;
+  line-height: 1.25 !important;
+  letter-spacing: normal !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  box-sizing: border-box !important;
+  transition: background-color 80ms ease, color 80ms ease !important;
+}
+
+/* Solid subtle hover/highlighted/open row fill with ZERO font-weight or box-model change (#152) */
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"]:hover,
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-highlighted],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-popup-open],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][aria-expanded="true"],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"]:hover,
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"][data-highlighted],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"]:hover,
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-highlighted],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-popup-open],
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"]:hover,
+html:not(.dark)[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"][data-highlighted] {
+  background-color: #F1F3F6 !important;
+  color: #141416 !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+  padding: 0 8px !important;
+  border: 0 solid transparent !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"]:hover,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-highlighted],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-popup-open],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][aria-expanded="true"],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"]:hover,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"][data-highlighted],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"]:hover,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-highlighted],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-popup-open],
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"]:hover,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"][data-highlighted] {
+  background-color: #2A2D34 !important;
+  color: #F1F3F5 !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+  padding: 0 8px !important;
+  border: 0 solid transparent !important;
+}
+
+/* Lock submenu trigger trailing check / chevron_right slots to identical fixed 18px box
+   so hovering a selected row (check <-> chevron_right swap) shifts row text by 0.0px (#152) */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] > span.shrink-0.pl-1,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-orchestrator"] > span.shrink-0.pl-1,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-view-usage"] > span.shrink-0.pl-1,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] > span.shrink-0.pl-1 {
+  width: 18px !important;
+  min-width: 18px !important;
+  max-width: 18px !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* Fix 3-line vertical stack in Orchestrator & effort submenus (#130 Bug 2A):
+   sM wraps children in <span class="flex items-center gap-1.5 min-w-0 flex-1 truncate">.
+   Keep that outer first-child wrapper strictly display:flex (beating gemini_ui.js), and
+   scope inline-block truncation ONLY to its INNER label child (> span:first-child > span.min-w-0.flex-1)! */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] > span:first-child,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] > span.min-w-0.flex-1:first-child,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] > span:first-child,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] > span.min-w-0.flex-1:first-child,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-orchestrator"] > span:first-child,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-orchestrator"] > span.min-w-0.flex-1:first-child {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] > span:first-child > span.min-w-0.flex-1,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label-text"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-effort-group"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-orchestrator-model"] {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  line-height: 1.25 !important;
+  min-width: 0 !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"] {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  flex: 1 1 auto !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] > span:first-child > span.min-w-0.flex-1,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-effort-group"],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-orchestrator-model"] {
+  display: inline-block !important;
+  flex: 1 1 auto !important;
+}
+
+/* Crisp effort & right-side secondary labels (Medium/High/Low) */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] span.shrink-0.whitespace-nowrap,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] span.shrink-0.whitespace-nowrap,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-effort-group-row"] > span:first-child > span.shrink-0 {
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+  opacity: 0.78 !important;
+}
+
+/* Compact 14px model icons & crisp solid New / API Key / Local badges */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-icon],
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="orchestrator-picker-row"] [data-icon] {
+  width: 14px !important;
+  height: 14px !important;
+  flex-shrink: 0 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] .bg-secondary.rounded-full,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"] > div.rounded-full {
+  font-size: 10.5px !important;
+  line-height: 1.1 !important;
+  font-weight: 500 !important;
+  font-variation-settings: "wght" 500 !important;
+  height: 18px !important;
+  padding: 0 6px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  flex-shrink: 0 !important;
+  background-color: #EFEFF3 !important;
+  opacity: 1 !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] .bg-secondary.rounded-full,
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"] > div.rounded-full {
+  background-color: #2C3038 !important;
+  opacity: 1 !important;
+}
+
+/* Fix awkward Qwen3 / Custom API Key left indent: collapse empty reserved icon spacer in BYOK & Local sections */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="byok-section-header"] + div span[data-icon][aria-hidden="true"]:empty,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="local-hf-section-header"] + div span[data-icon][aria-hidden="true"]:empty {
+  display: none !important;
+}
+
+/* Item #6A, #105, #123, #138 & #152: Solid opaque, fixed-width Usage flyout card strictly scoped
+   to the leaf Usage .agy-overlay (:not(:has([data-testid="model-selector-panel"]))) so hovering
+   View Usage NEVER resizes or re-pads the parent Model Picker box! */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay:has([data-testid="model-quota-panel"]):not(:has([data-testid="model-selector-panel"])) {
+  min-width: 312px !important;
+  width: 312px !important;
+  max-width: min(376px, calc(100vw - 24px)) !important;
+  max-height: calc(100vh - 84px) !important;
+  padding: 10px 12px !important;
+  border-radius: 10px !important;
+  box-sizing: border-box !important;
+  overflow-x: visible !important;
+  overflow-y: auto !important;
+  contain: none !important;
+  z-index: 6020 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] {
+  min-width: 286px !important;
+  width: 100% !important;
+  max-height: none !important;
+  overflow: visible !important;
+  background-color: #FFFFFF !important;
+  box-sizing: border-box !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] {
+  background-color: #1E2024 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] > div.overflow-y-auto {
+  overflow-x: visible !important;
+  overflow-y: auto !important;
+  padding-right: 2px !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] .grid {
+  padding-inline: 8px !important;
+  column-gap: 16px !important;
+  box-sizing: border-box !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] .grid > span:nth-child(2) {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] svg {
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+}
+
+/* ============================================================================
+ * 8. Centered Desktop Dialogs (No Mobile Bottom Sheets or Swipe Handles!)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"] .agy-sheet-handle,
+html[data-agy-desktop-platform="windows"] .agy-sheet-handle-pill,
+html[data-agy-desktop-platform="windows"] .agy-swipe-card-shield {
+  display: none !important;
+}
+
+@keyframes agyDesktopDialogIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* CRITICAL (Item #1, #6B & #105 P0):
+   - NEVER target React's native [data-testid="modal-backdrop"] here! It is the
+     Settings dialog's own sibling backdrop and must stay at React's native z-index
+     BELOW the z-[5000] Settings dialog (raising it blurs & blocks Settings!).
+   - Scope Paragrav's custom modal backdrops strictly to open/visible elements so
+     hidden/closing overlays can NEVER intercept pointer events or blur the viewport. */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body #agy-google-accounts-modal:not([hidden]):not([data-closed]):not([aria-hidden="true"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]) {
+  position: fixed !important;
+  inset: 0 !important;
+  width: auto !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
+  z-index: 100020 !important;
+  pointer-events: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 24px !important;
+  -webkit-backdrop-filter: blur(4px) !important;
+  backdrop-filter: blur(4px) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-filter-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]),
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-picker-backdrop:not([hidden]):not([data-closed]):not([aria-hidden="true"]) {
+  position: fixed !important;
+  inset: 0 !important;
+  width: auto !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
+  z-index: 100030 !important;
+  pointer-events: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 24px !important;
+  -webkit-backdrop-filter: blur(4px) !important;
+  backdrop-filter: blur(4px) !important;
+}
+
+/* Defensive guard: closed/hidden custom backdrops NEVER blur or block clicks */
+html[data-agy-desktop-platform="windows"] .agy-ai-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-ai-backdrop[data-closed],
+html[data-agy-desktop-platform="windows"] .agy-cat-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-cat-backdrop[data-closed],
+html[data-agy-desktop-platform="windows"] .agy-ga-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-ga-backdrop[data-closed],
+html[data-agy-desktop-platform="windows"] #agy-google-accounts-modal[hidden],
+html[data-agy-desktop-platform="windows"] #agy-google-accounts-modal[data-closed],
+html[data-agy-desktop-platform="windows"] .agy-remote-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-remote-backdrop[data-closed],
+html[data-agy-desktop-platform="windows"] .agy-picker-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-picker-backdrop[data-closed],
+html[data-agy-desktop-platform="windows"] .agy-cat-filter-backdrop[hidden],
+html[data-agy-desktop-platform="windows"] .agy-cat-filter-backdrop[data-closed] {
+  display: none !important;
+  pointer-events: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ai-modal,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-modal {
+  position: relative !important;
+  width: min(820px, calc(100vw - 64px)) !important;
+  max-width: min(820px, calc(100vw - 64px)) !important;
+  max-height: min(84vh, calc(100vh - 88px)) !important;
+  border-radius: 14px !important;
+  animation: agyDesktopDialogIn 140ms cubic-bezier(0.2, 0, 0, 1) both !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--border, rgba(0, 0, 0, 0.12)) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-ga-modal,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-filter-sheet,
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-picker-sheet {
+  position: relative !important;
+  width: min(660px, calc(100vw - 64px)) !important;
+  max-width: min(660px, calc(100vw - 64px)) !important;
+  max-height: min(84vh, calc(100vh - 88px)) !important;
+  border-radius: 14px !important;
+  animation: agyDesktopDialogIn 140ms cubic-bezier(0.2, 0, 0, 1) both !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--border, rgba(0, 0, 0, 0.12)) !important;
+}
+
+/* Item #2 (#123): Remote Desktop modal hosts ONLY Antigravity Remote Control (This PC);
+   completely hide the legacy Android client sections (.agy-remote-body) and size cleanly! */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-modal {
+  position: relative !important;
+  width: min(560px, calc(100vw - 64px)) !important;
+  max-width: min(560px, calc(100vw - 64px)) !important;
+  height: auto !important;
+  max-height: min(84vh, calc(100vh - 88px)) !important;
+  overflow-y: auto !important;
+  padding-bottom: 0 !important;
+  border-radius: 14px !important;
+  animation: agyDesktopDialogIn 140ms cubic-bezier(0.2, 0, 0, 1) both !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--border, rgba(0, 0, 0, 0.12)) !important;
+}
+
+html[data-agy-desktop-platform="windows"] .agy-remote-modal > .agy-remote-body,
+html[data-agy-desktop-platform="windows"] .agy-remote-embedded > .agy-remote-body {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"] .agy-remote-modal > #agy-desktop-remote-host-panel {
+  margin: 14px 16px 16px !important;
+}
+
+html[data-agy-desktop-platform="windows"] .agy-remote-embedded > #agy-desktop-remote-host-panel {
+  margin: 0 !important;
+}
+
+/* Ensure space in modal headers for injected desktop close button */
+html[data-agy-desktop-platform="windows"] .agy-ai-header,
+html[data-agy-desktop-platform="windows"] .agy-cat-header,
+html[data-agy-desktop-platform="windows"] .agy-ga-header,
+html[data-agy-desktop-platform="windows"] .agy-remote-header,
+html[data-agy-desktop-platform="windows"] .agy-picker-head {
+  padding-right: 48px !important;
+}
+
+.agy-desktop-modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground, #6B6A68);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 20;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agy-desktop-modal-close:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--foreground, #111111);
+}
+
+html.dark .agy-desktop-modal-close {
+  color: #9AA0A6;
+}
+
+html.dark .agy-desktop-modal-close:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
+}
+
+.agy-desktop-modal-close:focus-visible {
+  outline: 2px solid var(--primary, #3185FF);
+  outline-offset: 1px;
+}
+
+/* ============================================================================
+ * 9. Resizable Panel Sashes (Left Sidebar & Right Panel)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"],
+html[data-agy-desktop-platform="windows"] [data-testid$="-sash"] {
+  cursor: col-resize !important;
+  position: relative;
+  transition: background-color 120ms ease;
+}
+
+html[data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:hover,
+html[data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:active,
+html[data-agy-desktop-platform="windows"] [data-testid$="-sash"]:hover,
+html[data-agy-desktop-platform="windows"] [data-testid$="-sash"]:active {
+  background-color: rgba(49, 133, 255, 0.55) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:hover,
+html.dark[data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:active {
+  background-color: rgba(138, 180, 248, 0.55) !important;
+}
+
+.agy-desktop-sash {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 45;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.agy-desktop-sash::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.agy-desktop-sash:hover::after,
+.agy-desktop-sash.dragging::after {
+  background: var(--primary, #3185FF);
+}
+
+html.dark .agy-desktop-sash:hover::after,
+html.dark .agy-desktop-sash.dragging::after {
+  background: #8AB4F8;
+}
+
+.agy-desktop-sash-left {
+  right: -3px;
+}
+
+.agy-desktop-sash-right {
+  left: -3px;
+}
+
+/* ============================================================================
+ * 10. Android-Only Settings, Touch Controls & Dark-Mode Plugin Icon Contrast
+ * ============================================================================ */
+/* Hide Android-only settings controls and enclosing Touch & Haptics section wrapper;
+   keep #agy-keep-screen-on-row visible (wired to Win32 SetThreadExecutionState). */
+#appearance-desktop-mode,
+[id="appearance-desktop-mode"],
+#agy-touch-vibration-row,
+[data-agy-haptics-setting="1"],
+[data-testid="touch-vibration-setting-row"],
+#touch-haptics,
+div.space-y-2:has(#agy-touch-vibration-row),
+div.space-y-2:has(#touch-haptics),
+div.space-y-2:has([data-agy-haptics-setting="1"]),
+section:has(#agy-touch-vibration-row) {
+  display: none !important;
+}
+
+/* Explicitly preserve Keep Screen On */
+#screen-keep-awake,
+#agy-keep-screen-on-row {
+  display: block;
+}
+
+/* Hide mobile terminal touch extra-keys bar on Windows desktop */
+html[data-agy-desktop-platform="windows"] .agy-term-toolbar,
+html[data-agy-desktop-platform="windows"] [data-testid="terminal-mobile-toolbar"],
+html[data-agy-desktop-platform="windows"] .agy-term-expand-pill {
+  display: none !important;
+}
+
+/* Hide dead composer dictation microphone when desktop voice is unavailable */
+html[data-agy-desktop-platform="windows"][data-agy-voice-unavailable="1"] [data-tooltip-id="input-send-button-record-tooltip"],
+html[data-agy-desktop-platform="windows"][data-agy-voice-unavailable="1"] .agy-mic {
+  display: none !important;
+}
+
+/* Hide Android-only Local AI LiteRT-LM / NPU sub-panels & tiles while preserving
+   the parent Device & Runtime Engine card (RAM, Free Storage, llama.cpp x64/GPU). */
+html[data-agy-desktop-platform="windows"] [data-agy-hf-litert-panel="1"],
+html[data-agy-desktop-platform="windows"] [data-agy-hf-npu-info="1"],
+html[data-agy-desktop-platform="windows"] [data-agy-hf-npu-status="1"],
+html[data-agy-desktop-platform="windows"] [data-agy-hf-accel="npu"] {
+  display: none !important;
+}
+
+html[data-agy-desktop-platform="windows"] .agy-hf-accel-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+
+/* Hide mobile camera QR scanner, scrubbed Android-only elements & web-only Open in New Tab item */
+html[data-agy-desktop-platform="windows"] .agy-remote-scanner-box,
+html[data-agy-desktop-platform="windows"] [data-agy-desktop-hidden="1"],
+html[data-agy-desktop-platform="windows"] [data-testid="conversation-open-in-new-tab-menu-item"] {
+  display: none !important;
+}
+
+/* Dark-mode Plugins Marketplace icon contrast fallback (#41 item 9) */
+html.dark[data-agy-desktop-platform="windows"] [data-agy-plugin-icon-fix="1"] {
+  background: rgba(255, 255, 255, 0.11) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+html.dark[data-agy-desktop-platform="windows"] [data-agy-plugin-icon-fix="1"] img,
+html.dark[data-agy-desktop-platform="windows"] [data-agy-plugin-icon-fix="1"] svg {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.25));
+}
+
+/* ============================================================================
+ * 11. Keyboard Shortcuts Cheat-Sheet Modal (Ctrl+/)
+ * ============================================================================ */
+#agy-shortcuts-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99998;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+#agy-shortcuts-modal {
+  position: relative;
+  width: min(640px, calc(100vw - 48px));
+  max-height: min(80vh, 620px);
+  overflow-y: auto;
+  border-radius: 14px;
+  padding: 20px 24px 22px;
+  background: var(--card, #FFFFFF);
+  color: var(--foreground, #111111);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+  animation: agyDesktopDialogIn 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html.dark #agy-shortcuts-modal {
+  background: var(--card, #1E1F20);
+  color: var(--foreground, #E8EAED);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
+}
+
+#agy-shortcuts-modal h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+#agy-shortcuts-modal .agy-sc-sub {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  color: var(--muted-foreground, #6B6A68);
+}
+
+#agy-shortcuts-modal .agy-sc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 16px 24px;
+}
+
+#agy-shortcuts-modal .agy-sc-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground, #706E6C);
+  margin: 0 0 8px;
+}
+
+#agy-shortcuts-modal .agy-sc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.06));
+  font-size: 13px;
+}
+
+html.dark #agy-shortcuts-modal .agy-sc-row {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+#agy-shortcuts-modal .agy-sc-row:last-child {
+  border-bottom: none;
+}
+
+#agy-shortcuts-modal kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  color: inherit;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+}
+
+html.dark #agy-shortcuts-modal kbd {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* ============================================================================
+ * 12. Thin 6px Windows 11 Fluent WebView2 Scrollbars
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb {
+  background-color: var(--gem-scrollbar-thumb, rgba(0, 0, 0, 0.22));
+  border: 1px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+  min-height: 28px;
+}
+
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--gem-scrollbar-thumb-hover, rgba(0, 0, 0, 0.42));
+}
+
+html.dark[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb {
+  background-color: var(--gem-scrollbar-thumb, rgba(255, 255, 255, 0.22));
+}
+
+html.dark[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--gem-scrollbar-thumb-hover, rgba(255, 255, 255, 0.40));
+}
+
+/* ============================================================================
+ * 13. FastPick / Quick Search Command Palette Polish (Item #4)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]):has([data-testid="fastpick"]) {
+  background: rgba(15, 23, 42, 0.34) !important;
+  -webkit-backdrop-filter: blur(4px) !important;
+  backdrop-filter: blur(4px) !important;
+  padding-top: min(12vh, 88px) !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fast-pick-viewport"]:not([hidden]):not([data-closed]):has([data-testid="fastpick"]) {
+  background: rgba(0, 0, 0, 0.54) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] {
+  width: min(620px, calc(100vw - 48px)) !important;
+  max-width: 620px !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
+  background: var(--card, #FFFFFF) !important;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12)) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.08) !important;
+  animation: agyDesktopDialogIn 120ms cubic-bezier(0.2, 0, 0, 1) both !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] {
+  background: var(--card, #1E1F20) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] > div:first-child {
+  position: relative !important;
+  min-height: 46px !important;
+  height: auto !important;
+  padding: 6px 42px 6px 10px !important;
+  gap: 8px !important;
+  display: flex !important;
+  align-items: center !important;
+  border-radius: 0 !important;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08)) !important;
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] > div:first-child {
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] input {
+  font-size: 13.5px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding-right: 28px !important;
+}
+
+/* Lock upstream search-clear.js floating button strictly inside the right side
+   of the FastPick input bar (never top-left 0,0 before layout!). */
+html[data-agy-desktop-platform="windows"] [data-testid="fastpick"] .agy-sc-btn,
+html[data-agy-desktop-platform="windows"] [data-testid="fastpick"] button[data-agy="search-clear-btn"] {
+  position: absolute !important;
+  left: auto !important;
+  right: 40px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  margin: 0 !important;
+}
+
+.agy-fastpick-close {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #6B6A68);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 15;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agy-fastpick-close:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--foreground, #111111);
+}
+
+html.dark .agy-fastpick-close {
+  color: #9AA0A6;
+}
+
+html.dark .agy-fastpick-close:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] [role="listbox"] {
+  padding: 6px !important;
+  max-height: min(56vh, 440px) !important;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"] [role="option"] {
+  border-radius: 8px !important;
+  min-height: 36px !important;
+  padding: 6px 10px !important;
+  font-size: 13px !important;
+}
+
+/* ============================================================================
+ * 14. Desktop Remote Control Host & Scannable QR Pairing Panel (Item #3)
+ * ============================================================================ */
+#agy-desktop-remote-host-panel {
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: var(--secondary, rgba(0, 0, 0, 0.03));
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.10));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+html.dark #agy-desktop-remote-host-panel {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.agy-rh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.agy-rh-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.agy-rh-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground, #141416);
+}
+
+html.dark .agy-rh-title {
+  color: var(--foreground, #E8EAED);
+}
+
+.agy-rh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--muted-foreground, #6B6A68);
+}
+
+html.dark .agy-rh-badge {
+  background: rgba(255, 255, 255, 0.08);
+  color: #9AA0A6;
+}
+
+.agy-rh-badge.active {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803D;
+}
+
+html.dark .agy-rh-badge.active {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86EFAC;
+}
+
+.agy-rh-badge.clients {
+  background: rgba(49, 133, 255, 0.12);
+  color: #1D4ED8;
+}
+
+html.dark .agy-rh-badge.clients {
+  background: rgba(138, 180, 248, 0.16);
+  color: #93C5FD;
+}
+
+.agy-rh-badge.starting {
+  background: rgba(217, 119, 6, 0.14);
+  color: #B45309;
+}
+
+html.dark .agy-rh-badge.starting {
+  background: rgba(251, 191, 36, 0.18);
+  color: #FCD34D;
+}
+
+.agy-rh-badge.warn {
+  background: rgba(220, 38, 38, 0.12);
+  color: #B91C1C;
+}
+
+html.dark .agy-rh-badge.warn {
+  background: rgba(248, 113, 113, 0.16);
+  color: #FCA5A5;
+}
+
+.agy-rh-device-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-rh-device-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground, #6B6A68);
+  flex-shrink: 0;
+}
+
+.agy-rh-device-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: var(--card, #FFFFFF);
+  color: var(--foreground, #141416);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.agy-rh-device-input:focus {
+  border-color: var(--primary, #3185FF);
+  box-shadow: 0 0 0 2px rgba(49, 133, 255, 0.18);
+}
+
+html.dark .agy-rh-device-input {
+  background: rgba(0, 0, 0, 0.28);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #E8EAED;
+}
+
+.agy-rh-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground, #6B6A68);
+  margin-bottom: -4px;
+}
+
+.agy-rh-pairing-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(49, 133, 255, 0.10);
+  border: 1px solid rgba(49, 133, 255, 0.28);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--foreground, #141416);
+}
+
+html.dark .agy-rh-pairing-code {
+  background: rgba(138, 180, 248, 0.12);
+  border-color: rgba(138, 180, 248, 0.30);
+  color: #E8EAED;
+}
+
+.agy-rh-lan-details {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+html.dark .agy-rh-lan-details {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.agy-rh-lan-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground, #6B6A68);
+  user-select: none;
+}
+
+.agy-rh-lan-summary::-webkit-details-marker {
+  display: none;
+}
+
+.agy-rh-lan-summary:hover {
+  color: var(--foreground, #141416);
+}
+
+html.dark .agy-rh-lan-summary:hover {
+  color: #E8EAED;
+}
+
+.agy-rh-lan-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-rh-warn-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.10);
+  border: 1px solid rgba(217, 119, 6, 0.24);
+  color: #92400E;
+}
+
+html.dark .agy-rh-warn-note {
+  background: rgba(251, 191, 36, 0.10);
+  border-color: rgba(251, 191, 36, 0.24);
+  color: #FDE68A;
+}
+
+.agy-rh-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: inherit;
+  user-select: none;
+}
+
+.agy-rh-switch-track {
+  width: 38px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.22);
+  position: relative;
+  transition: background-color 140ms ease;
+  flex-shrink: 0;
+}
+
+html.dark .agy-rh-switch-track {
+  background: rgba(255, 255, 255, 0.20);
+}
+
+.agy-rh-switch-track.on {
+  background: #3185FF;
+}
+
+.agy-rh-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.agy-rh-switch-track.on .agy-rh-switch-knob {
+  transform: translateX(18px);
+}
+
+.agy-rh-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.agy-rh-qr-box {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #FFFFFF;
+  border: 1px solid rgba(0, 0, 0, 0.10);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.agy-rh-qr-svg {
+  width: 156px;
+  height: 156px;
+  display: block;
+}
+
+.agy-rh-qr-cap {
+  font-size: 11px;
+  font-weight: 500;
+  color: #52525B;
+}
+
+.agy-rh-info {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-rh-url-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--card, #FFFFFF);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.10));
+}
+
+html.dark .agy-rh-url-box {
+  background: rgba(0, 0, 0, 0.28);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.agy-rh-url-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--foreground, #141416);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+html.dark .agy-rh-url-code {
+  color: #E8EAED;
+}
+
+.agy-rh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agy-rh-chip {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.agy-rh-chip.active {
+  background: rgba(49, 133, 255, 0.14);
+  border-color: rgba(49, 133, 255, 0.45);
+  color: #1D4ED8;
+  font-weight: 600;
+}
+
+html.dark .agy-rh-chip.active {
+  background: rgba(138, 180, 248, 0.18);
+  border-color: rgba(138, 180, 248, 0.50);
+  color: #93C5FD;
+}
+
+.agy-rh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.agy-rh-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground, #6B6A68);
+}
+
+.agy-rh-err {
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.10);
+  color: #B91C1C;
+  border: 1px solid rgba(220, 38, 38, 0.24);
+}
+
+html.dark .agy-rh-err {
+  color: #FCA5A5;
+}
+
+/* ============================================================================
+ * 15. Desktop Local AI CUDA & Live VRAM Panel (Item #2)
+ * ============================================================================ */
+#agy-desktop-cuda-panel {
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 10px 0 4px;
+  background: rgba(49, 133, 255, 0.045);
+  border: 1px solid rgba(49, 133, 255, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html.dark #agy-desktop-cuda-panel {
+  background: rgba(138, 180, 248, 0.06);
+  border-color: rgba(138, 180, 248, 0.18);
+}
+
+.agy-cuda-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-cuda-gpu-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground, #141416);
+}
+
+html.dark .agy-cuda-gpu-name {
+  color: #E8EAED;
+}
+
+.agy-cuda-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.agy-cuda-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.07);
+  color: var(--muted-foreground, #6B6A68);
+}
+
+html.dark .agy-cuda-pill {
+  background: rgba(255, 255, 255, 0.09);
+  color: #CBD5E1;
+}
+
+.agy-cuda-pill.cuda {
+  background: rgba(22, 163, 74, 0.16);
+  color: #15803D;
+}
+
+html.dark .agy-cuda-pill.cuda {
+  background: rgba(34, 197, 94, 0.20);
+  color: #86EFAC;
+}
+
+.agy-cuda-vram-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted-foreground, #6B6A68);
+}
+
+.agy-cuda-vram-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.09);
+  overflow: hidden;
+}
+
+html.dark .agy-cuda-vram-track {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.agy-cuda-vram-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #16A34A, #22C55E);
+  transition: width 200ms ease;
+}
+
+.agy-cuda-vram-fill.warn {
+  background: linear-gradient(90deg, #D97706, #F59E0B);
+}
+
+.agy-cuda-vram-fill.high {
+  background: linear-gradient(90deg, #DC2626, #EF4444);
+}
+
+.agy-cuda-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.agy-cuda-ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.agy-cuda-ctrl-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground, #6B6A68);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.agy-cuda-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agy-cuda-seg-btn {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--card, #FFFFFF);
+  color: var(--foreground, #141416);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+html.dark .agy-cuda-seg-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #E8EAED;
+}
+
+.agy-cuda-seg-btn:hover {
+  border-color: rgba(49, 133, 255, 0.50);
+}
+
+.agy-cuda-seg-btn.active {
+  background: #3185FF;
+  border-color: #3185FF;
+  color: #FFFFFF;
+}
+
+.agy-cuda-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-cuda-status {
+  font-size: 12px;
+  color: var(--muted-foreground, #6B6A68);
+}
+
+.agy-cuda-status.ok {
+  color: #15803D;
+}
+
+html.dark .agy-cuda-status.ok {
+  color: #86EFAC;
+}
+
+.agy-cuda-status.err {
+  color: #B91C1C;
+}
+
+html.dark .agy-cuda-status.err {
+  color: #FCA5A5;
+}
+
+.agy-cuda-dl-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agy-cuda-dl-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-foreground, #6B6A68);
+}
+
+.agy-cuda-dl-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3185FF, #60A5FA);
+  transition: width 160ms ease;
+}
+
+/* ============================================================================
+ * 16. Antigravity-Style Top-Left Paragrav App Menu & Flyout Submenus (Item #10)
+ * ============================================================================ */
+.agy-app-menu-trigger {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  padding: 0 8px 0 6px !important;
+  border-radius: 8px !important;
+  cursor: pointer !important;
+  user-select: none !important;
+  border: 1px solid transparent !important;
+  background: transparent;
+  color: inherit;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.agy-app-menu-trigger:hover,
+.agy-app-menu-trigger[aria-expanded="true"] {
+  background: rgba(0, 0, 0, 0.06) !important;
+  border-color: rgba(0, 0, 0, 0.08) !important;
+}
+
+html.dark .agy-app-menu-trigger:hover,
+html.dark .agy-app-menu-trigger[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.09) !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+}
+
+.agy-brand-chevron {
+  width: 11px;
+  height: 11px;
+  opacity: 0.68;
+  flex-shrink: 0;
+  transition: transform 130ms ease, opacity 130ms ease;
+}
+
+.agy-app-menu-trigger[aria-expanded="true"] .agy-brand-chevron {
+  transform: rotate(180deg);
+  opacity: 0.95;
+}
+
+.agy-app-menu,
+.agy-app-submenu {
+  position: fixed;
+  z-index: 99996;
+  min-width: 236px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--card, #FFFFFF);
+  color: var(--foreground, #141416);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+  animation: agyDesktopDialogIn 110ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.agy-app-submenu {
+  z-index: 99997;
+  min-width: 224px;
+  border-radius: 12px;
+}
+
+html.dark .agy-app-menu,
+html.dark .agy-app-submenu {
+  background: var(--card, #1E1F20);
+  color: var(--foreground, #E8EAED);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.agy-app-menu-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 90ms ease, color 90ms ease;
+}
+
+.agy-app-menu-item:hover,
+.agy-app-menu-item.active,
+.agy-app-menu-item:focus-visible {
+  background: rgba(49, 133, 255, 0.11);
+  color: var(--foreground, #111111);
+  outline: none;
+}
+
+html.dark .agy-app-menu-item:hover,
+html.dark .agy-app-menu-item.active,
+html.dark .agy-app-menu-item:focus-visible {
+  background: rgba(138, 180, 248, 0.15);
+  color: #FFFFFF;
+}
+
+.agy-app-menu-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground, #6B6A68);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+html.dark .agy-app-menu-item-right {
+  color: #9AA0A6;
+}
+
+.agy-app-menu-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.06);
+  color: inherit;
+}
+
+html.dark .agy-app-menu-badge {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.agy-app-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border, rgba(0, 0, 0, 0.08));
+}
+
+html.dark .agy-app-menu-sep {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.agy-app-menu-version {
+  padding: 6px 10px 4px;
+  font-size: 11.5px;
+  color: var(--muted-foreground, #6B6A68);
+  cursor: default;
+}
+
+html.dark .agy-app-menu-version {
+  color: #9AA0A6;
+}
+
+/* ============================================================================
+ * 17. Overall Desktop Layout & Alignment Polish (Item #5 & #73)
+ * ============================================================================ */
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-list-sidebar"] {
+  border-right: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+html.dark[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-list-sidebar"] {
+  border-right-color: var(--border, rgba(255, 255, 255, 0.08));
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="agent-input-box"] {
+  margin-bottom: 6px;
+}
+
+html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-view"] {
+  scroll-padding-bottom: 24px;
+}
+
+/* ============================================================================
+ * 18. Gemini 2026 In-App Agent Finished Toast Stack (#139)
+ * ============================================================================ */
+#agy-agent-toast-stack {
+  position: fixed;
+  right: 14px;
+  bottom: 34px;
+  z-index: 100040;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 324px;
+  max-width: calc(100vw - 28px);
+  pointer-events: none;
+}
+
+.agy-agent-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card, #FFFFFF);
+  color: var(--foreground, #141416);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  animation: agyDesktopDialogIn 150ms cubic-bezier(0.2, 0, 0, 1) both;
+  transition: opacity 140ms ease, transform 140ms ease, border-color 120ms ease;
+}
+
+.agy-agent-toast:hover {
+  border-color: rgba(49, 133, 255, 0.42);
+}
+
+html.dark .agy-agent-toast {
+  background: var(--card, #1E1F20);
+  color: var(--foreground, #E8EAED);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+html.dark .agy-agent-toast:hover {
+  border-color: rgba(138, 180, 248, 0.45);
+}
+
+.agy-agent-toast.leaving {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+}
+
+.agy-agent-toast-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803D;
+}
+
+html.dark .agy-agent-toast-icon {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86EFAC;
+}
+
+.agy-agent-toast-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-agent-toast-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variation-settings: "wght" 600;
+  line-height: 1.3;
+  color: inherit;
+}
+
+.agy-agent-toast-msg {
+  font-size: 12px;
+  font-weight: 450;
+  font-variation-settings: "wght" 450;
+  line-height: 1.38;
+  color: var(--muted-foreground, #5F6368);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+html.dark .agy-agent-toast-msg {
+  color: #9AA0A6;
+}
+
+.agy-agent-toast-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #6B6A68);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin: -2px -4px 0 0;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agy-agent-toast-close:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--foreground, #141416);
+}
+
+html.dark .agy-agent-toast-close {
+  color: #9AA0A6;
+}
+
+html.dark .agy-agent-toast-close:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
+}

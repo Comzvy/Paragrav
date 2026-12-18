@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -136,11 +137,14 @@ func zeroBytes(b []byte) {
 
 // PBKDF2SHA256 implements RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256 using Go stdlib only.
 func PBKDF2SHA256(password, salt []byte, iter, keyLen int) []byte {
-	const hashLen = sha256.Size
-	if iter <= 0 || keyLen <= 0 {
+	const (
+		hashLen      = sha256.Size
+		maxPBKDF2Len = 64 * 1024 * 1024
+	)
+	if iter <= 0 || keyLen <= 0 || keyLen > maxPBKDF2Len {
 		return nil
 	}
-	numBlocks := (keyLen + hashLen - 1) / hashLen
+	numBlocks := (keyLen-1)/hashLen + 1
 	dk := make([]byte, 0, numBlocks*hashLen)
 	var blockBuf [4]byte
 	u := make([]byte, hashLen)
@@ -168,15 +172,24 @@ func PBKDF2SHA256(password, salt []byte, iter, keyLen int) []byte {
 		}
 		dk = append(dk, t...)
 	}
+	if len(dk) > keyLen {
+		zeroBytes(dk[keyLen:])
+	}
 	return dk[:keyLen]
 }
 
-func decodeStrictBase64(val any, fieldName string) ([]byte, error) {
+func decodeStrictBase64(val any, fieldName string, maxDecodedBytes int) ([]byte, error) {
 	s, ok := val.(string)
 	if !ok || strings.TrimSpace(s) == "" {
 		return nil, fmt.Errorf("Invalid bundle: missing base64 field %q", fieldName)
 	}
 	cleaned := strings.TrimSpace(s)
+	if maxDecodedBytes > 0 {
+		maxEncodedLen := ((maxDecodedBytes + 2) / 3) * 4
+		if len(cleaned) > maxEncodedLen {
+			return nil, fmt.Errorf("Encrypted bundle field %q exceeds maximum allowed size (%d bytes): %w", fieldName, maxDecodedBytes, ErrBundleTooLarge)
+		}
+	}
 	if !strictBase64Re.MatchString(cleaned) || len(cleaned)%4 != 0 {
 		return nil, fmt.Errorf("Invalid bundle: malformed base64 field %q", fieldName)
 	}
@@ -449,15 +462,15 @@ func DecryptBundle(bundleObj map[string]any, passphrase string) (*DecryptedPaylo
 		return nil, errors.New("Passphrase is required to decrypt this encrypted bundle")
 	}
 
-	saltBuf, err := decodeStrictBase64(bundleObj["salt"], "salt")
+	saltBuf, err := decodeStrictBase64(bundleObj["salt"], "salt", 1024)
 	if err != nil {
 		return nil, err
 	}
-	ivBuf, err := decodeStrictBase64(bundleObj["iv"], "iv")
+	ivBuf, err := decodeStrictBase64(bundleObj["iv"], "iv", 1024)
 	if err != nil {
 		return nil, err
 	}
-	combinedBuf, err := decodeStrictBase64(bundleObj["ciphertext"], "ciphertext")
+	combinedBuf, err := decodeStrictBase64(bundleObj["ciphertext"], "ciphertext", MaxBundleBytes+TagBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +698,7 @@ func ensureParentDir(dir string, chmodDedicated bool) error {
 	for depth := 0; depth < 64; depth++ {
 		if _, statErr := os.Stat(cur); statErr == nil {
 			break
-		} else if !os.IsNotExist(statErr) {
+		} else if !errors.Is(statErr, os.ErrNotExist) {
 			break
 		}
 		toCreate = append(toCreate, cur)
@@ -701,8 +714,8 @@ func ensureParentDir(dir string, chmodDedicated bool) error {
 	}
 
 	if len(toCreate) > 0 {
-		for _, created := range toCreate {
-			enforcePosixMode(created, 0o700)
+		for i := len(toCreate) - 1; i >= 0; i-- {
+			enforcePosixMode(toCreate[i], 0o700)
 		}
 		EnforceWindowsUserOnlyACL(absDir, true)
 	} else if chmodDedicated && isDedicatedSecretDir(filepath.Base(absDir)) {
@@ -710,6 +723,24 @@ func ensureParentDir(dir string, chmodDedicated bool) error {
 		EnforceWindowsUserOnlyACL(absDir, true)
 	}
 	return nil
+}
+
+func renameAtomic(tmpPath, resolved string) error {
+	err := os.Rename(tmpPath, resolved)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	// On Windows, concurrent readers or antivirus scanners can briefly hold the
+	// destination path open and cause transient MoveFileExW sharing violations.
+	backoff := 10 * time.Millisecond
+	for attempt := 0; attempt < 4; attempt++ {
+		time.Sleep(backoff)
+		backoff *= 2
+		if err = os.Rename(tmpPath, resolved); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 func writeAtomicSecretBytes(resolved string, data []byte, chmodDedicated bool) error {
@@ -737,13 +768,17 @@ func writeAtomicSecretBytes(resolved string, data []byte, chmodDedicated bool) e
 		_ = f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
 
 	// Harden temp file BEFORE rename: on Windows rename replaces the destination inode and drops previous ACLs.
 	hardenSecretFile(tmpPath)
-	if err := os.Rename(tmpPath, resolved); err != nil {
+	if err := renameAtomic(tmpPath, resolved); err != nil {
 		return err
 	}
 	createdTmp = false
@@ -778,6 +813,7 @@ func SaveStoredState(filePath string, config map[string]any, slotMap map[string]
 	if err != nil {
 		return nil, err
 	}
+	defer zeroBytes(data)
 	sum := sha256.Sum256(data)
 	configHash := hex.EncodeToString(sum[:])
 	if err := writeAtomicSecretBytes(resolved, data, true); err != nil {
@@ -799,6 +835,7 @@ func WriteSecretJSONFile(filePath string, obj any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer zeroBytes(data)
 	if err := writeAtomicSecretBytes(resolved, data, false); err != nil {
 		return "", err
 	}
@@ -815,9 +852,9 @@ func LoadStoredState(filePath string) (*StoredState, error) {
 	if err != nil {
 		resolved = target
 	}
-	info, err := os.Stat(resolved)
+	f, err := os.Open(resolved)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return &StoredState{
 				Config:   MigrateAndNormalizeConfig(nil),
 				SlotMap:  map[string]int{},
@@ -827,12 +864,25 @@ func LoadStoredState(filePath string) (*StoredState, error) {
 		}
 		return nil, err
 	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("Stored config path is a directory: %s", resolved)
+	}
 	if info.Size() > MaxBundleBytes {
 		return nil, fmt.Errorf("Stored config file exceeds maximum allowed size (%d bytes): %s", MaxBundleBytes, resolved)
 	}
-	raw, err := os.ReadFile(resolved)
+	raw, err := io.ReadAll(io.LimitReader(f, MaxBundleBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	defer zeroBytes(raw)
+	if len(raw) > MaxBundleBytes {
+		return nil, fmt.Errorf("Stored config file exceeds maximum allowed size (%d bytes): %s", MaxBundleBytes, resolved)
 	}
 	sum := sha256.Sum256(raw)
 	configHash := hex.EncodeToString(sum[:])
@@ -841,7 +891,7 @@ func LoadStoredState(filePath string) (*StoredState, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta := statFileMeta(info)
+	meta := statPathMeta(resolved, info)
 	return &StoredState{
 		Config:     parsed.Config,
 		SlotMap:    parsed.SlotMap,
@@ -855,7 +905,7 @@ func LoadStoredState(filePath string) (*StoredState, error) {
 	}, nil
 }
 
-// WritePIDFile writes the current process PID with 0600 permissions.
+// WritePIDFile atomically writes the current process PID with 0600 permissions.
 func WritePIDFile(pidFile string) error {
 	if strings.TrimSpace(pidFile) == "" {
 		return nil
@@ -864,15 +914,8 @@ func WritePIDFile(pidFile string) error {
 	if err != nil {
 		resolved = pidFile
 	}
-	if err := ensureParentDir(filepath.Dir(resolved), false); err != nil {
-		return err
-	}
 	data := []byte(strconv.Itoa(os.Getpid()) + "\n")
-	if err := os.WriteFile(resolved, data, 0o600); err != nil {
-		return err
-	}
-	hardenSecretFile(resolved)
-	return nil
+	return writeAtomicSecretBytes(resolved, data, false)
 }
 
 // RemoveOwnPIDFile removes pidFile only if it contains the current process's PID.

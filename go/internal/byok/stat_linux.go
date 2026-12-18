@@ -8,6 +8,9 @@ import (
 )
 
 func statFileMeta(info os.FileInfo) fileMeta {
+	if info == nil {
+		return fileMeta{}
+	}
 	meta := fileMeta{
 		mtimeNs: info.ModTime().UnixNano(),
 		ctimeNs: info.ModTime().UnixNano(),
@@ -18,4 +21,8 @@ func statFileMeta(info os.FileInfo) fileMeta {
 		meta.ctimeNs = int64(st.Ctim.Sec)*1_000_000_000 + int64(st.Ctim.Nsec)
 	}
 	return meta
+}
+
+func statPathMeta(_ string, info os.FileInfo) fileMeta {
+	return statFileMeta(info)
 }

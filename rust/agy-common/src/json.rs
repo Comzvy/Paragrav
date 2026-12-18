@@ -36,12 +36,20 @@ impl Json {
     }
 
     pub fn as_i64(&self) -> Option<i64> {
-        self.as_f64().map(|n| n as i64)
+        self.as_f64().and_then(|n| {
+            // Note: `i64::MAX as f64` rounds up to 2^63, so strict `<` excludes 2^63.
+            if n.is_finite() && n >= (i64::MIN as f64) && n < (i64::MAX as f64) {
+                Some(n as i64)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn as_u64(&self) -> Option<u64> {
         self.as_f64().and_then(|n| {
-            if n.is_finite() && n >= 0.0 && n <= (u64::MAX as f64) {
+            // Note: `u64::MAX as f64` rounds up to 2^64, so strict `<` excludes 2^64.
+            if n.is_finite() && n >= 0.0 && n < (u64::MAX as f64) {
                 Some(n as u64)
             } else {
                 None
@@ -117,7 +125,7 @@ impl Json {
     fn fmt_num(out: &mut String, n: f64) {
         if !n.is_finite() {
             out.push_str("null");
-        } else if n.fract() == 0.0 && n >= (i64::MIN as f64) && n <= (i64::MAX as f64) {
+        } else if n.fract() == 0.0 && n >= (i64::MIN as f64) && n < (i64::MAX as f64) {
             let _ = write!(out, "{}", n as i64);
         } else {
             let _ = write!(out, "{}", n);
@@ -294,12 +302,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.bytes.len() {
+        if self.bytes.len().saturating_sub(self.pos) < 4 {
             return Err("short unicode escape".into());
         }
-        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| "bad utf8")?;
-        let code = u16::from_str_radix(hex, 16).map_err(|_| "bad hex")?;
+        let mut code: u16 = 0;
+        for &b in &self.bytes[self.pos..self.pos + 4] {
+            let nib = match b {
+                b'0'..=b'9' => (b - b'0') as u16,
+                b'a'..=b'f' => (b - b'a' + 10) as u16,
+                b'A'..=b'F' => (b - b'A' + 10) as u16,
+                _ => return Err("bad hex".into()),
+            };
+            code = (code << 4) | nib;
+        }
         self.pos += 4;
         Ok(code)
     }
@@ -334,7 +349,7 @@ impl<'a> Parser<'a> {
                     b'u' => {
                         let code = self.parse_hex4()?;
                         if (0xD800..=0xDBFF).contains(&code)
-                            && self.pos + 6 <= self.bytes.len()
+                            && self.bytes.len().saturating_sub(self.pos) >= 6
                             && self.bytes[self.pos] == b'\\'
                             && self.bytes[self.pos + 1] == b'u'
                         {
@@ -372,7 +387,7 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err("bad utf8 lead".into());
                 };
-                if start + width > self.bytes.len() {
+                if self.bytes.len().saturating_sub(start) < width {
                     return Err("truncated utf8".into());
                 }
                 let s = std::str::from_utf8(&self.bytes[start..start + width])
@@ -399,6 +414,9 @@ impl<'a> Parser<'a> {
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "bad num")?;
         let n = s.parse::<f64>().map_err(|_| format!("invalid num: {}", s))?;
+        if !n.is_finite() {
+            return Err(format!("non-finite num: {}", s));
+        }
         Ok(Json::Num(n))
     }
 
@@ -526,5 +544,22 @@ mod tests {
         assert_eq!(parse(&pretty).unwrap(), parsed);
         let compact = parsed.to_compact_string();
         assert_eq!(parse(&compact).unwrap(), parsed);
+    }
+
+    #[test]
+    fn rejects_signed_unicode_escapes_and_non_finite_numbers() {
+        // Leading '+' in \u escape must be rejected (u16::from_str_radix would accept "+001").
+        assert!(parse(r#""\u+001""#).is_err());
+        assert!(parse(r#""\u-001""#).is_err());
+        // Overflowing exponent producing f64::INFINITY must be rejected.
+        assert!(parse("1e999").is_err());
+        assert!(parse("-1e999").is_err());
+        // 2^63 (i64::MAX as f64) must NOT saturate to i64::MAX in fmt_num or as_i64.
+        let pow63 = Json::Num(9223372036854775808.0);
+        assert_eq!(pow63.as_i64(), None);
+        assert_ne!(pow63.to_compact_string(), i64::MAX.to_string());
+        // 2^64 (u64::MAX as f64) must NOT saturate to u64::MAX in as_u64.
+        let pow64 = Json::Num(18446744073709551616.0);
+        assert_eq!(pow64.as_u64(), None);
     }
 }

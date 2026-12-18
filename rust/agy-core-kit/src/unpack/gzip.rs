@@ -5,10 +5,12 @@
 //! as well as multi-member gzip files and all optional RFC 1952 header fields.
 
 use std::io::{self, Read};
+use std::sync::OnceLock;
 
 const WINDOW_SIZE: usize = 32_768;
 const WINDOW_MASK: usize = WINDOW_SIZE - 1;
 const INPUT_BUF_SIZE: usize = 8_192;
+const MAX_HEADER_STR_BYTES: usize = 64 * 1024;
 
 const MAX_BITS: usize = 15;
 const FAST_BITS: usize = 9;
@@ -341,9 +343,9 @@ impl HuffmanTable {
 
         // Verify tree is neither oversubscribed nor invalidly incomplete.
         let mut left: i32 = 1;
-        for bits in 1..=max_len {
+        for &cnt in &bl_count[1..=max_len] {
             left <<= 1;
-            left -= bl_count[bits] as i32;
+            left -= cnt as i32;
             if left < 0 {
                 return Err(invalid_data("oversubscribed DEFLATE Huffman tree"));
             }
@@ -406,26 +408,30 @@ impl HuffmanTable {
         })
     }
 
-    fn fixed_litlen() -> Self {
-        let mut lengths = [0u8; 288];
-        for len in &mut lengths[0..=143] {
-            *len = 8;
-        }
-        for len in &mut lengths[144..=255] {
-            *len = 9;
-        }
-        for len in &mut lengths[256..=279] {
-            *len = 7;
-        }
-        for len in &mut lengths[280..=287] {
-            *len = 8;
-        }
-        Self::build(&lengths, false).expect("RFC 1951 fixed lit/len table is valid")
+    fn fixed_litlen() -> io::Result<&'static Self> {
+        static FIXED_LITLEN: OnceLock<Option<HuffmanTable>> = OnceLock::new();
+        FIXED_LITLEN
+            .get_or_init(|| {
+                let mut lengths = [0u8; 288];
+                lengths[0..=143].fill(8);
+                lengths[144..=255].fill(9);
+                lengths[256..=279].fill(7);
+                lengths[280..=287].fill(8);
+                Self::build(&lengths, false).ok()
+            })
+            .as_ref()
+            .ok_or_else(|| invalid_data("failed to build RFC 1951 fixed lit/len table"))
     }
 
-    fn fixed_dist() -> Self {
-        let lengths = [5u8; 32];
-        Self::build(&lengths, false).expect("RFC 1951 fixed distance table is valid")
+    fn fixed_dist() -> io::Result<&'static Self> {
+        static FIXED_DIST: OnceLock<Option<HuffmanTable>> = OnceLock::new();
+        FIXED_DIST
+            .get_or_init(|| {
+                let lengths = [5u8; 32];
+                Self::build(&lengths, false).ok()
+            })
+            .as_ref()
+            .ok_or_else(|| invalid_data("failed to build RFC 1951 fixed distance table"))
     }
 
     #[inline]
@@ -485,6 +491,21 @@ enum InflateState {
     Finished,
 }
 
+enum TableSlot {
+    Dynamic(Box<HuffmanTable>),
+    Fixed(&'static HuffmanTable),
+}
+
+impl TableSlot {
+    #[inline]
+    fn as_table(&self) -> &HuffmanTable {
+        match self {
+            TableSlot::Dynamic(t) => t,
+            TableSlot::Fixed(t) => t,
+        }
+    }
+}
+
 /// Pure-Rust streaming RFC 1951 raw DEFLATE decoder implementing `std::io::Read`.
 pub struct InflateReader<R: Read> {
     br: BitReader<R>,
@@ -493,8 +514,8 @@ pub struct InflateReader<R: Read> {
     window: Vec<u8>,
     win_pos: usize,
     win_filled: usize,
-    litlen: HuffmanTable,
-    dist: HuffmanTable,
+    litlen: TableSlot,
+    dist: TableSlot,
 }
 
 impl<R: Read> InflateReader<R> {
@@ -506,8 +527,8 @@ impl<R: Read> InflateReader<R> {
             window: vec![0u8; WINDOW_SIZE],
             win_pos: 0,
             win_filled: 0,
-            litlen: HuffmanTable::empty(),
-            dist: HuffmanTable::empty(),
+            litlen: TableSlot::Dynamic(Box::new(HuffmanTable::empty())),
+            dist: TableSlot::Dynamic(Box::new(HuffmanTable::empty())),
         }
     }
 
@@ -607,8 +628,8 @@ impl<R: Read> InflateReader<R> {
             ));
         }
 
-        self.litlen = HuffmanTable::build(&all_lengths[..hlit], false)?;
-        self.dist = HuffmanTable::build(&all_lengths[hlit..total], true)?;
+        self.litlen = TableSlot::Dynamic(Box::new(HuffmanTable::build(&all_lengths[..hlit], false)?));
+        self.dist = TableSlot::Dynamic(Box::new(HuffmanTable::build(&all_lengths[hlit..total], true)?));
         Ok(())
     }
 }
@@ -651,8 +672,8 @@ impl<R: Read> Read for InflateReader<R> {
                             }
                         }
                         1 => {
-                            self.litlen = HuffmanTable::fixed_litlen();
-                            self.dist = HuffmanTable::fixed_dist();
+                            self.litlen = TableSlot::Fixed(HuffmanTable::fixed_litlen()?);
+                            self.dist = TableSlot::Fixed(HuffmanTable::fixed_dist()?);
                             self.state = InflateState::Huffman;
                         }
                         2 => {
@@ -708,7 +729,7 @@ impl<R: Read> Read for InflateReader<R> {
                 }
 
                 InflateState::Huffman => {
-                    let sym = self.litlen.decode(&mut self.br)?;
+                    let sym = self.litlen.as_table().decode(&mut self.br)?;
                     match sym {
                         0..=255 => {
                             let b = sym as u8;
@@ -737,7 +758,7 @@ impl<R: Read> Read for InflateReader<R> {
                             };
                             let length = (LEN_BASE[l_idx] as usize) + l_extra;
 
-                            let dist_sym = self.dist.decode(&mut self.br)?;
+                            let dist_sym = self.dist.as_table().decode(&mut self.br)?;
                             if dist_sym >= 30 {
                                 return Err(invalid_data("invalid DEFLATE distance symbol"));
                             }
@@ -856,8 +877,9 @@ impl<R: Read> GzipDecoder<R> {
             }
         }
 
-        // 2. Optional FNAME (zero-terminated)
+        // 2. Optional FNAME (zero-terminated, bounded)
         if (flg & GZIP_FNAME) != 0 {
+            let mut count = 0usize;
             loop {
                 let b = br.read_byte_required()?;
                 if check_hcrc {
@@ -865,12 +887,17 @@ impl<R: Read> GzipDecoder<R> {
                 }
                 if b == 0 {
                     break;
+                }
+                count += 1;
+                if count > MAX_HEADER_STR_BYTES {
+                    return Err(invalid_data("gzip FNAME header exceeds safety cap"));
                 }
             }
         }
 
-        // 3. Optional FCOMMENT (zero-terminated)
+        // 3. Optional FCOMMENT (zero-terminated, bounded)
         if (flg & GZIP_FCOMMENT) != 0 {
+            let mut count = 0usize;
             loop {
                 let b = br.read_byte_required()?;
                 if check_hcrc {
@@ -878,6 +905,10 @@ impl<R: Read> GzipDecoder<R> {
                 }
                 if b == 0 {
                     break;
+                }
+                count += 1;
+                if count > MAX_HEADER_STR_BYTES {
+                    return Err(invalid_data("gzip FCOMMENT header exceeds safety cap"));
                 }
             }
         }

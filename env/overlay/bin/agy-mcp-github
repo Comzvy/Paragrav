@@ -26,6 +26,7 @@ export PATH="$PREFIX/bin:/system/bin"
 export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export npm_config_cache="${npm_config_cache:-${HOME:-$PREFIX}/.npm}"
 export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+mkdir -p "$TMPDIR" 2>/dev/null || true
 
 # Node ships no CA store on Android; point it at the prefix bundle when the
 # client did not pass one through (otherwise every HTTPS call fails with
@@ -38,6 +39,11 @@ for CA in "$PREFIX/etc/tls/cert.pem" "$PREFIX/etc/ssl/certs/ca-certificates.crt"
     break
   fi
 done
+
+if [ ! -x "$PREFIX/bin/node" ]; then
+  echo "agy-mcp-github: $PREFIX/bin/node not found or not executable" >&2
+  exit 127
+fi
 
 SERVER="$PREFIX/lib/node_modules/@modelcontextprotocol/server-github/dist/index.js"
 if [ ! -f "$SERVER" ]; then

@@ -1,7 +1,6 @@
 package iobus
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -104,16 +103,29 @@ func (b *EventBroker) Publish(env *Envelope, timeoutOverride time.Duration) ([]s
 	if err != nil {
 		return dispatched, err
 	}
-	destinations := b.Router.GetDestinations(env.Event)
+	var destinations []string
+	if b.Router != nil {
+		destinations = b.Router.GetDestinations(env.Event)
+	}
+	var absOut, realOut string
+	if b.OutputsDir != "" {
+		if a, aErr := filepath.Abs(b.OutputsDir); aErr == nil {
+			absOut = a
+			if r, rErr := filepath.EvalSymlinks(a); rErr == nil {
+				realOut = r
+			}
+		}
+	}
 	for _, dest := range destinations {
-		// External script in OutputsDir takes priority when present (strictly confined inside OutputsDir).
-		if b.OutputsDir != "" && !strings.ContainsRune(dest, 0) {
-			if absOut, aErr := filepath.Abs(b.OutputsDir); aErr == nil {
-				scriptPath := filepath.Join(absOut, dest)
-				if absScript, sErr := filepath.Abs(scriptPath); sErr == nil {
-					if rel, rErr := filepath.Rel(absOut, absScript); rErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-						if info, err := os.Stat(absScript); err == nil && !info.IsDir() {
-							if b.dispatchScript(absScript, dest, rawJSON, effTimeout) {
+		// External script in OutputsDir takes priority when present (strictly confined inside OutputsDir,
+		// including after symlink resolution).
+		if absOut != "" && !strings.ContainsRune(dest, 0) {
+			scriptPath := filepath.Join(absOut, dest)
+			if absScript, sErr := filepath.Abs(scriptPath); sErr == nil && isStrictlyInsideDir(absOut, absScript) {
+				if info, err := os.Stat(absScript); err == nil && !info.IsDir() {
+					if realOut != "" {
+						if realScript, rErr := filepath.EvalSymlinks(absScript); rErr == nil && isStrictlyInsideDir(realOut, realScript) {
+							if b.dispatchScript(realScript, dest, rawJSON, effTimeout) {
 								dispatched = append(dispatched, dest)
 							}
 							continue
@@ -131,15 +143,23 @@ func (b *EventBroker) Publish(env *Envelope, timeoutOverride time.Duration) ([]s
 					dispatched = append(dispatched, dest)
 				}
 			case "notify_tray.sh", "notify_tray":
-				NotifyTray(env, b.Stdout)
+				notifyTrayWithTimeout(env, b.Stdout, effTimeout)
 				dispatched = append(dispatched, dest)
 			case "broadcast_emitter.sh", "broadcast_emitter":
-				BroadcastOpenURL(env)
+				broadcastOpenURLWithTimeout(env, effTimeout)
 				dispatched = append(dispatched, dest)
 			}
 		}
 	}
 	return dispatched, nil
+}
+
+func isStrictlyInsideDir(base, candidate string) bool {
+	rel, err := filepath.Rel(base, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (b *EventBroker) dispatchScript(scriptPath, destName, rawJSON string, timeout time.Duration) bool {
@@ -168,8 +188,8 @@ func (b *EventBroker) dispatchScript(scriptPath, destName, rawJSON string, timeo
 
 	cmd.Stdin = strings.NewReader(rawJSON + "\n")
 	cmd.Stdout = io.Discard
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 500 * time.Millisecond
 
 	if err := cmd.Start(); err != nil {
 		if b.Stderr != nil {

@@ -103,3 +103,18 @@ func TestV9FailClosedOnSkippedJVMTests(t *testing.T) {
 		t.Fatalf("expected opt-out to succeed with skip recorded: %+v", sumOptOut)
 	}
 }
+
+func TestRunCLIValidatesOnlyAndMissingValues(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"--only", "nonexistent"}, &out, &errOut); code != 2 {
+		t.Fatalf("expected exit 2 for unknown gate, got %d", code)
+	}
+	errOut.Reset()
+	if code := Run([]string{"--only"}, &out, &errOut); code != 2 {
+		t.Fatalf("expected exit 2 for missing --only value, got %d", code)
+	}
+	errOut.Reset()
+	if code := Run([]string{"--root"}, &out, &errOut); code != 2 {
+		t.Fatalf("expected exit 2 for missing --root value, got %d", code)
+	}
+}

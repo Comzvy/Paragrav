@@ -536,22 +536,71 @@ func SanitizeJSONTree(val any, depth int) (any, error) {
 }
 
 func deepCloneJSONValue(val any) any {
-	if val == nil {
+	return deepCloneJSONValueRec(val, 0)
+}
+
+func deepCloneJSONValueRec(val any, depth int) any {
+	if val == nil || depth > 128 {
 		return nil
 	}
-	raw, err := marshalJSONNoEscape(val)
-	if err != nil {
-		return nil
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	sanitized, err := SanitizeJSONTree(out, 0)
-	if err != nil {
+	switch v := val.(type) {
+	case bool, string,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64, json.Number:
+		return v
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			if IsDangerousPropKey(k) {
+				continue
+			}
+			out[k] = deepCloneJSONValueRec(item, depth+1)
+		}
 		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = deepCloneJSONValueRec(item, depth+1)
+		}
+		return out
+	case []string:
+		out := make([]string, len(v))
+		copy(out, v)
+		return out
+	case map[string]int:
+		out := make(map[string]int, len(v))
+		for k, item := range v {
+			if IsDangerousPropKey(k) {
+				continue
+			}
+			out[k] = item
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(v))
+		for k, item := range v {
+			if IsDangerousPropKey(k) {
+				continue
+			}
+			out[k] = item
+		}
+		return out
+	default:
+		raw, err := marshalJSONNoEscape(val)
+		if err != nil {
+			return nil
+		}
+		var out any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil
+		}
+		sanitized, err := SanitizeJSONTree(out, 0)
+		if err != nil {
+			return out
+		}
+		return sanitized
 	}
-	return sanitized
 }
 
 func deepCloneMap(m map[string]any) map[string]any {
@@ -724,27 +773,16 @@ func parseIPv6Groups(rawHost string) ([8]uint16, bool) {
 		return groups, false
 	}
 
-	// Handle embedded IPv4 suffix (e.g. ::ffff:169.254.169.254)
+	// Handle embedded IPv4 suffix (e.g. ::ffff:169.254.169.254 or octal/hex variants)
 	lastColon := strings.LastIndexByte(host, ':')
 	tail := host[lastColon+1:]
 	if strings.ContainsRune(tail, '.') {
-		octs := strings.Split(tail, ".")
-		if len(octs) != 4 {
+		octs, ok := parseFlexibleIPv4(tail)
+		if !ok {
 			return groups, false
 		}
-		var b [4]int
-		for i, o := range octs {
-			if len(o) == 0 || len(o) > 3 {
-				return groups, false
-			}
-			v, err := strconv.Atoi(o)
-			if err != nil || v < 0 || v > 255 {
-				return groups, false
-			}
-			b[i] = v
-		}
-		hi := strconv.FormatInt(int64((b[0]<<8)|b[1]), 16)
-		lo := strconv.FormatInt(int64((b[2]<<8)|b[3]), 16)
+		hi := strconv.FormatInt(int64((int(octs[0])<<8)|int(octs[1])), 16)
+		lo := strconv.FormatInt(int64((int(octs[2])<<8)|int(octs[3])), 16)
 		host = host[:lastColon+1] + hi + ":" + lo
 	}
 
@@ -826,7 +864,7 @@ func ValidateUpstreamURL(rawURL string, selfPort int) (*url.URL, error) {
 	if strings.HasPrefix(bareHost, "[") && strings.HasSuffix(bareHost, "]") {
 		bareHost = bareHost[1 : len(bareHost)-1]
 	}
-	hostNoTrailingDot := strings.TrimSuffix(bareHost, ".")
+	hostNoTrailingDot := strings.TrimRight(bareHost, ".")
 
 	if hostNoTrailingDot == "metadata.google.internal" ||
 		hostNoTrailingDot == "metadata.goog" ||
@@ -846,56 +884,75 @@ func ValidateUpstreamURL(rawURL string, selfPort int) (*url.URL, error) {
 		if a == 100 && b == 100 && c == 100 && d == 200 {
 			return nil, fmt.Errorf("Refusing blocked cloud metadata/IMDS upstream address %q", rawHost)
 		}
-		if a == 127 || (a == 0 && b == 0 && c == 0 && d == 0) {
+		if a == 127 || a == 0 {
 			isLoopback = true
 		}
 	} else if strings.ContainsRune(hostNoTrailingDot, ':') {
-		if groups, ok := parseIPv6Groups(hostNoTrailingDot); ok {
-			// Link-local fe80::/10
-			if (groups[0] & 0xffc0) == 0xfe80 {
-				return nil, fmt.Errorf("Refusing blocked link-local IPv6 upstream address %q", rawHost)
+		groups, ok := parseIPv6Groups(hostNoTrailingDot)
+		if !ok {
+			return nil, fmt.Errorf("Refusing invalid IPv6 upstream address %q", rawHost)
+		}
+		// Link-local fe80::/10
+		if (groups[0] & 0xffc0) == 0xfe80 {
+			return nil, fmt.Errorf("Refusing blocked link-local IPv6 upstream address %q", rawHost)
+		}
+		// AWS IPv6 IMDS fd00:ec2::254
+		if groups[0] == 0xfd00 &&
+			groups[1] == 0x0ec2 &&
+			groups[2] == 0 &&
+			groups[3] == 0 &&
+			groups[4] == 0 &&
+			groups[5] == 0 &&
+			groups[6] == 0 &&
+			groups[7] == 0x0254 {
+			return nil, fmt.Errorf("Refusing blocked cloud metadata IPv6 upstream address %q", rawHost)
+		}
+		// Embedded IPv4 in IPv6:
+		// - IPv4-mapped ::ffff:0:0/96
+		// - IPv4-translated ::ffff:0:0:0/96
+		// - IPv4-compatible ::a.b.c.d (excluding :: and ::1)
+		// - NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+		// - 6to4 2002::/16 (embeds IPv4 in groups[1] and groups[2])
+		isIPv4Mapped := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0xffff
+		isIPv4Translated := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0xffff && groups[5] == 0
+		isIPv4Compatible := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0 &&
+			!(groups[6] == 0 && (groups[7] == 0 || groups[7] == 1))
+		isNAT64WellKnown := groups[0] == 0x0064 && groups[1] == 0xff9b && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0
+		isNAT64Local := groups[0] == 0x0064 && groups[1] == 0xff9b && groups[2] == 1
+		if isIPv4Mapped || isIPv4Translated || isIPv4Compatible || isNAT64WellKnown || isNAT64Local {
+			a := byte((groups[6] >> 8) & 0xff)
+			b := byte(groups[6] & 0xff)
+			c := byte((groups[7] >> 8) & 0xff)
+			d := byte(groups[7] & 0xff)
+			if a == 169 && b == 254 {
+				return nil, fmt.Errorf("Refusing blocked link-local/IMDS IPv4-mapped upstream address %q", rawHost)
 			}
-			// AWS IPv6 IMDS fd00:ec2::254
-			if groups[0] == 0xfd00 &&
-				groups[1] == 0x0ec2 &&
-				groups[2] == 0 &&
-				groups[3] == 0 &&
-				groups[4] == 0 &&
-				groups[5] == 0 &&
-				groups[6] == 0 &&
-				groups[7] == 0x0254 {
-				return nil, fmt.Errorf("Refusing blocked cloud metadata IPv6 upstream address %q", rawHost)
+			if a == 100 && b == 100 && c == 100 && d == 200 {
+				return nil, fmt.Errorf("Refusing blocked cloud metadata/IMDS IPv4-mapped upstream address %q", rawHost)
 			}
-			// Embedded IPv4 in IPv6:
-			// - IPv4-mapped ::ffff:0:0/96
-			// - IPv4-translated ::ffff:0:0:0/96
-			// - IPv4-compatible ::a.b.c.d (excluding :: and ::1)
-			// - NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
-			isIPv4Mapped := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0xffff
-			isIPv4Translated := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0xffff && groups[5] == 0
-			isIPv4Compatible := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0 &&
-				!(groups[6] == 0 && (groups[7] == 0 || groups[7] == 1))
-			isNAT64 := groups[0] == 0x0064 && groups[1] == 0xff9b && (groups[2] == 0 || groups[2] == 1) && groups[3] == 0 && groups[4] == 0 && groups[5] == 0
-			if isIPv4Mapped || isIPv4Translated || isIPv4Compatible || isNAT64 {
-				a := byte((groups[6] >> 8) & 0xff)
-				b := byte(groups[6] & 0xff)
-				c := byte((groups[7] >> 8) & 0xff)
-				d := byte(groups[7] & 0xff)
-				if a == 169 && b == 254 {
-					return nil, fmt.Errorf("Refusing blocked link-local/IMDS IPv4-mapped upstream address %q", rawHost)
-				}
-				if a == 100 && b == 100 && c == 100 && d == 200 {
-					return nil, fmt.Errorf("Refusing blocked cloud metadata/IMDS IPv4-mapped upstream address %q", rawHost)
-				}
-				if a == 127 || (a == 0 && b == 0 && c == 0 && d == 0) {
-					isLoopback = true
-				}
-			}
-			// IPv6 loopback ::1 or unspecified ::
-			allZeroPrefix := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0 && groups[6] == 0
-			if allZeroPrefix && (groups[7] == 1 || groups[7] == 0) {
+			if a == 127 || a == 0 {
 				isLoopback = true
 			}
+		}
+		if groups[0] == 0x2002 {
+			a := byte((groups[1] >> 8) & 0xff)
+			b := byte(groups[1] & 0xff)
+			c := byte((groups[2] >> 8) & 0xff)
+			d := byte(groups[2] & 0xff)
+			if a == 169 && b == 254 {
+				return nil, fmt.Errorf("Refusing blocked link-local/IMDS 6to4 upstream address %q", rawHost)
+			}
+			if a == 100 && b == 100 && c == 100 && d == 200 {
+				return nil, fmt.Errorf("Refusing blocked cloud metadata/IMDS 6to4 upstream address %q", rawHost)
+			}
+			if a == 127 || a == 0 {
+				isLoopback = true
+			}
+		}
+		// IPv6 loopback ::1 or unspecified ::
+		allZeroPrefix := groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 && groups[4] == 0 && groups[5] == 0 && groups[6] == 0
+		if allZeroPrefix && (groups[7] == 1 || groups[7] == 0) {
+			isLoopback = true
 		}
 	}
 
@@ -1727,7 +1784,7 @@ func ParsePlaceholderSlot(model string) int {
 	if err != nil {
 		return -1
 	}
-	if slot < ByokPlaceholderStart && slot != ByokOrchestratorSlot {
+	if (slot < ByokPlaceholderStart || slot >= ByokPlaceholderMax) && slot != ByokOrchestratorSlot {
 		return -1
 	}
 	return slot
@@ -1862,6 +1919,11 @@ func AllocateStableByokSlot(slotMap map[string]int, modelKey string, activeKeys 
 			chosen = victimSlot
 		} else {
 			chosen = ByokPlaceholderStart
+			for _, k := range keys {
+				if slotMap[k] == chosen {
+					delete(slotMap, k)
+				}
+			}
 		}
 	}
 
@@ -1869,25 +1931,74 @@ func AllocateStableByokSlot(slotMap map[string]int, modelKey string, activeKeys 
 	return chosen, true
 }
 
+func hasSuffixFoldASCII(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	return strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
+func trimSuffixFoldASCII(s, suffix string) string {
+	if hasSuffixFoldASCII(s, suffix) {
+		return s[:len(s)-len(suffix)]
+	}
+	return s
+}
+
+func rebuildEndpointURL(parsed *url.URL, newPath string, extraQuery string) string {
+	cloned := *parsed
+	cloned.Fragment = ""
+	cloned.RawPath = ""
+	cloned.Path = newPath
+	if extraQuery != "" {
+		if cloned.RawQuery == "" {
+			cloned.RawQuery = extraQuery
+		} else {
+			cloned.RawQuery = cloned.RawQuery + "&" + extraQuery
+		}
+	}
+	return cloned.String()
+}
+
 // ResolveOpenAIChatURL resolves the OpenAI-compatible `/chat/completions` endpoint URL.
 func ResolveOpenAIChatURL(rawBaseURL, providerID, wireProtocol string) (string, error) {
 	baseURL := TrimTrailingSlashes(rawBaseURL)
-	if _, err := ValidateUpstreamURL(baseURL, 0); err != nil {
+	parsed, err := ValidateUpstreamURL(baseURL, 0)
+	if err != nil {
 		return "", err
 	}
-	if strings.HasSuffix(baseURL, "/chat/completions") {
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		p := strings.TrimRight(parsed.Path, "/")
+		if hasSuffixFoldASCII(p, "/chat/completions") {
+			return rebuildEndpointURL(parsed, p, ""), nil
+		}
+		if hasSuffixFoldASCII(p, "/messages") {
+			p = trimSuffixFoldASCII(p, "/messages")
+		}
+		if (strings.EqualFold(providerID, "gemini") || strings.EqualFold(wireProtocol, "genai")) && !strings.Contains(strings.ToLower(p), "/openai") {
+			if hasSuffixFoldASCII(p, "/v1beta") {
+				return rebuildEndpointURL(parsed, p+"/openai/chat/completions", ""), nil
+			}
+			return rebuildEndpointURL(parsed, p+"/v1beta/openai/chat/completions", ""), nil
+		}
+		if hasSuffixFoldASCII(p, "/v1") || hasSuffixFoldASCII(p, "/openai") || hasSuffixFoldASCII(p, "/v1beta") {
+			return rebuildEndpointURL(parsed, p+"/chat/completions", ""), nil
+		}
+		return rebuildEndpointURL(parsed, p+"/v1/chat/completions", ""), nil
+	}
+	if hasSuffixFoldASCII(baseURL, "/chat/completions") {
 		return baseURL, nil
 	}
-	if strings.HasSuffix(baseURL, "/messages") {
-		baseURL = strings.TrimSuffix(baseURL, "/messages")
+	if hasSuffixFoldASCII(baseURL, "/messages") {
+		baseURL = trimSuffixFoldASCII(baseURL, "/messages")
 	}
-	if (providerID == "gemini" || wireProtocol == "genai") && !strings.Contains(baseURL, "/openai") {
-		if strings.HasSuffix(baseURL, "/v1beta") {
+	if (strings.EqualFold(providerID, "gemini") || strings.EqualFold(wireProtocol, "genai")) && !strings.Contains(strings.ToLower(baseURL), "/openai") {
+		if hasSuffixFoldASCII(baseURL, "/v1beta") {
 			return baseURL + "/openai/chat/completions", nil
 		}
 		return baseURL + "/v1beta/openai/chat/completions", nil
 	}
-	if strings.HasSuffix(baseURL, "/v1") || strings.HasSuffix(baseURL, "/openai") || strings.HasSuffix(baseURL, "/v1beta") {
+	if hasSuffixFoldASCII(baseURL, "/v1") || hasSuffixFoldASCII(baseURL, "/openai") || hasSuffixFoldASCII(baseURL, "/v1beta") {
 		return baseURL + "/chat/completions", nil
 	}
 	return baseURL + "/v1/chat/completions", nil
@@ -1899,16 +2010,30 @@ func ResolveAnthropicMessagesURL(rawBaseURL string) (string, error) {
 		rawBaseURL = "https://api.anthropic.com/v1"
 	}
 	baseURL := TrimTrailingSlashes(rawBaseURL)
-	if _, err := ValidateUpstreamURL(baseURL, 0); err != nil {
+	parsed, err := ValidateUpstreamURL(baseURL, 0)
+	if err != nil {
 		return "", err
 	}
-	if strings.HasSuffix(baseURL, "/messages") {
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		p := strings.TrimRight(parsed.Path, "/")
+		if hasSuffixFoldASCII(p, "/messages") {
+			return rebuildEndpointURL(parsed, p, ""), nil
+		}
+		if hasSuffixFoldASCII(p, "/chat/completions") {
+			p = trimSuffixFoldASCII(p, "/chat/completions")
+		}
+		if hasSuffixFoldASCII(p, "/v1") || hasSuffixFoldASCII(p, "/v1beta") || hasSuffixFoldASCII(p, "/anthropic") {
+			return rebuildEndpointURL(parsed, p+"/messages", ""), nil
+		}
+		return rebuildEndpointURL(parsed, p+"/v1/messages", ""), nil
+	}
+	if hasSuffixFoldASCII(baseURL, "/messages") {
 		return baseURL, nil
 	}
-	if strings.HasSuffix(baseURL, "/chat/completions") {
-		baseURL = strings.TrimSuffix(baseURL, "/chat/completions")
+	if hasSuffixFoldASCII(baseURL, "/chat/completions") {
+		baseURL = trimSuffixFoldASCII(baseURL, "/chat/completions")
 	}
-	if strings.HasSuffix(baseURL, "/v1") || strings.HasSuffix(baseURL, "/v1beta") || strings.HasSuffix(baseURL, "/anthropic") {
+	if hasSuffixFoldASCII(baseURL, "/v1") || hasSuffixFoldASCII(baseURL, "/v1beta") || hasSuffixFoldASCII(baseURL, "/anthropic") {
 		return baseURL + "/messages", nil
 	}
 	return baseURL + "/v1/messages", nil
@@ -1920,15 +2045,29 @@ func ResolveGenAIURL(rawBaseURL, actualModelID string, isStream bool) (string, e
 		rawBaseURL = "https://generativelanguage.googleapis.com"
 	}
 	baseURL := TrimTrailingSlashes(rawBaseURL)
-	if _, err := ValidateUpstreamURL(baseURL, 0); err != nil {
+	parsed, err := ValidateUpstreamURL(baseURL, 0)
+	if err != nil {
 		return "", err
 	}
 	safeModelID, err := ValidateGenAIModelID(actualModelID)
 	if err != nil {
 		return "", err
 	}
-	if strings.HasSuffix(baseURL, "/v1beta") {
-		baseURL = strings.TrimSuffix(baseURL, "/v1beta")
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		p := strings.TrimRight(parsed.Path, "/")
+		if hasSuffixFoldASCII(p, "/v1beta") {
+			p = trimSuffixFoldASCII(p, "/v1beta")
+		}
+		action := "generateContent"
+		extraQuery := ""
+		if isStream {
+			action = "streamGenerateContent"
+			extraQuery = "alt=sse"
+		}
+		return rebuildEndpointURL(parsed, p+"/v1beta/models/"+url.PathEscape(safeModelID)+":"+action, extraQuery), nil
+	}
+	if hasSuffixFoldASCII(baseURL, "/v1beta") {
+		baseURL = trimSuffixFoldASCII(baseURL, "/v1beta")
 	}
 	action := "generateContent"
 	if isStream {
@@ -2043,25 +2182,43 @@ func asFloat(v any) (float64, bool) {
 	}
 }
 
+func floatFitsInt(n float64) bool {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return false
+	}
+	// On 64-bit platforms float64(math.MaxInt) rounds up to 2^63, so require strict <.
+	return n >= float64(math.MinInt) && n < float64(math.MaxInt)
+}
+
 func asInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case int:
 		return n, true
 	case int64:
+		if n < math.MinInt || n > math.MaxInt {
+			return 0, false
+		}
 		return int(n), true
 	case int32:
 		return int(n), true
 	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) {
+		tr := math.Trunc(n)
+		if !floatFitsInt(tr) {
 			return 0, false
 		}
-		return int(math.Trunc(n)), true
+		return int(tr), true
 	case json.Number:
 		if i, err := n.Int64(); err == nil {
+			if i < math.MinInt || i > math.MaxInt {
+				return 0, false
+			}
 			return int(i), true
 		}
-		if f, err := n.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return int(math.Trunc(f)), true
+		if f, err := n.Float64(); err == nil {
+			tr := math.Trunc(f)
+			if floatFitsInt(tr) {
+				return int(tr), true
+			}
 		}
 		return 0, false
 	default:
@@ -2074,16 +2231,22 @@ func asExactInt(v any) (int, bool) {
 	case int:
 		return n, true
 	case int64:
+		if n < math.MinInt || n > math.MaxInt {
+			return 0, false
+		}
 		return int(n), true
 	case int32:
 		return int(n), true
 	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+		if !floatFitsInt(n) || math.Trunc(n) != n {
 			return 0, false
 		}
 		return int(n), true
 	case json.Number:
 		if i, err := n.Int64(); err == nil {
+			if i < math.MinInt || i > math.MaxInt {
+				return 0, false
+			}
 			return int(i), true
 		}
 		return 0, false

@@ -12,13 +12,29 @@ import (
 	"syscall"
 )
 
-// IsProcessAlive returns true if PID currently exists (even if owned by another user).
+// IsProcessAlive returns true if PID currently exists and is not a zombie/dead task.
 func IsProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	if err != nil && err != syscall.EPERM {
+		return false
+	}
+	// On Linux/Android, zombie processes (state Z/X) still answer kill(pid, 0) == 0.
+	// Inspect /proc/<pid>/stat so same-process StopCore does not hang on un-reaped zombies.
+	if raw, rerr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); rerr == nil {
+		s := string(raw)
+		if rp := strings.LastIndexByte(s, ')'); rp >= 0 && rp+2 < len(s) {
+			fields := strings.Fields(s[rp+2:])
+			if len(fields) >= 1 && (fields[0] == "Z" || fields[0] == "X" || fields[0] == "x") {
+				return false
+			}
+		}
+	} else if os.IsNotExist(rerr) {
+		return false
+	}
+	return true
 }
 
 // ReadProcCmdline reads /proc/<pid>/cmdline with NULs converted to spaces.
@@ -59,7 +75,7 @@ func killPID(pid int, sig syscall.Signal) {
 }
 
 func killPGID(pgid int, sig syscall.Signal) {
-	if pgid > 1 {
+	if pgid > 1 && pgid != syscall.Getpgrp() {
 		_ = syscall.Kill(-pgid, sig)
 	}
 }
@@ -79,7 +95,6 @@ func FindOrphanStandaloneCores(port int) []int {
 	if err != nil {
 		return nil
 	}
-	portStr := strconv.Itoa(port)
 	var pids []int
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -90,10 +105,8 @@ func FindOrphanStandaloneCores(port int) []int {
 			continue
 		}
 		cmd := ReadProcCmdline(pid)
-		// Strictly match standalone core + port; never touch primary IDE core.
-		if strings.Contains(cmd, "language_server") &&
-			strings.Contains(cmd, "antigravity-app-standalone") &&
-			strings.Contains(cmd, portStr) {
+		// Strictly match standalone core + exact port flag; never touch primary IDE core.
+		if matchesStandaloneCoreCmdline(cmd, port) {
 			pids = append(pids, pid)
 		}
 	}

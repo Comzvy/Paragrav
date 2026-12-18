@@ -2,6 +2,8 @@ package testrunner
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -116,13 +119,44 @@ func CheckNoHasSelectors(projectRoot string) ([]string, error) {
 	return violations, nil
 }
 
+type lockedLimitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *lockedLimitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max > 0 {
+		rem := b.max - b.buf.Len()
+		if rem > 0 {
+			if len(p) > rem {
+				_, _ = b.buf.Write(p[:rem])
+			} else {
+				_, _ = b.buf.Write(p)
+			}
+		}
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *lockedLimitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // SmokeTestRemoteByokMJS validates syntax and live startup/health/shutdown of app/src/main/assets/remote/byok-proxy.mjs.
 func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		return 0, fmt.Errorf("node not found in PATH")
 	}
-	if out, err := exec.Command(nodeBin, "--check", proxyScript).CombinedOutput(); err != nil {
+	chkCtx, chkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer chkCancel()
+	if out, err := exec.CommandContext(chkCtx, nodeBin, "--check", proxyScript).CombinedOutput(); err != nil {
 		return 0, fmt.Errorf("node --check failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 
@@ -145,16 +179,23 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var stderrBuf strings.Builder
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &lockedLimitedBuffer{max: 64 * 1024}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	waited := false
 	defer func() {
-		if cmd.Process != nil && cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+		if !waited {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-waitCh
 		}
 	}()
 
@@ -162,6 +203,7 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 	errCh := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(stdoutPipe)
+		sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 		if sc.Scan() {
 			lineCh <- sc.Text()
 		} else {
@@ -197,12 +239,14 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 		return 0, fmt.Errorf("expected pid file %s to exist", pidPath)
 	}
 
-	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 3 * time.Second, Transport: tr}
 	resp, err := client.Get(startup.HealthURL)
 	if err != nil {
 		return 0, fmt.Errorf("GET /health failed: %w", err)
 	}
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return 0, fmt.Errorf("unexpected /health status: %d", resp.StatusCode)
@@ -214,18 +258,20 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 
 	if runtime.GOOS == "windows" {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		<-waitCh
+		waited = true
 	} else {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		waitCh := make(chan error, 1)
-		go func() { waitCh <- cmd.Wait() }()
 		select {
 		case werr := <-waitCh:
+			waited = true
 			if werr != nil {
 				return 0, fmt.Errorf("expected clean exit 0 on SIGTERM, got: %w", werr)
 			}
 		case <-time.After(5 * time.Second):
 			_ = cmd.Process.Kill()
+			<-waitCh
+			waited = true
 			return 0, fmt.Errorf("proxy shutdown timeout")
 		}
 		if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
@@ -372,7 +418,10 @@ func RunSuite(opts Options, stdout, stderr io.Writer) Summary {
 					return nil
 				}
 				checked++
-				if out, cerr := exec.Command(nodeBin, "--check", p).CombinedOutput(); cerr != nil {
+				chkCtx, chkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				out, cerr := exec.CommandContext(chkCtx, nodeBin, "--check", p).CombinedOutput()
+				chkCancel()
+				if cerr != nil {
 					rel, _ := filepath.Rel(root, p)
 					jsErrs = append(jsErrs, fmt.Sprintf("%s: %s", filepath.ToSlash(rel), strings.TrimSpace(string(out))))
 				}
@@ -546,14 +595,24 @@ Options:
   --json                Emit machine-readable JSON verdict`)
 			return 0
 		case "--root":
-			if i+1 < len(args) {
-				i++
-				opts.ProjectRoot = args[i]
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "agy-test: --root requires a directory argument")
+				return 2
 			}
+			i++
+			opts.ProjectRoot = args[i]
 		case "--only":
-			if i+1 < len(args) {
-				i++
-				opts.Only = args[i]
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "agy-test: --only requires a gate name")
+				return 2
+			}
+			i++
+			opts.Only = strings.ToLower(strings.TrimSpace(args[i]))
+			switch opts.Only {
+			case "cert", "go", "rust", "byok", "web", "env", "kotlin", "e2e":
+			default:
+				fmt.Fprintf(stderr, "agy-test: unknown gate %q (valid: cert|go|rust|byok|web|env|kotlin|e2e)\n", args[i])
+				return 2
 			}
 		case "--allow-jvm-skip":
 			opts.AllowJVMSkip = true

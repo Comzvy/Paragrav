@@ -118,10 +118,15 @@ Usage:
 				}
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(stderr, "Sink read error: %v\n", err)
+			return 1
+		}
 		return 0
 
 	case "notify-tray":
 		scanner := bufio.NewScanner(stdin)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		if scanner.Scan() {
 			raw := strings.TrimSpace(scanner.Text())
 			if raw != "" {
@@ -130,10 +135,15 @@ Usage:
 				}
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(stderr, "notify-tray read error: %v\n", err)
+			return 1
+		}
 		return 0
 
 	case "broadcast-url":
 		scanner := bufio.NewScanner(stdin)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		if scanner.Scan() {
 			raw := strings.TrimSpace(scanner.Text())
 			if raw != "" {
@@ -141,6 +151,10 @@ Usage:
 					BroadcastOpenURL(env)
 				}
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(stderr, "broadcast-url read error: %v\n", err)
+			return 1
 		}
 		return 0
 
@@ -151,6 +165,10 @@ Usage:
 			if encoded, ok := FormatAlertJSON(scanner.Text()); ok {
 				fmt.Fprintln(stdout, encoded)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintf(stderr, "filter-errors read error: %v\n", err)
+			return 1
 		}
 		return 0
 

@@ -1,9 +1,14 @@
 #!/system/bin/sh
 # Shizuku shell helper; PREFIX is derived from this installed script when needed.
 BASEDIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
+if [ -z "$BASEDIR" ]; then
+  echo "rish: unable to determine script directory" >&2
+  exit 1
+fi
 if [ -z "${PREFIX:-}" ]; then
   PREFIX="$(CDPATH= cd -- "$BASEDIR/.." 2>/dev/null && pwd)"
 fi
+PREFIX="${PREFIX%/}"
 
 DEX=""
 for d in "$BASEDIR" "$BASEDIR/../share/rish" "$PREFIX/share/rish" "$PREFIX/../runtime/bin"; do
@@ -19,6 +24,9 @@ if [ -z "$DEX" ]; then
 fi
 
 SDK=$(/system/bin/getprop ro.build.version.sdk 2>/dev/null || echo 0)
+case "$SDK" in
+  ''|*[!0-9]*) SDK=0 ;;
+esac
 if [ "$SDK" -ge 34 ]; then
   if [ -w "$DEX" ]; then
     chmod 400 "$DEX" 2>/dev/null
@@ -42,4 +50,5 @@ if [ -z "$RISH_APPLICATION_ID" ]; then
   exit 1
 fi
 export RISH_APPLICATION_ID
-exec env -u LD_PRELOAD -u LD_LIBRARY_PATH /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"
+unset LD_PRELOAD LD_LIBRARY_PATH
+exec /system/bin/app_process -Djava.class.path="$DEX" /system/bin --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"

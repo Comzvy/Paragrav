@@ -80,12 +80,16 @@ func ResolveGatewayToken(preferredDirs []string) string {
 	return ""
 }
 
+var loopbackTransport = &http.Transport{
+	Proxy:           nil, // Never route loopback IPC through HTTP_PROXY
+	MaxIdleConns:    8,
+	IdleConnTimeout: 30 * time.Second,
+}
+
 func loopbackHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: nil, // Never route loopback IPC through HTTP_PROXY
-		},
+		Timeout:   timeout,
+		Transport: loopbackTransport,
 	}
 }
 
@@ -131,7 +135,15 @@ func SendCommand(command string, payload map[string]any, gatewayURL, gatewayToke
 		"command": command,
 		"payload": payload,
 	}
-	data, _ := json.Marshal(packet)
+	data, err := json.Marshal(packet)
+	if err != nil {
+		return map[string]any{
+			"ok":       false,
+			"fallback": true,
+			"error":    fmt.Sprintf("failed to encode gateway packet: %v", err),
+			"packet":   packet,
+		}
+	}
 
 	tok := strings.TrimSpace(gatewayToken)
 	if tok == "" && gatewayToken == "" {

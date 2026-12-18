@@ -34,12 +34,18 @@ func dbFilesPath(cfg *Config, name string) string {
 
 // DBExists returns true if package name has a recorded .meta file.
 func DBExists(cfg *Config, name string) bool {
+	if !ValidPackageName(name) {
+		return false
+	}
 	info, err := os.Stat(dbMetaPath(cfg, name))
 	return err == nil && !info.IsDir()
 }
 
 // DBReadMeta loads an installed package's .meta file.
 func DBReadMeta(cfg *Config, name string) (*InstalledMeta, error) {
+	if !ValidPackageName(name) {
+		return nil, fmt.Errorf("invalid package name: %q", name)
+	}
 	return readMetaFile(dbMetaPath(cfg, name))
 }
 
@@ -118,6 +124,9 @@ func DBGet(cfg *Config, name, key string) string {
 
 // DBPut atomically writes <name>.meta and <name>.files to cfg.PkgDB.
 func DBPut(cfg *Config, meta InstalledMeta, files []string) error {
+	if !ValidPackageName(meta.Name) {
+		return fmt.Errorf("invalid package name: %q", meta.Name)
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		return err
 	}
@@ -159,21 +168,39 @@ func DBPut(cfg *Config, meta InstalledMeta, files []string) error {
 }
 
 func writeAtomicFile(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	tmpF, err := os.CreateTemp(filepath.Dir(path), ".db_tmp_*")
+	if err != nil {
 		return err
 	}
+	tmp := tmpF.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := tmpF.Write(data); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if err := tmpF.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, perm)
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
 		return err
 	}
+	cleanupTmp = false
 	return nil
 }
 
 // DBRemove removes <name>.meta and <name>.files from cfg.PkgDB.
 func DBRemove(cfg *Config, name string) {
-	os.Remove(dbMetaPath(cfg, name))
-	os.Remove(dbFilesPath(cfg, name))
+	if !ValidPackageName(name) {
+		return
+	}
+	_ = os.Remove(dbMetaPath(cfg, name))
+	_ = os.Remove(dbFilesPath(cfg, name))
 }
 
 // DBList returns sorted "<name> <version>" lines for all installed packages.
@@ -198,6 +225,9 @@ func DBList(cfg *Config) ([]string, error) {
 
 // DBReadFiles returns the list of files recorded in $PKG_DB/<name>.files.
 func DBReadFiles(cfg *Config, name string) ([]string, error) {
+	if !ValidPackageName(name) {
+		return nil, fmt.Errorf("invalid package name: %q", name)
+	}
 	data, err := os.ReadFile(dbFilesPath(cfg, name))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -259,7 +289,7 @@ func DBSyncDpkg(cfg *Config) error {
 	lastKey := ""
 
 	flush := func() error {
-		if installed && cur.Name != "" && cur.Version != "" && !DBExists(cfg, cur.Name) {
+		if installed && ValidPackageName(cur.Name) && cur.Version != "" && !DBExists(cfg, cur.Name) {
 			if cur.Arch == "" {
 				cur.Arch = "aarch64"
 			}
@@ -319,7 +349,8 @@ func DBSyncDpkg(cfg *Config) error {
 		case "Provides":
 			cur.Provides = strings.TrimPrefix(v, " ")
 		case "Status":
-			if strings.HasSuffix(v, " installed") {
+			fields := strings.Fields(v)
+			if len(fields) > 0 && fields[len(fields)-1] == "installed" {
 				installed = true
 			}
 		default:

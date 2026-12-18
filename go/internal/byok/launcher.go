@@ -188,6 +188,9 @@ type HiddenPromptResult struct {
 // ProcessHiddenPromptChunk is a pure state machine handling Enter, Backspace,
 // Ctrl-C (\x03), Ctrl-D (\x04), and ANSI CSI/SS3 escape sequences.
 func ProcessHiddenPromptChunk(state *HiddenPromptState, chunk string) HiddenPromptResult {
+	if state == nil {
+		state = &HiddenPromptState{EscState: "none"}
+	}
 	if state.EscState == "" {
 		state.EscState = "none"
 	}
@@ -399,14 +402,26 @@ Default config path:
 `, ProxyVersion, DefaultProxyPort, DefaultProxyPort, DefaultProxyPort, DefaultProxyPort, GetDefaultConfigPath())
 }
 
+var proxyHealthHTTPClient = &http.Client{
+	Timeout: 1500 * time.Millisecond,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 // CheckProxyHealth queries a loopback proxy's `/health` endpoint and verifies expected service identity.
 func CheckProxyHealth(healthURL string, expectedService string) (*HealthResponse, bool) {
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := client.Get(healthURL)
+	if !IsLoopbackBaseURL(healthURL) {
+		return nil, false
+	}
+	resp, err := proxyHealthHTTPClient.Get(healthURL)
 	if err != nil {
 		return nil, false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
@@ -543,12 +558,26 @@ func parseUpstreamList(raw string) []string {
 	return out
 }
 
-func resolveCLIConfigPath(parsed *ParsedCLI) string {
+func resolveCLIConfigPath(parsed *ParsedCLI, env CLIEnv) string {
 	if cfgFlag, ok := parsed.ValueFlag("config"); ok && strings.TrimSpace(cfgFlag) != "" {
 		if abs, err := filepath.Abs(cfgFlag); err == nil {
 			return abs
 		}
 		return cfgFlag
+	}
+	if env.Getenv != nil {
+		if p := strings.TrimSpace(env.Getenv("AGY_BYOK_CONFIG_PATH")); p != "" {
+			if abs, err := filepath.Abs(p); err == nil {
+				return abs
+			}
+			return p
+		}
+		if d := strings.TrimSpace(env.Getenv("AGY_BYOK_CONFIG_DIR")); d != "" {
+			if abs, err := filepath.Abs(d); err == nil {
+				return filepath.Join(abs, "config.json")
+			}
+			return filepath.Join(d, "config.json")
+		}
 	}
 	return GetDefaultConfigPath()
 }
@@ -572,6 +601,9 @@ func resolveCLIUpstreams(parsed *ParsedCLI, env CLIEnv) []string {
 
 // RunCLI executes the agy-byok-proxy CLI with full command & flag-only remote mode parity.
 func RunCLI(ctx context.Context, argv []string, env CLIEnv) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	env.fillDefaults()
 	parsed, err := ParseCLIArgs(argv)
 	if err != nil {
@@ -645,19 +677,34 @@ func cmdImport(positionals []string, parsed *ParsedCLI, env CLIEnv) error {
 		if err != nil {
 			absIn = inputArg
 		}
-		info, err := os.Stat(absIn)
+		f, err := os.Open(absIn)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("Input file not found: %s", absIn)
 			}
 			return err
 		}
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return statErr
+		}
+		if info.IsDir() {
+			_ = f.Close()
+			return fmt.Errorf("Input path is a directory: %s", absIn)
+		}
 		if info.Size() > MaxBundleBytes {
+			_ = f.Close()
 			return fmt.Errorf("Input file exceeds maximum allowed bundle size (%d bytes): %s", MaxBundleBytes, absIn)
 		}
-		rawBytes, err := os.ReadFile(absIn)
-		if err != nil {
-			return err
+		rawBytes, readErr := io.ReadAll(io.LimitReader(f, MaxBundleBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		defer zeroBytes(rawBytes)
+		if len(rawBytes) > MaxBundleBytes {
+			return fmt.Errorf("Input file exceeds maximum allowed bundle size (%d bytes): %s", MaxBundleBytes, absIn)
 		}
 		rawText = string(rawBytes)
 	}
@@ -693,7 +740,7 @@ func cmdImport(positionals []string, parsed *ParsedCLI, env CLIEnv) error {
 		imported.Config["enabled"] = true
 	}
 
-	destPath := resolveCLIConfigPath(parsed)
+	destPath := resolveCLIConfigPath(parsed, env)
 	slotMapCopy := make(map[string]int, len(imported.SlotMap))
 	for k, v := range imported.SlotMap {
 		slotMapCopy[k] = v
@@ -731,7 +778,7 @@ func cmdImport(positionals []string, parsed *ParsedCLI, env CLIEnv) error {
 }
 
 func cmdModels(parsed *ParsedCLI, env CLIEnv) error {
-	cfgPath := resolveCLIConfigPath(parsed)
+	cfgPath := resolveCLIConfigPath(parsed, env)
 	loaded, err := LoadStoredState(cfgPath)
 	if err != nil {
 		return err
@@ -841,7 +888,7 @@ func cmdExport(positionals []string, parsed *ParsedCLI, env CLIEnv) error {
 	if len(positionals) > 0 && positionals[0] != "" {
 		outArg = positionals[0]
 	}
-	cfgPath := resolveCLIConfigPath(parsed)
+	cfgPath := resolveCLIConfigPath(parsed, env)
 	loaded, err := LoadStoredState(cfgPath)
 	if err != nil {
 		return err
@@ -926,7 +973,7 @@ func cmdStart(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	if err != nil {
 		return err
 	}
-	cfgPath := resolveCLIConfigPath(parsed)
+	cfgPath := resolveCLIConfigPath(parsed, env)
 	cloudCodeHosts := resolveCLIUpstreams(parsed, env)
 
 	loaded, err := LoadStoredState(cfgPath)
@@ -976,6 +1023,31 @@ func cmdStart(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	return nil
 }
 
+func sameFilesystemPath(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func withEnvOverride(environ []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		if runtime.GOOS == "windows" {
+			if len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
+				continue
+			}
+		} else if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+value)
+}
+
 func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	port, err := resolveCLIPort(parsed, env)
 	if err != nil {
@@ -989,6 +1061,16 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 		return cmdStart(ctx, parsed, env)
 	}
 
+	hostFlag, _ := parsed.ValueFlag("host")
+	host, err := NormalizeLoopbackHost(hostFlag)
+	if err != nil {
+		return err
+	}
+	hostDisplay := host
+	if hostDisplay == "::1" {
+		hostDisplay = "[::1]"
+	}
+
 	reqConfigPath, hasExplicitConfig := parsed.ValueFlag("config")
 	if !hasExplicitConfig {
 		if envCfg := strings.TrimSpace(env.Getenv("AGY_BYOK_CONFIG_PATH")); envCfg != "" {
@@ -996,11 +1078,11 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 			hasExplicitConfig = true
 		}
 	}
-	cfgPath := resolveCLIConfigPath(parsed)
+	cfgPath := resolveCLIConfigPath(parsed, env)
 	cloudCodeHosts := resolveCLIUpstreams(parsed, env)
 
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	cloudCodeURL := fmt.Sprintf("http://127.0.0.1:%d/cloudcode", port)
+	healthURL := fmt.Sprintf("http://%s:%d/health", hostDisplay, port)
+	cloudCodeURL := fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, port)
 
 	var ownProxy *HybridProxyServer
 	if existingHealth, ok := CheckProxyHealth(healthURL, ServiceDesktop); ok {
@@ -1011,7 +1093,7 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 				resolvedReq = reqConfigPath
 			}
 			runningCfg := existingHealth.ConfigPath
-			if runningCfg != resolvedReq {
+			if !sameFilesystemPath(runningCfg, resolvedReq) {
 				shown := runningCfg
 				if shown == "" {
 					shown = "<unknown>"
@@ -1027,7 +1109,7 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 		}
 	} else {
 		p, err := NewHybridProxyServer(ServerOptions{
-			Host:           "127.0.0.1",
+			Host:           host,
 			Port:           port,
 			ServiceName:    ServiceDesktop,
 			ConfigPath:     cfgPath,
@@ -1068,7 +1150,7 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 		} else {
 			cmd = exec.CommandContext(ctx, detectedApp, parsed.DashArgs...)
 		}
-		cmd.Env = append(os.Environ(), "CLOUD_CODE_URL="+cloudCodeURL)
+		cmd.Env = withEnvOverride(os.Environ(), "CLOUD_CODE_URL", cloudCodeURL)
 		cmd.Stdout = env.Stdout
 		cmd.Stderr = env.Stderr
 		cmd.Stdin = env.Stdin
@@ -1111,7 +1193,7 @@ func cmdRemote(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	if err != nil {
 		return err
 	}
-	cfgPath := resolveCLIConfigPath(parsed)
+	cfgPath := resolveCLIConfigPath(parsed, env)
 	pidFile, hasPid := parsed.ValueFlag("pid-file")
 	if hasPid && strings.TrimSpace(pidFile) != "" {
 		if abs, absErr := filepath.Abs(pidFile); absErr == nil {
@@ -1140,7 +1222,9 @@ func cmdRemote(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	if err != nil {
 		return err
 	}
-	_ = WritePIDFile(pidFile)
+	if pidErr := WritePIDFile(pidFile); pidErr != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "Warning: failed to write PID file %s: %s\n", pidFile, RedactSecrets(pidErr.Error()))
+	}
 	defer RemoveOwnPIDFile(pidFile)
 
 	startup := RemoteStartupInfo{

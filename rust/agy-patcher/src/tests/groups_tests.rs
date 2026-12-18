@@ -483,11 +483,40 @@ fn crash_suppressor_v235_and_v236_inside_pt_load_pf_x() {
     }
 }
 
+#[test]
+fn crash_suppressor_does_not_skip_aligned_match_after_unaligned_decoy() {
+    // Directly test `find_in_ranges`: unaligned match at offset 1 followed by aligned match at
+    // offset 4 (old `pos = hit + 4 = 5` skipped right past offset 4!).
+    let mut data = vec![0u8; 16];
+    data[1..8].fill(b'A'); // matches "AAAA" at 1 (unaligned) and 4 (aligned)
+    let hits = crash_suppressor::find_in_ranges(&data, b"AAAA", &[(0, data.len())]);
+    assert_eq!(hits, vec![4]);
+
+    // End-to-end crash_suppressor with an unaligned decoy preceding the real aligned site
+    let buf = build_crash_suppressor_elf(true);
+    let mut mini = vec![0u8; 0x600];
+    mini[..0x100].copy_from_slice(&buf[..0x100]);
+    mini[0x240..0x2B0].copy_from_slice(&buf[0x240..0x2B0]);
+    mini[0x2E1..0x2E1 + crash_suppressor::ATOMIC_TAIL_RAW_V236.len()]
+        .copy_from_slice(&crash_suppressor::ATOMIC_TAIL_RAW_V236);
+    mini[0x300..0x318].copy_from_slice(&buf[0x300..0x318]);
+    let r = crash_suppressor::apply(&mut mini, PatchOptions::default());
+    assert!(r.ok, "unexpected failure: {:?}", r.info);
+    assert_eq!(r.status(), "patched");
+    assert_eq!(&mini[0x308..0x318], &crash_suppressor::ATOMIC_TAIL_PATCHED_V236);
+    assert_eq!(
+        &mini[0x2E1..0x2E1 + crash_suppressor::ATOMIC_TAIL_RAW_V236.len()],
+        &crash_suppressor::ATOMIC_TAIL_RAW_V236
+    );
+}
+
 // --- nosandbox ---
+
+type NosandboxPair = (&'static [u8], &'static [u8], &'static [u8], &'static [u8]);
 
 #[test]
 fn nosandbox_all_variants_and_dedup() {
-    let pairs: [(&[u8], &[u8], &[u8], &[u8]); 4] = [
+    let pairs: [NosandboxPair; 4] = [
         (
             &nosandbox::EXEBOX_CLEAN_V240,
             &nosandbox::EXEBOX_PATCHED_V240,

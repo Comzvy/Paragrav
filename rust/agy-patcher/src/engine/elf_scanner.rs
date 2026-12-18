@@ -9,6 +9,7 @@ pub const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 pub const EM_AARCH64: u16 = 183;
 pub const SHT_NOBITS: u32 = 8;
 pub const SHF_ALLOC: u64 = 0x2;
+const MAX_SEC_NAME_LEN: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElfSection {
@@ -153,7 +154,7 @@ pub fn find_elf_headers(data: &[u8]) -> Vec<usize> {
 
 /// Parse ELF64 section headers starting at `base`, returning an empty `Vec` if absent or invalid.
 pub fn get_sections(data: &[u8], base: usize) -> Vec<ElfSection> {
-    if base.checked_add(64).map_or(true, |end| end > data.len()) {
+    if base.checked_add(64).is_none_or(|end| end > data.len()) {
         return Vec::new();
     }
     let e_shoff = match read_u64_le(data, base + 40) {
@@ -188,7 +189,17 @@ pub fn get_sections(data: &[u8], base: usize) -> Vec<ElfSection> {
     };
     let _ = table_end;
 
-    let shstr_entry = base + (e_shoff as usize) + (e_shstrndx as usize) * (e_shentsize as usize);
+    let sh_table_start = match usize::try_from(e_shoff).ok().and_then(|o| base.checked_add(o)) {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
+    let shstr_entry = match (e_shstrndx as usize)
+        .checked_mul(e_shentsize as usize)
+        .and_then(|o| sh_table_start.checked_add(o))
+    {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
     let shstr_off = match read_u64_le(data, shstr_entry + 24) {
         Some(v) => v,
         None => return Vec::new(),
@@ -210,7 +221,13 @@ pub fn get_sections(data: &[u8], base: usize) -> Vec<ElfSection> {
     let mut sections = Vec::with_capacity(e_shnum as usize);
 
     for i in 0..(e_shnum as usize) {
-        let s_entry = base + (e_shoff as usize) + i * (e_shentsize as usize);
+        let s_entry = match i
+            .checked_mul(e_shentsize as usize)
+            .and_then(|o| sh_table_start.checked_add(o))
+        {
+            Some(v) => v,
+            None => return Vec::new(),
+        };
         let sh_name = match read_u32_le(data, s_entry) {
             Some(v) => v as usize,
             None => return Vec::new(),
@@ -238,9 +255,10 @@ pub fn get_sections(data: &[u8], base: usize) -> Vec<ElfSection> {
 
         let sec_name = if sh_name < shstr.len() {
             let tail = &shstr[sh_name..];
-            match tail.iter().position(|&b| b == 0) {
-                Some(end) => tail[..end].to_vec(),
-                None => tail.to_vec(),
+            let capped = &tail[..tail.len().min(MAX_SEC_NAME_LEN)];
+            match capped.iter().position(|&b| b == 0) {
+                Some(end) => capped[..end].to_vec(),
+                None => capped.to_vec(),
             }
         } else {
             Vec::new()
@@ -326,7 +344,7 @@ pub fn get_text_section_with_sections(
     base: usize,
     sections: &[ElfSection],
 ) -> Option<(usize, usize)> {
-    if base.checked_add(64).map_or(true, |end| end > data.len()) {
+    if base.checked_add(64).is_none_or(|end| end > data.len()) {
         return None;
     }
 
@@ -338,7 +356,7 @@ pub fn get_text_section_with_sections(
             usize::try_from(text_sec.size).ok(),
         ) {
             if text_start < data.len()
-                && text_start.checked_add(sh_size).map_or(false, |e| e <= data.len())
+                && text_start.checked_add(sh_size).is_some_and(|e| e <= data.len())
             {
                 return Some((text_start, sh_size));
             }
@@ -359,7 +377,7 @@ pub fn get_text_section_with_sections(
                 Some(v) => v,
                 None => continue,
             };
-            if ph_entry.checked_add(56).map_or(false, |e| e <= data.len()) {
+            if ph_entry.checked_add(56).is_some_and(|e| e <= data.len()) {
                 let p_type = read_u32_le(data, ph_entry)?;
                 let p_flags = read_u32_le(data, ph_entry + 4)?;
                 let p_offset = read_u64_le(data, ph_entry + 8)?;
@@ -372,7 +390,7 @@ pub fn get_text_section_with_sections(
                     {
                         if seg_start < data.len() {
                             let avail = data.len() - seg_start;
-                            let seg_size = (p_filesz as usize).min(avail);
+                            let seg_size = p_filesz.min(avail as u64) as usize;
                             return Some((seg_start, seg_size));
                         }
                     }

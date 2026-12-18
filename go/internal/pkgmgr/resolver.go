@@ -10,6 +10,7 @@ import (
 
 type resolveState struct {
 	cfg     *Config
+	idx     *IndexCache
 	stderr  io.Writer
 	upgrade map[string]bool
 	keep    map[string]bool
@@ -64,7 +65,7 @@ func (s *resolveState) chooseDep(term string) *PackageEntry {
 		if ver != "" && !VersionSatisfies(instVer, op, ver) {
 			continue
 		}
-		entry, _ := IndexLookup(s.cfg, nm)
+		entry := s.idx.Lookup(nm)
 		if entry != nil {
 			if ver != "" && !VersionSatisfies(entry.Version, op, ver) {
 				s.keep[nm] = true
@@ -81,9 +82,9 @@ func (s *resolveState) chooseDep(term string) *PackageEntry {
 		if nm == "" {
 			continue
 		}
-		entry, _ := IndexLookup(s.cfg, nm)
+		entry := s.idx.Lookup(nm)
 		if entry == nil {
-			entry, _ = IndexProvider(s.cfg, nm)
+			entry = s.idx.Provider(nm)
 		}
 		if entry == nil {
 			continue
@@ -109,7 +110,7 @@ func (s *resolveState) visit(name string, depsOnly bool) error {
 		return fmt.Errorf("dependency cycle at: %s", name)
 	}
 
-	entry, _ := IndexLookup(s.cfg, name)
+	entry := s.idx.Lookup(name)
 	if entry == nil {
 		if !depsOnly && !s.upgrade[name] && DBExists(s.cfg, name) {
 			return nil
@@ -189,11 +190,11 @@ func (s *resolveState) expandLockstepRdeps() error {
 				if !s.inOrder[depName] {
 					continue
 				}
-				dentry, _ := IndexLookup(s.cfg, depName)
+				dentry := s.idx.Lookup(depName)
 				if dentry == nil || dentry.Version == "" || dentry.Version == lockedVer {
 					continue
 				}
-				rentry, _ := IndexLookup(s.cfg, rpkg)
+				rentry := s.idx.Lookup(rpkg)
 				if rentry == nil || rentry.Version == "" {
 					continue
 				}
@@ -218,8 +219,17 @@ func (s *resolveState) expandLockstepRdeps() error {
 // Resolve computes the strict topological install/upgrade order (dependencies first).
 // Fails closed on invalid names, missing packages/deps, or cycles.
 func Resolve(cfg *Config, upgradeMode bool, names []string, stderr io.Writer) ([]string, error) {
+	idx, err := LoadIndexCache(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return resolveWithCache(cfg, idx, upgradeMode, names, stderr)
+}
+
+func resolveWithCache(cfg *Config, idx *IndexCache, upgradeMode bool, names []string, stderr io.Writer) ([]string, error) {
 	st := &resolveState{
 		cfg:     cfg,
+		idx:     idx,
 		stderr:  stderr,
 		upgrade: make(map[string]bool),
 		keep:    make(map[string]bool),
@@ -241,10 +251,10 @@ func Resolve(cfg *Config, upgradeMode bool, names []string, stderr io.Writer) ([
 			st.warn("invalid package name: %s", name)
 			return nil, fmt.Errorf("invalid package name: %s", name)
 		}
-		entry, _ := IndexLookup(cfg, name)
+		entry := idx.Lookup(name)
 		rootName := ""
 		if entry == nil {
-			prov, _ := IndexProvider(cfg, name)
+			prov := idx.Provider(name)
 			if prov == nil {
 				if !upgradeMode && DBExists(cfg, name) {
 					continue

@@ -3,6 +3,7 @@ package webpatch
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -1011,8 +1012,24 @@ func PatchMainFile(filePath string) error {
 		return err
 	}
 	if modified {
-		if err := os.WriteFile(filePath, []byte(patched), 0o644); err != nil {
-			return fmt.Errorf("[web-patch] write %s: %w", filePath, err)
+		tmpF, err := os.CreateTemp(filepath.Dir(filePath), ".main_patch_*")
+		if err != nil {
+			return fmt.Errorf("[web-patch] create temp %s: %w", filePath, err)
+		}
+		tmpPath := tmpF.Name()
+		if _, err := tmpF.WriteString(patched); err != nil {
+			_ = tmpF.Close()
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("[web-patch] write temp %s: %w", tmpPath, err)
+		}
+		if err := tmpF.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("[web-patch] close temp %s: %w", tmpPath, err)
+		}
+		_ = os.Chmod(tmpPath, 0o644)
+		if err := os.Rename(tmpPath, filePath); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("[web-patch] rename %s: %w", filePath, err)
 		}
 	}
 	return nil

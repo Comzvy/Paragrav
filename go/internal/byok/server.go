@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -218,6 +219,112 @@ func SanitizeURLForDisplay(rawURL string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
+var streamCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
+// NewSSRFGuardedTransport builds an *http.Transport whose DialContext validates both the
+// target host and ALL DNS-resolved IP addresses against ValidateUpstreamURL before dialing.
+func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, responseHeaderTimeout time.Duration) *http.Transport {
+	baseDialer := &net.Dialer{
+		Timeout:   connectTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	if responseHeaderTimeout <= 0 {
+		responseHeaderTimeout = streamReadTimeout
+	}
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   connectTimeout,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		DisableCompression:    disableCompression,
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		h, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
+		}
+		selfPort := 0
+		if selfPortFn != nil {
+			selfPort = selfPortFn()
+		}
+		if _, err := ValidateUpstreamURL("http://"+net.JoinHostPort(h, p), selfPort); err != nil {
+			return nil, err
+		}
+		if _, parseErr := netip.ParseAddr(h); parseErr == nil {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %q", h)
+		}
+		// Validate EVERY resolved IP before dialing ANY of them to defeat mixed-DNS rebinding.
+		dialTargets := make([]string, 0, len(ips))
+		for _, ipAddr := range ips {
+			ipStr := ipAddr.IP.String()
+			if v4 := ipAddr.IP.To4(); v4 != nil {
+				ipStr = v4.String()
+			}
+			if _, vErr := ValidateUpstreamURL("http://"+net.JoinHostPort(ipStr, p), selfPort); vErr != nil {
+				return nil, fmt.Errorf("resolved address %s for %q blocked: %w", ipStr, h, vErr)
+			}
+			dialHost := ipStr
+			if ipAddr.Zone != "" {
+				dialHost = ipStr + "%" + ipAddr.Zone
+			}
+			dialTargets = append(dialTargets, net.JoinHostPort(dialHost, p))
+		}
+		var firstErr error
+		for _, target := range dialTargets {
+			conn, dErr := baseDialer.DialContext(ctx, network, target)
+			if dErr == nil {
+				return conn, nil
+			}
+			if firstErr == nil {
+				firstErr = dErr
+			}
+		}
+		return nil, firstErr
+	}
+	return transport
+}
+
+// CheckSSRFRedirect enforces redirect count limits, SSRF validation, and strips sensitive
+// credentials (Authorization, x-api-key, x-goog-api-key, Cookie, etc.) on cross-origin hops.
+func CheckSSRFRedirect(req *http.Request, via []*http.Request, maxRedirects int, selfPort int) error {
+	if maxRedirects <= 0 {
+		maxRedirects = 10
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	if _, err := ValidateUpstreamURL(req.URL.String(), selfPort); err != nil {
+		return fmt.Errorf("redirect blocked: %w", err)
+	}
+	if len(via) > 0 {
+		prev := via[len(via)-1]
+		if !strings.EqualFold(prev.URL.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.URL.Host, req.URL.Host) {
+			for k := range req.Header {
+				kl := strings.ToLower(k)
+				if kl == "authorization" || kl == "proxy-authorization" || kl == "cookie" ||
+					kl == "x-api-key" || kl == "x-goog-api-key" || secretHeaderNameRe.MatchString(k) {
+					req.Header.Del(k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateIncomingRequestSecurity blocks DNS-rebinding Host headers, browser CSRF Origin/Sec-Fetch-Site,
 // and CORS-safelisted Content-Type on mutating /cloudcode/* requests.
 func ValidateIncomingRequestSecurity(r *http.Request, pathname string) SecurityCheckResult {
@@ -240,19 +347,23 @@ func ValidateIncomingRequestSecurity(r *http.Request, pathname string) SecurityC
 		}
 	}
 
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		return SecurityCheckResult{
-			OK:      false,
-			Status:  http.StatusForbidden,
-			Message: "Forbidden: browser Origin header is not permitted",
+	for _, rawOrigin := range r.Header.Values("Origin") {
+		if strings.TrimSpace(rawOrigin) != "" {
+			return SecurityCheckResult{
+				OK:      false,
+				Status:  http.StatusForbidden,
+				Message: "Forbidden: browser Origin header is not permitted",
+			}
 		}
 	}
 
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "none" {
-		return SecurityCheckResult{
-			OK:      false,
-			Status:  http.StatusForbidden,
-			Message: "Forbidden: cross-origin Sec-Fetch-Site header is not permitted",
+	for _, rawSFS := range r.Header.Values("Sec-Fetch-Site") {
+		if sfs := strings.ToLower(strings.TrimSpace(rawSFS)); sfs != "" && sfs != "none" {
+			return SecurityCheckResult{
+				OK:      false,
+				Status:  http.StatusForbidden,
+				Message: "Forbidden: cross-origin Sec-Fetch-Site header is not permitted",
+			}
 		}
 	}
 
@@ -262,13 +373,14 @@ func ValidateIncomingRequestSecurity(r *http.Request, pathname string) SecurityC
 	}
 	isCloudCode := pathname == "/cloudcode" || strings.HasPrefix(pathname, "/cloudcode/")
 	if isCloudCode && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) {
-		rawCT := r.Header.Get("Content-Type")
-		mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
-		if mediaType != "" && corsSafelistedContentTypes[mediaType] {
-			return SecurityCheckResult{
-				OK:      false,
-				Status:  http.StatusUnsupportedMediaType,
-				Message: fmt.Sprintf("Unsupported Media Type: %q is not permitted on /cloudcode/*; use application/json", mediaType),
+		for _, rawCT := range r.Header.Values("Content-Type") {
+			mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
+			if mediaType != "" && corsSafelistedContentTypes[mediaType] {
+				return SecurityCheckResult{
+					OK:      false,
+					Status:  http.StatusUnsupportedMediaType,
+					Message: fmt.Sprintf("Unsupported Media Type: %q is not permitted on /cloudcode/*; use application/json", mediaType),
+				}
 			}
 		}
 	}
@@ -276,8 +388,18 @@ func ValidateIncomingRequestSecurity(r *http.Request, pathname string) SecurityC
 	return SecurityCheckResult{OK: true, Status: http.StatusOK}
 }
 
+func hasInvalidHeaderValueControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // SanitizeCustomHeaders filters hop-by-hop/framing headers, validates RFC 7230 tokens,
-// rejects CR/LF/NUL injection, and deduplicates case-insensitively.
+// rejects CR/LF/NUL/CTL injection, enforces length caps, and deduplicates case-insensitively.
 func SanitizeCustomHeaders(rawCustomHeaders map[string]any) map[string]string {
 	result := make(map[string]string)
 	if len(rawCustomHeaders) == 0 {
@@ -297,7 +419,7 @@ func SanitizeCustomHeaders(rawCustomHeaders map[string]any) map[string]string {
 		}
 		kt := strings.TrimSpace(k)
 		vt := strings.TrimSpace(fmt.Sprint(rawVal))
-		if kt == "" || vt == "" {
+		if kt == "" || vt == "" || len(kt) > 128 || len(vt) > 16384 || IsDangerousPropKey(kt) {
 			continue
 		}
 		kl := strings.ToLower(kt)
@@ -307,7 +429,7 @@ func SanitizeCustomHeaders(rawCustomHeaders map[string]any) map[string]string {
 		if !rfc7230TokenRe.MatchString(kt) {
 			continue
 		}
-		if strings.ContainsAny(vt, "\r\n\x00") {
+		if hasInvalidHeaderValueControl(vt) {
 			continue
 		}
 		if prevKey, exists := seenLower[kl]; exists && prevKey != kt {
@@ -911,7 +1033,33 @@ func InjectHybridModelsIntoCatalog(
 }
 
 func normalizeContentEncoding(ce string) string {
-	return strings.ToLower(strings.TrimSpace(strings.SplitN(ce, ",", 2)[0]))
+	trimmed := strings.TrimSpace(ce)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.ContainsRune(trimmed, ',') {
+		return strings.ToLower(trimmed)
+	}
+	parts := strings.Split(trimmed, ",")
+	active := ""
+	for _, part := range parts {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" || tok == "identity" {
+			continue
+		}
+		if !supportedContentEncodings[tok] {
+			return tok
+		}
+		if active != "" {
+			// Stacked non-identity encodings (e.g. "gzip, gzip" or "gzip, deflate") are unsupported.
+			return "__stacked__"
+		}
+		active = tok
+	}
+	if active == "" {
+		return "identity"
+	}
+	return active
 }
 
 // IsSupportedContentEncoding returns true for identity, gzip, x-gzip, and deflate.
@@ -942,6 +1090,9 @@ func DecodeEncodedBuffer(buf []byte, contentEncoding string, maxOutputLength int
 	case "deflate":
 		decReader, err = zlib.NewReader(bytes.NewReader(buf))
 	default:
+		if int64(len(buf)) > maxOutputLength {
+			return nil, fmt.Errorf("buffer exceeds maximum allowed size (%d bytes): %w", maxOutputLength, ErrBodyTooLarge)
+		}
 		return buf, nil
 	}
 	if err != nil {
@@ -997,6 +1148,9 @@ func (l *limitedDecodeReadCloser) Close() error {
 
 // NewDecodedReadCloser wraps an upstream response body with streaming gzip/deflate decoding and a byte bomb cap.
 func NewDecodedReadCloser(rc io.ReadCloser, contentEncoding string, maxOutputLength int64) (io.ReadCloser, error) {
+	if rc == nil {
+		return nil, errors.New("nil response body")
+	}
 	if maxOutputLength <= 0 {
 		maxOutputLength = MaxRequestBodyBytes
 	}
@@ -1031,11 +1185,18 @@ func NewDecodedReadCloser(rc io.ReadCloser, contentEncoding string, maxOutputLen
 			maxBytes: maxOutputLength,
 		}, nil
 	default:
-		return rc, nil
+		return &limitedDecodeReadCloser{
+			raw:      rc,
+			decoder:  rc,
+			maxBytes: maxOutputLength,
+		}, nil
 	}
 }
 
 func readLimitedBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
 	if maxBytes <= 0 {
 		maxBytes = MaxRequestBodyBytes
 	}
@@ -1089,10 +1250,19 @@ func buildForwardHeaders(incoming http.Header, method string, overrides map[stri
 	for k := range overrides {
 		overrideLower[strings.ToLower(k)] = true
 	}
+	// Strip RFC 9110 §7.6.1 hop-by-hop headers nominated in Connection headers.
+	connTokens := make(map[string]bool)
+	for _, connVal := range incoming.Values("Connection") {
+		for _, tok := range strings.Split(connVal, ",") {
+			if t := strings.ToLower(strings.TrimSpace(tok)); t != "" {
+				connTokens[t] = true
+			}
+		}
+	}
 	hasContentType := false
 	for rawKey, vals := range incoming {
 		kl := strings.ToLower(rawKey)
-		if hopByHopHeaders[kl] || overrideLower[kl] {
+		if hopByHopHeaders[kl] || connTokens[kl] || overrideLower[kl] {
 			continue
 		}
 		if kl == "content-type" {
@@ -1141,6 +1311,7 @@ type HybridProxyServer struct {
 	ensureLocalModel func(ctx context.Context, modelID string) error
 
 	stateMu      sync.Mutex
+	persistMu    sync.Mutex
 	state        serverState
 	runtimeState CatalogRuntimeState
 
@@ -1150,6 +1321,7 @@ type HybridProxyServer struct {
 	listenerMu     sync.Mutex
 	listener       net.Listener
 	boundPort      int
+	stopped        bool
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 }
@@ -1204,20 +1376,6 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		logger = defaultLogger{}
 	}
 
-	baseDialer := &net.Dialer{
-		Timeout:   connectTimeout,
-		KeepAlive: 30 * time.Second,
-	}
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   connectTimeout,
-		ResponseHeaderTimeout: streamReadTimeout,
-		DisableCompression:    true,
-	}
-
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	s := &HybridProxyServer{
@@ -1236,7 +1394,6 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 			config:  MigrateAndNormalizeConfig(opts.InitialConfig),
 			slotMap: SanitizeSlotMapInt(opts.InitialSlotMap),
 		},
-		transport:      transport,
 		boundPort:      opts.Port,
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
@@ -1244,72 +1401,13 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 
 	// Guard resolved IPs against DNS-rebinding SSRF (IMDS/link-local/self-proxy loopback port)
 	// while still permitting legitimate local LLM servers (Ollama/vLLM) on other ports.
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		h, p, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
-		}
-		selfPort := s.BoundPort()
-		if _, err := ValidateUpstreamURL("http://"+net.JoinHostPort(h, p), selfPort); err != nil {
-			return nil, err
-		}
-		if ip := net.ParseIP(h); ip != nil {
-			return baseDialer.DialContext(ctx, network, addr)
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("no IP addresses resolved for %q", h)
-		}
-		var firstErr error
-		for _, ipAddr := range ips {
-			ipStr := ipAddr.IP.String()
-			if v4 := ipAddr.IP.To4(); v4 != nil {
-				ipStr = v4.String()
-			}
-			if _, vErr := ValidateUpstreamURL("http://"+net.JoinHostPort(ipStr, p), selfPort); vErr != nil {
-				return nil, fmt.Errorf("resolved address %s for %q blocked: %w", ipStr, h, vErr)
-			}
-			dialHost := ipStr
-			if ipAddr.Zone != "" {
-				dialHost = ipStr + "%" + ipAddr.Zone
-			}
-			conn, dErr := baseDialer.DialContext(ctx, network, net.JoinHostPort(dialHost, p))
-			if dErr == nil {
-				return conn, nil
-			}
-			if firstErr == nil {
-				firstErr = dErr
-			}
-		}
-		return nil, firstErr
-	}
+	s.transport = NewSSRFGuardedTransport(s.BoundPort, true, streamReadTimeout)
 
 	// Enforce SSRF validation on every HTTP redirect hop and strip credentials on cross-origin redirects.
 	s.httpClient = &http.Client{
-		Transport: transport,
+		Transport: s.transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if _, err := ValidateUpstreamURL(req.URL.String(), s.BoundPort()); err != nil {
-				return fmt.Errorf("redirect blocked: %w", err)
-			}
-			if len(via) > 0 {
-				prev := via[len(via)-1]
-				if !strings.EqualFold(prev.URL.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.URL.Host, req.URL.Host) {
-					for k := range req.Header {
-						kl := strings.ToLower(k)
-						if kl == "authorization" || kl == "proxy-authorization" || kl == "cookie" ||
-							kl == "x-api-key" || kl == "x-goog-api-key" || secretHeaderNameRe.MatchString(k) {
-							req.Header.Del(k)
-						}
-					}
-				}
-			}
-			return nil
+			return CheckSSRFRedirect(req, via, 10, s.BoundPort())
 		},
 	}
 
@@ -1389,6 +1487,17 @@ func (s *HybridProxyServer) GetState() (map[string]any, map[string]int, string) 
 
 // Start binds the loopback TCP listener and starts serving HTTP requests asynchronously.
 func (s *HybridProxyServer) Start() (*StartInfo, error) {
+	s.listenerMu.Lock()
+	if s.listener != nil {
+		s.listenerMu.Unlock()
+		return nil, errors.New("proxy server already started")
+	}
+	if s.stopped {
+		s.listenerMu.Unlock()
+		return nil, errors.New("proxy server has been stopped")
+	}
+	s.listenerMu.Unlock()
+
 	addr := net.JoinHostPort(s.host, fmt.Sprintf("%d", s.requestedPort))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -1400,6 +1509,11 @@ func (s *HybridProxyServer) Start() (*StartInfo, error) {
 	}
 
 	s.listenerMu.Lock()
+	if s.listener != nil || s.stopped {
+		s.listenerMu.Unlock()
+		_ = ln.Close()
+		return nil, errors.New("proxy server cannot start in current state")
+	}
 	s.listener = ln
 	s.boundPort = port
 	s.listenerMu.Unlock()
@@ -1432,6 +1546,7 @@ func (s *HybridProxyServer) Stop(forceCloseDelay time.Duration) error {
 	s.transport.CloseIdleConnections()
 
 	s.listenerMu.Lock()
+	s.stopped = true
 	ln := s.listener
 	s.listener = nil
 	s.listenerMu.Unlock()
@@ -1502,7 +1617,7 @@ func (s *HybridProxyServer) reloadStateLocked() {
 		}
 		return
 	}
-	meta := statFileMeta(info)
+	meta := statPathMeta(s.configPath, info)
 	if meta.mtimeNs != s.state.mtimeNs ||
 		meta.ctimeNs != s.state.ctimeNs ||
 		meta.size != s.state.size ||
@@ -1525,35 +1640,103 @@ func (s *HybridProxyServer) reloadStateLocked() {
 	}
 }
 
-func (s *HybridProxyServer) persistStateLocked() {
+func (s *HybridProxyServer) persistCurrentState() {
 	if !s.persistSlots || s.configPath == "" {
 		return
 	}
-	saved, err := SaveStoredState(s.configPath, s.state.config, s.state.slotMap)
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	// Strict lock order: persistMu -> stateMu. Always snapshot the latest in-memory
+	// state under persistMu so concurrent callers cannot overwrite newer state with a stale snapshot.
+	s.stateMu.Lock()
+	cfg := deepCloneMap(s.state.config)
+	slotMap := make(map[string]int, len(s.state.slotMap))
+	for k, v := range s.state.slotMap {
+		slotMap[k] = v
+	}
+	s.stateMu.Unlock()
+
+	saved, err := SaveStoredState(s.configPath, cfg, slotMap)
 	if err != nil {
 		s.logger.Warn(fmt.Sprintf("Failed to persist updated slotMap: %s", RedactSecrets(err.Error())))
 		return
 	}
+	var meta fileMeta
+	hasMeta := false
 	if info, statErr := os.Stat(s.configPath); statErr == nil {
-		meta := statFileMeta(info)
+		meta = statPathMeta(s.configPath, info)
+		hasMeta = true
+	}
+	s.stateMu.Lock()
+	if hasMeta {
 		s.state.mtimeNs = meta.mtimeNs
 		s.state.ctimeNs = meta.ctimeNs
 		s.state.size = meta.size
 		s.state.ino = meta.ino
 	}
 	s.state.configHash = saved.ConfigHash
+	s.stateMu.Unlock()
+}
+
+func (s *HybridProxyServer) resolvePlaceholderSlotFromState(model string) (string, bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.reloadStateLocked()
+	return ResolvePlaceholderModelKey(model, s.state.slotMap)
 }
 
 func (s *HybridProxyServer) requestContext(r *http.Request) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
-	go func() {
-		select {
-		case <-s.shutdownCtx.Done():
-			cancel()
-		case <-ctx.Done():
+	stopAfter := context.AfterFunc(s.shutdownCtx, cancel)
+	return ctx, func() {
+		stopAfter()
+		cancel()
+	}
+}
+
+type idleTimeoutReadCloser struct {
+	rc      io.ReadCloser
+	timeout time.Duration
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	timer   *time.Timer
+	closed  bool
+}
+
+func newIdleTimeoutReadCloser(rc io.ReadCloser, timeout time.Duration, cancel context.CancelFunc) io.ReadCloser {
+	if rc == nil || timeout <= 0 || cancel == nil {
+		return rc
+	}
+	it := &idleTimeoutReadCloser{
+		rc:      rc,
+		timeout: timeout,
+		cancel:  cancel,
+	}
+	it.timer = time.AfterFunc(timeout, cancel)
+	return it
+}
+
+func (it *idleTimeoutReadCloser) Read(p []byte) (int, error) {
+	n, err := it.rc.Read(p)
+	if n > 0 || err == nil {
+		it.mu.Lock()
+		if !it.closed && it.timer != nil {
+			it.timer.Reset(it.timeout)
 		}
-	}()
-	return ctx, cancel
+		it.mu.Unlock()
+	}
+	return n, err
+}
+
+func (it *idleTimeoutReadCloser) Close() error {
+	it.mu.Lock()
+	it.closed = true
+	if it.timer != nil {
+		it.timer.Stop()
+	}
+	it.mu.Unlock()
+	return it.rc.Close()
 }
 
 func (s *HybridProxyServer) openHTTPRequest(
@@ -1576,6 +1759,8 @@ func (s *HybridProxyServer) openHTTPRequest(
 	var cancel context.CancelFunc = func() {}
 	if !isStream && timeout > 0 {
 		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+	} else if isStream && timeout > 0 {
+		reqCtx, cancel = context.WithCancel(ctx)
 	}
 
 	var bodyReader io.Reader
@@ -1601,6 +1786,9 @@ func (s *HybridProxyServer) openHTTPRequest(
 	if err != nil {
 		cancel()
 		return nil, nil, err
+	}
+	if isStream && timeout > 0 && resp.Body != nil {
+		resp.Body = newIdleTimeoutReadCloser(resp.Body, timeout, cancel)
 	}
 	return resp, cancel, nil
 }
@@ -1690,7 +1878,9 @@ func (s *HybridProxyServer) forwardToGoogleUpstream(
 			flusher.Flush()
 		}
 
-		buf := make([]byte, 32*1024)
+		bufPtr := streamCopyBufPool.Get().(*[]byte)
+		defer streamCopyBufPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			n, rErr := resp.Body.Read(buf)
 			if n > 0 {
@@ -1798,6 +1988,7 @@ func (s *HybridProxyServer) handleFetchAvailableModels(
 		return nil
 	}
 
+	shouldPersist := false
 	s.stateMu.Lock()
 	s.reloadStateLocked()
 	_, slotMapChanged := InjectHybridModelsIntoCatalog(
@@ -1808,10 +1999,14 @@ func (s *HybridProxyServer) handleFetchAvailableModels(
 		&s.runtimeState,
 		time.Now().UnixMilli(),
 	)
-	if slotMapChanged {
-		s.persistStateLocked()
+	if slotMapChanged && s.persistSlots && s.configPath != "" {
+		shouldPersist = true
 	}
 	s.stateMu.Unlock()
+
+	if shouldPersist {
+		s.persistCurrentState()
+	}
 
 	modified, err := marshalJSONNoEscape(root)
 	if err != nil {
@@ -2120,6 +2315,14 @@ func (s *HybridProxyServer) executeByokAttempt(
 			errorBody:   RedactSensitiveTokens(errBody, activeSecrets),
 		}
 	}
+	if resp == nil {
+		return attemptResult{
+			outcome:     "TERMINAL_ERROR",
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   `{"error":{"message":"Upstream returned no response","code":502}}`,
+		}
+	}
 	defer cancel()
 	defer resp.Body.Close()
 
@@ -2148,6 +2351,7 @@ func (s *HybridProxyServer) executeByokAttempt(
 			flusher.Flush()
 		}
 
+		var frameBuf bytes.Buffer
 		emit := func(wrapperObj map[string]any) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -2156,13 +2360,12 @@ func (s *HybridProxyServer) executeByokAttempt(
 			if mErr != nil {
 				return mErr
 			}
-			if _, wErr := w.Write([]byte("data: ")); wErr != nil {
-				return wErr
-			}
-			if _, wErr := w.Write(lineBytes); wErr != nil {
-				return wErr
-			}
-			if _, wErr := w.Write([]byte("\n\n")); wErr != nil {
+			frameBuf.Reset()
+			frameBuf.Grow(len(lineBytes) + 8)
+			frameBuf.WriteString("data: ")
+			frameBuf.Write(lineBytes)
+			frameBuf.WriteString("\n\n")
+			if _, wErr := w.Write(frameBuf.Bytes()); wErr != nil {
 				return wErr
 			}
 			if hasFlusher {
@@ -2290,11 +2493,6 @@ func (s *HybridProxyServer) proxyByokInference(
 	}
 
 	primary := chain[0]
-	if primary.WireProtocol == "genai" && !IsValidModelID(baseModelID, false) {
-		writeHTTPJSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid GenAI model ID: %s", baseModelID), nil)
-		return
-	}
-
 	configuredActive := findSpecByID(allSpecs, activeProfileID)
 	expectedPrimaryID := activeProfileID
 	if preferredProfileID != "" && preferredProfileID != AutoProfileID {
@@ -2303,6 +2501,18 @@ func (s *HybridProxyServer) proxyByokInference(
 	expectedPrimarySpec := findSpecByID(allSpecs, expectedPrimaryID)
 	if expectedPrimarySpec == nil {
 		expectedPrimarySpec = configuredActive
+	}
+	originProviderID := primary.ProviderID
+	if expectedPrimarySpec != nil && expectedPrimarySpec.ProviderID != "" {
+		originProviderID = expectedPrimarySpec.ProviderID
+	}
+	// Reject invalid GenAI model IDs (e.g. containing '/') upfront only when the request
+	// directly targeted a GenAI profile; when failing over from a non-GenAI origin such as
+	// OpenRouter (`anthropic/claude-sonnet-4`), allow ResolveModelForProfile to remap it.
+	if (expectedPrimarySpec == nil || expectedPrimarySpec.WireProtocol == "genai") &&
+		primary.WireProtocol == "genai" && !IsValidModelID(baseModelID, false) {
+		writeHTTPJSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid GenAI model ID: %s", baseModelID), nil)
+		return
 	}
 
 	requestedEffort := ParseByokModelEffort(byokModelKey)
@@ -2314,7 +2524,7 @@ func (s *HybridProxyServer) proxyByokInference(
 
 	for i := range chain {
 		cand := &chain[i]
-		actualModelID := ResolveModelForProfile(cand, baseModelID, primary.ProviderID, requestedIsReasoning)
+		actualModelID := ResolveModelForProfile(cand, baseModelID, originProviderID, requestedIsReasoning)
 		candEfforts, hasEfforts := FindModelSupportedEfforts(cand, actualModelID)
 		effectiveEffort := ClampEffortForSupported(requestedEffort, candEfforts, hasEfforts)
 
@@ -2347,7 +2557,7 @@ func (s *HybridProxyServer) proxyByokInference(
 					Reason:      reason,
 					ModelUsed:   actualModelID,
 				})
-				s.logger.Info(fmt.Sprintf("BYOK failover: %s -> %s (%s): %s", fromName, cand.Name, actualModelID, reason))
+				s.logger.Info(RedactSecrets(fmt.Sprintf("BYOK failover: %s -> %s (%s): %s", fromName, cand.Name, actualModelID, reason)))
 			}
 			return
 
@@ -2372,7 +2582,7 @@ func (s *HybridProxyServer) proxyByokInference(
 				s.health.RecordFailure(cand.ID, *attempt.decision, time.Now().UnixMilli())
 				lastReason = attempt.decision.ShortReason
 				if attempt.decision.Category == StatusExhausted || attempt.decision.Category == StatusAuthError {
-					s.logger.Warn(fmt.Sprintf("Profile %q marked %s: %s", cand.Name, attempt.decision.Category, lastReason))
+					s.logger.Warn(RedactSecrets(fmt.Sprintf("Profile %q marked %s: %s", cand.Name, attempt.decision.Category, lastReason)))
 				}
 			} else {
 				lastReason = fmt.Sprintf("HTTP %d", attempt.httpStatus)
@@ -2387,7 +2597,7 @@ func (s *HybridProxyServer) proxyByokInference(
 	writeHTTPJSONError(
 		w,
 		lastStatus,
-		fmt.Sprintf("All %d BYOK profile(s) failed: %s", len(chain), strings.Join(failureParts, "; ")),
+		RedactSecrets(fmt.Sprintf("All %d BYOK profile(s) failed: %s", len(chain), strings.Join(failureParts, "; "))),
 		nil,
 	)
 }
@@ -2478,12 +2688,17 @@ func (s *HybridProxyServer) handleModelInference(
 	if placeholderSlot == ByokOrchestratorSlot {
 		if synthFallback != "" {
 			model = synthFallback
+			if !strings.HasPrefix(model, ByokModelPrefix) {
+				reqJSON["model"] = model
+				if rewritten, err := marshalJSONNoEscape(reqJSON); err == nil {
+					plainBodyBuf = rewritten
+				}
+			}
 		} else {
 			model = ByokOrchestratorModelID
 		}
 	} else if placeholderSlot >= 0 {
-		_, slotMap, _ := s.GetState()
-		placeholderKey, found := ResolvePlaceholderModelKey(model, slotMap)
+		placeholderKey, found := s.resolvePlaceholderSlotFromState(model)
 		if !found {
 			writeHTTPJSONError(
 				w,
@@ -2584,7 +2799,53 @@ func (s *HybridProxyServer) handleHealth(w http.ResponseWriter) {
 	writeJSONResponse(w, http.StatusOK, resp, nil)
 }
 
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (tw *trackingResponseWriter) WriteHeader(code int) {
+	tw.wroteHeader = true
+	tw.ResponseWriter.WriteHeader(code)
+}
+
+func (tw *trackingResponseWriter) Write(b []byte) (int, error) {
+	tw.wroteHeader = true
+	return tw.ResponseWriter.Write(b)
+}
+
+func (tw *trackingResponseWriter) Flush() {
+	if fl, ok := tw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return tw.ResponseWriter
+}
+
 func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	tw := &trackingResponseWriter{ResponseWriter: w}
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(http.ErrAbortHandler)
+			}
+			s.logger.Warn(fmt.Sprintf("Recovered panic in BYOK proxy handler: %s", RedactSecrets(fmt.Sprint(rec))))
+			if !tw.wroteHeader {
+				writeHTTPJSONError(tw, http.StatusInternalServerError, "Internal proxy error", nil)
+			} else {
+				panic(http.ErrAbortHandler)
+			}
+		}
+	}()
+	w = tw
+
+	if r == nil || r.URL == nil {
+		writeHTTPJSONError(w, http.StatusBadRequest, "Invalid HTTP request", nil)
+		return
+	}
+
 	ctx, cancel := s.requestContext(r)
 	defer cancel()
 
@@ -2614,9 +2875,18 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawSubPath := strings.TrimPrefix(r.URL.RequestURI(), "/cloudcode")
+	escapedPath := r.URL.EscapedPath()
+	var rawSubPath string
+	if escapedPath == "/cloudcode" || strings.HasPrefix(escapedPath, "/cloudcode/") {
+		rawSubPath = strings.TrimPrefix(escapedPath, "/cloudcode")
+	} else {
+		rawSubPath = strings.TrimPrefix(pathname, "/cloudcode")
+	}
 	if rawSubPath == "" {
 		rawSubPath = "/"
+	}
+	if r.URL.RawQuery != "" {
+		rawSubPath += "?" + r.URL.RawQuery
 	}
 	subPath := StripProxyEpochPrefix(rawSubPath)
 	if subPath == "" {

@@ -128,15 +128,18 @@ func DiscoverHostEnv() {
 	if jh := os.Getenv("JAVA_HOME"); jh != "" {
 		candidates = append(candidates, filepath.Join(jh, "bin"))
 	}
-	for _, base := range []string{
-		os.Getenv("PREFIX"),
-		filepath.Join(os.Getenv("HOME"), "usr"),
+	var jvmBases []string
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		jvmBases = append(jvmBases, prefix)
+	}
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		jvmBases = append(jvmBases, filepath.Join(home, "usr"))
+	}
+	jvmBases = append(jvmBases,
 		"/data/user/0/com.paragrav.dev/files/usr",
 		"/data/user/0/com.paragrav/files/usr",
-	} {
-		if base == "" {
-			continue
-		}
+	)
+	for _, base := range jvmBases {
 		matches, _ := filepath.Glob(filepath.Join(base, "lib", "jvm", "*", "bin"))
 		sort.Strings(matches)
 		candidates = append(candidates, matches...)
@@ -386,7 +389,10 @@ func findRustTool(projectRoot, explicit, envKey, binName string) (string, error)
 	candidates := []string{
 		filepath.Join(projectRoot, "rust", "target", "release", binName+exeSuffix),
 		filepath.Join(projectRoot, "rust", "target", "debug", binName+exeSuffix),
-		filepath.Join(projectRoot, "env", "overlay", "bin", binName),
+	}
+	// env/overlay/bin ships Android ARM64 binaries; only consider them on Linux/Android ARM64 hosts.
+	if runtime.GOARCH == "arm64" && (runtime.GOOS == "linux" || runtime.GOOS == "android") {
+		candidates = append(candidates, filepath.Join(projectRoot, "env", "overlay", "bin", binName))
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
@@ -1099,12 +1105,12 @@ func InjectAPKEntries(apkPath, dexPath, stageAssetsDir, jniLibsDir string) error
 		return fmt.Errorf("open base apk %s: %w", apkPath, err)
 	}
 
-	tmpAPK := apkPath + ".pkg.tmp"
-	outF, err := os.Create(tmpAPK)
+	outF, err := os.CreateTemp(filepath.Dir(apkPath), ".pkg_tmp_*")
 	if err != nil {
 		zr.Close()
 		return err
 	}
+	tmpAPK := outF.Name()
 	zw := zip.NewWriter(outF)
 
 	fail := func(retErr error) error {
@@ -1302,7 +1308,7 @@ func ValidateReleaseSignPolicy(mode, keystore, keyAlias, keyPass, storePass, exp
 	}
 	ksBase := filepath.Base(keystore)
 	if requireRelease {
-		if ksBase == "debug.keystore" || keyAlias == "androiddebugkey" || storePass == "android" || keyPass == "android" {
+		if strings.EqualFold(ksBase, "debug.keystore") || keyAlias == "androiddebugkey" || storePass == "android" || keyPass == "android" {
 			return errors.New("AGY_REQUIRE_RELEASE_KEYSTORE=1 forbids signing with debug.keystore/default credentials")
 		}
 		if toolsDir != "" {
@@ -1872,12 +1878,12 @@ func RestoreGradleCompressedAssets(inAPK, outAPK, stageAssetsDir string) (int, e
 		zr.Close()
 		return 0, err
 	}
-	tmpAPK := outAPK + ".gzfix.tmp"
-	outF, err := os.Create(tmpAPK)
+	outF, err := os.CreateTemp(filepath.Dir(outAPK), ".gzfix_tmp_*")
 	if err != nil {
 		zr.Close()
 		return 0, err
 	}
+	tmpAPK := outF.Name()
 	zw := zip.NewWriter(outF)
 
 	fail := func(retErr error) (int, error) {

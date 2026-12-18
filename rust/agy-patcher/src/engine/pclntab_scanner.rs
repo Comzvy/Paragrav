@@ -63,7 +63,7 @@ pub fn find_pclntab(data: &[u8], base: usize, region_end: usize) -> Option<PclnT
     for magic in &PCLN_MAGICS {
         let mut pos = base;
         while let Some(hit) = find_subslice_in(data, magic, pos, clamped_end) {
-            if hit.checked_add(72).map_or(false, |e| e <= data.len()) {
+            if hit.checked_add(72).is_some_and(|e| e <= clamped_end) {
                 let min_lc = data[hit + 6];
                 let ptr_size = data[hit + 7];
                 if let (Some(nfunc_u64), Some(funcname_off_u64), Some(pcln_off_u64)) = (
@@ -71,25 +71,22 @@ pub fn find_pclntab(data: &[u8], base: usize, region_end: usize) -> Option<PclnT
                     read_u64_le(data, hit + 32),
                     read_u64_le(data, hit + 64),
                 ) {
-                    if min_lc == 4
-                        && ptr_size == 8
-                        && (1..=1_000_000).contains(&nfunc_u64)
-                    {
+                    if min_lc == 4 && ptr_size == 8 && (1..=1_000_000).contains(&nfunc_u64) {
                         if let (Ok(nfunc), Ok(funcname_off), Ok(pcln_off)) = (
                             usize::try_from(nfunc_u64),
                             usize::try_from(funcname_off_u64),
                             usize::try_from(pcln_off_u64),
                         ) {
-                            let ft = hit.checked_add(funcname_off);
-                            let pt = hit.checked_add(pcln_off);
-                            if let (Some(ft), Some(pt)) = (ft, pt) {
+                            if let (Some(ft), Some(pt)) =
+                                (hit.checked_add(funcname_off), hit.checked_add(pcln_off))
+                            {
                                 let functab_end =
                                     nfunc.checked_mul(8).and_then(|sz| pt.checked_add(sz));
                                 if ft >= base
                                     && ft < clamped_end
                                     && pt >= base
                                     && pt < clamped_end
-                                    && functab_end.map_or(false, |e| e <= data.len())
+                                    && functab_end.is_some_and(|e| e <= clamped_end)
                                 {
                                     return Some(PclnTab::new(hit, funcname_off, pcln_off, nfunc));
                                 }
@@ -152,7 +149,7 @@ pub fn find_function(
     }
 
     for i in 0..nfunc {
-        let entry_pos = match pt.checked_add(i * 8) {
+        let entry_pos = match i.checked_mul(8).and_then(|o| pt.checked_add(o)) {
             Some(p) => p,
             None => break,
         };
@@ -182,7 +179,12 @@ pub fn find_function(
         };
         if name_offsets.contains(&name_off) {
             let size = if i + 1 < nfunc {
-                let next_entry = read_u32_le(data, pt + (i + 1) * 8).unwrap_or(0);
+                let next_entry = i
+                    .checked_add(1)
+                    .and_then(|n| n.checked_mul(8))
+                    .and_then(|o| pt.checked_add(o))
+                    .and_then(|p| read_u32_le(data, p))
+                    .unwrap_or(0);
                 if next_entry >= entry_off {
                     (next_entry - entry_off) as usize
                 } else {
@@ -241,7 +243,7 @@ fn compute_text_start(
     sections: &[ElfSection],
 ) -> usize {
     let limit = region_end.min(data.len());
-    if pcln_base.checked_add(32).map_or(true, |e| e > limit) {
+    if pcln_base.checked_add(32).is_none_or(|e| e > limit) {
         return text_off;
     }
 
@@ -257,7 +259,9 @@ fn compute_text_start(
             && text_sh_addr <= text_start
             && text_start < text_sh_addr.saturating_add(text_sh_size)
         {
-            return text_off.saturating_add((text_start - text_sh_addr) as usize);
+            if let Ok(delta) = usize::try_from(text_start - text_sh_addr) {
+                return text_off.saturating_add(delta);
+            }
         }
     }
 
@@ -331,8 +335,8 @@ fn compute_text_start(
         }
     }
 
-    match best {
-        Some(min_cand) => text_off.saturating_add((min_cand - text_sh_addr) as usize),
+    match best.and_then(|min_cand| usize::try_from(min_cand - text_sh_addr).ok()) {
+        Some(delta) => text_off.saturating_add(delta),
         None => text_off,
     }
 }

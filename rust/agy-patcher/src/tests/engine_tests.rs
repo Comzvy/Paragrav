@@ -48,6 +48,11 @@ fn byte_replacer_missing_and_bmh_edge_cases() {
     assert_eq!(byte_replacer::find_subslice(b"abc", b"abcd"), None);
     assert_eq!(byte_replacer::find_subslice(b"ababc", b"abc"), Some(2));
     assert_eq!(byte_replacer::count_non_overlapping(b"aaaa", b"aa"), 2);
+
+    // Mismatched target/replacement lengths must fail cleanly without panicking
+    let mismatch = byte_replacer::replace_exact(b"hello world", b"hello", b"hi", 1, false);
+    assert!(!mismatch.ok);
+    assert_eq!(mismatch.data, b"hello world");
 }
 
 // --- test_elf_scanner.py ---
@@ -130,6 +135,37 @@ fn elf_scanner_03_boundary_checks() {
 fn elf_scanner_04_find_elf_headers() {
     let buf = create_minimal_elf(false, false);
     assert_eq!(elf_scanner::find_elf_headers(&buf), vec![0]);
+}
+
+#[test]
+fn elf_scanner_caps_unterminated_section_names() {
+    // Build an ELF with a large unterminated .shstrtab (2048 non-NUL bytes)
+    let mut buf = vec![0u8; 4096];
+    buf[0..4].copy_from_slice(elf_scanner::ELF_MAGIC);
+    buf[4] = 2;
+    buf[5] = 1;
+    buf[6] = 1;
+    put_u16(&mut buf, 16, 3); // ET_DYN
+    put_u16(&mut buf, 18, elf_scanner::EM_AARCH64);
+
+    let shstr_off = 0x200usize;
+    let shstr_len = 2048usize;
+    buf[shstr_off..shstr_off + shstr_len].fill(b'A'); // zero NUL terminators!
+
+    let shoff = 0xB00usize;
+    put_u64(&mut buf, 40, shoff as u64);
+    put_u16(&mut buf, 58, 64);
+    put_u16(&mut buf, 60, 2);
+    put_u16(&mut buf, 62, 1);
+
+    // Section 0: name_off = 0 -> reads unterminated 2048-byte table, must be capped at 512 bytes
+    put_shdr(&mut buf, shoff, 0, 0, 0, 0, 0, 0);
+    // Section 1: .shstrtab
+    put_shdr(&mut buf, shoff + 64, 0, 3, 0, 0, shstr_off as u64, shstr_len as u64);
+
+    let secs = elf_scanner::get_sections(&buf, 0);
+    assert_eq!(secs.len(), 2);
+    assert_eq!(secs[0].name.len(), 512);
 }
 
 // --- test_pclntab_scanner.py ---

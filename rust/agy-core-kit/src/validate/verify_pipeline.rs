@@ -103,6 +103,20 @@ pub fn load_version_spec(core_dir: &Path) -> io::Result<BTreeMap<String, String>
     Ok(spec)
 }
 
+fn validate_safe_single_filename(name: &str, field: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0', ':'])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Unsafe {} filename: {:?}", field, name),
+        ));
+    }
+    Ok(())
+}
+
 /// Loads and validates a `checksums.json` file from an explicit path.
 pub fn load_checksum_spec_from_file(spec_path: &Path) -> io::Result<ChecksumSpec> {
     if !spec_path.is_file() {
@@ -160,6 +174,9 @@ pub fn load_checksum_spec_from_file(spec_path: &Path) -> io::Result<ChecksumSpec
     } else {
         None
     };
+
+    validate_safe_single_filename(&archive_filename, "archive.filename")?;
+    validate_safe_single_filename(&binary_filename, "binary.filename")?;
 
     Ok(ChecksumSpec {
         archive_filename,
@@ -240,6 +257,7 @@ pub fn run_pipeline(core_dir: &Path) -> io::Result<()> {
         .get("LOADER_NAME")
         .map(|s| s.as_str())
         .unwrap_or("ld-linux-aarch64.so.1");
+    validate_safe_single_filename(loader_name, "LOADER_NAME")?;
 
     let banner = "=".repeat(60);
     println!("{}", banner);
@@ -327,8 +345,7 @@ pub fn run_pipeline(core_dir: &Path) -> io::Result<()> {
     let manifest = match assemble_runtime(&staged_bin, core_dir, &rt_out, false)? {
         AssembleResult::Assembled(m) => m,
         AssembleResult::DryRun => {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            return Err(io::Error::other(
                 "Unexpected dry-run result during full assembly",
             ));
         }
@@ -459,5 +476,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(elf_ty, "ET_DYN");
+
+        // Unsafe traversal filenames in checksums.json must be rejected
+        let bad_cs = root.join("bad_checksums.json");
+        fs::write(
+            &bad_cs,
+            r#"{"archive":{"filename":"../evil.tar.gz","sha256":"00"},"binary":{"filename":"bin","sha256":"00"}}"#,
+        )
+        .unwrap();
+        assert!(load_checksum_spec_from_file(&bad_cs).is_err());
+        assert!(validate_safe_single_filename("../ld.so", "LOADER_NAME").is_err());
     }
 }

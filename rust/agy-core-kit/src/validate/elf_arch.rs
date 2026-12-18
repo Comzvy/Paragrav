@@ -25,6 +25,12 @@ pub fn validate_aarch64(file_path: &Path) -> io::Result<bool> {
             "Not an ELF binary",
         ));
     }
+    if data[4] != 2 || data[5] != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected 64-bit little-endian ELF binary",
+        ));
+    }
 
     let e_machine = u16::from_le_bytes([data[18], data[19]]);
     if e_machine != EM_AARCH64 {

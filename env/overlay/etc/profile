@@ -1,15 +1,31 @@
 # /etc/profile -- Paragrav Android environment login setup.
 # PREFIX is normally exported by the app; otherwise derive it from this file.
 if [ -z "${PREFIX:-}" ]; then
-    _agy_self="${BASH_SOURCE[0]:-$0}"
-    PREFIX="$(cd "$(dirname "$_agy_self")/.." 2>/dev/null && pwd)"
+    _agy_self=""
+    if [ -n "${BASH_VERSION:-}" ]; then
+        _agy_self="$(eval 'printf %s "${BASH_SOURCE[0]:-}"')"
+    fi
+    if [ -z "$_agy_self" ]; then
+        case "$0" in
+            */*) _agy_self="$0" ;;
+        esac
+    fi
+    if [ -n "$_agy_self" ]; then
+        _agy_cand="$(CDPATH= cd -- "$(dirname -- "$_agy_self")/.." 2>/dev/null && pwd)"
+        if [ -n "$_agy_cand" ] && [ -d "$_agy_cand/etc/profile.d" ]; then
+            PREFIX="$_agy_cand"
+        fi
+        unset _agy_cand
+    fi
     unset _agy_self
 fi
-export PREFIX
-
-if [ -d "$PREFIX/etc/profile.d" ]; then
-    for _agy_f in "$PREFIX/etc/profile.d"/*.sh; do
-        [ -r "$_agy_f" ] && . "$_agy_f"
-    done
-    unset _agy_f
+if [ -n "${PREFIX:-}" ]; then
+    PREFIX="${PREFIX%/}"
+    export PREFIX
+    if [ -d "$PREFIX/etc/profile.d" ]; then
+        for _agy_f in "$PREFIX/etc/profile.d"/*.sh; do
+            [ -r "$_agy_f" ] && . "$_agy_f"
+        done
+        unset _agy_f
+    fi
 fi

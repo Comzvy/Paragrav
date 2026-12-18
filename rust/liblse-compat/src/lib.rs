@@ -36,32 +36,68 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 mod runtime {
     use core::ffi::c_void;
     use core::ptr::{addr_of, addr_of_mut};
-    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
     use crate::abi::{
-        GlibcSigaction, KernelSigHandler, KernelSigaction, UContext, HWCAP_EMULATED_MASK,
-        RTLD_NEXT, SA_NODEFER, SA_SIGINFO, SIGILL, SIG_DFL, SIG_IGN,
+        GlibcSigaction, KernelSigHandler, KernelSigaction, SigActionFn, SigHandlerFn, UContext,
+        HWCAP_EMULATED_MASK, RTLD_NEXT, SA_NODEFER, SA_SIGINFO, SIGILL, SIG_DFL, SIG_IGN,
     };
     use crate::emulate::emulate_instruction;
     use crate::syscalls::{
         dlsym, log_hex, log_raw, raw_rt_sigaction, read_at_hwcap, restore_sigill_and_reraise,
     };
 
+    // Protected by `USER_ACT_WRITER_LOCK` for `sigaction(SIGILL, ...)` callers.
     static mut OLD_SIGILL_ACT: GlibcSigaction = GlibcSigaction::zeroed();
+    static USER_ACT_WRITER_LOCK: AtomicBool = AtomicBool::new(false);
+    // Lock-free atomic seqlock shadow of `(handler.addr, sa_flags)` so `sigill_handler`
+    // is 100% async-signal-safe and free of data races on `OLD_SIGILL_ACT`.
+    static USER_ACT_SEQ: AtomicUsize = AtomicUsize::new(0);
+    static USER_HANDLER_ADDR: AtomicUsize = AtomicUsize::new(SIG_DFL);
+    static USER_HANDLER_FLAGS: AtomicI32 = AtomicI32::new(0);
     static HAS_USER_SIGILL_ACT: AtomicBool = AtomicBool::new(false);
     static mut SAVED_OLD_KSA: KernelSigaction = KernelSigaction::zeroed();
     static HAS_SAVED_OLD_KSA: AtomicBool = AtomicBool::new(false);
     static LSE_HANDLER_INSTALLED: AtomicBool = AtomicBool::new(false);
     static REAL_SIGACTION: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn sigill_handler(sig: i32, info: *mut c_void, ucontext: *mut c_void) {
-        let uc = &mut *(ucontext as *mut UContext);
-        let pc = uc.uc_mcontext.pc as usize;
-        let insn = core::ptr::read_volatile(pc as *const u32);
+    fn load_user_handler_snapshot() -> Option<(usize, i32)> {
+        if !HAS_USER_SIGILL_ACT.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut attempts = 0usize;
+        while attempts < 64 {
+            let s1 = USER_ACT_SEQ.load(Ordering::Acquire);
+            if (s1 & 1) != 0 {
+                core::hint::spin_loop();
+                attempts += 1;
+                continue;
+            }
+            let addr = USER_HANDLER_ADDR.load(Ordering::Relaxed);
+            let flags = USER_HANDLER_FLAGS.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            let s2 = USER_ACT_SEQ.load(Ordering::Relaxed);
+            if s1 == s2 {
+                return Some((addr, flags));
+            }
+            attempts += 1;
+        }
+        None
+    }
 
-        if emulate_instruction(uc, insn) {
-            uc.uc_mcontext.pc = uc.uc_mcontext.pc.wrapping_add(4);
-            return;
+    unsafe extern "C" fn sigill_handler(sig: i32, info: *mut c_void, ucontext: *mut c_void) {
+        let mut pc: usize = 0;
+        let mut insn: u32 = 0;
+        if !ucontext.is_null() {
+            let uc = &mut *(ucontext as *mut UContext);
+            pc = uc.uc_mcontext.pc as usize;
+            if pc != 0 && pc.is_multiple_of(4) {
+                insn = core::ptr::read_volatile(pc as *const u32);
+                if emulate_instruction(uc, insn) {
+                    uc.uc_mcontext.pc = uc.uc_mcontext.pc.wrapping_add(4);
+                    return;
+                }
+            }
         }
 
         log_raw(b"[lse_compat] FATAL: unhandled SIGILL at PC=");
@@ -73,23 +109,20 @@ mod runtime {
         let self_addr = sigill_handler as *const () as usize;
 
         // Pass-through to user-installed handler if registered via sigaction(SIGILL)
-        if HAS_USER_SIGILL_ACT.load(Ordering::Acquire) {
-            let user_act = core::ptr::read(addr_of!(OLD_SIGILL_ACT));
-            let h_addr = user_act.handler.addr;
-            if (user_act.sa_flags & SA_SIGINFO) != 0 {
-                if h_addr != 0 && h_addr != self_addr {
-                    if let Some(f) = user_act.handler.sa_sigaction {
-                        f(sig, info, ucontext);
-                        return;
-                    }
-                }
-            } else if h_addr == SIG_DFL || h_addr == SIG_IGN {
+        if let Some((h_addr, sa_flags)) = load_user_handler_snapshot() {
+            if h_addr == SIG_DFL || h_addr == SIG_IGN {
                 let mut restore = KernelSigaction::zeroed();
                 restore.handler = KernelSigHandler { addr: h_addr };
                 restore_sigill_and_reraise(&restore);
                 return;
-            } else if h_addr != 0 && h_addr != self_addr {
-                if let Some(f) = user_act.handler.sa_handler {
+            }
+            if h_addr != self_addr {
+                if (sa_flags & SA_SIGINFO) != 0 {
+                    let f: SigActionFn = core::mem::transmute(h_addr);
+                    f(sig, info, ucontext);
+                    return;
+                } else {
+                    let f: SigHandlerFn = core::mem::transmute(h_addr);
                     f(sig);
                     return;
                 }
@@ -111,6 +144,11 @@ mod runtime {
         restore_sigill_and_reraise(&restore);
     }
 
+    /// Intercepted libc `sigaction` symbol exported for `LD_PRELOAD`.
+    ///
+    /// # Safety
+    /// Non-null `act` and `oldact` pointers must be valid, readable/writable `GlibcSigaction`
+    /// pointers following POSIX `sigaction` semantics.
     #[no_mangle]
     pub unsafe extern "C" fn sigaction(
         signum: i32,
@@ -118,25 +156,41 @@ mod runtime {
         oldact: *mut GlibcSigaction,
     ) -> i32 {
         if signum == SIGILL && LSE_HANDLER_INSTALLED.load(Ordering::Acquire) {
+            while USER_ACT_WRITER_LOCK
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                core::hint::spin_loop();
+            }
             if !oldact.is_null() {
                 core::ptr::write(oldact, core::ptr::read(addr_of!(OLD_SIGILL_ACT)));
             }
             if !act.is_null() {
-                core::ptr::write(addr_of_mut!(OLD_SIGILL_ACT), core::ptr::read(act));
+                let new_act = core::ptr::read(act);
+                core::ptr::write(addr_of_mut!(OLD_SIGILL_ACT), new_act);
+                let seq = USER_ACT_SEQ.load(Ordering::Relaxed);
+                USER_ACT_SEQ.store(seq.wrapping_add(1), Ordering::Relaxed);
+                fence(Ordering::Release);
+                USER_HANDLER_ADDR.store(new_act.handler.addr, Ordering::Relaxed);
+                USER_HANDLER_FLAGS.store(new_act.sa_flags, Ordering::Relaxed);
+                USER_ACT_SEQ.store(seq.wrapping_add(2), Ordering::Release);
                 HAS_USER_SIGILL_ACT.store(true, Ordering::Release);
             }
+            USER_ACT_WRITER_LOCK.store(false, Ordering::Release);
             return 0; // Keep kernel handler pointing to sigill_handler
         }
 
+        let self_sigaction = sigaction as *const () as usize;
         let mut fn_addr = REAL_SIGACTION.load(Ordering::Acquire);
         if fn_addr == 0 {
-            let sym = dlsym(RTLD_NEXT, b"sigaction\0".as_ptr());
-            fn_addr = sym as usize;
-            if fn_addr != 0 {
+            let sym = dlsym(RTLD_NEXT, c"sigaction".as_ptr().cast::<u8>());
+            let candidate = sym as usize;
+            if candidate != 0 && candidate != self_sigaction {
+                fn_addr = candidate;
                 REAL_SIGACTION.store(fn_addr, Ordering::Release);
             }
         }
-        if fn_addr != 0 {
+        if fn_addr != 0 && fn_addr != self_sigaction {
             let real_fn: unsafe extern "C" fn(
                 i32,
                 *const GlibcSigaction,
@@ -193,6 +247,7 @@ mod runtime {
 pub use runtime::sigaction;
 
 #[cfg(test)]
+#[allow(clippy::identity_op)]
 mod tests {
     use super::abi::*;
     use super::emulate::*;
@@ -777,5 +832,71 @@ mod tests {
         assert!(emulate_fcma(&mut uc, fcmla_4h_v16_idx1_0));
         assert!(emulate_fcma(&mut uc, fcmla_4h_v16_idx1_90));
         assert_eq!(&get_vreg_f16(&mut uc, 0)[0..4], &[-7.0, 22.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn rejects_odd_casp_registers_and_null_or_misaligned_atomics() {
+        let mut uc = UContext::zeroed();
+        #[repr(align(16))]
+        struct Aligned32([u8; 32]);
+        let mut mem = Aligned32([0u8; 32]);
+        let aligned_ptr = mem.0.as_mut_ptr() as u64;
+        let misaligned_ptr = aligned_ptr + 1;
+
+        // Odd Rs=3 in CASP 64-bit must be rejected as UNALLOCATED
+        uc.uc_mcontext.regs[0] = aligned_ptr;
+        let casp_odd_rs = (0 << 30) | (0x08 << 24) | (1 << 22) | (1 << 21)
+            | (3 << 16) | (1 << 15) | (0x1F << 10) | (0 << 5) | 4;
+        assert!(!unsafe { emulate_lse(&mut uc, casp_odd_rs) });
+
+        // Odd Rt=5 in CASP 128-bit must be rejected as UNALLOCATED
+        let casp_odd_rt = (1 << 30) | (0x08 << 24) | (1 << 22) | (1 << 21)
+            | (2 << 16) | (1 << 15) | (0x1F << 10) | (0 << 5) | 5;
+        assert!(!unsafe { emulate_lse(&mut uc, casp_odd_rt) });
+
+        // Misaligned atomic LDADD/CAS/CASP must be rejected before dereference
+        uc.uc_mcontext.regs[0] = misaligned_ptr;
+        assert!(!unsafe { emulate_lse(&mut uc, enc_lse_op(2, 1, 0, 0, 2)) });
+        let cas32 = (2 << 30) | (0x08 << 24) | (1 << 23) | (1 << 22) | (1 << 21)
+            | (1 << 16) | (1 << 15) | (0x1F << 10) | (0 << 5) | 2;
+        assert!(!unsafe { emulate_lse(&mut uc, cas32) });
+        let casp128 = (1 << 30) | (0x08 << 24) | (1 << 22) | (1 << 21)
+            | (2 << 16) | (1 << 15) | (0x1F << 10) | (0 << 5) | 4;
+        assert!(!unsafe { emulate_lse(&mut uc, casp128) });
+
+        // NULL base pointer rejected for LDAPR / STLUR / LDADD / CAS
+        uc.uc_mcontext.regs[0] = 0;
+        let ldapr_x = (3 << 30) | 0x38BF_C000 | (0 << 5) | 1;
+        assert!(!unsafe { emulate_lse(&mut uc, ldapr_x) });
+        assert!(!unsafe { emulate_lse(&mut uc, enc_lrcpc2(3, 0, 0, 0, 1)) });
+        assert!(!unsafe { emulate_lse(&mut uc, enc_lse_op(0, 1, 0, 0, 2)) });
+        assert!(!unsafe { emulate_lse(&mut uc, cas32) });
+
+        // Unaligned STLUR + LDAPUR + LDAPR still succeed safely via unaligned path
+        uc.uc_mcontext.regs[0] = misaligned_ptr;
+        uc.uc_mcontext.regs[1] = 0x1122_3344_5566_7788;
+        assert!(unsafe { emulate_lse(&mut uc, enc_lrcpc2(3, 0, 0, 0, 1)) });
+        assert!(unsafe { emulate_lse(&mut uc, enc_lrcpc2(3, 1, 0, 0, 2)) });
+        assert_eq!(uc.uc_mcontext.regs[2], 0x1122_3344_5566_7788);
+        assert!(unsafe { emulate_lse(&mut uc, (3 << 30) | 0x38BF_C000 | (0 << 5) | 3) });
+        assert_eq!(uc.uc_mcontext.regs[3], 0x1122_3344_5566_7788);
+    }
+
+    #[test]
+    fn abi_helpers_reject_corrupt_fpsimd_and_oob_registers() {
+        let mut uc = UContext::zeroed();
+        // Out-of-range reg index (>31) must not panic
+        assert_eq!(get_reg(&uc, 99, false), 0);
+        set_reg(&mut uc, 99, 0xDEAD_BEEF, 3);
+
+        // Truncated FPSIMD record (size < sizeof(FpsimdCtxLocal)) must be rejected
+        uc.uc_mcontext.__reserved.0[0..4].copy_from_slice(&FPSIMD_MAGIC.to_ne_bytes());
+        uc.uc_mcontext.__reserved.0[4..8].copy_from_slice(&16u32.to_ne_bytes());
+        assert!(get_fpsimd_ctx(&mut uc).is_none());
+
+        // Malformed tiny dummy record (size = 4 < hdr_size) must terminate cleanly
+        uc.uc_mcontext.__reserved.0[0..4].copy_from_slice(&0x1234_5678u32.to_ne_bytes());
+        uc.uc_mcontext.__reserved.0[4..8].copy_from_slice(&4u32.to_ne_bytes());
+        assert!(get_fpsimd_ctx(&mut uc).is_none());
     }
 }

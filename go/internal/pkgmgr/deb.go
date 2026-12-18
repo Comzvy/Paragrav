@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +18,11 @@ import (
 	"strings"
 )
 
-const arMagic = "!<arch>\n"
+const (
+	arMagic              = "!<arch>\n"
+	maxExtractFileBytes  = int64(1) << 30 // 1 GiB per file
+	maxExtractTotalBytes = int64(2) << 30 // 2 GiB total per .deb
+)
 
 type arMemberMeta struct {
 	Name   string
@@ -178,25 +183,35 @@ func openDebTarMember(debPath, kind string) (*tar.Reader, func() error, error) {
 }
 
 func spawnDecompressTar(bin string, args []string, r io.Reader, backing *os.File) (*tar.Reader, func() error, error) {
-	cmd := exec.Command(bin, args...)
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = r
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		backing.Close()
+		cancel()
+		_ = backing.Close()
 		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		backing.Close()
+		cancel()
+		_ = backing.Close()
 		return nil, nil, fmt.Errorf("failed to start %s: %w", bin, err)
 	}
 	cleanup := func() error {
-		_, _ = io.Copy(io.Discard, stdout)
+		defer cancel()
+		// Drain small tar EOF trailer (<= 64 KiB) so normal completion exits cleanly and reports
+		// real decompressor errors; abort immediately via cancel() if caller stopped early.
+		_, drainErr := io.CopyN(io.Discard, stdout, 64*1024)
+		aborted := drainErr == nil
+		if aborted {
+			cancel()
+		}
 		_ = stdout.Close()
 		waitErr := cmd.Wait()
 		closeErr := backing.Close()
-		if waitErr != nil {
+		if !aborted && waitErr != nil {
 			return fmt.Errorf("%s failed (%s): %w", bin, strings.TrimSpace(stderrBuf.String()), waitErr)
 		}
 		return closeErr
@@ -225,10 +240,11 @@ func DebField(debPath, field string) (string, error) {
 			continue
 		}
 		scanner := bufio.NewScanner(tr)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := strings.TrimRight(scanner.Text(), "\r")
-			if strings.HasPrefix(line, prefix) {
-				val := strings.TrimPrefix(line[len(prefix):], " ")
+			if len(line) >= len(prefix) && strings.EqualFold(line[:len(prefix)], prefix) {
+				val := strings.TrimSpace(line[len(prefix):])
 				return val, nil
 			}
 		}
@@ -570,6 +586,58 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 	if err != nil {
 		return nil, err
 	}
+	realDest, err := filepath.EvalSymlinks(absDest)
+	if err != nil {
+		return nil, fmt.Errorf("resolve destination dir %q: %w", absDest, err)
+	}
+
+	// ensureSafeExtractDir walks each path component from realDest to relDir,
+	// checking every existing component via Lstat/EvalSymlinks (failing closed on
+	// any escape, non-directory, or resolution error) BEFORE creating missing subdirs.
+	ensureSafeExtractDir := func(relDir string, leafMode os.FileMode) (string, error) {
+		if relDir == "" || relDir == "." {
+			return realDest, nil
+		}
+		segs := strings.Split(relDir, "/")
+		cur := realDest
+		for i, seg := range segs {
+			if seg == "" || seg == "." {
+				continue
+			}
+			if seg == ".." || strings.Contains(seg, "\\") || strings.ContainsRune(seg, 0) {
+				return "", fmt.Errorf("invalid directory segment %q in %q", seg, relDir)
+			}
+			next := filepath.Join(cur, seg)
+			_, lerr := os.Lstat(next)
+			if lerr == nil {
+				resolved, rerr := filepath.EvalSymlinks(next)
+				if rerr != nil {
+					return "", fmt.Errorf("failed to resolve directory component %q: %w", next, rerr)
+				}
+				if !isInsideDir(realDest, resolved) {
+					return "", fmt.Errorf("symlink directory escape during extraction: %q -> %q", next, resolved)
+				}
+				st, serr := os.Stat(resolved)
+				if serr != nil || !st.IsDir() {
+					return "", fmt.Errorf("existing non-directory component %q blocks extraction", next)
+				}
+				cur = resolved
+				continue
+			}
+			if !os.IsNotExist(lerr) {
+				return "", lerr
+			}
+			mkMode := os.FileMode(0o755)
+			if i == len(segs)-1 && leafMode != 0 {
+				mkMode = leafMode | 0o700
+			}
+			if err := os.Mkdir(next, mkMode); err != nil {
+				return "", err
+			}
+			cur = next
+		}
+		return cur, nil
+	}
 
 	tr, cleanup, err := openDebTarMember(debPath, "data")
 	if err != nil {
@@ -579,6 +647,7 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 	seen := make(map[string]struct{})
 	var files []string
 	var extractErr error
+	var totalExtracted int64
 
 	for {
 		hdr, err := tr.Next()
@@ -603,47 +672,82 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 			files = append(files, rel)
 		}
 
+		parentRel := path.Dir(rel)
+		leafName := path.Base(rel)
+
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			mode := os.FileMode(hdr.Mode & 0o777)
 			if mode == 0 {
 				mode = 0o755
 			}
-			if err := os.MkdirAll(outPath, mode); err != nil {
+			// Always keep owner rwx on extracted directories so subsequent child files can be created.
+			mode |= 0o700
+			if _, err := ensureSafeExtractDir(rel, mode); err != nil {
 				extractErr = err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				extractErr = err
+			if hdr.Size < 0 || hdr.Size > maxExtractFileBytes {
+				extractErr = fmt.Errorf("archive entry %q exceeds file size limit (%d bytes)", rel, hdr.Size)
 				break
 			}
-			_ = os.Remove(outPath)
-			mode := os.FileMode(hdr.Mode & 0o777)
-			if mode == 0 {
-				mode = 0o644
-			}
-			outF, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			safeParent, err := ensureSafeExtractDir(parentRel, 0o755)
 			if err != nil {
 				extractErr = err
 				break
 			}
-			if _, err := io.Copy(outF, tr); err != nil {
-				outF.Close()
+			safeOut := filepath.Join(safeParent, leafName)
+			if !isInsideDir(realDest, safeOut) {
+				extractErr = fmt.Errorf("resolved path escape during extraction: %q", rel)
+				break
+			}
+			_ = os.Remove(safeOut)
+			mode := os.FileMode(hdr.Mode & 0o777)
+			if mode == 0 {
+				mode = 0o644
+			}
+			outF, err := os.OpenFile(safeOut, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			if err != nil {
 				extractErr = err
+				break
+			}
+			written, err := io.Copy(outF, io.LimitReader(tr, maxExtractFileBytes+1))
+			if err != nil {
+				_ = outF.Close()
+				extractErr = err
+				break
+			}
+			if written > maxExtractFileBytes {
+				_ = outF.Close()
+				_ = os.Remove(safeOut)
+				extractErr = fmt.Errorf("archive entry %q exceeded %d byte limit", rel, maxExtractFileBytes)
+				break
+			}
+			totalExtracted += written
+			if totalExtracted > maxExtractTotalBytes {
+				_ = outF.Close()
+				_ = os.Remove(safeOut)
+				extractErr = fmt.Errorf("archive total extracted size exceeded %d byte limit", maxExtractTotalBytes)
 				break
 			}
 			if err := outF.Close(); err != nil {
 				extractErr = err
 				break
 			}
-			_ = os.Chmod(outPath, mode)
+			_ = os.Chmod(safeOut, mode)
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			safeParent, err := ensureSafeExtractDir(parentRel, 0o755)
+			if err != nil {
 				extractErr = err
 				break
 			}
-			_ = os.Remove(outPath)
-			if err := os.Symlink(hdr.Linkname, outPath); err != nil {
+			safeOut := filepath.Join(safeParent, leafName)
+			if !isInsideDir(realDest, safeOut) {
+				extractErr = fmt.Errorf("resolved symlink path escape during extraction: %q", rel)
+				break
+			}
+			_ = os.Remove(safeOut)
+			if err := os.Symlink(hdr.Linkname, safeOut); err != nil {
 				extractErr = err
 			}
 		case tar.TypeLink:
@@ -657,12 +761,36 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 				extractErr = fmt.Errorf("hardlink escape %q", trel)
 				break
 			}
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			tInfo, lerr := os.Lstat(targetPath)
+			if lerr != nil {
+				extractErr = fmt.Errorf("hardlink target %q missing or unreadable: %w", trel, lerr)
+				break
+			}
+			if tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				extractErr = fmt.Errorf("hardlink target %q cannot be a symlink", trel)
+				break
+			}
+			realTarget, rerr := filepath.EvalSymlinks(targetPath)
+			if rerr != nil {
+				extractErr = fmt.Errorf("hardlink target %q failed symlink resolution: %w", trel, rerr)
+				break
+			}
+			if realTarget == realDest || !isInsideDir(realDest, realTarget) {
+				extractErr = fmt.Errorf("hardlink symlink escape %q", trel)
+				break
+			}
+			safeParent, err := ensureSafeExtractDir(parentRel, 0o755)
+			if err != nil {
 				extractErr = err
 				break
 			}
-			_ = os.Remove(outPath)
-			if err := os.Link(targetPath, outPath); err != nil {
+			safeOut := filepath.Join(safeParent, leafName)
+			if !isInsideDir(realDest, safeOut) {
+				extractErr = fmt.Errorf("resolved hardlink destination escape: %q", rel)
+				break
+			}
+			_ = os.Remove(safeOut)
+			if err := os.Link(realTarget, safeOut); err != nil {
 				extractErr = err
 			}
 		}

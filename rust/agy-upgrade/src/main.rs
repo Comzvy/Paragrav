@@ -1,11 +1,17 @@
 use std::collections::HashSet;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_DIR_DEPTH: usize = 64;
+const MAX_CAPTURED_STDERR_BYTES: usize = 256 * 1024;
+const MAX_GZIP_ERR_BYTES: usize = 16 * 1024;
+static TMP_ARCHIVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Backup archives are written under `$HOME` (app-private, mode 0700) rather
 /// than world-readable shared storage, because they contain the agent brain,
@@ -181,8 +187,40 @@ fn is_live_file_change_tar_stderr(stderr: &str) -> bool {
     saw_warning
 }
 
+fn create_private_temp_file(dest: &Path, tag: &str) -> io::Result<(PathBuf, fs::File)> {
+    let seq = TMP_ARCHIVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".agy_{}.{}.{}.tmp", tag, process::id(), seq);
+    let tmp_path = dest.with_file_name(tmp_name);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&tmp_path)?;
+    Ok((tmp_path, file))
+}
+
+fn copy_file_private_atomic(src: &Path, dest: &Path) -> io::Result<()> {
+    let mut reader = fs::File::open(src)?;
+    let (tmp_path, mut writer) = create_private_temp_file(dest, "latest")?;
+    let copy_res = io::copy(&mut reader, &mut writer).and_then(|_| writer.flush());
+    drop(writer);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Creates a `.tar.gz` archive by piping `tar -cf -` directly into `gzip -c`
 /// (avoids GNU tar's internal `/data/data/com.termux/.../sh` compressor spawn).
+/// Writes to a private `0600` temp file and atomically renames to `dest` on success.
 fn create_tar_gz(
     dest: &Path,
     home: &Path,
@@ -190,36 +228,54 @@ fn create_tar_gz(
     exclude_secrets: bool,
 ) -> Result<(), String> {
     let tar_args = build_backup_tar_args(home, tar_items, exclude_secrets);
-    let out_file = fs::File::create(dest)
-        .map_err(|e| format!("Failed to create {}: {}", dest.display(), e))?;
+    let (tmp_path, out_file) = create_private_temp_file(dest, "backup")
+        .map_err(|e| format!("Failed to create temp archive for {}: {}", dest.display(), e))?;
 
-    let mut tar_child = Command::new("tar")
+    let mut tar_child = match Command::new("tar")
         .args(&tar_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to execute tar: {}", e))?;
+    {
+        Ok(c) => c,
+        Err(e) => {
+            drop(out_file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to execute tar: {}", e));
+        }
+    };
 
-    let tar_stdout = tar_child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture tar stdout".to_string())?;
-    let tar_stderr_pipe = tar_child
-        .stderr
-        .take()
-        .ok_or_else(|| "Failed to capture tar stderr".to_string())?;
+    let Some(tar_stdout) = tar_child.stdout.take() else {
+        let _ = tar_child.kill();
+        let _ = tar_child.wait();
+        drop(out_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err("Failed to capture tar stdout".to_string());
+    };
+    let Some(tar_stderr_pipe) = tar_child.stderr.take() else {
+        let _ = tar_child.kill();
+        let _ = tar_child.wait();
+        drop(out_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err("Failed to capture tar stderr".to_string());
+    };
 
     let stderr_handle = thread::spawn(move || {
         let mut captured = String::new();
+        let mut truncated = false;
         let reader = BufReader::new(tar_stderr_pipe);
-        for line_res in reader.lines() {
-            if let Ok(line) = line_res {
-                eprintln!("{}", line);
+        for line in reader.lines().map_while(Result::ok) {
+            eprintln!("{}", line);
+            if captured.len().saturating_add(line.len()).saturating_add(1)
+                <= MAX_CAPTURED_STDERR_BYTES
+            {
                 captured.push_str(&line);
                 captured.push('\n');
+            } else {
+                truncated = true;
             }
         }
-        captured
+        (captured, truncated)
     });
 
     let mut gzip_child = match Command::new("gzip")
@@ -233,27 +289,42 @@ fn create_tar_gz(
             let _ = tar_child.kill();
             let _ = tar_child.wait();
             let _ = stderr_handle.join();
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp_path);
             return Err(format!("Failed to execute gzip: {}", e));
         }
     };
 
-    let gzip_status = gzip_child
-        .wait()
-        .map_err(|e| format!("Failed waiting for gzip: {}", e))?;
-    let tar_status = tar_child
-        .wait()
-        .map_err(|e| format!("Failed waiting for tar: {}", e))?;
-    let tar_stderr = stderr_handle.join().unwrap_or_default();
+    let gzip_status = match gzip_child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = tar_child.kill();
+            let _ = tar_child.wait();
+            let _ = stderr_handle.join();
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed waiting for gzip: {}", e));
+        }
+    };
+    let tar_status = match tar_child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = stderr_handle.join();
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed waiting for tar: {}", e));
+        }
+    };
+    let (tar_stderr, stderr_truncated) = stderr_handle.join().unwrap_or((String::new(), true));
 
     if !gzip_status.success() {
-        let _ = fs::remove_file(dest);
+        let _ = fs::remove_file(&tmp_path);
         return Err(format!("gzip failed with exit code {:?}", gzip_status.code()));
     }
     if !tar_status.success() {
-        if tar_status.code() == Some(1) && is_live_file_change_tar_stderr(&tar_stderr) {
-            if let Err(err) = validate_tar_gz_for_home(dest, Some(home)) {
-                let _ = fs::remove_file(dest);
+        if tar_status.code() == Some(1)
+            && !stderr_truncated
+            && is_live_file_change_tar_stderr(&tar_stderr)
+        {
+            if let Err(err) = validate_tar_gz_for_home(&tmp_path, Some(home)) {
+                let _ = fs::remove_file(&tmp_path);
                 return Err(format!(
                     "tar reported live file changes and archive validation failed: {}",
                     err
@@ -262,10 +333,18 @@ fn create_tar_gz(
             eprintln!(
                 "[WARN] Some live files under ~/.gemini changed during backup (normal while Paragrav is running); archive verified intact."
             );
-            return Ok(());
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("tar failed with exit code {:?}", tar_status.code()));
         }
-        let _ = fs::remove_file(dest);
-        return Err(format!("tar failed with exit code {:?}", tar_status.code()));
+    }
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to finalize archive {}: {}",
+            dest.display(),
+            e
+        ));
     }
     Ok(())
 }
@@ -413,6 +492,13 @@ fn format_human_size(bytes: u64) -> String {
 }
 
 fn dir_size_bytes(path: &Path) -> u64 {
+    dir_size_bytes_depth(path, 0)
+}
+
+fn dir_size_bytes_depth(path: &Path, depth: usize) -> u64 {
+    if depth > MAX_DIR_DEPTH {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(path) else {
         return 0;
     };
@@ -425,7 +511,7 @@ fn dir_size_bytes(path: &Path) -> u64 {
         if meta.is_file() {
             total = total.saturating_add(meta.len());
         } else if meta.is_dir() {
-            total = total.saturating_add(dir_size_bytes(&p));
+            total = total.saturating_add(dir_size_bytes_depth(&p, depth + 1));
         }
     }
     total
@@ -666,7 +752,7 @@ fn read_exact_bytes<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), Strin
 fn skip_exact_bytes<R: Read>(reader: &mut R, mut remaining: u64) -> Result<(), String> {
     let mut scratch = [0u8; 8192];
     while remaining > 0 {
-        let to_read = (remaining as usize).min(scratch.len());
+        let to_read = remaining.min(scratch.len() as u64) as usize;
         match reader.read(&mut scratch[..to_read]) {
             Ok(0) => return Err("Unexpected EOF while skipping tar entry data".to_string()),
             Ok(n) => remaining -= n as u64,
@@ -685,6 +771,9 @@ fn parse_pax_records(data: &[u8], out: &mut PaxOverrides) -> Result<(), String> 
         };
         let len_str = std::str::from_utf8(&data[pos..pos + rel_sp])
             .map_err(|_| "Invalid UTF-8 in PAX record length".to_string())?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid PAX record length: {:?}", len_str));
+        }
         let rec_len: usize = len_str
             .parse()
             .map_err(|_| format!("Invalid PAX record length: {:?}", len_str))?;
@@ -713,12 +802,15 @@ fn parse_pax_records(data: &[u8], out: &mut PaxOverrides) -> Result<(), String> 
             b"size" => {
                 let s = std::str::from_utf8(val)
                     .map_err(|_| "Invalid UTF-8 in PAX size".to_string())?;
+                if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("Invalid PAX size: {:?}", s));
+                }
                 let sz = s
                     .parse::<u64>()
                     .map_err(|_| format!("Invalid PAX size: {:?}", s))?;
                 out.size = Some(sz);
             }
-            b"GNU.sparse.major" | b"GNU.sparse.minor" | b"GNU.sparse.name" | b"GNU.sparse.realsize" => {
+            k if k.starts_with(b"GNU.sparse.") => {
                 return Err("Sparse PAX entries are not permitted in backup archives".to_string());
             }
             _ => {}
@@ -855,7 +947,12 @@ fn validate_tar_stream_with_root<R: Read>(
                         ));
                     }
                 }
-                for k in 1..comps.len() {
+                let parent_limit = if is_legacy_dir {
+                    comps.len()
+                } else {
+                    comps.len().saturating_sub(1)
+                };
+                for k in 1..=parent_limit {
                     seen_parents.insert(comps[..k].to_vec());
                 }
             }
@@ -875,7 +972,7 @@ fn validate_tar_stream_with_root<R: Read>(
                         ));
                     }
                 }
-                for k in 1..comps.len() {
+                for k in 1..=comps.len() {
                     seen_parents.insert(comps[..k].to_vec());
                 }
             }
@@ -970,75 +1067,88 @@ fn validate_tar_gz_for_home(archive: &Path, home: Option<&Path>) -> Result<(), S
         .spawn()
         .map_err(|e| format!("Failed to run gzip for archive validation: {}", e))?;
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture gzip stdout".to_string())?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Failed to capture gzip stdout".to_string());
+    };
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        thread::spawn(move || {
+            let mut retained = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match err_pipe.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let avail = MAX_GZIP_ERR_BYTES.saturating_sub(retained.len());
+                        if avail > 0 {
+                            retained.extend_from_slice(&buf[..n.min(avail)]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            retained
+        })
+    });
+
     let gemini_root = home.map(|h| h.join(".gemini"));
     let validation = validate_tar_stream_with_root(BufReader::new(stdout), gemini_root.as_deref());
     if let Err(err) = validation {
         let _ = child.kill();
         let _ = child.wait();
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
         return Err(err);
     }
 
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|e| format!("Failed waiting for gzip: {}", e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         return Err(format!(
             "Invalid gzip archive (exit {:?}): {}",
-            output.status.code(),
+            status.code(),
             stderr.trim()
         ));
     }
     Ok(())
 }
 
+fn is_valid_pkg_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b':' | b'-'))
+}
+
 fn parse_pkg_names_from_manifest_json(json_str: &str) -> Vec<String> {
-    // Minimal extraction of the `"pkg": [ ... ]` string array without external JSON crates.
-    let Some(idx) = json_str.find("\"pkg\"") else {
+    let Ok(root) = agy_common::json::parse(json_str) else {
         return Vec::new();
     };
-    let rest = &json_str[idx..];
-    let Some(arr_start) = rest.find('[') else {
+    let Some(arr) = root.get("pkg").and_then(|v| v.as_arr()) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let bytes = rest.as_bytes();
-    let mut i = arr_start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b']' {
-            break;
-        }
-        if b == b'"' {
-            i += 1;
-            let mut s = String::new();
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    s.push(bytes[i + 1] as char);
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    s.push(bytes[i] as char);
-                    i += 1;
-                }
-            }
-            if let Some(first_tok) = s.split_whitespace().next() {
-                if !first_tok.starts_with("Listing") {
-                    let pkg_name = first_tok.split('/').next().unwrap_or(first_tok);
-                    if !pkg_name.is_empty() {
-                        out.push(pkg_name.to_string());
-                    }
-                }
-            }
+    for item in arr {
+        let Some(s) = item.as_str() else {
             continue;
+        };
+        if let Some(first_tok) = s.split_whitespace().next() {
+            if !first_tok.starts_with("Listing") {
+                let pkg_name = first_tok.split('/').next().unwrap_or(first_tok);
+                if is_valid_pkg_name(pkg_name) {
+                    out.push(pkg_name.to_string());
+                }
+            }
         }
-        i += 1;
     }
     out
 }
@@ -1080,12 +1190,14 @@ fn cmd_backup(dest_arg: Option<&str>, exclude_secrets: bool) -> i32 {
             return 1;
         }
     }
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                eprintln!("[ERROR] Cannot create destination directory {}: {}", parent.display(), e);
-                return 1;
-            }
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!(
+                "[ERROR] Cannot create destination directory {}: {}",
+                parent.display(),
+                e
+            );
+            return 1;
         }
     }
 
@@ -1104,7 +1216,7 @@ fn cmd_backup(dest_arg: Option<&str>, exclude_secrets: bool) -> i32 {
         .unwrap_or_default();
     let npm_raw = run_capture("npm", &["list", "-g", "--depth=0", "--json"])
         .map(|s| s.trim().to_string())
-        .filter(|s| s.starts_with('{'))
+        .filter(|s| s.starts_with('{') && agy_common::json::parse(s).is_ok())
         .unwrap_or_else(|| "{}".to_string());
 
     let tmp_meta_dir = home.join("backup_meta");
@@ -1120,7 +1232,11 @@ fn cmd_backup(dest_arg: Option<&str>, exclude_secrets: bool) -> i32 {
         json_string_array(&pip_lines),
         npm_raw
     );
-    let _ = fs::write(tmp_meta_dir.join("manifests.json"), manifests_json);
+    if let Err(e) = fs::write(tmp_meta_dir.join("manifests.json"), manifests_json) {
+        let _ = fs::remove_dir_all(&tmp_meta_dir);
+        eprintln!("[ERROR] Failed to write manifests.json: {}", e);
+        return 1;
+    }
 
     let metadata_json = format!(
         "{{\n  \"timestamp\": {},\n  \"home\": {},\n  \"prefix\": {},\n  \"packages_count\": {},\n  \"pip_count\": {},\n  \"exclude_secrets\": {}\n}}\n",
@@ -1131,7 +1247,11 @@ fn cmd_backup(dest_arg: Option<&str>, exclude_secrets: bool) -> i32 {
         pip_lines.len(),
         exclude_secrets
     );
-    let _ = fs::write(tmp_meta_dir.join("metadata.json"), metadata_json);
+    if let Err(e) = fs::write(tmp_meta_dir.join("metadata.json"), metadata_json) {
+        let _ = fs::remove_dir_all(&tmp_meta_dir);
+        eprintln!("[ERROR] Failed to write metadata.json: {}", e);
+        return 1;
+    }
 
     println!("[*] Packaging Agent State (.gemini, brain, skills, configs)...");
     let mut tar_items: Vec<String> = Vec::new();
@@ -1179,8 +1299,7 @@ fn cmd_backup(dest_arg: Option<&str>, exclude_secrets: bool) -> i32 {
 
     let latest = backup_root.join("latest.tar.gz");
     if dest != latest && backup_root.is_dir() {
-        let _ = fs::copy(&dest, &latest);
-        restrict_file(&latest);
+        let _ = copy_file_private_atomic(&dest, &latest);
     }
     let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     println!(
@@ -1516,7 +1635,7 @@ mod tests {
         buf.extend_from_slice(data);
         let rem = data.len() % 512;
         if rem != 0 {
-            buf.extend(std::iter::repeat(0u8).take(512 - rem));
+            buf.extend(std::iter::repeat_n(0u8, 512 - rem));
         }
     }
 
@@ -2100,6 +2219,55 @@ mod tests {
         let payload = format!("6 a=1\n{} b=2\n", usize::MAX);
         let err = parse_pax_records(payload.as_bytes(), &mut pax).unwrap_err();
         assert!(err.contains("Invalid PAX record length bounds"), "got: {}", err);
+
+        // Reject '+' prefixed lengths and sizes
+        assert!(parse_pax_records(b"+7 a=1\n", &mut pax)
+            .unwrap_err()
+            .contains("Invalid PAX record length"));
+        assert!(parse_pax_records(b"11 size=+5\n", &mut pax)
+            .unwrap_err()
+            .contains("Invalid PAX size"));
+
+        // Reject all GNU.sparse.* PAX keys (including sparse 0.0/0.1/1.0 extensions)
+        assert!(parse_pax_records(b"23 GNU.sparse.offset=0\n", &mut pax)
+            .unwrap_err()
+            .contains("Sparse PAX"));
+        assert!(parse_pax_records(b"22 GNU.sparse.map=0,1\n", &mut pax)
+            .unwrap_err()
+            .contains("Sparse PAX"));
+    }
+
+    #[test]
+    fn tar_validator_rejects_directory_then_symlink_collision() {
+        let mut tar = Vec::new();
+        append_tar_entry(&mut tar, "dir/", b'5', "", &[]);
+        append_tar_entry(&mut tar, "dir", b'2', "other", &[]);
+        let err = validate_tar_stream(&finalize_tar(tar)[..]).unwrap_err();
+        assert!(err.contains("collides with existing parent directory"), "got: {}", err);
+    }
+
+    #[test]
+    fn parse_pkg_names_rejects_option_injection_and_handles_json() {
+        let manifest = r#"{
+            "meta": {"pkg": ["ignored"]},
+            "pkg": [
+                "git/stable 2.40",
+                "--option-inject",
+                "-oAcquire::http::Proxy=evil",
+                "bad;pkg",
+                "c++-dev/stable 1.0",
+                "python3.12/stable 3.12"
+            ]
+        }"#;
+        let parsed = parse_pkg_names_from_manifest_json(manifest);
+        assert_eq!(
+            parsed,
+            vec![
+                "git".to_string(),
+                "c++-dev".to_string(),
+                "python3.12".to_string(),
+            ]
+        );
     }
 
     #[test]

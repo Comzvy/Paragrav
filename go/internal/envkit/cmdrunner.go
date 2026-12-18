@@ -64,6 +64,80 @@ func randomHex4() string {
 	return hex.EncodeToString(b[:])
 }
 
+const maxCmdCaptureBytes = 1024 * 1024
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.max > 0 {
+		rem := l.max - l.buf.Len()
+		if rem > 0 {
+			if len(p) > rem {
+				_, _ = l.buf.Write(p[:rem])
+				l.truncated = true
+			} else {
+				_, _ = l.buf.Write(p)
+			}
+		} else {
+			l.truncated = true
+		}
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func (l *limitedBuffer) String() string {
+	s := l.buf.String()
+	if l.truncated {
+		return s + "\n...[truncated]"
+	}
+	return s
+}
+
+func mergeEnviron(base []string, extra map[string]string) []string {
+	type entry struct {
+		key string
+		val string
+	}
+	normKey := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	order := make([]string, 0, len(base)+len(extra))
+	vals := make(map[string]entry, len(base)+len(extra))
+	for _, kv := range base {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		k, v := kv[:eq], kv[eq+1:]
+		nk := normKey(k)
+		if _, exists := vals[nk]; !exists {
+			order = append(order, nk)
+		}
+		vals[nk] = entry{key: k, val: v}
+	}
+	for k, v := range extra {
+		nk := normKey(k)
+		if _, exists := vals[nk]; !exists {
+			order = append(order, nk)
+		}
+		vals[nk] = entry{key: k, val: v}
+	}
+	out := make([]string, 0, len(order))
+	for _, nk := range order {
+		e := vals[nk]
+		out = append(out, e.key+"="+e.val)
+	}
+	return out
+}
+
 // RunShellCommand executes a shell command with timeout, captures output, and records it to commands.jsonl.
 func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec int, source string, verbose *bool, stdout io.Writer) CommandRecord {
 	if stdout == nil {
@@ -111,16 +185,14 @@ func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec 
 		c.Dir = cwd
 	}
 	if len(extraEnv) > 0 {
-		env := os.Environ()
-		for k, v := range extraEnv {
-			env = append(env, k+"="+v)
-		}
-		c.Env = env
+		c.Env = mergeEnviron(os.Environ(), extraEnv)
 	}
+	c.WaitDelay = 2 * time.Second
 
-	var outBuf, errBuf bytes.Buffer
-	c.Stdout = &outBuf
-	c.Stderr = &errBuf
+	outBuf := &limitedBuffer{max: maxCmdCaptureBytes}
+	errBuf := &limitedBuffer{max: maxCmdCaptureBytes}
+	c.Stdout = outBuf
+	c.Stderr = errBuf
 
 	err := c.Run()
 	exitCode := 0
@@ -210,7 +282,7 @@ func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec 
 	return rec
 }
 
-// ListRecentCommands loads the last `limit` records from commands.jsonl.
+// ListRecentCommands loads the last `limit` records from commands.jsonl using bounded O(limit) memory.
 func ListRecentCommands(limit int) []CommandRecord {
 	if limit <= 0 {
 		limit = 20
@@ -221,7 +293,8 @@ func ListRecentCommands(limit int) []CommandRecord {
 	}
 	defer f.Close()
 
-	var all []CommandRecord
+	ring := make([]CommandRecord, limit)
+	count := 0
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -231,11 +304,21 @@ func ListRecentCommands(limit int) []CommandRecord {
 		}
 		var rec CommandRecord
 		if err := json.Unmarshal([]byte(line), &rec); err == nil {
-			all = append(all, rec)
+			ring[count%limit] = rec
+			count++
 		}
 	}
-	if len(all) > limit {
-		return all[len(all)-limit:]
+	if count == 0 {
+		return nil
 	}
-	return all
+	if count <= limit {
+		out := make([]CommandRecord, count)
+		copy(out, ring[:count])
+		return out
+	}
+	start := count % limit
+	out := make([]CommandRecord, 0, limit)
+	out = append(out, ring[start:]...)
+	out = append(out, ring[:start]...)
+	return out
 }

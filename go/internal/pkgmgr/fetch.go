@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -66,7 +67,31 @@ func ParseReleaseSHA256File(path, relPath string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	return ParseReleaseSHA256(f, relPath), nil
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	inSHA := false
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if strings.HasPrefix(line, "SHA256:") && strings.TrimSpace(line[len("SHA256:"):]) == "" {
+			inSHA = true
+			continue
+		}
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			inSHA = false
+			continue
+		}
+		if !inSHA {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[2] == relPath && hex64Re.MatchString(fields[0]) {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 // parseResolvConfNameservers extracts unique valid IP nameservers from the first readable resolv.conf path.
@@ -109,8 +134,11 @@ func parseResolvConfNameservers(paths ...string) []string {
 }
 
 // buildFallbackResolver returns a pure-Go DNS resolver backed by $PREFIX/etc/resolv.conf
-// when /etc/resolv.conf is absent (Android), or nil when the host already has /etc/resolv.conf.
+// when /etc/resolv.conf is absent (Android), or nil when the host already has /etc/resolv.conf (or Windows).
 func buildFallbackResolver(prefix string, connectTimeout time.Duration) *net.Resolver {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
 		return nil
 	}
@@ -191,18 +219,22 @@ func downloadToFile(client *http.Client, url, partPath string, retries int) (str
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
 		}
-		req, err := http.NewRequest(http.MethodGet, url, nil)
+		reqCtx, reqCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 		if err != nil {
+			reqCancel()
 			return "", err
 		}
 		req.Header.Set("User-Agent", "agy-pkg/"+PkgVersion)
 		resp, err := client.Do(req)
 		if err != nil {
+			reqCancel()
 			lastErr = err
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
+			reqCancel()
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
 				break
@@ -213,12 +245,14 @@ func downloadToFile(client *http.Client, url, partPath string, retries int) (str
 		outF, err := os.Create(partPath)
 		if err != nil {
 			resp.Body.Close()
+			reqCancel()
 			return "", err
 		}
 		h := sha256.New()
 		_, copyErr := io.Copy(io.MultiWriter(outF, h), resp.Body)
 		closeErr := outF.Close()
 		resp.Body.Close()
+		reqCancel()
 		if copyErr != nil {
 			os.Remove(partPath)
 			lastErr = copyErr
@@ -264,6 +298,7 @@ func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int
 	fmt.Fprintf(stdout, "Get:%d %s%s\n", getIdx, url, szStr)
 
 	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 20*time.Second)
+	defer client.CloseIdleConnections()
 	partPath := outPath + ".part"
 	have, err := downloadToFile(client, url, partPath, 3)
 	if err != nil {

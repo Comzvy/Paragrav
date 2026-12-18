@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ type ContextOverflowInfo struct {
 	NPromptTokens int
 }
 
-// IsLoopbackBaseURL reports whether rawURL targets a local loopback host (127.0.0.1, localhost, ::1).
+// IsLoopbackBaseURL reports whether rawURL targets a local loopback HTTP(S) host (127.0.0.0/8, localhost, ::1).
 func IsLoopbackBaseURL(rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -76,11 +77,22 @@ func IsLoopbackBaseURL(rawURL string) bool {
 	if err != nil || u == nil {
 		return false
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
 	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") && len(h) >= 2 {
 		h = h[1 : len(h)-1]
 	}
-	return h == "127.0.0.1" || h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "::1"
+	h = strings.TrimRight(h, ".")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.IsLoopback()
+	}
+	return false
 }
 
 // IsManagedLocalProfile reports whether spec is the Paragrav-managed Local AI profile
@@ -223,6 +235,19 @@ func ResolveConfiguredLocalContextTokens(spec *ProfileSpec, modelID string) int 
 	return defaultLocalContextTokens
 }
 
+var defaultLocalPropsClient = &http.Client{
+	Timeout: propsProbeTimeout,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		if !IsLoopbackBaseURL(req.URL.String()) {
+			return fmt.Errorf("refusing non-loopback redirect for local props probe")
+		}
+		return nil
+	},
+}
+
 // QueryLiveLocalContextTokens probes llama-server's GET /props endpoint on loopback
 // to discover the active server's real n_ctx, falling back to fallbackCtx.
 func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseURL string, fallbackCtx int) int {
@@ -236,7 +261,14 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 	if err != nil || u == nil || u.Host == "" {
 		return fallbackCtx
 	}
-	propsURL := fmt.Sprintf("%s://%s/props", u.Scheme, u.Host)
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return fallbackCtx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	propsURL := fmt.Sprintf("%s://%s/props", scheme, u.Host)
 	probeCtx, cancel := context.WithTimeout(ctx, propsProbeTimeout)
 	defer cancel()
 
@@ -248,13 +280,16 @@ func QueryLiveLocalContextTokens(ctx context.Context, client *http.Client, baseU
 
 	httpClient := client
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: propsProbeTimeout}
+		httpClient = defaultLocalPropsClient
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fallbackCtx
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fallbackCtx
 	}
@@ -505,7 +540,7 @@ func SanitizeOpenAIMessages(req map[string]any) {
 				continue
 			}
 			delete(pendingSet, tcID)
-			if asString(msg["content"]) == "" {
+			if isEmptyToolContent(msg["content"]) {
 				msg["content"] = "(no output)"
 			}
 			sanitized = append(sanitized, msg)
@@ -577,6 +612,20 @@ func SanitizeOpenAIMessages(req map[string]any) {
 	}
 
 	req["messages"] = sanitized
+}
+
+func isEmptyToolContent(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch c := v.(type) {
+	case string:
+		return c == ""
+	case []any:
+		return len(c) == 0
+	default:
+		return false
+	}
 }
 
 // CompactOpenAIRequestForLocal compacts an OpenAI chat request for small-context
@@ -1318,7 +1367,9 @@ func truncateSystemMessages(messages []any, maxTotalChars int) {
 		}
 		switch c := msg["content"].(type) {
 		case string:
-			if len(c) > remaining {
+			if remaining <= 0 {
+				msg["content"] = ""
+			} else if len(c) > remaining {
 				msg["content"] = truncateWithMarker(c, remaining)
 				remaining = 0
 			} else {
@@ -1328,7 +1379,9 @@ func truncateSystemMessages(messages []any, maxTotalChars int) {
 			for _, rawP := range c {
 				if p, ok := rawP.(map[string]any); ok {
 					if s, ok := p["text"].(string); ok {
-						if len(s) > remaining {
+						if remaining <= 0 {
+							p["text"] = ""
+						} else if len(s) > remaining {
 							p["text"] = truncateWithMarker(s, remaining)
 							remaining = 0
 						} else {
@@ -1388,7 +1441,9 @@ func truncateSingleMessageContent(msg map[string]any, maxChars int, preserveUser
 		for _, rawP := range c {
 			if part, ok := rawP.(map[string]any); ok {
 				if s, ok := part["text"].(string); ok {
-					if len(s) > remaining {
+					if remaining <= 0 {
+						part["text"] = ""
+					} else if len(s) > remaining {
 						part["text"] = truncateWithMarker(s, remaining)
 						remaining = 0
 					} else {

@@ -46,9 +46,8 @@ impl Sha256 {
     #[inline]
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            let j = i * 4;
-            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        for (slot, chunk) in w[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -60,14 +59,14 @@ impl Sha256 {
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
+        for (&k_i, &w_i) in K.iter().zip(w.iter()) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
             let temp1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(k_i)
+                .wrapping_add(w_i);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -110,13 +109,11 @@ impl Sha256 {
             }
         }
         // Fast path: compress full 64-byte blocks directly from the input slice.
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
-            let block: &[u8; 64] = chunk.try_into().unwrap();
+        let (blocks, rem) = data.as_chunks::<64>();
+        for block in blocks {
             Self::compress(&mut self.state, block);
             self.bitlen = self.bitlen.wrapping_add(512);
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             self.buffer[..rem.len()].copy_from_slice(rem);
             self.buflen = rem.len();
@@ -151,7 +148,7 @@ impl Sha256 {
 
 /// Encodes raw bytes into lowercase ASCII hex without `fmt::Write` overhead.
 pub fn encode_hex_lower(bytes: &[u8]) -> String {
-    let mut out = Vec::with_capacity(bytes.len() * 2);
+    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
     for &b in bytes {
         out.push(HEX_LOWER[(b >> 4) as usize]);
         out.push(HEX_LOWER[(b & 0x0f) as usize]);

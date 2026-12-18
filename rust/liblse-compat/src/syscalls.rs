@@ -16,6 +16,7 @@ extern "C" {
 
 pub fn raw_write(fd: i32, buf: *const u8, len: usize) -> isize {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_write` (64) syscall; caller supplies a readable `buf[..len]`.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -30,6 +31,7 @@ pub fn raw_write(fd: i32, buf: *const u8, len: usize) -> isize {
 
 pub fn raw_openat(dirfd: i32, path: *const u8, flags: i32) -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_openat` (56) syscall; caller supplies a NUL-terminated path.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -45,6 +47,7 @@ pub fn raw_openat(dirfd: i32, path: *const u8, flags: i32) -> i32 {
 
 pub fn raw_read(fd: i32, buf: *mut u8, len: usize) -> isize {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_read` (63) syscall; caller supplies a writable `buf[..len]`.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -59,6 +62,7 @@ pub fn raw_read(fd: i32, buf: *mut u8, len: usize) -> isize {
 
 pub fn raw_close(fd: i32) -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_close` (57) syscall.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -71,6 +75,7 @@ pub fn raw_close(fd: i32) -> i32 {
 
 pub fn raw_getpid() -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_getpid` (172) syscall.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -83,6 +88,7 @@ pub fn raw_getpid() -> i32 {
 
 pub fn raw_gettid() -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_gettid` (178) syscall.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -95,6 +101,7 @@ pub fn raw_gettid() -> i32 {
 
 pub fn raw_tgkill(tgid: i32, tid: i32, sig: i32) -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_tgkill` (131) syscall.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -113,6 +120,7 @@ pub fn raw_rt_sigaction(
     oact: *mut KernelSigaction,
 ) -> i32 {
     let ret: isize;
+    // SAFETY: Direct Linux AArch64 `__NR_rt_sigaction` (134) syscall with kernel_sigset_t size = 8.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -160,22 +168,52 @@ pub fn read_at_hwcap() -> u64 {
         return hwcap;
     }
     // AT_FDCWD = -100, O_RDONLY = 0
-    let fd = raw_openat(-100, b"/proc/self/auxv\0".as_ptr(), 0);
+    let fd = raw_openat(-100, c"/proc/self/auxv".as_ptr().cast::<u8>(), 0);
     if fd < 0 {
         return 0;
     }
-    let mut buf = [0u64; 64];
-    let buf_bytes = core::mem::size_of_val(&buf);
+    let mut buf = [0u8; 512];
+    let mut carry: usize = 0;
     loop {
-        let n = raw_read(fd, buf.as_mut_ptr() as *mut u8, buf_bytes);
+        let n = raw_read(
+            fd,
+            // SAFETY: `carry < 16 <= buf.len()`, so `buf.as_mut_ptr().add(carry)` is in-bounds
+            // for `buf.len() - carry` bytes.
+            unsafe { buf.as_mut_ptr().add(carry) },
+            buf.len() - carry,
+        );
+        if n == -4 {
+            // EINTR: retry interrupted read
+            continue;
+        }
         if n <= 0 {
             break;
         }
-        let pairs = (n as usize) / (2 * core::mem::size_of::<u64>());
+        let total = carry + (n as usize);
+        let pairs = total / 16;
         let mut i = 0usize;
         while i < pairs {
-            let key = buf[2 * i];
-            let val = buf[2 * i + 1];
+            let base = i * 16;
+            let key = u64::from_ne_bytes([
+                buf[base],
+                buf[base + 1],
+                buf[base + 2],
+                buf[base + 3],
+                buf[base + 4],
+                buf[base + 5],
+                buf[base + 6],
+                buf[base + 7],
+            ]);
+            let val = u64::from_ne_bytes([
+                buf[base + 8],
+                buf[base + 9],
+                buf[base + 10],
+                buf[base + 11],
+                buf[base + 12],
+                buf[base + 13],
+                buf[base + 14],
+                buf[base + 15],
+            ]);
             if key == 0 {
                 let _ = raw_close(fd);
                 return hwcap;
@@ -186,6 +224,15 @@ pub fn read_at_hwcap() -> u64 {
                 return hwcap;
             }
             i += 1;
+        }
+        let consumed = pairs * 16;
+        carry = total - consumed;
+        if carry > 0 {
+            let mut j = 0usize;
+            while j < carry {
+                buf[j] = buf[consumed + j];
+                j += 1;
+            }
         }
     }
     let _ = raw_close(fd);

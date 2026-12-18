@@ -2,25 +2,39 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use agy_common::json;
 
 use crate::manifest::file_hasher::hash_file;
 
 fn resolve_manifest_rel_path(target_dir: &Path, rel_path: &str) -> Result<PathBuf, String> {
-    if rel_path.is_empty() || rel_path.starts_with('/') || rel_path.starts_with('\\') {
+    if rel_path.is_empty()
+        || rel_path.contains('\0')
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+    {
         return Err(format!("Unsafe manifest path: {}", rel_path));
     }
     let mut full = target_dir.to_path_buf();
+    let mut pushed = false;
     for seg in rel_path.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." || seg.contains('\\') {
+        if seg == ".." || seg.contains('\\') || seg.contains(':') {
             return Err(format!("Unsafe manifest path: {}", rel_path));
         }
+        let mut comps = Path::new(seg).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => {}
+            _ => return Err(format!("Unsafe manifest path: {}", rel_path)),
+        }
         full.push(seg);
+        pushed = true;
+    }
+    if !pushed {
+        return Err(format!("Unsafe manifest path: {}", rel_path));
     }
     Ok(full)
 }
@@ -56,16 +70,23 @@ pub fn verify_manifest_detailed(manifest_path: &Path, target_dir: &Path) -> io::
         ));
     }
 
-    let expected_files = match data.get("files") {
-        None => return Ok(Vec::new()),
-        Some(v) => v.as_obj().ok_or_else(|| {
+    let expected_files = data
+        .get("files")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Manifest missing required 'files' field",
+            )
+        })?
+        .as_obj()
+        .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Manifest 'files' field must be a JSON object",
             )
-        })?,
-    };
+        })?;
 
+    let canon_target = fs::canonicalize(target_dir)?;
     let mut errors = Vec::new();
     for (rel_path, expected_val) in expected_files {
         let expected_hash = match expected_val.as_str() {
@@ -85,6 +106,13 @@ pub fn verify_manifest_detailed(manifest_path: &Path, target_dir: &Path) -> io::
         if !full_path.is_file() {
             errors.push(format!("Missing file: {}", rel_path));
             continue;
+        }
+        match fs::canonicalize(&full_path) {
+            Ok(canon_full) if canon_full.starts_with(&canon_target) => {}
+            _ => {
+                errors.push(format!("Path escapes target directory: {}", rel_path));
+                continue;
+            }
         }
         let actual_hash = hash_file(&full_path)?;
         if actual_hash != expected_hash.to_ascii_lowercase() {
@@ -157,6 +185,20 @@ mod tests {
         assert_eq!(errs2.len(), 2);
         assert!(errs2.iter().any(|e| e.contains("Missing file: sub/test2.bin")));
         assert!(errs2.iter().any(|e| e.contains("Corrupted file: test1.txt")));
+
+        // 4. Missing 'files' field in manifest must error (not vacuously pass!)
+        let empty_manifest = dir.join("empty_manifest.json");
+        fs::write(&empty_manifest, "{}").unwrap();
+        assert!(verify_manifest_detailed(&empty_manifest, &dir).is_err());
+
+        // 5. Unsafe paths (dot-only, drive prefix, traversal, NUL) rejected
+        for bad in ["", ".", "./", "../escape", "C:/Windows/win.ini", "a/b\0c"] {
+            assert!(
+                resolve_manifest_rel_path(&dir, bad).is_err(),
+                "expected reject for {:?}",
+                bad
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

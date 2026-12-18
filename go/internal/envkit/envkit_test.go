@@ -193,3 +193,41 @@ func TestGatewayBridgeAndClipboard(t *testing.T) {
 		t.Fatalf("ResolveGatewayURL() dev = %q, want http://127.0.0.1:45261/gateway", got)
 	}
 }
+
+func TestResolveSubpathRejectsTraversal(t *testing.T) {
+	if _, err := ResolveSubpath("runtime", "../../etc/passwd", "", "com.paragrav"); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+	if _, err := ResolveSubpath("runtime", "bin/\x00evil", "", "com.paragrav"); err == nil {
+		t.Fatal("expected NUL byte in path to be rejected")
+	}
+	got, err := ResolveSubpath("runtime", "bin/../lib/x.so", "", "com.paragrav")
+	if err != nil || got != "/data/user/0/com.paragrav/files/runtime/lib/x.so" {
+		t.Fatalf("expected valid internal relative path, got %q (%v)", got, err)
+	}
+}
+
+func TestTruncateRunesAndRecentCommandsRing(t *testing.T) {
+	// Multibyte UTF-8 must not split a rune
+	s := strings.Repeat("日", 20)
+	tr := truncateRunes(s, 10)
+	if len([]rune(tr)) != 10 || !strings.HasSuffix(tr, "...") {
+		t.Fatalf("unexpected rune truncation: %q", tr)
+	}
+
+	tmpHome := t.TempDir()
+	logsDir := filepath.Join(tmpHome, "logs")
+	_ = os.MkdirAll(logsDir, 0o755)
+	var lines []string
+	for i := 1; i <= 7; i++ {
+		b, _ := json.Marshal(CommandRecord{ID: string(rune('a' + i - 1)), Cmd: "echo"})
+		lines = append(lines, string(b))
+	}
+	_ = os.WriteFile(filepath.Join(logsDir, "commands.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	t.Setenv("HOME", tmpHome)
+
+	recent := ListRecentCommands(3)
+	if len(recent) != 3 || recent[0].ID != "e" || recent[1].ID != "f" || recent[2].ID != "g" {
+		t.Fatalf("unexpected ring buffer result: %+v", recent)
+	}
+}

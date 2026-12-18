@@ -33,10 +33,12 @@ Usage:
 			case "--no-bypass", "--nobypass", "--skip-gates", "--no-gates":
 				opts.NoBypass = true
 			case "--core-dir":
-				if i+1 < len(rest) {
-					i++
-					opts.CoreDir = rest[i]
+				if i+1 >= len(rest) {
+					fmt.Fprintln(stderr, "[ERROR] --core-dir requires a directory argument")
+					return 1
 				}
+				i++
+				opts.CoreDir = rest[i]
 			default:
 				if !strings.HasPrefix(a, "-") && opts.DestRuntimeDir == "" {
 					opts.DestRuntimeDir = a
@@ -56,7 +58,7 @@ Usage:
 		}
 		if len(rest) >= 2 {
 			p, err := strconv.Atoi(rest[1])
-			if err != nil {
+			if err != nil || p < 1 || p > 65535 {
 				fmt.Fprintf(stderr, "[ERROR] invalid port: %s\n", rest[1])
 				return 1
 			}
@@ -84,14 +86,20 @@ Usage:
 		timeout := 20
 		pidArg := ""
 		if len(rest) >= 1 {
-			if p, err := strconv.Atoi(rest[0]); err == nil {
-				port = p
+			p, err := strconv.Atoi(rest[0])
+			if err != nil || p < 1 || p > 65535 {
+				fmt.Fprintf(stderr, "[ERROR] invalid port: %s\n", rest[0])
+				return 1
 			}
+			port = p
 		}
 		if len(rest) >= 2 {
-			if t, err := strconv.Atoi(rest[1]); err == nil {
-				timeout = t
+			t, err := strconv.Atoi(rest[1])
+			if err != nil || t <= 0 {
+				fmt.Fprintf(stderr, "[ERROR] invalid timeout: %s\n", rest[1])
+				return 1
 			}
+			timeout = t
 		}
 		if len(rest) >= 3 {
 			pidArg = rest[2]
@@ -108,9 +116,12 @@ Usage:
 			rt = rest[0]
 		}
 		if len(rest) >= 2 {
-			if p, err := strconv.Atoi(rest[1]); err == nil {
-				port = p
+			p, err := strconv.Atoi(rest[1])
+			if err != nil || p < 1 || p > 65535 {
+				fmt.Fprintf(stderr, "[ERROR] invalid port: %s\n", rest[1])
+				return 1
 			}
+			port = p
 		}
 		if err := RunE2E(rt, port, "", stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "[ERROR] %v\n", err)

@@ -14,10 +14,10 @@ pub fn validate_executable_type(file_path: &Path) -> io::Result<&'static str> {
     let mut data = [0u8; 18];
     let n = read_prefix(file_path, &mut data)?;
 
-    if n < 18 || &data[0..4] != b"\x7fELF" {
+    if n < 18 || &data[0..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Invalid ELF file",
+            "Invalid 64-bit little-endian ELF file",
         ));
     }
 
@@ -55,7 +55,7 @@ mod tests {
         buf[5] = 1;
         buf[16..18].copy_from_slice(&e_type.to_le_bytes());
         buf[18..20].copy_from_slice(&183u16.to_le_bytes());
-        fs::write(&p, &buf).unwrap();
+        fs::write(&p, buf).unwrap();
         p
     }
 

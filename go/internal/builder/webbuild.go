@@ -3,12 +3,14 @@ package builder
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"agy/internal/builder/webpatch"
 )
@@ -194,9 +196,23 @@ func BuildWebBundles(opts WebBuildOptions) (*WebBuildResult, error) {
 
 	res := &WebBuildResult{}
 	for _, b := range bundles {
+		if strings.ContainsRune(b.Output, 0) || strings.Contains(b.Output, "\\") {
+			return nil, fmt.Errorf("invalid bundle output path %q", b.Output)
+		}
+		dest := filepath.Join(genDir, filepath.FromSlash(b.Output))
+		if !isInsideDir(genDir, dest) {
+			return nil, fmt.Errorf("bundle output %q escapes generated dir", b.Output)
+		}
+
 		var buf bytes.Buffer
 		for _, srcRel := range b.Sources {
+			if strings.ContainsRune(srcRel, 0) || strings.Contains(srcRel, "\\") {
+				return nil, fmt.Errorf("invalid source path %q", srcRel)
+			}
 			srcPath := filepath.Join(webDir, filepath.FromSlash(srcRel))
+			if !isInsideDir(webDir, srcPath) {
+				return nil, fmt.Errorf("source path %q escapes web dir", srcRel)
+			}
 			raw, rErr := os.ReadFile(srcPath)
 			if rErr != nil {
 				return nil, fmt.Errorf("missing source: %s (%w)", srcRel, rErr)
@@ -206,7 +222,6 @@ func BuildWebBundles(opts WebBuildOptions) (*WebBuildResult, error) {
 			res.FragmentCount++
 		}
 
-		dest := filepath.Join(genDir, filepath.FromSlash(b.Output))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return nil, err
 		}
@@ -259,17 +274,23 @@ func BuildWebBundles(opts WebBuildOptions) (*WebBuildResult, error) {
 		fmt.Println("node --check:")
 		for _, b := range res.Bundles {
 			dest := filepath.Join(genDir, filepath.FromSlash(b.Output))
-			cmd := exec.Command(nodeBin, "--check", dest)
+			chkCtx, chkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			cmd := exec.CommandContext(chkCtx, nodeBin, "--check", dest)
 			cmd.Stderr = os.Stderr
-			if err := cmd.Run(); err != nil {
+			err := cmd.Run()
+			chkCancel()
+			if err != nil {
 				return nil, fmt.Errorf("node --check failed: %s (%w)", b.Output, err)
 			}
 			fmt.Printf("  ok   %s\n", b.Output)
 		}
 		if res.MainJSPath != "" {
-			cmd := exec.Command(nodeBin, "--check", res.MainJSPath)
+			chkCtx, chkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			cmd := exec.CommandContext(chkCtx, nodeBin, "--check", res.MainJSPath)
 			cmd.Stderr = os.Stderr
-			if err := cmd.Run(); err != nil {
+			err := cmd.Run()
+			chkCancel()
+			if err != nil {
 				return nil, fmt.Errorf("node --check failed: generated/main.js (%w)", err)
 			}
 		}

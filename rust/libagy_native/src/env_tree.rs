@@ -3,32 +3,60 @@ use agy_common::prefix::is_android_prefix_at;
 use agy_common::prefix::{
     read_text_file_bounded, rewrite_android_prefixes, rewrite_env_shebang,
 };
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_WALK_DEPTH: usize = 64;
+const TMP_FILE_PREFIX: &str = ".agyfix.";
+const TMP_LINK_PREFIX: &str = ".agy-link.";
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn is_temp_entry(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.starts_with(TMP_FILE_PREFIX) || name.starts_with(TMP_LINK_PREFIX))
+}
+
+fn next_temp_path(target: &Path, prefix: &str) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!("{}{}.{}", prefix, process::id(), seq))
+}
 
 #[cfg(unix)]
 fn rewrite_symlink(p: &Path, target_prefix: &str, count: &mut i32) {
     if let Ok(link_target) = fs::read_link(p) {
-        let tstr = link_target.to_string_lossy();
-        if let Some(plen) = is_android_prefix_at(tstr.as_bytes()) {
-            let suffix = &tstr[plen..];
-            if suffix.is_empty() || suffix.starts_with('/') {
-                let new_target = format!("{}{}", target_prefix, suffix);
-                if new_target != tstr.as_ref() {
-                    let tmp = p.with_file_name(format!(
-                        "{}.agy-link-{}",
-                        p.file_name().and_then(|n| n.to_str()).unwrap_or("lnk"),
-                        process::id()
-                    ));
-                    if symlink(&new_target, &tmp).is_ok() {
-                        if fs::rename(&tmp, p).is_ok() {
-                            *count += 1;
-                        } else {
-                            let _ = fs::remove_file(&tmp);
+        let raw = link_target.as_os_str().as_bytes();
+        if let Some(plen) = is_android_prefix_at(raw) {
+            let suffix = &raw[plen..];
+            if suffix.is_empty() || suffix.starts_with(b"/") {
+                let mut new_bytes = Vec::with_capacity(target_prefix.len() + suffix.len());
+                new_bytes.extend_from_slice(target_prefix.as_bytes());
+                new_bytes.extend_from_slice(suffix);
+                if new_bytes.as_slice() != raw {
+                    let new_target = OsStr::from_bytes(&new_bytes);
+                    for _ in 0..8 {
+                        let tmp = next_temp_path(p, TMP_LINK_PREFIX);
+                        match symlink(new_target, &tmp) {
+                            Ok(()) => {
+                                if fs::rename(&tmp, p).is_ok() {
+                                    *count = count.saturating_add(1);
+                                } else {
+                                    let _ = fs::remove_file(&tmp);
+                                }
+                                return;
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(_) => return,
                         }
                     }
                 }
@@ -40,6 +68,37 @@ fn rewrite_symlink(p: &Path, target_prefix: &str, count: &mut i32) {
 #[cfg(not(unix))]
 fn rewrite_symlink(_p: &Path, _target_prefix: &str, _count: &mut i32) {}
 
+fn atomic_replace_file(p: &Path, meta: &fs::Metadata, buf: &[u8]) -> bool {
+    for _ in 0..8 {
+        let tmp = next_temp_path(p, TMP_FILE_PREFIX);
+        let file = match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        };
+        let write_ok = (|| -> std::io::Result<()> {
+            let mut out = file;
+            out.write_all(buf)?;
+            #[cfg(unix)]
+            {
+                let mode = meta.permissions().mode() & 0o7777;
+                let _ = out.set_permissions(fs::Permissions::from_mode(mode));
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+            // Explicitly drop/close `out` before renaming onto `p`.
+            drop(out);
+            Ok(())
+        })();
+        if write_ok.is_ok() && fs::rename(&tmp, p).is_ok() {
+            return true;
+        }
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    false
+}
+
 pub fn prepare_env_tree(root: &Path, target_prefix: &str) -> i32 {
     let mut fixed_count = 0i32;
     let script_roots = ["bin", "etc", "lib", "libexec", "share", "include", "var"];
@@ -50,20 +109,35 @@ pub fn prepare_env_tree(root: &Path, target_prefix: &str) -> i32 {
         in_script_dir: bool,
         target_prefix: &str,
         target_bytes: &[u8],
+        depth: usize,
         count: &mut i32,
     ) {
+        if depth >= MAX_WALK_DEPTH {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let p = entry.path();
+        // Snapshot directory entries before modifying files inside `dir`.
+        let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        for p in paths {
+            if is_temp_entry(&p) {
+                continue;
+            }
             let Ok(meta) = fs::symlink_metadata(&p) else {
                 continue;
             };
             if meta.file_type().is_symlink() {
                 rewrite_symlink(&p, target_prefix, count);
             } else if meta.is_dir() {
-                walk(&p, in_script_dir, target_prefix, target_bytes, count);
+                walk(
+                    &p,
+                    in_script_dir,
+                    target_prefix,
+                    target_bytes,
+                    depth + 1,
+                    count,
+                );
             } else if in_script_dir && meta.is_file() {
                 let Some(mut buf) = read_text_file_bounded(&p, meta.len()) else {
                     continue;
@@ -77,38 +151,21 @@ pub fn prepare_env_tree(root: &Path, target_prefix: &str) -> i32 {
                     buf = next;
                     changed = true;
                 }
-                if changed {
-                    let tmp = p.with_file_name(format!(
-                        "{}.agyfix.{}",
-                        p.file_name().and_then(|n| n.to_str()).unwrap_or("tmp"),
-                        process::id()
-                    ));
-                    if let Ok(mut out) = File::create(&tmp) {
-                        if out.write_all(&buf).is_ok() {
-                            #[cfg(unix)]
-                            {
-                                let mode = meta.permissions().mode();
-                                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-                            }
-                            if fs::rename(&tmp, &p).is_ok() {
-                                *count += 1;
-                            } else {
-                                let _ = fs::remove_file(&tmp);
-                            }
-                        } else {
-                            let _ = fs::remove_file(&tmp);
-                        }
-                    }
+                if changed && atomic_replace_file(&p, &meta, &buf) {
+                    *count = count.saturating_add(1);
                 }
             }
         }
     }
 
     let Ok(top_entries) = fs::read_dir(root) else {
-        return 0;
+        return -1;
     };
-    for entry in top_entries.flatten() {
-        let p = entry.path();
+    let top_paths: Vec<PathBuf> = top_entries.flatten().map(|e| e.path()).collect();
+    for p in top_paths {
+        if is_temp_entry(&p) {
+            continue;
+        }
         let Ok(meta) = fs::symlink_metadata(&p) else {
             continue;
         };
@@ -118,9 +175,15 @@ pub fn prepare_env_tree(root: &Path, target_prefix: &str) -> i32 {
             let is_script = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| script_roots.contains(&n))
-                .unwrap_or(false);
-            walk(&p, is_script, target_prefix, target_bytes, &mut fixed_count);
+                .is_some_and(|n| script_roots.contains(&n));
+            walk(
+                &p,
+                is_script,
+                target_prefix,
+                target_bytes,
+                1,
+                &mut fixed_count,
+            );
         }
     }
     fixed_count
@@ -131,6 +194,7 @@ mod tests {
     use super::*;
     use agy_common::prefix::{read_text_from_reader, BINARY_PROBE_BYTES, MAX_TEXT_FILE_BYTES};
     use std::cell::Cell;
+    use std::fs::File;
     use std::io::{self, Read};
     use std::rc::Rc;
 
@@ -241,6 +305,20 @@ mod tests {
                 &rewrite_env_shebang(b"#!/usr/bin/env bash\n", target).unwrap()
             ),
             "#!/data/user/0/com.paragrav/files/usr/bin/bash\n"
+        );
+    }
+
+    #[test]
+    fn prepare_env_tree_returns_negative_on_missing_root() {
+        let missing = std::env::temp_dir().join(format!(
+            "agy_env_tree_missing_{}_{}",
+            process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&missing);
+        assert_eq!(
+            prepare_env_tree(&missing, "/data/user/0/com.paragrav/files/usr"),
+            -1
         );
     }
 }

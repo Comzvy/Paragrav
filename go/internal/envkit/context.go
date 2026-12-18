@@ -122,8 +122,12 @@ func LoadPaths(customSpecPath, appID string) (map[string]string, error) {
 	return resolved, nil
 }
 
-// ResolveSubpath resolves a relative path inside a named path key (stripping leading '/').
+// ResolveSubpath resolves a relative path inside a named path key (stripping leading '/')
+// and rejects path-traversal components that escape the base directory.
 func ResolveSubpath(key, relPath, customSpecPath, appID string) (string, error) {
+	if strings.ContainsRune(relPath, 0) {
+		return "", fmt.Errorf("invalid NUL byte in relative path")
+	}
 	paths, err := LoadPaths(customSpecPath, appID)
 	if err != nil {
 		return "", err
@@ -132,11 +136,22 @@ func ResolveSubpath(key, relPath, customSpecPath, appID string) (string, error) 
 	if !ok {
 		return "", fmt.Errorf("unknown path key: %q", key)
 	}
-	rel := strings.TrimLeft(relPath, "/")
+	rel := strings.TrimLeft(filepath.ToSlash(relPath), "/")
 	if strings.HasPrefix(base, "/") {
-		return path.Join(base, rel), nil
+		cleanBase := path.Clean(base)
+		joined := path.Join(cleanBase, rel)
+		if cleanBase != "/" && joined != cleanBase && !strings.HasPrefix(joined, cleanBase+"/") {
+			return "", fmt.Errorf("relative path %q escapes %q base %q", relPath, key, cleanBase)
+		}
+		return joined, nil
 	}
-	return filepath.Join(base, filepath.FromSlash(rel)), nil
+	cleanBase := filepath.Clean(base)
+	joined := filepath.Join(cleanBase, filepath.FromSlash(rel))
+	r, rerr := filepath.Rel(cleanBase, joined)
+	if rerr != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("relative path %q escapes %q base %q", relPath, key, cleanBase)
+	}
+	return joined, nil
 }
 
 func formatPathTemplate(tmpl string, paths map[string]string) string {

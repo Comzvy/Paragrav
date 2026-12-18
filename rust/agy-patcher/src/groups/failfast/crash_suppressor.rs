@@ -72,7 +72,7 @@ pub fn exec_ranges(data: &[u8]) -> Vec<(usize, usize)> {
             let ph_end = (e_phnum as u64)
                 .checked_mul(e_phentsize as u64)
                 .and_then(|sz| e_phoff.checked_add(sz));
-            if e_phentsize >= 56 && ph_end.map_or(false, |e| e <= n as u64) {
+            if e_phentsize >= 56 && ph_end.is_some_and(|e| e <= n as u64) {
                 let mut ranges = Vec::new();
                 for i in 0..(e_phnum as usize) {
                     let ph = (e_phoff as usize) + i * (e_phentsize as usize);
@@ -98,17 +98,21 @@ pub fn exec_ranges(data: &[u8]) -> Vec<(usize, usize)> {
     vec![(0, n)]
 }
 
-fn find_in_ranges(data: &[u8], pattern: &[u8], ranges: &[(usize, usize)]) -> Vec<usize> {
+pub(crate) fn find_in_ranges(data: &[u8], pattern: &[u8], ranges: &[(usize, usize)]) -> Vec<usize> {
     let mut matches = Vec::new();
     for &(r_start, r_end) in ranges {
         let mut pos = r_start;
         while pos < r_end {
             match find_subslice_in(data, pattern, pos, r_end) {
                 Some(hit) => {
-                    if hit % 4 == 0 {
+                    if hit.is_multiple_of(4) {
                         matches.push(hit);
+                        pos = hit.saturating_add(4);
+                    } else {
+                        // Advance to the next 4-byte boundary so an unaligned false match
+                        // cannot skip over a valid aligned match 1..3 bytes later.
+                        pos = hit.saturating_add(3) & !3;
                     }
-                    pos = hit + 4;
                 }
                 None => break,
             }
@@ -124,7 +128,7 @@ fn scan_cpu(data: &[u8], ranges: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) 
             continue;
         }
         let start = pos - 12;
-        if start + 0x70 > data.len() {
+        if start.checked_add(0x70).is_none_or(|e| e > data.len()) {
             continue;
         }
         let w0 = read_u32_le(data, start).unwrap_or(0);
@@ -145,7 +149,8 @@ fn scan_cpu(data: &[u8], ranges: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) 
     let mut repl_cpu = Vec::new();
     for pos in find_in_ranges(data, &REPLACEMENT_CPU, ranges) {
         if data.len() < 0x70
-            || (pos + 0x70 <= data.len() && data[pos + 0x64..pos + 0x70] == CPU_EPILOGUE)
+            || (pos.checked_add(0x70).is_some_and(|e| e <= data.len())
+                && data[pos + 0x64..pos + 0x70] == CPU_EPILOGUE)
         {
             repl_cpu.push(pos);
         }

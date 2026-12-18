@@ -1,20 +1,24 @@
 # 00-env.sh -- core environment of the Paragrav Android prefix.
-export HOME="${HOME:-$(dirname "$PREFIX")}"
+PREFIX="${PREFIX%/}"
+export PREFIX
+export HOME="${HOME:-$(dirname -- "$PREFIX")}"
 export TMPDIR="$PREFIX/tmp"
 export PATH="$PREFIX/bin:/system/bin"
 export LD_LIBRARY_PATH="$PREFIX/lib"
-if [ -f "$PREFIX/lib/liblse_compat.so" ]; then
+if [ -f "$PREFIX/lib/liblse_compat.so" ] && [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
     export LD_PRELOAD="$PREFIX/lib/liblse_compat.so:$PREFIX/lib/libtermux-exec.so"
-else
+elif [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
     export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
+elif [ -f "$PREFIX/lib/liblse_compat.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/liblse_compat.so"
 fi
 export TERMUX__PREFIX="$PREFIX"
 export TERMUX__ROOTFS="/"
-export TERMUX_APP__DATA_DIR="$(dirname "$PREFIX")"
+export TERMUX_APP__DATA_DIR="$(dirname -- "$PREFIX")"
 # Bridges set the package id for core-launched tools; derive it for direct shells.
 if [ -z "${AGY_APPLICATION_ID:-}" ]; then
-    _agy_pkg_dir="$(dirname "$(dirname "$PREFIX")")"
-    AGY_APPLICATION_ID="$(basename "$_agy_pkg_dir")"
+    _agy_pkg_dir="$(dirname -- "$(dirname -- "$PREFIX")")"
+    AGY_APPLICATION_ID="$(basename -- "$_agy_pkg_dir")"
     unset _agy_pkg_dir
 fi
 export AGY_APPLICATION_ID
@@ -30,6 +34,12 @@ export OPENSSL_CONF="$PREFIX/etc/tls/openssl.cnf"
 export LANG="${LANG:-C.UTF-8}"
 export TZ="${TZ:-UTC}"
 # CPU & toolchain compatibility: baseline ARMv8.0-A with dynamic outline atomics
-export CFLAGS="-march=armv8-a -moutline-atomics ${CFLAGS:-}"
-export CXXFLAGS="-march=armv8-a -moutline-atomics ${CXXFLAGS:-}"
+case " ${CFLAGS:-} " in
+    *" -moutline-atomics "*) ;;
+    *) export CFLAGS="-march=armv8-a -moutline-atomics${CFLAGS:+ $CFLAGS}" ;;
+esac
+case " ${CXXFLAGS:-} " in
+    *" -moutline-atomics "*) ;;
+    *) export CXXFLAGS="-march=armv8-a -moutline-atomics${CXXFLAGS:+ $CXXFLAGS}" ;;
+esac
 mkdir -p "$TMPDIR" "$HOME" 2>/dev/null || true

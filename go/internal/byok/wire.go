@@ -15,9 +15,11 @@ import (
 
 // Wire translation limits and vision estimation constants.
 const (
-	MaxSSELineBytes       = 16 * 1024 * 1024
-	MaxSchemaNestingDepth = 32
-	visionImageFlatTokens = 258
+	MaxSSELineBytes           = 16 * 1024 * 1024
+	MaxSchemaNestingDepth     = 32
+	visionImageFlatTokens     = 258
+	maxPendingStreamToolCalls = 1024
+	maxStreamToolArgsBytes    = MaxSSELineBytes
 )
 
 // StreamOptions configures SSE translation stream limits and fallback token synthesis.
@@ -923,22 +925,42 @@ func GeminiToOpenAIRequest(
 	}
 
 	// GenerationConfig
+	isDirectOpenAIReasoning := strings.EqualFold(providerID, "openai") && isOpenAIOSeriesReasoningModel(actualModelID)
 	if genCfg := firstMap(req["generationConfig"], req["generation_config"]); genCfg != nil {
-		if temp, ok := asFloat(genCfg["temperature"]); ok {
-			out["temperature"] = temp
+		if !isDirectOpenAIReasoning {
+			if temp, ok := asFloat(genCfg["temperature"]); ok {
+				out["temperature"] = temp
+			}
+			if topP, ok := asFloat(genCfg["topP"]); ok {
+				out["top_p"] = topP
+			} else if topP, ok := asFloat(genCfg["top_p"]); ok {
+				out["top_p"] = topP
+			}
 		}
-		if topP, ok := asFloat(genCfg["topP"]); ok {
-			out["top_p"] = topP
+		maxOut, okMax := asInt(genCfg["maxOutputTokens"])
+		if !okMax || maxOut <= 0 {
+			maxOut, okMax = asInt(genCfg["max_output_tokens"])
 		}
-		if maxOut, ok := asInt(genCfg["maxOutputTokens"]); ok && maxOut > 0 {
-			out["max_tokens"] = maxOut
+		if okMax && maxOut > 0 {
+			if isDirectOpenAIReasoning {
+				out["max_completion_tokens"] = maxOut
+			} else {
+				out["max_tokens"] = maxOut
+			}
 		}
-		if stops, ok := genCfg["stopSequences"].([]any); ok && len(stops) > 0 {
+		if stops := firstSlice(genCfg["stopSequences"], genCfg["stop_sequences"]); len(stops) > 0 {
 			out["stop"] = stops
 		}
 	}
 
 	return out, nil
+}
+
+func isOpenAIOSeriesReasoningModel(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	return m == "o1" || strings.HasPrefix(m, "o1-") ||
+		m == "o3" || strings.HasPrefix(m, "o3-") ||
+		m == "o4" || strings.HasPrefix(m, "o4-")
 }
 
 // ConvertOpenAIJSONToCloudCode converts a non-streaming OpenAI Chat Completions JSON response into CloudCode format.
@@ -987,12 +1009,20 @@ func ConvertOpenAIJSONToCloudCode(openAIResp map[string]any, approxPromptTokens 
 							continue
 						}
 						name := asString(fn["name"])
-						rawArgs, hasArgs := fn["arguments"].(string)
-						if !hasArgs {
-							rawArgs = "{}"
+						var argsObj map[string]any
+						if argMap, ok := fn["arguments"].(map[string]any); ok && argMap != nil {
+							argsObj = argMap
+							if b, err := marshalJSONNoEscape(argMap); err == nil {
+								approxOutputChars += utf8.RuneCount(b)
+							}
+						} else {
+							rawArgs, hasArgs := fn["arguments"].(string)
+							if !hasArgs {
+								rawArgs = "{}"
+							}
+							approxOutputChars += utf8.RuneCountInString(rawArgs)
+							argsObj = safeParseJSONObject(rawArgs)
 						}
-						approxOutputChars += utf8.RuneCountInString(rawArgs)
-						argsObj := safeParseJSONObject(rawArgs)
 						tcID := asString(tc["id"])
 						if tcID == "" {
 							tcID = fmt.Sprintf("call_%d", i)
@@ -1033,6 +1063,9 @@ func ConvertOpenAIJSONToCloudCode(openAIResp map[string]any, approxPromptTokens 
 
 // readSSELines reads newline-delimited SSE lines with a hard per-line byte limit.
 func readSSELines(r io.Reader, maxLineBytes int, onLine func(line string) (bool, error)) error {
+	if r == nil {
+		return errors.New("nil SSE stream reader")
+	}
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxSSELineBytes
 	}
@@ -1054,13 +1087,18 @@ func readSSELines(r io.Reader, maxLineBytes int, onLine func(line string) (bool,
 		}
 
 		var lineBytes []byte
+		dropAccum := false
 		if len(accum) > 0 {
 			if len(accum)+len(frag) > maxLineBytes+2 {
 				return fmt.Errorf("SSE line exceeds maximum allowed size (%d bytes)", maxLineBytes)
 			}
 			accum = append(accum, frag...)
 			lineBytes = accum
-			accum = accum[:0]
+			if cap(accum) > 256*1024 {
+				dropAccum = true
+			} else {
+				accum = accum[:0]
+			}
 		} else {
 			lineBytes = frag
 		}
@@ -1075,13 +1113,19 @@ func readSSELines(r io.Reader, maxLineBytes int, onLine func(line string) (bool,
 			if len(lineBytes) > maxLineBytes {
 				return fmt.Errorf("SSE line exceeds maximum allowed size (%d bytes)", maxLineBytes)
 			}
-			stop, cbErr := onLine(string(lineBytes))
+			lineStr := string(lineBytes)
+			if dropAccum {
+				accum = nil
+			}
+			stop, cbErr := onLine(lineStr)
 			if cbErr != nil {
 				return cbErr
 			}
 			if stop {
 				return nil
 			}
+		} else if dropAccum {
+			accum = nil
 		}
 
 		if errors.Is(err, io.EOF) {
@@ -1092,6 +1136,12 @@ func readSSELines(r io.Reader, maxLineBytes int, onLine func(line string) (bool,
 
 // StreamOpenAISSEToCloudCode translates an OpenAI Chat Completions SSE stream into CloudCode SSE frames.
 func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
+	if upstream == nil {
+		return errors.New("nil upstream reader")
+	}
+	if emit == nil {
+		return errors.New("nil event emitter")
+	}
 	maxLineBytes := opts.MaxLineBytes
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxSSELineBytes
@@ -1103,7 +1153,8 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 
 	tcIDs := make(map[int]string)
 	tcNames := make(map[int]string)
-	tcArgs := make(map[int]string)
+	tcArgs := make(map[int]*strings.Builder)
+	totalToolArgBytes := 0
 	toolCallsFlushed := false
 	emittedUsage := false
 	approxOutputChars := 0
@@ -1121,9 +1172,9 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 			if !ok || id == "" {
 				id = fmt.Sprintf("call_%d", idx)
 			}
-			rawArgs := tcArgs[idx]
-			if rawArgs == "" {
-				rawArgs = "{}"
+			rawArgs := "{}"
+			if sb := tcArgs[idx]; sb != nil && sb.Len() > 0 {
+				rawArgs = sb.String()
 			}
 			parts = append(parts, map[string]any{
 				"functionCall": map[string]any{
@@ -1163,6 +1214,18 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 		usage, _ := chunk["usage"].(map[string]any)
 		choices, _ := chunk["choices"].([]any)
 		if len(choices) == 0 {
+			if errVal, hasErr := chunk["error"]; hasErr && errVal != nil {
+				msg := ""
+				if errObj, ok := errVal.(map[string]any); ok {
+					msg = asString(errObj["message"])
+				} else if s, ok := errVal.(string); ok {
+					msg = s
+				}
+				if strings.TrimSpace(msg) == "" {
+					msg = "OpenAI SSE stream error"
+				}
+				return false, errors.New(msg)
+			}
 			if usage != nil {
 				if err := emit(map[string]any{
 					"response": map[string]any{
@@ -1228,6 +1291,13 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 					if !okIdx {
 						idx = i
 					}
+					_, known := tcNames[idx]
+					if !known {
+						_, known = tcIDs[idx]
+					}
+					if !known && tcArgs[idx] == nil && len(tcNames)+len(tcIDs) >= maxPendingStreamToolCalls*2 {
+						return false, fmt.Errorf("SSE stream exceeded maximum pending tool calls (%d)", maxPendingStreamToolCalls)
+					}
 					if id := asString(tc["id"]); id != "" {
 						tcIDs[idx] = id
 					}
@@ -1236,8 +1306,17 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 							tcNames[idx] = name
 						}
 						if args := asString(fn["arguments"]); args != "" {
+							totalToolArgBytes += len(args)
+							if totalToolArgBytes > maxStreamToolArgsBytes {
+								return false, fmt.Errorf("SSE tool call arguments exceeded maximum allowed size (%d bytes)", maxStreamToolArgsBytes)
+							}
 							approxOutputChars += utf8.RuneCountInString(args)
-							tcArgs[idx] = tcArgs[idx] + args
+							sb := tcArgs[idx]
+							if sb == nil {
+								sb = &strings.Builder{}
+								tcArgs[idx] = sb
+							}
+							sb.WriteString(args)
 						}
 					}
 				}
@@ -1354,14 +1433,18 @@ func GeminiToAnthropicRequest(
 	if genCfg := firstMap(req["generationConfig"], req["generation_config"]); genCfg != nil {
 		if maxOut, ok := asInt(genCfg["maxOutputTokens"]); ok && maxOut > 0 {
 			maxTokens = maxOut
+		} else if maxOut, ok := asInt(genCfg["max_output_tokens"]); ok && maxOut > 0 {
+			maxTokens = maxOut
 		}
 		if temp, ok := asFloat(genCfg["temperature"]); ok {
 			out["temperature"] = temp
 		}
 		if topP, ok := asFloat(genCfg["topP"]); ok {
 			out["top_p"] = topP
+		} else if topP, ok := asFloat(genCfg["top_p"]); ok {
+			out["top_p"] = topP
 		}
-		if stops, ok := genCfg["stopSequences"].([]any); ok && len(stops) > 0 {
+		if stops := firstSlice(genCfg["stopSequences"], genCfg["stop_sequences"]); len(stops) > 0 {
 			out["stop_sequences"] = stops
 		}
 	}
@@ -1433,6 +1516,7 @@ func GeminiToAnthropicRequest(
 			anthRole = "assistant"
 		}
 		var blocks []any
+		var toolResultBlocks []any
 
 		for _, rawPart := range parts {
 			p, ok := rawPart.(map[string]any)
@@ -1469,12 +1553,11 @@ func GeminiToAnthropicRequest(
 				callID := tracker.resolveResponseID(name, strings.TrimSpace(asString(fr["id"])))
 				toolSeq++
 				callID = sanitizeToolCallID(callID, "toolu_"+name, toolSeq)
-				blocks = append(blocks, map[string]any{
+				toolResultBlocks = append(toolResultBlocks, map[string]any{
 					"type":        "tool_result",
 					"tool_use_id": callID,
 					"content":     stringifyToolResponse(fr["response"]),
 				})
-				anthRole = "user"
 				continue
 			}
 
@@ -1507,8 +1590,20 @@ func GeminiToAnthropicRequest(
 			}
 		}
 
-		if len(blocks) > 0 {
-			appendAnthropicMessage(&anthMessages, anthRole, blocks)
+		if anthRole == "assistant" {
+			if len(blocks) > 0 {
+				appendAnthropicMessage(&anthMessages, "assistant", blocks)
+			}
+			if len(toolResultBlocks) > 0 {
+				appendAnthropicMessage(&anthMessages, "user", toolResultBlocks)
+			}
+		} else {
+			combined := make([]any, 0, len(toolResultBlocks)+len(blocks))
+			combined = append(combined, toolResultBlocks...)
+			combined = append(combined, blocks...)
+			if len(combined) > 0 {
+				appendAnthropicMessage(&anthMessages, "user", combined)
+			}
 		}
 	}
 	out["messages"] = anthMessages
@@ -1664,6 +1759,12 @@ func ConvertAnthropicJSONToCloudCode(anthResp map[string]any, approxPromptTokens
 
 // StreamAnthropicSSEToCloudCode translates an Anthropic Messages SSE stream into CloudCode SSE frames.
 func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
+	if upstream == nil {
+		return errors.New("nil upstream reader")
+	}
+	if emit == nil {
+		return errors.New("nil event emitter")
+	}
 	maxLineBytes := opts.MaxLineBytes
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxSSELineBytes
@@ -1675,12 +1776,24 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 
 	toolIDs := make(map[int]string)
 	toolNames := make(map[int]string)
-	toolInputJSON := make(map[int]string)
+	toolInputJSON := make(map[int]*strings.Builder)
+	toolInitialInput := make(map[int]map[string]any)
+	totalToolInputBytes := 0
 	inputTokens := 0
 	cacheReadTokens := 0
 	outputTokens := 0
 	approxOutputChars := 0
 	emittedUsage := false
+
+	resolveToolArgs := func(idx int) map[string]any {
+		if sb := toolInputJSON[idx]; sb != nil && sb.Len() > 0 {
+			return safeParseJSONObject(sb.String())
+		}
+		if initMap := toolInitialInput[idx]; initMap != nil {
+			return initMap
+		}
+		return map[string]any{}
+	}
 
 	flushPendingToolBlocks := func() error {
 		if len(toolNames) == 0 {
@@ -1694,13 +1807,11 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 		for _, idx := range indices {
 			name := toolNames[idx]
 			id := toolIDs[idx]
-			rawJSON := toolInputJSON[idx]
-			if rawJSON == "" {
-				rawJSON = "{}"
-			}
+			argsObj := resolveToolArgs(idx)
 			delete(toolNames, idx)
 			delete(toolIDs, idx)
 			delete(toolInputJSON, idx)
+			delete(toolInitialInput, idx)
 			if err := emit(map[string]any{
 				"response": BuildCloudCodeResponseObject(
 					[]any{
@@ -1708,7 +1819,7 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 							"functionCall": map[string]any{
 								"id":   id,
 								"name": name,
-								"args": safeParseJSONObject(rawJSON),
+								"args": argsObj,
 							},
 						},
 					},
@@ -1767,13 +1878,21 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 				idx = 0
 			}
 			if cb, ok := ev["content_block"].(map[string]any); ok && asString(cb["type"]) == "tool_use" {
+				if _, exists := toolNames[idx]; !exists && len(toolNames) >= maxPendingStreamToolCalls {
+					return false, fmt.Errorf("Anthropic SSE exceeded maximum pending tool blocks (%d)", maxPendingStreamToolCalls)
+				}
 				id := asString(cb["id"])
 				if id == "" {
 					id = fmt.Sprintf("toolu_%d", idx)
 				}
 				toolIDs[idx] = id
 				toolNames[idx] = asString(cb["name"])
-				toolInputJSON[idx] = ""
+				toolInputJSON[idx] = &strings.Builder{}
+				if initMap, ok := cb["input"].(map[string]any); ok && len(initMap) > 0 {
+					toolInitialInput[idx] = initMap
+				} else {
+					delete(toolInitialInput, idx)
+				}
 			}
 
 		case "content_block_delta":
@@ -1806,9 +1925,13 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 				}
 			case "input_json_delta":
 				if partial := asString(delta["partial_json"]); partial != "" {
-					if _, exists := toolInputJSON[idx]; exists {
+					if sb, exists := toolInputJSON[idx]; exists && sb != nil {
+						totalToolInputBytes += len(partial)
+						if totalToolInputBytes > maxStreamToolArgsBytes {
+							return false, fmt.Errorf("Anthropic SSE tool input exceeded maximum allowed size (%d bytes)", maxStreamToolArgsBytes)
+						}
 						approxOutputChars += utf8.RuneCountInString(partial)
-						toolInputJSON[idx] = toolInputJSON[idx] + partial
+						sb.WriteString(partial)
 					}
 				}
 			}
@@ -1820,13 +1943,11 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 			}
 			if name, exists := toolNames[idx]; exists {
 				id := toolIDs[idx]
-				rawJSON := toolInputJSON[idx]
-				if rawJSON == "" {
-					rawJSON = "{}"
-				}
+				argsObj := resolveToolArgs(idx)
 				delete(toolNames, idx)
 				delete(toolIDs, idx)
 				delete(toolInputJSON, idx)
+				delete(toolInitialInput, idx)
 				if err := emit(map[string]any{
 					"response": BuildCloudCodeResponseObject(
 						[]any{
@@ -1834,7 +1955,7 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 								"functionCall": map[string]any{
 									"id":   id,
 									"name": name,
-									"args": safeParseJSONObject(rawJSON),
+									"args": argsObj,
 								},
 							},
 						},
@@ -1954,7 +2075,8 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 
 // ApplyGenAIThinkingEffort injects thinkingConfig.thinkingBudget onto a cloned Gemini request.
 func ApplyGenAIThinkingEffort(innerGeminiReq map[string]any, effectiveEffort string) map[string]any {
-	if effectiveEffort == "" {
+	normEffort := NormalizeEffortValue(effectiveEffort)
+	if normEffort == "" {
 		return innerGeminiReq
 	}
 	genReq := deepCloneMap(innerGeminiReq)
@@ -1969,21 +2091,37 @@ func ApplyGenAIThinkingEffort(innerGeminiReq map[string]any, effectiveEffort str
 		genCfg = map[string]any{}
 		genReq[cfgKey] = genCfg
 	}
-	thinkCfg, ok := genCfg["thinkingConfig"].(map[string]any)
+	thinkKey := "thinkingConfig"
+	if _, hasSnake := genCfg["thinking_config"]; hasSnake {
+		if _, hasCamel := genCfg["thinkingConfig"]; !hasCamel {
+			thinkKey = "thinking_config"
+		}
+	}
+	thinkCfg, ok := genCfg[thinkKey].(map[string]any)
 	if !ok || thinkCfg == nil {
 		thinkCfg = map[string]any{}
-		genCfg["thinkingConfig"] = thinkCfg
+		genCfg[thinkKey] = thinkCfg
 	}
-	if effectiveEffort == "none" {
-		thinkCfg["thinkingBudget"] = 0
-	} else if budget := MapEffortToAnthropicBudget(effectiveEffort, 65536); budget > 0 {
-		thinkCfg["thinkingBudget"] = budget
+	budgetKey := "thinkingBudget"
+	if thinkKey == "thinking_config" {
+		budgetKey = "thinking_budget"
+	}
+	if normEffort == "none" {
+		thinkCfg[budgetKey] = 0
+	} else if budget := MapEffortToAnthropicBudget(normEffort, 65536); budget > 0 {
+		thinkCfg[budgetKey] = budget
 	}
 	return genReq
 }
 
 // WrapGenAISSEToCloudCode wraps raw Google GenAI SSE frames in CloudCode `{"response": ...}` envelopes.
 func WrapGenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
+	if upstream == nil {
+		return errors.New("nil upstream reader")
+	}
+	if emit == nil {
+		return errors.New("nil event emitter")
+	}
 	maxLineBytes := opts.MaxLineBytes
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxSSELineBytes

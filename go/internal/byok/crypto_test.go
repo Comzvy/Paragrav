@@ -312,3 +312,104 @@ func TestPlaintextRawV1MigrationAndAtomicStoragePerms(t *testing.T) {
 		t.Fatalf("foreign PID file should not be removed")
 	}
 }
+
+func TestCryptoHardeningBoundsDirectoryAndWindowsMetaACL(t *testing.T) {
+	// PBKDF2 bounds & overflow guard
+	if got := PBKDF2SHA256([]byte("pw"), []byte("salt"), 0, 32); got != nil {
+		t.Fatalf("expected nil for iter=0")
+	}
+	if got := PBKDF2SHA256([]byte("pw"), []byte("salt"), 1, 0); got != nil {
+		t.Fatalf("expected nil for keyLen=0")
+	}
+	if got := PBKDF2SHA256([]byte("pw"), []byte("salt"), 1, 100*1024*1024); got != nil {
+		t.Fatalf("expected nil for excessive keyLen")
+	}
+	if got := PBKDF2SHA256([]byte("pw"), []byte("salt"), 1, 48); len(got) != 48 {
+		t.Fatalf("expected 48-byte PBKDF2 output, got %d", len(got))
+	}
+
+	// Direct DecryptBundle rejects oversized ciphertext BEFORE decoding
+	hugeCT := strings.Repeat("A", ((MaxBundleBytes+TagBytes+100)/3+1)*4)
+	oversizedBundle := map[string]any{
+		"format":     BundleFormat,
+		"version":    1,
+		"encrypted":  true,
+		"kdf":        BundleKDF,
+		"iterations": MinPBKDF2Iterations,
+		"salt":       base64.StdEncoding.EncodeToString(make([]byte, SaltBytes)),
+		"cipher":     BundleCipher,
+		"iv":         base64.StdEncoding.EncodeToString(make([]byte, IVBytes)),
+		"ciphertext": hugeCT,
+	}
+	if _, err := DecryptBundle(oversizedBundle, "pw"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "maximum allowed size") {
+		t.Fatalf("expected ErrBundleTooLarge for oversized ciphertext, got %v", err)
+	}
+
+	// LoadStoredState rejects directory path cleanly
+	dirPath := t.TempDir()
+	if _, err := LoadStoredState(dirPath); err == nil || !strings.Contains(strings.ToLower(err.Error()), "directory") {
+		t.Fatalf("expected directory error from LoadStoredState, got %v", err)
+	}
+
+	// statFileMeta(nil) safe
+	if m := statFileMeta(nil); m.size != 0 || m.ino != 0 {
+		t.Fatalf("statFileMeta(nil) unexpected: %+v", m)
+	}
+
+	// Atomic same-length replacement yields distinct file index on Windows and Unix
+	cfgPath := filepath.Join(dirPath, "same-len.json")
+	cfg1 := map[string]any{
+		"schemaVersion": 2,
+		"enabled":       true,
+		"profiles": []any{
+			map[string]any{"id": "p1", "providerId": "openai", "apiKey": "sk-key-aaaa1111", "baseUrl": "https://api.openai.com/v1"},
+		},
+	}
+	cfg2 := map[string]any{
+		"schemaVersion": 2,
+		"enabled":       true,
+		"profiles": []any{
+			map[string]any{"id": "p1", "providerId": "openai", "apiKey": "sk-key-bbbb2222", "baseUrl": "https://api.openai.com/v1"},
+		},
+	}
+	if _, err := SaveStoredState(cfgPath, cfg1, map[string]int{}); err != nil {
+		t.Fatalf("SaveStoredState 1: %v", err)
+	}
+	st1, err := LoadStoredState(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadStoredState 1: %v", err)
+	}
+	if _, err := SaveStoredState(cfgPath, cfg2, map[string]int{}); err != nil {
+		t.Fatalf("SaveStoredState 2: %v", err)
+	}
+	st2, err := LoadStoredState(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadStoredState 2: %v", err)
+	}
+	if st1.Ino == 0 || st2.Ino == 0 {
+		t.Fatalf("expected non-zero file index (ino) on %s, got st1=%d st2=%d", runtime.GOOS, st1.Ino, st2.Ino)
+	}
+	if st1.Ino == st2.Ino && st1.MtimeNs == st2.MtimeNs && st1.CtimeNs == st2.CtimeNs && st1.Size == st2.Size {
+		t.Fatalf("expected atomic rename to change metadata even for same-length file")
+	}
+
+	if runtime.GOOS == "windows" {
+		if WindowsACLPrincipal() == "" {
+			t.Fatalf("expected non-empty WindowsACLPrincipal on Windows")
+		}
+		aclFile := filepath.Join(dirPath, "acl-test.txt")
+		if err := os.WriteFile(aclFile, []byte("secret"), 0o600); err != nil {
+			t.Fatalf("write aclFile: %v", err)
+		}
+		if !EnforceWindowsUserOnlyACL(aclFile, false) {
+			t.Fatalf("EnforceWindowsUserOnlyACL(file) returned false")
+		}
+		aclSubdir := filepath.Join(dirPath, "acl-dir")
+		if err := os.Mkdir(aclSubdir, 0o700); err != nil {
+			t.Fatalf("mkdir aclSubdir: %v", err)
+		}
+		if !EnforceWindowsUserOnlyACL(aclSubdir, true) {
+			t.Fatalf("EnforceWindowsUserOnlyACL(dir) returned false")
+		}
+	}
+}

@@ -31,30 +31,12 @@ pub struct LocalTime {
     pub wday: i32, // 0=Sun..=6=Sat
 }
 
-#[cfg(unix)]
-pub fn local_now(unix_secs: i64) -> LocalTime {
-    let mut tm = Tm::default();
-    unsafe {
-        localtime_r(&unix_secs, &mut tm);
-    }
-    LocalTime {
-        year: tm.tm_year + 1900,
-        mon: tm.tm_mon + 1,
-        mday: tm.tm_mday,
-        hour: tm.tm_hour,
-        min: tm.tm_min,
-        sec: tm.tm_sec,
-        wday: tm.tm_wday,
-    }
-}
-
-#[cfg(not(unix))]
-pub fn local_now(unix_secs: i64) -> LocalTime {
+fn utc_fallback(unix_secs: i64) -> LocalTime {
     let clamped = unix_secs.max(0) as u64;
     let (year, mon, mday, hour, min, sec) = agy_common::time::unix_secs_to_utc(clamped);
     let days = unix_secs.div_euclid(86_400);
     // 1970-01-01 was Thursday (4)
-    let wday = (days + 4).rem_euclid(7) as i32;
+    let wday = (days.rem_euclid(7) + 4).rem_euclid(7) as i32;
     LocalTime {
         year: year as i32,
         mon: mon as i32,
@@ -66,6 +48,30 @@ pub fn local_now(unix_secs: i64) -> LocalTime {
     }
 }
 
+#[cfg(unix)]
+pub fn local_now(unix_secs: i64) -> LocalTime {
+    let mut tm = Tm::default();
+    // SAFETY: `localtime_r` is thread-safe and writes into our stack-allocated `Tm`.
+    let res = unsafe { localtime_r(&unix_secs, &mut tm) };
+    if res.is_null() {
+        return utc_fallback(unix_secs);
+    }
+    LocalTime {
+        year: tm.tm_year.saturating_add(1900),
+        mon: tm.tm_mon.saturating_add(1),
+        mday: tm.tm_mday,
+        hour: tm.tm_hour,
+        min: tm.tm_min,
+        sec: tm.tm_sec,
+        wday: tm.tm_wday,
+    }
+}
+
+#[cfg(not(unix))]
+pub fn local_now(unix_secs: i64) -> LocalTime {
+    utc_fallback(unix_secs)
+}
+
 pub fn format_timestamp(unix_secs: i64) -> String {
     let lt = local_now(unix_secs);
     format!(
@@ -74,19 +80,28 @@ pub fn format_timestamp(unix_secs: i64) -> String {
     )
 }
 
+fn parse_scaled_duration(v: &str, mult: f64, orig: &str) -> Result<u64, String> {
+    let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", orig))?;
+    if !f.is_finite() || f < 0.0 {
+        return Err(format!("invalid duration: {}", orig));
+    }
+    let secs = f * mult;
+    if !secs.is_finite() || secs < 0.0 || secs >= (u64::MAX as f64) {
+        return Err(format!("duration out of range: {}", orig));
+    }
+    Ok(secs as u64)
+}
+
 pub fn parse_duration(s: &str) -> Result<u64, String> {
     let t = s.trim();
     if let Some(v) = t.strip_suffix('h') {
-        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
-        return Ok((f * 3600.0) as u64);
+        return parse_scaled_duration(v, 3600.0, s);
     }
     if let Some(v) = t.strip_suffix('m') {
-        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
-        return Ok((f * 60.0) as u64);
+        return parse_scaled_duration(v, 60.0, s);
     }
     if let Some(v) = t.strip_suffix('s') {
-        let f: f64 = v.parse().map_err(|_| format!("invalid duration: {}", s))?;
-        return Ok(f as u64);
+        return parse_scaled_duration(v, 1.0, s);
     }
     t.parse::<u64>()
         .map_err(|_| format!("invalid duration: {}", s))
@@ -124,11 +139,20 @@ fn match_cron_field(val: i32, pattern: &str, min_val: i32) -> bool {
                 continue;
             }
             if base == "*" {
-                if (val - min_val) % step == 0 {
+                if val.checked_sub(min_val).is_some_and(|d| d >= 0 && d % step == 0) {
                     return true;
                 }
+            } else if let Some((start_s, end_s)) = base.split_once('-') {
+                if let (Ok(start), Ok(end)) = (start_s.parse::<i32>(), end_s.parse::<i32>()) {
+                    if val >= start
+                        && val <= end
+                        && val.checked_sub(start).is_some_and(|d| d % step == 0)
+                    {
+                        return true;
+                    }
+                }
             } else if let Ok(start) = base.parse::<i32>() {
-                if val >= start && (val - start) % step == 0 {
+                if val >= start && val.checked_sub(start).is_some_and(|d| d % step == 0) {
                     return true;
                 }
             }
@@ -178,7 +202,10 @@ pub fn next_match_unix_secs(expr: &str, after_unix_secs: i64) -> Option<i64> {
         return None;
     }
 
-    let start_t = (after_unix_secs.div_euclid(60) + 1) * 60;
+    let start_t = after_unix_secs
+        .div_euclid(60)
+        .checked_add(1)?
+        .checked_mul(60)?;
     let max_t = start_t.saturating_add(4 * 366 * 86_400);
     let mut t = start_t;
     let mut steps = 0usize;
@@ -269,5 +296,28 @@ mod tests {
         assert_eq!(next_match_unix_secs("bad", base), None);
         assert_eq!(next_match_unix_secs("60 * * * *", base), None);
         assert_eq!(next_match_unix_secs("0 0 31 2 *", base), None);
+        assert_eq!(next_match_unix_secs("* * * * *", i64::MAX), None);
+    }
+
+    #[test]
+    fn duration_rejects_negative_nan_inf_and_cron_handles_range_step_and_overflow() {
+        for bad in ["-5s", "-1m", "-0.5h", "NaN s", "NaNs", "infs", "1e30s", "-1"] {
+            assert!(parse_duration(bad).is_err(), "expected error for {:?}", bad);
+        }
+
+        let dt = LocalTime {
+            year: 2026,
+            mon: 11,
+            mday: 29,
+            hour: 5,
+            min: 7,
+            sec: 0,
+            wday: 0,
+        };
+        assert!(matches_cron("1-10/2 * * * *", dt)); // 1, 3, 5, 7, 9
+        assert!(!matches_cron("2-10/2 * * * *", dt)); // 2, 4, 6, 8, 10
+        assert!(!matches_cron("1-5/2 * * * *", dt)); // out of range
+        // Must not overflow/panic on extreme negative start in step expression
+        assert!(!matches_cron("-2147483648/2 * * * *", dt));
     }
 }

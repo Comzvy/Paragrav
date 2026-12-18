@@ -99,13 +99,15 @@ pub fn replace_exact(
     expected_count: usize,
     allow_missing: bool,
 ) -> ReplaceExactResult {
-    assert_eq!(
-        target.len(),
-        replacement.len(),
-        "Target length {} != replacement length {}",
-        target.len(),
-        replacement.len()
-    );
+    if target.len() != replacement.len() {
+        return ReplaceExactResult {
+            ok: false,
+            data: data.to_vec(),
+            count_raw: 0,
+            count_patched: 0,
+            offsets: Vec::new(),
+        };
+    }
 
     let raw_offsets = find_offsets(data, target);
     let patched_offsets = find_offsets(data, replacement);

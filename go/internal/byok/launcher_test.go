@@ -301,3 +301,62 @@ func TestCLIImportModelsExportAndRemoteMode(t *testing.T) {
 		t.Fatalf("DetectDesktopApp should fall back to ANTIGRAVITY_DESKTOP_BIN, got (%q, %v)", got, ok)
 	}
 }
+
+func TestLauncherHardeningNilGuardsDirectoryImportHostAndEnvOverride(t *testing.T) {
+	// ProcessHiddenPromptChunk nil state guard
+	if res := ProcessHiddenPromptChunk(nil, "abc\n"); res.Action != "submit" || res.Value != "abc" {
+		t.Fatalf("ProcessHiddenPromptChunk(nil) unexpected: %+v", res)
+	}
+
+	// RunCLI nil context guard
+	var out, errOut bytes.Buffer
+	if err := RunCLI(nil, []string{"--version"}, CLIEnv{Stdout: &out, Stderr: &errOut}); err != nil {
+		t.Fatalf("RunCLI(nil, --version) failed: %v", err)
+	}
+
+	// CheckProxyHealth rejects non-loopback URLs
+	if _, ok := CheckProxyHealth("http://169.254.169.254/latest/meta-data/", ServiceDesktop); ok {
+		t.Fatalf("CheckProxyHealth must reject non-loopback URL")
+	}
+
+	// cmdImport rejects a directory path cleanly
+	dir := t.TempDir()
+	if err := RunCLI(context.Background(), []string{"import", dir}, CLIEnv{Stdout: &out, Stderr: &errOut}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "directory") {
+		t.Fatalf("expected directory import error, got %v", err)
+	}
+
+	// cmdLaunch rejects non-loopback --host
+	if err := RunCLI(context.Background(), []string{"launch", "--host", "0.0.0.0", "--port", "45269"}, CLIEnv{Stdout: &out, Stderr: &errOut}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "non-loopback") {
+		t.Fatalf("expected non-loopback rejection in launch, got %v", err)
+	}
+
+	// withEnvOverride deduplicates CLOUD_CODE_URL
+	envSlice := withEnvOverride([]string{"FOO=1", "CLOUD_CODE_URL=http://old:1/cloudcode", "BAR=2"}, "CLOUD_CODE_URL", "http://127.0.0.1:45269/cloudcode")
+	ccCount := 0
+	for _, e := range envSlice {
+		if strings.HasPrefix(strings.ToUpper(e), "CLOUD_CODE_URL=") {
+			ccCount++
+			if !strings.HasSuffix(e, "http://127.0.0.1:45269/cloudcode") {
+				t.Fatalf("stale CLOUD_CODE_URL retained: %q", e)
+			}
+		}
+	}
+	if ccCount != 1 {
+		t.Fatalf("expected exactly 1 CLOUD_CODE_URL entry, got %d: %v", ccCount, envSlice)
+	}
+
+	// resolveCLIConfigPath respects injected env.Getenv("AGY_BYOK_CONFIG_PATH")
+	customCfg := filepath.Join(dir, "injected.json")
+	parsed, _ := ParseCLIArgs([]string{"models"})
+	gotCfg := resolveCLIConfigPath(parsed, CLIEnv{
+		Getenv: func(k string) string {
+			if k == "AGY_BYOK_CONFIG_PATH" {
+				return customCfg
+			}
+			return ""
+		},
+	})
+	if gotCfg != customCfg {
+		t.Fatalf("resolveCLIConfigPath = %q, want %q", gotCfg, customCfg)
+	}
+}

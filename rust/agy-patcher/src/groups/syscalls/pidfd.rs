@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use agy_common::json::Json;
 
 use crate::engine::elf_scanner::read_u32_le;
-use crate::engine::pclntab_scanner;
 use crate::engine::reporter::hex_offsets;
 use crate::engine::{ElfContext, PatchOptions, PatchOutcome};
 
@@ -158,7 +157,7 @@ pub fn apply_with_context(
         return PatchOutcome { ok: true, info: Json::Obj(info) };
     }
 
-    let repl = pclntab_scanner::encode_movz(2, ENOSYS_IMM).expect("valid MOVZ X2, #38");
+    let repl = MOVZ_X2_ENOSYS.to_le_bytes();
     for &file_off in &patched_sites {
         data[file_off..file_off + 4].copy_from_slice(&repl);
     }

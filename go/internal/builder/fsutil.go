@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -117,16 +116,16 @@ func copyTreeFilter(src, dst string, skip func(relDir, name string, isDir bool) 
 	return copied, err
 }
 
-// isInsideDir reports whether cleaned candidate path stays strictly inside cleaned root.
+// isInsideDir reports whether candidate path stays strictly inside root (works for relative roots like ".").
 func isInsideDir(root, candidate string) bool {
-	cleanRoot := filepath.Clean(root)
-	cleanCand := filepath.Clean(candidate)
-	sep := string(filepath.Separator)
-	if !strings.HasSuffix(cleanRoot, sep) {
-		cleanRoot += sep
+	absRoot, err1 := filepath.Abs(root)
+	absCand, err2 := filepath.Abs(candidate)
+	if err1 != nil || err2 != nil {
+		return false
 	}
-	if runtime.GOOS == "windows" {
-		return strings.HasPrefix(strings.ToLower(cleanCand), strings.ToLower(cleanRoot))
+	rel, err := filepath.Rel(absRoot, absCand)
+	if err != nil {
+		return false
 	}
-	return strings.HasPrefix(cleanCand, cleanRoot)
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

@@ -90,7 +90,7 @@ Usage:
 			return 1
 		}
 		p, err := strconv.Atoi(rest[0])
-		if err != nil {
+		if err != nil || p < 0 || p > 65535 {
 			fmt.Fprintf(stderr, "Invalid port: %s\n", rest[0])
 			return 1
 		}
@@ -120,6 +120,37 @@ Usage:
 	}
 }
 
+const maxClipboardBytes = 10 * 1024 * 1024
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func readFileTail(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxBytes {
+		if _, err := f.Seek(info.Size()-maxBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
 func printRecentCommandsTable(recent []CommandRecord, stdout io.Writer) {
 	fmt.Fprintf(stdout, "%s=== Recent Command Executions (%d) ===%s\n", clrBlue, len(recent), clrReset)
 	fmt.Fprintf(stdout, "%-10s %-9s %-4s %-6s %s\n", "TIME", "STATUS", "EXIT", "DUR", "COMMAND")
@@ -133,10 +164,7 @@ func printRecentCommandsTable(recent []CommandRecord, stdout io.Writer) {
 		if r.Status == "SUCCESS" {
 			stCol = clrGreen
 		}
-		cmd := r.Cmd
-		if len(cmd) > 35 {
-			cmd = cmd[:32] + "..."
-		}
+		cmd := truncateRunes(r.Cmd, 35)
 		fmt.Fprintf(stdout, "%s%-10s%s %s%-9s%s %-4d %-6s %s\n",
 			clrGray, tStr, clrReset, stCol, r.Status, clrReset, r.ExitCode, fmt.Sprintf("%dms", r.DurationMS), cmd)
 	}
@@ -342,11 +370,11 @@ func sysCmdClipboard(args []string, asJSON bool, stdin io.Reader, stdout, stderr
 	}
 	if action == "set" {
 		if text == "" && stdin != nil {
-			raw, _ := io.ReadAll(stdin)
+			raw, _ := io.ReadAll(io.LimitReader(stdin, maxClipboardBytes))
 			text = string(raw)
 		}
 		res := SendCommand("clipboard", map[string]any{"action": "set", "text": text}, "", "")
-		return emitSystemResult(res, asJSON, fmt.Sprintf("[OK] Copied %d characters to clipboard.", len(text)), "Clipboard set failed", stdout, stderr)
+		return emitSystemResult(res, asJSON, fmt.Sprintf("[OK] Copied %d characters to clipboard.", len([]rune(text))), "Clipboard set failed", stdout, stderr)
 	}
 	res := SendCommand("clipboard", map[string]any{"action": "get"}, "", "")
 	if asJSON {
@@ -548,7 +576,7 @@ func readCoreLogFallback(maxLines int) []map[string]any {
 		"/data/user/0/com.paragrav/files/standalone_runtime/core_output.log",
 	)
 	for _, p := range candidates {
-		data, err := os.ReadFile(p)
+		data, err := readFileTail(p, 1024*1024)
 		if err != nil {
 			continue
 		}
@@ -710,10 +738,7 @@ func showLogsCommands(gwBase string, limit int, asJSON bool, stdout io.Writer) {
 		if st == "SUCCESS" {
 			stCol = clrGreen
 		}
-		cmd := stringVal(c["cmd"])
-		if len(cmd) > 30 {
-			cmd = cmd[:27] + "..."
-		}
+		cmd := truncateRunes(stringVal(c["cmd"]), 30)
 		fmt.Fprintf(stdout, "%s%-8s%s %s%-9s%s %-4v %-6s %s%-15s%s %s\n",
 			clrGray, tStr, clrReset, stCol, st, clrReset,
 			valueOr(c["exit_code"], "?"), fmt.Sprintf("%dms", int64Val(c["duration_ms"])),
@@ -793,9 +818,11 @@ func resolveClipboardGateway() (port int, token string, err error) {
 			agyHome = filepath.Dir(prefix)
 		}
 	}
-	logsDir := filepath.Join(agyHome, "logs")
-	portFile := filepath.Join(logsDir, "gateway.port")
-	tokenFile := filepath.Join(logsDir, "gateway.token")
+	var dirs []string
+	if agyHome != "" {
+		dirs = append(dirs, filepath.Join(agyHome, "logs"))
+	}
+	dirs = append(dirs, candidateLogDirs()...)
 
 	port = 45260
 	if os.Getenv("DEV_MODE") == "1" ||
@@ -803,26 +830,29 @@ func resolveClipboardGateway() (port int, token string, err error) {
 		strings.Contains(agyHome, "com.paragrav.dev") {
 		port = 45261
 	}
-	if rawPort, rerr := os.ReadFile(portFile); rerr == nil {
-		digits := strings.Map(func(r rune) rune {
-			if r >= '0' && r <= '9' {
-				return r
+	for _, logsDir := range dirs {
+		if rawPort, rerr := os.ReadFile(filepath.Join(logsDir, "gateway.port")); rerr == nil {
+			digits := strings.Map(func(r rune) rune {
+				if r >= '0' && r <= '9' {
+					return r
+				}
+				return -1
+			}, string(rawPort))
+			if len(digits) > 5 {
+				digits = digits[:5]
 			}
-			return -1
-		}, string(rawPort))
-		if len(digits) > 5 {
-			digits = digits[:5]
-		}
-		if p, perr := strconv.Atoi(digits); perr == nil && p >= 1 && p <= 65535 {
-			port = p
+			if p, perr := strconv.Atoi(digits); perr == nil && p >= 1 && p <= 65535 {
+				port = p
+				break
+			}
 		}
 	}
 
-	rawTok, terr := os.ReadFile(tokenFile)
-	if terr != nil {
+	token = ResolveGatewayToken(dirs)
+	if token == "" {
 		return 0, "", fmt.Errorf("AGY gateway token not available")
 	}
-	return port, strings.TrimSpace(string(rawTok)), nil
+	return port, token, nil
 }
 
 func singleLineErr(err error) string {
@@ -870,7 +900,7 @@ func RunClipboardSet(args []string, stdin io.Reader, stderr io.Writer) int {
 		}
 		text = strings.Join(clean, " ")
 	} else if stdin != nil {
-		raw, rerr := io.ReadAll(stdin)
+		raw, rerr := io.ReadAll(io.LimitReader(stdin, maxClipboardBytes))
 		if rerr != nil {
 			fmt.Fprintf(stderr, "termux-clipboard-set: %s\n", singleLineErr(rerr))
 			return 1

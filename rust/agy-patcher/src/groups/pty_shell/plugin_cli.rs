@@ -91,7 +91,7 @@ pub fn apply_with_context(
             let fn_end = text_start
                 .checked_add(entry_off)
                 .and_then(|s| s.checked_add(size));
-            if size < 8 || fn_end.map_or(true, |e| e > limit) {
+            if size < 8 || fn_end.is_none_or(|e| e > limit) {
                 ok = false;
             } else {
                 let start = text_start + entry_off;
@@ -99,7 +99,10 @@ pub fn apply_with_context(
                 if nwords >= 2 {
                     for i in 0..(nwords - 1) {
                         let pc_file = start + i * 4;
-                        let pc_vaddr = text_sh_addr.wrapping_add((pc_file - text_off) as u64);
+                        let Some(rel_pc) = pc_file.checked_sub(text_off) else {
+                            continue;
+                        };
+                        let pc_vaddr = text_sh_addr.wrapping_add(rel_pc as u64);
                         let w0 = read_u32_le(data, pc_file).unwrap_or(0);
                         let w1 = read_u32_le(data, pc_file + 4).unwrap_or(0);
                         let target_va = match decode_adrp_add(pc_vaddr, w0, w1) {
@@ -114,7 +117,7 @@ pub fn apply_with_context(
                         if target_off < base
                             || target_off
                                 .checked_add(EXEC_TARGET.len())
-                                .map_or(true, |e| e > limit)
+                                .is_none_or(|e| e > limit)
                         {
                             continue;
                         }
@@ -133,7 +136,7 @@ pub fn apply_with_context(
             let fn_end = text_start
                 .checked_add(entry_off)
                 .and_then(|s| s.checked_add(4));
-            if size < 4 || fn_end.map_or(true, |e| e > limit) {
+            if size < 4 || fn_end.is_none_or(|e| e > limit) {
                 ok = false;
             } else {
                 let fn_off = text_start + entry_off;

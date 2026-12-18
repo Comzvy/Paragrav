@@ -6,10 +6,14 @@ use std::io::{self, Read};
 use std::os::raw::c_int;
 
 #[cfg(unix)]
+const SIGKILL: c_int = 9;
+
+#[cfg(unix)]
 extern "C" {
     fn kill(pid: c_int, sig: c_int) -> c_int;
 }
 
+#[cfg(any(unix, test))]
 fn basename_bytes(arg: &[u8]) -> &[u8] {
     match arg.iter().rposition(|&b| b == b'/') {
         Some(pos) => &arg[pos + 1..],
@@ -17,6 +21,7 @@ fn basename_bytes(arg: &[u8]) -> &[u8] {
     }
 }
 
+#[cfg(any(unix, test))]
 fn is_core_binary_name(arg: &[u8]) -> bool {
     matches!(
         basename_bytes(arg),
@@ -24,6 +29,7 @@ fn is_core_binary_name(arg: &[u8]) -> bool {
     )
 }
 
+#[cfg(any(unix, test))]
 fn is_loader_binary_name(arg: &[u8]) -> bool {
     let base = basename_bytes(arg);
     base == b"libloader.so"
@@ -31,6 +37,7 @@ fn is_loader_binary_name(arg: &[u8]) -> bool {
         || (base.starts_with(b"ld-linux-") && base.contains(&b'.'))
 }
 
+#[cfg(any(unix, test))]
 fn loader_flag_takes_value(flag: &[u8]) -> bool {
     matches!(
         flag,
@@ -48,10 +55,26 @@ fn loader_flag_takes_value(flag: &[u8]) -> bool {
 /// `language_server` / `liblanguage_server.so` as its actual executable
 /// (either directly in `argv[0]` or as the target binary of a dynamic loader
 /// like `libloader.so` / `ld-linux-aarch64.so.1`). Zero heap allocation.
-pub(crate) fn is_orphan_core_cmdline(cmdline: &[u8]) -> bool {
-    let trimmed = match cmdline.iter().rposition(|&b| b != 0) {
-        Some(last) => &cmdline[..=last],
-        None => return false,
+///
+/// When `truncated` is true (buffer filled without EOF), an unterminated final
+/// token is treated as incomplete so a truncated `language_server_helper` cannot
+/// falsely match `language_server`.
+#[cfg(any(unix, test))]
+pub(crate) fn is_orphan_core_cmdline_checked(cmdline: &[u8], truncated: bool) -> bool {
+    let trimmed = if truncated {
+        // Keep only NUL-terminated tokens when the read buffer was truncated mid-stream.
+        match cmdline.iter().rposition(|&b| b == 0) {
+            Some(last_nul) => match cmdline[..last_nul].iter().rposition(|&b| b != 0) {
+                Some(last) => &cmdline[..=last],
+                None => return false,
+            },
+            None => return false,
+        }
+    } else {
+        match cmdline.iter().rposition(|&b| b != 0) {
+            Some(last) => &cmdline[..=last],
+            None => return false,
+        }
     };
     let mut args = trimmed.split(|&b| b == 0);
     let Some(exe) = args.next() else {
@@ -69,7 +92,7 @@ pub(crate) fn is_orphan_core_cmdline(cmdline: &[u8]) -> bool {
 
     while let Some(tok) = args.next() {
         if tok == b"--" {
-            return args.next().map(is_core_binary_name).unwrap_or(false);
+            return args.next().is_some_and(is_core_binary_name);
         }
         if tok.starts_with(b"--") {
             if loader_flag_takes_value(tok) {
@@ -82,18 +105,33 @@ pub(crate) fn is_orphan_core_cmdline(cmdline: &[u8]) -> bool {
     false
 }
 
+#[cfg(test)]
+pub(crate) fn is_orphan_core_cmdline(cmdline: &[u8]) -> bool {
+    is_orphan_core_cmdline_checked(cmdline, false)
+}
+
 #[cfg(unix)]
-fn read_cmdline(f: &mut File, buf: &mut [u8]) -> usize {
+fn read_cmdline(f: &mut File, buf: &mut [u8]) -> (usize, bool) {
     let mut total = 0usize;
     while total < buf.len() {
         match f.read(&mut buf[total..]) {
-            Ok(0) => break,
+            Ok(0) => return (total, false),
             Ok(n) => total += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(_) => return (total, false),
         }
     }
-    total
+    // Check whether more bytes remain beyond `buf.len()`.
+    let mut extra = [0u8; 1];
+    let truncated = loop {
+        match f.read(&mut extra) {
+            Ok(0) => break false,
+            Ok(_) => break true,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break false,
+        }
+    };
+    (total, truncated)
 }
 
 #[cfg(unix)]
@@ -101,6 +139,7 @@ pub fn kill_orphan_cores(my_pid: i32) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
     };
+    let self_pid = std::process::id() as i32;
     let mut killed = false;
     let mut buf = [0u8; 4096];
     for entry in entries.flatten() {
@@ -111,17 +150,19 @@ pub fn kill_orphan_cores(my_pid: i32) -> bool {
         let Ok(pid) = name_str.parse::<i32>() else {
             continue;
         };
-        if pid <= 0 || pid == my_pid {
+        // Never kill PID <= 1 (init/process groups), caller PID, or current process PID.
+        if pid <= 1 || pid == my_pid || pid == self_pid {
             continue;
         }
         let cmdline_path = entry.path().join("cmdline");
         let Ok(mut f) = File::open(&cmdline_path) else {
             continue;
         };
-        let n = read_cmdline(&mut f, &mut buf);
-        if n > 0 && is_orphan_core_cmdline(&buf[..n]) {
+        let (n, truncated) = read_cmdline(&mut f, &mut buf);
+        if n > 0 && is_orphan_core_cmdline_checked(&buf[..n], truncated) {
+            // SAFETY: `pid > 1`, verified not self/caller, and matched orphan core cmdline.
             unsafe {
-                if kill(pid, 9) == 0 {
+                if kill(pid, SIGKILL) == 0 {
                     killed = true;
                 }
             }
@@ -137,7 +178,7 @@ pub fn kill_orphan_cores(_my_pid: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_orphan_core_cmdline;
+    use super::{is_orphan_core_cmdline, is_orphan_core_cmdline_checked};
 
     #[test]
     fn matches_direct_and_loader_core_invocations() {
@@ -145,7 +186,7 @@ mod tests {
             b"/data/user/0/com.paragrav/files/runtime/bin/language_server\0--standalone\0"
         ));
         assert!(is_orphan_core_cmdline(
-            b"/data/app/~~abc/com.paragrav/lib/arm64/liblanguage_server.so\0--port\045157\0"
+            b"/data/app/~~abc/com.paragrav/lib/arm64/liblanguage_server.so\0--port\x0045157\0"
         ));
         assert!(is_orphan_core_cmdline(b"language_server\0"));
         assert!(is_orphan_core_cmdline(
@@ -183,6 +224,24 @@ mod tests {
         ));
         assert!(!is_orphan_core_cmdline(
             b"/usr/bin/language_server_helper\0--run\0"
+        ));
+    }
+
+    #[test]
+    fn truncated_cmdline_does_not_false_match_incomplete_trailing_token() {
+        // Truncated before NUL: could be `/usr/bin/language_server_helper` cut off mid-name.
+        assert!(!is_orphan_core_cmdline_checked(
+            b"/usr/bin/language_server",
+            true
+        ));
+        assert!(!is_orphan_core_cmdline_checked(
+            b"/usr/bin/libloader.so\0/usr/bin/language_server",
+            true
+        ));
+        // Complete NUL-terminated target followed by truncated trailing args still matches.
+        assert!(is_orphan_core_cmdline_checked(
+            b"/usr/bin/language_server\0--very-long-arg",
+            true
         ));
     }
 }

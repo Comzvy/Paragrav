@@ -3,11 +3,15 @@
 //! 1:1 port of `modules/patches/pipeline.py`.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_common::json::Json;
 use agy_common::sha256::sha256_bytes;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::engine::reporter::{self, PipelineMode};
 use crate::engine::{ElfContext, PatchOptions, PatchOutcome};
@@ -60,7 +64,7 @@ fn format_size_with_commas(n: usize) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(bytes.len() + bytes.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(b as char);
@@ -237,7 +241,7 @@ pub fn run_pipeline(config: &PipelineConfig) -> bool {
 
     if !mode.dry_run {
         if res.sha256_initial != res.sha256_final {
-            if let Err(err) = fs::write(&config.target, &data) {
+            if let Err(err) = write_atomic(&config.target, &data, Some(&config.target)) {
                 eprintln!(
                     "[FATAL] Failed to commit patches to {}: {}",
                     config.target.display(),
@@ -266,13 +270,66 @@ pub fn run_pipeline(config: &PipelineConfig) -> bool {
     true
 }
 
-fn write_manifest(path: &Path, report: &Json) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    preserve_mode_from: Option<&Path>,
+) -> std::io::Result<()> {
+    let pid = std::process::id();
+    let mut created: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..64 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = path.with_file_name(format!(".agy_patch.{}.{}.tmp", pid, seq));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => {
+                created = Some((tmp_path, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
+    }
+    let Some((tmp_path, mut out)) = created else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Failed to allocate unique atomic temp file",
+        ));
+    };
+
+    let res = (|| -> std::io::Result<()> {
+        out.write_all(bytes)?;
+        #[cfg(unix)]
+        if let Some(src) = preserve_mode_from {
+            if let Ok(meta) = fs::metadata(src) {
+                out.set_permissions(meta.permissions())?;
+            }
+        }
+        out.sync_all()?;
+        Ok(())
+    })();
+    drop(out);
+
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn write_manifest(path: &Path, report: &Json) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
     }
     let mut serialized = report.to_pretty_string();
     serialized.push('\n');
-    fs::write(path, serialized.as_bytes())
+    write_atomic(path, serialized.as_bytes(), None)
 }

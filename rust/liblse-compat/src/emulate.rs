@@ -163,56 +163,91 @@ unsafe fn cas128(
     (cur_lo, cur_hi)
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address readable for 1 byte.
 #[inline]
-unsafe fn load_u16(addr: usize) -> u16 {
-    if addr % core::mem::align_of::<u16>() == 0 {
-        core::ptr::read_volatile(addr as *const u16)
+unsafe fn load_acquire_u8(addr: usize) -> u8 {
+    (*(addr as *const AtomicU8)).load(Ordering::Acquire)
+}
+
+/// # Safety
+/// `addr` must be a valid non-null address readable for 2 bytes.
+#[inline]
+unsafe fn load_acquire_u16(addr: usize) -> u16 {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU16>()) {
+        (*(addr as *const AtomicU16)).load(Ordering::Acquire)
     } else {
-        core::ptr::read_unaligned(addr as *const u16)
+        let v = core::ptr::read_unaligned(addr as *const u16);
+        fence(Ordering::Acquire);
+        v
     }
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address readable for 4 bytes.
 #[inline]
-unsafe fn load_u32(addr: usize) -> u32 {
-    if addr % core::mem::align_of::<u32>() == 0 {
-        core::ptr::read_volatile(addr as *const u32)
+unsafe fn load_acquire_u32(addr: usize) -> u32 {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU32>()) {
+        (*(addr as *const AtomicU32)).load(Ordering::Acquire)
     } else {
-        core::ptr::read_unaligned(addr as *const u32)
+        let v = core::ptr::read_unaligned(addr as *const u32);
+        fence(Ordering::Acquire);
+        v
     }
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address readable for 8 bytes.
 #[inline]
-unsafe fn load_u64(addr: usize) -> u64 {
-    if addr % core::mem::align_of::<u64>() == 0 {
-        core::ptr::read_volatile(addr as *const u64)
+unsafe fn load_acquire_u64(addr: usize) -> u64 {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU64>()) {
+        (*(addr as *const AtomicU64)).load(Ordering::Acquire)
     } else {
-        core::ptr::read_unaligned(addr as *const u64)
+        let v = core::ptr::read_unaligned(addr as *const u64);
+        fence(Ordering::Acquire);
+        v
     }
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address writable for 1 byte.
 #[inline]
-unsafe fn store_u16(addr: usize, val: u16) {
-    if addr % core::mem::align_of::<u16>() == 0 {
-        core::ptr::write_volatile(addr as *mut u16, val);
+unsafe fn store_release_u8(addr: usize, val: u8) {
+    (*(addr as *const AtomicU8)).store(val, Ordering::Release);
+}
+
+/// # Safety
+/// `addr` must be a valid non-null address writable for 2 bytes.
+#[inline]
+unsafe fn store_release_u16(addr: usize, val: u16) {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU16>()) {
+        (*(addr as *const AtomicU16)).store(val, Ordering::Release);
     } else {
+        fence(Ordering::Release);
         core::ptr::write_unaligned(addr as *mut u16, val);
     }
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address writable for 4 bytes.
 #[inline]
-unsafe fn store_u32(addr: usize, val: u32) {
-    if addr % core::mem::align_of::<u32>() == 0 {
-        core::ptr::write_volatile(addr as *mut u32, val);
+unsafe fn store_release_u32(addr: usize, val: u32) {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU32>()) {
+        (*(addr as *const AtomicU32)).store(val, Ordering::Release);
     } else {
+        fence(Ordering::Release);
         core::ptr::write_unaligned(addr as *mut u32, val);
     }
 }
 
+/// # Safety
+/// `addr` must be a valid non-null address writable for 8 bytes.
 #[inline]
-unsafe fn store_u64(addr: usize, val: u64) {
-    if addr % core::mem::align_of::<u64>() == 0 {
-        core::ptr::write_volatile(addr as *mut u64, val);
+unsafe fn store_release_u64(addr: usize, val: u64) {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU64>()) {
+        (*(addr as *const AtomicU64)).store(val, Ordering::Release);
     } else {
+        fence(Ordering::Release);
         core::ptr::write_unaligned(addr as *mut u64, val);
     }
 }
@@ -231,14 +266,16 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
         let rn = (insn >> 5) & 0x1F;
         let rt = insn & 0x1F;
         let addr = get_reg(uc, rn, true) as usize;
+        if addr == 0 {
+            return false;
+        }
         let val: u64 = match sz {
-            0 => core::ptr::read_volatile(addr as *const u8) as u64,
-            1 => load_u16(addr) as u64,
-            2 => load_u32(addr) as u64,
-            3 => load_u64(addr),
+            0 => load_acquire_u8(addr) as u64,
+            1 => load_acquire_u16(addr) as u64,
+            2 => load_acquire_u32(addr) as u64,
+            3 => load_acquire_u64(addr),
             _ => return false,
         };
-        fence(Ordering::Acquire);
         if rt != 31 {
             set_reg(uc, rt, val, sz);
         }
@@ -257,6 +294,10 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
         let rt = insn & 0x1F;
 
         let addr = get_reg(uc, rn, true) as usize;
+        let align = 1usize << sz;
+        if addr == 0 || !addr.is_multiple_of(align) {
+            return false;
+        }
         let s_val = get_reg(uc, rs, false);
 
         let old_val = match sz {
@@ -285,6 +326,10 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
         let rt = insn & 0x1F; // new value to store
 
         let addr = get_reg(uc, rn, true) as usize;
+        let align = 1usize << sz;
+        if addr == 0 || !addr.is_multiple_of(align) {
+            return false;
+        }
         let compare_val = get_reg(uc, rs, false);
         let new_val = get_reg(uc, rt, false);
 
@@ -311,12 +356,22 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
         && ((insn >> 21) & 1) == 1
         && ((insn >> 10) & 0x1F) == 0x1F
     {
-        let rs = ((insn >> 16) & 0x1F) & !1u32; // even register
+        let raw_rs = (insn >> 16) & 0x1F;
         let rn = (insn >> 5) & 0x1F;
-        let rt = (insn & 0x1F) & !1u32; // even register
+        let raw_rt = insn & 0x1F;
+        // ARMv8.1-A ISA: odd Rs or odd Rt is UNALLOCATED (UNDEFINED).
+        if (raw_rs & 1) != 0 || (raw_rt & 1) != 0 {
+            return false;
+        }
+        let rs = raw_rs;
+        let rt = raw_rt;
 
         let addr = get_reg(uc, rn, true) as usize;
         let bit30 = (insn >> 30) & 1;
+        let align = if bit30 == 0 { 8 } else { 16 };
+        if addr == 0 || !addr.is_multiple_of(align) {
+            return false;
+        }
 
         if bit30 == 0 {
             let compare_val = (get_reg(uc, rs + 1, false) << 32)
@@ -353,17 +408,19 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
         let rn = (insn >> 5) & 0x1F;
         let rt = insn & 0x1F;
         let addr = get_reg(uc, rn, true).wrapping_add(simm9 as i64 as u64) as usize;
+        if addr == 0 {
+            return false;
+        }
 
         match opc {
             0 => {
                 // STLUR (Store-Release)
                 let s_val = get_reg(uc, rt, false);
-                fence(Ordering::Release);
                 match sz {
-                    0 => core::ptr::write_volatile(addr as *mut u8, s_val as u8),
-                    1 => store_u16(addr, s_val as u16),
-                    2 => store_u32(addr, s_val as u32),
-                    3 => store_u64(addr, s_val),
+                    0 => store_release_u8(addr, s_val as u8),
+                    1 => store_release_u16(addr, s_val as u16),
+                    2 => store_release_u32(addr, s_val as u32),
+                    3 => store_release_u64(addr, s_val),
                     _ => return false,
                 }
                 return true;
@@ -371,13 +428,12 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
             1 => {
                 // LDAPUR (Load-Acquire unsigned)
                 let val: u64 = match sz {
-                    0 => core::ptr::read_volatile(addr as *const u8) as u64,
-                    1 => load_u16(addr) as u64,
-                    2 => load_u32(addr) as u64,
-                    3 => load_u64(addr),
+                    0 => load_acquire_u8(addr) as u64,
+                    1 => load_acquire_u16(addr) as u64,
+                    2 => load_acquire_u32(addr) as u64,
+                    3 => load_acquire_u64(addr),
                     _ => return false,
                 };
-                fence(Ordering::Acquire);
                 if rt != 31 {
                     set_reg(uc, rt, val, sz);
                 }
@@ -386,12 +442,11 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
             2 => {
                 // LDAPURSB / LDAPURSH / LDAPURSW (signed 64-bit into Xt)
                 let val: u64 = match sz {
-                    0 => (core::ptr::read_volatile(addr as *const i8) as i64) as u64,
-                    1 => ((load_u16(addr) as i16) as i64) as u64,
-                    2 => ((load_u32(addr) as i32) as i64) as u64,
+                    0 => ((load_acquire_u8(addr) as i8) as i64) as u64,
+                    1 => ((load_acquire_u16(addr) as i16) as i64) as u64,
+                    2 => ((load_acquire_u32(addr) as i32) as i64) as u64,
                     _ => return false,
                 };
-                fence(Ordering::Acquire);
                 if rt != 31 {
                     set_reg(uc, rt, val, 3);
                 }
@@ -400,11 +455,10 @@ pub unsafe fn emulate_lse(uc: &mut UContext, insn: u32) -> bool {
             3 => {
                 // LDAPURSB / LDAPURSH (signed 32-bit into Wt)
                 let val: u64 = match sz {
-                    0 => ((core::ptr::read_volatile(addr as *const i8) as i32) as u32) as u64,
-                    1 => (((load_u16(addr) as i16) as i32) as u32) as u64,
+                    0 => (((load_acquire_u8(addr) as i8) as i32) as u32) as u64,
+                    1 => (((load_acquire_u16(addr) as i16) as i32) as u32) as u64,
                     _ => return false,
                 };
-                fence(Ordering::Acquire);
                 if rt != 31 {
                     set_reg(uc, rt, val, 2);
                 }

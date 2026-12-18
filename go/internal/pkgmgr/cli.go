@@ -2,6 +2,7 @@ package pkgmgr
 
 import (
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 )
+
+const maxPackagesIndexUncompressed = 256 * 1024 * 1024
 
 // Run executes the agy-pkg / pkg CLI with full command & flag parity with env/pkg/pkg.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -105,6 +108,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 		return err
 	}
 	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 10*time.Second)
+	defer client.CloseIdleConnections()
 	relPath := fmt.Sprintf("%s/binary-%s/Packages.gz", cfg.Component, cfg.Arch)
 	got := 0
 
@@ -203,20 +207,55 @@ func gunzipFile(srcPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(outF, gr); err != nil {
-		outF.Close()
+	n, err := io.Copy(outF, io.LimitReader(gr, maxPackagesIndexUncompressed+1))
+	if err != nil {
+		_ = outF.Close()
 		return err
+	}
+	if n > maxPackagesIndexUncompressed {
+		_ = outF.Close()
+		return fmt.Errorf("decompressed Packages index exceeds %d byte safety limit", maxPackagesIndexUncompressed)
 	}
 	return outF.Close()
 }
 
-func fetchOne(cfg *Config, name string, getIdx int, stdout, stderr io.Writer) error {
-	entry, err := IndexLookup(cfg, name)
-	if err != nil || entry == nil {
+func safeCacheArchivePath(cfg *Config, entryFilename string) (string, string, error) {
+	if entryFilename == "" || strings.ContainsRune(entryFilename, 0) || strings.Contains(entryFilename, "\\") {
+		return "", "", fmt.Errorf("invalid Filename %q in index", entryFilename)
+	}
+	for _, seg := range strings.Split(strings.TrimLeft(entryFilename, "/"), "/") {
+		if seg == ".." {
+			return "", "", fmt.Errorf("path traversal in index Filename %q", entryFilename)
+		}
+	}
+	baseFn := filepath.Base(entryFilename)
+	if baseFn == "" || baseFn == "." || baseFn == ".." {
+		return "", "", fmt.Errorf("invalid archive basename in Filename %q", entryFilename)
+	}
+	absCache, err := filepath.Abs(cfg.PkgCache)
+	if err != nil {
+		return "", "", err
+	}
+	cachePath := filepath.Join(absCache, baseFn)
+	if !isInsideDir(absCache, cachePath) {
+		return "", "", fmt.Errorf("cache path escape for Filename %q", entryFilename)
+	}
+	return cachePath, baseFn, nil
+}
+
+func fetchOne(cfg *Config, idx *IndexCache, name string, getIdx int, stdout, stderr io.Writer) error {
+	var entry *PackageEntry
+	if idx != nil {
+		entry = idx.Lookup(name)
+	} else {
+		entry, _ = IndexLookup(cfg, name)
+	}
+	if entry == nil {
 		return fmt.Errorf("unknown package: %s", name)
 	}
-	if entry.Filename == "" {
-		return fmt.Errorf("%s: no Filename in index", name)
+	cachePath, _, err := safeCacheArchivePath(cfg, entry.Filename)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	urlBytes, err := os.ReadFile(filepath.Join(cfg.PkgIndex, entry.RepoBase+".url"))
 	if err != nil {
@@ -224,7 +263,6 @@ func fetchOne(cfg *Config, name string, getIdx int, stdout, stderr io.Writer) er
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(string(urlBytes)), "/")
 	url := baseURL + "/" + strings.TrimLeft(entry.Filename, "/")
-	cachePath := filepath.Join(cfg.PkgCache, filepath.Base(entry.Filename))
 	if err := Fetch(cfg, url, entry.SHA256, cachePath, entry.SizeBytes(), getIdx, stdout, stderr); err != nil {
 		return fmt.Errorf("%s: fetch failed", name)
 	}
@@ -234,15 +272,20 @@ func fetchOne(cfg *Config, name string, getIdx int, stdout, stderr io.Writer) er
 	return nil
 }
 
-func unpackOne(cfg *Config, name string, stdout, stderr io.Writer) error {
-	entry, err := IndexLookup(cfg, name)
-	if err != nil || entry == nil {
+func unpackOne(cfg *Config, idx *IndexCache, name string, stdout, stderr io.Writer) error {
+	var entry *PackageEntry
+	if idx != nil {
+		entry = idx.Lookup(name)
+	} else {
+		entry, _ = IndexLookup(cfg, name)
+	}
+	if entry == nil {
 		return fmt.Errorf("unknown package: %s", name)
 	}
-	if entry.Filename == "" {
-		return fmt.Errorf("%s: no Filename in index", name)
+	cachePath, baseFn, err := safeCacheArchivePath(cfg, entry.Filename)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
-	cachePath := filepath.Join(cfg.PkgCache, filepath.Base(entry.Filename))
 	if _, err := os.Stat(cachePath); err != nil {
 		return fmt.Errorf("%s: missing cached archive %s", name, cachePath)
 	}
@@ -252,7 +295,6 @@ func unpackOne(cfg *Config, name string, stdout, stderr io.Writer) error {
 		ver = cver
 	}
 
-	baseFn := filepath.Base(entry.Filename)
 	if DBExists(cfg, name) {
 		oldVer := DBGet(cfg, name, "version")
 		if oldVer == "" {
@@ -330,15 +372,20 @@ func cmdInstall(cfg *Config, args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout, "Reading package lists... Done")
 	fmt.Fprintln(stdout, "Building dependency tree... Done")
 
+	idx, err := LoadIndexCache(cfg)
+	if err != nil {
+		return err
+	}
+
 	for _, name := range pkgs {
-		entry, _ := IndexLookup(cfg, name)
-		prov, _ := IndexProvider(cfg, name)
+		entry := idx.Lookup(name)
+		prov := idx.Provider(name)
 		if entry == nil && prov == nil && !DBExists(cfg, name) {
 			return fmt.Errorf("E: Unable to locate package %s", name)
 		}
 	}
 
-	order, err := Resolve(cfg, false, pkgs, stderr)
+	order, err := resolveWithCache(cfg, idx, false, pkgs, stderr)
 	if err != nil {
 		return fmt.Errorf("dependency resolution failed; no packages were installed")
 	}
@@ -353,7 +400,7 @@ func cmdInstall(cfg *Config, args []string, stdout, stderr io.Writer) error {
 		} else {
 			newPkgs = append(newPkgs, n)
 		}
-		if e, _ := IndexLookup(cfg, n); e != nil {
+		if e := idx.Lookup(n); e != nil {
 			totalBytes += e.SizeBytes()
 		}
 	}
@@ -387,13 +434,13 @@ func cmdInstall(cfg *Config, args []string, stdout, stderr io.Writer) error {
 
 	// Phase 1: fetch and validate all archives before unpacking.
 	for i, n := range order {
-		if err := fetchOne(cfg, n, i+1, stdout, stderr); err != nil {
+		if err := fetchOne(cfg, idx, n, i+1, stdout, stderr); err != nil {
 			return err
 		}
 	}
 	// Phase 2: unpack in topological order.
 	for _, n := range order {
-		if err := unpackOne(cfg, n, stdout, stderr); err != nil {
+		if err := unpackOne(cfg, idx, n, stdout, stderr); err != nil {
 			return err
 		}
 	}
@@ -416,12 +463,17 @@ func cmdUpgrade(cfg *Config, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout, "Reading package lists... Done")
 	fmt.Fprintln(stdout, "Building dependency tree... Done")
 
+	idx, err := LoadIndexCache(cfg)
+	if err != nil {
+		return err
+	}
+
 	matches, _ := filepath.Glob(filepath.Join(cfg.PkgDB, "*.meta"))
 	var toUpgrade []string
 	for _, mf := range matches {
 		name := strings.TrimSuffix(filepath.Base(mf), ".meta")
 		curVer := DBGet(cfg, name, "version")
-		entry, _ := IndexLookup(cfg, name)
+		entry := idx.Lookup(name)
 		if entry == nil || entry.Version == "" {
 			continue
 		}
@@ -434,7 +486,7 @@ func cmdUpgrade(cfg *Config, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	order, err := Resolve(cfg, true, toUpgrade, stderr)
+	order, err := resolveWithCache(cfg, idx, true, toUpgrade, stderr)
 	if err != nil {
 		return fmt.Errorf("dependency resolution failed; no packages were upgraded")
 	}
@@ -457,12 +509,12 @@ func cmdUpgrade(cfg *Config, stdout, stderr io.Writer) error {
 	}
 
 	for i, n := range order {
-		if err := fetchOne(cfg, n, i+1, stdout, stderr); err != nil {
+		if err := fetchOne(cfg, idx, n, i+1, stdout, stderr); err != nil {
 			return err
 		}
 	}
 	for _, n := range order {
-		if err := unpackOne(cfg, n, stdout, stderr); err != nil {
+		if err := unpackOne(cfg, idx, n, stdout, stderr); err != nil {
 			return err
 		}
 	}
@@ -547,26 +599,43 @@ func cmdRemove(cfg *Config, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
+	absPrefix, err := filepath.Abs(cfg.Prefix)
+	if err != nil {
+		return err
+	}
+	realPrefix := absPrefix
+	if rp, rerr := filepath.EvalSymlinks(absPrefix); rerr == nil {
+		realPrefix = rp
+	}
+
 	for _, name := range toRemove {
 		fmt.Fprintf(stdout, "Removing %s (%s) ...\n", name, DBGet(cfg, name, "version"))
 		files, _ := DBReadFiles(cfg, name)
 		for _, rel := range files {
-			if rel == "" || strings.HasPrefix(rel, "/") || rel == "." || rel == ".." ||
+			if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") ||
+				strings.ContainsRune(rel, 0) || rel == "." || rel == ".." ||
 				strings.Contains(rel, "../") || strings.HasSuffix(rel, "/..") {
 				continue
 			}
-			full := filepath.Join(cfg.Prefix, filepath.FromSlash(rel))
-			if info, err := os.Lstat(full); err == nil {
-				if info.Mode().IsDir() && info.Mode()&os.ModeSymlink == 0 {
-					_ = os.Remove(full)
-				} else {
-					_ = os.Remove(full)
-				}
+			full := filepath.Join(absPrefix, filepath.FromSlash(rel))
+			if !isInsideDir(absPrefix, full) {
+				continue
+			}
+			// Guard against pre-existing ancestor symlinks escaping cfg.Prefix before deleting.
+			if realParent, perr := filepath.EvalSymlinks(filepath.Dir(full)); perr == nil && !isInsideDir(realPrefix, realParent) {
+				continue
+			}
+			if _, err := os.Lstat(full); err == nil {
+				_ = os.Remove(full)
 			}
 			BridgeRemove(cfg.Prefix, rel)
 			dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))
 			for dir != "." && dir != "" && dir != "/" {
-				if err := os.Remove(filepath.Join(cfg.Prefix, filepath.FromSlash(dir))); err != nil {
+				dirPath := filepath.Join(absPrefix, filepath.FromSlash(dir))
+				if !isInsideDir(absPrefix, dirPath) {
+					break
+				}
+				if err := os.Remove(dirPath); err != nil {
 					break
 				}
 				dir = filepath.ToSlash(filepath.Dir(filepath.FromSlash(dir)))
@@ -664,7 +733,10 @@ func cmdSelftest(cfg *Config, stdout io.Writer) int {
 	for _, sh := range []string{"sh", "bash"} {
 		p := filepath.Join(cfg.Prefix, "bin", sh)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			if err := exec.Command(p, "-c", "exit 0").Run(); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := exec.CommandContext(ctx, p, "-c", "exit 0").Run()
+			cancel()
+			if err == nil {
 				ok(sh + " present and runnable")
 				continue
 			}

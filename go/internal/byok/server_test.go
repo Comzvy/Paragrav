@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -763,5 +764,305 @@ func TestUpstreamRedirectSSRFAndCredentialStrip(t *testing.T) {
 	_ = respCross.Body.Close()
 	if secondOriginAuth != "" || secondOriginAPIKey != "" {
 		t.Fatalf("cross-origin redirect leaked credentials: Authorization=%q x-api-key=%q", secondOriginAuth, secondOriginAPIKey)
+	}
+}
+
+func TestServerHardeningSecurityFailoverOrchestratorPanicAndIdleTimeout(t *testing.T) {
+	// 1. Multi-header Origin / Sec-Fetch-Site / Content-Type bypasses rejected
+	reqMultiOrigin := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45269/health", nil)
+	reqMultiOrigin.Header.Add("Origin", "")
+	reqMultiOrigin.Header.Add("Origin", "https://evil.example")
+	if res := ValidateIncomingRequestSecurity(reqMultiOrigin, "/health"); res.OK || res.Status != http.StatusForbidden {
+		t.Fatalf("multi-Origin bypass allowed: %+v", res)
+	}
+
+	reqMultiSFS := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45269/health", nil)
+	reqMultiSFS.Header.Add("Sec-Fetch-Site", "none")
+	reqMultiSFS.Header.Add("Sec-Fetch-Site", "cross-site")
+	if res := ValidateIncomingRequestSecurity(reqMultiSFS, "/health"); res.OK || res.Status != http.StatusForbidden {
+		t.Fatalf("multi-Sec-Fetch-Site bypass allowed: %+v", res)
+	}
+
+	// 2. SanitizeCustomHeaders rejects CTLs, __proto__, and oversized keys
+	clean := SanitizeCustomHeaders(map[string]any{
+		"X-Bell":     "abc\x07def",
+		"X-Del":      "abc\x7fdef",
+		"__proto__":  "bad",
+		"X-Tab-Okay": "a\tb",
+	})
+	if len(clean) != 1 || clean["X-Tab-Okay"] != "a\tb" {
+		t.Fatalf("SanitizeCustomHeaders CTL/proto filtering unexpected: %+v", clean)
+	}
+
+	// 3. buildForwardHeaders strips headers dynamically nominated in Connection
+	inHdr := http.Header{}
+	inHdr.Add("Connection", "keep-alive, X-Custom-Hop")
+	inHdr.Set("X-Custom-Hop", "must-strip")
+	inHdr.Set("X-Keep", "preserve")
+	fwd := buildForwardHeaders(inHdr, http.MethodPost, nil)
+	if fwd.Get("X-Custom-Hop") != "" || fwd.Get("X-Keep") != "preserve" {
+		t.Fatalf("buildForwardHeaders did not strip Connection-nominated hop header: %+v", fwd)
+	}
+
+	// 4. Stacked content encodings rejected & NewDecodedReadCloser nil-safe + capped
+	if IsSupportedContentEncoding("gzip, br") || IsSupportedContentEncoding("gzip, deflate") {
+		t.Fatalf("stacked Content-Encoding should be unsupported")
+	}
+	if _, err := NewDecodedReadCloser(nil, "", 1024); err == nil {
+		t.Fatalf("NewDecodedReadCloser(nil) should fail")
+	}
+	if _, err := DecodeEncodedBuffer(bytes.Repeat([]byte("z"), 200), "br", 100); err == nil {
+		t.Fatalf("DecodeEncodedBuffer unknown encoding should still enforce maxOutputLength")
+	}
+
+	// 5. Panic recovery in ServeHTTP returns HTTP 500 JSON instead of crashing embedded callers
+	panicSrv, err := NewHybridProxyServer(ServerOptions{
+		Host: "127.0.0.1",
+		Port: 0,
+		GetState: func() (map[string]any, map[string]int) {
+			panic("simulated state panic with sk-secret-panic-123456")
+		},
+		Logger: &silentLogger{},
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer panic test: %v", err)
+	}
+	panicReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45269/health", nil)
+	panicRec := httptest.NewRecorder()
+	panicSrv.ServeHTTP(panicRec, panicReq)
+	if panicRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 after recovered panic, got %d: %s", panicRec.Code, panicRec.Body.String())
+	}
+	if strings.Contains(panicRec.Body.String(), "sk-secret-panic-123456") {
+		t.Fatalf("panic recovery leaked secret: %s", panicRec.Body.String())
+	}
+
+	// 6. Double Start() and Start() after Stop() fail cleanly
+	lifeSrv, err := NewHybridProxyServer(ServerOptions{Host: "127.0.0.1", Port: 0, Logger: &silentLogger{}})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer lifecycle: %v", err)
+	}
+	if _, err := lifeSrv.Start(); err != nil {
+		t.Fatalf("first Start failed: %v", err)
+	}
+	if _, err := lifeSrv.Start(); err == nil {
+		t.Fatalf("second Start should fail")
+	}
+	_ = lifeSrv.Stop(250 * time.Millisecond)
+	if _, err := lifeSrv.Start(); err == nil {
+		t.Fatalf("Start after Stop should fail")
+	}
+
+	// 7. Synthetic M1650 Google fallback rewrites "model" in forwarded request, M1700 passes through,
+	//    and failover from OpenRouter (model with '/') to GenAI succeeds!
+	var mu sync.Mutex
+	var forwardedModels []string
+	var genAICalledPath string
+	mockGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1internal:fetchAvailableModels") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":{"gemini-2.5-pro-high":{"displayName":"Gemini 2.5 Pro","model":"MODEL_PLACEHOLDER_M26"}},"agentModelSorts":[]}`))
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		forwardedModels = append(forwardedModels, asString(req["model"]))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"googleOk":true}}`))
+	}))
+	defer mockGoogle.Close()
+
+	mockGenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		genAICalledPath = r.URL.Path
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"GenAI Failover OK"}]},"finishReason":"STOP"}]}`))
+	}))
+	defer mockGenAI.Close()
+
+	cfg := map[string]any{
+		"schemaVersion":     2,
+		"enabled":           true,
+		"multiProviderMode": true,
+		"activeProfileId":   "p_or",
+		"autoFailover":      true,
+		"profiles": []any{
+			map[string]any{
+				"id":           "p_or",
+				"name":         "OpenRouter",
+				"providerId":   "openrouter",
+				"apiKey":       "sk-or-test-key",
+				"baseUrl":      "https://openrouter.ai/api/v1",
+				"wireProtocol": "openai",
+				"enabled":      true,
+				"priority":     0,
+				"models":       []any{map[string]any{"modelId": "anthropic/claude-sonnet-4", "enabled": true}},
+			},
+			map[string]any{
+				"id":           "p_gem",
+				"name":         "Gemini Backup",
+				"providerId":   "gemini",
+				"apiKey":       "AIza-backup-key-1234567890",
+				"baseUrl":      mockGenAI.URL,
+				"wireProtocol": "genai",
+				"enabled":      true,
+				"priority":     1,
+				"models":       []any{map[string]any{"modelId": "gemini-2.5-pro", "supportsThinking": true, "enabled": true}},
+			},
+		},
+	}
+	health := NewAiProfileHealth()
+	health.RecordFailure("p_or", ClassifyHTTPFailure(402, "out of credits", "", 300_000, time.Now().UnixMilli(), nil), time.Now().UnixMilli())
+
+	proxy, err := NewHybridProxyServer(ServerOptions{
+		Host:           "127.0.0.1",
+		Port:           0,
+		InitialConfig:  cfg,
+		Health:         health,
+		CloudCodeHosts: []string{mockGoogle.URL},
+		Logger:         &silentLogger{},
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer failover: %v", err)
+	}
+	info, err := proxy.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer proxy.Stop(250 * time.Millisecond)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	// Populate SyntheticOrchestratorFallbackModel = "gemini-2.5-pro-high" via fetchAvailableModels
+	respCat, err := client.Post(info.CloudCodeURL+"/v1internal:fetchAvailableModels", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("fetchAvailableModels: %v", err)
+	}
+	_ = respCat.Body.Close()
+
+	// Send MODEL_PLACEHOLDER_M1650 -> must rewrite to "gemini-2.5-pro-high" before forwarding to Google!
+	respM1650, err := client.Post(info.CloudCodeURL+"/v1internal:generateContent", "application/json", strings.NewReader(`{"model":"MODEL_PLACEHOLDER_M1650","request":{"contents":[]}}`))
+	if err != nil {
+		t.Fatalf("M1650: %v", err)
+	}
+	_ = respM1650.Body.Close()
+	if respM1650.StatusCode != http.StatusOK {
+		t.Fatalf("M1650 status = %d, want 200", respM1650.StatusCode)
+	}
+
+	// Send out-of-range MODEL_PLACEHOLDER_M1700 -> must pass through to Google instead of 400!
+	respM1700, err := client.Post(info.CloudCodeURL+"/v1internal:generateContent", "application/json", strings.NewReader(`{"model":"MODEL_PLACEHOLDER_M1700","request":{"contents":[]}}`))
+	if err != nil {
+		t.Fatalf("M1700: %v", err)
+	}
+	_ = respM1700.Body.Close()
+	if respM1700.StatusCode != http.StatusOK {
+		t.Fatalf("M1700 status = %d, want 200", respM1700.StatusCode)
+	}
+
+	mu.Lock()
+	gotFwd := append([]string(nil), forwardedModels...)
+	mu.Unlock()
+	if len(gotFwd) != 2 || gotFwd[0] != "gemini-2.5-pro-high" || gotFwd[1] != "MODEL_PLACEHOLDER_M1700" {
+		t.Fatalf("unexpected forwarded models to Google: %+v", gotFwd)
+	}
+
+	// Failover from hard-blocked OpenRouter (slash model ID) to Gemini GenAI backup
+	respFO, err := client.Post(info.CloudCodeURL+"/v1internal:generateContent", "application/json", strings.NewReader(`{"model":"agy-byok::p_or::anthropic/claude-sonnet-4","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`))
+	if err != nil {
+		t.Fatalf("OpenRouter->GenAI failover: %v", err)
+	}
+	foBody, _ := io.ReadAll(respFO.Body)
+	_ = respFO.Body.Close()
+	if respFO.StatusCode != http.StatusOK || !strings.Contains(string(foBody), "GenAI Failover OK") {
+		t.Fatalf("OpenRouter->GenAI failover failed: status=%d body=%s", respFO.StatusCode, string(foBody))
+	}
+	mu.Lock()
+	gotPath := genAICalledPath
+	mu.Unlock()
+	if !strings.Contains(gotPath, "/models/gemini-2.5-pro:generateContent") {
+		t.Fatalf("unexpected GenAI failover path: %q", gotPath)
+	}
+
+	// 8. idleTimeoutReadCloser cancels stalled reader cleanly
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	cancelled := make(chan struct{})
+	wrapped := newIdleTimeoutReadCloser(pr, 40*time.Millisecond, func() {
+		close(cancelled)
+		_ = pr.Close()
+	})
+	defer wrapped.Close()
+	buf := make([]byte, 16)
+	_, readErr := wrapped.Read(buf)
+	if readErr == nil {
+		t.Fatalf("expected read error after idle timeout")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatalf("expected idle timeout cancel callback to fire")
+	}
+}
+
+func TestPersistCurrentStateConcurrencyNoStaleOverwrite(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "byok_config.json")
+	initCfg := map[string]any{
+		"schemaVersion": 2,
+		"enabled":       true,
+		"profiles":      []any{},
+	}
+	if _, err := SaveStoredState(cfgPath, initCfg, map[string]int{}); err != nil {
+		t.Fatalf("SaveStoredState init: %v", err)
+	}
+
+	srv, err := NewHybridProxyServer(ServerOptions{
+		Host:       "127.0.0.1",
+		Port:       0,
+		ConfigPath: cfgPath,
+		Logger:     &silentLogger{},
+	})
+	if err != nil {
+		t.Fatalf("NewHybridProxyServer: %v", err)
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	startCh := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-startCh
+			key := fmt.Sprintf("prof_test::model-%02d", id)
+			srv.stateMu.Lock()
+			srv.state.slotMap[key] = 1500 + id
+			srv.stateMu.Unlock()
+			srv.persistCurrentState()
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	loaded, err := LoadStoredState(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadStoredState after concurrent persists: %v", err)
+	}
+	if len(loaded.SlotMap) != workers {
+		t.Fatalf("stale overwrite detected: disk slotMap has %d entries, want %d (%v)", len(loaded.SlotMap), workers, loaded.SlotMap)
+	}
+	for i := 0; i < workers; i++ {
+		key := fmt.Sprintf("prof_test::model-%02d", i)
+		if loaded.SlotMap[key] != 1500+i {
+			t.Fatalf("missing or wrong slot for %s: got %d, want %d", key, loaded.SlotMap[key], 1500+i)
+		}
+	}
+	srv.stateMu.Lock()
+	inMemHash := srv.state.configHash
+	srv.stateMu.Unlock()
+	if inMemHash != loaded.ConfigHash {
+		t.Fatalf("in-memory configHash %q diverged from disk %q", inMemHash, loaded.ConfigHash)
 	}
 }

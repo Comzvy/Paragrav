@@ -315,4 +315,57 @@ src/core/a.js
 	if strings.Contains(string(plainOut), "(function(){") {
 		t.Errorf("plain.js should not be IIFE-wrapped, got: %q", string(plainOut))
 	}
+
+	// Path traversal in manifest bundle output must be rejected.
+	badManifest := "bundle ../escape.js\nsrc/core/a.js\n"
+	_ = os.WriteFile(filepath.Join(webDir, "src.manifest"), []byte(badManifest), 0o644)
+	if _, err := BuildWebBundles(WebBuildOptions{WebDir: webDir, AllowMissingNode: true, SkipMainPatch: true}); err == nil {
+		t.Fatal("expected BuildWebBundles to reject escaping output path")
+	}
+}
+
+func TestPackBootstrapPreservesDotfiles(t *testing.T) {
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "dot.zip")
+	outTar := filepath.Join(tmp, "dot.tar.gz")
+	createTestZip(t, zipPath, []struct {
+		name   string
+		data   []byte
+		method uint16
+	}{
+		{"./.bashrc", []byte("export OK=1\n"), zip.Deflate},
+		{"etc/.hidden", []byte("hidden\n"), zip.Deflate},
+		{"SYMLINKS.txt", []byte(".bashrc←./.profile\n"), zip.Deflate},
+	})
+	if err := PackBootstrap(PackBootstrapOptions{ZipPath: zipPath, OutTarGz: outTar}); err != nil {
+		t.Fatalf("PackBootstrap dotfiles: %v", err)
+	}
+	f, err := os.Open(outTar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	seen := make(map[string]byte)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[hdr.Name] = hdr.Typeflag
+	}
+	if seen["./.bashrc"] != tar.TypeReg {
+		t.Fatalf("expected ./.bashrc regular file preserved, got entries: %v", seen)
+	}
+	if seen["./.profile"] != tar.TypeSymlink {
+		t.Fatalf("expected ./.profile symlink preserved, got entries: %v", seen)
+	}
 }

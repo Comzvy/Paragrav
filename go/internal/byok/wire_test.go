@@ -522,3 +522,129 @@ func TestNormalizeSchemaTypesProto3AndLlamaCppStrictness(t *testing.T) {
 		t.Fatalf("$defs entry named 'nullable' must be preserved and normalized, got %+v", defs)
 	}
 }
+
+func TestWireHardeningReasoningParamsMixedTurnsInlineErrorsAndCaps(t *testing.T) {
+	// 1. Direct OpenAI o3/o4-mini uses max_completion_tokens and omits temperature/top_p
+	baseGemini := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Solve"}}},
+		},
+		"generation_config": map[string]any{
+			"temperature":       0.5,
+			"top_p":             0.85,
+			"max_output_tokens": 4096,
+			"stop_sequences":    []any{"DONE"},
+		},
+	}
+	o3Req, err := GeminiToOpenAIRequest(baseGemini, "o3", false, "high", "openai")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(o3): %v", err)
+	}
+	if o3Req["max_completion_tokens"] != 4096 {
+		t.Fatalf("expected max_completion_tokens=4096 for OpenAI o3, got %+v", o3Req)
+	}
+	if _, has := o3Req["max_tokens"]; has {
+		t.Fatalf("OpenAI o3 must not send max_tokens")
+	}
+	if _, has := o3Req["temperature"]; has {
+		t.Fatalf("OpenAI o3 must not send temperature")
+	}
+	if _, has := o3Req["top_p"]; has {
+		t.Fatalf("OpenAI o3 must not send top_p")
+	}
+	// Non-reasoning OpenAI gpt-4.1 preserves snake_case generation_config fields
+	gptReq, err := GeminiToOpenAIRequest(baseGemini, "gpt-4.1", false, "", "openai")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(gpt-4.1): %v", err)
+	}
+	if gptReq["max_tokens"] != 4096 || gptReq["temperature"] != 0.5 || gptReq["top_p"] != 0.85 {
+		t.Fatalf("unexpected gpt-4.1 generation_config mapping: %+v", gptReq)
+	}
+
+	// 2. GeminiToAnthropicRequest separates tool_use (assistant) and tool_result (user) if mixed in one turn
+	mixedTurnReq := map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}},
+			map[string]any{
+				"role": "model",
+				"parts": []any{
+					map[string]any{"functionCall": map[string]any{"id": "fc_mix", "name": "read", "args": map[string]any{"path": "a"}}},
+					map[string]any{"functionResponse": map[string]any{"id": "fc_mix", "name": "read", "response": map[string]any{"ok": true}}},
+				},
+			},
+		},
+	}
+	anthMixed, err := GeminiToAnthropicRequest(mixedTurnReq, "claude-sonnet-4-5-20250929", nil, false, "")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest mixed: %v", err)
+	}
+	aMsgs := anthMixed["messages"].([]any)
+	if len(aMsgs) != 3 || aMsgs[1].(map[string]any)["role"] != "assistant" || aMsgs[2].(map[string]any)["role"] != "user" {
+		t.Fatalf("mixed turn not split cleanly into assistant(tool_use) + user(tool_result): %+v", aMsgs)
+	}
+
+	// 3. ConvertOpenAIJSONToCloudCode accepts map[string]any arguments
+	ccMapArgs := ConvertOpenAIJSONToCloudCode(map[string]any{
+		"choices": []any{
+			map[string]any{
+				"finish_reason": "tool_calls",
+				"message": map[string]any{
+					"tool_calls": []any{
+						map[string]any{"id": "c1", "function": map[string]any{"name": "run", "arguments": map[string]any{"cmd": "ls"}}},
+					},
+				},
+			},
+		},
+	}, 0)
+	fcParts := ccMapArgs["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+	if fcParts[0].(map[string]any)["functionCall"].(map[string]any)["args"].(map[string]any)["cmd"] != "ls" {
+		t.Fatalf("map arguments not preserved: %+v", fcParts)
+	}
+
+	// 4. OpenAI SSE inline error surfaces as error + nil guards
+	if err := StreamOpenAISSEToCloudCode(nil, func(map[string]any) error { return nil }, StreamOptions{}); err == nil {
+		t.Fatalf("expected error on nil reader")
+	}
+	if err := StreamOpenAISSEToCloudCode(strings.NewReader(""), nil, StreamOptions{}); err == nil {
+		t.Fatalf("expected error on nil emitter")
+	}
+	oaiErrSSE := "data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n"
+	if err := StreamOpenAISSEToCloudCode(strings.NewReader(oaiErrSSE), func(map[string]any) error { return nil }, StreamOptions{}); err == nil || !strings.Contains(err.Error(), "upstream overloaded") {
+		t.Fatalf("expected inline OpenAI SSE error, got %v", err)
+	}
+
+	// 5. Anthropic SSE preserves inline content_block.input when no input_json_delta arrives + nil guards
+	if err := StreamAnthropicSSEToCloudCode(nil, func(map[string]any) error { return nil }, StreamOptions{}); err == nil {
+		t.Fatalf("expected error on nil Anthropic reader")
+	}
+	if err := WrapGenAISSEToCloudCode(nil, func(map[string]any) error { return nil }, StreamOptions{}); err == nil {
+		t.Fatalf("expected error on nil GenAI reader")
+	}
+	anthInlineSSE := "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_inline\",\"name\":\"ping\",\"input\":{\"host\":\"local\"}}}\n\n" +
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+	var inlineEvs []map[string]any
+	if err := StreamAnthropicSSEToCloudCode(strings.NewReader(anthInlineSSE), func(ev map[string]any) error {
+		inlineEvs = append(inlineEvs, ev)
+		return nil
+	}, StreamOptions{}); err != nil {
+		t.Fatalf("Anthropic inline input SSE failed: %v", err)
+	}
+	if len(inlineEvs) != 1 {
+		t.Fatalf("expected 1 inline tool event, got %d", len(inlineEvs))
+	}
+	inlineArgs := inlineEvs[0]["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionCall"].(map[string]any)["args"].(map[string]any)
+	if inlineArgs["host"] != "local" {
+		t.Fatalf("expected inline tool input preserved, got %+v", inlineArgs)
+	}
+
+	// 6. ApplyGenAIThinkingEffort normalizes "OFF" and respects snake_case thinking_config
+	genOff := ApplyGenAIThinkingEffort(map[string]any{
+		"generation_config": map[string]any{
+			"thinking_config": map[string]any{},
+		},
+	}, "OFF")
+	tc := genOff["generation_config"].(map[string]any)["thinking_config"].(map[string]any)
+	if tc["thinking_budget"] != 0 {
+		t.Fatalf("expected thinking_budget=0 for OFF on snake_case config, got %+v", genOff)
+	}
+}

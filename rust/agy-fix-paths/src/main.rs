@@ -2,12 +2,17 @@ use agy_common::prefix::{
     read_text_file_bounded, rewrite_android_prefixes, rewrite_env_shebang,
 };
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_WALK_DEPTH: usize = 64;
+const TMP_PREFIX: &str = ".agyfix.";
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const USAGE: &str = "\
 agy-fix-paths - Paragrav Android prefix & shebang rewriter
@@ -56,12 +61,11 @@ fn resolve_prefix() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(prefix) = bin_dir.parent() {
-                return prefix.to_path_buf();
-            }
-        }
+    if let Some(prefix) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(|d| d.parent()).map(Path::to_path_buf))
+    {
+        return prefix;
     }
     PathBuf::from("/data/user/0/com.paragrav/files/usr")
 }
@@ -93,29 +97,43 @@ fn process_file(path: &Path, new_prefix: &[u8], count: &mut usize) {
         return;
     }
 
-    let tmp_name = format!(
-        "{}.agyfix.{}",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp"),
-        process::id()
-    );
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!("{}{}.{}", TMP_PREFIX, process::id(), seq);
     let tmp_path = path.with_file_name(tmp_name);
-    if let Ok(mut out) = File::create(&tmp_path) {
-        if out.write_all(&current).is_ok() {
-            #[cfg(unix)]
-            {
-                let mode = meta.permissions().mode();
-                let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode));
-            }
-            if fs::rename(&tmp_path, path).is_ok() {
-                *count += 1;
-                return;
-            }
-        }
+    let Ok(mut out) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+    else {
+        return;
+    };
+    let write_ok = out.write_all(&current).is_ok();
+    #[cfg(unix)]
+    let perm_ok = if write_ok {
+        let mode = meta.permissions().mode();
+        out.set_permissions(fs::Permissions::from_mode(mode)).is_ok()
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let perm_ok = write_ok;
+    drop(out);
+
+    if perm_ok && fs::rename(&tmp_path, path).is_ok() {
+        *count = count.saturating_add(1);
+    } else {
         let _ = fs::remove_file(&tmp_path);
     }
 }
 
 fn walk_dir(dir: &Path, new_prefix: &[u8], count: &mut usize) {
+    walk_dir_depth(dir, new_prefix, count, 0);
+}
+
+fn walk_dir_depth(dir: &Path, new_prefix: &[u8], count: &mut usize, depth: usize) {
+    if depth > MAX_WALK_DEPTH {
+        return;
+    }
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return;
     };
@@ -132,8 +150,15 @@ fn walk_dir(dir: &Path, new_prefix: &[u8], count: &mut usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let p = entry.path();
+    // Snapshot entries before mutating the directory via atomic renames.
+    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    for p in paths {
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with(TMP_PREFIX))
+        {
+            continue;
+        }
         let Ok(m) = fs::symlink_metadata(&p) else {
             continue;
         };
@@ -141,7 +166,7 @@ fn walk_dir(dir: &Path, new_prefix: &[u8], count: &mut usize) {
             continue;
         }
         if m.is_dir() {
-            walk_dir(&p, new_prefix, count);
+            walk_dir_depth(&p, new_prefix, count, depth + 1);
         } else if m.is_file() {
             process_file(&p, new_prefix, count);
         }
@@ -186,6 +211,7 @@ mod tests {
     use super::*;
     use agy_common::prefix::{read_text_from_reader, BINARY_PROBE_BYTES, MAX_TEXT_FILE_BYTES};
     use std::cell::Cell;
+    use std::fs::File;
     use std::io::{self, Read};
     use std::rc::Rc;
 
@@ -333,6 +359,17 @@ mod tests {
         let mut head = [0u8; 39];
         File::open(&large_file).unwrap().read_exact(&mut head).unwrap();
         assert_eq!(&head, b"/data/data/com.termux/files/usr/bin/sh\n");
+
+        // Ensure no leftover atomic temp files remain and `.agyfix.*` files are skipped
+        let leftover_tmp = root.join(".agyfix.99999.0");
+        fs::write(&leftover_tmp, b"/data/data/com.termux/files/usr/bin/sh\n").unwrap();
+        let mut count2 = 0usize;
+        walk_dir(&root, target, &mut count2);
+        assert_eq!(count2, 0);
+        assert_eq!(
+            fs::read_to_string(&leftover_tmp).unwrap(),
+            "/data/data/com.termux/files/usr/bin/sh\n"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

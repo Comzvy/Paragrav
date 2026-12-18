@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+	"sync"
 )
 
 const defaultRoutesJSON = `{
@@ -36,6 +37,7 @@ type routesFileSpec struct {
 
 // SubscriberRouter matches event names to subscriber destinations using fnmatch wildcards.
 type SubscriberRouter struct {
+	mu     sync.RWMutex
 	routes map[string][]string
 }
 
@@ -77,8 +79,13 @@ func (r *SubscriberRouter) LoadRoutes(path string) error {
 
 // Subscribe associates one or more output targets with a wildcard pattern.
 func (r *SubscriberRouter) Subscribe(pattern string, outputs []string) {
-	if pattern == "" {
+	if r == nil || pattern == "" {
 		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.routes == nil {
+		r.routes = make(map[string][]string)
 	}
 	cur := r.routes[pattern]
 	for _, out := range outputs {
@@ -98,6 +105,10 @@ func (r *SubscriberRouter) Subscribe(pattern string, outputs []string) {
 
 // GetDestinations returns sorted, deduplicated output targets matching eventType.
 func (r *SubscriberRouter) GetDestinations(eventType string) []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
 	seen := make(map[string]struct{})
 	for pat, outs := range r.routes {
 		if WildcardMatch(pat, eventType) {
@@ -106,6 +117,7 @@ func (r *SubscriberRouter) GetDestinations(eventType string) []string {
 			}
 		}
 	}
+	r.mu.RUnlock()
 	res := make([]string, 0, len(seen))
 	for o := range seen {
 		res = append(res, o)

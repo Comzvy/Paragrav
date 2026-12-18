@@ -227,3 +227,96 @@ func TestSlotAllocationEvictionAndCandidateChain(t *testing.T) {
 		t.Fatalf("ResolveModelForProfile = %q, want o4-mini", resolved)
 	}
 }
+
+func TestSSRFIPv6EdgeCasesPlaceholderRangeBijectionAndQueryURLs(t *testing.T) {
+	// Malformed IPv6, NAT64 /48 local-use, 6to4 IMDS, embedded octal IPv4-in-IPv6, and 0.0.0.0/8 loopback
+	blocked := []struct {
+		raw      string
+		selfPort int
+	}{
+		{"http://[::ffff:169.254.169.254.]/", 0},
+		{"http://[fe80::1::2]/v1", 0},
+		{"http://[64:ff9b:1:abcd::169.254.169.254]/", 0},
+		{"http://[2002:a9fe:a9fe::1]/latest", 0},
+		{"http://[2002:6464:64c8::1]/latest", 0},
+		{"http://[::ffff:0251.0376.0251.0376]/latest", 0},
+		{"http://0.0.0.1:45269/v1", 45269},
+		{"http://[::ffff:0.0.0.2]:45269/v1", 45269},
+	}
+	for _, tc := range blocked {
+		if _, err := ValidateUpstreamURL(tc.raw, tc.selfPort); err == nil {
+			t.Errorf("expected ValidateUpstreamURL(%q, %d) to be blocked", tc.raw, tc.selfPort)
+		}
+	}
+
+	// Out-of-range placeholder slots (> 1650) must return -1 so future Google placeholders pass through
+	if slot := ParsePlaceholderSlot("MODEL_PLACEHOLDER_M1700"); slot != -1 {
+		t.Fatalf("ParsePlaceholderSlot(M1700) = %d, want -1", slot)
+	}
+	if slot := ParsePlaceholderSlot("MODEL_PLACEHOLDER_M2500"); slot != -1 {
+		t.Fatalf("ParsePlaceholderSlot(M2500) = %d, want -1", slot)
+	}
+	if slot := ParsePlaceholderSlot("MODEL_PLACEHOLDER_M1650"); slot != ByokOrchestratorSlot {
+		t.Fatalf("ParsePlaceholderSlot(M1650) = %d, want %d", slot, ByokOrchestratorSlot)
+	}
+
+	// AllocateStableByokSlot preserves 1:1 slot bijection even when all 150 slots are active
+	fullMap := make(map[string]int)
+	allActive := make(map[string]bool)
+	for i := 0; i < ByokPlaceholderMax-ByokPlaceholderStart; i++ {
+		k := fmt.Sprintf("agy-byok::auto::full-%03d", i)
+		allActive[k] = true
+		AllocateStableByokSlot(fullMap, k, allActive)
+	}
+	allActive["agy-byok::auto::overflow"] = true
+	slot, changed := AllocateStableByokSlot(fullMap, "agy-byok::auto::overflow", allActive)
+	if !changed || slot != ByokPlaceholderStart {
+		t.Fatalf("overflow allocation = (%d, %v), want (%d, true)", slot, changed, ByokPlaceholderStart)
+	}
+	seenSlots := make(map[int]string)
+	for k, s := range fullMap {
+		if prev, dup := seenSlots[s]; dup {
+			t.Fatalf("duplicate slot %d shared by %q and %q", s, prev, k)
+		}
+		seenSlots[s] = k
+	}
+
+	// Query parameters preserved cleanly when resolving provider URLs
+	oaiQ, err := ResolveOpenAIChatURL("https://azure.example.com/openai/deployments/gpt4?api-version=2024-02-01#frag", "custom", "openai")
+	if err != nil || oaiQ != "https://azure.example.com/openai/deployments/gpt4/v1/chat/completions?api-version=2024-02-01" {
+		t.Fatalf("ResolveOpenAIChatURL with query = (%q, %v)", oaiQ, err)
+	}
+	anthQ, err := ResolveAnthropicMessagesURL("https://relay.example.com/v1?tenant=abc")
+	if err != nil || anthQ != "https://relay.example.com/v1/messages?tenant=abc" {
+		t.Fatalf("ResolveAnthropicMessagesURL with query = (%q, %v)", anthQ, err)
+	}
+	genQ, err := ResolveGenAIURL("https://relay.example.com/v1beta?foo=1", "gemini-2.5-pro", true)
+	if err != nil || genQ != "https://relay.example.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?foo=1&alt=sse" {
+		t.Fatalf("ResolveGenAIURL with query = (%q, %v)", genQ, err)
+	}
+
+	// asInt/asExactInt guard float64 overflow
+	if _, ok := asInt(1e30); ok {
+		t.Fatalf("asInt(1e30) should return false")
+	}
+	if _, ok := asExactInt(1e30); ok {
+		t.Fatalf("asExactInt(1e30) should return false")
+	}
+	if _, ok := asInt(-1e30); ok {
+		t.Fatalf("asInt(-1e30) should return false")
+	}
+
+	// Direct deepCloneMap strips dangerous keys and isolates nested containers
+	orig := map[string]any{
+		"__proto__": map[string]any{"x": 1},
+		"nested":    map[string]any{"list": []any{"a", "b"}},
+	}
+	cloned := deepCloneMap(orig)
+	if _, bad := cloned["__proto__"]; bad {
+		t.Fatalf("deepCloneMap did not strip __proto__")
+	}
+	cloned["nested"].(map[string]any)["list"].([]any)[0] = "mutated"
+	if orig["nested"].(map[string]any)["list"].([]any)[0] != "a" {
+		t.Fatalf("deepCloneMap aliased nested slice")
+	}
+}

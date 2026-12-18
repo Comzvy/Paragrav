@@ -86,6 +86,16 @@ struct SigAction {
     sa_restorer: usize,
 }
 
+#[cfg(all(target_os = "android", target_pointer_width = "64"))]
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(size_of::<SigAction>() == 32);
+    assert!(offset_of!(SigAction, sa_flags) == 0);
+    assert!(offset_of!(SigAction, sa_handler) == 8);
+    assert!(offset_of!(SigAction, sa_mask) == 16);
+    assert!(offset_of!(SigAction, sa_restorer) == 24);
+};
+
 #[cfg(all(target_os = "android", target_pointer_width = "32"))]
 #[repr(C)]
 struct SigAction {
@@ -209,23 +219,34 @@ unsafe fn errno_ptr() -> *mut i32 {
 
 extern "C" fn handle_posix_signal(sig: i32) {
     // Async-signal-safe: preserve errno, set atomic flag, write 1 byte to non-blocking self-pipe.
-    let saved_errno = unsafe { *errno_ptr() };
+    // SAFETY: `__errno` / `__errno_location` returns thread-local errno pointer; null-guarded.
+    let ep = unsafe { errno_ptr() };
+    let saved_errno = if ep.is_null() {
+        0
+    } else {
+        unsafe { *ep }
+    };
     match sig {
         SIGHUP => GLOBAL_RELOAD_REQUESTED.store(true, Ordering::SeqCst),
         SIGINT | SIGTERM => GLOBAL_STOP_REQUESTED.store(true, Ordering::SeqCst),
         _ => {
-            unsafe { *errno_ptr() = saved_errno };
+            if !ep.is_null() {
+                unsafe { *ep = saved_errno };
+            }
             return;
         }
     }
     let fd = SIGNAL_WAKE_WRITE_FD.load(Ordering::Acquire);
     if fd >= 0 {
         let byte: u8 = sig as u8;
+        // SAFETY: `write(2)` is async-signal-safe; `fd` is non-blocking.
         unsafe {
             let _ = write(fd, (&byte as *const u8).cast::<c_void>(), 1);
         }
     }
-    unsafe { *errno_ptr() = saved_errno };
+    if !ep.is_null() {
+        unsafe { *ep = saved_errno };
+    }
 }
 
 fn install_signal_handler(sig: i32, handler: usize) -> io::Result<()> {
@@ -799,13 +820,21 @@ impl InotifyWatcher {
     }
 
     pub fn drain_events(&mut self) -> FsWakeEvents {
+        const MAX_DRAIN_READS: usize = 64;
         let mut events = FsWakeEvents::default();
         if self.fd < 0 {
             return events;
         }
         let mut buf = EventBuf([0u8; 4096]);
+        let mut reads = 0usize;
 
         loop {
+            if reads >= MAX_DRAIN_READS {
+                // Bound drain iterations so continuous event storms cannot starve SIGTERM handling.
+                events.tasks_changed = true;
+                events.all_watch_files_dirty = true;
+                break;
+            }
             let n = unsafe { read(self.fd, buf.0.as_mut_ptr().cast::<c_void>(), buf.0.len()) };
             if n < 0 {
                 let err = io::Error::last_os_error();
@@ -817,6 +846,7 @@ impl InotifyWatcher {
             if n == 0 {
                 break;
             }
+            reads += 1;
 
             let total = n as usize;
             let mut offset = 0usize;

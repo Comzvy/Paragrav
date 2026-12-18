@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,9 +19,18 @@ import (
 	"time"
 )
 
-const defaultCSRFToken = "test-csrf-token-12345"
-
 var homeAppIDRe = regexp.MustCompile(`/data/user/0/([^/]+)`)
+
+func resolveCSRFToken(envMap map[string]string) (string, error) {
+	if existing := strings.TrimSpace(envMap["ANTIGRAVITY_SERVER_CSRF_TOKEN"]); existing != "" {
+		return existing, nil
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("failed to generate per-boot CSRF token: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
 
 // DetectAppID resolves AGY_APPLICATION_ID -> HOME regex -> /data/user/0/com.paragrav.dev -> com.paragrav.
 func DetectAppID() string {
@@ -108,6 +119,10 @@ func ProbeServer(port, timeoutSec int, pidArg string, stdout, stderr io.Writer) 
 	if port <= 0 {
 		port = 45259
 	}
+	if port > 65535 {
+		fmt.Fprintf(stderr, "[FAIL] Invalid port %d (must be 1..65535).\n", port)
+		return false
+	}
 	if timeoutSec <= 0 {
 		timeoutSec = 20
 	}
@@ -120,11 +135,11 @@ func ProbeServer(port, timeoutSec int, pidArg string, stdout, stderr io.Writer) 
 	}
 	fmt.Fprintf(stdout, "[*] Probing core server at %s (timeout: %ds)%s...\n", url, timeoutSec, pidMsg)
 
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 1500 * time.Millisecond,
-		Transport: &http.Transport{
-			Proxy: nil,
-		},
+		Timeout:   1500 * time.Millisecond,
+		Transport: tr,
 	}
 	start := time.Now()
 	deadline := start.Add(time.Duration(timeoutSec) * time.Second)
@@ -135,11 +150,16 @@ func ProbeServer(port, timeoutSec int, pidArg string, stdout, stderr io.Writer) 
 				targetPID, time.Since(start).Seconds())
 			return false
 		}
-		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req, rerr := http.NewRequest(http.MethodGet, url, nil)
+		if rerr != nil {
+			fmt.Fprintf(stderr, "[FAIL] Failed to construct probe request for %s: %v\n", url, rerr)
+			return false
+		}
 		req.Header.Set("User-Agent", "ParagravProbe/1.0")
 		resp, err := client.Do(req)
 		if err == nil {
 			status := resp.StatusCode
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			if status >= 400 {
 				fmt.Fprintf(stdout, "[OK] Server responded with HTTP %d in %.2fs (Server is UP!)\n", status, time.Since(start).Seconds())
@@ -223,6 +243,9 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 	port := opts.Port
 	if port == 0 {
 		port = 45259
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid port %d: must be in range 1..65535", port)
 	}
 
 	if port == 45257 || port == 45258 {
@@ -339,7 +362,11 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 	envMap["HOME"] = home
 	envMap["TMPDIR"] = tmpDir
 	envMap["SSL_CERT_FILE"] = filepath.Join(rt, "certs", "ca-certificates.crt")
-	envMap["PATH"] = filepath.Join(rt, "bin") + ":" + filepath.Join(prefix, "bin") + ":" + envMap["PATH"]
+	pathParts := []string{filepath.Join(rt, "bin"), filepath.Join(prefix, "bin")}
+	if curPath := strings.TrimSpace(envMap["PATH"]); curPath != "" {
+		pathParts = append(pathParts, curPath)
+	}
+	envMap["PATH"] = strings.Join(pathParts, ":")
 	envMap["SHELL"] = shellBin
 	envMap["LANG"] = "C.UTF-8"
 	envMap["LC_ALL"] = "C.UTF-8"
@@ -348,7 +375,11 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 	envMap["BROWSER"] = filepath.Join(rt, "bin", "xdg-open")
 	envMap["LD_LIBRARY_PATH"] = filepath.Join(prefix, "lib")
 	// Pass CSRF token ONLY via environment (language_server reads & unsets it).
-	envMap["ANTIGRAVITY_SERVER_CSRF_TOKEN"] = defaultCSRFToken
+	csrfToken, err := resolveCSRFToken(envMap)
+	if err != nil {
+		return err
+	}
+	envMap["ANTIGRAVITY_SERVER_CSRF_TOKEN"] = csrfToken
 
 	envSlice := make([]string, 0, len(envMap))
 	for k, v := range envMap {
@@ -356,11 +387,6 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 	}
 
 	fmt.Fprintf(stdout, "[*] Launching core server on port %d...\n", port)
-	fmt.Fprintln(stdout, "[*] Connecting stdout/stderr to agy-bus stream splitter...")
-
-	if err := makeFIFO(fifoFile); err != nil {
-		return fmt.Errorf("failed to create FIFO %s: %w", fifoFile, err)
-	}
 
 	logF, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -376,22 +402,38 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 		}
 	}
 
-	// Open FIFO read+write so neither splitter nor core blocks waiting on peer open order.
-	fifoReadF, err := os.OpenFile(fifoFile, os.O_RDWR, 0)
-	if err != nil {
-		_ = logF.Close()
-		return err
-	}
-	fifoWriteF, err := os.OpenFile(fifoFile, os.O_WRONLY, 0)
-	if err != nil {
-		_ = fifoReadF.Close()
-		_ = logF.Close()
-		return err
-	}
-
+	var fifoReadF, fifoWriteF *os.File
 	splitterPID := 0
+	var spCmd *exec.Cmd
 	if busBin != "" {
-		spCmd := exec.Command(busBin, "split")
+		fmt.Fprintln(stdout, "[*] Connecting stdout/stderr to agy-bus stream splitter...")
+		if err := makeFIFO(fifoFile); err != nil {
+			_ = logF.Close()
+			return fmt.Errorf("failed to create FIFO %s: %w", fifoFile, err)
+		}
+		// Hold a temporary O_RDWR descriptor while opening pure O_RDONLY and O_WRONLY ends
+		// so neither open blocks, and closing the holder ensures spCmd receives EOF as soon as
+		// coreCmd closes its write end.
+		fifoHolder, err := os.OpenFile(fifoFile, os.O_RDWR, 0)
+		if err != nil {
+			_ = logF.Close()
+			return err
+		}
+		fifoReadF, err = os.OpenFile(fifoFile, os.O_RDONLY, 0)
+		if err != nil {
+			_ = fifoHolder.Close()
+			_ = logF.Close()
+			return err
+		}
+		fifoWriteF, err = os.OpenFile(fifoFile, os.O_WRONLY, 0)
+		_ = fifoHolder.Close()
+		if err != nil {
+			_ = fifoReadF.Close()
+			_ = logF.Close()
+			return err
+		}
+
+		spCmd = exec.Command(busBin, "split")
 		spCmd.Stdin = fifoReadF
 		spCmd.Stdout = logF
 		spCmd.Stderr = logF
@@ -403,6 +445,7 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 			return fmt.Errorf("failed to start agy-bus split: %w", err)
 		}
 		splitterPID = spCmd.Process.Pid
+		go func(c *exec.Cmd) { _ = c.Wait() }(spCmd)
 	}
 
 	coreCmd := exec.Command(loader, cmdArgs...)
@@ -419,13 +462,22 @@ func StartCore(opts StartOptions, stdout, stderr io.Writer) error {
 		if splitterPID > 0 {
 			killPID(splitterPID, syscall.SIGTERM)
 		}
-		_ = fifoWriteF.Close()
-		_ = fifoReadF.Close()
+		if fifoWriteF != nil {
+			_ = fifoWriteF.Close()
+		}
+		if fifoReadF != nil {
+			_ = fifoReadF.Close()
+		}
 		_ = logF.Close()
 		return fmt.Errorf("failed to launch core process: %w", err)
 	}
-	_ = fifoWriteF.Close()
-	_ = fifoReadF.Close()
+	go func(c *exec.Cmd) { _ = c.Wait() }(coreCmd)
+	if fifoWriteF != nil {
+		_ = fifoWriteF.Close()
+	}
+	if fifoReadF != nil {
+		_ = fifoReadF.Close()
+	}
 	_ = logF.Close()
 
 	corePID := coreCmd.Process.Pid
@@ -505,7 +557,7 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 
 	if !IsProcessAlive(pid) {
 		fmt.Fprintf(stdout, "[*] Process %d is not running.\n", pid)
-		if splitterPID > 0 && IsProcessAlive(splitterPID) {
+		if isLikelySplitterPID(splitterPID) {
 			killPID(splitterPID, syscall.SIGTERM)
 		}
 		cleanupStale()
@@ -533,7 +585,7 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 	// Phase 1: Graceful SIGTERM
 	killPGID(pgid, syscall.SIGTERM)
 	killPID(pid, syscall.SIGTERM)
-	if splitterPID > 0 && IsProcessAlive(splitterPID) {
+	if isLikelySplitterPID(splitterPID) {
 		killPID(splitterPID, syscall.SIGTERM)
 	}
 
@@ -552,7 +604,7 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "[!] Process %d did not exit within 5s; sending SIGKILL (-9)...\n", pid)
 		killPGID(pgid, syscall.SIGKILL)
 		killPID(pid, syscall.SIGKILL)
-		if splitterPID > 0 && IsProcessAlive(splitterPID) {
+		if isLikelySplitterPID(splitterPID) {
 			killPID(splitterPID, syscall.SIGKILL)
 		}
 		for i := 0; i < 10; i++ {
@@ -564,7 +616,7 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	if splitterPID > 0 && IsProcessAlive(splitterPID) {
+	if isLikelySplitterPID(splitterPID) {
 		killPID(splitterPID, syscall.SIGKILL)
 	}
 	cleanupStale()
@@ -611,7 +663,7 @@ func RunE2E(rtDir string, port int, projectRoot string, stdout, stderr io.Writer
 	fmt.Fprintf(stdout, "\n=== STEP 3: Probing HTTP / LSP Server on Port %d ===\n", port)
 	if !ProbeServer(port, 40, filepath.Join(rtDir, "standalone.pid"), stdout, stderr) {
 		fmt.Fprintln(stderr, "[FAILURE] Server failed to respond! Dumping log:")
-		if raw, err := os.ReadFile(filepath.Join(rtDir, "core_output.log")); err == nil {
+		if raw, err := readTailFile(filepath.Join(rtDir, "core_output.log"), 64*1024); err == nil {
 			_, _ = stderr.Write(raw)
 		}
 		return fmt.Errorf("E2E server probe failed on port %d", port)
@@ -637,4 +689,48 @@ func RunE2E(rtDir string, port int, projectRoot string, stdout, stderr io.Writer
 	fmt.Fprintln(stdout, "  END-TO-END VALIDATION PASSED (Core + Patches + I/O OK!)")
 	fmt.Fprintln(stdout, "============================================================")
 	return nil
+}
+
+func isLikelySplitterPID(pid int) bool {
+	if pid <= 0 || !IsProcessAlive(pid) {
+		return false
+	}
+	cmdline := ReadProcCmdline(pid)
+	return strings.Contains(cmdline, "agy-bus") || strings.Contains(cmdline, "stream-splitter")
+}
+
+func matchesStandaloneCoreCmdline(cmd string, port int) bool {
+	if !strings.Contains(cmd, "language_server") || !strings.Contains(cmd, "antigravity-app-standalone") {
+		return false
+	}
+	portStr := strconv.Itoa(port)
+	fields := strings.Fields(cmd)
+	for i := 0; i < len(fields); i++ {
+		if fields[i] == "--http_server_port" && i+1 < len(fields) && fields[i+1] == portStr {
+			return true
+		}
+		if fields[i] == "--http_server_port="+portStr {
+			return true
+		}
+	}
+	return false
+}
+
+func readTailFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size > maxBytes {
+		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }

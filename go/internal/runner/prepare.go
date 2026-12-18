@@ -168,11 +168,14 @@ func FindRustTool(projectRoot, name, envVar string) (string, error) {
 		candidates = append(candidates,
 			filepath.Join(projectRoot, "rust", "target", "release", exeName),
 			filepath.Join(projectRoot, "rust", "target", "debug", exeName),
-			filepath.Join(projectRoot, "env", "overlay", "bin", name),
 		)
+		// env/overlay/bin contains prebuilt Android ARM64 binaries; only consider them on Linux/Android ARM64 hosts.
+		if runtime.GOARCH == "arm64" && (runtime.GOOS == "linux" || runtime.GOOS == "android") {
+			candidates = append(candidates, filepath.Join(projectRoot, "env", "overlay", "bin", name))
+		}
 	}
 	if prefix := os.Getenv("PREFIX"); prefix != "" {
-		candidates = append(candidates, filepath.Join(prefix, "bin", name))
+		candidates = append(candidates, filepath.Join(prefix, "bin", exeName))
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
@@ -295,8 +298,11 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 		if err := runSubCmd(coreKit, []string{"validate", stagedBin, "--checksums", checksumsPath}, stdout, stderr); err != nil {
 			return fmt.Errorf("agy-core-kit validate failed: %w", err)
 		}
-		info, _ := os.Stat(stagedBin)
-		fmt.Fprintf(stdout, "  [OK] Extracted & verified pristine SHA-256: %s... (%d bytes)\n", pristineSHA[:12], info.Size())
+		var stagedSize int64
+		if info, statErr := os.Stat(stagedBin); statErr == nil {
+			stagedSize = info.Size()
+		}
+		fmt.Fprintf(stdout, "  [OK] Extracted & verified pristine SHA-256: %s... (%d bytes)\n", shortPrefix(pristineSHA, 12), stagedSize)
 
 		fmt.Fprintf(stdout, "\n[2/4] Applying Rust agy-patcher pipeline (skip_gates=%v)...\n", noBypass)
 		patchArgs := []string{stagedBin}
@@ -314,7 +320,7 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 		if patchedSHA != strings.ToLower(targetSHA) {
 			return fmt.Errorf("patched core SHA-256 mismatch: expected %s, got %s", targetSHA, patchedSHA)
 		}
-		fmt.Fprintf(stdout, "  [OK] Patches applied and target SHA-256 verified (%s...).\n", patchedSHA[:12])
+		fmt.Fprintf(stdout, "  [OK] Patches applied and target SHA-256 verified (%s...).\n", shortPrefix(patchedSHA, 12))
 		if err := AtomicCacheWrite(stagedBin, cachedPatched); err != nil {
 			fmt.Fprintf(stderr, "  [WARN] Could not populate patched core cache (%s): %v\n", cachedPatched, err)
 		}
@@ -341,6 +347,13 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintln(stdout, strings.Repeat("=", 60)+"\n")
 	return nil
+}
+
+func shortPrefix(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
 
 func runSubCmd(bin string, args []string, stdout, stderr io.Writer) error {

@@ -43,6 +43,13 @@ func TestBackrefRegexpAndTrailingLookahead(t *testing.T) {
 	if !strings.HasPrefix(laInput[idx[1]:], `return D.createElement(`) {
 		t.Fatalf("lookahead unexpectedly consumed trailing text: %q", laInput[idx[1]:])
 	}
+
+	// 4. Multibyte UTF-8 retry advancement and named capturing group (?P<name>...) support.
+	reUTF8 := MustCompileBackref(`(?P<id>[^\s=]+)=\1`, false)
+	mUTF8 := reUTF8.FindStringSubmatch("日本語=別の テスト=テスト")
+	if mUTF8 == nil || mUTF8[0] != "テスト=テスト" || mUTF8[1] != "テスト" {
+		t.Fatalf("unexpected UTF-8/named-group match: %#v", mUTF8)
+	}
 }
 
 func TestByokValueRangeAndPatchSnippets(t *testing.T) {

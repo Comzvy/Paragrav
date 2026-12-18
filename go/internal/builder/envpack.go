@@ -72,6 +72,33 @@ type EnvManifest struct {
 	SeedPackages          []string `json:"seedPackages"`
 }
 
+func trimLeadingDotSlash(s string) string {
+	for {
+		if strings.HasPrefix(s, "./") {
+			s = s[2:]
+		} else if strings.HasPrefix(s, "/") {
+			s = s[1:]
+		} else {
+			break
+		}
+	}
+	return s
+}
+
+func isValidDebPkgName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && (c == '+' || c == '-' || c == '.'))
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func hasBootstrapTrimPrefix(rel string) bool {
 	for _, p := range bootstrapTrimPrefixes {
 		if strings.HasPrefix(rel, p) {
@@ -111,8 +138,14 @@ func ReadArMembers(debPath string) (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read ar header in %s: %w", debPath, err)
 		}
+		if hdr[58] != '`' || hdr[59] != '\n' {
+			return nil, fmt.Errorf("corrupt ar header trailer in %s at offset %d", debPath, pos)
+		}
 		pos += 60
 		name := strings.TrimRight(strings.TrimSpace(string(hdr[:16])), "/")
+		if name == "" {
+			return nil, fmt.Errorf("empty ar member name in %s", debPath)
+		}
 		sizeStr := strings.TrimSpace(string(hdr[48:58]))
 		size, pErr := strconv.ParseInt(sizeStr, 10, 64)
 		if pErr != nil || size < 0 || size > fileSize-pos {
@@ -257,6 +290,9 @@ func extractDebIntoBootstrap(debPath, dest string, trim bool, newSLLines *[]stri
 	if pkgName == "" || version == "" {
 		return fmt.Errorf("invalid control fields in %s: missing Package or Version", debPath)
 	}
+	if !isValidDebPkgName(pkgName) {
+		return fmt.Errorf("invalid Package name %q in %s", pkgName, debPath)
+	}
 
 	dataTr, dataClose, err := openCompressedTar(dataKey, members[dataKey])
 	if err != nil {
@@ -277,7 +313,7 @@ func extractDebIntoBootstrap(debPath, dest string, trim bool, newSLLines *[]stri
 		if err != nil {
 			return fmt.Errorf("read %s in %s: %w", dataKey, debPath, err)
 		}
-		trimmed := strings.TrimLeft(hdr.Name, "./")
+		trimmed := trimLeadingDotSlash(hdr.Name)
 		parts := strings.Split(trimmed, "/")
 		usrIdx := -1
 		for i, p := range parts {
@@ -378,11 +414,19 @@ func extractDebIntoBootstrap(debPath, dest string, trim bool, newSLLines *[]stri
 			"Package: %s\nStatus: install ok installed\nPriority: optional\nSection: %s\nInstalled-Size: %s\nMaintainer: %s\nArchitecture: %s\nVersion: %s\nDepends: %s\nDescription: %s\n\n",
 			pkgName, section, installedSize, maintainer, arch, version, ctrlFields["Depends"], description,
 		)
+		prefixSep := ""
+		if len(statusContent) > 0 && !strings.HasSuffix(statusContent, "\n\n") {
+			if strings.HasSuffix(statusContent, "\n") {
+				prefixSep = "\n"
+			} else {
+				prefixSep = "\n\n"
+			}
+		}
 		f, oErr := os.OpenFile(dpkgStatus, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if oErr != nil {
 			return oErr
 		}
-		_, wErr := f.WriteString(stanza)
+		_, wErr := f.WriteString(prefixSep + stanza)
 		cErr := f.Close()
 		if wErr != nil {
 			return wErr
@@ -479,7 +523,7 @@ func PackBootstrap(opts PackBootstrapOptions) error {
 	symlinks := make(map[string]string)
 
 	for _, f := range zr.File {
-		name := strings.TrimLeft(f.Name, "./")
+		name := trimLeadingDotSlash(f.Name)
 		if name == "" || strings.HasSuffix(name, "/") || name == "SYMLINKS.txt" {
 			continue
 		}
@@ -537,7 +581,7 @@ func PackBootstrap(opts PackBootstrapOptions) error {
 		}
 		target := line[:sepIdx]
 		linkName := line[sepIdx+len("←"):]
-		relName := strings.TrimLeft(linkName, "./")
+		relName := trimLeadingDotSlash(linkName)
 		if relName == "" {
 			continue
 		}
@@ -589,8 +633,12 @@ func PackBootstrap(opts PackBootstrapOptions) error {
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
 		return err
 	}
-	tmpTar := absOut + ".tmp"
-	_ = os.Remove(tmpTar)
+	tmpF, err := os.CreateTemp(filepath.Dir(absOut), ".bootstrap_tmp_*")
+	if err != nil {
+		return err
+	}
+	tmpTar := tmpF.Name()
+	_ = tmpF.Close()
 
 	if err := writeDeterministicBootstrapTarGz(dest, tmpTar, symlinks, fileModes); err != nil {
 		_ = os.Remove(tmpTar)

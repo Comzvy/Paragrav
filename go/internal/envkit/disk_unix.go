@@ -3,6 +3,7 @@
 package envkit
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 )
@@ -11,6 +12,9 @@ func getDiskUsage(dir string) (total, used, free uint64, err error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return 0, 0, 0, err
+	}
+	if st.Bsize <= 0 {
+		return 0, 0, 0, fmt.Errorf("invalid statfs block size: %d", st.Bsize)
 	}
 	bsize := uint64(st.Bsize)
 	total = uint64(st.Blocks) * bsize

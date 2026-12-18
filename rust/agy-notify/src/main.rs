@@ -115,12 +115,11 @@ fn resolve_prefix() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(prefix) = bin_dir.parent() {
-                return prefix.to_path_buf();
-            }
-        }
+    if let Some(prefix) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(|d| d.parent()).map(Path::to_path_buf))
+    {
+        return prefix;
     }
     PathBuf::from("/data/user/0/com.paragrav/files/usr")
 }
@@ -302,8 +301,8 @@ fn main() {
         }
     }
 
-    if Path::new("/system/bin/cmd").exists() {
-        if Command::new("/system/bin/cmd")
+    if Path::new("/system/bin/cmd").exists()
+        && Command::new("/system/bin/cmd")
             .args([
                 "notification",
                 "post",
@@ -319,9 +318,8 @@ fn main() {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
-        {
-            return;
-        }
+    {
+        return;
     }
 
     println!("[agy-notify] notification queued: {} - {}", title, message);

@@ -160,3 +160,74 @@ func TestFifoFuseRedirectionAndUnixPipe(t *testing.T) {
 		t.Fatalf("unexpected received events: %+v", got)
 	}
 }
+
+func TestEnvelopeNoHTMLEscapeAndNullRejection(t *testing.T) {
+	ev, err := CreateEvent("core.url.open", "splitter", map[string]any{"url": "https://example.com/a?x=1&y=2"})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	raw, err := SerializeEvent(ev)
+	if err != nil {
+		t.Fatalf("SerializeEvent: %v", err)
+	}
+	if strings.Contains(raw, `\u0026`) || !strings.Contains(raw, "x=1&y=2") {
+		t.Fatalf("SerializeEvent escaped HTML characters: %s", raw)
+	}
+	for _, bad := range []string{
+		`{"event":"x","timestamp":null,"source":"s","data":{}}`,
+		`{"event":"x","timestamp":1,"source":null,"data":{}}`,
+		`{"event":"x","timestamp":1,"source":"s","data":null}`,
+	} {
+		if _, err := DeserializeEvent(bad); err == nil {
+			t.Fatalf("expected error for null required field in %s", bad)
+		}
+	}
+}
+
+func TestRouterConcurrencyAndNilRouterPublish(t *testing.T) {
+	r := NewSubscriberRouter("", false)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				r.Subscribe("core.*", []string{"a.sh", "b.sh"})
+				_ = r.GetDestinations("core.url.open")
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	broker := &EventBroker{UseBuiltins: false}
+	ev, _ := CreateEvent("core.ping", "test", nil)
+	if _, err := broker.Publish(ev, time.Second); err != nil {
+		t.Fatalf("Publish with nil Router returned error: %v", err)
+	}
+}
+
+func TestProcessStreamOversizedLineAndNilInput(t *testing.T) {
+	if lines, emitted := ProcessStream(nil, nil, nil, 0); lines != 0 || emitted != 0 {
+		t.Fatalf("nil input: got (%d, %d), want (0, 0)", lines, emitted)
+	}
+
+	bigLine := strings.Repeat("A", maxFilterLineBytes+4096) + "\n"
+	input := bigLine + "ANTIGRAVITY_OPEN_URL: https://example.com/ok?a=1&b=2\n"
+	broker := NewEventBroker("", "", time.Second)
+	broker.UseBuiltins = false
+	var got []*Envelope
+	broker.RegisterHandler("*", "cap", func(ev *Envelope) {
+		got = append(got, ev)
+	})
+	var out bytes.Buffer
+	lines, emitted := ProcessStream(strings.NewReader(input), &out, broker, 0)
+	if lines != 2 || emitted != 1 {
+		t.Fatalf("got lines=%d emitted=%d, want 2, 1", lines, emitted)
+	}
+	if out.String() != input {
+		t.Fatalf("oversized tee output mismatch: len=%d want=%d", out.Len(), len(input))
+	}
+	if len(got) != 1 || got[0].Data["url"] != "https://example.com/ok?a=1&b=2" {
+		t.Fatalf("unexpected captured events: %+v", got)
+	}
+}

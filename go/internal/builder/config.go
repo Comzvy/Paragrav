@@ -13,6 +13,7 @@ var (
 	versionNameAttrRe     = regexp.MustCompile(`android:versionName="[^"]*"`)
 	versionCodeAttrRe     = regexp.MustCompile(`android:versionCode="[^"]*"`)
 	manifestPackageAttrRe = regexp.MustCompile(`package="[^"]*"`)
+	javaPkgIdentRe        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 )
 
 // ConfigOptions configures Phase 01 config generation (01_gen_config.py port).
@@ -67,8 +68,9 @@ func ParseAppEnv(path string) (map[string]string, error) {
 		}
 		key := strings.TrimSpace(line[:eq])
 		val := strings.TrimSpace(line[eq+1:])
-		val = strings.Trim(val, `"`)
-		val = strings.Trim(val, `'`)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
 		if key != "" {
 			data[key] = val
 		}
@@ -180,6 +182,25 @@ func GenConfig(opts ConfigOptions) (*ConfigResult, error) {
 		isDebug = "true"
 	}
 
+	if !javaPkgIdentRe.MatchString(pkgBase) {
+		return nil, fmt.Errorf("invalid PKG identifier in app.env: %q", pkgBase)
+	}
+	if !javaPkgIdentRe.MatchString(appID) {
+		return nil, fmt.Errorf("invalid application ID in app.env: %q", appID)
+	}
+	for _, nf := range []struct{ k, v string }{
+		{"PORT", port},
+		{"PORT_DEV", portDev},
+		{"GATEWAY_PORT", gwPort},
+		{"APP_VERSION_CODE", appVersionCode},
+		{"MIN_API", minAPI},
+		{"TARGET_SDK", targetSDK},
+	} {
+		if !digitsOnlyRe.MatchString(nf.v) {
+			return nil, fmt.Errorf("invalid integer value for %s in app.env: %q", nf.k, nf.v)
+		}
+	}
+
 	pkgParts := append([]string{buildDir, "gen"}, strings.Split(pkgBase, ".")...)
 	pkgDir := filepath.Join(pkgParts...)
 	resValuesDir := filepath.Join(buildDir, "res", "values")
@@ -244,7 +265,9 @@ func GenConfig(opts ConfigOptions) (*ConfigResult, error) {
 		)
 	}
 
-	wantVersionName := fmt.Sprintf(`android:versionName="%s"`, appVersionName)
+	escapedAppID := xmlEscape(appID)
+	escapedVersionName := xmlEscape(appVersionName)
+	wantVersionName := fmt.Sprintf(`android:versionName="%s"`, escapedVersionName)
 	wantVersionCode := fmt.Sprintf(`android:versionCode="%s"`, appVersionCode)
 	content = versionNameAttrRe.ReplaceAllLiteralString(content, wantVersionName)
 	content = versionCodeAttrRe.ReplaceAllLiteralString(content, wantVersionCode)
@@ -259,14 +282,16 @@ func GenConfig(opts ConfigOptions) (*ConfigResult, error) {
 	// AGP 8+ templates omit package="..." from <manifest> (using Gradle namespace),
 	// whereas standalone aapt/aapt2 requires package="<appID>" on <manifest>.
 	if manifestPackageAttrRe.MatchString(content) {
-		content = manifestPackageAttrRe.ReplaceAllLiteralString(content, fmt.Sprintf(`package="%s"`, appID))
+		content = manifestPackageAttrRe.ReplaceAllLiteralString(content, fmt.Sprintf(`package="%s"`, escapedAppID))
 	} else {
-		content = strings.Replace(content, "<manifest", fmt.Sprintf(`<manifest package="%s"`, appID), 1)
+		content = strings.Replace(content, "<manifest", fmt.Sprintf(`<manifest package="%s"`, escapedAppID), 1)
 	}
 
 	if isDev {
 		content = strings.ReplaceAll(content, pkgBase+".permission.INTERNAL_BROADCAST", appID+".permission.INTERNAL_BROADCAST")
-		content = strings.ReplaceAll(content, "<application", `<application android:debuggable="true"`)
+		if !strings.Contains(content, "android:debuggable=") {
+			content = strings.Replace(content, "<application", `<application android:debuggable="true"`, 1)
+		}
 		fmt.Printf("[*] Configured DEV manifest: package=%s, debuggable=true\n", appID)
 	}
 

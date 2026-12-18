@@ -41,9 +41,9 @@ const SECRET_KEYS: &[&[u8]] = &[
 
 #[inline]
 fn starts_with_ignore_ascii_case(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
-    bytes
-        .get(pos..pos + needle.len())
-        .map_or(false, |slice| slice.eq_ignore_ascii_case(needle))
+    pos.checked_add(needle.len())
+        .and_then(|end| bytes.get(pos..end))
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
 }
 
 pub fn safe_url(value: &str) -> String {
@@ -63,7 +63,7 @@ pub fn safe_url(value: &str) -> String {
     }
     let after_scheme = &value[scheme_end + 3..];
     let authority_end = after_scheme
-        .find(|c| c == '/' || c == '?' || c == '#')
+        .find(['/', '?', '#'])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     let host_port = match authority.rfind('@') {

@@ -91,7 +91,10 @@ const PATTERNS: [(&str, &[u8], &[u8]); 6] = [
     ),
 ];
 
-pub fn scan(data: &[u8]) -> (Vec<(&'static str, usize, &'static [u8])>, Vec<(&'static str, usize)>) {
+pub type CleanHit = (&'static str, usize, &'static [u8]);
+pub type ReplHit = (&'static str, usize);
+
+pub fn scan(data: &[u8]) -> (Vec<CleanHit>, Vec<ReplHit>) {
     let mut clean_hits = Vec::new();
     let mut repl_hits = Vec::new();
     let mut seen_clean: HashSet<usize> = HashSet::new();

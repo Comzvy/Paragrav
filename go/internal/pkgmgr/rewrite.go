@@ -74,7 +74,7 @@ func rewriteSingleFile(path string, targetPrefix []byte) error {
 	if bytes.Equal(data, replaced) {
 		return nil
 	}
-	return os.WriteFile(path, replaced, info.Mode().Perm())
+	return writeAtomicFile(path, replaced, info.Mode().Perm())
 }
 
 // RewritePrefix rewrites /data/(data|user/<id>)/<app>/files/usr occurrences to prefix
@@ -144,7 +144,7 @@ func BridgeCreate(prefix string, pkgFiles []string, stderr io.Writer) {
 			continue
 		}
 		bridgePath := filepath.Join(runtimeBin, bname)
-		if _, err := os.Stat(bridgePath); err == nil {
+		if _, err := os.Lstat(bridgePath); err == nil {
 			continue
 		}
 		qBin := ShQuote(binFile)
@@ -163,9 +163,7 @@ export OPENSSL_CONF="$PREFIX/etc/tls/openssl.cnf"
 export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
 exec %s "$@"
 `, qPrefix, qBin)
-		if err := os.WriteFile(bridgePath, []byte(script), 0o755); err == nil {
-			_ = os.Chmod(bridgePath, 0o755)
-		}
+		_ = writeAtomicFile(bridgePath, []byte(script), 0o755)
 	}
 }
 

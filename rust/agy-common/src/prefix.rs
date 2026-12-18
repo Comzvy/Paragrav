@@ -108,16 +108,12 @@ fn find_data_prefix(haystack: &[u8]) -> Option<usize> {
     let limit = haystack.len() - NEEDLE.len();
     while pos <= limit {
         // Scan for leading '/' first for fast skipping across large files.
-        match haystack[pos..=limit].iter().position(|&b| b == b'/') {
-            Some(rel) => {
-                let idx = pos + rel;
-                if &haystack[idx..idx + 6] == NEEDLE {
-                    return Some(idx);
-                }
-                pos = idx + 1;
-            }
-            None => return None,
+        let rel = haystack[pos..=limit].iter().position(|&b| b == b'/')?;
+        let idx = pos + rel;
+        if &haystack[idx..idx + 6] == NEEDLE {
+            return Some(idx);
         }
+        pos = idx + 1;
     }
     None
 }
@@ -188,6 +184,9 @@ pub fn rewrite_env_shebang(bytes: &[u8], target_prefix: &[u8]) -> Option<Vec<u8>
         .position(|&b| b == b' ' || b == b'\t' || b == b'\r')
         .unwrap_or(tail.len());
     let first_tok = &tail[..first_tok_end];
+    if first_tok.is_empty() {
+        return None;
+    }
     let preserve_env = first_tok.starts_with(b"-")
         || first_tok.contains(&b'=')
         || first_tok.starts_with(b"/");
@@ -267,6 +266,9 @@ mod tests {
             ),
             "#!/data/user/0/com.paragrav/files/usr/bin/env /bin/sh\n"
         );
+        // Empty program (whitespace/CR only) must NOT produce a broken `.../bin/\r\n` shebang.
+        assert!(rewrite_env_shebang(b"#!/usr/bin/env   \r\n", target).is_none());
+        assert!(rewrite_env_shebang(b"#!/usr/bin/env\t\n", target).is_none());
     }
 
     #[test]

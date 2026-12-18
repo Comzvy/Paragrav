@@ -2,13 +2,20 @@ package iobus
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 )
 
+const maxFilterLineBytes = 1024 * 1024
+
 // ProcessStream tees lines from in to out while asynchronously dispatching filtered events to broker.
 func ProcessStream(in io.Reader, out io.Writer, broker *EventBroker, maxLines int) (linesProcessed int, eventsEmitted int) {
+	if in == nil {
+		return 0, 0
+	}
 	queue := make(chan *Envelope, 256)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -24,12 +31,34 @@ func ProcessStream(in io.Reader, out io.Writer, broker *EventBroker, maxLines in
 	}()
 
 	reader := bufio.NewReaderSize(in, 32*1024)
+	var lineBuf bytes.Buffer
 	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			if out != nil {
-				_, _ = io.WriteString(out, line)
+		lineBuf.Reset()
+		hasBytes := false
+		var readErr error
+		for {
+			chunk, err := reader.ReadSlice('\n')
+			if len(chunk) > 0 {
+				hasBytes = true
+				if out != nil {
+					_, _ = out.Write(chunk)
+				}
+				if rem := maxFilterLineBytes - lineBuf.Len(); rem > 0 {
+					if len(chunk) <= rem {
+						lineBuf.Write(chunk)
+					} else {
+						lineBuf.Write(chunk[:rem])
+					}
+				}
 			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			readErr = err
+			break
+		}
+		if hasBytes {
+			line := lineBuf.String()
 			for _, filter := range DefaultFilters {
 				if res := filter(line); res != nil {
 					src := res.Source
@@ -47,7 +76,7 @@ func ProcessStream(in io.Reader, out io.Writer, broker *EventBroker, maxLines in
 				break
 			}
 		}
-		if err != nil {
+		if readErr != nil {
 			break
 		}
 	}

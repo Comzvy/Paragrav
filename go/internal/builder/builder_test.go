@@ -992,3 +992,74 @@ func TestDiscoverHostEnvUsesCurrentPrefixAndReadArBounds(t *testing.T) {
 		t.Fatalf("expected ReadArMembers to reject out-of-bounds size")
 	}
 }
+
+func TestIsInsideDirRelativeAndCorruptELFBounds(t *testing.T) {
+	if !isInsideDir(".", "sub/file.txt") {
+		t.Fatal("expected sub/file.txt to be inside relative root '.'")
+	}
+	if isInsideDir(".", "../escape.txt") {
+		t.Fatal("expected ../escape.txt to be rejected outside '.'")
+	}
+	if isInsideDir(".", ".") {
+		t.Fatal("expected root '.' itself not to be strictly inside '.'")
+	}
+
+	tmp := t.TempDir()
+	// Corrupt sectionless ELF claiming giant PT_LOAD p_filesz must return error, never panic.
+	corruptELF := filepath.Join(tmp, "corrupt.elf")
+	var buf [64 + 56]byte
+	copy(buf[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	buf[4] = 2
+	buf[5] = 1
+	binary.LittleEndian.PutUint16(buf[18:20], elfMachineAArch64)
+	binary.LittleEndian.PutUint64(buf[32:40], 64)
+	binary.LittleEndian.PutUint16(buf[54:56], 56)
+	binary.LittleEndian.PutUint16(buf[56:58], 1)
+	binary.LittleEndian.PutUint32(buf[64:68], elfPTLoad)
+	binary.LittleEndian.PutUint32(buf[68:72], 5) // PF_R|PF_X
+	binary.LittleEndian.PutUint64(buf[64+32:64+40], 0xFFFFFFFFFFFF)
+	if err := os.WriteFile(corruptELF, buf[:], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ScanAArch64LSENative(corruptELF); err == nil {
+		t.Fatal("expected corrupt sectionless ELF to return error")
+	}
+
+	// Case-insensitive Debug.Keystore rejection in release signing policy.
+	ks := filepath.Join(tmp, "Debug.Keystore")
+	_ = os.WriteFile(ks, []byte("dummy"), 0o600)
+	if err := ValidateReleaseSignPolicy("release", ks, "prod", "secret1", "secret2", strings.Repeat("a", 64), ""); err == nil {
+		t.Fatal("expected Debug.Keystore to be rejected case-insensitively in release mode")
+	}
+
+	// GenConfig rejects non-numeric port and does not duplicate android:debuggable in dev mode.
+	cfgDir := filepath.Join(tmp, "cfg_bad")
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.WriteFile(filepath.Join(cfgDir, "app.env"), []byte("PORT=notanumber\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(cfgDir, "AndroidManifest.xml"), []byte(`<manifest package="com.paragrav" android:versionCode="1" android:versionName="1.0"><application android:debuggable="true"/></manifest>`), 0o644)
+	if _, err := GenConfig(ConfigOptions{
+		ProjectRoot: tmp,
+		BuildDir:    filepath.Join(tmp, "out_bad"),
+		EnvFile:     filepath.Join(cfgDir, "app.env"),
+		SrcManifest: filepath.Join(cfgDir, "AndroidManifest.xml"),
+		IgnoreEnv:   true,
+	}); err == nil {
+		t.Fatal("expected GenConfig to reject non-numeric PORT")
+	}
+	_ = os.WriteFile(filepath.Join(cfgDir, "app.env"), []byte("PORT=45257\n"), 0o644)
+	res, err := GenConfig(ConfigOptions{
+		ProjectRoot: tmp,
+		BuildDir:    filepath.Join(tmp, "out_dev_dup"),
+		EnvFile:     filepath.Join(cfgDir, "app.env"),
+		SrcManifest: filepath.Join(cfgDir, "AndroidManifest.xml"),
+		DevMode:     true,
+		IgnoreEnv:   true,
+	})
+	if err != nil {
+		t.Fatalf("GenConfig dev with existing debuggable: %v", err)
+	}
+	rawM, _ := os.ReadFile(res.ManifestPath)
+	if strings.Count(string(rawM), `android:debuggable=`) != 1 {
+		t.Fatalf("expected single android:debuggable attribute, got: %s", string(rawM))
+	}
+}

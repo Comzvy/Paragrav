@@ -5,15 +5,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	ib "agy/internal/byok"
 )
 
 const (
 	maxModelsResponseBytes = 8 * 1024 * 1024
 	defaultModelsTimeout   = 15 * time.Second
 )
+
+var modelsDiscoveryHTTPClient = &http.Client{
+	Timeout:   defaultModelsTimeout,
+	Transport: ib.NewSSRFGuardedTransport(nil, false, defaultModelsTimeout),
+	CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		return ib.CheckSSRFRedirect(r, via, 5, 0)
+	},
+}
 
 // DiscoveredModel represents a model entry returned to the Paragrav AI Models UI.
 type DiscoveredModel struct {
@@ -36,6 +48,56 @@ type FetchModelsResult struct {
 	Models           []DiscoveredModel `json:"models,omitempty"`
 }
 
+func hasSuffixFold(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	return strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
+func trimSuffixFold(s, suffix string) string {
+	if hasSuffixFold(s, suffix) {
+		return s[:len(s)-len(suffix)]
+	}
+	return s
+}
+
+func resolveModelsURLPath(p, proto string) string {
+	p = strings.TrimRight(p, "/")
+	switch proto {
+	case "genai":
+		if hasSuffixFold(p, "/openai") {
+			return p + "/models"
+		}
+		if hasSuffixFold(p, "/models") {
+			return p
+		}
+		if hasSuffixFold(p, "/v1beta") || hasSuffixFold(p, "/v1") {
+			return p + "/models"
+		}
+		return p + "/v1beta/models"
+	case "anthropic":
+		if hasSuffixFold(p, "/messages") {
+			p = strings.TrimRight(trimSuffixFold(p, "/messages"), "/")
+		}
+		if hasSuffixFold(p, "/models") {
+			return p
+		}
+		if hasSuffixFold(p, "/v1") {
+			return p + "/models"
+		}
+		return p + "/v1/models"
+	default:
+		if hasSuffixFold(p, "/chat/completions") {
+			p = strings.TrimRight(trimSuffixFold(p, "/chat/completions"), "/")
+		}
+		if hasSuffixFold(p, "/models") {
+			return p
+		}
+		return p + "/models"
+	}
+}
+
 // ResolveModelsEndpointURL resolves the GET models discovery URL for OpenAI,
 // Anthropic, or Google GenAI wire protocols.
 func ResolveModelsEndpointURL(rawBaseURL, providerID, wireProtocol string) (string, error) {
@@ -43,46 +105,19 @@ func ResolveModelsEndpointURL(rawBaseURL, providerID, wireProtocol string) (stri
 	if clean == "" {
 		return "", fmt.Errorf("base URL cannot be empty")
 	}
-	if _, err := ValidateUpstreamURL(clean, 0); err != nil {
+	parsed, err := ValidateUpstreamURL(clean, 0)
+	if err != nil {
 		return "", err
 	}
 	proto := NormalizeWireProtocol(wireProtocol, providerID)
-	lower := strings.ToLower(clean)
-
-	switch proto {
-	case "genai":
-		if strings.HasSuffix(lower, "/openai") {
-			return clean + "/models", nil
-		}
-		if strings.HasSuffix(lower, "/models") {
-			return clean, nil
-		}
-		if strings.HasSuffix(lower, "/v1beta") || strings.HasSuffix(lower, "/v1") {
-			return clean + "/models", nil
-		}
-		return clean + "/v1beta/models", nil
-	case "anthropic":
-		if strings.HasSuffix(lower, "/messages") {
-			clean = TrimTrailingSlashes(clean[:len(clean)-len("/messages")])
-			lower = strings.ToLower(clean)
-		}
-		if strings.HasSuffix(lower, "/models") {
-			return clean, nil
-		}
-		if strings.HasSuffix(lower, "/v1") {
-			return clean + "/models", nil
-		}
-		return clean + "/v1/models", nil
-	default:
-		if strings.HasSuffix(lower, "/chat/completions") {
-			clean = TrimTrailingSlashes(clean[:len(clean)-len("/chat/completions")])
-			lower = strings.ToLower(clean)
-		}
-		if strings.HasSuffix(lower, "/models") {
-			return clean, nil
-		}
-		return clean + "/models", nil
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		cloned := *parsed
+		cloned.Fragment = ""
+		cloned.RawPath = ""
+		cloned.Path = resolveModelsURLPath(parsed.Path, proto)
+		return cloned.String(), nil
 	}
+	return resolveModelsURLPath(clean, proto), nil
 }
 
 // FetchModelsFromProvider queries an AI provider's models listing endpoint and
@@ -109,7 +144,11 @@ func FetchModelsFromProvider(
 	}
 
 	proto := NormalizeWireProtocol(wireProtocol, providerID)
-	isGenAI := proto == "genai" && !strings.HasSuffix(strings.ToLower(cleanURL), "/openai")
+	cleanPath := cleanURL
+	if u, uErr := url.Parse(cleanURL); uErr == nil && u != nil {
+		cleanPath = strings.TrimRight(u.Path, "/")
+	}
+	isGenAI := proto == "genai" && !hasSuffixFold(cleanPath, "/openai")
 	isAnthropic := proto == "anthropic" ||
 		strings.EqualFold(providerID, "anthropic") ||
 		strings.EqualFold(providerID, "custom_anthropic")
@@ -138,24 +177,14 @@ func FetchModelsFromProvider(
 		}
 	}
 
-	client := &http.Client{
-		Timeout: defaultModelsTimeout,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
-			}
-			if _, vErr := ValidateUpstreamURL(r.URL.String(), 0); vErr != nil {
-				return vErr
-			}
-			return nil
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := modelsDiscoveryHTTPClient.Do(req)
 	if err != nil {
 		return FetchModelsResult{OK: false, Error: RedactSecrets(err.Error(), apiKey)}
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+	}()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
 	if err != nil {
@@ -168,8 +197,9 @@ func FetchModelsFromProvider(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		preview := RedactSecrets(bodyText, apiKey)
-		if len(preview) > 200 {
-			preview = preview[:200] + "..."
+		runes := []rune(preview)
+		if len(runes) > 200 {
+			preview = string(runes[:200]) + "..."
 		}
 		return FetchModelsResult{
 			OK:     false,
@@ -218,8 +248,12 @@ func TestProfileAndFetchModels(
 			if raw, ok := cfg["failoverCooldownSeconds"]; ok {
 				switch v := raw.(type) {
 				case float64:
-					if v >= 30 {
-						cooldownSec = int64(v)
+					if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 30 {
+						if v > 86400 {
+							cooldownSec = 86400
+						} else {
+							cooldownSec = int64(v)
+						}
 					}
 				case int:
 					if v >= 30 {
@@ -229,6 +263,9 @@ func TestProfileAndFetchModels(
 					if v >= 30 {
 						cooldownSec = v
 					}
+				}
+				if cooldownSec > 86400 {
+					cooldownSec = 86400
 				}
 			}
 		}
@@ -299,6 +336,7 @@ func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel 
 	}
 
 	if rawModels, ok := obj["models"].([]any); ok {
+		seen := make(map[string]bool, len(rawModels))
 		for _, item := range rawModels {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -306,9 +344,10 @@ func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel 
 			}
 			name := firstNonEmptyString(m, "name", "id")
 			name = strings.TrimPrefix(name, "models/")
-			if name == "" || isNonChatModel(name) {
+			if name == "" || seen[name] || isNonChatModel(name) {
 				continue
 			}
+			seen[name] = true
 			if methods, ok := m["supportedGenerationMethods"].([]any); ok && len(methods) > 0 {
 				supportsGen := false
 				for _, rawMethod := range methods {
@@ -427,7 +466,7 @@ func intField(m map[string]any, fallback int, keys ...string) int {
 	for _, k := range keys {
 		switch v := m[k].(type) {
 		case float64:
-			if v > 0 {
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 && v < float64(math.MaxInt) {
 				return int(v)
 			}
 		case int:
@@ -435,7 +474,7 @@ func intField(m map[string]any, fallback int, keys ...string) int {
 				return v
 			}
 		case int64:
-			if v > 0 {
+			if v > 0 && v <= math.MaxInt {
 				return int(v)
 			}
 		}

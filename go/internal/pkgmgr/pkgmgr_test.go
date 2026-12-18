@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -535,5 +537,152 @@ func TestDebArBoundsAndTarDirFileCollision(t *testing.T) {
 	_ = tw.Close()
 	if err := ValidateTarStream(tar.NewReader(&tarBuf), "/data/user/0/com.paragrav/files/usr"); err == nil {
 		t.Fatalf("expected directory colliding with prior regular file to be rejected")
+	}
+}
+
+func TestIndexCacheVersionedProvidesAndSecurityGuards(t *testing.T) {
+	tmp := t.TempDir()
+	prefix := filepath.Join(tmp, "usr")
+	cfg, err := LoadConfig(prefix)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+
+	// Versioned Provides ("virt-sh (= 2.0)") must match in IndexProvider & LoadIndexCache.
+	pkgText := `Package: dash-shell
+Version: 2.0
+Architecture: aarch64
+Provides: virt-sh (= 2.0), posix-shell
+Filename: pool/main/d/dash/dash_2.0_aarch64.deb
+Size: 42
+SHA256: 0000000000000000000000000000000000000000000000000000000000000009
+`
+	_ = os.WriteFile(filepath.Join(cfg.PkgIndex, "repo.1.Packages"), []byte(pkgText), 0o644)
+	if err := IndexRebuildAll(cfg); err != nil {
+		t.Fatalf("IndexRebuildAll: %v", err)
+	}
+	prov, err := IndexProvider(cfg, "virt-sh")
+	if err != nil || prov == nil || prov.Name != "dash-shell" {
+		t.Fatalf("IndexProvider(virt-sh) = %+v, err=%v", prov, err)
+	}
+	order, err := Resolve(cfg, false, []string{"virt-sh"}, &bytes.Buffer{})
+	if err != nil || strings.Join(order, ",") != "dash-shell" {
+		t.Fatalf("Resolve(virt-sh) = %v, err=%v", order, err)
+	}
+
+	// safeCacheArchivePath must reject traversal / backslash / NUL.
+	for _, bad := range []string{"", "../evil.deb", `pool\evil.deb`, "pool/a\x00b.deb", "pool/.."} {
+		if _, _, err := safeCacheArchivePath(cfg, bad); err == nil {
+			t.Fatalf("expected safeCacheArchivePath(%q) to fail", bad)
+		}
+	}
+
+	// DBPut / DBExists / DBReadMeta must reject traversal names.
+	if err := DBPut(cfg, InstalledMeta{Name: "../escape", Version: "1.0"}, nil); err == nil {
+		t.Fatal("expected DBPut to reject traversal package name")
+	}
+	if DBExists(cfg, "../escape") {
+		t.Fatal("expected DBExists to reject traversal package name")
+	}
+
+	// DBSyncDpkg handles tab-separated Status and skips invalid package names.
+	_ = os.MkdirAll(filepath.Join(prefix, "var", "lib", "dpkg"), 0o755)
+	status := "Package: ../bad\nStatus: install ok installed\nVersion: 1.0\n\nPackage: goodpkg\nStatus:\tinstall ok\tinstalled\nVersion: 1.2.3\n"
+	_ = os.WriteFile(filepath.Join(prefix, "var", "lib", "dpkg", "status"), []byte(status), 0o644)
+	if err := DBSyncDpkg(cfg); err != nil {
+		t.Fatalf("DBSyncDpkg: %v", err)
+	}
+	if !DBExists(cfg, "goodpkg") || DBGet(cfg, "goodpkg", "version") != "1.2.3" {
+		t.Fatal("expected goodpkg synced from tab-separated dpkg status")
+	}
+}
+
+func createDirLinkForTest(target, link string) error {
+	if err := os.Symlink(target, link); err == nil {
+		return nil
+	} else if runtime.GOOS != "windows" {
+		return err
+	}
+	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+}
+
+func TestDebExtractDataSymlinkContainmentFailClosed(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Legitimate hardlink + directory extraction always runs on every OS.
+	cleanDest := filepath.Join(tmp, "clean_prefix")
+	debValidHL := filepath.Join(tmp, "valid_hl.deb")
+	makeSyntheticDeb(t, debValidHL, []synthTarEntry{
+		{name: "./data/data/com.termux/files/usr/bin/", typeflag: tar.TypeDir},
+		{name: "./data/data/com.termux/files/usr/bin/orig", data: []byte("hello-hl")},
+		{name: "./data/data/com.termux/files/usr/bin/hard", typeflag: tar.TypeLink, linkname: "./data/data/com.termux/files/usr/bin/orig"},
+	})
+	extracted, err := DebExtractData(debValidHL, cleanDest, cleanDest, 6)
+	if err != nil {
+		t.Fatalf("valid hardlink deb failed to extract: %v", err)
+	}
+	if len(extracted) < 2 {
+		t.Fatalf("unexpected extracted list: %v", extracted)
+	}
+	if got, err := os.ReadFile(filepath.Join(cleanDest, "bin", "hard")); err != nil || string(got) != "hello-hl" {
+		t.Fatalf("hardlink content mismatch: %q (%v)", string(got), err)
+	}
+
+	destDir := filepath.Join(tmp, "prefix")
+	outsideDir := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	escapeLink := filepath.Join(destDir, "escape")
+	if err := createDirLinkForTest(outsideDir, escapeLink); err != nil {
+		t.Skipf("directory symlink/junction unavailable on host: %v", err)
+	}
+
+	// 2. Pre-existing escaping symlink/junction ancestor must be rejected BEFORE Mkdir creates outsideDir/sub.
+	debSub := filepath.Join(tmp, "sub_escape.deb")
+	makeSyntheticDeb(t, debSub, []synthTarEntry{
+		{name: "./data/data/com.termux/files/usr/escape/sub/pwn.txt", data: []byte("owned")},
+	})
+	if _, err := DebExtractData(debSub, destDir, destDir, 6); err == nil {
+		t.Fatal("expected DebExtractData to reject extraction through escaping symlink ancestor")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "sub")); !os.IsNotExist(err) {
+		t.Fatal("Mkdir escaped outside destDir through symlink before rejecting")
+	}
+
+	// 3. tar.TypeDir targeting an escaping symlink/junction directly must fail closed.
+	debDir := filepath.Join(tmp, "dir_escape.deb")
+	makeSyntheticDeb(t, debDir, []synthTarEntry{
+		{name: "./data/data/com.termux/files/usr/escape/", typeflag: tar.TypeDir},
+	})
+	if _, err := DebExtractData(debDir, destDir, destDir, 6); err == nil {
+		t.Fatal("expected DebExtractData to reject TypeDir onto escaping symlink")
+	}
+
+	// 4. Dangling symlink/junction ancestor must fail closed (EvalSymlinks error must not fail open).
+	goneDir := filepath.Join(tmp, "gone_target")
+	if err := os.MkdirAll(goneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brokenLink := filepath.Join(destDir, "broken")
+	if err := createDirLinkForTest(goneDir, brokenLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(goneDir); err != nil {
+		t.Fatal(err)
+	}
+	debBroken := filepath.Join(tmp, "broken_sym.deb")
+	makeSyntheticDeb(t, debBroken, []synthTarEntry{
+		{name: "./data/data/com.termux/files/usr/broken/sub/file.txt", data: []byte("x")},
+	})
+	if _, err := DebExtractData(debBroken, destDir, destDir, 6); err == nil {
+		t.Fatal("expected DebExtractData to fail closed on dangling symlink ancestor")
 	}
 }

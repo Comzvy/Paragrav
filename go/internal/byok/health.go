@@ -2,6 +2,7 @@ package byok
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -37,9 +38,9 @@ var (
 	digitsOnlyRe  = regexp.MustCompile(`^\d+$`)
 	whitespaceRe  = regexp.MustCompile(`\s+`)
 
-	redactURLUserInfoRe = regexp.MustCompile(`(?i)(https?://)([^/@\s]+)@`)
-	redactBearerRe      = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*`)
-	redactHeaderKeyRe   = regexp.MustCompile(`(?i)((?:x-api-key|x-goog-api-key|api[-_]?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{4,}`)
+	redactURLUserInfoRe = regexp.MustCompile(`(?i)(https?://)([^/@\s?#]+)@`)
+	redactBearerRe      = regexp.MustCompile(`(?i)((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/-]+=*`)
+	redactHeaderKeyRe   = regexp.MustCompile(`(?i)((?:x-api-key|x-goog-api-key|anthropic-api-key|api[-_]?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{4,}`)
 	redactQueryKeyRe    = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'"}\]]+`)
 	redactKnownTokenRe  = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|ya29\.[0-9A-Za-z._-]{10,}|gsk_[0-9A-Za-z_-]{10,}|xai-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z_-]{10,}|r8_[0-9A-Za-z_-]{10,})\b`)
 )
@@ -130,6 +131,9 @@ func parseIntSafe(s string) int64 {
 	}
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(s, "-") {
+			return math.MaxInt64
+		}
 		return 0
 	}
 	return n
@@ -196,7 +200,16 @@ func ExtractJSONStringField(rawJSON, field string) string {
 		for i := pos + 1; i < len(rawJSON); i++ {
 			c := rawJSON[i]
 			if escaped {
-				out.WriteByte(c)
+				switch c {
+				case 'n':
+					out.WriteByte('\n')
+				case 'r':
+					out.WriteByte('\r')
+				case 't':
+					out.WriteByte('\t')
+				default:
+					out.WriteByte(c)
+				}
 				escaped = false
 			} else if c == '\\' {
 				escaped = true
@@ -256,9 +269,30 @@ func extractShortError(body string, extraSecrets []string) string {
 	if trimmed == "" {
 		return ""
 	}
-	extracted := ExtractJSONStringField(trimmed, "message")
-	if extracted == "" {
-		extracted = ExtractJSONStringField(trimmed, "detail")
+	var extracted string
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil && parsed != nil {
+		for _, field := range []string{"message", "detail"} {
+			if v, ok := parsed[field].(string); ok {
+				if t := strings.TrimSpace(v); t != "" {
+					extracted = t
+					break
+				}
+			}
+			if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
+				if v, ok := errObj[field].(string); ok {
+					if t := strings.TrimSpace(v); t != "" {
+						extracted = t
+						break
+					}
+				}
+			}
+		}
+	} else {
+		extracted = ExtractJSONStringField(trimmed, "message")
+		if extracted == "" {
+			extracted = ExtractJSONStringField(trimmed, "detail")
+		}
 	}
 	source := extracted
 	if source == "" {
@@ -287,10 +321,19 @@ func parseRetryAfterMs(retryAfterHeader string, nowMs int64) int64 {
 	}
 	if digitsOnlyRe.MatchString(trimmed) {
 		sec, err := strconv.ParseInt(trimmed, 10, 64)
-		if err == nil && sec > 0 {
-			return clampParsedReset(sec * 1000)
+		if err != nil {
+			if errors.Is(err, strconv.ErrRange) {
+				return maxParsedResetMs
+			}
+			return 0
 		}
-		return 0
+		if sec <= 0 {
+			return 0
+		}
+		if sec >= maxParsedResetMs/1000 {
+			return maxParsedResetMs
+		}
+		return clampParsedReset(sec * 1000)
 	}
 	if t, err := http.ParseTime(trimmed); err == nil {
 		delta := t.UnixMilli() - nowMs
@@ -327,6 +370,9 @@ func ParseResetDurationMs(retryAfterHeader, responseBody string, nowMs int64) in
 		h := parseIntSafe(m[1])
 		min := parseIntSafe(m[2])
 		sec := parseIntSafe(m[3])
+		if h > maxParsedResetMs/3_600_000 || min > maxParsedResetMs/60_000 || sec > maxParsedResetMs/1000 {
+			return maxParsedResetMs
+		}
 		ms := (h*3600 + min*60 + sec) * 1000
 		if ms > 0 {
 			return clampParsedReset(ms)
@@ -336,6 +382,9 @@ func ParseResetDurationMs(retryAfterHeader, responseBody string, nowMs int64) in
 	if m := relativeMSRe.FindStringSubmatch(responseBody); len(m) > 0 {
 		min := parseIntSafe(m[1])
 		sec := parseIntSafe(m[2])
+		if min > maxParsedResetMs/60_000 || sec > maxParsedResetMs/1000 {
+			return maxParsedResetMs
+		}
 		ms := (min*60 + sec) * 1000
 		if ms > 0 {
 			return clampParsedReset(ms)
@@ -344,7 +393,7 @@ func ParseResetDurationMs(retryAfterHeader, responseBody string, nowMs int64) in
 
 	if m := relativeSRe.FindStringSubmatch(responseBody); len(m) > 0 {
 		val, err := strconv.ParseFloat(m[1], 64)
-		if err == nil && !math.IsNaN(val) && !math.IsInf(val, 0) {
+		if err == nil && !math.IsNaN(val) && !math.IsInf(val, 0) && val > 0 {
 			unit := strings.ToLower(m[2])
 			mult := 1000.0
 			if strings.HasPrefix(unit, "h") {
@@ -352,7 +401,11 @@ func ParseResetDurationMs(retryAfterHeader, responseBody string, nowMs int64) in
 			} else if strings.HasPrefix(unit, "m") {
 				mult = 60_000.0
 			}
-			ms := int64(math.Round(val * mult))
+			scaled := val * mult
+			if math.IsInf(scaled, 0) || scaled >= float64(maxParsedResetMs) {
+				return maxParsedResetMs
+			}
+			ms := int64(math.Round(scaled))
 			if ms > 0 {
 				return clampParsedReset(ms)
 			}
@@ -373,7 +426,10 @@ func ParseResetDurationMs(retryAfterHeader, responseBody string, nowMs int64) in
 		}
 	}
 
-	if m := isoUTCRe.FindStringSubmatch(responseBody); len(m) > 0 {
+	for _, m := range isoUTCRe.FindAllStringSubmatch(responseBody, -1) {
+		if len(m) < 2 {
+			continue
+		}
 		if t, err := time.Parse("2006-01-02T15:04:05Z", m[1]+"Z"); err == nil {
 			delta := t.UnixMilli() - nowMs
 			if delta > 0 {
@@ -677,7 +733,7 @@ func NewAiProfileHealth() *AiProfileHealth {
 
 // RecordFailure records a failure decision for profileID with exponential backoff on transient failures.
 func (h *AiProfileHealth) RecordFailure(profileID string, decision FailoverDecision, nowMs int64) {
-	if strings.TrimSpace(profileID) == "" {
+	if h == nil || strings.TrimSpace(profileID) == "" {
 		return
 	}
 	if nowMs <= 0 {
@@ -685,6 +741,9 @@ func (h *AiProfileHealth) RecordFailure(profileID string, decision FailoverDecis
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.states == nil {
+		h.states = make(map[string]*ProfileHealthState)
+	}
 
 	st, ok := h.states[profileID]
 	if !ok {
@@ -712,11 +771,18 @@ func (h *AiProfileHealth) RecordFailure(profileID string, decision FailoverDecis
 				shift = 0
 			}
 			mult := int64(1) << uint(shift)
-			scaled := decision.CooldownMs * mult
 			capMs := maxInt64(decision.CooldownMs, 300_000)
-			effectiveCd = minInt64(scaled, capMs)
+			if decision.CooldownMs > math.MaxInt64/mult {
+				effectiveCd = capMs
+			} else {
+				effectiveCd = minInt64(decision.CooldownMs*mult, capMs)
+			}
 		}
-		st.CooldownUntilMs = nowMs + effectiveCd
+		if effectiveCd > math.MaxInt64-nowMs {
+			st.CooldownUntilMs = math.MaxInt64
+		} else {
+			st.CooldownUntilMs = nowMs + effectiveCd
+		}
 	} else {
 		st.CooldownUntilMs = 0
 	}
@@ -724,7 +790,7 @@ func (h *AiProfileHealth) RecordFailure(profileID string, decision FailoverDecis
 
 // RecordSuccess marks profileID healthy and clears failure counters.
 func (h *AiProfileHealth) RecordSuccess(profileID string, nowMs int64) {
-	if strings.TrimSpace(profileID) == "" {
+	if h == nil || strings.TrimSpace(profileID) == "" {
 		return
 	}
 	if nowMs <= 0 {
@@ -732,6 +798,9 @@ func (h *AiProfileHealth) RecordSuccess(profileID string, nowMs int64) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.states == nil {
+		h.states = make(map[string]*ProfileHealthState)
+	}
 
 	st, ok := h.states[profileID]
 	if !ok {
@@ -749,7 +818,7 @@ func (h *AiProfileHealth) RecordSuccess(profileID string, nowMs int64) {
 
 // ClearTransientIfNotExhausted resets transient failures while preserving exhausted and auth errors.
 func (h *AiProfileHealth) ClearTransientIfNotExhausted(profileID string) {
-	if strings.TrimSpace(profileID) == "" {
+	if h == nil || strings.TrimSpace(profileID) == "" {
 		return
 	}
 	h.mu.Lock()
@@ -772,6 +841,9 @@ func (h *AiProfileHealth) ClearTransientIfNotExhausted(profileID string) {
 
 // RecordSwitchEvent prepends a failover switch event, retaining at most 10 entries.
 func (h *AiProfileHealth) RecordSwitchEvent(ev SwitchEvent) {
+	if h == nil {
+		return
+	}
 	if ev.TimestampMs <= 0 {
 		ev.TimestampMs = time.Now().UnixMilli()
 	}
@@ -810,6 +882,9 @@ func (h *AiProfileHealth) isHardBlockedLocked(profileID string, nowMs int64) boo
 
 // IsHardBlocked returns true if profileID is exhausted or auth-errored and not yet reset.
 func (h *AiProfileHealth) IsHardBlocked(profileID string, nowMs int64) bool {
+	if h == nil {
+		return false
+	}
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
 	}
@@ -843,6 +918,9 @@ func (h *AiProfileHealth) isInCooldownLocked(profileID string, nowMs int64) bool
 
 // IsInCooldown returns true if profileID is permanently blocked or in an active cooldown window.
 func (h *AiProfileHealth) IsInCooldown(profileID string, nowMs int64) bool {
+	if h == nil {
+		return false
+	}
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
 	}
@@ -853,6 +931,9 @@ func (h *AiProfileHealth) IsInCooldown(profileID string, nowMs int64) bool {
 
 // GetCooldownUntilMs returns the epoch ms when profileID's cooldown ends, or 0.
 func (h *AiProfileHealth) GetCooldownUntilMs(profileID string) int64 {
+	if h == nil {
+		return 0
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if st, ok := h.states[profileID]; ok {
@@ -863,7 +944,7 @@ func (h *AiProfileHealth) GetCooldownUntilMs(profileID string) int64 {
 
 // GetEarliestHardBlockResetMs returns the shortest remaining reset duration among timed hard-blocked profiles.
 func (h *AiProfileHealth) GetEarliestHardBlockResetMs(profileIDs []string, nowMs int64) int64 {
-	if len(profileIDs) == 0 {
+	if h == nil || len(profileIDs) == 0 {
 		return 0
 	}
 	if nowMs <= 0 {
@@ -890,6 +971,9 @@ func (h *AiProfileHealth) GetEarliestHardBlockResetMs(profileIDs []string, nowMs
 
 // GetState returns a copy of profileID's current health state.
 func (h *AiProfileHealth) GetState(profileID string) ProfileHealthState {
+	if h == nil {
+		return *createEmptyHealthState()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if st, ok := h.states[profileID]; ok {
@@ -900,6 +984,9 @@ func (h *AiProfileHealth) GetState(profileID string) ProfileHealthState {
 
 // RecentSwitches returns a copy of the most recent failover switch events (max 10).
 func (h *AiProfileHealth) RecentSwitches() []SwitchEvent {
+	if h == nil {
+		return []SwitchEvent{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]SwitchEvent, len(h.recentSwitches))
@@ -909,7 +996,7 @@ func (h *AiProfileHealth) RecentSwitches() []SwitchEvent {
 
 // ClearProfile deletes health state for profileID.
 func (h *AiProfileHealth) ClearProfile(profileID string) {
-	if profileID == "" {
+	if h == nil || profileID == "" {
 		return
 	}
 	h.mu.Lock()
@@ -919,6 +1006,9 @@ func (h *AiProfileHealth) ClearProfile(profileID string) {
 
 // ClearAll clears all tracked health state and recent switch events.
 func (h *AiProfileHealth) ClearAll() {
+	if h == nil {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.states = make(map[string]*ProfileHealthState)
@@ -929,6 +1019,15 @@ func (h *AiProfileHealth) ClearAll() {
 func (h *AiProfileHealth) ToStatusJSON(nowMs int64, activeProfileID string) HealthStatusJSON {
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
+	}
+	if h == nil {
+		return HealthStatusJSON{
+			OK:              true,
+			NowMs:           nowMs,
+			ActiveProfileID: activeProfileID,
+			Profiles:        map[string]ProfileStatusSnapshot{},
+			RecentSwitches:  []SwitchEvent{},
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -11,6 +11,7 @@ pub const BLOCK_SIZE: usize = 512;
 const COPY_BUF_SIZE: usize = 64 * 1024;
 const SKIP_BUF_SIZE: usize = 16 * 1024;
 const MAX_META_ENTRY_BYTES: u64 = 1024 * 1024;
+const MAX_EXTRACTED_BINARY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TarEntryHeader {
@@ -20,9 +21,10 @@ pub struct TarEntryHeader {
 }
 
 impl TarEntryHeader {
-    /// Returns `true` if this entry represents a regular file (`0`, `\0`, or `7`).
+    /// Returns `true` if this entry represents a regular file (`0`, `\0`, or `7`)
+    /// and is not a V7 legacy directory entry ending with `/`.
     pub fn is_file(&self) -> bool {
-        matches!(self.typeflag, b'0' | 0 | b'7')
+        matches!(self.typeflag, b'0' | 0 | b'7') && !self.path.ends_with('/')
     }
 }
 
@@ -177,52 +179,75 @@ fn read_cstr(field: &[u8]) -> String {
 }
 
 /// Parses POSIX PAX extended header records (`<len> <key>=<value>\n`),
-/// returning any overridden `path` and `size` values.
-fn parse_pax_records(data: &[u8]) -> (Option<String>, Option<u64>) {
+/// returning any overridden `path` and `size` values or rejecting malformed records.
+fn parse_pax_records(data: &[u8]) -> io::Result<(Option<String>, Option<u64>)> {
     let mut path: Option<String> = None;
     let mut size: Option<u64> = None;
     let mut pos = 0usize;
 
     while pos < data.len() {
         let rest = &data[pos..];
-        let sp = match rest.iter().position(|&b| b == b' ') {
-            Some(idx) => idx,
-            None => break,
-        };
-        let len_str = match std::str::from_utf8(&rest[..sp]) {
-            Ok(s) => s,
-            Err(_) => break,
-        };
-        let rec_len = match len_str.parse::<usize>() {
-            Ok(n) if n > sp + 1 => n,
-            _ => break,
-        };
-        let next_pos = match pos.checked_add(rec_len) {
-            Some(np) if np <= data.len() => np,
-            _ => break,
-        };
-
-        let mut body = &rest[sp + 1..rec_len];
-        if body.last() == Some(&b'\n') {
-            body = &body[..body.len() - 1];
+        let sp = rest.iter().position(|&b| b == b' ').ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "malformed PAX record (missing length delimiter)",
+            )
+        })?;
+        let len_str = std::str::from_utf8(&rest[..sp]).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in PAX record length")
+        })?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid PAX record length",
+            ));
         }
-        if let Some(eq) = body.iter().position(|&b| b == b'=') {
-            let key = &body[..eq];
-            let val = &body[eq + 1..];
-            if key == b"path" {
-                path = Some(String::from_utf8_lossy(val).into_owned());
-            } else if key == b"size" {
-                if let Ok(s) = std::str::from_utf8(val) {
-                    if let Ok(n) = s.parse::<u64>() {
-                        size = Some(n);
-                    }
-                }
+        let rec_len = len_str.parse::<usize>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "PAX record length overflow")
+        })?;
+        if rec_len <= sp + 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "PAX record length too small",
+            ));
+        }
+        let next_pos = pos.checked_add(rec_len).filter(|&np| np <= data.len()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "PAX record exceeds header size")
+        })?;
+        if rest[rec_len - 1] != b'\n' {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "PAX record missing trailing newline",
+            ));
+        }
+
+        let body = &rest[sp + 1..rec_len - 1];
+        let eq = body.iter().position(|&b| b == b'=').ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "malformed PAX record (missing '=')")
+        })?;
+        let key = &body[..eq];
+        let val = &body[eq + 1..];
+        if key == b"path" {
+            path = Some(String::from_utf8_lossy(val).into_owned());
+        } else if key == b"size" {
+            let s = std::str::from_utf8(val).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in PAX size")
+            })?;
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid PAX size value",
+                ));
             }
+            let n = s.parse::<u64>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "PAX size overflow")
+            })?;
+            size = Some(n);
         }
         pos = next_pos;
     }
 
-    (path, size)
+    Ok((path, size))
 }
 
 #[inline]
@@ -324,7 +349,7 @@ impl<R: Read> TarReader<R> {
                     }
                     let data = read_exact_vec(&mut self.reader, raw_size as usize)?;
                     skip_exact(&mut self.reader, pad_for_size(raw_size))?;
-                    let (pax_path, pax_size) = parse_pax_records(&data);
+                    let (pax_path, pax_size) = parse_pax_records(&data)?;
                     if pax_path.is_some() {
                         self.pax_next_path = pax_path;
                     }
@@ -343,7 +368,7 @@ impl<R: Read> TarReader<R> {
                     }
                     let data = read_exact_vec(&mut self.reader, raw_size as usize)?;
                     skip_exact(&mut self.reader, pad_for_size(raw_size))?;
-                    let (pax_path, _) = parse_pax_records(&data);
+                    let (pax_path, _) = parse_pax_records(&data)?;
                     if pax_path.is_some() {
                         self.pax_global_path = pax_path;
                     }
@@ -438,9 +463,30 @@ pub fn extract_entry_by_basename<R: Read>(
     binary_name: &str,
     dest_path: &Path,
 ) -> io::Result<u64> {
+    if binary_name.is_empty()
+        || binary_name == "."
+        || binary_name == ".."
+        || binary_name.contains(['/', '\\', '\0'])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Invalid target binary name: {:?}", binary_name),
+        ));
+    }
+
     let mut tar = TarReader::new(reader);
     while let Some(mut entry) = tar.next_entry()? {
         if entry.is_file() && tar_basename(entry.path()) == binary_name {
+            if entry.size() > MAX_EXTRACTED_BINARY_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Archive entry '{}' exceeds safety cap ({} bytes)",
+                        entry.path(),
+                        entry.size()
+                    ),
+                ));
+            }
             let mut out = File::create(dest_path)?;
             let mut buf = vec![0u8; COPY_BUF_SIZE];
             let mut copied = 0u64;
@@ -449,8 +495,16 @@ pub fn extract_entry_by_basename<R: Read>(
                 if n == 0 {
                     break;
                 }
+                copied = copied.checked_add(n as u64).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "extracted size overflow")
+                })?;
+                if copied > MAX_EXTRACTED_BINARY_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "extracted binary exceeds safety cap",
+                    ));
+                }
                 out.write_all(&buf[..n])?;
-                copied += n as u64;
             }
             out.flush()?;
             return Ok(copied);
@@ -632,5 +686,19 @@ mod tests {
         ok_pos[0] = 0x80;
         ok_pos[11] = 42;
         assert_eq!(parse_octal_or_base256(&ok_pos).unwrap(), 42);
+    }
+
+    #[test]
+    fn rejects_malformed_pax_and_treats_v7_trailing_slash_as_non_file() {
+        assert!(parse_pax_records(b"+7 a=1\n").is_err());
+        assert!(parse_pax_records(b"11 size=+5\n").is_err());
+        assert!(parse_pax_records(b"6 a=1X").is_err());
+
+        let v7_dir = TarEntryHeader {
+            path: "dir/".to_string(),
+            size: 0,
+            typeflag: b'0',
+        };
+        assert!(!v7_dir.is_file());
     }
 }

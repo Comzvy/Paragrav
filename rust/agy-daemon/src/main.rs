@@ -27,12 +27,12 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const LOCK_EX: i32 = 2;
 const LOCK_UN: i32 = 8;
 const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
+const MAX_TASK_OUTPUT_BYTES: usize = 64 * 1024; // 64 KiB retained per stdout/stderr stream
 const WEBHOOK_MAX_HEADER_BYTES: usize = 16 * 1024; // 16 KiB
 const WEBHOOK_MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
 const WEBHOOK_MAX_CONCURRENT: usize = 8;
@@ -54,6 +55,7 @@ const TASK_TIMEOUT_ENV: &str = "AGY_TASK_TIMEOUT_SECS";
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 static LOG_MUTEX: Mutex<()> = Mutex::new(());
+static TOKEN_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
@@ -229,9 +231,14 @@ fn rotate_log_if_needed(log_file: &Path, max_bytes: u64, rebind_stdio: bool) -> 
                 .open(log_file)
             {
                 let fd = fresh.as_raw_fd();
+                // SAFETY: `fd` is an open file descriptor owned by `fresh`.
                 unsafe {
-                    dup2(fd, 1);
-                    dup2(fd, 2);
+                    if fd != 1 {
+                        dup2(fd, 1);
+                    }
+                    if fd != 2 {
+                        dup2(fd, 2);
+                    }
                 }
             }
         }
@@ -429,7 +436,14 @@ fn save_tasks_locked(
         .map_err(|e| format!("failed to create config dir: {}", e))?;
     let tmp = save_tasks_atomic_path(&paths.tasks_file, process::id());
     let content = Json::Arr(tasks.to_vec()).to_pretty_string();
-    let mut f = File::create(&tmp)
+    // Remove any stale temp file/symlink for our PID before creating 0600 exclusively
+    // so webhook/GitHub tokens stored in tasks.json are never world-readable or redirected.
+    let _ = fs::remove_file(&tmp);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
         .map_err(|e| format!("failed to create temp tasks file {}: {}", tmp.display(), e))?;
     if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
@@ -482,7 +496,7 @@ fn is_agy_daemon_pid(pid: i32) -> bool {
 fn read_pid_file(paths: &Paths) -> Option<i32> {
     let raw = fs::read_to_string(&paths.pid_file).ok()?;
     let pid: i32 = raw.trim().parse().ok()?;
-    (pid > 0).then_some(pid)
+    (pid > 1).then_some(pid)
 }
 
 fn get_running_pid(paths: &Paths) -> Option<i32> {
@@ -589,13 +603,41 @@ fn join_reader(handle: Option<thread::JoinHandle<String>>, grace: Duration) -> S
     h.join().unwrap_or_default()
 }
 
-/// Runs `cmd` under a watchdog. stdout/stderr are still fully collected; when
-/// `timeout` elapses the process group is killed and `timed_out` is reported
-/// instead of blocking the worker thread forever.
+fn drain_bounded_pipe<R: Read>(mut pipe: R, max_bytes: usize) -> String {
+    let mut retained = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 4096];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let avail = max_bytes.saturating_sub(retained.len());
+                if avail > 0 {
+                    retained.extend_from_slice(&chunk[..n.min(avail)]);
+                }
+                if n > avail {
+                    truncated = true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let mut out = String::from_utf8_lossy(&retained).into_owned();
+    if truncated {
+        out.push_str("\n[output truncated]");
+    }
+    out
+}
+
+/// Runs `cmd` under a watchdog. stdout/stderr are drained cleanly with a bounded
+/// retained buffer (avoiding OOM and non-UTF8 failures); when `timeout` elapses
+/// the process group is killed and `timed_out` is reported.
 fn run_with_timeout(cmd: &mut Command, timeout: Option<Duration>) -> TaskOutcome {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // SAFETY: `setsid()` is async-signal-safe and called in the forked child prior to `exec`.
     unsafe {
         cmd.pre_exec(|| {
             setsid();
@@ -615,26 +657,14 @@ fn run_with_timeout(cmd: &mut Command, timeout: Option<Duration>) -> TaskOutcome
     };
     let child_pid = child.id() as i32;
 
-    let drain = |pipe: Option<std::process::ChildStdout>| {
-        pipe.map(|p| {
-            thread::spawn(move || {
-                let mut buf = String::new();
-                let _ = BufReader::new(p).read_to_string(&mut buf);
-                buf
-            })
-        })
-    };
-    let drain_err = |pipe: Option<std::process::ChildStderr>| {
-        pipe.map(|p| {
-            thread::spawn(move || {
-                let mut buf = String::new();
-                let _ = BufReader::new(p).read_to_string(&mut buf);
-                buf
-            })
-        })
-    };
-    let out_handle = drain(child.stdout.take());
-    let err_handle = drain_err(child.stderr.take());
+    let out_handle = child
+        .stdout
+        .take()
+        .map(|p| thread::spawn(move || drain_bounded_pipe(p, MAX_TASK_OUTPUT_BYTES)));
+    let err_handle = child
+        .stderr
+        .take()
+        .map(|p| thread::spawn(move || drain_bounded_pipe(p, MAX_TASK_OUTPUT_BYTES)));
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -644,6 +674,10 @@ fn run_with_timeout(cmd: &mut Command, timeout: Option<Duration>) -> TaskOutcome
             Ok(None) => {}
             Err(e) => {
                 kill_task_tree(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_reader(out_handle, Duration::from_secs(1));
+                let _ = join_reader(err_handle, Duration::from_secs(1));
                 return TaskOutcome {
                     success: false,
                     output: format!("Execution error: {}", e),
@@ -796,7 +830,7 @@ fn execute_task_sync(
     }
 
     {
-        let _lock = tasks_lock.lock().unwrap();
+        let _lock = tasks_lock.lock().unwrap_or_else(|e| e.into_inner());
         match TasksFileLock::acquire(paths) {
             Ok(flock) => match load_tasks_locked(paths, &flock) {
                 Ok(mut all_tasks) => {
@@ -913,6 +947,18 @@ impl WorkerTracker {
     }
 }
 
+struct RunningTaskGuard {
+    running: Arc<Mutex<HashSet<String>>>,
+    task_id: String,
+}
+
+impl Drop for RunningTaskGuard {
+    fn drop(&mut self) {
+        let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.task_id);
+    }
+}
+
 fn execute_task_async(
     paths: Paths,
     task: Json,
@@ -925,7 +971,7 @@ fn execute_task_async(
         .unwrap_or("unknown")
         .to_string();
     {
-        let mut guard = running.lock().unwrap();
+        let mut guard = running.lock().unwrap_or_else(|e| e.into_inner());
         if guard.contains(&task_id) {
             log_msg(&paths, &format!("Task [{}] already running. Skipping overlap.", task_id));
             return false;
@@ -933,11 +979,13 @@ fn execute_task_async(
         guard.insert(task_id.clone());
     }
 
+    let running_guard = RunningTaskGuard {
+        running,
+        task_id,
+    };
     let handle = thread::spawn(move || {
-        let ok = execute_task_sync(&paths, &task, &tasks_lock);
-        let mut guard = running.lock().unwrap();
-        guard.remove(&task_id);
-        ok
+        let _guard = running_guard;
+        execute_task_sync(&paths, &task, &tasks_lock)
     });
     workers.push(handle);
     true
@@ -1294,6 +1342,16 @@ impl Drop for ActiveConnGuard {
     }
 }
 
+fn parse_webhook_port(raw: Option<f64>) -> Option<u16> {
+    match raw {
+        None => Some(45199),
+        Some(v) if v.is_finite() && (1.0..=65535.0).contains(&v) && v.fract() == 0.0 => {
+            Some(v as u16)
+        }
+        Some(_) => None,
+    }
+}
+
 fn handle_webhook_conn(
     mut stream: TcpStream,
     port: u16,
@@ -1330,7 +1388,7 @@ fn handle_webhook_conn(
     let method = parts[0];
     let path = parts[1];
 
-    let mut content_length: usize = 0;
+    let mut seen_content_length: Option<usize> = None;
     let mut provided_token = String::new();
     loop {
         let hline = match read_bounded_line(&mut reader, &mut header_budget) {
@@ -1353,10 +1411,37 @@ fn handle_webhook_conn(
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
-            if kl == "content-length" {
-                match v.trim().parse::<usize>() {
-                    Ok(n) => content_length = n,
-                    Err(_) => {
+            if kl == "transfer-encoding" {
+                send_webhook_resp(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "{\"status\":\"transfer_encoding_unsupported\"}",
+                );
+                return;
+            } else if kl == "content-length" {
+                let raw_len = v.trim();
+                let parsed = if !raw_len.is_empty() && raw_len.bytes().all(|b| b.is_ascii_digit()) {
+                    raw_len.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                match parsed {
+                    Some(n) => {
+                        if let Some(prev) = seen_content_length {
+                            if prev != n {
+                                send_webhook_resp(
+                                    &mut stream,
+                                    400,
+                                    "Bad Request",
+                                    "{\"status\":\"conflicting_content_length\"}",
+                                );
+                                return;
+                            }
+                        }
+                        seen_content_length = Some(n);
+                    }
+                    None => {
                         send_webhook_resp(
                             &mut stream,
                             400,
@@ -1371,6 +1456,7 @@ fn handle_webhook_conn(
             }
         }
     }
+    let content_length = seen_content_length.unwrap_or(0);
 
     if method != "POST" || path != "/" {
         send_webhook_resp(&mut stream, 404, "Not Found", "{\"status\":\"not_found\"}");
@@ -1393,7 +1479,7 @@ fn handle_webhook_conn(
     }
 
     let tasks = {
-        let _lock = tasks_lock.lock().unwrap();
+        let _lock = tasks_lock.lock().unwrap_or_else(|e| e.into_inner());
         match TasksFileLock::acquire(paths)
             .and_then(|flock| load_tasks_locked(paths, &flock))
         {
@@ -1415,7 +1501,9 @@ fn handle_webhook_conn(
         let enabled = task.get_bool("enabled").unwrap_or(true);
         let trig = task.get("trigger");
         let ttype = trig.and_then(|t| t.get_str("type")).unwrap_or("");
-        let tport = trig.and_then(|t| t.get_f64("port")).unwrap_or(45199.0) as u16;
+        let Some(tport) = parse_webhook_port(trig.and_then(|t| t.get_f64("port"))) else {
+            continue;
+        };
         let expected = trig.and_then(|t| t.get_str("token")).unwrap_or("");
         if enabled
             && ttype == "webhook"
@@ -1793,7 +1881,7 @@ fn run_daemon_loop(
         let mut load_error_backoff: Option<f64> = None;
 
         {
-            let _lock = tasks_lock.lock().unwrap();
+            let _lock = tasks_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(m) = metrics {
                 m.tasks_loads.fetch_add(1, Ordering::Relaxed);
             }
@@ -1968,8 +2056,9 @@ fn run_daemon_loop(
                                         }
                                     }
                                     "webhook" => {
-                                        let port = trig.get("port").and_then(|v| v.as_f64()).unwrap_or(45199.0) as u16;
-                                        active_webhook_ports.insert(port);
+                                        if let Some(port) = parse_webhook_port(trig.get("port").and_then(|v| v.as_f64())) {
+                                            active_webhook_ports.insert(port);
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -2043,7 +2132,7 @@ fn run_daemon_loop(
         // Shizuku `rish` calls never block CLI commands or webhook handlers.
         if !battery_checks.is_empty() && !waiter.wake.is_stop_requested() {
             let current_level = read_battery_level(&paths);
-            let _lock = tasks_lock.lock().unwrap();
+            let _lock = tasks_lock.lock().unwrap_or_else(|e| e.into_inner());
             match TasksFileLock::acquire(&paths)
                 .and_then(|flock| load_tasks_locked(&paths, &flock).map(|t| (flock, t)))
             {
@@ -2109,7 +2198,7 @@ fn run_daemon_loop(
             }
 
             if !poll_results.is_empty() {
-                let _lock = tasks_lock.lock().unwrap();
+                let _lock = tasks_lock.lock().unwrap_or_else(|e| e.into_inner());
                 match TasksFileLock::acquire(&paths)
                     .and_then(|flock| load_tasks_locked(&paths, &flock).map(|t| (flock, t)))
                 {
@@ -2263,32 +2352,29 @@ fn cmd_start(paths: &Paths, foreground: bool) {
         }
     };
 
-    let devnull = OpenOptions::new().read(true).open("/dev/null").ok();
-    let logf = OpenOptions::new()
+    let mut cmd = Command::new(exe);
+    cmd.arg("--daemon-child").stdin(Stdio::null());
+    if let Ok(logf) = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&paths.log_file)
-        .ok();
+    {
+        match logf.try_clone() {
+            Ok(logf_err) => {
+                cmd.stdout(Stdio::from(logf)).stderr(Stdio::from(logf_err));
+            }
+            Err(_) => {
+                cmd.stdout(Stdio::from(logf)).stderr(Stdio::null());
+            }
+        }
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
 
-    let mut cmd = Command::new(exe);
-    cmd.arg("--daemon-child")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let log_fd = logf.as_ref().map(|f| f.as_raw_fd());
-    let null_fd = devnull.as_ref().map(|f| f.as_raw_fd());
-
+    // SAFETY: `setsid()` is async-signal-safe and detaches the daemon child into a new session.
     unsafe {
-        cmd.pre_exec(move || {
+        cmd.pre_exec(|| {
             setsid();
-            if let Some(fd) = null_fd {
-                dup2(fd, 0);
-            }
-            if let Some(fd) = log_fd {
-                dup2(fd, 1);
-                dup2(fd, 2);
-            }
             Ok(())
         });
     }
@@ -2296,7 +2382,7 @@ fn cmd_start(paths: &Paths, foreground: bool) {
     match cmd.spawn() {
         Ok(child) => {
             let _ = fs::write(&paths.pid_file, child.id().to_string());
-            std::mem::forget(child);
+            drop(child);
         }
         Err(e) => {
             eprintln!("[agy-daemon] Failed to spawn daemon: {}", e);
@@ -2394,12 +2480,26 @@ fn cmd_status(paths: &Paths) {
 
 fn generate_hex_token() -> String {
     let mut bytes = [0u8; 24];
-    if let Ok(mut f) = File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut bytes);
-    } else {
-        let t = now_millis();
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = ((t >> ((i % 8) * 8)) & 0xff) as u8;
+    let got_urandom = File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !got_urandom {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TOKEN_FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut state = (nanos as u64)
+            ^ ((nanos >> 64) as u64).rotate_left(17)
+            ^ (process::id() as u64).rotate_left(32)
+            ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for chunk in bytes.as_chunks_mut::<8>().0 {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            *chunk = z.to_le_bytes();
         }
     }
     let mut out = String::with_capacity(48);
@@ -2532,7 +2632,7 @@ fn cmd_task_add(paths: &Paths, args: &[String]) {
         trig.insert("below_level".into(), Json::Num(lvl as f64));
         trig.insert("interval_sec".into(), Json::Num(sec));
     } else if let Some(wp) = webhook_port {
-        let port: u16 = wp.parse().unwrap_or(45199);
+        let port: u16 = wp.parse::<u16>().ok().filter(|&p| p > 0).unwrap_or(45199);
         let tok = webhook_token.unwrap_or_else(generate_hex_token);
         trig.insert("type".into(), Json::Str("webhook".into()));
         trig.insert("port".into(), Json::Num(port as f64));
@@ -2547,38 +2647,48 @@ fn cmd_task_add(paths: &Paths, args: &[String]) {
         process::exit(1);
     }
 
-    let task_id = format!("task_{}", (now_millis() % 1_000_000) as u64);
-    let task_name = name.unwrap_or_else(|| task_id.clone());
-
-    let mut obj = BTreeMap::new();
-    obj.insert("id".into(), Json::Str(task_id.clone()));
-    obj.insert("name".into(), Json::Str(task_name.clone()));
-    obj.insert("command".into(), Json::Str(command));
-    obj.insert("prompt".into(), Json::Str(prompt));
-    obj.insert("project".into(), Json::Str(project));
-    obj.insert("conversation_id".into(), Json::Str(convo_id));
-    obj.insert("wake_app".into(), Json::Bool(wake_app));
-    obj.insert("trigger".into(), Json::Obj(trig.clone()));
-    obj.insert("enabled".into(), Json::Bool(true));
-    obj.insert("created_at".into(), Json::Num(now));
-
-    let new_task = Json::Obj(obj);
+    let base_id = format!("task_{}", (now_millis() % 1_000_000) as u64);
     let save_res = TasksFileLock::acquire(paths).and_then(|flock| {
         let mut tasks = load_tasks_locked(paths, &flock)?;
-        tasks.push(new_task.clone());
-        save_tasks_locked(paths, &tasks, &flock)
-    });
-    if let Err(err) = save_res {
-        if json_out {
-            let mut out = BTreeMap::new();
-            out.insert("status".into(), Json::Str("error".into()));
-            out.insert("error".into(), Json::Str(err));
-            println!("{}", Json::Obj(out).to_pretty_string());
-        } else {
-            eprintln!("[agy-daemon] error: {}", err);
+        let mut task_id = base_id.clone();
+        let mut suffix = 1u64;
+        while tasks.iter().any(|t| t.get_str("id") == Some(task_id.as_str())) {
+            task_id = format!("{}_{}", base_id, suffix);
+            suffix += 1;
         }
-        process::exit(1);
-    }
+        let task_name = name.clone().unwrap_or_else(|| task_id.clone());
+
+        let mut obj = BTreeMap::new();
+        obj.insert("id".into(), Json::Str(task_id.clone()));
+        obj.insert("name".into(), Json::Str(task_name.clone()));
+        obj.insert("command".into(), Json::Str(command));
+        obj.insert("prompt".into(), Json::Str(prompt));
+        obj.insert("project".into(), Json::Str(project));
+        obj.insert("conversation_id".into(), Json::Str(convo_id));
+        obj.insert("wake_app".into(), Json::Bool(wake_app));
+        obj.insert("trigger".into(), Json::Obj(trig.clone()));
+        obj.insert("enabled".into(), Json::Bool(true));
+        obj.insert("created_at".into(), Json::Num(now));
+
+        let new_task = Json::Obj(obj);
+        tasks.push(new_task.clone());
+        save_tasks_locked(paths, &tasks, &flock)?;
+        Ok((task_id, task_name, new_task))
+    });
+    let (task_id, task_name, new_task) = match save_res {
+        Ok(v) => v,
+        Err(err) => {
+            if json_out {
+                let mut out = BTreeMap::new();
+                out.insert("status".into(), Json::Str("error".into()));
+                out.insert("error".into(), Json::Str(err));
+                println!("{}", Json::Obj(out).to_pretty_string());
+            } else {
+                eprintln!("[agy-daemon] error: {}", err);
+            }
+            process::exit(1);
+        }
+    };
 
     if json_out {
         let mut out = BTreeMap::new();
@@ -4167,6 +4277,86 @@ mod tests {
         ] {
             assert!(!is_valid_github_repo(bad), "expected reject for {:?}", bad);
         }
+    }
+
+    #[test]
+    fn drain_bounded_pipe_caps_output_and_handles_non_utf8() {
+        let mut payload = vec![b'A'; 128];
+        payload.extend_from_slice(&[0xFF, 0xFE, b'Z']);
+        payload.extend(std::iter::repeat_n(b'B', 200));
+        let out = drain_bounded_pipe(&payload[..], 131);
+        assert!(out.contains("[output truncated]"), "got: {}", out);
+        assert!(out.contains('\u{FFFD}'), "non-UTF8 bytes should decode lossily");
+        assert!(out.len() <= 200);
+    }
+
+    #[test]
+    fn webhook_port_validation_and_conflicting_content_length_rejected() {
+        assert_eq!(parse_webhook_port(None), Some(45199));
+        assert_eq!(parse_webhook_port(Some(8080.0)), Some(8080));
+        assert_eq!(parse_webhook_port(Some(0.0)), None);
+        assert_eq!(parse_webhook_port(Some(-1.0)), None);
+        assert_eq!(parse_webhook_port(Some(70000.0)), None);
+        assert_eq!(parse_webhook_port(Some(8080.5)), None);
+        assert_eq!(parse_webhook_port(Some(f64::NAN)), None);
+
+        let (root, paths) = make_test_paths("webhook_smuggle");
+        let running = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let tasks_lock = Arc::new(Mutex::new(()));
+        let workers = WorkerTracker::new();
+
+        for (req, expected_code) in [
+            (
+                b"POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 8\r\n\r\n" as &[u8],
+                "HTTP/1.1 400",
+            ),
+            (
+                b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" as &[u8],
+                "HTTP/1.1 400",
+            ),
+            (
+                b"POST / HTTP/1.1\r\nContent-Length: +4\r\n\r\n" as &[u8],
+                "HTTP/1.1 400",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let p = paths.clone();
+            let r = Arc::clone(&running);
+            let l = Arc::clone(&tasks_lock);
+            let w = Arc::clone(&workers);
+            let srv = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                handle_webhook_conn(stream, port, &p, &r, &l, &w);
+            });
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = client.write_all(req);
+            let mut resp = String::new();
+            let _ = client.read_to_string(&mut resp);
+            srv.join().unwrap();
+            assert!(
+                resp.starts_with(expected_code),
+                "expected {}, got: {}",
+                expected_code,
+                resp
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn running_task_guard_always_releases_on_drop() {
+        let running = Arc::new(Mutex::new(HashSet::<String>::new()));
+        running.lock().unwrap().insert("task_guard_1".into());
+        {
+            let _guard = RunningTaskGuard {
+                running: Arc::clone(&running),
+                task_id: "task_guard_1".into(),
+            };
+            assert!(running.lock().unwrap().contains("task_guard_1"));
+        }
+        assert!(!running.lock().unwrap().contains("task_guard_1"));
     }
 }
 } // mod unix_app

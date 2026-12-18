@@ -19,8 +19,12 @@ pub enum BodyMatch {
 }
 
 pub(crate) fn patch_movz_in_body(body: &[u8], old_imm: u32, new_imm: u32) -> BodyMatch {
-    let old_enc = pclntab_scanner::encode_movz_x0(old_imm).expect("valid old imm");
-    let new_enc = pclntab_scanner::encode_movz_x0(new_imm).expect("valid new imm");
+    let (Ok(old_enc), Ok(new_enc)) = (
+        pclntab_scanner::encode_movz_x0(old_imm),
+        pclntab_scanner::encode_movz_x0(new_imm),
+    ) else {
+        return BodyMatch::Ambiguous { c_old: 0, c_new: 0 };
+    };
     let c_old = count_non_overlapping(body, &old_enc);
     let c_new = count_non_overlapping(body, &new_enc);
 
@@ -200,7 +204,10 @@ pub(crate) fn apply_movz_syscall_retarget(
     }
 
     if !patch_offsets.is_empty() {
-        let new_enc = pclntab_scanner::encode_movz_x0(new_imm).expect("valid new imm");
+        let Ok(new_enc) = pclntab_scanner::encode_movz_x0(new_imm) else {
+            info.insert("status".to_string(), Json::Str("invalid_immediate".to_string()));
+            return PatchOutcome { ok: false, info: Json::Obj(info) };
+        };
         for &file_off in &patch_offsets {
             data[file_off..file_off + 4].copy_from_slice(&new_enc);
         }

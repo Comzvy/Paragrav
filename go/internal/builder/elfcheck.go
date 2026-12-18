@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -128,7 +130,7 @@ func ELFPTLoadAlignments(path string) ([]uint64, error) {
 	phoff := binary.LittleEndian.Uint64(ident[32:40])
 	phentsize := binary.LittleEndian.Uint16(ident[54:56])
 	phnum := binary.LittleEndian.Uint16(ident[56:58])
-	if phoff == 0 || phnum == 0 || phentsize < 56 {
+	if phoff == 0 || phoff > math.MaxInt64 || phnum == 0 || phentsize < 56 {
 		return nil, fmt.Errorf("no usable program header table: %s", path)
 	}
 
@@ -274,7 +276,7 @@ func ParseELFMetadata(path string) (*ELFMetadata, error) {
 	phoff := binary.LittleEndian.Uint64(ident[32:40])
 	phentsize := binary.LittleEndian.Uint16(ident[54:56])
 	phnum := binary.LittleEndian.Uint16(ident[56:58])
-	if phoff == 0 || phnum == 0 || phentsize < 56 {
+	if phoff == 0 || phoff > math.MaxInt64 || phnum == 0 || phentsize < 56 {
 		return nil, fmt.Errorf("no usable program header table: %s", path)
 	}
 
@@ -326,8 +328,8 @@ func ParseELFMetadata(path string) (*ELFMetadata, error) {
 	}
 
 	if hasDyn && dynSize >= 16 {
-		if dynSize > 16*1024*1024 {
-			return nil, fmt.Errorf("PT_DYNAMIC segment too large (%d bytes): %s", dynSize, path)
+		if dynOff > math.MaxInt64 || dynSize > 16*1024*1024 {
+			return nil, fmt.Errorf("PT_DYNAMIC segment out of bounds (%d bytes at %d): %s", dynSize, dynOff, path)
 		}
 		dynBuf := make([]byte, dynSize)
 		if _, err := f.ReadAt(dynBuf, int64(dynOff)); err != nil {
@@ -373,9 +375,16 @@ func ParseELFMetadata(path string) (*ELFMetadata, error) {
 			var strtab []byte
 			if hasStrtab && strsz > 0 && strsz <= 16*1024*1024 {
 				for _, seg := range loads {
-					if strtabVAddr >= seg.vaddr && strtabVAddr < seg.vaddr+seg.filesz {
-						fileOff := seg.offset + (strtabVAddr - seg.vaddr)
-						avail := seg.vaddr + seg.filesz - strtabVAddr
+					if strtabVAddr >= seg.vaddr && strtabVAddr-seg.vaddr < seg.filesz {
+						delta := strtabVAddr - seg.vaddr
+						if delta > math.MaxUint64-seg.offset {
+							continue
+						}
+						fileOff := seg.offset + delta
+						if fileOff > math.MaxInt64 {
+							continue
+						}
+						avail := seg.filesz - delta
 						readLen := strsz
 						if readLen > avail {
 							readLen = avail
@@ -508,8 +517,12 @@ func DecodeAArch64LSE(insn uint32) (string, bool) {
 
 // FindObjdumpBin discovers llvm-objdump / aarch64-linux-gnu-objdump / objdump.
 func FindObjdumpBin(ndkToolchainBin string) string {
+	exeSuffix := ""
+	if runtime.GOOS == "windows" {
+		exeSuffix = ".exe"
+	}
 	if ndkToolchainBin != "" {
-		cand := filepath.Join(ndkToolchainBin, "llvm-objdump")
+		cand := filepath.Join(ndkToolchainBin, "llvm-objdump"+exeSuffix)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 			return cand
 		}
@@ -587,7 +600,7 @@ func ScanAArch64LSENative(path string) (int, []string, error) {
 				}
 			}
 			for secIdx := range sectionMaps {
-				sort.Slice(sectionMaps[secIdx], func(i, j int) bool {
+				sort.SliceStable(sectionMaps[secIdx], func(i, j int) bool {
 					return sectionMaps[secIdx][i].addr < sectionMaps[secIdx][j].addr
 				})
 			}
@@ -638,9 +651,21 @@ func ScanAArch64LSENative(path string) (int, []string, error) {
 	}
 	defer f.Close()
 
+	st, stErr := f.Stat()
+	if stErr != nil {
+		return 0, nil, stErr
+	}
+	fileSize := uint64(st.Size())
+
 	var ident [64]byte
 	if _, rErr := io.ReadFull(f, ident[:]); rErr != nil {
 		return 0, nil, rErr
+	}
+	if ident[0] != 0x7f || ident[1] != 'E' || ident[2] != 'L' || ident[3] != 'F' {
+		return 0, nil, fmt.Errorf("not an ELF file: %s", path)
+	}
+	if ident[4] != 2 || ident[5] != 1 {
+		return 0, nil, fmt.Errorf("unsupported ELF class/endianness (need ELF64 LE): %s", path)
 	}
 	if binary.LittleEndian.Uint16(ident[18:20]) != elfMachineAArch64 {
 		return 0, nil, fmt.Errorf("%s is not an AArch64 ELF", path)
@@ -648,7 +673,14 @@ func ScanAArch64LSENative(path string) (int, []string, error) {
 	phoff := binary.LittleEndian.Uint64(ident[32:40])
 	phentsize := binary.LittleEndian.Uint16(ident[54:56])
 	phnum := binary.LittleEndian.Uint16(ident[56:58])
-	table := make([]byte, uint64(phentsize)*uint64(phnum))
+	if phoff == 0 || phoff > fileSize || phnum == 0 || phentsize < 56 {
+		return 0, nil, fmt.Errorf("no usable program header table: %s", path)
+	}
+	tableLen := uint64(phentsize) * uint64(phnum)
+	if tableLen > 16*1024*1024 || tableLen > fileSize-phoff {
+		return 0, nil, fmt.Errorf("program header table out of bounds: %s", path)
+	}
+	table := make([]byte, tableLen)
 	if _, rErr := f.ReadAt(table, int64(phoff)); rErr != nil {
 		return 0, nil, rErr
 	}
@@ -665,6 +697,9 @@ func ScanAArch64LSENative(path string) (int, []string, error) {
 		pOffset := binary.LittleEndian.Uint64(table[off+8 : off+16])
 		pVaddr := binary.LittleEndian.Uint64(table[off+16 : off+24])
 		pFilesz := binary.LittleEndian.Uint64(table[off+32 : off+40])
+		if pOffset > fileSize || pFilesz > fileSize-pOffset {
+			return 0, nil, fmt.Errorf("PT_LOAD segment out of file bounds in %s", path)
+		}
 		// Skip ELF header + phdr table if segment starts at file offset 0.
 		startDelta := uint64(0)
 		if pOffset == 0 && pFilesz > phoff+uint64(len(table)) {
@@ -673,7 +708,11 @@ func ScanAArch64LSENative(path string) (int, []string, error) {
 		if startDelta >= pFilesz {
 			continue
 		}
-		segBuf := make([]byte, pFilesz-startDelta)
+		segLen := pFilesz - startDelta
+		if segLen > 512*1024*1024 {
+			return 0, nil, fmt.Errorf("PT_LOAD executable segment unreasonably large (%d bytes) in %s", segLen, path)
+		}
+		segBuf := make([]byte, segLen)
 		if _, rErr := f.ReadAt(segBuf, int64(pOffset+startDelta)); rErr != nil {
 			return 0, nil, rErr
 		}

@@ -15,6 +15,7 @@ use agy_common::time::now_utc_iso8601;
 use crate::manifest::file_hasher::hash_file;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+const MAX_WALK_DEPTH: usize = 64;
 
 /// Schema-1 runtime manifest structure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +55,14 @@ fn walk_and_hash(
     dir: &Path,
     rel_prefix: &str,
     files: &mut BTreeMap<String, String>,
+    depth: usize,
 ) -> io::Result<()> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Runtime directory exceeds maximum recursion depth",
+        ));
+    }
     let mut entries: Vec<(String, PathBuf, fs::FileType)> = Vec::new();
     for entry_res in fs::read_dir(dir)? {
         let entry = entry_res?;
@@ -73,7 +81,7 @@ fn walk_and_hash(
         };
 
         if ft.is_dir() {
-            walk_and_hash(&path, &rel_path, files)?;
+            walk_and_hash(&path, &rel_path, files, depth + 1)?;
         } else if ft.is_file() || (ft.is_symlink() && path.is_file()) {
             if rel_path == "manifest.json" {
                 continue;
@@ -98,7 +106,7 @@ pub fn build_manifest(runtime_dir: &Path, out_file: Option<&Path>) -> io::Result
     }
 
     let mut files = BTreeMap::new();
-    walk_and_hash(runtime_dir, "", &mut files)?;
+    walk_and_hash(runtime_dir, "", &mut files, 0)?;
 
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA_VERSION,
@@ -107,10 +115,8 @@ pub fn build_manifest(runtime_dir: &Path, out_file: Option<&Path>) -> io::Result
     };
 
     if let Some(out_path) = out_file {
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
         }
         fs::write(out_path, manifest.to_pretty_json_with_newline())?;
     }

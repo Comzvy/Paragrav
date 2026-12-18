@@ -81,9 +81,15 @@ func readZipCentralDirectory(f *os.File) ([]zipCDEntry, error) {
 	}
 
 	eocd := tail[eocdIdx : eocdIdx+22]
-	totalEntries := int(binary.LittleEndian.Uint16(eocd[10:12]))
-	cdSize := int64(binary.LittleEndian.Uint32(eocd[12:16]))
-	cdOffset := int64(binary.LittleEndian.Uint32(eocd[16:20]))
+	totalEntriesRaw := binary.LittleEndian.Uint16(eocd[10:12])
+	cdSizeRaw := binary.LittleEndian.Uint32(eocd[12:16])
+	cdOffsetRaw := binary.LittleEndian.Uint32(eocd[16:20])
+	if totalEntriesRaw == 0xFFFF || cdSizeRaw == 0xFFFFFFFF || cdOffsetRaw == 0xFFFFFFFF {
+		return nil, errors.New("ZIP64 archives are not supported by pure-Go aligner")
+	}
+	totalEntries := int(totalEntriesRaw)
+	cdSize := int64(cdSizeRaw)
+	cdOffset := int64(cdOffsetRaw)
 	eocdFilePos := tailStart + int64(eocdIdx)
 
 	if cdOffset < 0 || cdSize < 0 || cdOffset+cdSize > eocdFilePos {
@@ -129,6 +135,9 @@ func readZipCentralDirectory(f *os.File) ([]zipCDEntry, error) {
 			name:           append([]byte(nil), cdBuf[pos+46:pos+46+nameLen]...),
 			extra:          append([]byte(nil), cdBuf[pos+46+nameLen:pos+46+nameLen+extraLen]...),
 			comment:        append([]byte(nil), cdBuf[pos+46+nameLen+extraLen:entryEnd]...),
+		}
+		if e.compSize == 0xFFFFFFFF || e.uncompSize == 0xFFFFFFFF || e.headerOffset == 0xFFFFFFFF {
+			return nil, fmt.Errorf("ZIP64 entry %q is not supported by pure-Go aligner", string(e.name))
 		}
 		entries = append(entries, e)
 		pos = entryEnd
@@ -220,6 +229,13 @@ func AlignNative(inAPK, outAPK string, alignment int) error {
 		return fmt.Errorf("open input apk %s: %w", inAPK, err)
 	}
 
+	inInfo, err := fin.Stat()
+	if err != nil {
+		fin.Close()
+		return fmt.Errorf("stat input apk %s: %w", inAPK, err)
+	}
+	inSize := inInfo.Size()
+
 	entries, err := readZipCentralDirectory(fin)
 	if err != nil {
 		fin.Close()
@@ -231,12 +247,12 @@ func AlignNative(inAPK, outAPK string, alignment int) error {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 
-	tmpOut := outAPK + ".align.tmp"
-	fout, err := os.Create(tmpOut)
+	fout, err := os.CreateTemp(filepath.Dir(outAPK), ".align_tmp_*")
 	if err != nil {
 		fin.Close()
-		return fmt.Errorf("create output apk %s: %w", tmpOut, err)
+		return fmt.Errorf("create temp aligned apk in %s: %w", filepath.Dir(outAPK), err)
 	}
+	tmpOut := fout.Name()
 
 	cleanupOnErr := func(retErr error) error {
 		fout.Close()
@@ -269,6 +285,9 @@ func AlignNative(inAPK, outAPK string, alignment int) error {
 		lfhNameLen := int64(binary.LittleEndian.Uint16(lfhHdr[26:28]))
 		lfhExtraLen := int64(binary.LittleEndian.Uint16(lfhHdr[28:30]))
 		payloadOffset := int64(e.headerOffset) + 30 + lfhNameLen + lfhExtraLen
+		if payloadOffset < 0 || payloadOffset > inSize || int64(e.compSize) > inSize-payloadOffset {
+			return cleanupOnErr(fmt.Errorf("entry %s payload out of bounds (offset=%d size=%d file=%d)", name, payloadOffset, e.compSize, inSize))
+		}
 
 		entryAlign := int64(alignment)
 		if e.method == 0 && strings.HasSuffix(name, ".so") {
@@ -292,6 +311,9 @@ func AlignNative(inAPK, outAPK string, alignment int) error {
 					padLen += entryAlign
 				}
 				padDataLen := padLen - 4
+				if padDataLen < 0 || padDataLen > 0xFFFF {
+					return cleanupOnErr(fmt.Errorf("alignment padding %d exceeds 16-bit extra field limit for %s", padDataLen, name))
+				}
 				padBlock := make([]byte, padLen)
 				binary.LittleEndian.PutUint16(padBlock[0:2], androidAlignExtraID)
 				binary.LittleEndian.PutUint16(padBlock[2:4], uint16(padDataLen))
@@ -299,8 +321,8 @@ func AlignNative(inAPK, outAPK string, alignment int) error {
 			}
 		}
 
-		if len(extra) > 0xFFFF {
-			return cleanupOnErr(fmt.Errorf("extra field exceeds 65535 bytes for %s", name))
+		if len(e.name) > 0xFFFF || len(e.comment) > 0xFFFF || len(extra) > 0xFFFF {
+			return cleanupOnErr(fmt.Errorf("header variable field exceeds 65535 bytes for %s", name))
 		}
 
 		outFlags := e.flags &^ zipFlagDataDescriptor

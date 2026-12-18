@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 type patternPart struct {
@@ -154,7 +155,19 @@ func CompileBackref(pattern string, dotAll bool) (*BackrefRegexp, error) {
 
 		if ch == '(' {
 			if i+1 < len(body) && body[i+1] == '?' {
-				stack = append(stack, stackEntry{origID: 0, startPos: i})
+				// Named capturing group (?P<name>...) counts as a real capturing group in RE2.
+				if strings.HasPrefix(body[i:], "(?P<") {
+					origGroups++
+					re2Groups++
+					origToRE2 = append(origToRE2, re2Groups)
+					bodyStart := i
+					if gt := strings.IndexByte(body[i+4:], '>'); gt >= 0 {
+						bodyStart = i + 4 + gt
+					}
+					stack = append(stack, stackEntry{origID: origGroups, startPos: bodyStart})
+				} else {
+					stack = append(stack, stackEntry{origID: 0, startPos: i})
+				}
 			} else {
 				origGroups++
 				re2Groups++
@@ -297,6 +310,13 @@ func stripCapturingGroups(expr string) string {
 		}
 		if ch == '(' {
 			if i+1 < len(expr) && expr[i+1] == '?' {
+				if strings.HasPrefix(expr[i:], "(?P<") {
+					if gt := strings.IndexByte(expr[i+4:], '>'); gt >= 0 {
+						b.WriteString("(?:")
+						i = i + 4 + gt
+						continue
+					}
+				}
 				b.WriteByte(ch)
 			} else {
 				b.WriteString("(?:")
@@ -346,7 +366,14 @@ func (br *BackrefRegexp) FindStringSubmatchIndex(s string) []int {
 			}
 		}
 
-		offset = loc[0] + 1
+		if loc[0] >= len(s) {
+			break
+		}
+		_, runeSize := utf8.DecodeRuneInString(s[loc[0]:])
+		if runeSize <= 0 {
+			runeSize = 1
+		}
+		offset = loc[0] + runeSize
 	}
 	return nil
 }
@@ -360,7 +387,7 @@ func (br *BackrefRegexp) FindStringSubmatch(s string) []string {
 	out := make([]string, len(idx)/2)
 	for i := 0; i < len(out); i++ {
 		st, en := idx[2*i], idx[2*i+1]
-		if st >= 0 && en >= st {
+		if st >= 0 && en >= st && en <= len(s) {
 			out[i] = s[st:en]
 		}
 	}
@@ -369,10 +396,16 @@ func (br *BackrefRegexp) FindStringSubmatch(s string) []string {
 
 func (br *BackrefRegexp) checksMatch(s string, loc []int) bool {
 	for _, chk := range br.checks {
+		if chk.origGroup < 0 || chk.origGroup >= len(br.origToRE2) {
+			return false
+		}
 		origIdx := br.origToRE2[chk.origGroup]
+		if 2*origIdx+1 >= len(loc) || 2*chk.re2Group+1 >= len(loc) {
+			return false
+		}
 		os, oe := loc[2*origIdx], loc[2*origIdx+1]
 		rs, re := loc[2*chk.re2Group], loc[2*chk.re2Group+1]
-		if os < 0 || rs < 0 {
+		if os < 0 || rs < 0 || oe > len(s) || re > len(s) {
 			return false
 		}
 		if s[os:oe] != s[rs:re] {
@@ -398,8 +431,13 @@ func (br *BackrefRegexp) projectOrigIndices(loc []int) []int {
 	out[1] = loc[1]
 	for g := 1; g <= br.numOrigGroups; g++ {
 		idx := br.origToRE2[g]
-		out[2*g] = loc[2*idx]
-		out[2*g+1] = loc[2*idx+1]
+		if 2*idx+1 < len(loc) {
+			out[2*g] = loc[2*idx]
+			out[2*g+1] = loc[2*idx+1]
+		} else {
+			out[2*g] = -1
+			out[2*g+1] = -1
+		}
 	}
 	return out
 }
@@ -408,8 +446,11 @@ func (br *BackrefRegexp) tryAnchoredExact(s string, start int, seedLoc []int, fl
 	caps := make(map[int]string, br.numOrigGroups)
 	for g := 1; g <= br.numOrigGroups; g++ {
 		idx := br.origToRE2[g]
+		if 2*idx+1 >= len(seedLoc) {
+			continue
+		}
 		st, en := seedLoc[2*idx], seedLoc[2*idx+1]
-		if st >= 0 && en >= st {
+		if st >= 0 && en >= st && en <= len(s) {
 			caps[g] = s[st:en]
 		}
 	}
@@ -457,9 +498,12 @@ func (br *BackrefRegexp) tryAnchoredExact(s string, start int, seedLoc []int, fl
 		for _, part := range br.parts {
 			if part.backrefID > 0 {
 				g := part.backrefID
+				if 2*g+1 >= len(eloc) {
+					return nil
+				}
 				st, en := eloc[2*g], eloc[2*g+1]
-				if st < 0 || s[st:en] != caps[g] {
-					if st >= 0 {
+				if st < 0 || en > len(s) || s[st:en] != caps[g] {
+					if st >= 0 && en <= len(s) {
 						caps[g] = s[st:en]
 					}
 					stable = false

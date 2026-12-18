@@ -1,19 +1,44 @@
 //! Extracts `language_server` (or a named target binary) from a `.tar.gz` archive
 //! or copies a raw ELF executable into the destination path.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::unpack::gzip::GzipDecoder;
 use crate::unpack::tar::extract_entry_by_basename;
 
 pub const DEFAULT_BINARY_NAME: &str = "language_server";
+const MAX_DECOMPRESSED_TAR_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap
+static EXTRACT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn reserve_sibling_temp_path(dest_path: &Path) -> io::Result<PathBuf> {
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = EXTRACT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = dest_path.with_file_name(format!(".agy_extract.{}.{}.tmp", pid, seq));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(_) => return Ok(tmp_path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "Failed to allocate unique extraction temp file",
+    ))
+}
 
 /// Extracts `binary_name` from `src_path` (either `.tar.gz` or raw ELF) to `dest_path`.
 ///
 /// Creates missing parent directories of `dest_path`, validates gzip CRC-32/ISIZE trailers
-/// for `.tar.gz` inputs, and returns `Ok(true)` when a non-empty file is written.
+/// BEFORE atomically committing the extracted binary to `dest_path`, and returns `Ok(true)`
+/// when a non-empty file is written.
 pub fn extract_core(src_path: &Path, dest_path: &Path, binary_name: &str) -> io::Result<bool> {
     if !src_path.exists() {
         return Err(io::Error::new(
@@ -22,10 +47,8 @@ pub fn extract_core(src_path: &Path, dest_path: &Path, binary_name: &str) -> io:
         ));
     }
 
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
     }
 
     let mut magic = [0u8; 4];
@@ -43,22 +66,52 @@ pub fn extract_core(src_path: &Path, dest_path: &Path, binary_name: &str) -> io:
     }
 
     if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-        let file = File::open(src_path)?;
-        let mut gz = GzipDecoder::new(file);
-        let _written = extract_entry_by_basename(&mut gz, binary_name, dest_path)?;
-        // Drain remaining decompressed bytes (typically 1 KiB of tar EOF blocks)
-        // so the RFC 1952 gzip trailer CRC-32 and ISIZE are always strictly verified.
-        let mut discard = vec![0u8; 16 * 1024];
-        loop {
-            match gz.read(&mut discard) {
-                Ok(0) => break,
-                Ok(_) => continue,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+        let tmp_path = reserve_sibling_temp_path(dest_path)?;
+        let res = (|| -> io::Result<()> {
+            let file = File::open(src_path)?;
+            let mut gz = GzipDecoder::new(file);
+            let written = extract_entry_by_basename(&mut gz, binary_name, &tmp_path)?;
+            // Drain remaining decompressed bytes (typically 1 KiB of tar EOF blocks)
+            // so the RFC 1952 gzip trailer CRC-32 and ISIZE are strictly verified
+            // BEFORE committing `tmp_path` to `dest_path`.
+            let mut discard = vec![0u8; 16 * 1024];
+            let mut drained = written;
+            loop {
+                match gz.read(&mut discard) {
+                    Ok(0) => break,
+                    Ok(k) => {
+                        drained = drained.saturating_add(k as u64);
+                        if drained > MAX_DECOMPRESSED_TAR_BYTES {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Decompressed archive exceeds safety cap",
+                            ));
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
             }
+            fs::rename(&tmp_path, dest_path)?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
         }
     } else if n >= 4 && &magic[..4] == b"\x7fELF" {
-        fs::copy(src_path, dest_path)?;
+        let same_file = match (fs::canonicalize(src_path), fs::canonicalize(dest_path)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if !same_file {
+            let tmp_path = reserve_sibling_temp_path(dest_path)?;
+            let copy_res = fs::copy(src_path, &tmp_path).and_then(|_| fs::rename(&tmp_path, dest_path));
+            if let Err(e) = copy_res {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+        }
     } else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -149,6 +202,30 @@ mod tests {
         let junk = tmp.join("junk.bin");
         fs::write(&junk, b"NOT_ELF_OR_GZIP").unwrap();
         assert!(extract_core(&junk, &tmp.join("junk_out"), DEFAULT_BINARY_NAME).is_err());
+
+        // Copying a raw ELF onto itself must NOT truncate the binary to 0 bytes
+        assert!(extract_core(&src, &src, DEFAULT_BINARY_NAME).unwrap());
+        assert_eq!(fs::read(&src).unwrap(), raw_elf);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn corrupt_gzip_trailer_leaves_no_partial_binary_at_dest() {
+        let tmp = make_temp_dir("bad_crc");
+        let mut tar_data = Vec::new();
+        append_entry(&mut tar_data, "language_server", "bin", b'0', b"\x7fELFPAYLOAD");
+        finish_archive(&mut tar_data);
+
+        let mut gz_data = gzip_compress_stored(&tar_data);
+        let len = gz_data.len();
+        gz_data[len - 8] ^= 0xff; // Corrupt CRC-32 trailer
+        let archive_path = tmp.join("corrupt.tar.gz");
+        fs::write(&archive_path, &gz_data).unwrap();
+
+        let dest = tmp.join("language_server");
+        assert!(extract_core(&archive_path, &dest, DEFAULT_BINARY_NAME).is_err());
+        assert!(!dest.exists(), "corrupt archive must not commit partial file to dest");
 
         let _ = fs::remove_dir_all(&tmp);
     }

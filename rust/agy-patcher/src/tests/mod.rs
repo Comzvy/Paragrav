@@ -66,6 +66,7 @@ pub(crate) fn put_rela(buf: &mut [u8], off: usize, r_offset: u64, r_info: u64, r
     put_i64(buf, off + 16, r_addend);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn put_shdr(
     buf: &mut [u8],
     off: usize,

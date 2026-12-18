@@ -225,18 +225,25 @@ pub fn get_fpsimd_ctx(uc: &mut UContext) -> Option<&mut FpsimdCtxLocal> {
     let fpsimd_size = core::mem::size_of::<FpsimdCtxLocal>();
     let mut off: usize = 0;
 
-    while off + hdr_size <= total_len {
+    while let Some(hdr_end) = off.checked_add(hdr_size) {
+        if hdr_end > total_len {
+            break;
+        }
         let magic = u32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
         let size = u32::from_ne_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
         if magic == FPSIMD_MAGIC {
-            if off % 16 == 0 && off + fpsimd_size <= total_len {
+            if off.is_multiple_of(16)
+                && (size as usize) >= fpsimd_size
+                && off.checked_add(fpsimd_size).is_some_and(|end| end <= total_len)
+            {
                 // SAFETY: `buf` is 16-byte aligned (via `AlignedReserved`), `off` is 16-byte
-                // aligned, and `off + size_of::<FpsimdCtxLocal>() <= buf.len()`.
+                // aligned, record `size >= size_of::<FpsimdCtxLocal>()`, and
+                // `off + size_of::<FpsimdCtxLocal>() <= buf.len()`.
                 return Some(unsafe { &mut *(buf.as_mut_ptr().add(off) as *mut FpsimdCtxLocal) });
             }
             return None;
         }
-        if size == 0 {
+        if (size as usize) < hdr_size {
             break;
         }
         off = match off.checked_add(size as usize) {
@@ -256,7 +263,7 @@ pub fn get_reg(uc: &UContext, reg: u32, is_sp: bool) -> u64 {
             0
         }
     } else {
-        uc.uc_mcontext.regs[reg as usize]
+        uc.uc_mcontext.regs.get(reg as usize).copied().unwrap_or(0)
     }
 }
 
@@ -265,10 +272,12 @@ pub fn set_reg(uc: &mut UContext, reg: u32, val: u64, sz: u32) {
     if reg == 31 {
         return; // Writes to WZR/XZR are discarded
     }
-    uc.uc_mcontext.regs[reg as usize] = match sz {
-        0 => (val as u8) as u64,
-        1 => (val as u16) as u64,
-        2 => (val as u32) as u64,
-        _ => val,
-    };
+    if let Some(slot) = uc.uc_mcontext.regs.get_mut(reg as usize) {
+        *slot = match sz {
+            0 => (val as u8) as u64,
+            1 => (val as u16) as u64,
+            2 => (val as u32) as u64,
+            _ => val,
+        };
+    }
 }

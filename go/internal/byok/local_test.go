@@ -487,3 +487,70 @@ func TestHybridProxyLocalEndToEndAutoStartPropsCompactionAndOverflowRetry(t *tes
 		t.Fatalf("local-huggingface must not be hard-blocked on transient startup failure")
 	}
 }
+
+func TestLocalHardeningLoopbackNilCtxArrayToolAndMultiPartTruncation(t *testing.T) {
+	// IsLoopbackBaseURL rejects non-http schemes and supports full 127.0.0.0/8 + ::1 + trailing dot
+	if IsLoopbackBaseURL("ftp://127.0.0.1:8080/v1") || IsLoopbackBaseURL("file://localhost/etc/passwd") {
+		t.Fatalf("IsLoopbackBaseURL must reject non-http(s) schemes")
+	}
+	if !IsLoopbackBaseURL("http://127.0.0.2:11434/v1") || !IsLoopbackBaseURL("http://localhost.:11434/v1") || !IsLoopbackBaseURL("http://[::1]:8080") {
+		t.Fatalf("IsLoopbackBaseURL failed for valid loopback URLs")
+	}
+
+	// QueryLiveLocalContextTokens handles nil ctx and drains 404 bodies cleanly
+	notFoundSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("not found"))
+	}))
+	defer notFoundSrv.Close()
+	if got := QueryLiveLocalContextTokens(nil, nil, notFoundSrv.URL+"/v1", 6144); got != 6144 {
+		t.Fatalf("QueryLiveLocalContextTokens(nil ctx, 404) = %d, want 6144", got)
+	}
+
+	// SanitizeOpenAIMessages preserves non-empty array content on tool role
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{
+				"role": "assistant",
+				"tool_calls": []any{
+					map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "read", "arguments": "{}"}},
+				},
+			},
+			map[string]any{
+				"role":         "tool",
+				"tool_call_id": "c1",
+				"content":      []any{map[string]any{"type": "text", "text": "structured output"}},
+			},
+		},
+	}
+	SanitizeOpenAIMessages(req)
+	toolMsg := req["messages"].([]any)[1].(map[string]any)
+	arr, ok := toolMsg["content"].([]any)
+	if !ok || len(arr) != 1 {
+		t.Fatalf("SanitizeOpenAIMessages clobbered array tool content: %#v", toolMsg["content"])
+	}
+
+	// truncateSystemMessages must empty subsequent system messages once remaining hits 0
+	sysMsgs := []any{
+		map[string]any{"role": "system", "content": strings.Repeat("A", 500)},
+		map[string]any{"role": "system", "content": strings.Repeat("B", 500)},
+	}
+	truncateSystemMessages(sysMsgs, 100)
+	if got2 := sysMsgs[1].(map[string]any)["content"].(string); got2 != "" {
+		t.Fatalf("second system message was not emptied after budget exhausted: len=%d", len(got2))
+	}
+
+	// truncateSingleMessageContent must empty subsequent text parts once remaining hits 0
+	multiPartMsg := map[string]any{
+		"role": "tool",
+		"content": []any{
+			map[string]any{"type": "text", "text": strings.Repeat("X", 200)},
+			map[string]any{"type": "text", "text": strings.Repeat("Y", 200)},
+		},
+	}
+	truncateSingleMessageContent(multiPartMsg, 80, false)
+	parts := multiPartMsg["content"].([]any)
+	if gotP2 := parts[1].(map[string]any)["text"].(string); gotP2 != "" {
+		t.Fatalf("second text part was not emptied after budget exhausted: len=%d", len(gotP2))
+	}
+}

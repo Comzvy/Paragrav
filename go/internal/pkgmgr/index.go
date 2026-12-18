@@ -194,29 +194,37 @@ func IndexRebuild(packagesPath string) error {
 		return err
 	}
 	tsvPath := strings.TrimSuffix(packagesPath, ".Packages") + ".tsv"
-	tmpPath := tsvPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	f, err := os.CreateTemp(filepath.Dir(tsvPath), ".tsv_tmp_*")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	bw := bufio.NewWriter(f)
 	for _, e := range entries {
 		if _, err := bw.WriteString(e.FormatTSV() + "\n"); err != nil {
-			f.Close()
-			os.Remove(tmpPath)
+			_ = f.Close()
 			return err
 		}
 	}
 	if err := bw.Flush(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(tmpPath, tsvPath)
+	_ = os.Chmod(tmpPath, 0o644)
+	if err := os.Rename(tmpPath, tsvPath); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }
 
 // IndexRebuildAll rebuilds every repo.*.Packages under cfg.PkgIndex.
@@ -248,6 +256,82 @@ func IndexPackagesFiles(cfg *Config) []string {
 	return matches
 }
 
+// IndexCache is an in-memory snapshot of all repo.*.tsv files, turning repeated
+// O(N) disk scans during dependency resolution/install/upgrade into O(1) map lookups.
+type IndexCache struct {
+	byName    map[string]PackageEntry
+	providers map[string]PackageEntry
+}
+
+// LoadIndexCache scans every repo.*.tsv file once and builds name & provider lookup tables.
+func LoadIndexCache(cfg *Config) (*IndexCache, error) {
+	c := &IndexCache{
+		byName:    make(map[string]PackageEntry),
+		providers: make(map[string]PackageEntry),
+	}
+	for _, tsv := range IndexTSVs(cfg) {
+		base := strings.TrimSuffix(filepath.Base(tsv), ".tsv")
+		f, err := os.Open(tsv)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			e, ok := ParseTSVLine(base, scanner.Text())
+			if !ok {
+				continue
+			}
+			if prev, exists := c.byName[e.Name]; !exists || VersionGT(e.Version, prev.Version) {
+				c.byName[e.Name] = e
+			}
+			if e.Provides != "" {
+				for _, part := range strings.Split(e.Provides, ",") {
+					vn := cleanDepName(part)
+					if vn == "" {
+						continue
+					}
+					if _, exists := c.providers[vn]; !exists {
+						c.providers[vn] = e
+					}
+				}
+			}
+		}
+		serr := scanner.Err()
+		_ = f.Close()
+		if serr != nil {
+			return nil, serr
+		}
+	}
+	return c, nil
+}
+
+// Lookup returns a copy of the highest-version PackageEntry for name, or nil if absent.
+func (c *IndexCache) Lookup(name string) *PackageEntry {
+	if c == nil {
+		return nil
+	}
+	e, ok := c.byName[name]
+	if !ok {
+		return nil
+	}
+	cp := e
+	return &cp
+}
+
+// Provider returns a copy of the first PackageEntry providing virtualName, or nil if absent.
+func (c *IndexCache) Provider(virtualName string) *PackageEntry {
+	if c == nil {
+		return nil
+	}
+	e, ok := c.providers[virtualName]
+	if !ok {
+		return nil
+	}
+	cp := e
+	return &cp
+}
+
 // IndexLookup finds the highest-version entry for package name across all repo TSVs.
 func IndexLookup(cfg *Config, name string) (*PackageEntry, error) {
 	var best *PackageEntry
@@ -269,7 +353,11 @@ func IndexLookup(cfg *Config, name string) (*PackageEntry, error) {
 				best = &cp
 			}
 		}
-		f.Close()
+		serr := scanner.Err()
+		_ = f.Close()
+		if serr != nil {
+			return nil, serr
+		}
 	}
 	return best, nil
 }
@@ -290,14 +378,18 @@ func IndexProvider(cfg *Config, virtualName string) (*PackageEntry, error) {
 				continue
 			}
 			for _, part := range strings.Split(e.Provides, ",") {
-				if strings.ReplaceAll(part, " ", "") == virtualName {
-					f.Close()
+				if cleanDepName(part) == virtualName {
+					_ = f.Close()
 					cp := e
 					return &cp, nil
 				}
 			}
 		}
-		f.Close()
+		serr := scanner.Err()
+		_ = f.Close()
+		if serr != nil {
+			return nil, serr
+		}
 	}
 	return nil, nil
 }

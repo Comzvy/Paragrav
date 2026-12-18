@@ -3,6 +3,7 @@ package byok
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -151,4 +152,63 @@ func TestJSONFieldExtractionRedactionAndHealthTracker(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestHealthOverflowNilReceiverMultiISOTimestampAndRedaction(t *testing.T) {
+	now := time.Date(2026, time.December, 8, 12, 0, 0, 0, time.UTC).UnixMilli()
+
+	// Huge Retry-After and relative reset strings must clamp cleanly instead of overflowing int64
+	if got := ParseResetDurationMs("999999999999999999999", "", now); got != maxParsedResetMs {
+		t.Fatalf("huge Retry-After = %d, want %d", got, maxParsedResetMs)
+	}
+	if got := ParseResetDurationMs("9223372036854775807", "", now); got != maxParsedResetMs {
+		t.Fatalf("MaxInt64 Retry-After = %d, want %d", got, maxParsedResetMs)
+	}
+	if got := ParseResetDurationMs("", "try again in 999999999999999999999 hours", now); got != maxParsedResetMs {
+		t.Fatalf("huge relative hours = %d, want %d", got, maxParsedResetMs)
+	}
+	if got := ParseResetDurationMs("", "retry in 9999999999999999999999.5 seconds", now); got != maxParsedResetMs {
+		t.Fatalf("huge float seconds = %d, want %d", got, maxParsedResetMs)
+	}
+
+	// Multiple ISO timestamps: leading past timestamp must not mask later future resetTime
+	multiISO := `{"timestamp":"2026-12-08T11:59:00Z","error":{"message":"Quota exceeded","resetTime":"2026-12-08T13:30:00Z"}}`
+	if got := ParseResetDurationMs("", multiISO, now); got != 5_400_000 {
+		t.Fatalf("multi ISO reset = %d, want 5400000", got)
+	}
+
+	// Nil receiver and zero-value AiProfileHealth must not panic
+	var nilH *AiProfileHealth
+	nilH.RecordFailure("p1", FailoverDecision{Category: StatusServerError, CooldownMs: 30_000}, now)
+	nilH.RecordSuccess("p1", now)
+	nilH.ClearTransientIfNotExhausted("p1")
+	nilH.RecordSwitchEvent(SwitchEvent{FromID: "a", ToID: "b"})
+	nilH.ClearProfile("p1")
+	nilH.ClearAll()
+	if nilH.IsHardBlocked("p1", now) || nilH.IsInCooldown("p1", now) || nilH.GetCooldownUntilMs("p1") != 0 {
+		t.Fatalf("nil health returned unexpected truthy/non-zero state")
+	}
+	if !nilH.ToStatusJSON(now, "").OK {
+		t.Fatalf("nil health ToStatusJSON should return OK empty snapshot")
+	}
+
+	var zeroH AiProfileHealth
+	zeroH.RecordFailure("p_overflow", FailoverDecision{Category: StatusServerError, CooldownMs: math.MaxInt64 / 2}, now)
+	if !zeroH.IsInCooldown("p_overflow", now+1000) {
+		t.Fatalf("expected p_overflow to remain in cooldown without int64 wrap-around")
+	}
+	zeroH.RecordSuccess("p_ok", now)
+
+	// Redaction: Basic auth + anthropic-api-key redacted; query email not mis-redacted as URL userinfo
+	if got := RedactSensitiveTokens("Authorization: Basic dXNlcjpwYXNz anthropic-api-key: ant-secret-9999", nil); strings.Contains(got, "dXNlcjpwYXNz") || strings.Contains(got, "ant-secret-9999") {
+		t.Fatalf("Basic or anthropic-api-key leaked: %q", got)
+	}
+	emailURL := "https://api.example.com/v1/users?email=alice@example.com"
+	if got := RedactSensitiveTokens(emailURL, nil); got != emailURL {
+		t.Fatalf("query email URL erroneously redacted: %q", got)
+	}
+	credURL := "https://alice:topsecret@api.example.com/v1"
+	if got := RedactSensitiveTokens(credURL, nil); got != "https://[REDACTED]@api.example.com/v1" {
+		t.Fatalf("URL userinfo redaction mismatch: %q", got)
+	}
 }

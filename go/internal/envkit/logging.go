@@ -57,11 +57,12 @@ func Log(level, tag, message string, meta map[string]any, jsonlFile string, stdo
 			"meta":  meta,
 		}
 		if encoded, err := json.Marshal(rec); err == nil {
-			absPath, _ := filepath.Abs(jsonlFile)
-			_ = os.MkdirAll(filepath.Dir(absPath), 0o755)
-			if f, err := os.OpenFile(absPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
-				_, _ = f.Write(append(encoded, '\n'))
-				_ = f.Close()
+			if absPath, aerr := filepath.Abs(jsonlFile); aerr == nil {
+				_ = os.MkdirAll(filepath.Dir(absPath), 0o755)
+				if f, err := os.OpenFile(absPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+					_, _ = f.Write(append(encoded, '\n'))
+					_ = f.Close()
+				}
 			}
 		}
 	}
@@ -105,8 +106,31 @@ func RecordCrashSnapshot(errorMsg, dumpPath string, extraContext map[string]any)
 		return "", err
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(absOut, encoded, 0o644); err != nil {
+	tmpF, err := os.CreateTemp(checkDir, ".crash_tmp_*")
+	if err != nil {
 		return "", err
 	}
+	tmpPath := tmpF.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpF.Write(encoded); err != nil {
+		_ = tmpF.Close()
+		return "", err
+	}
+	if err := tmpF.Chmod(0o644); err != nil && runtime.GOOS != "windows" {
+		_ = tmpF.Close()
+		return "", err
+	}
+	if err := tmpF.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, absOut); err != nil {
+		return "", err
+	}
+	cleanupTmp = false
 	return absOut, nil
 }

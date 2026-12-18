@@ -1,6 +1,7 @@
 package iobus
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -39,11 +40,13 @@ func SerializeEvent(env *Envelope) (string, error) {
 	if err := ValidateEvent(env); err != nil {
 		return "", err
 	}
-	b, err := json.Marshal(env)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(env); err != nil {
 		return "", err
 	}
-	return string(b), nil
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // DeserializeEvent decodes and strictly validates all required fields of an Envelope JSON string.
@@ -53,8 +56,12 @@ func DeserializeEvent(raw string) (*Envelope, error) {
 		return nil, err
 	}
 	for _, req := range []string{"event", "timestamp", "source", "data"} {
-		if _, ok := rawMap[req]; !ok {
+		v, ok := rawMap[req]
+		if !ok {
 			return nil, fmt.Errorf("missing required field in envelope: %q", req)
+		}
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return nil, fmt.Errorf("required field in envelope cannot be null: %q", req)
 		}
 	}
 	var env Envelope

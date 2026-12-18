@@ -1,128 +1,20 @@
 /**
- * patches/remote_desktop/inject.js - Injects Settings -> Remote nav item,
- * Settings -> Application Remote Desktop card, and remote boot overlay check.
+ * patches/remote_desktop/inject.js - Injects Settings -> Remote Desktop inline card
+ * (navigating inline to Settings -> Remote), maintains Remote nav indicators,
+ * patches Desktop instance switcher, and handles remote boot overlay.
+ *
+ * Settings -> Remote itself is registered natively as an embedded Settings screen
+ * via PatchEmbeddedSettingsScreens in webpatch.
  */
 
-var REMOTE_NAV_MARKER = 'data-agy-remote-nav';
 var REMOTE_CARD_MARKER = 'data-agy-remote-card';
 
-function findRemoteNavLabelSpan(btn) {
-  if (!btn || typeof btn.querySelectorAll !== 'function') return null;
-  var spans = btn.querySelectorAll('span');
-  for (var i = 0; i < spans.length; i++) {
-    var sp = spans[i];
-    if (!sp) continue;
-    var cls = typeof sp.className === 'string' ? sp.className : '';
-    if (cls.indexOf('google-symbols') !== -1) continue;
-    return sp;
+function openRemoteFromSettings(opts) {
+  if (typeof window !== 'undefined' && typeof window.__agSettingsNavigateScreen === 'function') {
+    window.__agSettingsNavigateScreen('Remote', opts || null);
+    return;
   }
-  return null;
-}
-
-function updateRemoteNavIcon(btn) {
-  if (!btn || typeof btn.querySelector !== 'function') return;
-  var iconEl = btn.querySelector('.google-symbols');
-  if (iconEl) {
-    iconEl.textContent = 'computer';
-    if (iconEl.classList) {
-      iconEl.classList.remove('text-foreground');
-      iconEl.classList.add('text-muted-foreground');
-      iconEl.classList.add('group-hover/nav-item:text-foreground');
-    }
-  }
-}
-
-function pickRemoteSettingsAnchor(root, fallback) {
-  if (!root || typeof root.querySelector !== 'function') return fallback;
-  return (
-    root.querySelector('[data-testid="settings-nav-item-Credentials"]') ||
-    root.querySelector('[data-testid="settings-nav-item-Environments"]') ||
-    root.querySelector('[data-testid="settings-nav-item-App"]') ||
-    root.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-    root.querySelector('[data-testid="settings-nav-item-General"]') ||
-    fallback
-  );
-}
-
-function injectRemoteSettingsNav() {
-  var anchors = document.querySelectorAll(
-    '[data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
-  );
-  var processed = [];
-
-  for (var i = 0; i < anchors.length; i++) {
-    var anchor = anchors[i];
-    var sidebar = typeof anchor.closest === 'function' ? anchor.closest('[data-testid="settings-sidebar"]') : null;
-
-    if (sidebar) {
-      if (processed.indexOf(sidebar) !== -1) continue;
-      processed.push(sidebar);
-      if (sidebar.querySelector('[' + REMOTE_NAV_MARKER + ']')) continue;
-
-      var sideTarget = pickRemoteSettingsAnchor(sidebar, anchor);
-      var anchorRow = sideTarget.parentElement;
-      if (!anchorRow || !anchorRow.parentElement) continue;
-
-      var clonedRow = anchorRow.cloneNode(true);
-      clonedRow.setAttribute(REMOTE_NAV_MARKER, '1');
-      var sideBtn = clonedRow.querySelector('button');
-      if (!sideBtn) continue;
-
-      var kids = Array.prototype.slice.call(clonedRow.children || []);
-      for (var k = 0; k < kids.length; k++) {
-        if (kids[k] !== sideBtn && kids[k].parentNode === clonedRow) {
-          clonedRow.removeChild(kids[k]);
-        }
-      }
-
-      sideBtn.setAttribute('data-testid', 'settings-nav-item-Remote');
-      if (sideBtn.classList) {
-        sideBtn.classList.remove('bg-sidebar-secondary');
-        sideBtn.classList.add('hover:bg-sidebar-muted');
-      }
-      updateRemoteNavIcon(sideBtn);
-      var sideSpan = findRemoteNavLabelSpan(sideBtn);
-      if (sideSpan) {
-        sideSpan.textContent = 'Remote';
-        if (sideSpan.classList) {
-          sideSpan.classList.remove('text-foreground');
-          sideSpan.classList.add('text-secondary-foreground');
-        }
-      } else {
-        sideBtn.textContent = 'Remote';
-      }
-      sideBtn.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openRemoteModal(false);
-      });
-      anchorRow.parentElement.insertBefore(clonedRow, anchorRow.nextSibling);
-    } else {
-      var container = anchor.parentElement;
-      if (!container) continue;
-      if (processed.indexOf(container) !== -1) continue;
-      processed.push(container);
-      if (container.querySelector('[' + REMOTE_NAV_MARKER + ']')) continue;
-
-      var mobTarget = pickRemoteSettingsAnchor(container, anchor);
-      var clonedBtn = mobTarget.cloneNode(true);
-      clonedBtn.setAttribute(REMOTE_NAV_MARKER, '1');
-      clonedBtn.setAttribute('data-testid', 'settings-nav-item-Remote');
-
-      var mobSpan = findRemoteNavLabelSpan(clonedBtn);
-      if (mobSpan) {
-        mobSpan.textContent = 'Remote';
-      } else {
-        clonedBtn.textContent = 'Remote';
-      }
-      clonedBtn.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openRemoteModal(false);
-      });
-      container.insertBefore(clonedBtn, mobTarget.nextSibling);
-    }
-  }
+  openRemoteModal(false, opts);
 }
 
 function injectRemoteAppCard() {
@@ -160,7 +52,7 @@ function injectRemoteAppCard() {
     btn.className = 'agy-remote-btn agy-remote-btn-primary';
     btn.textContent = 'Open Remote';
     btn.addEventListener('click', function () {
-      openRemoteModal(false);
+      openRemoteFromSettings();
     });
 
     row.appendChild(info);
@@ -172,7 +64,6 @@ function injectRemoteAppCard() {
 
 function scanAndInjectRemote() {
   try {
-    injectRemoteSettingsNav();
     injectRemoteAppCard();
     updateRemoteNavIndicators();
     patchDesktopInstanceTrigger();
@@ -193,7 +84,6 @@ function installBackDismissHook() {
 function injectRemoteSettingsNavSync() {
   if (typeof document === 'undefined' || !document.body) return;
   try {
-    injectRemoteSettingsNav();
     updateRemoteNavIndicators();
     injectRemoteAppCard();
   } catch (_) {}

@@ -111,6 +111,7 @@ var OWN_INJECTED_ATTRS = [
   'data-agy-remote-nav',
   'data-agy-remote-card',
   'data-agy-remote-nav-dot',
+  'data-agy-remote-nav-byok',
   'data-agy-haptics-setting',
   'data-agy',
   'data-agy-gemini',
@@ -176,7 +177,7 @@ var STREAMING_CHUNK_TAGS = {
 
 var SEL_MODEL_PICKER = '[data-testid="model-selector-panel"], [data-testid="model-selector-effort-group"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"][data-model-base]';
 var SEL_MEDIA_VIEWER = '[data-testid="media-modal"], [data-testid="zoomable-media-viewport"], [data-testid="image-file-viewer"]';
-var SEL_SETTINGS_EXPLICIT = '[data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-Customizations"], [data-testid="settings-nav-item-Voice"], [data-testid="settings-nav-item-Permissions"], [data-testid="settings-nav-item-Remote"], #remote-control, #includeJetskiDefaultCustomizations';
+var SEL_SETTINGS_EXPLICIT = '[data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-Customizations"], [data-testid="settings-nav-item-Catalogue"], [data-testid="settings-nav-item-Voice"], [data-testid="settings-nav-item-Permissions"], [data-testid="settings-nav-item-Remote"], #remote-control, #includeJetskiDefaultCustomizations';
 var SEL_SETTINGS_FASTPATH = '.settings-modal-container, [data-testid="settings-menu-drawer"], [data-testid="settings-sidebar"], [data-testid="settings-main-scroller"]';
 var SEL_SETTINGS_COLS = '[class*="flex-col"][class*="max-w-2xl"], [class*="flex-col"][class*="gap-8"]';
 var SEL_CUSTOMIZATIONS_EXPLICIT = '[data-testid="plugins-tabs"], [data-testid="customizations-installed"], [data-testid="customizations-marketplace"], [data-testid="workspace-customizations-view"], [data-testid="customization-card"], [data-testid="plugin-updates-popover"], [data-testid="plugin-source-caution-modal"], #includeJetskiDefaultCustomizations, #plugin-detail-tabpanel, section[aria-label="Accounts"], section[aria-label="Connections"], [data-testid="plugin-connection-cloud"]';

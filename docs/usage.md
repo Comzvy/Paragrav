@@ -55,7 +55,7 @@ Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** 
 - **Unified Push-Drawers, Sectioned Settings & Zero-Flash Overlays:** Conversations, Settings (grouped into **Preferences**, **Agent**, and **System**, with Application settings consolidated into unified **General** plus dedicated **Voice** and **Permissions** screens), and Right sidebars slide as 100vw GPU-composited push-drawers with 1D parallax, durable sidebar **Group By** persistence across reloads, universal `×` clear buttons on search bars, multi-line model label wrapping, custom bottom-sheet pickers replacing native Android `<select>` popups, and opaque GPU-composited modal shields with zero 1-frame background flash.
 - **Keep Screen On & Native Touch Vibration:** Toggle **Settings ➔ General ➔ Screen ➔ Keep Screen On** to keep the screen awake while Paragrav is foregrounded (automatically synchronized with Voice Mode), and toggle **Settings ➔ General ➔ Touch & Haptics ➔ Touch Vibration** to enable or mute tactile haptics across native Android and WebView gestures.
 - **Edge-Swipe Navigation Drawer:** Swipe from the left edge to drag the navigation drawer open 1:1 with your finger and swipe horizontally to close, with velocity-aware settling and automatic exclusion inside horizontal scrollers, code blocks, and terminals.
-- **Drag-to-Dismiss Sheets & Modals:** Pull down smoothly on Settings sheets and overlays (AI Models, Google Accounts, Catalogue, Remote Desktop) with backdrop scrubbing, subtle upward rubber-band damping, and fling-to-dismiss support.
+- **Drag-to-Dismiss Sheets & Modals:** Pull down smoothly on Settings sheets and overlays (AI Models, Google Accounts, Marketplace Catalogue, Remote Desktop top-bar switcher) with backdrop scrubbing, subtle upward rubber-band damping, and fling-to-dismiss support, while **Settings ➔ Catalogue** and **Settings ➔ Remote** open natively as inline Settings screens.
 - **Lightbox & Inline Image Zoom (`media_zoom`):** Pinch-to-zoom, pan with inertia, double-tap to zoom/reset, or drag vertically at 1x scale to dismiss images and Mermaid diagrams seamlessly across both the fullscreen lightbox (including side-panel card mode) and inline File Viewer / Artifact image previews (queued PDF attachments open directly in the built-in PDF viewer).
 - **Inertial Terminal Scroll & Keyboard Tracking:** Flick to glide through long terminal buffers with momentum deceleration, enjoy smooth IME keyboard inset transitions (`WindowInsetsAnimation.Callback` on Android 11+), `>= 44–48dp` touch targets, and immediate tactile press feedback.
 
@@ -68,13 +68,13 @@ Paragrav defaults to **System** theme, **12px** font size, and **Desktop Mode** 
 ## 6. Pairing Remote Desktop
 
 1. Start the Desktop companion app on your computer and open its Remote Control pairing QR code or link.
-2. On Android, open **Settings ➔ Remote** (under **System**, or **Settings ➔ Environments ➔ Open Remote** when signed in).
+2. On Android, open **Settings ➔ Remote** (under **System**, opening natively as an inline Settings screen, or tap **Open Remote** from **Settings ➔ Credentials**).
 3. Scan the QR code with your camera or paste the link, then use the **Android ⇄ Desktop** switcher to jump between local mobile projects and your desktop workspace.
 4. *(Optional — Android API Keys on Remote Desktop)* Open the Remote Desktop Model Picker and enable **Android API Keys (BYOK)** using **Desktop Loopback** (1-tap automatic proxy over any network/5G) or **Direct LAN / Tailscale** (zero files written on Desktop).
 
 ## 7. Installing Skills, Plugins & MCP Servers
 
-1. Open **Settings ➔ Catalogue** (under **Agent**, or **Settings ➔ Plugins** / type `/customizations` in chat to browse Marketplace).
+1. Open **Settings ➔ Catalogue** (under **Agent**, opening natively as an inline Settings screen) or open **Plugins** (Marketplace) in the sidebar and tap the **Catalogue** card to open the swipe-down modal sheet.
 2. Browse the 4 tabs (**Installed**, **Plugins**, **Skills**, **MCP**) featuring **18 non-Marketplace plugins**, **48 curated skills**, and **29 Android-ARM64-safe MCP servers** with automatic 15-category filtering via the Category bottom sheet.
 3. Install, configure, toggle, or uninstall extensions and MCP servers (`~/.gemini/config/mcp_config.json`, secret-redacted) anytime from the **Installed** tab (bi-directionally synced with Customizations and live ConnectRPC MCP state).
 

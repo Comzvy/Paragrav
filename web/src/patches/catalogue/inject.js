@@ -1,9 +1,26 @@
 /**
- * patches/catalogue/inject.js - Injects Catalogue entry into Settings & Customizations UI.
+ * patches/catalogue/inject.js - Injects Catalogue inline card into the
+ * Plugins / Marketplace page (opening the Catalogue modal sheet) and
+ * Customizations descriptions (navigating inline when inside Settings).
+ *
+ * Settings -> Catalogue itself is registered natively as an embedded Settings
+ * screen via PatchEmbeddedSettingsScreens in webpatch.
  */
 
 var CATALOGUE_CARD_MARKER = 'data-agy-catalogue-card';
-var CATALOGUE_NAV_MARKER = 'data-agy-catalogue-nav';
+
+function isInsideSettingsContainer(el) {
+  if (!el || typeof el.closest !== 'function') return false;
+  return Boolean(el.closest('.settings-modal-container, [data-testid="settings-main-scroller"]'));
+}
+
+function openCatalogueForCard(tab, inSettings) {
+  if (inSettings && typeof window !== 'undefined' && typeof window.__agSettingsNavigateScreen === 'function') {
+    window.__agSettingsNavigateScreen('Catalogue', { tab: tab });
+    return;
+  }
+  openCatalogueModal(tab);
+}
 
 function findCatalogueHostColumn(el) {
   var cur = el;
@@ -17,8 +34,9 @@ function findCatalogueHostColumn(el) {
   return null;
 }
 
-function createCatalogueInlineCard() {
+function createCatalogueInlineCard(opts) {
   ensureCatalogueStyles();
+  var inSettings = Boolean(opts && opts.inSettings);
   var card = document.createElement('div');
   card.className = 'agy-cat-inline-card';
   card.setAttribute(CATALOGUE_CARD_MARKER, '1');
@@ -46,7 +64,7 @@ function createCatalogueInlineCard() {
   instBtn.className = 'agy-cat-btn agy-cat-btn-primary';
   instBtn.textContent = 'Installed';
   instBtn.addEventListener('click', function () {
-    openCatalogueModal('installed');
+    openCatalogueForCard('installed', inSettings);
   });
 
   var plugBtn = document.createElement('button');
@@ -54,7 +72,7 @@ function createCatalogueInlineCard() {
   plugBtn.className = 'agy-cat-btn';
   plugBtn.textContent = 'Plugins';
   plugBtn.addEventListener('click', function () {
-    openCatalogueModal('plugins');
+    openCatalogueForCard('plugins', inSettings);
   });
 
   var skillBtn = document.createElement('button');
@@ -62,7 +80,7 @@ function createCatalogueInlineCard() {
   skillBtn.className = 'agy-cat-btn';
   skillBtn.textContent = 'Skills';
   skillBtn.addEventListener('click', function () {
-    openCatalogueModal('skills');
+    openCatalogueForCard('skills', inSettings);
   });
 
   var mcpBtn = document.createElement('button');
@@ -70,7 +88,7 @@ function createCatalogueInlineCard() {
   mcpBtn.className = 'agy-cat-btn';
   mcpBtn.textContent = 'MCP';
   mcpBtn.addEventListener('click', function () {
-    openCatalogueModal('mcp');
+    openCatalogueForCard('mcp', inSettings);
   });
 
   btns.appendChild(instBtn);
@@ -127,131 +145,6 @@ function ensureCatalogueInlineCardSync() {
   }
   window.addEventListener('agy:customizations-store-ready', bindStore);
   bindStore();
-}
-
-function findCatalogueNavLabelSpan(btn) {
-  if (!btn || typeof btn.querySelectorAll !== 'function') return null;
-  var spans = btn.querySelectorAll('span');
-  for (var i = 0; i < spans.length; i++) {
-    var sp = spans[i];
-    if (!sp) continue;
-    var cls = typeof sp.className === 'string' ? sp.className : '';
-    if (cls.indexOf('google-symbols') !== -1) continue;
-    return sp;
-  }
-  return null;
-}
-
-function updateCatalogueNavIcon(btn) {
-  if (!btn || typeof btn.querySelector !== 'function') return;
-  var iconEl = btn.querySelector('.google-symbols');
-  if (iconEl) {
-    iconEl.textContent = 'apps';
-    if (iconEl.classList) {
-      iconEl.classList.remove('text-foreground');
-      iconEl.classList.add('text-muted-foreground');
-      iconEl.classList.add('group-hover/nav-item:text-foreground');
-    }
-  }
-}
-
-function pickCatalogueSettingsAnchor(root, fallback) {
-  if (!root || typeof root.querySelector !== 'function') return fallback;
-  return (
-    root.querySelector('[data-testid="settings-nav-item-Customizations"]') ||
-    root.querySelector('[data-testid="settings-nav-item-Models"]') ||
-    root.querySelector('[data-testid="settings-nav-item-Appearance"]') ||
-    root.querySelector('[data-testid="settings-nav-item-General"]') ||
-    fallback
-  );
-}
-
-function injectSettingsNavItems() {
-  var anchors = document.querySelectorAll(
-    '[data-testid="settings-nav-item-Customizations"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"]'
-  );
-  var processedHosts = [];
-
-  for (var i = 0; i < anchors.length; i++) {
-    var anchor = anchors[i];
-    var sidebar = typeof anchor.closest === 'function' ? anchor.closest('[data-testid="settings-sidebar"]') : null;
-
-    if (sidebar) {
-      if (processedHosts.indexOf(sidebar) !== -1) continue;
-      processedHosts.push(sidebar);
-      if (sidebar.querySelector('[' + CATALOGUE_NAV_MARKER + ']')) continue;
-
-      var sideTarget = pickCatalogueSettingsAnchor(sidebar, anchor);
-      var anchorRow = sideTarget.parentElement;
-      if (!anchorRow || !anchorRow.parentElement) continue;
-
-      var clonedRow = anchorRow.cloneNode(true);
-      clonedRow.setAttribute(CATALOGUE_NAV_MARKER, '1');
-
-      var sideBtn = clonedRow.querySelector('button');
-      if (!sideBtn) continue;
-
-      var kids = Array.prototype.slice.call(clonedRow.children || []);
-      for (var k = 0; k < kids.length; k++) {
-        if (kids[k] !== sideBtn && kids[k].parentNode === clonedRow) {
-          clonedRow.removeChild(kids[k]);
-        }
-      }
-
-      sideBtn.setAttribute('data-testid', 'settings-nav-item-SkillsPlugins');
-      if (sideBtn.classList) {
-        sideBtn.classList.remove('bg-sidebar-secondary');
-        sideBtn.classList.add('hover:bg-sidebar-muted');
-      }
-
-      updateCatalogueNavIcon(sideBtn);
-      var sideSpan = findCatalogueNavLabelSpan(sideBtn);
-      if (sideSpan) {
-        sideSpan.textContent = 'Catalogue';
-        if (sideSpan.classList) {
-          sideSpan.classList.remove('text-foreground');
-          sideSpan.classList.add('text-secondary-foreground');
-        }
-      } else {
-        sideBtn.textContent = 'Catalogue';
-      }
-
-      sideBtn.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openCatalogueModal('plugins');
-      });
-
-      anchorRow.parentElement.insertBefore(clonedRow, anchorRow.nextSibling);
-    } else {
-      var container = anchor.parentElement;
-      if (!container) continue;
-      if (processedHosts.indexOf(container) !== -1) continue;
-      processedHosts.push(container);
-      if (container.querySelector('[' + CATALOGUE_NAV_MARKER + ']')) continue;
-
-      var mobTarget = pickCatalogueSettingsAnchor(container, anchor);
-
-      var clonedBtn = mobTarget.cloneNode(true);
-      clonedBtn.setAttribute(CATALOGUE_NAV_MARKER, '1');
-      clonedBtn.setAttribute('data-testid', 'settings-nav-item-SkillsPlugins');
-
-      var mobSpan = findCatalogueNavLabelSpan(clonedBtn);
-      if (mobSpan) {
-        mobSpan.textContent = 'Catalogue';
-      } else {
-        clonedBtn.textContent = 'Catalogue';
-      }
-
-      clonedBtn.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openCatalogueModal('plugins');
-      });
-
-      container.insertBefore(clonedBtn, mobTarget.nextSibling);
-    }
-  }
 }
 
 function findMaxW4xlAncestor(el) {
@@ -414,13 +307,14 @@ function injectPluginsPageCard() {
   }
 
   for (var i = 0; i < triggers.length; i++) {
+    if (isInsideSettingsContainer(triggers[i])) continue;
     var headerBox = findMaxW4xlAncestor(triggers[i]);
     if (!headerBox) continue;
     var stickyHeader = headerBox.parentElement;
     var targetBox = (stickyHeader && stickyHeader.nextElementSibling) ? stickyHeader.nextElementSibling : headerBox;
     if (!targetBox || targetBox.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) continue;
 
-    var card = createCatalogueInlineCard();
+    var card = createCatalogueInlineCard({ inSettings: false });
     card.style.marginBottom = '16px';
     if (targetBox.firstChild) {
       targetBox.insertBefore(card, targetBox.firstChild);
@@ -432,14 +326,15 @@ function injectPluginsPageCard() {
 
 function scanAndInjectCatalogueCard() {
   try {
-    injectSettingsNavItems();
     injectPluginsPageCard();
 
     var matched = findCatalogueDescriptionElements();
     for (var i = 0; i < matched.length; i++) {
       var hostCol = findCatalogueHostColumn(matched[i]);
-      if (hostCol && !hostCol.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) {
-        var card = createCatalogueInlineCard();
+      if (!hostCol) continue;
+      if (typeof hostCol.closest === 'function' && hostCol.closest('[data-testid="settings-catalogue-screen"]')) continue;
+      if (!hostCol.querySelector('[' + CATALOGUE_CARD_MARKER + ']')) {
+        var card = createCatalogueInlineCard({ inSettings: isInsideSettingsContainer(hostCol) });
         if (hostCol.firstChild) {
           hostCol.insertBefore(card, hostCol.firstChild);
         } else {
@@ -453,7 +348,6 @@ function scanAndInjectCatalogueCard() {
 function injectCatalogueSettingsNavSync() {
   if (typeof document === 'undefined' || !document.body) return;
   try {
-    injectSettingsNavItems();
     injectPluginsPageCard();
   } catch (_) {}
 }

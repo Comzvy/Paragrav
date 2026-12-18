@@ -112,6 +112,13 @@ function updateRemoteNavIndicators() {
   var navItems = document.querySelectorAll('[data-testid="settings-nav-item-Remote"]');
   for (var i = 0; i < navItems.length; i++) {
     var btn = navItems[i];
+    var trailingChevron = null;
+    var lastEl = btn.lastElementChild;
+    if (lastEl && typeof lastEl.className === 'string' &&
+        lastEl.className.indexOf('google-symbols') !== -1 &&
+        (lastEl.textContent || '').trim() === 'chevron_right') {
+      trailingChevron = lastEl;
+    }
     var byokTag = btn.querySelector('[data-agy-remote-nav-byok]');
     var dot = btn.querySelector('[data-agy-remote-nav-dot]');
     if (byokActive) {
@@ -122,7 +129,8 @@ function updateRemoteNavIndicators() {
         byokTag.className = 'agy-remote-byok-topbar-badge';
         byokTag.style.marginLeft = 'auto';
         byokTag.textContent = 'BYOK';
-        btn.appendChild(byokTag);
+        if (trailingChevron) btn.insertBefore(byokTag, trailingChevron);
+        else btn.appendChild(byokTag);
       }
     } else if (byokTag && byokTag.parentNode) {
       byokTag.parentNode.removeChild(byokTag);
@@ -133,7 +141,8 @@ function updateRemoteNavIndicators() {
         dot = document.createElement('span');
         dot.setAttribute('data-agy-remote-nav-dot', '1');
         dot.className = 'agy-remote-dot agy-remote-dot-online';
-        btn.appendChild(dot);
+        if (trailingChevron) btn.insertBefore(dot, trailingChevron);
+        else btn.appendChild(dot);
       }
       dot.style.marginLeft = byokActive ? '4px' : 'auto';
     } else if (dot && dot.parentNode) {

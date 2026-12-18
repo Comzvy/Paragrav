@@ -8,6 +8,8 @@ var scanTimer = null;
 var activeRemoteSwipeCtrl = null;
 var activeRemoteByokUnsub = null;
 var activeByokCopyTimer = null;
+var activeRemoteSessionId = 0;
+var activeRemoteEmbeddedCleanup = null;
 var REMOTE_BYOK_BOQ_CMD = 'CLOUD_CODE_URL=http://127.0.0.1:45269/cloudcode paragrav';
 
 function maskByokUrlForDisplay(rawUrl) {
@@ -78,6 +80,11 @@ function stopQrScanner() {
 }
 
 function closeRemoteModal() {
+  var el = document.querySelector('.agy-remote-backdrop');
+  if (!el && !activeRemoteSwipeCtrl) {
+    return false;
+  }
+  activeRemoteSessionId++;
   stopQrScanner();
   if (activeRemoteByokUnsub) {
     try { activeRemoteByokUnsub(); } catch (_) {}
@@ -93,12 +100,28 @@ function closeRemoteModal() {
   }
   window.__onAgRemoteConnectResult = null;
   window.__agOnRemoteModalWorkspaceRefresh = null;
-  var el = document.querySelector('.agy-remote-backdrop');
   if (el && el.parentNode) {
     el.parentNode.removeChild(el);
     return true;
   }
   return false;
+}
+
+function mountRemoteEmbedded(container, opts) {
+  if (!container) return function () {};
+  var merged = {};
+  if (opts && typeof opts === 'object') {
+    for (var k in opts) {
+      if (Object.prototype.hasOwnProperty.call(opts, k)) merged[k] = opts[k];
+    }
+  }
+  merged.embedded = true;
+  merged.container = container;
+  return mountRemoteUi(Boolean(merged.autoStartScanner), merged);
+}
+
+function openRemoteModal(autoStartScanner, opts) {
+  return mountRemoteUi(Boolean(autoStartScanner), opts);
 }
 
 function sortInstancesByStatus(list) {
@@ -111,15 +134,30 @@ function sortInstancesByStatus(list) {
   });
 }
 
-function openRemoteModal(autoStartScanner, opts) {
+function mountRemoteUi(autoStartScanner, opts) {
   ensureRemoteStyles();
-  closeRemoteModal();
-  try {
-    var ae = document.activeElement;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && typeof ae.blur === 'function') {
-      ae.blur();
+  var isEmbedded = Boolean(opts && opts.embedded && opts.container);
+  var embeddedContainer = isEmbedded ? opts.container : null;
+
+  if (isEmbedded) {
+    if (typeof activeRemoteEmbeddedCleanup === 'function') {
+      try { activeRemoteEmbeddedCleanup(); } catch (_) {}
     }
-  } catch (_) {}
+    while (embeddedContainer.firstChild) {
+      embeddedContainer.removeChild(embeddedContainer.firstChild);
+    }
+  } else {
+    closeRemoteModal();
+    try {
+      var ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && typeof ae.blur === 'function') {
+        ae.blur();
+      }
+    } catch (_) {}
+  }
+
+  var sessionId = ++activeRemoteSessionId;
+  var disposed = false;
 
   var cfg = loadRemoteConfig();
   var wsState = getWorkspaceState();
@@ -147,46 +185,86 @@ function openRemoteModal(autoStartScanner, opts) {
   var suppressByokSelfRender = false;
   var byokSectionHost = null;
 
-  var backdrop = document.createElement('div');
-  backdrop.className = 'agy-remote-backdrop';
-  backdrop.addEventListener('click', function (ev) {
-    if (ev.target === backdrop) {
-      if (activeRemoteSwipeCtrl) activeRemoteSwipeCtrl.dismissAnimated();
-      else closeRemoteModal();
-    }
-  });
-
-  var modal = document.createElement('div');
-  modal.className = 'agy-remote-modal';
-
-  var handle = document.createElement('div');
-  handle.className = 'agy-sheet-handle';
-  handle.title = 'Swipe down to dismiss';
-  var handlePill = document.createElement('div');
-  handlePill.className = 'agy-sheet-handle-pill';
-  handle.appendChild(handlePill);
-  modal.appendChild(handle);
-
-  var header = document.createElement('div');
-  header.className = 'agy-remote-header';
-  var title = document.createElement('h2');
-  title.className = 'agy-remote-title';
-  title.textContent = 'Remote Desktop';
-  header.appendChild(title);
-  modal.appendChild(header);
-
+  var backdrop = null;
+  var modal = null;
+  var rootEl = null;
   var body = document.createElement('div');
-  body.className = 'agy-remote-body';
-  modal.appendChild(body);
-  backdrop.appendChild(modal);
-  document.body.appendChild(backdrop);
 
-  if (typeof window.__agAttachSwipeDismiss === 'function') {
-    activeRemoteSwipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeRemoteModal, {
-      scrollSelector: '.agy-remote-body',
-      headerEl: header,
-      handleEl: handle
+  if (isEmbedded) {
+    rootEl = document.createElement('div');
+    rootEl.className = 'agy-remote-embedded';
+    rootEl.setAttribute('data-agy-remote-embedded', '1');
+    body.className = 'agy-remote-body agy-remote-body-embedded';
+    rootEl.appendChild(body);
+    embeddedContainer.appendChild(rootEl);
+  } else {
+    backdrop = document.createElement('div');
+    backdrop.className = 'agy-remote-backdrop';
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop) {
+        if (activeRemoteSwipeCtrl) activeRemoteSwipeCtrl.dismissAnimated();
+        else closeRemoteModal();
+      }
     });
+
+    modal = document.createElement('div');
+    modal.className = 'agy-remote-modal';
+
+    var handle = document.createElement('div');
+    handle.className = 'agy-sheet-handle';
+    handle.title = 'Swipe down to dismiss';
+    var handlePill = document.createElement('div');
+    handlePill.className = 'agy-sheet-handle-pill';
+    handle.appendChild(handlePill);
+    modal.appendChild(handle);
+
+    var header = document.createElement('div');
+    header.className = 'agy-remote-header';
+    var title = document.createElement('h2');
+    title.className = 'agy-remote-title';
+    title.textContent = 'Remote Desktop';
+    header.appendChild(title);
+    modal.appendChild(header);
+
+    body.className = 'agy-remote-body';
+    modal.appendChild(body);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    if (typeof window.__agAttachSwipeDismiss === 'function') {
+      activeRemoteSwipeCtrl = window.__agAttachSwipeDismiss(backdrop, modal, closeRemoteModal, {
+        scrollSelector: '.agy-remote-body',
+        headerEl: header,
+        handleEl: handle
+      });
+    }
+  }
+
+  var mountNode = isEmbedded ? rootEl : backdrop;
+  function isSessionAlive() {
+    return !disposed &&
+      sessionId === activeRemoteSessionId &&
+      Boolean(mountNode && document.body && document.body.contains(mountNode));
+  }
+
+  function getScrollContainer() {
+    if (!isEmbedded) return body;
+    try {
+      if (rootEl && typeof rootEl.closest === 'function') {
+        return rootEl.closest('[data-testid="settings-main-scroller"]') ||
+          rootEl.closest('.overflow-y-auto') ||
+          body;
+      }
+    } catch (_) {}
+    return body;
+  }
+
+  function dismissIfModal() {
+    if (!isEmbedded) {
+      closeRemoteModal();
+    } else {
+      stopQrScanner();
+    }
   }
 
   function buildStatusPill(status) {
@@ -212,7 +290,7 @@ function openRemoteModal(autoStartScanner, opts) {
     discoveryState.authRequired = false;
     render();
     fetchOnlineDesktopInstances().then(function (res) {
-      if (!document.body.contains(backdrop)) return;
+      if (!isSessionAlive()) return;
       discoveryState.loading = false;
       discoveryState.authRequired = !!(res && res.authRequired);
       discoveryState.error = (res && !res.ok && !res.authRequired) ? (res.error || 'Failed to load Desktops') : '';
@@ -453,7 +531,7 @@ function openRemoteModal(autoStartScanner, opts) {
         });
         suppressByokSelfRender = false;
         if (byokState && byokState.ok === false) {
-          if (document.body.contains(backdrop)) renderByokSectionIntoHost();
+          if (isSessionAlive()) renderByokSectionIntoHost();
           return;
         }
         if (byokSectionHost && typeof byokSectionHost.querySelectorAll === 'function') {
@@ -495,7 +573,7 @@ function openRemoteModal(autoStartScanner, opts) {
         lanHostOverride: draftLanHost
       });
       suppressByokSelfRender = false;
-      if (byokState && byokState.ok === false && document.body.contains(backdrop)) {
+      if (byokState && byokState.ok === false && isSessionAlive()) {
         renderByokSectionIntoHost();
       }
     });
@@ -528,7 +606,7 @@ function openRemoteModal(autoStartScanner, opts) {
       }).then(function (res) {
         localByokBusy = false;
         byokState = res;
-        if (document.body.contains(backdrop)) {
+        if (isSessionAlive()) {
           renderByokSectionIntoHost();
         }
       });
@@ -549,7 +627,7 @@ function openRemoteModal(autoStartScanner, opts) {
       disableRemoteByok().then(function (res) {
         localByokBusy = false;
         byokState = res;
-        if (document.body.contains(backdrop)) {
+        if (isSessionAlive()) {
           renderByokSectionIntoHost();
         }
       });
@@ -584,11 +662,11 @@ function openRemoteModal(autoStartScanner, opts) {
         copyRemoteByokText(REMOTE_BYOK_BOQ_CMD).then(function () {
           copiedBoqCmd = true;
           if (activeByokCopyTimer) clearTimeout(activeByokCopyTimer);
-          if (document.body.contains(backdrop)) renderByokSectionIntoHost();
+          if (isSessionAlive()) renderByokSectionIntoHost();
           activeByokCopyTimer = setTimeout(function () {
             activeByokCopyTimer = null;
             copiedBoqCmd = false;
-            if (document.body.contains(backdrop)) renderByokSectionIntoHost();
+            if (isSessionAlive()) renderByokSectionIntoHost();
           }, 1800);
         });
       });
@@ -619,9 +697,10 @@ function openRemoteModal(autoStartScanner, opts) {
     }
   }
 
+  var sessionByokUnsub = null;
   if (typeof onRemoteByokStateChange === 'function') {
-    activeRemoteByokUnsub = onRemoteByokStateChange(function (nextState) {
-      if (!document.body.contains(backdrop)) return;
+    sessionByokUnsub = onRemoteByokStateChange(function (nextState) {
+      if (!isSessionAlive()) return;
       byokState = nextState;
       if (suppressByokSelfRender) return;
       if (!localByokBusy) {
@@ -635,22 +714,27 @@ function openRemoteModal(autoStartScanner, opts) {
       }
       renderByokSectionIntoHost();
     });
+    if (!isEmbedded) {
+      activeRemoteByokUnsub = sessionByokUnsub;
+    }
   }
 
-  window.__onAgRemoteConnectResult = function (res) {
-    if (!document.body.contains(backdrop)) return;
+  var onConnectResultHandler = function (res) {
+    if (!isSessionAlive()) return;
     connectingUuid = '';
     if (res && res.ok) {
-      closeRemoteModal();
+      dismissIfModal();
       return;
     }
     connectError = (res && res.error) ? res.error : 'Desktop is offline or unreachable.';
     refreshOnlineInstances();
   };
+  window.__onAgRemoteConnectResult = onConnectResultHandler;
 
-  window.__agOnRemoteModalWorkspaceRefresh = function () {
-    if (document.body.contains(backdrop)) render();
+  var onWorkspaceRefreshHandler = function () {
+    if (isSessionAlive()) render();
   };
+  window.__agOnRemoteModalWorkspaceRefresh = onWorkspaceRefreshHandler;
 
   function render() {
     stopQrScanner();
@@ -668,7 +752,8 @@ function openRemoteModal(autoStartScanner, opts) {
       }
     }
 
-    var prevScrollTop = body.scrollTop || 0;
+    var scrollHost = getScrollContainer();
+    var prevScrollTop = (scrollHost && scrollHost.scrollTop) || 0;
     var activeElBefore = document.activeElement;
     var restoreLanFocus = !!(activeElBefore && activeElBefore.getAttribute
       && activeElBefore.getAttribute('data-testid') === 'agy-remote-byok-lan-input');
@@ -691,7 +776,7 @@ function openRemoteModal(autoStartScanner, opts) {
       discBtn.className = 'agy-remote-btn agy-remote-btn-danger';
       discBtn.textContent = 'Disconnect';
       discBtn.addEventListener('click', function () {
-        closeRemoteModal();
+        dismissIfModal();
         disconnectRemoteDesktop();
       });
       swHdr.appendChild(discBtn);
@@ -707,7 +792,7 @@ function openRemoteModal(autoStartScanner, opts) {
     androidTab.textContent = 'Android';
     androidTab.addEventListener('click', function () {
       if (inDesktop) {
-        closeRemoteModal();
+        dismissIfModal();
         switchToLocalWorkspace();
       }
     });
@@ -1092,8 +1177,8 @@ function openRemoteModal(autoStartScanner, opts) {
       });
     }
 
-    if (prevScrollTop > 0 && !focusByok) {
-      body.scrollTop = prevScrollTop;
+    if (prevScrollTop > 0 && !focusByok && scrollHost) {
+      scrollHost.scrollTop = prevScrollTop;
     }
     if (restoreLanFocus && byokSectionHost && typeof byokSectionHost.querySelector === 'function') {
       var restoredLan = byokSectionHost.querySelector('[data-testid="agy-remote-byok-lan-input"]');
@@ -1108,5 +1193,41 @@ function openRemoteModal(autoStartScanner, opts) {
     }
   }
 
+  function disposeEmbedded() {
+    if (disposed) return;
+    disposed = true;
+    stopQrScanner();
+    if (sessionByokUnsub) {
+      try { sessionByokUnsub(); } catch (_) {}
+      sessionByokUnsub = null;
+    }
+    if (activeByokCopyTimer) {
+      clearTimeout(activeByokCopyTimer);
+      activeByokCopyTimer = null;
+    }
+    if (window.__onAgRemoteConnectResult === onConnectResultHandler) {
+      window.__onAgRemoteConnectResult = null;
+    }
+    if (window.__agOnRemoteModalWorkspaceRefresh === onWorkspaceRefreshHandler) {
+      window.__agOnRemoteModalWorkspaceRefresh = null;
+    }
+    if (rootEl && rootEl.parentNode) {
+      rootEl.parentNode.removeChild(rootEl);
+    }
+    if (sessionId === activeRemoteSessionId) {
+      activeRemoteSessionId++;
+    }
+    if (activeRemoteEmbeddedCleanup === disposeEmbedded) {
+      activeRemoteEmbeddedCleanup = null;
+    }
+  }
+
+  if (isEmbedded) {
+    activeRemoteEmbeddedCleanup = disposeEmbedded;
+  }
+
   refreshOnlineInstances();
+  if (isEmbedded) {
+    return disposeEmbedded;
+  }
 }

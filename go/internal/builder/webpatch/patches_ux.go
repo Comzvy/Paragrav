@@ -341,7 +341,7 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 		`var _bs=y_(a);c=_qs!==void 0?_qs:(c?_bs:void 0);` +
 		`a=qk().get("inputComponent")?.showModelUsage===!0;` +
 		`var [d,f]=(0,H.useState)(!1),g=J8d(),h=(0,H.useCallback)(p=>{p&&g();f(p)},[g]);` +
-		`var _isMobSheet=VL()||(Kfc()<2&&UL()),` +
+		`var _agNarrowCtx=Kfc()<2,_isMobSheet=VL()||(_agNarrowCtx&&UL()),` +
 		`_agByokOnly=typeof window!=="undefined"&&!window.__APP_CONFIG__?.isRemoteControl&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,` +
 		`_isLocalHf=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::local-huggingface::")===0||/^(?:models\/)?local-huggingface::/.test(_mc.modelId)))||(typeof _mc.label==="string"&&/^(?:models\/)?local-huggingface::/.test(_mc.label))||(_agByokOnly&&typeof window.__agIsLocalHfModel==="function"&&window.__agIsLocalHfModel(_mc.label,_mc.modelId)))),` +
 		`_isByok=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.modelId)||_mc.modelId==="byok-setup-required"))||(typeof _mc.label==="string"&&(/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.label)||_mc.label==="byok-setup-required"))||` +
@@ -635,6 +635,115 @@ func PatchParagravBranding(content string) (string, bool) {
 	return content, modified
 }
 
+// PatchDisableOpenInNewTab removes the "Open in New Tab" feature (conversation context
+// menu item, windowNavigationFeature supportsNewBrowserTab flag, Shortcuts entry, and
+// media context menu Open in New Tab item) that does not apply in the single-WebView
+// Android app shell.
+func PatchDisableOpenInNewTab(content string) (string, bool) {
+	if strings.Contains(content, "__agDisableOpenInNewTabPatch") {
+		fmt.Println("[web-patch] Disable Open in New Tab patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+	pairs := [][2]string{
+		{
+			`{runtimeGating:{host:[ej.Web]},feature:{supportsNewBrowserTab:!0,usesBrowserPopups:!0}}`,
+			`{runtimeGating:{host:[ej.Web]},feature:{/*__agDisableOpenInNewTabPatch*/supportsNewBrowserTab:!1,usesBrowserPopups:!0}}`,
+		},
+		{
+			`ua=m?{id:"open-in-new-tab",label:ua,icon:x3("open_in_new"),testId:"conversation-open-in-new-tab-menu-item",onClick:m}:void 0;`,
+			`ua=void 0;`,
+		},
+		{
+			`var gyd=[{id:"conversation.openInNewTab",category:"navigation",getLabel:()=>chrome.i18n.getMessage("2143449858711759930"),gesturesFor:a=>{var b=chrome.i18n.getMessage("5760421747961305219"),c=chrome.i18n.getMessage("6812041897650248190");return[[a?"\u2318":"Ctrl",b],[c]]}}]`,
+			`var gyd=[]`,
+		},
+		{
+			`function eAb({mediaType:a="image",src:b,originalFilePath:c,onOpenInTab:d,includeOpenInNewTab:f=!0,referrerPolicy:g}){var h=qk(),k=h.get("download")??rE,l=h.get("windowNavigationFeature"),m=l?.delegatesToHost?l.openExternalUrl:void 0;h=h.runtimeEnvironment?.host;var n=f&&h!==void 0&&fj(ej.Web,h)&&!gj(h),`,
+			`function eAb({mediaType:a="image",src:b,originalFilePath:c,onOpenInTab:d,includeOpenInNewTab:f=!0,referrerPolicy:g}){var h=qk(),k=h.get("download")??rE,l=h.get("windowNavigationFeature"),m=l?.delegatesToHost?l.openExternalUrl:void 0;h=h.runtimeEnvironment?.host;var n=!1,`,
+		},
+	}
+
+	for _, pair := range pairs {
+		if strings.Contains(content, pair[0]) {
+			content = strings.Replace(content, pair[0], pair[1], 1)
+			modified = true
+		}
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully disabled Open in New Tab (__agDisableOpenInNewTabPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Open in New Tab patterns did not match in main.js")
+	}
+	return content, modified
+}
+
+// PatchEmbeddedSettingsScreens promotes Catalogue (under Agent) and Remote (under System)
+// into native Settings screens rendered inline via Q1 inside settings-main-scroller and
+// mobile Settings drill-down (Dzd), instead of opening swipe-up/down modal sheets from
+// Settings navigation. The Marketplace/Plugins Catalogue card keeps its modal behavior.
+func PatchEmbeddedSettingsScreens(content string) (string, bool) {
+	if strings.Contains(content, "__agEmbeddedSettingsScreensPatch") {
+		fmt.Println("[web-patch] Embedded Settings screens patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+	pairs := [][2]string{
+		{
+			"{screen:\"Customizations\",section:\"agent\"},{screen:\"Environments\",\nsection:\"system\"},{screen:\"Credentials\",section:\"system\"}",
+			"{screen:\"Customizations\",section:\"agent\"},{screen:\"Catalogue\",section:\"agent\"},{screen:\"Environments\",\nsection:\"system\"},{screen:\"Credentials\",section:\"system\"},{screen:\"Remote\",section:\"system\"}",
+		},
+		{
+			`case "Customizations":return"extension";case "Environments":case "Credentials":return"terminal";`,
+			`case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
+		},
+		{
+			`Voice:["speech","audio"]};function eBd(a){`,
+			`Voice:["speech","audio"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]};function eBd(a){`,
+		},
+		{
+			`case "Provide Feedback":return H.createElement(Ktd,null);default:return null}}`,
+			`case "Provide Feedback":return H.createElement(Ktd,null);case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return H.createElement(_AgRemoteSettingsScreen,{isActive:b});default:return null}}` +
+				`/*__agEmbeddedSettingsScreensPatch*/` +
+				`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return H.createElement(Q1,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},H.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}` +
+				`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return H.createElement(Q1,{title:"Remote",description:"Switch between Android and Desktop workspaces, pair a Desktop PC, or share Android API keys."},H.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`,
+		},
+		{
+			`z=chrome.i18n.getMessage("3979450167371298764"),B=chrome.i18n.getMessage("8261739626463406868");return H.createElement("div",{ref:q.setHost,`,
+			`z=chrome.i18n.getMessage("3979450167371298764"),B=chrome.i18n.getMessage("8261739626463406868");(0,H.useEffect)(()=>{var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;A(_scr);q.replace([_scr]);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[A,q.replace]);return H.createElement("div",{ref:q.setHost,`,
+		},
+		{
+			`function ABd({isOpen:a=!0}={}){var {redirectScreen:b}=A1(),c=Fl(XD),`,
+			`function ABd({isOpen:a=!0}={}){var {redirectScreen:b,navigateToScreen:_agNavScreen}=A1(),c=Fl(XD),`,
+		},
+		{
+			`var G=yC();(0,H.useEffect)(()=>{G.fireEvent("settings_page_viewed",{extra:{screen:A}})},[G,A]);return VL()?`,
+			`var G=yC();(0,H.useEffect)(()=>{G.fireEvent("settings_page_viewed",{extra:{screen:A}})},[G,A]);var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;_agNavScreen(_scr);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[_agIsMob,_agNavScreen]);return _agIsMob?`,
+		},
+		{
+			`c==="Running"&&H.createElement(txd,null),n&&A==="Credentials"&&H.createElement(Wsd,null)),H.createElement(zBd,{shownScreen:A,screenStatus:m,isOpen:a}))`,
+			`c==="Running"&&H.createElement(txd,null),n&&A==="Credentials"&&H.createElement(Wsd,null),c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,{isActive:a&&c==="Catalogue"}),c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,{isActive:a&&c==="Remote"})),H.createElement(zBd,{shownScreen:A,screenStatus:m,isOpen:a}))`,
+		},
+	}
+
+	for _, pair := range pairs {
+		if strings.Contains(content, pair[0]) {
+			content = strings.Replace(content, pair[0], pair[1], 1)
+			modified = true
+		}
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully embedded Catalogue & Remote Settings screens (__agEmbeddedSettingsScreensPatch)")
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Embedded Settings screen patterns did not match in main.js")
+	}
+	return content, modified
+}
+
 // VerifyPatchedContent executes all post-patch assertions and regression guards
 // (exact 1:1 parity with web/patch_main.py verify_patched_content), returning
 // the list of failed check names (empty slice means every check passed).
@@ -800,6 +909,19 @@ func VerifyPatchedContent(content string) []string {
 			strings.Contains(content, `H.createElement(X8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
 			strings.Contains(content, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:20}):`) &&
 			strings.Contains(content, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(jz,{size:26})`)},
+		// Disable Open in New Tab
+		{"disable_open_in_new_tab:window_nav", strings.Contains(content, "__agDisableOpenInNewTabPatch") && !strings.Contains(content, "supportsNewBrowserTab:!0")},
+		{"disable_open_in_new_tab:conversation_menu", !strings.Contains(content, `"conversation-open-in-new-tab-menu-item"`)},
+		{"disable_open_in_new_tab:shortcuts", strings.Contains(content, `var gyd=[]`) && !strings.Contains(content, `"conversation.openInNewTab"`)},
+		{"disable_open_in_new_tab:media_menu", strings.Contains(content, `h=h.runtimeEnvironment?.host;var n=!1,`)},
+		// Embedded Settings screens for Catalogue & Remote
+		{"embedded_settings:marker", strings.Contains(content, "__agEmbeddedSettingsScreensPatch")},
+		{"embedded_settings:registry", strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) && strings.Contains(content, `{screen:"Remote",section:"system"}`)},
+		{"embedded_settings:icons", strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
+		{"embedded_settings:screens", strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
+		{"embedded_settings:desktop_and_mobile", strings.Contains(content, `c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return H.createElement(_AgRemoteSettingsScreen,`)},
+		{"embedded_settings:nav_bridge", strings.Count(content, `window.__agSettingsNavigateScreen=_fn;`) == 2},
+		{"embedded_settings:hook_safe", strings.Contains(content, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(VL())return;`)},
 	}
 
 	var failed []string
@@ -852,6 +974,8 @@ func PatchMainContent(content string) (string, bool, error) {
 		PatchI18nCatalogPath,
 		PatchDefaultPreferences,
 		PatchParagravBranding,
+		PatchDisableOpenInNewTab,
+		PatchEmbeddedSettingsScreens,
 	}
 
 	for _, fn := range patches {

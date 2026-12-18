@@ -292,6 +292,24 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 		!strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:20}):`) {
 		t.Fatalf("patched web/main.js missing upscaled initial-interface Paragrav logos")
 	}
+	// Verify Open in New Tab is fully disabled
+	if !strings.Contains(patched, "__agDisableOpenInNewTabPatch") ||
+		strings.Contains(patched, "supportsNewBrowserTab:!0") ||
+		strings.Contains(patched, `"conversation-open-in-new-tab-menu-item"`) ||
+		strings.Contains(patched, `"conversation.openInNewTab"`) {
+		t.Fatalf("patched web/main.js still exposes Open in New Tab feature")
+	}
+	// Verify Catalogue & Remote are embedded native Settings screens and hook-safe (no React #321)
+	if !strings.Contains(patched, "__agEmbeddedSettingsScreensPatch") ||
+		!strings.Contains(patched, `{screen:"Catalogue",section:"agent"}`) ||
+		!strings.Contains(patched, `{screen:"Remote",section:"system"}`) ||
+		!strings.Contains(patched, `function _AgCatalogueSettingsScreen(`) ||
+		!strings.Contains(patched, `function _AgRemoteSettingsScreen(`) ||
+		!strings.Contains(patched, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) ||
+		strings.Contains(patched, `if(VL())return;`) ||
+		strings.Count(patched, `window.__agSettingsNavigateScreen=_fn;`) != 2 {
+		t.Fatalf("patched web/main.js missing hook-safe embedded Catalogue & Remote Settings screens")
+	}
 	// Verify full pipeline idempotency on real v2.42.0 web/main.js
 	if _, modified2, err2 := PatchMainContent(patched); err2 != nil || modified2 {
 		t.Fatalf("PatchMainContent must be idempotent on real web/main.js (modified2=%v, err=%v)", modified2, err2)

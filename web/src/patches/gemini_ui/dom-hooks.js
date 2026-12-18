@@ -1348,11 +1348,8 @@ function installGeminiDomHooks(docArg) {
           var clickedInsideSettingsDrawer = Boolean(
             t === settingsPartsClick.drawer || settingsPartsClick.drawer.contains(t)
           );
-          var isParagravModalNav = Boolean(
-            gemSafeClosest(t, '[data-agy-remote-nav], [data-agy-catalogue-nav], [data-testid="settings-nav-item-Remote"], [data-testid="settings-nav-item-SkillsPlugins"]')
-          );
           var isSettingsCloseTrigger = clickedSettingsBackdrop || (
-            clickedInsideSettingsDrawer && !isParagravModalNav && Boolean(
+            clickedInsideSettingsDrawer && Boolean(
               gemSafeClosest(
                 t,
                 '[data-testid^="settings-nav-item-"], [data-testid="settings-search-results"] [role="option"], button'

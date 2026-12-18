@@ -7,6 +7,8 @@ window.__agCatalogue = {
   __installed: true,
   openModal: openCatalogueModal,
   closeModal: closeCatalogueModal,
+  mountEmbedded: mountCatalogueEmbedded,
+  setEmbeddedTab: setCatalogueEmbeddedTab,
   closeFilterSheet: closeCatalogueFilterSheet,
   syncInstalled: syncCustomizationsStore,
   getSyncedState: buildSyncedCatalogueState,

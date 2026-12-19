@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.touch.TouchMotionHelper
@@ -52,6 +53,7 @@ class SplashController(
     private var mode: Int = MODE_LOADING
     private var lastTransientMsg: String? = null
     private var appliedBaseDark: Boolean? = null
+    private var appliedBaseBg: Int? = null
     private var appliedOverlayDark: Boolean? = null
 
     init {
@@ -412,10 +414,18 @@ class SplashController(
     }
 
     private fun applyThemeColors() {
-        val dark = isDark()
-        if (appliedBaseDark != dark) {
+        val ambient = AmbientThemePrefs.load(context)
+        val dark = if (ambient.enabled) ambient.isDarkSurface else isDark()
+        val bg = if (ambient.enabled) {
+            ambient.surfaceColor()
+        } else if (dark) {
+            ThemeColors.COLOR_DARK
+        } else {
+            ThemeColors.COLOR_LIGHT
+        }
+        if (appliedBaseDark != dark || appliedBaseBg != bg) {
             appliedBaseDark = dark
-            val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+            appliedBaseBg = bg
             container.setBackgroundColor(bg)
             loadingView.setDark(dark)
         }

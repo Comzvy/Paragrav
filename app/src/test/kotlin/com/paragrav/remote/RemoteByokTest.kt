@@ -1786,13 +1786,25 @@ class RemoteByokTest {
                 .put("localAiResPath", resPath)
                 .put(
                     "ambientTheme",
-                    JSONObject().put("enabled", true).put("color", "#0f8a78").put("glass", "crystal").put("glow", "vivid"),
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("color", "#0f8a78")
+                        .put("glass", "crystal")
+                        .put("glow", "vivid")
+                        .put("mode", "light")
+                        .put("breathe", true),
                 )
                 .toString()
             val validDesc = RemoteDesktopAiConfigClient.parseRemoteMetadata("pc-localai", validMetaJson, true)
             assertTrue("valid localAi metadata parsed", validDesc != null && validDesc.localAiCapable)
             assertEq("parsed localAiStatePath", statePath, validDesc!!.localAiStatePath)
-            assertTrue("parsed normalized ambientTheme", validDesc.ambientThemeJson!!.contains("#0F8A78"))
+            val ambJson = validDesc.ambientThemeJson!!
+            assertTrue(
+                "parsed normalized ambientTheme with mode & breathe",
+                ambJson.contains("#0F8A78") &&
+                    ambJson.contains("\"mode\":\"light\"") &&
+                    ambJson.contains("\"breathe\":true"),
+            )
 
             // Traversal / UNC / mismatched filename disables localAiCapable fail-closed
             val badPathMeta = JSONObject(validMetaJson)
@@ -2052,16 +2064,23 @@ class RemoteByokTest {
                 assertTrue("toggleModel ok & byokSynced", tog.getBoolean("ok") && tog.getBoolean("byokSynced"))
                 assertEq("onDesktopLocalAiByokSynced called once", 1, byokSyncCount.get())
 
-                // setAmbientTheme persists & fires onDesktopAmbientThemeSynced with normalized color
+                // setAmbientTheme persists & fires onDesktopAmbientThemeSynced with normalized color, mode & breathe
                 ambientUpdates.clear()
                 val amb = JSONObject(
                     localAiClient.invokeCommandSync(
                         "pc-localai",
-                        "{\"action\":\"setAmbientTheme\",\"params\":{\"enabled\":true,\"color\":\"#8b5cf6\",\"glass\":\"balanced\",\"glow\":\"rich\"}}",
+                        "{\"action\":\"setAmbientTheme\",\"params\":{\"enabled\":true,\"color\":\"#8b5cf6\",\"glass\":\"balanced\",\"glow\":\"rich\",\"mode\":\"light\",\"breathe\":true}}",
                     ),
                 )
                 assertTrue("setAmbientTheme ok", amb.getBoolean("ok"))
-                assertTrue("ambientTheme callback received normalized color", ambientUpdates.any { it.contains("#8B5CF6") })
+                assertTrue(
+                    "ambientTheme callback received normalized color, mode=light & breathe=true",
+                    ambientUpdates.any {
+                        it.contains("#8B5CF6") &&
+                            it.contains("\"mode\":\"light\"") &&
+                            it.contains("\"breathe\":true")
+                    },
+                )
 
                 // Timeout handling when Desktop doesn't reply with matching requestId
                 forceTimeout = true
@@ -2086,8 +2105,20 @@ class RemoteByokTest {
             // 4. RemoteRelayServer authoritative Desktop ambientTheme survives Android theme updates & resets on target switch
             val relaySrv = RemoteRelayServer(null, null, 0)
             relaySrv.setActiveTarget("pc-1", "PC 1", "sess-1", "tok-1", null)
+            relaySrv.setDesktopAmbientThemeJson("{\"enabled\":true,\"color\":\"#0f8a78\",\"glass\":\"crystal\",\"glow\":\"vivid\",\"mode\":\"light\",\"breathe\":true}")
+            assertTrue(
+                "Desktop ambient theme overrides fallback with mode & breathe",
+                relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78") &&
+                    relaySrv.getEffectiveAmbientThemeJson().contains("\"mode\":\"light\"") &&
+                    relaySrv.getEffectiveAmbientThemeJson().contains("\"breathe\":true"),
+            )
+            // Legacy Desktop JSON without mode/breathe defaults cleanly to mode="dark", breathe=false
             relaySrv.setDesktopAmbientThemeJson("{\"enabled\":true,\"color\":\"#0f8a78\",\"glass\":\"crystal\",\"glow\":\"vivid\"}")
-            assertTrue("Desktop ambient theme overrides fallback", relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78"))
+            assertTrue(
+                "Legacy Desktop ambient JSON defaults mode=dark & breathe=false",
+                relaySrv.getEffectiveAmbientThemeJson().contains("\"mode\":\"dark\"") &&
+                    relaySrv.getEffectiveAmbientThemeJson().contains("\"breathe\":false"),
+            )
             // Re-calling setActiveTarget for SAME PC preserves Desktop ambient theme
             relaySrv.setActiveTarget("pc-1", "PC 1", "sess-2", "tok-1", null)
             assertTrue("Same PC preserves Desktop ambient theme", relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78"))

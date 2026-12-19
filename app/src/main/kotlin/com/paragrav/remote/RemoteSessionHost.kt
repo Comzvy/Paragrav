@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.oauth.OAuthManager
+import com.paragrav.theme.ActivityPainter
 import com.paragrav.theme.AmbientThemeConfig
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.AmbientThemePrefs
@@ -175,7 +176,10 @@ class RemoteSessionHost(
             visibility = View.GONE
             isClickable = true
             isFocusable = true
-            if (themeManager != null) {
+            val effectiveAmbient = desktopAmbientTheme ?: AmbientThemePrefs.load(activity)
+            if (effectiveAmbient.enabled) {
+                setBackgroundColor(effectiveAmbient.surfaceColor())
+            } else if (themeManager != null) {
                 setBackgroundColor(themeManager.getBackgroundColor())
             }
         }
@@ -361,7 +365,7 @@ class RemoteSessionHost(
                             container.removeAllViews()
                             container.addView(wv, ViewParams.full())
                         }
-                        themeManager?.applyToWebView(wv)
+                        applyRemoteWebViewSurface(wv)
 
                         showDesktopWebView()
                         val hostTheme = resolveHostThemeParam()
@@ -433,6 +437,7 @@ class RemoteSessionHost(
                 localWv.onResume()
             }
             activity.onRemoteDesktopVisibilityChanged(false)
+            activity.applyNativeThemeColorsOnUiThread()
             broadcastWorkspaceState()
         }
     }
@@ -458,6 +463,7 @@ class RemoteSessionHost(
                 localWv.onResume()
             }
             activity.onRemoteDesktopVisibilityChanged(false)
+            activity.applyNativeThemeColorsOnUiThread()
             broadcastWorkspaceState()
         }
     }
@@ -528,22 +534,49 @@ class RemoteSessionHost(
         applyTheme(themeManager)
     }
 
+    private fun effectiveAmbientTheme(): AmbientThemeConfig =
+        desktopAmbientTheme ?: AmbientThemePrefs.load(activity)
+
+    private fun applyRemoteWebViewSurface(wv: WebView?) {
+        if (wv == null) return
+        val effectiveAmbient = effectiveAmbientTheme()
+        if (effectiveAmbient.enabled) {
+            WebViewPainter.apply(wv, effectiveAmbient.surfaceColor())
+        } else {
+            themeManager?.applyToWebView(wv)
+        }
+    }
+
+    private fun applyRemoteActivitySurface(effectiveAmbient: AmbientThemeConfig) {
+        if (!isShowing()) return
+        if (effectiveAmbient.enabled) {
+            ActivityPainter.apply(activity, effectiveAmbient.isDarkSurface, effectiveAmbient.surfaceColor())
+        } else {
+            themeManager?.applyToActivity(activity)
+        }
+    }
+
     fun applyTheme(theme: ThemeManager?) {
         if (theme == null) return
-        val effectiveAmbient = desktopAmbientTheme ?: AmbientThemePrefs.load(activity)
+        val effectiveAmbient = effectiveAmbientTheme()
         val ambientJson = effectiveAmbient.toJson()
         relayServer.updateTheme(theme)
         remoteContainer?.setBackgroundColor(
-            if (effectiveAmbient.enabled) AmbientThemePrefs.COLOR_OBSIDIAN else theme.getBackgroundColor(),
+            if (effectiveAmbient.enabled) effectiveAmbient.surfaceColor() else theme.getBackgroundColor(),
         )
+        applyRemoteActivitySurface(effectiveAmbient)
         val wv = remoteWebView
         if (wv != null) {
             if (effectiveAmbient.enabled) {
-                WebViewPainter.apply(wv, AmbientThemePrefs.COLOR_OBSIDIAN)
+                WebViewPainter.apply(wv, effectiveAmbient.surfaceColor())
             } else {
                 theme.applyToWebView(wv)
             }
-            val resolved = if (effectiveAmbient.enabled) "dark" else theme.getTheme()
+            val resolved = if (effectiveAmbient.enabled) {
+                if (effectiveAmbient.isDarkSurface) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
+            } else {
+                theme.getTheme()
+            }
             val system = theme.getSystemTheme()
             try {
                 wv.evaluateJavascript(
@@ -569,6 +602,8 @@ class RemoteSessionHost(
                     color = obj.optString("color", AmbientThemePrefs.DEFAULT_COLOR),
                     glass = obj.optString("glass", AmbientThemePrefs.GLASS_BALANCED),
                     glow = obj.optString("glow", AmbientThemePrefs.GLOW_RICH),
+                    mode = obj.optString("mode", AmbientThemePrefs.MODE_DARK),
+                    breathe = obj.optBoolean("breathe", false),
                 ),
             )
         } catch (_: Throwable) {
@@ -580,12 +615,13 @@ class RemoteSessionHost(
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             remoteContainer?.setBackgroundColor(
-                if (cfg.enabled) AmbientThemePrefs.COLOR_OBSIDIAN
-                else (themeManager?.getBackgroundColor() ?: AmbientThemePrefs.COLOR_OBSIDIAN),
+                if (cfg.enabled) cfg.surfaceColor()
+                else (themeManager?.getBackgroundColor() ?: ThemeColors.COLOR_DARK),
             )
+            applyRemoteActivitySurface(cfg)
             val wv = remoteWebView ?: return@runOnUiThread
             if (cfg.enabled) {
-                WebViewPainter.apply(wv, AmbientThemePrefs.COLOR_OBSIDIAN)
+                WebViewPainter.apply(wv, cfg.surfaceColor())
             } else {
                 themeManager?.applyToWebView(wv)
             }
@@ -784,6 +820,7 @@ class RemoteSessionHost(
             container.visibility = View.VISIBLE
             container.bringToFront()
         }
+        applyRemoteActivitySurface(effectiveAmbientTheme())
         remoteWebView?.onResume()
         activity.onRemoteDesktopVisibilityChanged(true)
     }
@@ -831,7 +868,7 @@ class RemoteSessionHost(
         wv.overScrollMode = View.OVER_SCROLL_ALWAYS
         wv.isHapticFeedbackEnabled = TouchHapticsPrefs.isEnabled(activity)
         wv.isScrollbarFadingEnabled = true
-        themeManager?.applyToWebView(wv)
+        applyRemoteWebViewSurface(wv)
         // Strictly scoped bridge ONLY — never exposes local AndroidBridge!
         wv.addJavascriptInterface(workspaceBridge, "AgyRemoteBridge")
 

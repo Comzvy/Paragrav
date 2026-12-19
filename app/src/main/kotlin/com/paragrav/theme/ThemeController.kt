@@ -59,7 +59,12 @@ class ThemeController(context: Context) {
                     if (activity is MainActivity) {
                         activity.applyNativeThemeColorsOnUiThread()
                     } else {
-                        ActivityPainter.apply(activity, dark)
+                        val ambient = AmbientThemePrefs.load(appContext)
+                        if (ambient.enabled) {
+                            ActivityPainter.apply(activity, ambient.isDarkSurface, ambient.surfaceColor())
+                        } else {
+                            ActivityPainter.apply(activity, dark)
+                        }
                     }
                 }
             }
@@ -90,15 +95,15 @@ class ThemeController(context: Context) {
             return
         }
         val dark = ThemeColors.THEME_DARK.equals(visual, ignoreCase = true)
-        val ambientEnabled = AmbientThemePrefs.load(appContext).enabled
-        if (!ambientEnabled) {
+        val ambient = AmbientThemePrefs.load(appContext)
+        if (!ambient.enabled) {
             val systemDark = isSystemDark()
             val reconciled = reconcileVisualThemeMode(mode, isDark(), dark, systemDark)
             if (reconciled != mode) {
                 setMode(reconciled)
             }
         }
-        val launcherDark = if (ambientEnabled) true else dark
+        val launcherDark = if (ambient.enabled) ambient.isDarkSurface else dark
         LauncherIconSwitcher.scheduleSwitch(launcherDark)
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
             LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
@@ -109,8 +114,8 @@ class ThemeController(context: Context) {
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     if (activity is MainActivity) {
                         activity.applyNativeThemeColorsOnUiThread()
-                    } else if (ambientEnabled) {
-                        ActivityPainter.apply(activity, true, AmbientThemePrefs.COLOR_OBSIDIAN)
+                    } else if (ambient.enabled) {
+                        ActivityPainter.apply(activity, ambient.isDarkSurface, ambient.surfaceColor())
                     } else {
                         ActivityPainter.apply(activity, dark)
                     }
@@ -141,12 +146,15 @@ class ThemeController(context: Context) {
 
     fun isLauncherDark(): Boolean = isLauncherDark(null)
 
-    fun isLauncherDark(config: Configuration?): Boolean =
-        resolveLauncherDark(
+    fun isLauncherDark(config: Configuration?): Boolean {
+        val ambient = AmbientThemePrefs.load(appContext)
+        return resolveLauncherDark(
             mode = mode,
             systemDark = ThemeResolver.isSystemDark(config, currentContext ?: appContext),
-            ambientEnabled = AmbientThemePrefs.load(appContext).enabled,
+            ambientEnabled = ambient.enabled,
+            ambientDark = ambient.isDarkSurface,
         )
+    }
 
     fun applyLauncherIcon() {
         LauncherIconSwitcher.apply(currentContext ?: appContext, isLauncherDark())
@@ -154,19 +162,26 @@ class ThemeController(context: Context) {
 
     companion object {
         /**
-         * Single source of truth for launcher icon polarity: Ambient Glass is always
-         * dark obsidian; otherwise explicit dark/light pins override OS mode, and
-         * `MODE_SYSTEM` follows [systemDark].
+         * Single source of truth for launcher icon polarity: when Ambient Glass is
+         * enabled it follows [ambientDark] (`true` for Night, `false` for Light);
+         * otherwise explicit dark/light pins override OS mode, and `MODE_SYSTEM`
+         * follows [systemDark].
          */
         @JvmStatic
+        @JvmOverloads
         internal fun resolveLauncherDark(
             mode: Int,
             systemDark: Boolean,
             ambientEnabled: Boolean,
-        ): Boolean = ambientEnabled || when (mode) {
-            ThemeColors.MODE_DARK -> true
-            ThemeColors.MODE_LIGHT -> false
-            else -> systemDark
+            ambientDark: Boolean = true,
+        ): Boolean = if (ambientEnabled) {
+            ambientDark
+        } else {
+            when (mode) {
+                ThemeColors.MODE_DARK -> true
+                ThemeColors.MODE_LIGHT -> false
+                else -> systemDark
+            }
         }
 
         /**
@@ -176,8 +191,9 @@ class ThemeController(context: Context) {
         @JvmStatic
         @JvmOverloads
         fun resolveLauncherDark(context: Context?, config: Configuration? = null): Boolean {
-            if (AmbientThemePrefs.load(context).enabled) {
-                return true
+            val ambient = AmbientThemePrefs.load(context)
+            if (ambient.enabled) {
+                return ambient.isDarkSurface
             }
             if (context == null) {
                 return ThemeResolver.nightFromConfiguration(config) ?: false
@@ -185,7 +201,7 @@ class ThemeController(context: Context) {
             val appCtx = context.applicationContext ?: context
             val persistedMode = ThemePrefs.load(appCtx)
             val systemDark = ThemeResolver.isSystemDark(config, context)
-            return resolveLauncherDark(persistedMode, systemDark, false)
+            return resolveLauncherDark(persistedMode, systemDark, ambientEnabled = false)
         }
 
         /**

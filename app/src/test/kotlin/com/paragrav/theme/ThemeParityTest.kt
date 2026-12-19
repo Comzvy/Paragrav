@@ -387,12 +387,48 @@ class ThemeParityTest {
             ThemeController.resolveLauncherDark(ThemeColors.MODE_LIGHT, systemDark = true, ambientEnabled = false),
         )
         assertTrue(
-            "MODE_SYSTEM + light OS + ambient ON -> dark icon (Ambient Glass regression)",
+            "MODE_SYSTEM + light OS + ambient Night ON -> dark icon (Ambient Glass regression)",
             ThemeController.resolveLauncherDark(ThemeColors.MODE_SYSTEM, systemDark = false, ambientEnabled = true),
         )
         assertTrue(
-            "MODE_LIGHT + light OS + ambient ON -> dark icon (Ambient Glass regression)",
+            "MODE_LIGHT + light OS + ambient Night ON -> dark icon (Ambient Glass regression)",
             ThemeController.resolveLauncherDark(ThemeColors.MODE_LIGHT, systemDark = false, ambientEnabled = true),
+        )
+        assertFalse(
+            "MODE_SYSTEM + dark OS + ambient Light ON -> light icon",
+            ThemeController.resolveLauncherDark(
+                ThemeColors.MODE_SYSTEM,
+                systemDark = true,
+                ambientEnabled = true,
+                ambientDark = false,
+            ),
+        )
+        assertFalse(
+            "MODE_DARK + dark OS + ambient Light ON -> light icon",
+            ThemeController.resolveLauncherDark(
+                ThemeColors.MODE_DARK,
+                systemDark = true,
+                ambientEnabled = true,
+                ambientDark = false,
+            ),
+        )
+        assertFalse(
+            "MODE_DARK + light OS + ambient Light ON -> light icon",
+            ThemeController.resolveLauncherDark(
+                ThemeColors.MODE_DARK,
+                systemDark = false,
+                ambientEnabled = true,
+                ambientDark = false,
+            ),
+        )
+        assertTrue(
+            "MODE_LIGHT + light OS + ambient Night ON (explicit ambientDark=true) -> dark icon",
+            ThemeController.resolveLauncherDark(
+                ThemeColors.MODE_LIGHT,
+                systemDark = false,
+                ambientEnabled = true,
+                ambientDark = true,
+            ),
         )
 
         // Direct uiMode decoding for onConfigurationChanged(newConfig) without stale resources.
@@ -412,11 +448,13 @@ class ThemeParityTest {
             ThemeResolver.nightFromUiMode(Configuration.UI_MODE_NIGHT_UNDEFINED),
         )
 
-        // Null-context authoritative resolution honors cached AmbientThemePrefs.
+        // Null-context authoritative resolution honors cached AmbientThemePrefs (Night vs Light).
         AmbientThemePrefs.resetCacheForTests()
         assertFalse("resolveLauncherDark(null) defaults light when ambient off", ThemeController.resolveLauncherDark(null))
-        AmbientThemePrefs.save(null, AmbientThemeConfig(enabled = true))
-        assertTrue("resolveLauncherDark(null) resolves dark when ambient on", ThemeController.resolveLauncherDark(null))
+        AmbientThemePrefs.save(null, AmbientThemeConfig(enabled = true, mode = AmbientThemePrefs.MODE_DARK))
+        assertTrue("resolveLauncherDark(null) resolves dark when ambient Night on", ThemeController.resolveLauncherDark(null))
+        AmbientThemePrefs.save(null, AmbientThemeConfig(enabled = true, mode = AmbientThemePrefs.MODE_LIGHT))
+        assertFalse("resolveLauncherDark(null) resolves light when ambient Light on", ThemeController.resolveLauncherDark(null))
         AmbientThemePrefs.resetCacheForTests()
     }
 

@@ -8,6 +8,7 @@ import android.view.View
 import android.webkit.WebView
 import com.paragrav.BuildConfig
 import com.paragrav.bridge.AndroidBridge
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeManager
 
 /** Creates and hardware-configures the host WebView. */
@@ -17,7 +18,10 @@ object WebViewFactory {
     @SuppressLint("ClickableViewAccessibility")
     fun create(context: Context, bridge: AndroidBridge, theme: ThemeManager): WebView {
         val view: WebView = AgyWebView(context, bridge)
-        view.setBackgroundColor(theme.getBackgroundColor())
+        val ambient = AmbientThemePrefs.load(context)
+        view.setBackgroundColor(
+            if (ambient.enabled) ambient.surfaceColor() else theme.getBackgroundColor(),
+        )
         view.isFocusable = true
         view.isFocusableInTouchMode = true
         view.requestFocus(View.FOCUS_DOWN)

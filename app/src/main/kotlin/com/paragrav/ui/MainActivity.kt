@@ -315,9 +315,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         androidBridge = bridge
 
         val root = FrameLayout(this)
+        val ambient = AmbientThemePrefs.load(this)
         root.setBackgroundColor(
-            if (AmbientThemePrefs.load(this).enabled) {
-                AmbientThemePrefs.COLOR_OBSIDIAN
+            if (ambient.enabled) {
+                ambient.surfaceColor()
             } else {
                 tm.getBackgroundColor()
             },

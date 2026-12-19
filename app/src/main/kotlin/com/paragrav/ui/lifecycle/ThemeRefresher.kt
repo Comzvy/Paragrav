@@ -21,20 +21,20 @@ object ThemeRefresher {
         splash: SplashController?,
         host: WebViewHost?,
     ) {
-        val ambientEnabled = AmbientThemePrefs.load(activity).enabled
+        val ambient = AmbientThemePrefs.load(activity)
         if (theme != null) {
             theme.updateContext(activity)
-            if (ambientEnabled) {
-                ActivityPainter.apply(activity, true, AmbientThemePrefs.COLOR_OBSIDIAN)
+            if (ambient.enabled) {
+                ActivityPainter.apply(activity, ambient.isDarkSurface, ambient.surfaceColor())
             } else {
                 theme.applyToActivity(activity)
             }
-        } else if (ambientEnabled) {
-            ActivityPainter.apply(activity, true, AmbientThemePrefs.COLOR_OBSIDIAN)
+        } else if (ambient.enabled) {
+            ActivityPainter.apply(activity, ambient.isDarkSurface, ambient.surfaceColor())
         }
         if (rootLayout != null) {
-            val bg = if (ambientEnabled) {
-                AmbientThemePrefs.COLOR_OBSIDIAN
+            val bg = if (ambient.enabled) {
+                ambient.surfaceColor()
             } else {
                 theme?.getBackgroundColor() ?: ThemeColors.COLOR_DARK
             }
@@ -42,8 +42,8 @@ object ThemeRefresher {
         }
         splash?.refresh()
         if (host != null) {
-            if (ambientEnabled) {
-                WebViewPainter.apply(host.getWebView(), AmbientThemePrefs.COLOR_OBSIDIAN)
+            if (ambient.enabled) {
+                WebViewPainter.apply(host.getWebView(), ambient.surfaceColor())
             } else if (theme != null) {
                 theme.applyToWebView(host.getWebView())
             }

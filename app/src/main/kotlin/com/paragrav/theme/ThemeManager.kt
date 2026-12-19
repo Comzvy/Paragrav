@@ -50,8 +50,9 @@ class ThemeManager(context: Context) {
 
     fun applyToActivity(activity: Activity?) {
         if (activity != null) {
-            if (AmbientThemePrefs.load(activity).enabled) {
-                ActivityPainter.apply(activity, true, AmbientThemePrefs.COLOR_OBSIDIAN)
+            val ambient = AmbientThemePrefs.load(activity)
+            if (ambient.enabled) {
+                ActivityPainter.apply(activity, ambient.isDarkSurface, ambient.surfaceColor())
             } else {
                 ActivityPainter.apply(activity, controller.isDark())
             }
@@ -59,8 +60,9 @@ class ThemeManager(context: Context) {
     }
 
     fun applyToWebView(webView: WebView?) {
-        val bg = if (AmbientThemePrefs.load(webView?.context).enabled) {
-            AmbientThemePrefs.COLOR_OBSIDIAN
+        val ambient = AmbientThemePrefs.load(webView?.context)
+        val bg = if (ambient.enabled) {
+            ambient.surfaceColor()
         } else {
             controller.getBackgroundColor()
         }

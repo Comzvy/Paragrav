@@ -123,6 +123,14 @@ class CoreServerServiceTest {
                 targetDark = false,
             ),
         )
+        assertFalse(
+            "blocks config-change icon sync if LauncherLightActivity trampoline is transiently live",
+            CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = false,
+                liveLauncherClass = LauncherLightActivity::class.java,
+                targetDark = true,
+            ),
+        )
     }
 
     @Test

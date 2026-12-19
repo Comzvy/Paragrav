@@ -1105,7 +1105,13 @@ class RemoteDesktopAiConfigClient internal constructor(
 
         internal fun parseNormalizedAmbientThemeJson(rawObj: JSONObject?): String? {
             if (rawObj == null) return null
-            if (!rawObj.has("enabled") && !rawObj.has("color") && !rawObj.has("glass") && !rawObj.has("glow")) {
+            if (!rawObj.has("enabled") &&
+                !rawObj.has("color") &&
+                !rawObj.has("glass") &&
+                !rawObj.has("glow") &&
+                !rawObj.has("mode") &&
+                !rawObj.has("breathe")
+            ) {
                 return null
             }
             val normalized = AmbientThemePrefs.normalize(
@@ -1114,6 +1120,8 @@ class RemoteDesktopAiConfigClient internal constructor(
                     color = rawObj.optString("color", AmbientThemePrefs.DEFAULT_COLOR),
                     glass = rawObj.optString("glass", AmbientThemePrefs.GLASS_BALANCED),
                     glow = rawObj.optString("glow", AmbientThemePrefs.GLOW_RICH),
+                    mode = rawObj.optString("mode", AmbientThemePrefs.MODE_DARK),
+                    breathe = rawObj.optBoolean("breathe", false),
                 ),
             )
             return normalized.toJson()

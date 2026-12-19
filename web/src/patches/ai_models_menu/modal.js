@@ -523,6 +523,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var statusMsg = '';
   var statusType = '';
   var isSaving = false;
+  var pendingLoginExitOnSave = false;
   var isFetching = false;
   var isTestingAll = false;
   var isApplyingOrch = false;
@@ -1015,32 +1016,28 @@ function openAiModelsModal(initialProvider, initialTab) {
       return;
     }
 
-    setStatus('ok', hybridMode ? 'Saving & refreshing models seamlessly...' : 'Saving API Profiles & reloading AI models...');
+    var needsLoginExitReload = !hybridMode && isPendingAddAccountViaBridge();
+    pendingLoginExitOnSave = needsLoginExitReload;
+    setStatus('ok', needsLoginExitReload
+      ? 'Saving API Profiles & entering BYOK mode...'
+      : 'Saving & refreshing models seamlessly...');
     var ok = saveAiConfigToBridge(cfg);
     if (!ok) {
       isSaving = false;
+      pendingLoginExitOnSave = false;
       setStatus('err', 'Failed to save configuration to Android Bridge.');
       return;
     }
     profilesDirty = false;
-    if (hybridMode) {
-      isSaving = false;
-      try {
-        var summaryEls = document.querySelectorAll('[data-agy-ai-summary="1"]');
-        for (var si = 0; si < summaryEls.length; si++) {
-          if (typeof getActiveSummaryText === 'function') {
-            summaryEls[si].textContent = getActiveSummaryText();
-          }
-        }
-        if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.refreshCatalog === 'function') {
-          window.__agGoogleAccounts.refreshCatalog();
-        }
-      } catch (_) {}
-      dismissSheet();
-    } else {
+    if (needsLoginExitReload) {
       waitForCoreRestart(12000).then(function () {
         window.location.reload();
       });
+    } else {
+      isSaving = false;
+      pendingLoginExitOnSave = false;
+      triggerLiveAiCatalogRefresh();
+      dismissSheet();
     }
   }
 
@@ -1597,6 +1594,7 @@ function openAiModelsModal(initialProvider, initialTab) {
           });
           return;
         }
+        var needsImportLoginExitReload = !hybridMode && isPendingAddAccountViaBridge();
         var saved = saveAiConfigToBridge(nextCfg);
         if (!saved) {
           setStatus('err', 'Validated bundle, but failed to save to Android Bridge.');
@@ -1609,18 +1607,15 @@ function openAiModelsModal(initialProvider, initialTab) {
         editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
         profilesDirty = false;
         resetTransferState();
-        try {
-          var summaryEls = document.querySelectorAll('[data-agy-ai-summary="1"]');
-          for (var si = 0; si < summaryEls.length; si++) {
-            if (typeof getActiveSummaryText === 'function') {
-              summaryEls[si].textContent = getActiveSummaryText();
-            }
-          }
-          if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.refreshCatalog === 'function') {
-            window.__agGoogleAccounts.refreshCatalog();
-          }
-        } catch (_) {}
-        setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) (' + (res.encrypted ? 'decrypted AES-256-GCM' : 'plaintext') + ') and saved.');
+        if (needsImportLoginExitReload) {
+          setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) and entering BYOK mode...');
+          waitForCoreRestart(12000).then(function () {
+            window.location.reload();
+          });
+        } else {
+          triggerLiveAiCatalogRefresh();
+          setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) (' + (res.encrypted ? 'decrypted AES-256-GCM' : 'plaintext') + ') and saved.');
+        }
       }, function (err) {
         isImporting = false;
         setStatus('err', 'Import error: ' + String(err && err.message ? err.message : err));
@@ -4019,7 +4014,11 @@ function openAiModelsModal(initialProvider, initialTab) {
       }
     } else {
       footerHint.textContent = isSaving
-        ? (isRemote ? 'Saving API keys to Desktop...' : 'Saving & restarting Core Engine...')
+        ? (isRemote
+            ? 'Saving API keys to Desktop...'
+            : (pendingLoginExitOnSave
+                ? 'Saving & entering BYOK mode...'
+                : 'Saving & refreshing models seamlessly...'))
         : (!hybridMode && !(activeProfFooter && isProfileUsable(activeProfFooter))
             ? 'No-Login BYOK Mode — Add an API key and tap Save & Apply'
             : (cfg.enabled

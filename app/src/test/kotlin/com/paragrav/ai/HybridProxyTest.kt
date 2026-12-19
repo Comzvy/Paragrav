@@ -1904,6 +1904,78 @@ class HybridProxyTest {
         CloudCodeHybridProxy.setOrchestratorStateForTest(false, false, null)
     }
 
+    @Throws(Exception::class)
+    private fun testPostForceRefreshUserStatusHttp() {
+        assertEq("invalid port returns false", false, CloudCodeHybridProxy.postForceRefreshUserStatusHttp(0, "csrf-1"))
+        assertEq("blank csrf returns false", false, CloudCodeHybridProxy.postForceRefreshUserStatusHttp(45257, ""))
+
+        val receivedReq = java.util.concurrent.atomic.AtomicReference<String>("")
+        val statusToSend = AtomicInteger(200)
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val running = AtomicBoolean(true)
+        val srvThread = Thread {
+            while (running.get()) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    sock.soTimeout = 3000
+                    val inp = sock.getInputStream()
+                    val buf = ByteArrayOutputStream()
+                    val tmp = ByteArray(1024)
+                    var headerEnd = -1
+                    var contentLen = 0
+                    while (true) {
+                        val n = inp.read(tmp)
+                        if (n <= 0) break
+                        buf.write(tmp, 0, n)
+                        val cur = buf.toString(StandardCharsets.UTF_8.name())
+                        if (headerEnd < 0) {
+                            val idx = cur.indexOf("\r\n\r\n")
+                            if (idx >= 0) {
+                                headerEnd = idx + 4
+                                val clMatch = Regex("(?i)content-length:\\s*(\\d+)").find(cur.substring(0, idx))
+                                contentLen = clMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                            }
+                        }
+                        if (headerEnd >= 0 && buf.size() >= headerEnd + contentLen) {
+                            break
+                        }
+                    }
+                    receivedReq.set(buf.toString(StandardCharsets.UTF_8.name()))
+                    val code = statusToSend.get()
+                    val body = """{"userStatus":{}}"""
+                    val resp = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                    sock.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                    sock.getOutputStream().flush()
+                } catch (_: Exception) {
+                } finally {
+                    try { sock.close() } catch (_: Exception) {}
+                }
+            }
+        }
+        srvThread.isDaemon = true
+        srvThread.start()
+        try {
+            val ok200 = CloudCodeHybridProxy.postForceRefreshUserStatusHttp(port, "csrf-byok-live")
+            assertEq("postForceRefreshUserStatusHttp returns true on HTTP 200", true, ok200)
+            val reqText = receivedReq.get()
+            assertEq("posts to LanguageServerService/GetUserStatus", true, reqText.startsWith("POST /exa.language_server_pb.LanguageServerService/GetUserStatus HTTP/1.1"))
+            assertEq("sends CSRF header", true, reqText.lowercase(Locale.US).contains("x-codeium-csrf-token: csrf-byok-live"))
+            assertEq("sends forceRefresh:true JSON body", true, reqText.contains("""{"forceRefresh":true}"""))
+
+            statusToSend.set(500)
+            val ok500 = CloudCodeHybridProxy.postForceRefreshUserStatusHttp(port, "csrf-byok-live")
+            assertEq("postForceRefreshUserStatusHttp returns false on HTTP 500", false, ok500)
+        } finally {
+            running.set(false)
+            try { server.close() } catch (_: Exception) {}
+        }
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -1938,6 +2010,7 @@ class HybridProxyTest {
         testCapPublishedMaxOutputTokensHelper()
         testBoundedGatewayExecutor()
         testOAuthRefreshStatusAndOrchestratorV242()
+        testPostForceRefreshUserStatusHttp()
         println("HybridProxyTest: $passed assertions passed.")
     }
 

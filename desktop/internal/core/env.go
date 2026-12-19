@@ -413,6 +413,38 @@ func applyBYOKEnvironment(
 	unsetEnv("GEMINI_API_KEY")
 }
 
+// ResolveGatewayWireProtocol returns the AGY_LLM_GATEWAY_WIRE_PROTOCOL ("openai"
+// or "genai") that language_server will launch with in Pure BYOK mode
+// (hybridMode == false), or "" in Hybrid Google OAuth mode.
+func ResolveGatewayWireProtocol(hybridMode bool, cfg map[string]any) string {
+	if hybridMode {
+		return ""
+	}
+	if cfg == nil {
+		return "openai"
+	}
+	enabled, _ := cfg["enabled"].(bool)
+	allSpecs := byok.ExtractSpecs(cfg)
+	usable := byok.FilterUsableSpecs(allSpecs)
+	if !enabled || len(usable) == 0 {
+		return "openai"
+	}
+	activeProfileID, _ := cfg["activeProfileId"].(string)
+	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeProfileID)
+	autoFailover := true
+	if v, ok := cfg["autoFailover"].(bool); ok {
+		autoFailover = v
+	}
+	multiMode, _ := cfg["multiProviderMode"].(bool)
+	if activeProvider, _ := cfg["activeProvider"].(string); activeProvider == "multi" {
+		multiMode = true
+	}
+	if shouldUseNativeGenAIGateway(usable, activeSpec, autoFailover, multiMode) {
+		return "genai"
+	}
+	return "openai"
+}
+
 func shouldUseNativeGenAIGateway(
 	enabledUsable []byok.ProfileSpec,
 	active *byok.ProfileSpec,

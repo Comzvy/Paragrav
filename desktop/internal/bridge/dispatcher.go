@@ -1038,6 +1038,108 @@ func (d *Dispatcher) invalidateCoreCloudCodeCache(wantProxy bool) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
+// invalidateCoreGatewayCache posts GetUserStatus({forceRefresh:true}) to
+// language_server's local HTTP ConnectRPC port so Pure BYOK (AGY_LLM_GATEWAY_*)
+// mode re-fetches /v1/models or /v1beta/models in-place without restarting the
+// core process or reloading WebView2.
+func (d *Dispatcher) invalidateCoreGatewayCache() bool {
+	if d.core == nil || !d.core.IsReady() {
+		return false
+	}
+	httpPort := d.core.HTTPPort()
+	csrf := ""
+	if d.tokens != nil {
+		csrf = strings.TrimSpace(d.tokens.CSRFToken)
+	}
+	if httpPort <= 0 || csrf == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetUserStatus", httpPort)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(`{"forceRefresh":true}`)))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("X-Codeium-Csrf-Token", csrf)
+	client := d.loopbackClient
+	if client == nil {
+		client = &http.Client{
+			Timeout:   3 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+// isPureBYOKConfigCompatibleWithGateway reports whether newCfg can be served
+// live by a running language_server in Pure BYOK gateway mode without a restart.
+// Mirrors AiModelManager.isPureByokConfigCompatibleWithRunningGateway on Android.
+func isPureBYOKConfigCompatibleWithGateway(runningGatewayMode bool, runningWireProtocol string, cfg map[string]any) bool {
+	if !runningGatewayMode {
+		return false
+	}
+	proto := strings.ToLower(strings.TrimSpace(runningWireProtocol))
+	if proto == "" || proto == "openai" {
+		return true
+	}
+	if proto != "genai" {
+		return false
+	}
+	if cfg == nil {
+		return false
+	}
+	enabled, _ := cfg["enabled"].(bool)
+	if !enabled {
+		return false
+	}
+	allSpecs := byok.ExtractSpecs(cfg)
+	usable := byok.FilterUsableSpecs(allSpecs)
+	if len(usable) == 0 {
+		return false
+	}
+	multiMode, _ := cfg["multiProviderMode"].(bool)
+	if activeProvider, _ := cfg["activeProvider"].(string); activeProvider == "multi" {
+		multiMode = true
+	}
+	autoFailover := true
+	if v, ok := cfg["autoFailover"].(bool); ok {
+		autoFailover = v
+	}
+	activeProfileID, _ := cfg["activeProfileId"].(string)
+	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeProfileID)
+	if multiMode {
+		hasEnabledModel := false
+		for _, s := range usable {
+			if s.WireProtocol != "genai" {
+				return false
+			}
+			if len(s.EnabledModelIDs) > 0 {
+				hasEnabledModel = true
+			}
+		}
+		return hasEnabledModel
+	}
+	if activeSpec == nil || activeSpec.WireProtocol != "genai" || len(activeSpec.EnabledModelIDs) == 0 {
+		return false
+	}
+	if autoFailover {
+		for _, s := range usable {
+			if s.WireProtocol != "genai" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (d *Dispatcher) loadFallbackBYOKConfig() map[string]any {
 	d.byokMu.Lock()
 	defer d.byokMu.Unlock()
@@ -1105,17 +1207,33 @@ func (d *Dispatcher) handleSaveAIConfig(_ context.Context, args []json.RawMessag
 	}
 
 	if saved {
-		if d.googleVault != nil && !d.googleVault.HasDiskToken() && d.googleVault.IsPendingAddAccount() {
+		hasGoogleToken := d.googleVault != nil && d.googleVault.HasDiskToken()
+		wasPendingAddAccount := !hasGoogleToken && d.googleVault != nil && d.googleVault.IsPendingAddAccount()
+		if wasPendingAddAccount {
 			d.googleVault.ClearPendingAddAccount()
 		}
 		newCfg := d.currentAIConfig()
 		newEnabled, _ := newCfg["enabled"].(bool)
 		newShouldProxy := shouldUseLocalCloudCodeProxy(newCfg)
-		hasGoogleToken := d.googleVault != nil && d.googleVault.HasDiskToken()
 
 		if !hasGoogleToken {
-			// Pure BYOK mode: restart core and reload workbench so updated models/keys take effect.
-			d.restartCoreAndReloadAsync()
+			if wasPendingAddAccount {
+				// Exiting Google login/add-account gate into Pure BYOK gateway mode: restart core + reload.
+				d.restartCoreAndReloadAsync()
+			} else if d.core != nil && d.core.IsReady() {
+				st := d.core.Status()
+				if isPureBYOKConfigCompatibleWithGateway(st.GatewayMode, st.GatewayWireProtocol, newCfg) {
+					// Pure BYOK mode already running on a compatible gateway protocol:
+					// bust language_server's gateway model cache in-place via
+					// GetUserStatus(forceRefresh=true) with ZERO core restart and ZERO WebView reload.
+					d.runAsync(func() {
+						_ = d.invalidateCoreGatewayCache()
+					})
+				} else {
+					// Core was not in gateway mode or needs a genai -> openai wire-protocol switch.
+					d.restartCoreAndReloadAsync()
+				}
+			}
 		} else if newShouldProxy || prevShouldProxy || prevEnabled != newEnabled {
 			// Hybrid Google + BYOK mode: invalidate core's CloudCode catalog caches in-place via
 			// SetCloudCodeURL (AndroidBridge.kt parity), falling back to restart+reload if RPC fails
@@ -1134,9 +1252,9 @@ func (d *Dispatcher) handleSaveAIConfig(_ context.Context, args []json.RawMessag
 	return okBool(saved)
 }
 
-// SyncExternalBYOKChange refreshes language_server's CloudCode routing and
-// notifies the local workbench UI after byok-config.json is modified externally
-// (e.g., saved from an authenticated Paragrav Android Remote session).
+// SyncExternalBYOKChange refreshes language_server's CloudCode routing (or Pure BYOK
+// gateway model cache) and notifies the local workbench UI after byok-config.json is
+// modified externally (e.g., saved from an authenticated Paragrav Android Remote session).
 func (d *Dispatcher) SyncExternalBYOKChange() {
 	cfg := d.currentAIConfig()
 	wantProxy := shouldUseLocalCloudCodeProxy(cfg)
@@ -1145,6 +1263,15 @@ func (d *Dispatcher) SyncExternalBYOKChange() {
 		d.runAsync(func() {
 			_ = d.invalidateCoreCloudCodeCache(wantProxy)
 		})
+	} else if d.core != nil && d.core.IsReady() {
+		st := d.core.Status()
+		if isPureBYOKConfigCompatibleWithGateway(st.GatewayMode, st.GatewayWireProtocol, cfg) {
+			d.runAsync(func() {
+				_ = d.invalidateCoreGatewayCache()
+			})
+		} else {
+			d.restartCoreAndReloadAsync()
+		}
 	}
 	if d.events != nil {
 		activeID, _ := cfg["activeProfileId"].(string)

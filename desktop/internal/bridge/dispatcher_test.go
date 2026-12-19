@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -132,12 +133,14 @@ func (m *mockWin32HostWithSaveBlob) SaveBlob(base64Data, filename, _ string) (st
 }
 
 type mockCoreSupervisor struct {
-	mu           sync.Mutex
-	ready        bool
-	running      bool
-	mode         contracts.CoreMode
-	httpPort     int
-	restartCount int
+	mu                  sync.Mutex
+	ready               bool
+	running             bool
+	mode                contracts.CoreMode
+	httpPort            int
+	gatewayMode         bool
+	gatewayWireProtocol string
+	restartCount        int
 }
 
 func (m *mockCoreSupervisor) Start(context.Context) error { return nil }
@@ -148,10 +151,19 @@ func (m *mockCoreSupervisor) Restart(context.Context) error {
 	m.mu.Unlock()
 	return nil
 }
-func (m *mockCoreSupervisor) IsRunning() bool            { return m.running }
-func (m *mockCoreSupervisor) IsReady() bool              { return m.ready }
-func (m *mockCoreSupervisor) Mode() contracts.CoreMode   { return m.mode }
-func (m *mockCoreSupervisor) Status() contracts.CoreStatus { return contracts.CoreStatus{Mode: m.mode, Ready: m.ready} }
+func (m *mockCoreSupervisor) IsRunning() bool          { return m.running }
+func (m *mockCoreSupervisor) IsReady() bool            { return m.ready }
+func (m *mockCoreSupervisor) Mode() contracts.CoreMode { return m.mode }
+func (m *mockCoreSupervisor) Status() contracts.CoreStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return contracts.CoreStatus{
+		Mode:                m.mode,
+		Ready:               m.ready,
+		GatewayMode:         m.gatewayMode,
+		GatewayWireProtocol: m.gatewayWireProtocol,
+	}
+}
 func (m *mockCoreSupervisor) HTTPSPort() int             { return 45257 }
 func (m *mockCoreSupervisor) HTTPPort() int {
 	m.mu.Lock()
@@ -247,7 +259,13 @@ func setupTestDispatcher(t *testing.T) (*Dispatcher, *config.Paths, *config.Pref
 	}
 	hub := NewEventHub(nil)
 	host := &mockWin32Host{systemTheme: "dark", foreground: true}
-	core := &mockCoreSupervisor{ready: true, running: true, mode: contracts.CoreModeReal}
+	core := &mockCoreSupervisor{
+		ready:               true,
+		running:             true,
+		mode:                contracts.CoreModeReal,
+		gatewayMode:         true,
+		gatewayWireProtocol: "openai",
+	}
 	localAI := &mockLocalAIService{}
 	cat := catalogue.NewManager(paths, hub)
 
@@ -565,8 +583,8 @@ func TestBYOKRoundTripAndAsyncProfileTest(t *testing.T) {
 		t.Fatalf("saveAiConfig failed: %+v", saveRes)
 	}
 	d.WaitBackground()
-	if core.restartCount == 0 {
-		t.Fatalf("expected CoreSupervisor.Restart called on pure-BYOK saveAiConfig")
+	if core.restartCount != 0 {
+		t.Fatalf("expected ZERO CoreSupervisor.Restart calls on compatible pure-BYOK saveAiConfig, got %d", core.restartCount)
 	}
 
 	getRes := d.Dispatch(context.Background(), "getAiConfig", rawArgs(tok), tok)
@@ -828,7 +846,13 @@ func TestGatewayCatalogueRemoteAndVoiceDelegation(t *testing.T) {
 	tokens, _ := config.GenerateSessionTokens()
 	hub := NewEventHub(nil)
 	gw := &mockGatewayService{cfg: map[string]any{"enabled": false}, cfgJSON: `{"enabled":false}`}
-	core := &mockCoreSupervisor{ready: true, running: true, mode: contracts.CoreModeReal}
+	core := &mockCoreSupervisor{
+		ready:               true,
+		running:             true,
+		mode:                contracts.CoreModeReal,
+		gatewayMode:         true,
+		gatewayWireProtocol: "openai",
+	}
 	cat := catalogue.NewManager(paths, hub)
 
 	d := NewDispatcher(Options{
@@ -844,14 +868,14 @@ func TestGatewayCatalogueRemoteAndVoiceDelegation(t *testing.T) {
 	ch, unsub := hub.Subscribe()
 	defer unsub()
 
-	// Gateway save triggers ReloadConfig + Core Restart.
+	// Gateway save in pure-BYOK mode triggers ReloadConfig with ZERO Core Restart.
 	res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, `{"enabled":true}`), tok)
 	if !res.OK || res.Value != true {
 		t.Fatalf("saveAiConfig via gateway failed: %+v", res)
 	}
 	d.WaitBackground()
-	if gw.reloaded != 1 || core.restartCount != 1 {
-		t.Fatalf("expected gateway reload=1 and core restart=1, got reload=%d restart=%d", gw.reloaded, core.restartCount)
+	if gw.reloaded != 1 || core.restartCount != 0 {
+		t.Fatalf("expected gateway reload=1 and core restart=0, got reload=%d restart=%d", gw.reloaded, core.restartCount)
 	}
 
 	// Catalogue + Local Plugin + restartCoreForCatalogue.
@@ -865,7 +889,7 @@ func TestGatewayCatalogueRemoteAndVoiceDelegation(t *testing.T) {
 	}
 	rc := d.Dispatch(context.Background(), "restartCoreForCatalogue", rawArgs(tok), tok)
 	d.WaitBackground()
-	if !rc.OK || rc.Value != true || core.restartCount != 2 {
+	if !rc.OK || rc.Value != true || core.restartCount != 1 {
 		t.Fatalf("restartCoreForCatalogue unexpected: %+v restarts=%d", rc, core.restartCount)
 	}
 	rm := d.Dispatch(context.Background(), "removeLocalPlugin", rawArgs(tok, "demo-plug"), tok)
@@ -1021,7 +1045,13 @@ func TestDesktopChromeZoomPrefsAndWindowFallback(t *testing.T) {
 		mockWin32Host:        baseHost,
 		mockWindowController: winCtrl,
 	}
-	core := &mockCoreSupervisor{ready: true, running: true, mode: contracts.CoreModeReal}
+	core := &mockCoreSupervisor{
+		ready:               true,
+		running:             true,
+		mode:                contracts.CoreModeReal,
+		gatewayMode:         true,
+		gatewayWireProtocol: "openai",
+	}
 
 	// Leave Options.Window nil to verify automatic Host.(contracts.WindowController) fallback.
 	d := NewDispatcher(Options{
@@ -1238,7 +1268,13 @@ func TestRemoteHostBridgeThemeConfigSyncAndGoogleLoginReload(t *testing.T) {
 	}
 
 	host := &mockWin32Host{systemTheme: "dark", foreground: true}
-	core := &mockCoreSupervisor{ready: true, running: true, mode: contracts.CoreModeReal}
+	core := &mockCoreSupervisor{
+		ready:               true,
+		running:             true,
+		mode:                contracts.CoreModeReal,
+		gatewayMode:         true,
+		gatewayWireProtocol: "openai",
+	}
 	remoteHost := &mockRemoteHostService{}
 
 	d := NewDispatcher(Options{
@@ -1796,5 +1832,193 @@ func TestAmbientThemePrefBridgeSyncAndTitlebar(t *testing.T) {
 	// Malformed desktopSetPref ambientTheme returns false.
 	if bad := d.Dispatch(context.Background(), "desktopSetPref", rawArgs(tok, "ambientTheme", "{broken"), tok); !bad.OK || bad.Value != false {
 		t.Fatalf("expected malformed ambientTheme JSON to return false, got %+v", bad)
+	}
+}
+
+func TestPureBYOKSaveLiveRefreshNoReloadAndProtocolGuards(t *testing.T) {
+	d, _, _, tokens, _, host, core, _ := setupTestDispatcher(t)
+	tok := tokens.BridgeToken
+
+	var rpcMu sync.Mutex
+	var rpcPaths []string
+	var rpcBodies []string
+	var rpcCSRFs []string
+	mockLS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(r.Body)
+		rpcMu.Lock()
+		rpcPaths = append(rpcPaths, r.URL.Path)
+		rpcBodies = append(rpcBodies, strings.TrimSpace(body.String()))
+		rpcCSRFs = append(rpcCSRFs, r.Header.Get("X-Codeium-Csrf-Token"))
+		rpcMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"userStatus":{}}`))
+	}))
+	defer mockLS.Close()
+
+	u, err := url.Parse(mockLS.URL)
+	if err != nil {
+		t.Fatalf("parse mockLS url: %v", err)
+	}
+	lsPort, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("atoi mockLS port: %v", err)
+	}
+	core.mu.Lock()
+	core.httpPort = lsPort
+	core.gatewayMode = true
+	core.gatewayWireProtocol = "openai"
+	core.mu.Unlock()
+
+	openAIPayload := `{
+		"schemaVersion": 2,
+		"enabled": true,
+		"activeProfileId": "prof_oai",
+		"profiles": [{
+			"id": "prof_oai",
+			"name": "OpenAI",
+			"providerId": "openai",
+			"baseUrl": "https://api.openai.com/v1",
+			"apiKey": "sk-live-test",
+			"wireProtocol": "openai",
+			"enabled": true,
+			"models": [{"modelId":"gpt-4.1","displayName":"GPT-4.1","enabled":true}]
+		}]
+	}`
+	geminiPayload := `{
+		"schemaVersion": 2,
+		"enabled": true,
+		"activeProfileId": "prof_gem",
+		"profiles": [{
+			"id": "prof_gem",
+			"name": "Gemini",
+			"providerId": "gemini",
+			"baseUrl": "https://generativelanguage.googleapis.com",
+			"apiKey": "AIza-live-test",
+			"wireProtocol": "genai",
+			"enabled": true,
+			"models": [{"modelId":"gemini-2.5-pro","displayName":"Gemini 2.5 Pro","enabled":true}]
+		}]
+	}`
+	multiGeminiPayload := `{
+		"schemaVersion": 2,
+		"enabled": true,
+		"multiProviderMode": true,
+		"activeProfileId": "prof_gem",
+		"profiles": [
+			{
+				"id": "prof_gem",
+				"name": "Gemini 1",
+				"providerId": "gemini",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"apiKey": "AIza-1",
+				"wireProtocol": "genai",
+				"enabled": true,
+				"models": [{"modelId":"gemini-2.5-pro","displayName":"Gemini 2.5 Pro","enabled":true}]
+			},
+			{
+				"id": "prof_gem2",
+				"name": "Gemini 2",
+				"providerId": "gemini",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"apiKey": "AIza-2",
+				"wireProtocol": "genai",
+				"enabled": true,
+				"models": [{"modelId":"gemini-2.5-flash","displayName":"Gemini 2.5 Flash","enabled":true}]
+			}
+		]
+	}`
+	disabledPayload := `{"schemaVersion":2,"enabled":false,"profiles":[]}`
+
+	// 1. OpenAI gateway running: OpenAI, Gemini, and Disabled all refresh live with ZERO restarts & ZERO reloads.
+	for i, payload := range []string{openAIPayload, geminiPayload, disabledPayload} {
+		if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, payload), tok); !res.OK || res.Value != true {
+			t.Fatalf("case %d saveAiConfig failed: %+v", i, res)
+		}
+		d.WaitBackground()
+	}
+	if core.restartCount != 0 {
+		t.Fatalf("expected ZERO restarts in openai gateway mode, got %d", core.restartCount)
+	}
+	host.mu.Lock()
+	if len(host.evalScripts) != 0 {
+		t.Fatalf("expected ZERO WebView reloads in openai gateway mode, got %#v", host.evalScripts)
+	}
+	host.mu.Unlock()
+	rpcMu.Lock()
+	if len(rpcPaths) != 3 {
+		t.Fatalf("expected 3 GetUserStatus forceRefresh calls, got %d (%#v)", len(rpcPaths), rpcPaths)
+	}
+	for i := range rpcPaths {
+		if rpcPaths[i] != "/exa.language_server_pb.LanguageServerService/GetUserStatus" {
+			t.Fatalf("unexpected RPC path[%d] = %q", i, rpcPaths[i])
+		}
+		if rpcBodies[i] != `{"forceRefresh":true}` {
+			t.Fatalf("unexpected RPC body[%d] = %q", i, rpcBodies[i])
+		}
+		if rpcCSRFs[i] != tokens.CSRFToken {
+			t.Fatalf("unexpected CSRF[%d] = %q", i, rpcCSRFs[i])
+		}
+	}
+	rpcMu.Unlock()
+
+	// 2. SyncExternalBYOKChange in pure-BYOK mode also calls GetUserStatus(forceRefresh=true) with ZERO reload.
+	d.SyncExternalBYOKChange()
+	d.WaitBackground()
+	if core.restartCount != 0 {
+		t.Fatalf("expected ZERO restarts on SyncExternalBYOKChange in openai gateway mode, got %d", core.restartCount)
+	}
+	rpcMu.Lock()
+	if len(rpcPaths) != 4 {
+		t.Fatalf("expected 4th GetUserStatus call from SyncExternalBYOKChange, got %d", len(rpcPaths))
+	}
+	rpcMu.Unlock()
+
+	// 3. GenAI gateway running: Gemini edits + Multi-Gemini refresh live with ZERO restarts & ZERO reloads.
+	core.mu.Lock()
+	core.gatewayWireProtocol = "genai"
+	core.mu.Unlock()
+	for _, payload := range []string{geminiPayload, multiGeminiPayload} {
+		if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, payload), tok); !res.OK || res.Value != true {
+			t.Fatalf("genai compatible saveAiConfig failed: %+v", res)
+		}
+		d.WaitBackground()
+	}
+	if core.restartCount != 0 {
+		t.Fatalf("expected ZERO restarts for compatible genai saves, got %d", core.restartCount)
+	}
+
+	// 4. GenAI gateway running -> switching to OpenAI triggers safe fallback restart + reload.
+	if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, openAIPayload), tok); !res.OK || res.Value != true {
+		t.Fatalf("genai->openai saveAiConfig failed: %+v", res)
+	}
+	d.WaitBackground()
+	if core.restartCount != 1 {
+		t.Fatalf("expected 1 restart on incompatible genai->openai transition, got %d", core.restartCount)
+	}
+	host.mu.Lock()
+	if len(host.evalScripts) != 1 || host.evalScripts[0] != "window.location.reload();" {
+		t.Fatalf("expected reload after genai->openai restart, got %#v", host.evalScripts)
+	}
+	host.mu.Unlock()
+
+	// 5. Initial Login / Onboarding gate (pendingAddAccount=true, gatewayMode=false) clears pendingAddAccount & restarts core + reloads.
+	if _, needRestart := d.googleVault.BeginAddAccount(false); !needRestart || !d.googleVault.IsPendingAddAccount() {
+		t.Fatalf("expected pendingAddAccount=true after BeginAddAccount")
+	}
+	core.mu.Lock()
+	core.gatewayMode = false
+	core.gatewayWireProtocol = ""
+	core.mu.Unlock()
+	if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, openAIPayload), tok); !res.OK || res.Value != true {
+		t.Fatalf("login-gate saveAiConfig failed: %+v", res)
+	}
+	d.WaitBackground()
+	if d.googleVault.IsPendingAddAccount() {
+		t.Fatalf("expected pendingAddAccount cleared after saving BYOK config from login gate")
+	}
+	if core.restartCount != 2 {
+		t.Fatalf("expected restart when exiting login gate into BYOK mode, got %d", core.restartCount)
 	}
 }

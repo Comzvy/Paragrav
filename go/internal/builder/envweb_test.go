@@ -979,3 +979,321 @@ setTimeout(() => {
 		t.Fatalf("unexpected node output: %s", string(out))
 	}
 }
+
+func TestByokOnlySaveAndApplyNoReloadAndLoginGateTransition(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not found on PATH")
+	}
+
+	webDir, err := filepath.Abs(filepath.Join("..", "..", "..", "web"))
+	if err != nil {
+		t.Fatalf("resolve web dir: %v", err)
+	}
+	if _, bErr := BuildWebBundles(WebBuildOptions{WebDir: webDir, SkipMainPatch: true}); bErr != nil {
+		t.Fatalf("BuildWebBundles: %v", bErr)
+	}
+
+	aiBundlePath := filepath.Join(webDir, "generated", "patches", "ai_models_menu.js")
+	gaBundlePath := filepath.Join(webDir, "generated", "patches", "google_accounts.js")
+
+	script := `
+const fs = require('fs');
+const assert = require('assert');
+const aiBundleCode = fs.readFileSync(process.argv[1], 'utf8');
+const gaBundleCode = fs.readFileSync(process.argv[2], 'utf8');
+
+class FakeEl {
+  constructor(tag) {
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.parentElement = null;
+    this.attrs = Object.create(null);
+    this.style = {};
+    this._text = '';
+    this._html = '';
+    this.className = '';
+    this.id = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.type = '';
+    this.listeners = Object.create(null);
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set((this.className || '').split(/\s+/).filter(Boolean));
+        cls.forEach(c => set.add(c));
+        this.className = Array.from(set).join(' ');
+      },
+      remove: (...cls) => {
+        const set = new Set((this.className || '').split(/\s+/).filter(Boolean));
+        cls.forEach(c => set.delete(c));
+        this.className = Array.from(set).join(' ');
+      },
+      contains: (c) => (this.className || '').split(/\s+/).includes(c)
+    };
+  }
+  appendChild(child) {
+    if (!child) return child;
+    if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  insertBefore(child, ref) {
+    if (!child) return child;
+    if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    child.parentElement = this;
+    const idx = this.children.indexOf(ref);
+    if (idx >= 0) this.children.splice(idx, 0, child);
+    else this.children.push(child);
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+    child.parentElement = null;
+    return child;
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) {
+    if (!this.listeners[ev]) return;
+    this.listeners[ev] = this.listeners[ev].filter(f => f !== fn);
+  }
+  click() {
+    const fns = this.listeners['click'] || [];
+    for (const fn of fns) fn({ preventDefault(){}, stopPropagation(){}, currentTarget: this, target: this });
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+  }
+  set textContent(v) { this._text = String(v == null ? '' : v); this.children = []; }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  set innerHTML(v) { this._html = String(v == null ? '' : v); if (this._html === '') { this.children = []; this._text = ''; } }
+  get innerHTML() { return this._html; }
+  matches(sel) {
+    const s = sel.trim();
+    if (s.startsWith('#')) return this.id === s.slice(1);
+    if (s.startsWith('.')) return (this.className || '').split(/\s+/).includes(s.slice(1));
+    const am = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+    if (am) {
+      const val = this.getAttribute(am[1]);
+      return am[2] !== undefined ? val === am[2] : val !== null;
+    }
+    return this.tagName === s.toUpperCase();
+  }
+  querySelectorAll(sel) {
+    const parts = sel.split(',').map(p => p.trim()).filter(Boolean);
+    const out = [];
+    const walk = (n) => {
+      for (const ch of n.children) {
+        if (parts.some(p => ch.matches(p))) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const BRIDGE_TOKEN = 'test-byok-no-reload-token';
+const head = new FakeEl('head');
+const body = new FakeEl('body');
+const summaryEl = new FakeEl('div');
+summaryEl.setAttribute('data-agy-ai-summary', '1');
+summaryEl.textContent = 'Initial';
+body.appendChild(summaryEl);
+
+let isHybrid = false;
+let pendingAddAccount = false;
+let reloadCalls = 0;
+let saveCalls = 0;
+let userStatusRefreshCalls = 0;
+let orchEventCount = 0;
+let storedCfg = {
+  schemaVersion: 2,
+  enabled: true,
+  activeProfileId: 'prof_oai',
+  multiProviderMode: false,
+  autoFailover: true,
+  profiles: [{
+    id: 'prof_oai',
+    name: 'OpenAI Key',
+    providerId: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-byok-only-secret',
+    wireProtocol: 'openai',
+    enabled: true,
+    priority: 0,
+    models: [
+      { modelId: 'gpt-4o', displayName: 'GPT-4o Initial', enabled: true, maxTokens: 128000, maxOutputTokens: 16384 }
+    ]
+  }]
+};
+
+const storageMap = new Map();
+const localStorage = {
+  getItem: (k) => storageMap.has(k) ? storageMap.get(k) : null,
+  setItem: (k, v) => storageMap.set(k, String(v)),
+  removeItem: (k) => storageMap.delete(k)
+};
+
+class FakeCustomEvent {
+  constructor(type, init) { this.type = type; this.detail = init && init.detail; }
+}
+global.CustomEvent = FakeCustomEvent;
+
+const windowObj = {
+  __AG_NATIVE_BRIDGE_TOKEN__: BRIDGE_TOKEN,
+  __AG_BRIDGE_TOKEN__: BRIDGE_TOKEN,
+  __APP_CONFIG__: { isRemoteControl: false },
+  location: {
+    reload: () => { reloadCalls++; }
+  },
+  __agUserStatusRefresh: () => {
+    userStatusRefreshCalls++;
+    return Promise.resolve();
+  },
+  Android: {
+    isHybridAiMode: (tok) => { assert.strictEqual(tok, BRIDGE_TOKEN); return isHybrid; },
+    getAiConfig: (tok) => { assert.strictEqual(tok, BRIDGE_TOKEN); return JSON.stringify(storedCfg); },
+    saveAiConfig: (tok, raw) => {
+      assert.strictEqual(tok, BRIDGE_TOKEN);
+      saveCalls++;
+      storedCfg = JSON.parse(raw);
+      return true;
+    },
+    getAiProfileHealth: (tok) => { assert.strictEqual(tok, BRIDGE_TOKEN); return JSON.stringify({ ok: true, profiles: {}, recentSwitches: [] }); },
+    getGoogleAccounts: (tok) => {
+      assert.strictEqual(tok, BRIDGE_TOKEN);
+      return JSON.stringify({
+        ok: true,
+        activeAccountId: isHybrid ? 'acc_1' : '',
+        pendingAddAccount: pendingAddAccount,
+        accounts: []
+      });
+    },
+    checkEngineReady: (tok) => { assert.strictEqual(tok, BRIDGE_TOKEN); return true; }
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: (ev) => {
+    if (ev && ev.type === 'agy:hybrid-orch-changed') orchEventCount++;
+  },
+  localStorage
+};
+
+global.window = windowObj;
+global.localStorage = localStorage;
+global.MutationObserver = class { observe() {} disconnect() {} };
+global.document = {
+  readyState: 'complete',
+  head,
+  body,
+  getElementById: (id) => head.querySelector('#' + id) || body.querySelector('#' + id),
+  createElement: (tag) => new FakeEl(tag),
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+  querySelector: (sel) => body.querySelector(sel),
+  addEventListener: () => {},
+  removeEventListener: () => {}
+};
+
+// Load both google_accounts.js and ai_models_menu.js generated bundles
+eval(gaBundleCode);
+eval(aiBundleCode);
+
+// 1. BYOK-only inside Workbench (isHybrid=false, pendingAddAccount=false) -> ZERO reload!
+assert.strictEqual(windowObj.__agIsByokOnlyMode(), true, 'Must detect BYOK-only mode');
+assert.strictEqual(windowObj.__agFormatModelLabel('gpt-4o', 'gpt-4o'), 'GPT-4o Initial');
+
+windowObj.__agOpenAiModelsModal();
+let modal = body.querySelector('.agy-ai-modal');
+assert.ok(modal, 'Modal must open in BYOK-only mode');
+
+// Mutate saved model display name so we verify post-save display cache invalidation
+storedCfg.profiles[0].models[0].displayName = 'GPT-4o Renamed';
+// Re-open with updated config & save
+windowObj.__agOpenAiModelsModal();
+modal = body.querySelector('.agy-ai-modal');
+let saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
+assert.ok(saveBtn, 'Save & Apply button must exist in BYOK-only mode');
+saveBtn.click();
+
+assert.strictEqual(saveCalls, 1, 'saveAiConfig must be called once');
+assert.strictEqual(reloadCalls, 0, 'BYOK-only Save & Apply inside workbench must NOT call location.reload synchronously');
+assert.ok(userStatusRefreshCalls >= 1, '__agUserStatusRefresh must be triggered via refreshCatalog fallback');
+assert.ok(orchEventCount >= 1, 'agy:hybrid-orch-changed must be dispatched for live label/orchestrator update');
+assert.strictEqual(body.querySelector('.agy-ai-modal'), null, 'Modal must dismiss smoothly after BYOK-only Save & Apply');
+assert.strictEqual(windowObj.__agFormatModelLabel('gpt-4o', 'gpt-4o'), 'GPT-4o Renamed', 'Display label cache must refresh immediately');
+assert.ok(summaryEl.textContent.includes('OpenAI Key'), 'Inline AI summary must update immediately');
+
+// Wait past waitForCoreRestart's 900ms timer to prove NO delayed reload was scheduled!
+setTimeout(() => {
+  assert.strictEqual(reloadCalls, 0, 'BYOK-only Save & Apply must trigger ZERO delayed location.reload() calls');
+
+  // 2. Direct __agUserStatusRefresh fallback when __agGoogleAccounts is absent
+  const prevGA = windowObj.__agGoogleAccounts;
+  delete windowObj.__agGoogleAccounts;
+  const refreshBeforeFallback = userStatusRefreshCalls;
+  windowObj.__agOpenAiModelsModal();
+  modal = body.querySelector('.agy-ai-modal');
+  saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
+  saveBtn.click();
+  assert.strictEqual(userStatusRefreshCalls, refreshBeforeFallback + 1, 'Direct __agUserStatusRefresh fallback must fire when __agGoogleAccounts is absent');
+  assert.strictEqual(reloadCalls, 0, 'Fallback BYOK-only Save & Apply must NOT reload');
+  windowObj.__agGoogleAccounts = prevGA;
+
+  // 3. Google Account Hybrid mode still saves without reload
+  isHybrid = true;
+  const refreshBeforeHybrid = userStatusRefreshCalls;
+  windowObj.__agOpenAiModelsModal();
+  modal = body.querySelector('.agy-ai-modal');
+  saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
+  saveBtn.click();
+  assert.strictEqual(userStatusRefreshCalls, refreshBeforeHybrid + 1, 'Google Account Hybrid mode must refresh catalog');
+  assert.strictEqual(reloadCalls, 0, 'Google Account Hybrid mode must NOT reload');
+
+  // 4. Initial Login / Onboarding gate (isHybrid=false, pendingAddAccount=true) -> DOES wait & reload cleanly into workbench
+  isHybrid = false;
+  pendingAddAccount = true;
+  windowObj.__agOpenAiModelsModal();
+  modal = body.querySelector('.agy-ai-modal');
+  saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
+  saveBtn.click();
+  assert.strictEqual(reloadCalls, 0, 'Login-gate transition waits for core restart before reloading');
+  setTimeout(() => {
+    assert.strictEqual(reloadCalls, 1, 'Login-gate Save & Apply must reload once after core restarts to enter BYOK workbench');
+    console.log('BYOK_ONLY_NO_RELOAD_WEB_OK');
+    process.exit(0);
+  }, 1150);
+}, 1150);
+`
+	cmd := exec.Command(nodeBin, "-e", script, aiBundlePath, gaBundlePath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node BYOK-only no-reload test failed: %v\noutput:\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "BYOK_ONLY_NO_RELOAD_WEB_OK") {
+		t.Fatalf("unexpected node output: %s", string(out))
+	}
+}

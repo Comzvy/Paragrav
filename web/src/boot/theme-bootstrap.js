@@ -201,15 +201,19 @@
     };
     var nativeAmb = parseAmbient(window.__AG_AMBIENT_THEME__);
     var storedAmb = null;
-    try {
-      if (window.localStorage) {
-        storedAmb = parseAmbient(window.localStorage.getItem('paragrav.ambientTheme.v1'));
-      }
-    } catch (e) {}
     if (nativeAmb && typeof nativeAmb === 'object') {
-      ambientState = (!nativeAmb.enabled && storedAmb && storedAmb.enabled) ? storedAmb : nativeAmb;
-    } else if (storedAmb && typeof storedAmb === 'object') {
-      ambientState = storedAmb;
+      // Native host state is strictly authoritative (prevents stale localStorage
+      // from resurrecting a disabled Ambient Glass theme after reload/Remote sync).
+      ambientState = nativeAmb;
+    } else {
+      try {
+        if (window.localStorage) {
+          storedAmb = parseAmbient(window.localStorage.getItem('paragrav.ambientTheme.v1'));
+        }
+      } catch (e) {}
+      if (storedAmb && typeof storedAmb === 'object') {
+        ambientState = storedAmb;
+      }
     }
     if (ambientState && ambientState.enabled) {
       var hex = parseHex(ambientState.color);

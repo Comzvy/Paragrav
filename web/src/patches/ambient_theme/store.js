@@ -40,16 +40,11 @@ function ambientReadStoredState() {
     fromStorage = null;
   }
 
-  // Prefer native host state on cold boot when present (it survives origin/port
-  // changes on Desktop & Android Remote sessions), falling back to localStorage.
+  // Native host state (`window.__AG_AMBIENT_THEME__`) is strictly authoritative
+  // whenever present (prevents stale localStorage on local or Remote origins
+  // from resurrecting Ambient Glass after it was disabled natively).
   if (fromNative && typeof fromNative === 'object') {
-    var normNative = ambientNormalizeState(fromNative);
-    // If localStorage explicitly exists on the same origin and native wasn't enabled
-    // yet (e.g. first load after an older native build), honor localStorage.
-    if (!normNative.enabled && fromStorage && typeof fromStorage === 'object' && fromStorage.enabled) {
-      return ambientNormalizeState(fromStorage);
-    }
-    return normNative;
+    return ambientNormalizeState(fromNative);
   }
   if (fromStorage && typeof fromStorage === 'object') {
     return ambientNormalizeState(fromStorage);
@@ -57,7 +52,7 @@ function ambientReadStoredState() {
   return ambientNormalizeState(null);
 }
 
-function ambientPersistState(state) {
+function ambientSyncLocalStorage(state) {
   var norm = ambientNormalizeState(state);
   try {
     if (typeof window !== 'undefined') {
@@ -67,6 +62,11 @@ function ambientPersistState(state) {
       }
     }
   } catch (_) {}
+  return norm;
+}
+
+function ambientPersistState(state) {
+  var norm = ambientSyncLocalStorage(state);
 
   try {
     if (typeof window !== 'undefined' && window.Android) {

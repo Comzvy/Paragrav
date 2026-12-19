@@ -14,7 +14,11 @@ function initAmbientTheme() {
     return global.__agAmbientTheme || null;
   }
 
+  var hadNativeSeed = Boolean(global.__AG_AMBIENT_THEME__);
   _ambientState = ambientReadStoredState();
+  if (hadNativeSeed) {
+    ambientSyncLocalStorage(_ambientState);
+  }
 
   if (doc && (doc.head || doc.documentElement)) {
     installAmbientThemeStyles(doc);
@@ -92,7 +96,9 @@ function initAmbientTheme() {
         ? (ambientParseDirective(raw) || (function () { try { return JSON.parse(raw); } catch (_) { return null; } })())
         : raw;
       if (!parsed || typeof parsed !== 'object') return ambientGetState();
-      return ambientSetState(parsed, { persist: false });
+      var next = ambientSetState(parsed, { persist: false });
+      ambientSyncLocalStorage(next);
+      return next;
     },
     mountSettingsCard: ambientMountSettingsCard,
     probe: function () {

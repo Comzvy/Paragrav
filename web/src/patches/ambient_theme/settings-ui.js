@@ -437,15 +437,22 @@ function installAmbientSettingsObserver(doc) {
     if (existing) ambientUpdateCardUi(existing, nextState);
   });
 
-  // Subscribe cleanly to Paragrav's shared DOM scheduler when available to avoid
-  // extra unthrottled MutationObservers on the chat stream.
+  // Subscribe cleanly to Paragrav's shared DOM scheduler scoped strictly to
+  // Settings mutations so chat streaming never triggers DOM scans.
+  var subscribed = false;
   try {
     if (typeof window !== 'undefined' &&
         window.__agDomScheduler &&
         typeof window.__agDomScheduler.subscribe === 'function') {
       window.__agDomScheduler.subscribe('ambient-theme-settings', function () {
         ambientMountSettingsCard(targetDoc);
+      }, {
+        contexts: ['settings'],
+        debounceMs: 40,
+        maxWaitMs: 250,
+        runOnStart: true
       });
+      subscribed = true;
     } else if (typeof MutationObserver === 'function' && targetDoc.body) {
       var obs = new MutationObserver(function () {
         scheduleAmbientSettingsMount(targetDoc);
@@ -454,5 +461,7 @@ function installAmbientSettingsObserver(doc) {
     }
   } catch (_) {}
 
-  scheduleAmbientSettingsMount(targetDoc);
+  if (!subscribed) {
+    scheduleAmbientSettingsMount(targetDoc);
+  }
 }

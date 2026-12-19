@@ -669,6 +669,8 @@ setTimeout(() => {
   assert.ok(modal, 'AI Models modal must be mounted');
   assert.ok(modal.textContent.includes('Desktop Gemini Key'), 'Loaded Desktop profile must render in modal');
   assert.ok(modal.textContent.includes('Office Windows PC'), 'Desktop target name must appear in modal subtitle');
+  assert.strictEqual(modal.querySelector('[data-testid="byok-remote-open-android-sync-btn"]'), null, 'Sync Android Keys button must be removed from Profiles tab');
+  assert.ok(!modal.textContent.includes('Sync Android Keys'), 'Modal must not mention Sync Android Keys');
 
   // Click Save & Apply button in footer
   const saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
@@ -681,18 +683,30 @@ setTimeout(() => {
     assert.ok(userStatusRefreshes >= 1, '__agUserStatusRefresh must be triggered after save');
     assert.strictEqual(storageMap.size, 0, 'localStorage must remain empty after save');
 
-    // Now verify unsupported upstream Desktop fallback UI
+    // Now verify unsupported upstream Desktop fallback UI (clean Retry, zero Android Keys sync remnants)
     mockSupported = false;
     windowObj.__agOpenAiModelsModal();
     setTimeout(() => {
       const unsup = body.querySelector('[data-testid="agy-ai-remote-unsupported"]');
       assert.ok(unsup, 'Unsupported upstream Desktop fallback panel must render');
-      const syncBtn = body.querySelector('[data-testid="agy-ai-remote-sync-android-btn"]');
-      assert.ok(syncBtn, 'Sync Android API Keys button must render for upstream Desktop');
-      syncBtn.click();
-      assert.strictEqual(openByokSettingsCalls, 1, 'Clicking Sync Android API Keys must invoke __agRemoteDesktop.openByokSettings');
-      console.log('REMOTE_AI_MODELS_MENU_OK');
-      process.exit(0);
+      assert.strictEqual(body.querySelector('[data-testid="agy-ai-remote-sync-android-btn"]'), null, 'Sync Android API Keys button must be removed');
+      const modalText = (body.querySelector('.agy-ai-modal') || body).textContent;
+      assert.ok(!modalText.includes('Sync Android API Keys'), 'Unsupported UI must not show Sync Android API Keys');
+      assert.ok(!modalText.includes('SYNC MODE'), 'Unsupported UI must not show SYNC MODE pill');
+      assert.ok(!modalText.includes('Upstream Desktop — use Android Keys sync'), 'Footer must not mention Android Keys sync');
+      const retryBtn = unsup.querySelectorAll('button').find(b => b.textContent === 'Retry');
+      assert.ok(retryBtn, 'Retry button must render for unsupported Desktop fallback');
+      const loadsBeforeRetry = loadCount;
+      mockSupported = true;
+      retryBtn.click();
+      setTimeout(() => {
+        assert.ok(loadCount > loadsBeforeRetry, 'Clicking Retry must trigger a fresh Desktop BYOK load');
+        const recovered = body.querySelector('.agy-ai-modal');
+        assert.ok(recovered && recovered.textContent.includes('Desktop Gemini Key'), 'Retry must recover cleanly into Desktop profiles when Desktop becomes available');
+        assert.strictEqual(openByokSettingsCalls, 0, 'openByokSettings must never be called');
+        console.log('REMOTE_AI_MODELS_MENU_OK');
+        process.exit(0);
+      }, 40);
     }, 40);
   }, 40);
 }, 40);
@@ -703,6 +717,265 @@ setTimeout(() => {
 		t.Fatalf("node Remote Control ai_models_menu test failed: %v\noutput:\n%s", err, string(out))
 	}
 	if !strings.Contains(string(out), "REMOTE_AI_MODELS_MENU_OK") {
+		t.Fatalf("unexpected node output: %s", string(out))
+	}
+}
+
+func TestRemoteDesktopModalRemovesAndroidByokSyncUI(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping remote_desktop modal UI test")
+	}
+	repoRoot := filepath.Join("..", "..", "..")
+	bundlePath := filepath.Join(repoRoot, "web", "generated", "patches", "remote_desktop.js")
+	if _, err := os.Stat(bundlePath); err != nil {
+		t.Skipf("generated remote_desktop.js not present (%v); run agy-build web build first", err)
+	}
+
+	script := `
+const fs = require('fs');
+const assert = require('assert');
+const bundleCode = fs.readFileSync(process.argv[1], 'utf8');
+
+// Executable bundle source (excluding CSS/JS block comments in styles.js) must not contain any removed Android-to-Desktop BYOK sync strings
+const bundleCodeNoBlockComments = bundleCode.replace(/\/\*[\s\S]*?\*\//g, '');
+for (const forbidden of [
+  'Android API Keys (BYOK)',
+  'enabled BYOK models configured on Android',
+  'Desktop Loopback (5G / Any)',
+  'Direct LAN / Tailscale',
+  'Auto-enable when connecting to Desktop',
+  'Sync Android API Keys to Desktop',
+  'openByokSettings',
+  'getByokState'
+]) {
+  assert.ok(!bundleCodeNoBlockComments.includes(forbidden), 'generated remote_desktop.js must not contain removed string: ' + forbidden);
+}
+
+class FakeEl {
+  constructor(tag) {
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.children = [];
+    this.attrs = {};
+    this.style = {};
+    this.listeners = {};
+    this.parentElement = null;
+    this.className = '';
+    this.id = '';
+    this.type = '';
+    this.value = '';
+    this.placeholder = '';
+    this.disabled = false;
+    this.checked = false;
+    this.title = '';
+    this._text = '';
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set((this.className || '').split(/\s+/).filter(Boolean));
+        cls.forEach(c => set.add(c));
+        this.className = Array.from(set).join(' ');
+      },
+      remove: (...cls) => {
+        const set = new Set((this.className || '').split(/\s+/).filter(Boolean));
+        cls.forEach(c => set.delete(c));
+        this.className = Array.from(set).join(' ');
+      },
+      contains: (c) => (this.className || '').split(/\s+/).includes(c)
+    };
+  }
+  get parentNode() { return this.parentElement; }
+  get textContent() {
+    return this._text + this.children.map(c => c.textContent).join('');
+  }
+  set textContent(v) {
+    this._text = v == null ? '' : String(v);
+    this.children = [];
+  }
+  set innerHTML(v) {
+    this._text = v == null ? '' : String(v);
+    this.children = [];
+  }
+  appendChild(ch) {
+    if (ch.parentElement) {
+      const idx = ch.parentElement.children.indexOf(ch);
+      if (idx >= 0) ch.parentElement.children.splice(idx, 1);
+    }
+    ch.parentElement = this;
+    this.children.push(ch);
+    return ch;
+  }
+  removeChild(ch) {
+    const idx = this.children.indexOf(ch);
+    if (idx >= 0) { this.children.splice(idx, 1); ch.parentElement = null; }
+    return ch;
+  }
+  remove() { if (this.parentElement) this.parentElement.removeChild(this); }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) {
+    if (!this.listeners[ev]) return;
+    this.listeners[ev] = this.listeners[ev].filter(f => f !== fn);
+  }
+  click() {
+    const fns = this.listeners.click || [];
+    for (const fn of fns) fn({ target: this, currentTarget: this, stopPropagation() {}, preventDefault() {} });
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  _matches(sel) {
+    return sel.split(',').some(part => {
+      const p = part.trim();
+      if (!p) return false;
+      if (p.startsWith('#')) return this.id === p.slice(1);
+      if (p.startsWith('.')) return (this.className || '').split(/\s+/).includes(p.slice(1));
+      if (p.startsWith('[')) {
+        const m = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(p);
+        if (!m) return false;
+        const val = this.getAttribute(m[1]);
+        return m[2] !== undefined ? val === m[2] : val !== null;
+      }
+      return this.tagName.toLowerCase() === p.toLowerCase();
+    });
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch._matches(sel)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) {
+    let cur = this;
+    while (cur) { if (cur._matches(sel)) return cur; cur = cur.parentElement; }
+    return null;
+  }
+}
+
+const head = new FakeEl('head');
+const body = new FakeEl('body');
+let openAiModelsCalls = 0;
+
+const storageMap = new Map();
+const mockStorage = {
+  getItem: (k) => storageMap.has(k) ? storageMap.get(k) : null,
+  setItem: (k, v) => { storageMap.set(k, String(v)); },
+  removeItem: (k) => { storageMap.delete(k); }
+};
+
+const windowObj = {
+  __APP_CONFIG__: { productName: 'Paragrav', isRemoteControl: true },
+  __AG_REMOTE_TARGET__: { uuid: 'desktop-uuid-1', name: 'desktop-bugkgo7-mighty-vertex' },
+  __AG_REMOTE_BRIDGE_TOKEN__: 'tok-remote-modal',
+  __agOpenAiModelsModal: () => { openAiModelsCalls++; },
+  localStorage: mockStorage,
+  AgyRemoteBridge: {
+    getWorkspaceState: () => JSON.stringify({
+      ok: true,
+      activeWorkspace: 'desktop',
+      connected: true,
+      uuid: 'desktop-uuid-1',
+      name: 'desktop-bugkgo7-mighty-vertex'
+    }),
+    getRemoteConfig: () => JSON.stringify({ openInApp: true, lastUuid: 'desktop-uuid-1', desktops: [] }),
+    fetchRemoteInstancesAsync: (tok, reqId) => {
+      setImmediate(() => {
+        if (typeof windowObj.__onAgRemoteInstancesResult === 'function') {
+          windowObj.__onAgRemoteInstancesResult(reqId, {
+            ok: true,
+            instances: [{
+              uuid: 'desktop-uuid-1',
+              name: 'desktop-bugkgo7-mighty-vertex',
+              version: 'v2.42.0-v2',
+              status: 'online'
+            }]
+          });
+        }
+      });
+    },
+    switchToLocal: () => {},
+    connectDesktop: () => true,
+    disconnectDesktop: () => {},
+    saveRemoteDesktop: () => '{"ok":true}',
+    deleteRemoteDesktop: () => '{"ok":true}'
+  },
+  location: { href: 'http://127.0.0.1:45261/', pathname: '/', search: '', hash: '' },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: () => {},
+  requestAnimationFrame: (cb) => setImmediate(cb),
+  cancelAnimationFrame: () => {},
+  navigator: { userAgent: 'Mozilla/5.0 Android' }
+};
+
+global.window = windowObj;
+global.localStorage = mockStorage;
+global.navigator = windowObj.navigator;
+global.MutationObserver = class { observe() {} disconnect() {} };
+global.document = {
+  readyState: 'complete',
+  head,
+  body,
+  documentElement: new FakeEl('html'),
+  getElementById: (id) => head.querySelector('#' + id) || body.querySelector('#' + id),
+  createElement: (tag) => new FakeEl(tag),
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+  querySelector: (sel) => body.querySelector(sel),
+  addEventListener: () => {},
+  removeEventListener: () => {}
+};
+
+eval(bundleCode);
+
+assert.ok(windowObj.__agRemoteDesktop, '__agRemoteDesktop public API must be installed');
+assert.strictEqual(windowObj.__agRemoteDesktop.openByokSettings, undefined, 'openByokSettings must be removed from public API');
+assert.strictEqual(windowObj.__agRemoteDesktop.getByokState, undefined, 'getByokState must be removed from public API');
+
+windowObj.__agRemoteDesktop.openModal();
+setTimeout(() => {
+  const modal = body.querySelector('.agy-remote-modal');
+  assert.ok(modal, 'Remote Desktop modal must render');
+  const deskCard = modal.querySelector('[data-testid="agy-remote-desktop-byok-card"]');
+  assert.ok(deskCard, 'Desktop API Keys (BYOK) card must remain present');
+  const manageBtn = modal.querySelector('[data-testid="agy-remote-desktop-byok-open-btn"]');
+  assert.ok(manageBtn, 'Manage Desktop Keys button must remain present');
+  assert.strictEqual(manageBtn.textContent, 'Manage Desktop Keys');
+
+  const fullText = modal.textContent;
+  assert.ok(fullText.includes('Desktop API Keys (BYOK)'), 'Desktop API Keys (BYOK) heading must be visible');
+  assert.ok(fullText.includes('desktop-bugkgo7-mighty-vertex'), 'Connected Desktop must be listed');
+  for (const removed of [
+    'Android API Keys (BYOK)',
+    'enabled BYOK models configured on Android',
+    'Desktop Loopback (5G / Any)',
+    'Direct LAN / Tailscale',
+    'Auto-enable when connecting to Desktop',
+    'Enable on Desktop'
+  ]) {
+    assert.ok(!fullText.includes(removed), 'Remote modal must NOT render removed Android BYOK sync UI: ' + removed);
+  }
+
+  manageBtn.click();
+  assert.strictEqual(openAiModelsCalls, 1, 'Clicking Manage Desktop Keys must open Desktop AI Models modal');
+  console.log('REMOTE_DESKTOP_MODAL_CLEAN_OK');
+  process.exit(0);
+}, 40);
+`
+	cmd := exec.Command(nodeBin, "-e", script, bundlePath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node Remote Desktop modal test failed: %v\noutput:\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "REMOTE_DESKTOP_MODAL_CLEAN_OK") {
 		t.Fatalf("unexpected node output: %s", string(out))
 	}
 }

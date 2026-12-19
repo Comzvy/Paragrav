@@ -477,10 +477,11 @@ func TestFullStackHeadlessStandaloneIntegration(t *testing.T) {
 		}
 	})
 
-	// 6b. Verify paragrav-desktop-remote.json is written to both AppDataDir and GeminiDir,
-	//     accurate, and strictly secret-free so authenticated Remote clients can discover Desktop BYOK.
+	// 6b. Verify paragrav-desktop-remote.json is written to AppDataDir/scratch, AppDataDir,
+	//     and GeminiDir, accurate, and strictly secret-free so authenticated Remote clients
+	//     can discover Desktop BYOK directly from GetStandaloneDir (v2.42.0 returns .../scratch).
 	t.Run("RemoteMetadataFilesAreSecretFreeAndAccurate", func(t *testing.T) {
-		for _, metaPath := range []string{app.Paths.RemoteMetaFile, app.Paths.RemoteMetaGeminiFile} {
+		for _, metaPath := range []string{app.Paths.RemoteMetaScratchFile, app.Paths.RemoteMetaFile, app.Paths.RemoteMetaGeminiFile} {
 			raw, err := os.ReadFile(metaPath)
 			if err != nil {
 				t.Fatalf("read %s: %v", metaPath, err)

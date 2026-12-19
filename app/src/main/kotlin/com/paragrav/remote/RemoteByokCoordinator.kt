@@ -371,9 +371,8 @@ class RemoteByokCoordinator internal constructor(
     }
 
     /**
-     * Called by [RemoteSessionHost] after a Desktop connection is established cleanly.
-     * If `autoSync == true` and enabled Android BYOK profiles exist, automatically enables
-     * the preferred Remote BYOK mode.
+     * Called when a Desktop connection is established. Android-to-Desktop BYOK auto-sync has been
+     * removed so connecting to Desktop never overrides Desktop's own BYOK configuration.
      */
     fun onDesktopConnected(uuid: String?) {
         if (destroyed || uuid == null || uuid.trim().isEmpty()) {
@@ -389,24 +388,6 @@ class RemoteByokCoordinator internal constructor(
                 status = "idle"
                 message = ""
             }
-        }
-        val runSync = Runnable {
-            if (destroyed) {
-                return@Runnable
-            }
-            notifyStateChanged(buildCurrentStateJson(true, null), false)
-            val prefs = RemoteDesktopManager.getByokPrefs(appContext)
-            if (prefs.autoSync && hasEnabledAndroidProfilesForAutoSync()) {
-                enableAsync(null, "")
-            }
-        }
-        if (isOnAndroidMainThread()) {
-            try {
-                STATE_BROADCAST_EXECUTOR.submit(runSync)
-            } catch (_: RejectedExecutionException) {
-            }
-        } else {
-            runSync.run()
         }
     }
 
@@ -1611,15 +1592,22 @@ class RemoteByokCoordinator internal constructor(
                 }
                 base = base.substring(0, base.length - 1)
             }
+            val cleanSub = subDir.trim().trim('/', '\\')
             if (windows) {
                 val normBase = base.replace('/', '\\')
-                return if (normBase.endsWith("\\")) {
-                    "$normBase$subDir\\$fileName"
+                val sepBase = if (normBase.endsWith("\\")) normBase else "$normBase\\"
+                return if (cleanSub.isEmpty()) {
+                    "$sepBase$fileName"
                 } else {
-                    "$normBase\\$subDir\\$fileName"
+                    "$sepBase${cleanSub.replace('/', '\\')}\\$fileName"
                 }
             }
-            return if (base == "/") "/$subDir/$fileName" else "$base/$subDir/$fileName"
+            val sepBase = if (base == "/") "/" else "$base/"
+            return if (cleanSub.isEmpty()) {
+                "$sepBase$fileName"
+            } else {
+                "$sepBase${cleanSub.replace('\\', '/')}/$fileName"
+            }
         }
 
         /**

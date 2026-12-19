@@ -89,7 +89,6 @@ func PatchHybridModels(content string) (string, bool) {
 		`||_agByokOnly));` +
 		`var _gGroups=[],_byokOpts=[],_localHfOpts=[];` +
 		`q.forEach(w=>{var _go=[];(w.options||[]).forEach(o=>{if(_isLocalHf(o)){_localHfOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Local models run offline on Android and are unavailable on Cloud Remote."}:o)}else if(_isByok(o)){_byokOpts.push(_agCloud?{...o,disabled:!0,tagTitle:"Local / Desktop only",tagDescription:"Custom API Key (BYOK) models run locally on Android or via Paired Remote Desktop and are unavailable on Cloud Remote."}:o)}else{_go.push(o)}});if(_go.length>0)_gGroups.push({...w,options:_go})});` +
-		`var _agCanRemoteByok=_agRemote&&!_agCloud&&typeof window.__agRemoteDesktop?.openByokSettings==="function";` +
 		"var t=_gGroups.length>0||_byokOpts.length>0||_localHfOpts.length>0,u=chrome.i18n.getMessage(\"8895648895441360863\"),v=chrome.i18n.getMessage(\"8494656798977736743\"),x=chrome.i18n.getMessage(\"5939862093425408963\");\n" +
 		`a=H.createElement(H.Fragment,null,` +
 		`H.createElement("div",{"data-testid":"model-selector-header",className:"flex items-center justify-between gap-2 text-sm px-2 pb-1 text-muted-foreground font-medium"},H.createElement("span",null,n?u:((_gGroups.length>0&&(_byokOpts.length>0||_localHfOpts.length>0))?"Google Account":v)),t&&H.createElement(Obe,{deferMenuFocus:!0})),` +
@@ -101,14 +100,14 @@ func PatchHybridModels(content string) (string, bool) {
 		`H.createElement("span",{className:"inline-flex items-center gap-1.5 min-w-0"},"Local",_agCloud&&H.createElement("span",{"data-testid":"local-hf-cloud-disabled-badge",className:"text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground"},"Local / Desktop only")),` +
 		`H.createElement("button",{type:"button","data-testid":"local-hf-manage-btn",className:"text-xs text-primary hover:underline cursor-pointer bg-transparent border-0 p-0 shrink-0",onClick:ev=>{ev.stopPropagation();window.__agOpenAiModelsModal?.(null,"local")}},"Manage")),` +
 		`H.createElement(Tbe,{key:"agy-local-hf-section",group:{groupName:"Local",options:_localHfOpts}})),` +
-		`!n&&(_byokOpts.length>0||window.__agAiModels||_agCanRemoteByok)&&H.createElement(H.Fragment,null,` +
+		`!n&&(_byokOpts.length>0||window.__agAiModels)&&H.createElement(H.Fragment,null,` +
 		`(_gGroups.length>0||_localHfOpts.length>0)&&H.createElement(oM,{className:"shrink-0 !mx-0"}),` +
 		`H.createElement("div",{"data-testid":"byok-section-header",className:"flex items-center justify-between gap-2 px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground"},` +
 		`H.createElement("span",{className:"inline-flex items-center gap-1.5 min-w-0"},"Custom API Key",_agCloud&&H.createElement("span",{"data-testid":"byok-cloud-disabled-badge",className:"text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground"},"Local / Desktop only")),` +
-		`H.createElement("button",{type:"button","data-testid":_agRemote?"byok-remote-manage-btn":"byok-local-manage-btn",className:"text-xs text-primary hover:underline cursor-pointer bg-transparent border-0 p-0 shrink-0",onClick:ev=>{ev.stopPropagation();(_agRemote?(window.__agOpenAiModelsModal||window.__agRemoteDesktop?.openByokSettings):window.__agOpenAiModelsModal)?.()}},(_agRemote&&!window.__agOpenAiModelsModal)?"Android Keys":"Manage")),` +
+		`H.createElement("button",{type:"button","data-testid":_agRemote?"byok-remote-manage-btn":"byok-local-manage-btn",className:"text-xs text-primary hover:underline cursor-pointer bg-transparent border-0 p-0 shrink-0",onClick:ev=>{ev.stopPropagation();window.__agOpenAiModelsModal?.()}},"Manage")),` +
 		`_byokOpts.length>0?H.createElement(Tbe,{key:"agy-byok-section",group:{groupName:"Custom API Key",options:_byokOpts}}):` +
 		"(_agCloud?H.createElement(\"div\",{\"data-testid\":\"byok-cloud-disabled-note\",className:\"px-2 py-1.5 text-xs text-muted-foreground opacity-75\"},\"Local / Desktop only \u2014 unavailable on Cloud Remote\"):" +
-		`(_agRemote?H.createElement(H.Fragment,null,window.__agOpenAiModelsModal&&H.createElement(kM,{"data-testid":"byok-remote-configure-row",onClick:()=>{window.__agOpenAiModelsModal?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Configure Desktop API Keys...")),_agCanRemoteByok&&H.createElement(kM,{"data-testid":"byok-remote-enable-row",onClick:()=>{window.__agRemoteDesktop?.openByokSettings?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Use Android API Keys on Desktop..."))):` +
+		`(_agRemote?(window.__agOpenAiModelsModal&&H.createElement(kM,{"data-testid":"byok-remote-configure-row",onClick:()=>{window.__agOpenAiModelsModal?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Configure Desktop API Keys..."))):` +
 		`H.createElement(kM,{onClick:()=>{window.__agOpenAiModelsModal?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Configure API Key models..."))))),`
 
 	if strings.Contains(content, cmdTarget) {

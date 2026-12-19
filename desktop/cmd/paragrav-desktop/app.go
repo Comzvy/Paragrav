@@ -165,10 +165,12 @@ type App struct {
 	byokWatchStop chan struct{}
 }
 
-// DesktopRemoteMetadata is written (strictly secret-free) into <AppDataDir> and
-// <GeminiDir> as paragrav-desktop-remote.json so authenticated Paragrav Android
-// Remote clients can detect Paragrav Desktop and locate its BYOK config & local
-// Gateway port without guessing paths or exposing any credentials.
+// DesktopRemoteMetadata is written (strictly secret-free) into
+// <AppDataDir>/scratch, <AppDataDir>, and <GeminiDir> as
+// paragrav-desktop-remote.json so authenticated Paragrav Android Remote clients
+// can detect Paragrav Desktop via LanguageServerService/GetStandaloneDir and
+// locate its BYOK config & local Gateway port without guessing paths or
+// exposing any credentials.
 type DesktopRemoteMetadata struct {
 	Format         string `json:"format"`
 	Product        string `json:"product"`
@@ -560,7 +562,9 @@ func (a *App) WriteRuntimeStatus(running bool) error {
 }
 
 // WriteRemoteMetadata atomically writes strictly secret-free remote discovery
-// metadata to <AppDataDir>/paragrav-desktop-remote.json and
+// metadata to <AppDataDir>/scratch/paragrav-desktop-remote.json (exact
+// GetStandaloneDir path on language_server v2.42.0+),
+// <AppDataDir>/paragrav-desktop-remote.json, and
 // <GeminiDir>/paragrav-desktop-remote.json.
 func (a *App) WriteRemoteMetadata() error {
 	if a.Paths == nil {
@@ -586,7 +590,7 @@ func (a *App) WriteRemoteMetadata() error {
 	}
 	data = append(data, '\n')
 	var firstErr error
-	for _, dst := range []string{a.Paths.RemoteMetaFile, a.Paths.RemoteMetaGeminiFile} {
+	for _, dst := range []string{a.Paths.RemoteMetaScratchFile, a.Paths.RemoteMetaFile, a.Paths.RemoteMetaGeminiFile} {
 		if strings.TrimSpace(dst) == "" {
 			continue
 		}

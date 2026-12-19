@@ -225,8 +225,10 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		!strings.Contains(hybPatched, `tagDescription:"Local models run offline on Android and are unavailable on Cloud Remote."`) ||
 		!strings.Contains(hybPatched, `"byok-remote-configure-row"`) ||
 		!strings.Contains(hybPatched, `"+ Configure Desktop API Keys..."`) ||
-		!strings.Contains(hybPatched, `"byok-remote-enable-row"`) ||
-		!strings.Contains(hybPatched, `window.__agOpenAiModelsModal||window.__agRemoteDesktop?.openByokSettings`) ||
+		!strings.Contains(hybPatched, `"byok-remote-manage-btn"`) ||
+		strings.Contains(hybPatched, `"byok-remote-enable-row"`) ||
+		strings.Contains(hybPatched, "+ Use Android API Keys on Desktop...") ||
+		strings.Contains(hybPatched, "openByokSettings") ||
 		strings.Contains(hybPatched, "Local HF") {
 		t.Fatalf("PatchHybridModels did not emit clean Local/Remote Desktop BYOK controls: %s", hybPatched)
 	}
@@ -316,10 +318,15 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 		!strings.Contains(patched, `{screen:"Remote",section:"system"}`) ||
 		!strings.Contains(patched, `function _AgCatalogueSettingsScreen(`) ||
 		!strings.Contains(patched, `function _AgRemoteSettingsScreen(`) ||
+		!strings.Contains(patched, `description:"Switch between Android and Desktop workspaces or pair a Desktop PC."`) ||
+		strings.Contains(patched, `or share Android API keys`) ||
+		strings.Contains(patched, `"byok-remote-enable-row"`) ||
+		strings.Contains(patched, `+ Use Android API Keys on Desktop...`) ||
+		strings.Contains(patched, `openByokSettings`) ||
 		!strings.Contains(patched, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) ||
 		strings.Contains(patched, `if(VL())return;`) ||
 		strings.Count(patched, `window.__agSettingsNavigateScreen=_fn;`) != 2 {
-		t.Fatalf("patched web/main.js missing hook-safe embedded Catalogue & Remote Settings screens")
+		t.Fatalf("patched web/main.js missing hook-safe embedded Catalogue & Remote Settings screens or still contains removed Android BYOK sync strings")
 	}
 	// Verify full pipeline idempotency on real v2.42.0 web/main.js
 	if !strings.Contains(patched, "__agRemoteControlBootPatch") ||

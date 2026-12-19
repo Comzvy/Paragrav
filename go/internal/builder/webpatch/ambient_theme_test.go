@@ -84,6 +84,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		`data-testid="pane-titlebar"`,
 		".agy-session-speaker-pill",
 		".agy-session-speaker-badge",
+		"--agy-amb-sheen-sticky",
+		"#070C20",
 	}
 	for _, bad := range forbidden {
 		// Note: "backdrop-filter: blur(" contains substring "filter: blur(" so check standalone filter: blur
@@ -96,30 +98,41 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 			continue
 		}
 		if strings.Contains(cssSection, bad) {
-			t.Fatalf("styles.js must not contain GPU-expensive pattern %q", bad)
+			t.Fatalf("styles.js must not contain forbidden pattern %q", bad)
 		}
 	}
 
-	// Verify backdrop-filter: blur(...) appears ONLY inside the desktop fine-pointer media query block
-	// and never on base/Android rules, scrolling chat items, composer, sidebars, drawers, or cards.
+	// Verify backdrop-filter blur appears ONLY inside Section 11 (Desktop fine-pointer floating popovers)
+	// and Section 11b (single-instance scroll-activated sticky headers), NEVER on unscrolled base/Android
+	// surfaces, chat bubbles, composer, drawers, cards, or multi-line code/diff rows.
 	desktopMediaAnchor := "@media (hover: hover) and (pointer: fine) and (min-width: 769px)"
 	desktopIdx := strings.Index(cssSection, desktopMediaAnchor)
 	if desktopIdx == -1 {
 		t.Fatalf("expected desktop fine-pointer media guard %q in styles.js", desktopMediaAnchor)
 	}
 	beforeDesktop := cssSection[:desktopIdx]
-	if strings.Contains(beforeDesktop, "backdrop-filter: blur(") {
-		t.Fatalf("found backdrop-filter: blur(...) outside desktop fine-pointer media query (Android/mobile must have zero FBO blur!)")
+	if strings.Contains(beforeDesktop, "backdrop-filter: blur(") || strings.Contains(beforeDesktop, "backdrop-filter: var(--agy-amb-sticky-backdrop") {
+		t.Fatalf("found backdrop-filter blur outside Section 11 / 11b (unscrolled Android/mobile must have zero FBO blur!)")
 	}
-	reducedIdx := strings.Index(cssSection[desktopIdx:], "@media (prefers-reduced-transparency: reduce)")
-	if reducedIdx == -1 {
-		t.Fatalf("expected prefers-reduced-transparency block after desktop media block")
+	stickyFrostAnchor := "11b. Scroll-Activated Frosted Obsidian Sticky Headers"
+	stickyFrostRelIdx := strings.Index(cssSection[desktopIdx:], stickyFrostAnchor)
+	if stickyFrostRelIdx == -1 {
+		t.Fatalf("expected Section 11b scroll-activated sticky frost block %q in styles.js", stickyFrostAnchor)
 	}
-	afterDesktop := cssSection[desktopIdx+reducedIdx:]
-	if strings.Contains(afterDesktop, "backdrop-filter: blur(") {
-		t.Fatalf("found backdrop-filter: blur(...) after desktop fine-pointer media query (preview card/orbs must stay zero-blur)")
+	stickyFrostIdx := desktopIdx + stickyFrostRelIdx
+	reducedRelIdx := strings.Index(cssSection[stickyFrostIdx:], "@media (prefers-reduced-transparency: reduce)")
+	if reducedRelIdx == -1 {
+		t.Fatalf("expected prefers-reduced-transparency block after Section 11b")
 	}
-	desktopBlock := cssSection[desktopIdx : desktopIdx+reducedIdx]
+	reducedIdx := stickyFrostIdx + reducedRelIdx
+	afterReduced := cssSection[reducedIdx:]
+	if strings.Contains(afterReduced, "backdrop-filter: blur(") {
+		t.Fatalf("found backdrop-filter: blur(...) after prefers-reduced-transparency block (preview card/orbs must stay zero-blur)")
+	}
+	if !strings.Contains(afterReduced, "--agy-amb-sticky-backdrop: none;") || !strings.Contains(afterReduced, "--agy-amb-sticky-scrim: var(--agy-amb-sticky, #03050C);") {
+		t.Fatalf("prefers-reduced-transparency block must disable sticky backdrop blur and force solid #03050C sticky scrim")
+	}
+	desktopBlock := cssSection[desktopIdx:stickyFrostIdx]
 	for _, mustNotBlur := range []string{
 		".agy-user-bubble",
 		".surface-composer",
@@ -130,7 +143,21 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		".agy-teammate-bubble",
 	} {
 		if strings.Contains(desktopBlock, mustNotBlur) {
-			t.Fatalf("scrolling/sliding surface %q must never receive backdrop-filter blur even on desktop", mustNotBlur)
+			t.Fatalf("scrolling/sliding surface %q must never receive desktop popover backdrop-filter blur", mustNotBlur)
+		}
+	}
+	stickyFrostBlock := cssSection[stickyFrostIdx:reducedIdx]
+	for _, mustNotBlurSticky := range []string{
+		".agy-user-bubble",
+		".surface-composer",
+		".agy-term-toolbar",
+		".agy-card",
+		".agy-teammate-bubble",
+		"code-gutter",
+		"div.bg-background.sticky.top-0.z-20.w-full",
+	} {
+		if strings.Contains(stickyFrostBlock, mustNotBlurSticky) {
+			t.Fatalf("multi-item/card surface %q must never receive scroll-activated sticky blur", mustNotBlurSticky)
 		}
 	}
 
@@ -141,12 +168,15 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"--agy-amb-canvas-bg:",
 		"--agy-amb-pane-bg:",
 		"--agy-amb-glass-sticky:",
-		"--agy-amb-sheen-sticky:",
+		"--agy-amb-sticky-scrim:",
+		"--agy-amb-sticky-backdrop:",
+		"--agy-amb-sticky-backdrop-lg:",
+		"[data-agy-scrolled=\"true\"]",
+		"[data-agy-scrolled-x=\"true\"] [data-testid=\"code-gutter\"].sticky",
 		".sticky.top-0.bg-background",
 		".sticky.top-0.bg-sidebar",
 		".sticky.top-0.bg-secondary",
 		"[data-testid=\"bottom-sticky-shelves\"]",
-		"[data-testid=\"code-gutter\"].sticky",
 		".pdf-sdk-root .comments-header-bar",
 		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
 		".agy-gem-settings-shell:not(.agy-gem-settings-drawer-open):not(.agy-gem-settings-drawer-pushing):not(.agy-gem-settings-drawer-animating):not(.agy-gem-settings-drawer-closing) [data-testid=\"settings-menu-drawer\"]",
@@ -217,26 +247,49 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		}
 	}
 
-	// Regression guard: sticky headers must NEVER be forced transparent in styles.js.
-	for _, block := range strings.Split(cssSection, "}") {
-		if !strings.Contains(block, "background-color: transparent !important") {
-			continue
-		}
-		headerPart := block
-		if brace := strings.Index(block, "{"); brace != -1 {
-			headerPart = block[:brace]
-		}
-		for _, forbiddenStickySel := range []string{
-			"div.sticky.top-0.z-20.bg-background:not(.w-full)",
-			`[role="navigation"] .sticky.top-0`,
-			`[role="navigation"] .sticky.bottom-0`,
-			`[data-testid="settings-sidebar"] .sticky.top-0`,
-			`[data-bottom-sheet-popup] .sticky.top-0`,
-			`[data-bottom-sheet-popup] .sticky.bottom-0`,
-		} {
-			if strings.Contains(headerPart, forbiddenStickySel) {
-				t.Errorf("sticky header selector %q must never be inside a transparent !important block in styles.js", forbiddenStickySel)
+	// Regression guard: scroll-aware sticky headers must stay transparent at rest (zero belang)
+	// AND have matching [data-agy-scrolled="true"] frosted obsidian backing when scrolled (zero bleed).
+	stripCssComments := func(s string) string {
+		for {
+			start := strings.Index(s, "/*")
+			if start == -1 {
+				return s
 			}
+			end := strings.Index(s[start+2:], "*/")
+			if end == -1 {
+				return s[:start]
+			}
+			s = s[:start] + s[start+2+end+2:]
+		}
+	}
+	for _, pair := range [][2]string{
+		{`div.sticky.top-0.z-20.bg-background:not(.w-full)`, `[data-agy-scrolled="true"] div.sticky.top-0.z-20.bg-background:not(.w-full)`},
+		{`[data-testid="settings-sidebar"] .sticky.top-0`, `[data-testid="settings-sidebar"] [data-agy-scrolled="true"] .sticky.top-0`},
+		{`[data-bottom-sheet-popup] .sticky.top-0`, `[data-bottom-sheet-popup] [data-agy-scrolled="true"] .sticky.top-0`},
+		{`[role="navigation"] .sticky.top-0`, `[role="navigation"] [data-agy-scrolled="true"] .sticky.top-0`},
+	} {
+		restSel, scrolledSel := pair[0], pair[1]
+		hasTransparentRest := false
+		hasScrolledScrim := false
+		for _, block := range strings.Split(cssSection, "}") {
+			brace := strings.Index(block, "{")
+			if brace == -1 {
+				continue
+			}
+			headerPart := stripCssComments(block[:brace])
+			bodyPart := block[brace+1:]
+			if strings.Contains(headerPart, restSel) && !strings.Contains(headerPart, "data-agy-scrolled") && strings.Contains(bodyPart, "background-color: transparent !important") {
+				hasTransparentRest = true
+			}
+			if strings.Contains(headerPart, scrolledSel) && strings.Contains(bodyPart, "var(--agy-amb-sticky-scrim)") {
+				hasScrolledScrim = true
+			}
+		}
+		if !hasTransparentRest {
+			t.Errorf("sticky header %q must be transparent at rest (scrollTop === 0) to prevent two-tone belang bands", restSel)
+		}
+		if !hasScrolledScrim {
+			t.Errorf("sticky header %q must activate --agy-amb-sticky-scrim when scrolled (%q) to prevent unreadable bleed-through", restSel, scrolledSel)
 		}
 	}
 }
@@ -559,20 +612,25 @@ function run(env) {
   assert.strictEqual(env.win.__agAmbientTheme.getSidecarThemePayload(stockPayload), stockPayload);
 
   // Enabling Ambient Glass pushes theme-change to connected Swarm Board sidecar iframes.
-  // Sidecar --background must remain opaque ambient-tinted obsidian (never low-alpha rgba)
-  // so Swarm sticky .header and .toolbar never let scrolling board posts bleed through.
+  // Sidecar --background must remain opaque exact #03050C obsidian (matching --agy-amb-obsidian,
+  // never lighter tinted navy or low-alpha rgba) across ALL presets & custom colors so Swarm's
+  // sticky .header/.toolbar match the surrounding tab strip with zero belang and zero bleed-through.
+  for (const hex of ['#264AD9', '#5B3CE6', '#B8254A', '#C26A18', '#FFFFFF']) {
+    const pal = env.win.__agAmbientTheme.derivePalette(hex);
+    assert.strictEqual(pal.stickyHex, '#03050C', 'stickyHex must stay deep obsidian #03050C for ' + hex);
+    assert.strictEqual(pal.stickyRgb, '3, 5, 12', 'stickyRgb must stay 3, 5, 12 for ' + hex);
+  }
   env.win.__agAmbientTheme.setState({ enabled: true, color: '#5B3CE6' });
   assert.ok(posted.length >= 1, 'sidecar iframe received theme-change on enable');
   const lastEnableMsg = posted[posted.length - 1].msg;
   assert.strictEqual(lastEnableMsg.type, 'theme-change');
   assert.strictEqual(lastEnableMsg.payload.theme, 'Ambient Glass');
-  const expectedIndigoSticky = env.win.__agAmbientTheme.derivePalette('#5B3CE6').stickyHex;
-  assert.ok(/^#[0-9A-F]{6}$/.test(expectedIndigoSticky), 'derived stickyHex is opaque 6-digit hex: ' + expectedIndigoSticky);
-  assert.strictEqual(lastEnableMsg.payload.cssVariables['--background'], expectedIndigoSticky, 'sidecar --background must be opaque ambient-tinted obsidian');
-  assert.strictEqual(lastEnableMsg.payload.cssVariables['--vscode-editor-background'], expectedIndigoSticky, 'sidecar editor background matches opaque --background');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--background'], '#03050C', 'sidecar --background must be opaque #03050C obsidian');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--vscode-editor-background'], '#03050C', 'sidecar editor background matches opaque #03050C');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--sidebar'], '#03050C', 'sidecar --sidebar matches opaque #03050C');
   assert.strictEqual(lastEnableMsg.payload.cssVariables['--content'], 'transparent');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky'), expectedIndigoSticky, '--agy-amb-sticky token set on root');
-  assert.ok(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky-rgb').length > 0, '--agy-amb-sticky-rgb token set on root');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky'), '#03050C', '--agy-amb-sticky token set to #03050C on root');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky-rgb'), '3, 5, 12', '--agy-amb-sticky-rgb token set to 3, 5, 12 on root');
 
   // Newly loaded sidecar iframe also receives Ambient Glass theme immediately on load event.
   posted.length = 0;
@@ -585,6 +643,48 @@ function run(env) {
   env.win.__agAmbientTheme.setEnabled(false);
   assert.strictEqual(posted.length, 1, 'sidecar iframe restored on disable');
   assert.notStrictEqual(posted[0].msg.payload.theme, 'Ambient Glass');
+}
+
+// 7. Scroll-aware sticky header tracking (data-agy-scrolled / data-agy-scrolled-x).
+{
+  const env = makeEnv({ hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
+  run(env);
+  const scroller = env.doc.createElement('div');
+  scroller.className = 'overflow-y-auto';
+  scroller.scrollTop = 0;
+  scroller.scrollLeft = 0;
+  env.doc.body.appendChild(scroller);
+
+  // Disabled -> scroll events do nothing.
+  scroller.scrollTop = 48;
+  env.doc.dispatchEvent({ type: 'scroll', target: scroller });
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), null, 'scroll tracker idle when Ambient Glass disabled');
+
+  // Enabling Ambient Glass immediately syncs already-scrolled containers.
+  env.win.__agAmbientTheme.setEnabled(true);
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), 'true', 'pre-scrolled container synced on enable');
+
+  // Scrolling back to top clears data-agy-scrolled so sticky header returns seamlessly transparent.
+  scroller.scrollTop = 0;
+  env.doc.dispatchEvent({ type: 'scroll', target: scroller });
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), null, 'returning to scrollTop=0 removes data-agy-scrolled');
+
+  // Scrolling down activates data-agy-scrolled; horizontal scroll activates data-agy-scrolled-x.
+  scroller.scrollTop = 24;
+  scroller.scrollLeft = 36;
+  env.doc.dispatchEvent({ type: 'scroll', target: scroller });
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), 'true', 'vertical scroll > 1px sets data-agy-scrolled');
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled-x'), 'true', 'horizontal scroll > 1px sets data-agy-scrolled-x');
+
+  // Root documentElement / body scrolls are ignored so they never darken nested unscrolled sheets.
+  env.doc.documentElement.scrollTop = 100;
+  env.doc.dispatchEvent({ type: 'scroll', target: env.doc.documentElement });
+  assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-scrolled'), null, 'html scroll ignored');
+
+  // Disabling Ambient Glass scrubs scroll state attributes cleanly.
+  env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), null, 'disable clears data-agy-scrolled');
+  assert.strictEqual(scroller.getAttribute('data-agy-scrolled-x'), null, 'disable clears data-agy-scrolled-x');
 }
 `
 
@@ -684,9 +784,10 @@ function pageHtml(mode) {
         '<div class="contents" style="--color-sidebar: var(--shell-canvas); --sidebar: var(--shell-canvas);">' +
           '<div id="desktop-sidebar-nav" role="navigation" class="h-full flex flex-col pb-2 bg-sidebar">' +
             '<div id="sidebar-top-nav" data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>' +
-            '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true">' +
+            '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true" style="overflow-y:auto;height:120px">' +
               '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
               '<div style="position: sticky; top: 0px; z-index: 10"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
+              '<div style="height:600px">Rows</div>' +
               '<div id="sidebar-bottom-shelves" data-testid="bottom-sticky-shelves" class="absolute bottom-0 left-0 right-0 bg-sidebar">Archived</div>' +
             '</div>' +
             '<div id="sidebar-footer-wrap" class="bg-sidebar"><button data-testid="settings-button">Settings</button></div>' +
@@ -712,12 +813,15 @@ function pageHtml(mode) {
           '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
         '</div>' +
         '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background">' +
-          '<div id="plugins-sticky-header" class="sticky top-0 z-20 bg-background">Plugins</div>' +
+          '<div id="plugins-scroller" class="flex-1 overflow-y-auto min-h-0" style="height:120px">' +
+            '<div id="plugins-sticky-header" class="sticky top-0 z-20 bg-background">Plugins</div>' +
+            '<div style="height:600px">Cards</div>' +
+          '</div>' +
         '</div>' +
         '<div data-testid="csv-file-viewer"><div id="csv-sticky-hdr" role="row" class="sticky top-0 z-10 bg-secondary">Col</div></div>' +
-        '<div id="code-gutter-sticky" data-testid="code-gutter" class="sticky left-0 z-20 bg-background">1</div>' +
+        '<div id="code-scroller" class="overflow-x-auto" style="width:120px"><div style="width:600px"><div id="code-gutter-sticky" data-testid="code-gutter" class="sticky left-0 z-20 bg-background">1</div></div></div>' +
         '<div class="pdf-sdk-root"><div id="pdf-comments-hdr" class="comments-header-bar" style="position:sticky;top:0;background:var(--sdk-background-viewport)">Comments</div></div>' +
-        '<div data-bottom-sheet-popup=""><div id="sheet-sticky-hdr" class="sticky top-0 z-10 bg-background">Usage</div></div>' +
+        '<div id="bottom-sheet-el" data-bottom-sheet-popup=""><div id="sheet-scroller" class="overflow-y-auto" style="height:120px"><div id="sheet-sticky-hdr" class="sticky top-0 z-10 bg-background">Usage</div><div style="height:600px">Body</div></div></div>' +
       '</div>' +
     '</div>' +
     (isDesktop ? '<div id="agy-desktop-statusbar">Status</div>' : '') +
@@ -725,7 +829,7 @@ function pageHtml(mode) {
       '<div data-testid="settings-menu-drawer" class="agy-gem-settings-drawer"></div>' +
       '<div class="agy-gem-settings-pane">' +
         '<div class="agy-gem-settings-header"></div>' +
-        '<div data-testid="settings-sidebar"><div class="sticky top-0"><div class="agy-field"><input data-testid="settings-search-input"/></div></div></div>' +
+        '<div data-testid="settings-sidebar"><div id="settings-sidebar-scroller" class="overflow-y-auto" style="height:120px"><div class="sticky top-0 bg-sidebar"><div class="agy-field"><input data-testid="settings-search-input"/></div></div><div style="height:600px">Items</div></div></div>' +
         '<div data-testid="settings-main-scroller"><div class="agy-upd-card"><span class="agy-upd-pill">Up to date</span></div></div>' +
       '</div>' +
     '</div>' +
@@ -894,12 +998,18 @@ function pageHtml(mode) {
           'hoverBarOp: cs("#hover-actions-bar").opacity,' +
           'pluginsPageBg: cs("#plugins-page-wrap").backgroundColor,' +
           'pluginsStickyBg: cs("#plugins-sticky-header").backgroundColor,' +
+          'pluginsStickyImg: cs("#plugins-sticky-header").backgroundImage,' +
           'csvStickyBg: cs("#csv-sticky-hdr").backgroundColor,' +
+          'csvStickyImg: cs("#csv-sticky-hdr").backgroundImage,' +
           'codeGutterStickyBg: cs("#code-gutter-sticky").backgroundColor,' +
           'pdfCommentsHdrBg: cs("#pdf-comments-hdr").backgroundColor,' +
           'sheetStickyBg: cs("#sheet-sticky-hdr").backgroundColor,' +
+          'sheetStickyImg: cs("#sheet-sticky-hdr").backgroundImage,' +
+          'settingsStickyBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
+          'settingsStickyImg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundImage,' +
           'pinnedSecHdrBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
           'bottomShelvesBg: cs("#sidebar-bottom-shelves").backgroundColor,' +
+          'bottomShelvesImg: cs("#sidebar-bottom-shelves").backgroundImage,' +
           'catModalBg: cs("#cat-modal").backgroundColor,' +
           'catModalImg: cs("#cat-modal").backgroundImage,' +
           'catShieldDisp: cs("#cat-modal > .agy-swipe-card-shield").display,' +
@@ -954,17 +1064,73 @@ function pageHtml(mode) {
       return 0;
     };
     assert.strictEqual(android.pluginsPageBg, 'rgba(0, 0, 0, 0)', 'Plugins/Customizations bg-background shell transparent');
-    for (const [label, val] of [
-      ['Plugins sticky header', android.pluginsStickyBg],
-      ['CSV sticky header', android.csvStickyBg],
-      ['Code gutter sticky', android.codeGutterStickyBg],
-      ['PDF comments sticky header', android.pdfCommentsHdrBg],
-      ['Bottom sheet sticky header', android.sheetStickyBg],
-      ['Pinned sidebar section header', android.pinnedSecHdrBg],
-      ['Bottom sticky shelves', android.bottomShelvesBg]
+    // At rest (scrollTop === 0), scroll-aware sticky headers stay 100% seamless/transparent (zero belang!).
+    for (const [label, bg, img] of [
+      ['Plugins sticky header (unscrolled)', android.pluginsStickyBg, android.pluginsStickyImg],
+      ['Bottom sheet sticky header (unscrolled)', android.sheetStickyBg, android.sheetStickyImg],
+      ['Settings sidebar sticky search (unscrolled)', android.settingsStickyBg, android.settingsStickyImg],
+      ['Pinned sidebar section header (unscrolled)', android.pinnedSecHdrBg, 'none']
     ]) {
-      assert.ok(parseAlpha(val) >= 0.94, label + ' must be high-opacity (never transparent bleed-through): ' + val);
+      assert.strictEqual(bg, 'rgba(0, 0, 0, 0)', label + ' must be transparent at rest (zero belang stripe): ' + bg);
+      assert.strictEqual(img, 'none', label + ' must have zero gradient sheen: ' + img);
     }
+    assert.strictEqual(android.codeGutterStickyBg, 'rgba(4, 7, 18, 0.48)', 'Unscrolled code gutter stays translucent obsidian (zero vertical stripe)');
+    for (const [label, val, img] of [
+      ['CSV sticky header', android.csvStickyBg, android.csvStickyImg],
+      ['PDF comments sticky header', android.pdfCommentsHdrBg, 'none'],
+      ['Bottom sticky shelves (idle/closed)', android.bottomShelvesBg, android.bottomShelvesImg]
+    ]) {
+      assert.strictEqual(val, 'rgba(3, 5, 12, 0.96)', label + ' must use exact #03050C obsidian base (no bright navy): ' + val);
+      assert.strictEqual(img, 'none', label + ' must have zero sheen gradient: ' + img);
+    }
+
+    // Verify scroll-activated frosted obsidian scrim activates on scroll & drops blur on sheet drag.
+    const androidScrolled = await evalJs('(() => {' +
+      'const cs = (s) => getComputedStyle(document.querySelector(s));' +
+      'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+      'for (const id of ["plugins-scroller", "sheet-scroller", "settings-sidebar-scroller", "sidebar-mid-list"]) {' +
+        'const el = document.getElementById(id);' +
+        'el.scrollTop = 64;' +
+        'el.dispatchEvent(new Event("scroll", { bubbles: false }));' +
+      '}' +
+      'const codeSc = document.getElementById("code-scroller");' +
+      'codeSc.scrollLeft = 40;' +
+      'codeSc.dispatchEvent(new Event("scroll", { bubbles: false }));' +
+      'for (const sel of ["#plugins-sticky-header", "#sheet-sticky-hdr", "[data-testid=\\"settings-sidebar\\"] .sticky.top-0", "#sidebar-pinned-sec-hdr"]) {' +
+        'document.querySelector(sel).style.setProperty("transition", "none", "important");' +
+      '}' +
+      'const out = {' +
+        'pluginsBg: cs("#plugins-sticky-header").backgroundColor,' +
+        'pluginsImg: cs("#plugins-sticky-header").backgroundImage,' +
+        'pluginsBlur: bf("#plugins-sticky-header"),' +
+        'sheetBg: cs("#sheet-sticky-hdr").backgroundColor,' +
+        'sheetBlur: bf("#sheet-sticky-hdr"),' +
+        'settingsBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
+        'settingsBlur: bf("[data-testid=\\"settings-sidebar\\"] .sticky.top-0"),' +
+        'pinnedBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
+        'pinnedBlur: bf("#sidebar-pinned-sec-hdr"),' +
+        'codeGutterXBg: cs("#code-gutter-sticky").backgroundColor,' +
+        'codeGutterXBlur: bf("#code-gutter-sticky")' +
+      '};' +
+      'document.getElementById("bottom-sheet-el").setAttribute("data-swiping", "");' +
+      'out.sheetSwipingBlur = bf("#sheet-sticky-hdr");' +
+      'out.sheetSwipingBg = cs("#sheet-sticky-hdr").backgroundColor;' +
+      'return out;' +
+    '})()');
+    for (const [label, bg, blur] of [
+      ['Plugins sticky header (scrolled)', androidScrolled.pluginsBg, androidScrolled.pluginsBlur],
+      ['Bottom sheet sticky header (scrolled)', androidScrolled.sheetBg, androidScrolled.sheetBlur],
+      ['Settings sidebar sticky search (scrolled)', androidScrolled.settingsBg, androidScrolled.settingsBlur],
+      ['Pinned sidebar section header (scrolled)', androidScrolled.pinnedBg, androidScrolled.pinnedBlur]
+    ]) {
+      assert.strictEqual(bg, 'rgba(3, 5, 12, 0.84)', label + ' activates neutral #03050C obsidian scrim: ' + bg);
+      assert.ok(blur.includes('blur('), label + ' activates frosted obsidian blur to carry ambient glow smoothly: ' + blur);
+    }
+    assert.strictEqual(androidScrolled.pluginsImg, 'none', 'Scrolled Plugins header has zero sheen gradient');
+    assert.strictEqual(androidScrolled.codeGutterXBg, 'rgba(3, 5, 12, 0.96)', 'Horizontally scrolled code gutter switches to opaque #03050C');
+    assert.strictEqual(androidScrolled.codeGutterXBlur, 'none', 'Code gutter stays strictly zero-blur even when horizontally scrolled');
+    assert.strictEqual(androidScrolled.sheetSwipingBlur, 'none', 'Swiping bottom sheet drops sticky blur immediately for 120fps drag');
+    assert.strictEqual(androidScrolled.sheetSwipingBg, 'rgba(3, 5, 12, 0.96)', 'Swiping bottom sheet falls back to solid obsidian scrim');
     // Request 2: All 4 modals match Settings Ambient Glass 1:1 even after lazy <style> + swipe-card-shield injection!
     for (const [label, bg, img] of [
       ['Catalogue modal', android.catModalBg, android.catModalImg],
@@ -1018,6 +1184,7 @@ function pageHtml(mode) {
           'leafPopoverBlur: bf("#leaf-popover"),' +
           'settingsSidebarBg: cs("[data-testid=\\"settings-sidebar\\"]").backgroundColor,' +
           'settingsStickyBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
+          'settingsStickyImg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundImage,' +
           'desktopNavBg: cs("#desktop-sidebar-nav").backgroundColor,' +
           'desktopNavBorderR: cs("#desktop-sidebar-nav").borderRightWidth,' +
           'desktopMidListBg: cs("#sidebar-mid-list").backgroundColor,' +
@@ -1034,6 +1201,14 @@ function pageHtml(mode) {
           'restingBorder,' +
           'focusedBorder' +
         '};' +
+        'const setSc = document.getElementById("settings-sidebar-scroller");' +
+        'const setSt = document.querySelector("[data-testid=\\"settings-sidebar\\"] .sticky.top-0");' +
+        'setSt.style.setProperty("transition", "none", "important");' +
+        'setSc.scrollTop = 64;' +
+        'setSc.dispatchEvent(new Event("scroll", { bubbles: false }));' +
+        'res.settingsStickyScrolledBg = cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor;' +
+        'res.settingsStickyScrolledImg = cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundImage;' +
+        'res.settingsStickyScrolledBlur = bf("[data-testid=\\"settings-sidebar\\"] .sticky.top-0");' +
         'window.__agAmbientTheme.setEnabled(false);' +
         'res.disabledPickerBg = cs("#picker-overlay").backgroundColor;' +
         'return res;' +
@@ -1052,7 +1227,11 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.11)', 'Desktop separator uses translucent hairline, not #2E323A');
     assert.ok(desktop.leafPopoverBlur.includes('blur(12px)'), 'Desktop standalone [data-popover-popup] gets 12px blur: ' + desktop.leafPopoverBlur);
     assert.strictEqual(desktop.settingsSidebarBg, 'rgba(5, 8, 18, 0.46)', 'Desktop settings-sidebar is translucent glass, not opaque #080A11');
-    assert.ok(parseAlpha(desktop.settingsStickyBg) >= 0.94, 'Desktop settings-sidebar .sticky.top-0 must be high-opacity over scrolled nav items: ' + desktop.settingsStickyBg);
+    assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is seamless transparent at rest (zero belang)');
+    assert.strictEqual(desktop.settingsStickyImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient at rest');
+    assert.strictEqual(desktop.settingsStickyScrolledBg, 'rgba(3, 5, 12, 0.84)', 'Desktop settings-sidebar .sticky.top-0 activates #03050C obsidian scrim when scrolled');
+    assert.strictEqual(desktop.settingsStickyScrolledImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient when scrolled');
+    assert.ok(desktop.settingsStickyScrolledBlur.includes('blur(14px)'), 'Desktop settings-sidebar .sticky.top-0 frosts scrolled nav rows smoothly: ' + desktop.settingsStickyScrolledBlur);
     assert.ok(desktop.desktopNavBg.startsWith('rgba(7, 10, 22,'), 'Desktop sidebar [role=navigation] renders unified full-height glass rail: ' + desktop.desktopNavBg);
     assert.strictEqual(desktop.desktopNavBorderR, '1px', 'Desktop sidebar [role=navigation] owns continuous full-height 1px right border');
     assert.strictEqual(desktop.desktopMidListBg, 'rgba(0, 0, 0, 0)', 'Inner conversation-list-sidebar is transparent (zero 4-band belang)');

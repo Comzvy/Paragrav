@@ -201,10 +201,11 @@ function ambientDerivePalette(hex) {
   var deepRgb = ambientMixRgb(obsidian, baseRgb, 0.20);
   var deepHex = ambientRgbToHex(deepRgb.r, deepRgb.g, deepRgb.b);
 
-  // Deep ambient-tinted obsidian base for opaque/high-opacity sticky headers
-  // and sidecar canvases so scrolling content never bleeds through pinned bars.
-  var stickyRgb = ambientMixRgb({ r: 4, g: 7, b: 16 }, baseRgb, 0.08);
-  var stickyHex = ambientRgbToHex(stickyRgb.r, stickyRgb.g, stickyRgb.b);
+  // Exact Ambient Glass deep obsidian anchor (#03050C) for sticky headers and
+  // sidecar canvases so they blend seamlessly with --agy-amb-obsidian /
+  // --agy-amb-canvas-bg across every preset & custom color without lighter "belang" bands.
+  var stickyRgb = { r: 3, g: 5, b: 12 };
+  var stickyHex = '#03050C';
 
   // Mid-tone glowing bloom color for secondary radial gradient stops.
   var bloomRgb = ambientMixRgb(baseRgb, { r: 12, g: 18, b: 40 }, 0.28);
@@ -391,12 +392,13 @@ function ambientBuildSidecarCssVariables(state) {
   if (!s.enabled) return null;
   var pal = ambientDerivePalette(s.color);
   var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
-  // Sidecars (e.g. Swarm Board) reuse `--background` directly on sticky headers,
-  // sticky toolbars, clamped fades, and SVG halos, so it must stay opaque
-  // ambient-tinted obsidian rather than low-alpha rgba().
+  // Sidecars (e.g. Swarm Board) reuse `--background` directly on html/body,
+  // sticky `.header`, sticky `.toolbar`, clamped fades, and SVG halos. Keep it
+  // opaque `#03050C` matching Paragrav's `--agy-amb-obsidian` so the iframe blends
+  // seamlessly with the surrounding tab strip while blocking scrolled bleed-through.
   var bg = pal.stickyHex;
   var card = 'rgba(' + pal.deepRgb + ', ' + glass.fastCardAlpha + ')';
-  var sidebar = 'rgba(' + pal.stickyRgb + ', 0.96)';
+  var sidebar = pal.stickyHex;
   var border = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
   var secondary = 'rgba(' + pal.pillRgb + ', 0.22)';
   var mutedFg = 'rgba(206, 215, 240, 0.68)';

@@ -13,6 +13,7 @@ var _ambientUpstreamPolarity = null;
 var _ambientPrevPolarity = null;
 var _ambientObserver = null;
 var _ambientSidecarLoadBound = false;
+var _ambientScrollTrackerBound = false;
 var _ambientRemoteTimer = null;
 var _ambientRemoteInFlight = false;
 var _ambientRemotePending = null;
@@ -466,6 +467,82 @@ function installAmbientSidecarBridge(doc) {
   } catch (_) {}
 }
 
+function ambientSyncElementScrolled(el) {
+  if (!el || (typeof el.nodeType === 'number' && el.nodeType !== 1) || typeof el.getAttribute !== 'function') return;
+  var tag = el.tagName;
+  if (tag === 'HTML' || tag === 'BODY') return;
+  var top = Number(el.scrollTop) || 0;
+  var isScrolled = top > 1;
+  var wasScrolled = el.getAttribute('data-agy-scrolled') === 'true';
+  if (isScrolled !== wasScrolled) {
+    try {
+      if (isScrolled) {
+        el.setAttribute('data-agy-scrolled', 'true');
+      } else {
+        el.removeAttribute('data-agy-scrolled');
+      }
+    } catch (_) {}
+  }
+  var left = Number(el.scrollLeft) || 0;
+  var isScrolledX = left > 1;
+  var wasScrolledX = el.getAttribute('data-agy-scrolled-x') === 'true';
+  if (isScrolledX !== wasScrolledX) {
+    try {
+      if (isScrolledX) {
+        el.setAttribute('data-agy-scrolled-x', 'true');
+      } else {
+        el.removeAttribute('data-agy-scrolled-x');
+      }
+    } catch (_) {}
+  }
+}
+
+function ambientSyncScrolledContainers(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  try {
+    var nodes = doc.querySelectorAll(
+      '[data-agy-scrolled="true"], [data-agy-scrolled-x="true"], ' +
+      '[data-sidebar-scroll-container="true"], ' +
+      '[data-testid="settings-sidebar"] > div, ' +
+      '[data-bottom-sheet-popup] .overflow-y-auto, ' +
+      '.aux-drawer-popup .overflow-y-auto, .overflow-y-auto, .overflow-auto, .overflow-x-auto'
+    );
+    for (var i = 0; i < nodes.length; i++) {
+      ambientSyncElementScrolled(nodes[i]);
+    }
+  } catch (_) {}
+}
+
+function ambientClearScrolledContainers(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  try {
+    var nodes = doc.querySelectorAll('[data-agy-scrolled], [data-agy-scrolled-x]');
+    for (var i = 0; i < nodes.length; i++) {
+      try {
+        nodes[i].removeAttribute('data-agy-scrolled');
+        nodes[i].removeAttribute('data-agy-scrolled-x');
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function installAmbientScrollTracker(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || _ambientScrollTrackerBound || typeof targetDoc.addEventListener !== 'function') return;
+  _ambientScrollTrackerBound = true;
+  var onScroll = function (ev) {
+    if (!_ambientState.enabled || !ev || !ev.target) return;
+    ambientSyncElementScrolled(ev.target);
+  };
+  try {
+    targetDoc.addEventListener('scroll', onScroll, { capture: true, passive: true });
+  } catch (_) {
+    try {
+      targetDoc.addEventListener('scroll', onScroll, true);
+    } catch (_e) {}
+  }
+}
+
 function ambientApplyToDom(doc, state, wasEnabled) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return;
@@ -514,6 +591,7 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         body.classList.remove('light', 'theme-light');
       }
       ensureAmbientBackdropLayer(targetDoc, true);
+      ambientSyncScrolledContainers(targetDoc);
     } else {
       var hadAmbientAttr = root.getAttribute('data-agy-ambient') === 'true';
       shouldRestoreSidecars = Boolean(wasEnabled || hadAmbientAttr);
@@ -530,6 +608,7 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         body.removeAttribute('data-agy-ambient-fast');
       }
       ensureAmbientBackdropLayer(targetDoc, false);
+      ambientClearScrolledContainers(targetDoc);
 
       if (wasEnabled || hadAmbientAttr) {
         var restorePolarity = ambientResolveFallbackPolarity();

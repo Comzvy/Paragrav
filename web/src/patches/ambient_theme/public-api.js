@@ -22,6 +22,7 @@ function initAmbientTheme() {
 
   if (doc && (doc.head || doc.documentElement)) {
     installAmbientThemeStyles(doc);
+    installAmbientScrollTracker(doc);
     if (_ambientState.enabled) {
       ambientApplyToDom(doc, _ambientState);
     }
@@ -32,6 +33,7 @@ function initAmbientTheme() {
     ambientApplyToDom(doc, _ambientState);
     installAmbientDomGuard(doc);
     installAmbientSidecarBridge(doc);
+    installAmbientScrollTracker(doc);
     installAmbientSettingsObserver(doc);
   }
 

@@ -230,7 +230,12 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		"backdrop-filter: blur(12px)",
 		"data-agy-plugin-icon-fix",
 		`html[data-agy-ambient="true"][data-agy-desktop-platform="windows"]`,
-		`blur(var(--agy-amb-popover-blur, 12px))`,
+		`var(--agy-amb-popover-backdrop, blur(24px) saturate(140%))`,
+		`var(--agy-amb-overlay-backdrop, blur(24px) saturate(140%))`,
+		`.animate-overview-panel:not(.bg-transparent):not([data-cards-overlay="true"])`,
+		`[data-testid="overview-panel-overview-card"]`,
+		`[data-testid="overview-panel"][data-layout="cards"] .bg-card`,
+		`.agy-overlay.overflow-y-auto`,
 		`html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass`,
 		`[data-popover-popup]:not(.agy-overlay):not(.surface-glass)`,
 	} {
@@ -246,6 +251,7 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		`.agy-overlay:has([data-testid="model-quota-panel"]) {`,
 		`blur(var(--agy-amb-popover-blur, 24px))`,
 		`blur(var(--agy-amb-blur, 20px))`,
+		`var(--agy-amb-canvas-bg)`,
 	} {
 		if strings.Contains(css, forbidden) {
 			t.Errorf("desktop-ergonomics.css must NEVER contain forbidden selector %q", forbidden)

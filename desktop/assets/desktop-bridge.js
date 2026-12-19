@@ -173,7 +173,7 @@
     desktopShowNotification: { kind: 'bool', fallback: false }
   };
 
-  // Canonical allowlist of 17 native->JS callbacks expected by web/src/** + Windows desktop chrome.
+  // Canonical allowlist of 18 native->JS callbacks expected by web/src/** + Windows desktop chrome.
   var ALLOWED_CALLBACKS = {
     __onDirectoryPicked: true,
     __agOnSystemThemeChanged: true,
@@ -191,7 +191,8 @@
     __onAgNotificationClick: true,
     __onAgNotificationPermissionResult: true,
     __onAgWindowStateChanged: true,
-    __agDesktopShortcut: true
+    __agDesktopShortcut: true,
+    __onAgAmbientThemeChanged: true
   };
 
   function resolveFallback(spec, isUnauth) {
@@ -441,6 +442,14 @@
     }
     if (cbName === '__onAgWindowStateChanged' && args.length > 0 && args[0] && typeof args[0] === 'object') {
       global.__AG_LAST_WINDOW_STATE__ = args[0];
+    }
+    if (cbName === '__onAgAmbientThemeChanged' && args.length > 0 && args[0] && typeof args[0] === 'object') {
+      global.__AG_AMBIENT_THEME__ = args[0];
+      try {
+        if (global.__agAmbientTheme && typeof global.__agAmbientTheme.applyHostUpdate === 'function') {
+          global.__agAmbientTheme.applyHostUpdate(args[0]);
+        }
+      } catch (_) {}
     }
 
     var fn = global[cbName];

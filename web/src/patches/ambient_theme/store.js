@@ -13,6 +13,122 @@ var _ambientUpstreamPolarity = null;
 var _ambientPrevPolarity = null;
 var _ambientObserver = null;
 var _ambientSidecarLoadBound = false;
+var _ambientRemoteTimer = null;
+var _ambientRemoteInFlight = false;
+var _ambientRemotePending = null;
+var _ambientRemoteReqSeq = 0;
+var _ambientRemotePendingReqIds = {};
+var _ambientRemoteHookInstalled = false;
+
+function ambientIsRemoteControlHost() {
+  try {
+    return Boolean(
+      typeof window !== 'undefined' &&
+      window.__APP_CONFIG__ &&
+      window.__APP_CONFIG__.isRemoteControl &&
+      window.AgyRemoteBridge &&
+      typeof window.AgyRemoteBridge.invokeRemoteDesktopLocalAiAsync === 'function'
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function ambientGetRemoteBridgeToken() {
+  try {
+    if (typeof window !== 'undefined' && window.__AG_REMOTE_BRIDGE_TOKEN__ !== undefined && window.__AG_REMOTE_BRIDGE_TOKEN__ !== null) {
+      return String(window.__AG_REMOTE_BRIDGE_TOKEN__);
+    }
+  } catch (_) {}
+  return '';
+}
+
+function ambientInstallRemoteResultHook() {
+  if (_ambientRemoteHookInstalled || typeof window === 'undefined') return;
+  _ambientRemoteHookInstalled = true;
+  var prev = window.__onAgRemoteDesktopLocalAiResult;
+  window.__onAgRemoteDesktopLocalAiResult = function (reqId, res) {
+    var key = String(reqId || '');
+    if (_ambientRemotePendingReqIds[key]) {
+      var entry = _ambientRemotePendingReqIds[key];
+      delete _ambientRemotePendingReqIds[key];
+      if (entry && entry.timer) {
+        try { clearTimeout(entry.timer); } catch (_) {}
+      }
+      _ambientRemoteInFlight = false;
+      if (_ambientRemotePending) {
+        var nextState = _ambientRemotePending;
+        _ambientRemotePending = null;
+        ambientSendRemoteDesktopSave(nextState);
+      }
+    }
+    if (typeof prev === 'function' && prev !== window.__onAgRemoteDesktopLocalAiResult) {
+      try { prev.apply(this, arguments); } catch (_) {}
+    }
+  };
+}
+
+function ambientSendRemoteDesktopSave(normState) {
+  if (!ambientIsRemoteControlHost()) return;
+  ambientInstallRemoteResultHook();
+  if (_ambientRemoteInFlight) {
+    _ambientRemotePending = ambientNormalizeState(normState);
+    return;
+  }
+  _ambientRemoteInFlight = true;
+  var reqId = 'amb_' + (++_ambientRemoteReqSeq) + '_' + Date.now();
+  var safetyTimer = setTimeout(function () {
+    if (_ambientRemotePendingReqIds[reqId]) {
+      delete _ambientRemotePendingReqIds[reqId];
+      _ambientRemoteInFlight = false;
+      if (_ambientRemotePending) {
+        var queued = _ambientRemotePending;
+        _ambientRemotePending = null;
+        ambientSendRemoteDesktopSave(queued);
+      }
+    }
+  }, 15000);
+  _ambientRemotePendingReqIds[reqId] = { timer: safetyTimer };
+  try {
+    var payload = JSON.stringify({
+      action: 'setAmbientTheme',
+      params: {
+        enabled: Boolean(normState.enabled),
+        color: String(normState.color || AMBIENT_DEFAULT_STATE.color),
+        glass: String(normState.glass || AMBIENT_DEFAULT_STATE.glass),
+        glow: String(normState.glow || AMBIENT_DEFAULT_STATE.glow)
+      }
+    });
+    window.AgyRemoteBridge.invokeRemoteDesktopLocalAiAsync(
+      ambientGetRemoteBridgeToken(),
+      reqId,
+      payload
+    );
+  } catch (_) {
+    delete _ambientRemotePendingReqIds[reqId];
+    try { clearTimeout(safetyTimer); } catch (_t) {}
+    _ambientRemoteInFlight = false;
+  }
+}
+
+function ambientHasQueuedRemoteSave() {
+  return Boolean(_ambientRemotePending || _ambientRemoteTimer);
+}
+
+function ambientPersistToRemoteDesktop(normState, immediate) {
+  if (_ambientRemoteTimer) {
+    try { clearTimeout(_ambientRemoteTimer); } catch (_) {}
+    _ambientRemoteTimer = null;
+  }
+  if (immediate) {
+    ambientSendRemoteDesktopSave(normState);
+    return;
+  }
+  _ambientRemoteTimer = setTimeout(function () {
+    _ambientRemoteTimer = null;
+    ambientSendRemoteDesktopSave(_ambientState);
+  }, 180);
+}
 
 function ambientReadStoredState() {
   var fromNative = null;
@@ -66,8 +182,16 @@ function ambientSyncLocalStorage(state) {
   return norm;
 }
 
-function ambientPersistState(state) {
+function ambientPersistState(state, persistOpts) {
   var norm = ambientSyncLocalStorage(state);
+
+  // When controlling Paragrav Desktop via Android Remote, persist directly to
+  // Desktop's desktop-prefs.json (never to Android's local workspace prefs).
+  if (ambientIsRemoteControlHost()) {
+    var immediate = !persistOpts || persistOpts.immediate !== false;
+    ambientPersistToRemoteDesktop(norm, immediate);
+    return;
+  }
 
   try {
     if (typeof window !== 'undefined' && window.Android) {
@@ -471,14 +595,16 @@ function ambientSetState(patch, opts) {
     glow: patch && Object.prototype.hasOwnProperty.call(patch, 'glow') ? patch.glow : prev.glow
   });
 
-  var changed = merged.enabled !== prev.enabled ||
-    merged.color !== prev.color ||
-    merged.glass !== prev.glass ||
-    merged.glow !== prev.glow;
+  var enabledChanged = merged.enabled !== prev.enabled;
+  var colorChanged = merged.color !== prev.color;
+  var glassChanged = merged.glass !== prev.glass;
+  var glowChanged = merged.glow !== prev.glow;
+  var changed = enabledChanged || colorChanged || glassChanged || glowChanged;
+  var colorOnlyDrag = colorChanged && !enabledChanged && !glassChanged && !glowChanged && !(opts && opts.immediate === true);
 
   _ambientState = merged;
   if (!opts || opts.persist !== false) {
-    ambientPersistState(merged);
+    ambientPersistState(merged, { immediate: !colorOnlyDrag });
   }
   ambientApplyToDom(typeof document !== 'undefined' ? document : null, merged, prev.enabled);
 

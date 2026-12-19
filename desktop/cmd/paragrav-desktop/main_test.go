@@ -504,6 +504,55 @@ func TestFullStackHeadlessStandaloneIntegration(t *testing.T) {
 			if meta.Format != "paragrav-desktop-remote-v1" || meta.BYOKConfigPath != app.Paths.BYOKConfigFile || meta.GatewayPort != app.Ports.GatewayPort {
 				t.Fatalf("unexpected DesktopRemoteMetadata in %s: %+v", metaPath, meta)
 			}
+			if !meta.LocalAICapable || meta.LocalAIStatePath != app.Paths.RemoteLocalAIStateFile ||
+				meta.LocalAICmdPath != app.Paths.RemoteLocalAICmdFile || meta.LocalAIResPath != app.Paths.RemoteLocalAIResFile {
+				t.Fatalf("missing Local AI IPC paths in %s: %+v", metaPath, meta)
+			}
+			if meta.AmbientTheme.Color == "" || meta.AmbientTheme.Glass == "" || meta.AmbientTheme.Glow == "" {
+				t.Fatalf("missing normalized AmbientTheme in %s: %+v", metaPath, meta.AmbientTheme)
+			}
+		}
+
+		// Verify live Remote Local AI state snapshot exists and is strictly secret-free.
+		stateRaw, err := os.ReadFile(app.Paths.RemoteLocalAIStateFile)
+		if err != nil {
+			t.Fatalf("read %s: %v", app.Paths.RemoteLocalAIStateFile, err)
+		}
+		stateStr := string(stateRaw)
+		for name, secret := range map[string]string{
+			"BridgeToken":   app.Tokens.BridgeToken,
+			"GatewayToken":  app.Tokens.GatewayToken,
+			"CSRFToken":     app.Tokens.CSRFToken,
+			"HubAuthSecret": app.Tokens.HubAuthSecret,
+		} {
+			if secret != "" && strings.Contains(stateStr, secret) {
+				t.Fatalf("SECURITY VIOLATION: %s contains %s!", app.Paths.RemoteLocalAIStateFile, name)
+			}
+		}
+
+		// Send setAmbientTheme via scratch cmd file -> persists to prefs & refreshes remote metadata.
+		cmdPayload := []byte(`{"format":"paragrav-desktop-localai-cmd-v1","requestId":"main-test-amb-1","action":"setAmbientTheme","params":{"enabled":true,"color":"#8B5CF6","glass":"crystal","glow":"vivid"}}`)
+		if err := os.WriteFile(app.Paths.RemoteLocalAICmdFile, cmdPayload, 0o600); err != nil {
+			t.Fatalf("write remote cmd: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		gotRes := false
+		for time.Now().Before(deadline) {
+			if raw, rErr := os.ReadFile(app.Paths.RemoteLocalAIResFile); rErr == nil && strings.Contains(string(raw), `"main-test-amb-1"`) && strings.Contains(string(raw), `"#8B5CF6"`) {
+				gotRes = true
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		if !gotRes {
+			t.Fatalf("timed out waiting for App RemoteLocalAI response to setAmbientTheme")
+		}
+		if gotAmb := app.Prefs.Get().AmbientTheme; !gotAmb.Enabled || gotAmb.Color != "#8B5CF6" {
+			t.Fatalf("App prefs did not persist remote setAmbientTheme: %+v", gotAmb)
+		}
+		metaAfterRaw, _ := os.ReadFile(app.Paths.RemoteMetaScratchFile)
+		if !strings.Contains(string(metaAfterRaw), `"#8B5CF6"`) {
+			t.Fatalf("paragrav-desktop-remote.json was not refreshed after setAmbientTheme: %s", string(metaAfterRaw))
 		}
 	})
 

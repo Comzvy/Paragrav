@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.oauth.OAuthManager
+import com.paragrav.theme.AmbientThemeConfig
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeManager
@@ -59,6 +60,7 @@ class RemoteSessionHost(
     private val relayClient: RemoteRelayClient
     private val relayServer: RemoteRelayServer
     private val desktopAiConfigClient: RemoteDesktopAiConfigClient
+    private val desktopLocalAiClient: RemoteDesktopLocalAiClient
     private val remoteBridgeToken: String
     private val workspaceBridge: RemoteWorkspaceBridge
     private val bgExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
@@ -88,6 +90,9 @@ class RemoteSessionHost(
 
     @Volatile
     private var destroyed: Boolean = false
+
+    @Volatile
+    private var desktopAmbientTheme: AmbientThemeConfig? = null
 
     private val connectGeneration = AtomicLong(0L)
 
@@ -123,6 +128,37 @@ class RemoteSessionHost(
 
                 override fun onDesktopAiProfileTestResult(requestId: String, resultJson: String) {
                     dispatchRemoteDesktopAiProfileTestResult(requestId, resultJson)
+                }
+
+                override fun onDesktopAmbientThemeDiscovered(ambientThemeJson: String) {
+                    applyAuthoritativeDesktopAmbientTheme(ambientThemeJson)
+                }
+            },
+        )
+        this.desktopLocalAiClient = RemoteDesktopLocalAiClient(
+            this.relayClient,
+            this.desktopAiConfigClient,
+            object : RemoteDesktopLocalAiClient.Callback {
+                override fun getConnectedDesktopUuid(): String = connectedUuid
+
+                override fun onDesktopLocalAiStateChanged(stateJson: String) {
+                    dispatchRemoteDesktopLocalAiStateChanged(stateJson)
+                }
+
+                override fun onDesktopLocalAiResult(requestId: String, resultJson: String) {
+                    dispatchRemoteDesktopLocalAiResult(requestId, resultJson)
+                }
+
+                override fun onDesktopAmbientThemeSynced(ambientThemeJson: String) {
+                    applyAuthoritativeDesktopAmbientTheme(ambientThemeJson)
+                }
+
+                override fun onDesktopLocalAiByokSynced() {
+                    val curUuid = connectedUuid
+                    if (curUuid.isNotEmpty()) {
+                        desktopAiConfigClient.preloadForDesktop(curUuid)
+                    }
+                    triggerRemoteUserStatusRefresh()
                 }
             },
         )
@@ -234,6 +270,7 @@ class RemoteSessionHost(
                 showDesktopWebView()
                 broadcastWorkspaceState()
                 desktopAiConfigClient.preloadForDesktop(uuid)
+                desktopLocalAiClient.preloadForDesktop(uuid)
                 broadcastConnectResult(true, uuid, connectedName, false, false, "")
             }
             return
@@ -279,6 +316,9 @@ class RemoteSessionHost(
                     val switchingDifferentPc = prevUuid.isNotEmpty() && prevUuid != uuid
                     if (switchingDifferentPc) {
                         desktopAiConfigClient.clearSession()
+                        desktopLocalAiClient.clearSession()
+                        desktopAmbientTheme = null
+                        relayServer.clearDesktopAmbientTheme()
                     }
                     if (destroyed || connectGeneration.get() != gen) {
                         return@submit
@@ -331,6 +371,7 @@ class RemoteSessionHost(
                         broadcastWorkspaceState()
                         broadcastConnectResult(true, uuid, displayName, false, false, "")
                         desktopAiConfigClient.preloadForDesktop(uuid)
+                        desktopLocalAiClient.preloadForDesktop(uuid)
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed to start native Remote Desktop session", t)
@@ -400,6 +441,9 @@ class RemoteSessionHost(
     fun disconnectDesktop() {
         connectGeneration.incrementAndGet()
         desktopAiConfigClient.clearSession()
+        desktopLocalAiClient.clearSession()
+        desktopAmbientTheme = null
+        relayServer.clearDesktopAmbientTheme()
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
@@ -486,20 +530,20 @@ class RemoteSessionHost(
 
     fun applyTheme(theme: ThemeManager?) {
         if (theme == null) return
-        val ambientCfg = AmbientThemePrefs.load(activity)
-        val ambientJson = ambientCfg.toJson()
+        val effectiveAmbient = desktopAmbientTheme ?: AmbientThemePrefs.load(activity)
+        val ambientJson = effectiveAmbient.toJson()
         relayServer.updateTheme(theme)
         remoteContainer?.setBackgroundColor(
-            if (ambientCfg.enabled) AmbientThemePrefs.COLOR_OBSIDIAN else theme.getBackgroundColor(),
+            if (effectiveAmbient.enabled) AmbientThemePrefs.COLOR_OBSIDIAN else theme.getBackgroundColor(),
         )
         val wv = remoteWebView
         if (wv != null) {
-            if (ambientCfg.enabled) {
+            if (effectiveAmbient.enabled) {
                 WebViewPainter.apply(wv, AmbientThemePrefs.COLOR_OBSIDIAN)
             } else {
                 theme.applyToWebView(wv)
             }
-            val resolved = if (ambientCfg.enabled) "dark" else theme.getTheme()
+            val resolved = if (effectiveAmbient.enabled) "dark" else theme.getTheme()
             val system = theme.getSystemTheme()
             try {
                 wv.evaluateJavascript(
@@ -515,9 +559,52 @@ class RemoteSessionHost(
         }
     }
 
+    private fun applyAuthoritativeDesktopAmbientTheme(rawJson: String?) {
+        if (destroyed || rawJson.isNullOrBlank()) return
+        val cfg = try {
+            val obj = JSONObject(rawJson.trim())
+            AmbientThemePrefs.normalize(
+                AmbientThemeConfig(
+                    enabled = obj.optBoolean("enabled", false),
+                    color = obj.optString("color", AmbientThemePrefs.DEFAULT_COLOR),
+                    glass = obj.optString("glass", AmbientThemePrefs.GLASS_BALANCED),
+                    glow = obj.optString("glow", AmbientThemePrefs.GLOW_RICH),
+                ),
+            )
+        } catch (_: Throwable) {
+            return
+        }
+        val normJson = cfg.toJson()
+        desktopAmbientTheme = cfg
+        relayServer.setDesktopAmbientThemeJson(normJson)
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            remoteContainer?.setBackgroundColor(
+                if (cfg.enabled) AmbientThemePrefs.COLOR_OBSIDIAN
+                else (themeManager?.getBackgroundColor() ?: AmbientThemePrefs.COLOR_OBSIDIAN),
+            )
+            val wv = remoteWebView ?: return@runOnUiThread
+            if (cfg.enabled) {
+                WebViewPainter.apply(wv, AmbientThemePrefs.COLOR_OBSIDIAN)
+            } else {
+                themeManager?.applyToWebView(wv)
+            }
+            try {
+                val safeJson = AndroidBridge.escapeJsonForEvaluateJavascript(normJson)
+                val js = "window.__AG_AMBIENT_THEME__=$safeJson;" +
+                    "window.__agAmbientTheme&&window.__agAmbientTheme.applyHostUpdate&&window.__agAmbientTheme.applyHostUpdate($safeJson);"
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun destroy() {
         destroyed = true
         connectGeneration.incrementAndGet()
+        desktopAmbientTheme = null
+        relayServer.clearDesktopAmbientTheme()
+        desktopLocalAiClient.destroy()
         desktopAiConfigClient.destroy()
         relayServer.stop()
         bgExecutor.shutdownNow()
@@ -575,6 +662,53 @@ class RemoteSessionHost(
         wireProtocol: String?,
     ) {
         desktopAiConfigClient.testOrFetchModelsAsync(requestId, providerId, baseUrl, apiKey, wireProtocol)
+    }
+
+    fun getRemoteDesktopLocalAiStateJson(): String = desktopLocalAiClient.getCachedStateJson()
+
+    fun invokeRemoteDesktopLocalAiAsync(requestId: String?, requestJson: String?) {
+        desktopLocalAiClient.invokeAsync(requestId, requestJson)
+    }
+
+    private fun dispatchRemoteDesktopLocalAiStateChanged(stateJson: String) {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val safeState = AndroidBridge.escapeJsonForEvaluateJavascript(stateJson)
+                val js = "window.__onAgRemoteDesktopLocalAiStateChanged&&window.__onAgRemoteDesktopLocalAiStateChanged($safeState);"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun dispatchRemoteDesktopLocalAiResult(requestId: String?, resultJson: String) {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val safeReqId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: ""))
+                val safeRes = AndroidBridge.escapeJsonForEvaluateJavascript(resultJson)
+                val js = "window.__onAgRemoteDesktopLocalAiResult&&window.__onAgRemoteDesktopLocalAiResult($safeReqId,$safeRes);"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun triggerRemoteUserStatusRefresh() {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                target.evaluateJavascript(
+                    "window.__agUserStatusRefresh&&window.__agUserStatusRefresh();",
+                    null,
+                )
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun dispatchRemoteDesktopAiConfigChanged(snapshotJson: String, triggerUserStatusRefresh: Boolean) {
@@ -747,6 +881,8 @@ class RemoteSessionHost(
             override fun onPageFinished(view: WebView?, url: String?) {
                 broadcastWorkspaceState()
                 dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
+                dispatchRemoteDesktopLocalAiStateChanged(desktopLocalAiClient.getCachedStateJson())
+                desktopAmbientTheme?.let { applyAuthoritativeDesktopAmbientTheme(it.toJson()) }
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {

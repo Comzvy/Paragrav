@@ -24,11 +24,11 @@ func TestEventHubSSESubscribePublishAndScriptSink(t *testing.T) {
 		t.Fatalf("expected 2 subscribers, got %d", hub.SubscriberCount())
 	}
 
-	// Verify all 17 canonical callbacks are registered in AllCallbacks.
-	if len(AllCallbacks) != 17 {
-		t.Fatalf("expected 17 canonical callbacks, got %d", len(AllCallbacks))
+	// Verify all 18 canonical callbacks are registered in AllCallbacks.
+	if len(AllCallbacks) != 18 {
+		t.Fatalf("expected 18 canonical callbacks, got %d", len(AllCallbacks))
 	}
-	foundWinState, foundShortcut := false, false
+	foundWinState, foundShortcut, foundAmbient := false, false, false
 	for _, cb := range AllCallbacks {
 		if cb == CallbackWindowStateChanged {
 			foundWinState = true
@@ -36,9 +36,12 @@ func TestEventHubSSESubscribePublishAndScriptSink(t *testing.T) {
 		if cb == CallbackDesktopShortcut {
 			foundShortcut = true
 		}
+		if cb == CallbackAmbientThemeChanged {
+			foundAmbient = true
+		}
 	}
-	if !foundWinState || !foundShortcut {
-		t.Fatalf("missing new desktop callbacks in AllCallbacks: winState=%v shortcut=%v", foundWinState, foundShortcut)
+	if !foundWinState || !foundShortcut || !foundAmbient {
+		t.Fatalf("missing new desktop callbacks in AllCallbacks: winState=%v shortcut=%v ambient=%v", foundWinState, foundShortcut, foundAmbient)
 	}
 
 	hub.PublishArgs(CallbackAiProfileTestResult, "req-1", map[string]any{

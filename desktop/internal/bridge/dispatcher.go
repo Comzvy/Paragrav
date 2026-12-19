@@ -83,10 +83,11 @@ type Options struct {
 	Catalogue      contracts.CatalogueService
 	RemoteHost     contracts.RemoteHostService
 	GoogleVault    *GoogleAccountVault
-	OnUIReady      func()
-	OnUIError      func(msg string)
-	OnOpenBrowser  func() bool
-	OnNotification func(tag, title, body, cascadeID string, silent bool)
+	OnUIReady             func()
+	OnUIError             func(msg string)
+	OnOpenBrowser         func() bool
+	OnNotification        func(tag, title, body, cascadeID string, silent bool)
+	OnAmbientThemeChanged func(config.AmbientThemePrefs)
 }
 
 // Dispatcher implements contracts.BridgeDispatcher for all window.Android
@@ -107,10 +108,11 @@ type Dispatcher struct {
 	catalogue      contracts.CatalogueService
 	remoteHost     contracts.RemoteHostService
 	googleVault    *GoogleAccountVault
-	onUIReady      func()
-	onUIError      func(msg string)
-	onOpenBrowser  func() bool
-	onNotification func(tag, title, body, cascadeID string, silent bool)
+	onUIReady             func()
+	onUIError             func(msg string)
+	onOpenBrowser         func() bool
+	onNotification        func(tag, title, body, cascadeID string, silent bool)
+	onAmbientThemeChanged func(config.AmbientThemePrefs)
 
 	// Fallback BYOK health tracker & lock when GatewayService is nil (e.g. unit tests).
 	byokMu         sync.Mutex
@@ -178,10 +180,11 @@ func NewDispatcher(opts Options) *Dispatcher {
 		catalogue:           opts.Catalogue,
 		remoteHost:          opts.RemoteHost,
 		googleVault:         vault,
-		onUIReady:           opts.OnUIReady,
-		onUIError:           opts.OnUIError,
-		onOpenBrowser:       opts.OnOpenBrowser,
-		onNotification:      opts.OnNotification,
+		onUIReady:             opts.OnUIReady,
+		onUIError:             opts.OnUIError,
+		onOpenBrowser:         opts.OnOpenBrowser,
+		onNotification:        opts.OnNotification,
+		onAmbientThemeChanged: opts.OnAmbientThemeChanged,
 		byokHealth: byok.NewAiProfileHealth(),
 		loopbackClient: &http.Client{
 			Timeout: 3 * time.Second,
@@ -321,11 +324,24 @@ func (d *Dispatcher) GetAmbientTheme() config.AmbientThemePrefs {
 	return config.NormalizeAmbientThemePrefs(v)
 }
 
-// applyAmbientTheme persists Ambient Glass theme settings and syncs DWM titlebar polarity.
+// ApplyAmbientTheme persists normalized Ambient Glass theme settings, updates
+// the Win32 DWM titlebar polarity, pushes live updates to Desktop WebView2 and
+// any connected LAN SSE clients, and triggers the OnAmbientThemeChanged hook.
+func (d *Dispatcher) ApplyAmbientTheme(raw config.AmbientThemePrefs) (config.AmbientThemePrefs, bool) {
+	next := config.NormalizeAmbientThemePrefs(raw)
+	if !d.applyAmbientTheme(next) {
+		return d.GetAmbientTheme(), false
+	}
+	return next, true
+}
+
+// applyAmbientTheme persists Ambient Glass theme settings, syncs DWM titlebar
+// polarity, broadcasts live updates via EventHub, and notifies hooks.
 func (d *Dispatcher) applyAmbientTheme(raw config.AmbientThemePrefs) bool {
 	next := config.NormalizeAmbientThemePrefs(raw)
 	d.stateMu.Lock()
 	d.ambientTheme = next
+	cb := d.onAmbientThemeChanged
 	d.stateMu.Unlock()
 	if d.prefs != nil {
 		if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
@@ -337,7 +353,62 @@ func (d *Dispatcher) applyAmbientTheme(raw config.AmbientThemePrefs) bool {
 	if d.host != nil {
 		d.host.SetTitleBarTheme(next.Enabled || d.GetResolvedTheme() == config.ThemeModeDark)
 	}
+	// Broadcast live to Desktop WebView2 (via ScriptSink) & connected LAN Remote SSE tabs.
+	d.publishEvent(CallbackAmbientThemeChanged, next)
+	if cb != nil {
+		cb(next)
+	}
 	return true
+}
+
+// SetOnAmbientThemeChanged attaches or replaces the post-save ambient theme hook.
+func (d *Dispatcher) SetOnAmbientThemeChanged(fn func(config.AmbientThemePrefs)) {
+	d.stateMu.Lock()
+	d.onAmbientThemeChanged = fn
+	d.stateMu.Unlock()
+}
+
+// LocalAIEnabledState inspects Desktop's current BYOK config for the managed
+// `local-huggingface` profile and returns per-model enabled flags + profile enabled state.
+func (d *Dispatcher) LocalAIEnabledState() (map[string]bool, bool) {
+	cfg := d.currentAIConfig()
+	out := make(map[string]bool)
+	profileEnabled := false
+	profiles, _ := cfg["profiles"].([]any)
+	for _, item := range profiles {
+		p, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := p["id"].(string)
+		managed, _ := p["managedLocalLlm"].(bool)
+		if id != "local-huggingface" && !managed {
+			continue
+		}
+		pEn := true
+		if v, ok := p["enabled"].(bool); ok {
+			pEn = v
+		}
+		profileEnabled = pEn
+		models, _ := p["models"].([]any)
+		for _, mItem := range models {
+			m, ok := mItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			mid, _ := m["modelId"].(string)
+			mid = strings.TrimSpace(mid)
+			if mid == "" {
+				continue
+			}
+			mEn := true
+			if v, ok := m["enabled"].(bool); ok {
+				mEn = v
+			}
+			out[mid] = pEn && mEn
+		}
+	}
+	return out, profileEnabled
 }
 
 // NotifySystemThemeChanged updates the native window titlebar when in "system"

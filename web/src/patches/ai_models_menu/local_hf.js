@@ -62,8 +62,340 @@ var localHfState = {
   reqCounter: 0,
   hooksInstalled: false,
   activeCtx: null,
-  activeBodyEl: null
+  activeBodyEl: null,
+  remoteCapable: null,
+  remoteLoading: false,
+  remotePollTimer: null,
+  remotePollInFlight: false,
+  togglingModels: {},
+  lastSeenDownloadResultAt: 0,
+  lastSeenInstallAt: 0,
+  installPercent: -1,
+  installMeta: '',
+  ollamaRefreshing: false
 };
+
+function isRemoteLocalAiMode() {
+  return Boolean(
+    typeof hasRemoteDesktopLocalAiBridge === 'function' &&
+    hasRemoteDesktopLocalAiBridge()
+  );
+}
+
+function getDesktopGpuInfo(data) {
+  var rt = (data && data.runtime && typeof data.runtime === 'object') ? data.runtime : {};
+  var gpu = (rt.gpu && typeof rt.gpu === 'object') ? rt.gpu : {};
+  var dev = (data && data.device && typeof data.device === 'object') ? data.device : {};
+  var backends = (rt.backends && typeof rt.backends === 'object') ? rt.backends : {};
+  var hasCuda = Boolean(gpu.cuda || dev.cudaReady || backends.cuda);
+  var hasVulkan = Boolean(gpu.vulkan || dev.vulkanReady || backends.vulkan);
+  var detected = Boolean(gpu.detected || dev.gpuDetected);
+  var totalVramMb = Number(gpu.vramTotalMb || dev.vramTotalMb || gpu.vramMb || dev.gpuVramMb || 0);
+  var freeVramMb = Number(gpu.vramFreeMb || dev.vramFreeMb || 0);
+  var usedVramMb = Number(gpu.vramUsedMb || dev.vramUsedMb || 0);
+  if (usedVramMb <= 0 && totalVramMb > 0 && freeVramMb > 0 && freeVramMb <= totalVramMb) {
+    usedVramMb = totalVramMb - freeVramMb;
+  }
+  return {
+    detected: detected,
+    name: String(gpu.name || dev.gpuName || (detected ? 'Dedicated GPU' : 'Desktop CPU')),
+    vendor: String(gpu.vendor || dev.gpuVendor || ''),
+    cuda: hasCuda,
+    vulkan: hasVulkan,
+    driverVersion: String(gpu.cudaDriverVersion || dev.cudaDriverVersion || ''),
+    vramTotalMb: totalVramMb,
+    vramFreeMb: freeVramMb,
+    vramUsedMb: usedVramMb,
+    recommendedBackend: String(rt.recommendedBackend || dev.recommendedBackend || (hasCuda ? 'cuda' : (hasVulkan && detected ? 'vulkan' : 'cpu'))),
+    llamaBackend: String(rt.llamaBackend || ''),
+    llamaVersion: String(rt.llamaVersion || ''),
+    installStatus: (rt.installStatus && typeof rt.installStatus === 'object') ? rt.installStatus : null,
+    ollamaInstalled: Boolean(rt.ollamaInstalled),
+    ollamaRunning: Boolean(rt.ollamaRunning),
+    ollamaBaseUrl: String(rt.ollamaBaseUrl || 'http://127.0.0.1:11434'),
+    ollamaModels: Array.isArray(rt.ollamaModels) ? rt.ollamaModels : []
+  };
+}
+
+function stopRemoteLocalAiPolling() {
+  if (localHfState.remotePollTimer !== null) {
+    try { clearInterval(localHfState.remotePollTimer); } catch (_) {}
+    localHfState.remotePollTimer = null;
+  }
+  localHfState.remotePollInFlight = false;
+}
+
+function shouldPollRemoteLocalAi() {
+  if (!isRemoteLocalAiMode() || !isLocalModalOpen()) return false;
+  if (localHfState.activeCtx && typeof localHfState.activeCtx.isActiveTab === 'function' && !localHfState.activeCtx.isActiveTab()) {
+    return false;
+  }
+  var dlKeys = Object.keys(localHfState.activeDownloads || {});
+  return Boolean(
+    localHfState.runtimeInstalling ||
+    localHfState.serverStarting ||
+    localHfState.serverStopping ||
+    dlKeys.length > 0
+  );
+}
+
+function syncRemoteLocalAiPolling() {
+  if (!shouldPollRemoteLocalAi()) {
+    stopRemoteLocalAiPolling();
+    return;
+  }
+  if (localHfState.remotePollTimer !== null) return;
+  localHfState.remotePollTimer = setInterval(function () {
+    if (!shouldPollRemoteLocalAi()) {
+      stopRemoteLocalAiPolling();
+      return;
+    }
+    if (localHfState.remotePollInFlight) return;
+    localHfState.remotePollInFlight = true;
+    invokeRemoteDesktopLocalAi('loadState', {}, 15000).then(function (env) {
+      localHfState.remotePollInFlight = false;
+      if (env && typeof env === 'object') {
+        applyRemoteLocalAiEnvelope(env, false);
+      }
+    }, function () {
+      localHfState.remotePollInFlight = false;
+    });
+  }, 1200);
+}
+
+function notifyRemoteLocalCatalogRefresh() {
+  notifyLocalModelCatalogChanged();
+  if (localHfState.activeCtx && typeof localHfState.activeCtx.refreshRemoteConfig === 'function') {
+    try { localHfState.activeCtx.refreshRemoteConfig(); } catch (_) {}
+  } else if (typeof loadRemoteDesktopAiConfigAsync === 'function') {
+    try { loadRemoteDesktopAiConfigAsync(); } catch (_) {}
+  }
+}
+
+function applyRemoteLocalAiEnvelope(env, skipRender) {
+  if (!env || typeof env !== 'object') return null;
+  if (env.capable === false) {
+    localHfState.remoteCapable = false;
+    localHfState.remoteLoading = false;
+    localHfState.loaded = true;
+    stopRemoteLocalAiPolling();
+    if (!skipRender) rerenderLocalHf();
+    return env;
+  }
+  var st = (env.state && typeof env.state === 'object') ? env.state : null;
+  if (!st) {
+    localHfState.remoteLoading = false;
+    if (env.loaded === true) localHfState.loaded = true;
+    if (env.ok === false && env.error) {
+      setLocalStatus('err', String(env.error));
+    }
+    if (!skipRender) rerenderLocalHf();
+    return env;
+  }
+
+  localHfState.remoteCapable = true;
+  localHfState.bridgeMissing = false;
+  localHfState.remoteLoading = false;
+  localHfState.loaded = true;
+  localHfState.data = st;
+
+  var rt = getRuntimeInfo(st);
+  var gpuInfo = getDesktopGpuInfo(st);
+  var instSt = gpuInfo.installStatus;
+  var wasInstalling = localHfState.runtimeInstalling;
+  localHfState.runtimeInstalling = Boolean(rt.installing || (instSt && instSt.installing));
+  if (instSt) {
+    if (instSt.installing) {
+      localHfState.runtimeStatusMsg = String(instSt.message || 'Installing llama.cpp on Desktop...');
+      localHfState.runtimeStatusErr = false;
+      localHfState.installPercent = typeof instSt.percent === 'number' ? instSt.percent : -1;
+      if (typeof instSt.downloadedBytes === 'number' && typeof instSt.totalBytes === 'number' && instSt.totalBytes > 0) {
+        var spd = formatSpeed(instSt.bytesPerSec);
+        localHfState.installMeta = formatMb(instSt.downloadedBytes, true) + ' / ' + formatMb(instSt.totalBytes, true) + (spd ? (' · ' + spd) : '');
+      }
+    } else if (instSt.updatedAtMs && instSt.updatedAtMs > localHfState.lastSeenInstallAt && (wasInstalling || instSt.phase === 'done' || instSt.phase === 'error')) {
+      localHfState.lastSeenInstallAt = instSt.updatedAtMs;
+      localHfState.installPercent = -1;
+      localHfState.installMeta = '';
+      if (instSt.phase === 'error' || instSt.error) {
+        localHfState.runtimeStatusErr = true;
+        localHfState.runtimeStatusMsg = String(instSt.error || instSt.message || 'Desktop runtime install failed.');
+        setLocalStatus('err', localHfState.runtimeStatusMsg);
+      } else if (instSt.phase === 'done') {
+        localHfState.runtimeStatusErr = false;
+        localHfState.runtimeStatusMsg = String(instSt.message || 'Desktop llama.cpp runtime installed and ready.');
+        if (wasInstalling) {
+          setLocalStatus('ok', localHfState.runtimeStatusMsg);
+        }
+      }
+    }
+  }
+
+  var srv = getServerInfo(st);
+  if (srv.state === 'starting') {
+    localHfState.serverStarting = true;
+    localHfState.serverStopping = false;
+    if (srv.activeModelId) localHfState.startingModelId = srv.activeModelId;
+  } else {
+    if (localHfState.serverStarting && srv.running) {
+      setLocalStatus('ok', 'Desktop llama.cpp server is running.');
+      notifyRemoteLocalCatalogRefresh();
+    } else if (localHfState.serverStarting && srv.state === 'error' && srv.lastError) {
+      setLocalStatus('err', srv.lastError);
+    } else if (localHfState.serverStopping && !srv.running) {
+      setLocalStatus('ok', 'Desktop llama.cpp server stopped.');
+    }
+    localHfState.serverStarting = false;
+    localHfState.serverStopping = false;
+    localHfState.startingModelId = '';
+    clearServerStartTimer();
+  }
+
+  var settings = getSettingsFromState(st);
+  if (!localHfState.settingsDraft) {
+    localHfState.selectedBackend = settings.backend || gpuInfo.recommendedBackend || 'cpu';
+    localHfState.settingsDraft = {
+      contextSize: settings.contextSize,
+      kvCacheQuant: settings.kvCacheQuant,
+      backend: settings.backend,
+      gpuLayers: settings.gpuLayers,
+      threads: settings.threads,
+      flashAttn: settings.flashAttn,
+      liteRtBackend: settings.liteRtBackend,
+      idleTimeoutSec: settings.idleTimeoutSec,
+      compactLocalPrompt: settings.compactLocalPrompt,
+      reasoningBudget: settings.reasoningBudget,
+      maxLocalTools: settings.maxLocalTools,
+      hfToken: ''
+    };
+    localHfState.settingsTokenClear = false;
+  }
+
+  var nextDlMap = {};
+  if (Array.isArray(st.activeDownloads)) {
+    st.activeDownloads.forEach(function (dl) {
+      if (dl && dl.modelId) {
+        nextDlMap[String(dl.modelId)] = dl;
+      }
+    });
+  }
+  localHfState.activeDownloads = nextDlMap;
+
+  var lastDl = (st.lastDownloadResult && typeof st.lastDownloadResult === 'object') ? st.lastDownloadResult : null;
+  if (lastDl && lastDl.atMs && lastDl.atMs > localHfState.lastSeenDownloadResultAt) {
+    var hadPrior = localHfState.lastSeenDownloadResultAt > 0;
+    localHfState.lastSeenDownloadResultAt = lastDl.atMs;
+    if (hadPrior) {
+      if (lastDl.status === 'complete') {
+        setLocalStatus('ok', 'Download complete on Desktop: ' + String(lastDl.displayName || lastDl.modelId || 'model'));
+        notifyRemoteLocalCatalogRefresh();
+      } else if (lastDl.status === 'error') {
+        setLocalStatus('err', String(lastDl.error || 'Desktop download failed.'));
+      } else if (lastDl.status === 'cancelled') {
+        setLocalStatus('ok', 'Desktop download cancelled.');
+      }
+    }
+  }
+
+  syncRemoteLocalAiPolling();
+  if (!skipRender) rerenderLocalHf();
+  return st;
+}
+
+function fetchRemoteDesktopLocalAiState(forceRefresh, skipRender) {
+  if (!isRemoteLocalAiMode()) return null;
+  if (!localHfState.loaded && typeof getCachedRemoteDesktopLocalAiStateSync === 'function') {
+    var cached = getCachedRemoteDesktopLocalAiStateSync();
+    if (cached && cached.loaded && (cached.state || cached.capable === false)) {
+      applyRemoteLocalAiEnvelope(cached, true);
+    }
+  }
+  localHfState.remoteLoading = true;
+  if (!skipRender) rerenderLocalHf();
+  var action = forceRefresh ? 'refresh' : 'loadState';
+  var params = forceRefresh ? { force: true } : {};
+  invokeRemoteDesktopLocalAi(action, params, 20000).then(function (env) {
+    applyRemoteLocalAiEnvelope(env, false);
+  }, function (err) {
+    localHfState.remoteLoading = false;
+    localHfState.loaded = true;
+    setLocalStatus('err', 'Failed to reach Desktop Local AI: ' + String(err && err.message ? err.message : err));
+    rerenderLocalHf();
+  });
+  return localHfState.data;
+}
+
+function applyDesktopQuickSetting(patchObj, okLabel) {
+  if (!isRemoteLocalAiMode() || !patchObj) return;
+  if (localHfState.acceleratorSaving || localHfState.serverStarting) return;
+  var srvNow = getServerInfo(localHfState.data);
+  var payload = Object.assign({}, patchObj, {
+    autoRestart: Boolean(srvNow.running && srvNow.activeModelId)
+  });
+  localHfState.acceleratorSaving = true;
+  rerenderLocalHf();
+  invokeRemoteDesktopLocalAi('updateSettings', payload, 20000).then(function (res) {
+    localHfState.acceleratorSaving = false;
+    if (!res || res.ok === false) {
+      setLocalStatus('err', String((res && res.error) || 'Failed to update Desktop setting.'));
+      rerenderLocalHf();
+      return;
+    }
+    localHfState.settingsDraft = null;
+    if (payload.backend) localHfState.selectedBackend = String(payload.backend);
+    var rr = Boolean(res.data && res.data.restartRequired);
+    setLocalStatus('ok', okLabel + (rr ? ' (tap Reload on the active model to apply)' : '.'));
+    if (res.byokSynced) notifyRemoteLocalCatalogRefresh();
+    applyRemoteLocalAiEnvelope(res, false);
+  }, function (err) {
+    localHfState.acceleratorSaving = false;
+    setLocalStatus('err', String(err && err.message ? err.message : err));
+    rerenderLocalHf();
+  });
+}
+
+function toggleRemoteLocalModelEnabled(modelId, nextEnabled, displayName) {
+  if (!isRemoteLocalAiMode() || !modelId || localHfState.togglingModels[modelId]) return;
+  localHfState.togglingModels[modelId] = true;
+  rerenderLocalHf();
+  invokeRemoteDesktopLocalAi('toggleModel', { modelId: modelId, enabled: Boolean(nextEnabled) }, 18000).then(function (res) {
+    delete localHfState.togglingModels[modelId];
+    if (!res || res.ok === false) {
+      setLocalStatus('err', String((res && res.error) || 'Failed to update model state.'));
+      rerenderLocalHf();
+      return;
+    }
+    setLocalStatus('ok', (nextEnabled ? 'Enabled ' : 'Disabled ') + (displayName || modelId) + ' in Desktop Model Picker.');
+    notifyRemoteLocalCatalogRefresh();
+    applyRemoteLocalAiEnvelope(res, false);
+  }, function (err) {
+    delete localHfState.togglingModels[modelId];
+    setLocalStatus('err', String(err && err.message ? err.message : err));
+    rerenderLocalHf();
+  });
+}
+
+function triggerRefreshDesktopOllama() {
+  if (!isRemoteLocalAiMode() || localHfState.ollamaRefreshing) return;
+  localHfState.ollamaRefreshing = true;
+  rerenderLocalHf();
+  invokeRemoteDesktopLocalAi('discoverOllama', {}, 22000).then(function (res) {
+    localHfState.ollamaRefreshing = false;
+    if (!res || res.ok === false) {
+      setLocalStatus('err', String((res && res.error) || 'Ollama discovery failed on Desktop.'));
+      rerenderLocalHf();
+      return;
+    }
+    var cnt = (res.data && Array.isArray(res.data.ollamaModels)) ? res.data.ollamaModels.length : 0;
+    var running = Boolean(res.data && res.data.ollamaRunning);
+    setLocalStatus('ok', running ? ('Ollama running on Desktop (' + cnt + ' model' + (cnt === 1 ? '' : 's') + ').') : 'Ollama not currently running on Desktop.');
+    applyRemoteLocalAiEnvelope(res, false);
+  }, function (err) {
+    localHfState.ollamaRefreshing = false;
+    setLocalStatus('err', String(err && err.message ? err.message : err));
+    rerenderLocalHf();
+  });
+}
 
 function clearNode(el) {
   if (!el) return;
@@ -246,6 +578,7 @@ function getLiteRtInfo(data) {
 
 function formatBackendLabel(backend, npuInfo) {
   var b = String(backend || 'cpu').trim().toLowerCase();
+  if (b === 'cuda') return 'CUDA';
   if (b === 'vulkan') return 'Vulkan';
   if (b === 'opencl') return 'OpenCL';
   if (b === 'gpu') return 'GPU';
@@ -301,10 +634,17 @@ function getSettingsFromState(data) {
   var rawMlt = (s.maxLocalTools !== undefined ? s.maxLocalTools : (data && data.maxLocalTools !== undefined ? data.maxLocalTools : 24));
   var mltNum = Number(rawMlt);
   if (!isFinite(mltNum) || mltNum <= 0) mltNum = 24;
+  var rawGpuLayers = (s.gpuLayers !== undefined ? Number(s.gpuLayers) : -1);
+  if (!isFinite(rawGpuLayers)) rawGpuLayers = -1;
+  var rawThreads = Number(s.threads || 0);
+  if (!isFinite(rawThreads) || rawThreads < 0) rawThreads = 0;
   return {
     contextSize: Number(s.contextSize || s.nCtx || (data && data.contextSize) || 8192),
     kvCacheQuant: String(s.kvCacheQuant || (data && data.kvCacheQuant) || 'q8_0'),
     backend: String(s.backend || (data && data.backend) || 'cpu'),
+    gpuLayers: Math.round(rawGpuLayers),
+    threads: Math.round(rawThreads),
+    flashAttn: (s.flashAttn !== undefined ? Boolean(s.flashAttn) : true),
     liteRtBackend: String(s.liteRtBackend || (data && data.liteRtBackend) || 'npu'),
     idleTimeoutSec: (s.idleTimeoutSec !== undefined ? Number(s.idleTimeoutSec) : (data && data.idleTimeoutSec !== undefined ? Number(data.idleTimeoutSec) : 300)),
     compactLocalPrompt: (s.compactLocalPrompt !== undefined ? Boolean(s.compactLocalPrompt) : (data && data.compactLocalPrompt !== undefined ? Boolean(data.compactLocalPrompt) : true)),
@@ -364,7 +704,7 @@ function getRuntimeInfo(data) {
     availableBackends = data.availableBackends;
   } else if (rt.backends && typeof rt.backends === 'object') {
     var list = [];
-    ['cpu', 'vulkan', 'opencl', 'npu'].forEach(function (b) {
+    ['cuda', 'vulkan', 'cpu', 'opencl', 'npu'].forEach(function (b) {
       if (rt.backends[b]) list.push(b);
     });
     availableBackends = list.length > 0 ? list : ['cpu'];
@@ -414,6 +754,27 @@ function triggerScanExternalStorage() {
   localHfState.storageScanReqId = reqId;
   localHfState.storageScanLoading = true;
   localHfState.storageScanError = '';
+  if (isRemoteLocalAiMode()) {
+    rerenderLocalHf();
+    invokeRemoteDesktopLocalAi('scanModels', {}, 24000).then(function (res) {
+      localHfState.storageScanLoading = false;
+      if (!res || res.ok === false) {
+        localHfState.storageScanError = String((res && res.error) || 'Desktop disk scan failed.');
+        localHfState.storageScanFiles = [];
+        rerenderLocalHf();
+        return;
+      }
+      localHfState.storageScanError = '';
+      localHfState.storageScanFiles = (res.data && Array.isArray(res.data.files)) ? res.data.files : [];
+      applyRemoteLocalAiEnvelope(res, false);
+    }, function (err) {
+      localHfState.storageScanLoading = false;
+      localHfState.storageScanError = String(err && err.message ? err.message : err);
+      localHfState.storageScanFiles = [];
+      rerenderLocalHf();
+    });
+    return;
+  }
   var call = callLocalBridge('scanExternalLocalModels', reqId);
   if (!call.available) {
     localHfState.storageScanLoading = false;
@@ -430,6 +791,30 @@ function triggerImportExternalPath(filePath, displayName) {
   if (!p || localHfState.importingPaths[p]) return;
   localHfState.importingPaths[p] = true;
   rerenderLocalHf();
+  if (isRemoteLocalAiMode()) {
+    invokeRemoteDesktopLocalAi('importScannedModel', { path: p }, 20000).then(function (res) {
+      delete localHfState.importingPaths[p];
+      if (!res || res.ok === false) {
+        setLocalStatus('err', String((res && res.error) || 'Failed to add model on Desktop.'));
+        rerenderLocalHf();
+        return;
+      }
+      var addedLabel = (res.data && res.data.model && res.data.model.displayName) || displayName || 'model';
+      setLocalStatus('ok', 'Added ' + addedLabel + ' on Desktop (zero-copy link).');
+      if (Array.isArray(localHfState.storageScanFiles)) {
+        localHfState.storageScanFiles.forEach(function (sf) {
+          if (sf && sf.path === p) sf.alreadyAdded = true;
+        });
+      }
+      notifyRemoteLocalCatalogRefresh();
+      applyRemoteLocalAiEnvelope(res, false);
+    }, function (err) {
+      delete localHfState.importingPaths[p];
+      setLocalStatus('err', 'Failed to add model: ' + String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
+    return;
+  }
   var call = callLocalBridge('importLocalModelPath', p);
   delete localHfState.importingPaths[p];
   var parsed = parseJsonSafe(call.value);
@@ -458,8 +843,32 @@ function triggerRuntimeInstall(chosenBackend, isRepair) {
   var chosen = String(chosenBackend || localHfState.selectedBackend || 'cpu').trim().toLowerCase() || 'cpu';
   localHfState.selectedBackend = chosen;
   localHfState.runtimeInstalling = true;
-  localHfState.runtimeStatusMsg = (isRepair ? 'Repairing / updating llama.cpp (' : 'Starting llama.cpp (') + chosen + ')...';
+  localHfState.runtimeStatusMsg = (isRepair ? 'Updating Desktop llama.cpp (' : 'Installing llama.cpp (') + chosen.toUpperCase() + ')...';
   localHfState.runtimeStatusErr = false;
+  if (isRemoteLocalAiMode()) {
+    rerenderLocalHf();
+    invokeRemoteDesktopLocalAi('installRuntime', { backend: chosen }, 20000).then(function (res) {
+      if (!res || res.ok === false) {
+        localHfState.runtimeInstalling = false;
+        localHfState.runtimeStatusErr = true;
+        localHfState.runtimeStatusMsg = String((res && res.error) || 'Desktop runtime install failed.');
+        setLocalStatus('err', localHfState.runtimeStatusMsg);
+        rerenderLocalHf();
+        return;
+      }
+      localHfState.runtimeInstalling = true;
+      setLocalStatus('ok', 'Started llama.cpp (' + chosen.toUpperCase() + ') install on Desktop...');
+      applyRemoteLocalAiEnvelope(res, false);
+      syncRemoteLocalAiPolling();
+    }, function (err) {
+      localHfState.runtimeInstalling = false;
+      localHfState.runtimeStatusErr = true;
+      localHfState.runtimeStatusMsg = String(err && err.message ? err.message : err);
+      setLocalStatus('err', localHfState.runtimeStatusMsg);
+      rerenderLocalHf();
+    });
+    return;
+  }
   var call = callLocalBridge('installLocalLlmRuntime', chosen);
   if (!call.available) {
     localHfState.runtimeInstalling = false;
@@ -829,6 +1238,9 @@ function setLocalStatus(type, msg) {
 }
 
 function fetchLocalLlmState(skipRender) {
+  if (isRemoteLocalAiMode()) {
+    return fetchRemoteDesktopLocalAiState(false, skipRender);
+  }
   var res = callLocalBridge('getLocalLlmState');
   if (!res.available) {
     localHfState.bridgeMissing = true;
@@ -1463,12 +1875,24 @@ function installLocalHfWindowHooks() {
     }
     handleLocalLlmScanResult(arg1, arg2);
   };
+
+  if (typeof activeLocalAiRemoteStateListener !== 'undefined') {
+    activeLocalAiRemoteStateListener = function (env) {
+      if (isRemoteLocalAiMode()) {
+        applyRemoteLocalAiEnvelope(env, !isLocalModalOpen());
+      }
+    };
+  }
 }
 
 function refreshLocalHfTab() {
   localHfState.settingsDraft = null;
   localHfState.settingsTokenClear = false;
   setLocalStatus('', '');
+  if (isRemoteLocalAiMode()) {
+    fetchRemoteDesktopLocalAiState(true, false);
+    return;
+  }
   fetchLocalLlmState(false);
 }
 
@@ -1537,6 +1961,10 @@ function createBackendPickerButton(availBackends, ariaLabel, subtitleText, npuIn
 function selectLocalAccelerator(mode) {
   var nextMode = String(mode || 'cpu').trim().toLowerCase();
   if (localHfState.acceleratorSaving || localHfState.serverStarting) return;
+  if (isRemoteLocalAiMode()) {
+    applyDesktopQuickSetting({ backend: nextMode }, 'Desktop accelerator set to ' + nextMode.toUpperCase());
+    return;
+  }
   var curSettings = getSettingsFromState(localHfState.data);
   if (curSettings.backend === nextMode && localHfState.selectedBackend === nextMode) {
     return;
@@ -1699,7 +2127,350 @@ function buildNpuBannerDescriptor(selectedBackend, srv, npuInfo) {
   };
 }
 
+function renderDesktopRemoteEngineSection(body, data) {
+  var card = document.createElement('div');
+  card.className = 'agy-ai-section agy-hf-card';
+  card.setAttribute('data-testid', 'agy-remote-localai-engine');
+
+  var dev = getDeviceInfo(data);
+  var rt = getRuntimeInfo(data);
+  var gpu = getDesktopGpuInfo(data);
+  var srv = getServerInfo(data);
+  var curSettings = getSettingsFromState(data);
+  var runtimeInstalled = rt.installed;
+  var rtInstalling = Boolean(rt.installing || localHfState.runtimeInstalling);
+  var isStarting = localHfState.serverStarting || srv.state === 'starting';
+  var serverStatus = isStarting ? 'starting' : srv.state;
+  var srvRunning = serverStatus === 'running';
+
+  var head = document.createElement('div');
+  head.className = 'agy-hf-card-head';
+  var title = document.createElement('div');
+  title.className = 'agy-ai-label';
+  var hostLabel = typeof getRemoteTargetName === 'function' ? getRemoteTargetName() : 'Desktop';
+  title.textContent = 'Desktop Local AI (' + hostLabel + ')';
+  head.appendChild(title);
+
+  if (rtInstalling) {
+    head.appendChild(createHfBadge('Installing...', 'tight'));
+  } else if (runtimeInstalled) {
+    var sLbl = 'Stopped';
+    var sCls = 'muted';
+    if (srvRunning) { sLbl = 'Running'; sCls = 'fit'; }
+    else if (serverStatus === 'starting') { sLbl = 'Starting...'; sCls = 'tight'; }
+    else if (serverStatus === 'error') { sLbl = 'Error'; sCls = 'too-large'; }
+    head.appendChild(createHfBadge(sLbl, sCls));
+  } else {
+    head.appendChild(createHfBadge('Not Installed', 'tight'));
+  }
+  card.appendChild(head);
+
+  // GPU & Runtime Badges
+  var gpuRow = document.createElement('div');
+  gpuRow.className = 'agy-hf-desktop-gpu-row';
+  gpuRow.setAttribute('data-testid', 'agy-remote-localai-gpu');
+  var gpuNameEl = document.createElement('span');
+  gpuNameEl.className = 'agy-hf-desktop-gpu-name';
+  gpuNameEl.textContent = gpu.name;
+  gpuRow.appendChild(gpuNameEl);
+
+  var gpuPills = document.createElement('div');
+  gpuPills.className = 'agy-hf-pills';
+  if (gpu.cuda) {
+    gpuPills.appendChild(createHfBadge(gpu.driverVersion ? ('CUDA · Driver ' + gpu.driverVersion) : 'CUDA Ready', 'fit'));
+  } else if (gpu.vulkan && gpu.detected) {
+    gpuPills.appendChild(createHfBadge('Vulkan GPU', 'accent'));
+  } else {
+    gpuPills.appendChild(createHfBadge('CPU Mode', 'muted'));
+  }
+  if (runtimeInstalled) {
+    var verTag = 'llama.cpp';
+    if (gpu.llamaBackend) verTag += ' ' + gpu.llamaBackend.toUpperCase();
+    if (gpu.llamaVersion) verTag += ' · ' + gpu.llamaVersion;
+    gpuPills.appendChild(createHfBadge(verTag, 'accent'));
+  }
+  if (srvRunning && srv.activeDevice) {
+    gpuPills.appendChild(createHfBadge('Offloaded: ' + srv.activeDevice, 'fit'));
+  }
+  gpuRow.appendChild(gpuPills);
+  card.appendChild(gpuRow);
+
+  // Live VRAM & RAM/Storage telemetry
+  var metrics = document.createElement('div');
+  metrics.className = 'agy-hf-metrics';
+
+  if (gpu.vramTotalMb > 0) {
+    var vramPct = Math.max(0, Math.min(100, Math.round((gpu.vramUsedMb / gpu.vramTotalMb) * 100)));
+    var vRow = document.createElement('div');
+    vRow.className = 'agy-hf-metric-row';
+    var vLeft = document.createElement('span');
+    vLeft.className = 'agy-ai-hint';
+    vLeft.textContent = gpu.vramFreeMb > 0
+      ? ('GPU VRAM (Free / Total): ' + formatGb(gpu.vramFreeMb) + ' / ' + formatGb(gpu.vramTotalMb))
+      : ('GPU VRAM Total: ' + formatGb(gpu.vramTotalMb));
+    var vRight = document.createElement('span');
+    vRight.className = 'agy-ai-hint';
+    vRight.textContent = gpu.vramUsedMb > 0 ? (formatGb(gpu.vramUsedMb) + ' used (' + vramPct + '%)') : '';
+    vRow.appendChild(vLeft);
+    vRow.appendChild(vRight);
+    metrics.appendChild(vRow);
+
+    var vTrack = document.createElement('div');
+    vTrack.className = 'agy-hf-progress-track';
+    var vFill = document.createElement('div');
+    vFill.className = 'agy-hf-vram-fill' + (vramPct >= 90 ? ' high' : (vramPct >= 75 ? ' warn' : ''));
+    vFill.style.width = vramPct + '%';
+    vTrack.appendChild(vFill);
+    metrics.appendChild(vTrack);
+  }
+
+  if (dev.totalRamMb > 0) {
+    var ramRow = document.createElement('div');
+    ramRow.className = 'agy-hf-metric-row';
+    var ramLbl = document.createElement('span');
+    ramLbl.className = 'agy-ai-hint';
+    ramLbl.textContent = 'Desktop RAM (Avail / Total): ' + formatGb(dev.availRamMb) + ' / ' + formatGb(dev.totalRamMb);
+    ramRow.appendChild(ramLbl);
+    metrics.appendChild(ramRow);
+  }
+  if (dev.freeStorageMb > 0) {
+    var stHint = document.createElement('div');
+    stHint.className = 'agy-ai-hint';
+    stHint.textContent = 'Desktop Free Storage: ' + formatGb(dev.freeStorageMb);
+    metrics.appendChild(stHint);
+  }
+  card.appendChild(metrics);
+
+  // Active model / server status bar + Stop Server
+  if (runtimeInstalled && (srvRunning || isStarting || serverStatus === 'error' || srv.activeModelId)) {
+    var topId = isStarting ? String(localHfState.startingModelId || srv.activeModelId || '') : srv.activeModelId;
+    var topLbl = isStarting ? (resolveModelDisplayName(data, topId) || topId) : (srv.activeModelName || topId);
+    var activeBar = document.createElement('div');
+    activeBar.className = 'agy-hf-server-meta';
+    var topTxt = document.createElement('span');
+    topTxt.className = 'agy-ai-hint';
+    if (isStarting) {
+      topTxt.textContent = 'Starting on Desktop: ' + (topLbl || 'local model') + '...';
+    } else if (srvRunning && topId) {
+      var beTag = srv.loadedBackend ? (' · ' + srv.loadedBackend.toUpperCase()) : '';
+      topTxt.textContent = 'Active: ' + topLbl + (srv.activeContextSize > 0 ? (' · ctx ' + srv.activeContextSize) : '') + beTag;
+    } else if (serverStatus === 'error' && srv.lastError) {
+      topTxt.textContent = 'Last Error: ' + srv.lastError;
+    } else if (topId) {
+      topTxt.textContent = 'Selected: ' + topLbl + (srv.activeContextSize > 0 ? (' · ctx ' + srv.activeContextSize) : '');
+    } else {
+      topTxt.textContent = 'No model currently loaded on Desktop.';
+    }
+    activeBar.appendChild(topTxt);
+
+    if (srvRunning || isStarting) {
+      var stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      stopBtn.setAttribute('data-agy-hf-stop-server', '1');
+      stopBtn.disabled = localHfState.serverStopping;
+      stopBtn.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop Server';
+      stopBtn.addEventListener('click', function () {
+        if (localHfState.serverStopping) return;
+        localHfState.serverStopping = true;
+        rerenderLocalHf();
+        invokeRemoteDesktopLocalAi('stopRuntime', {}, 15000).then(function (res) {
+          if (!res || res.ok === false) {
+            localHfState.serverStopping = false;
+            setLocalStatus('err', String((res && res.error) || 'Failed to stop Desktop server.'));
+            rerenderLocalHf();
+            return;
+          }
+          setLocalStatus('ok', 'Stopping Desktop llama.cpp server...');
+          applyRemoteLocalAiEnvelope(res, false);
+          syncRemoteLocalAiPolling();
+        }, function (err) {
+          localHfState.serverStopping = false;
+          setLocalStatus('err', String(err && err.message ? err.message : err));
+          rerenderLocalHf();
+        });
+      });
+      activeBar.appendChild(stopBtn);
+    }
+    card.appendChild(activeBar);
+  }
+
+  // Desktop Accelerator selector (CUDA / Vulkan / CPU)
+  var accelBlock = document.createElement('div');
+  accelBlock.className = 'agy-hf-accel-block';
+  accelBlock.setAttribute('data-agy-hf-accel-selector', '1');
+  var accelLbl = document.createElement('div');
+  accelLbl.className = 'agy-ai-hint';
+  accelLbl.textContent = 'Desktop Compute Accelerator';
+  accelBlock.appendChild(accelLbl);
+
+  var accelChoices = [];
+  if (gpu.cuda) accelChoices.push({ value: 'cuda', name: 'CUDA', sub: 'NVIDIA GPU' });
+  if (gpu.vulkan && gpu.detected) accelChoices.push({ value: 'vulkan', name: 'Vulkan', sub: 'GPU' });
+  accelChoices.push({ value: 'cpu', name: 'CPU', sub: 'Desktop x64' });
+
+  var curBackend = String(curSettings.backend || gpu.recommendedBackend || 'cpu').toLowerCase();
+  var accelGrid = document.createElement('div');
+  accelGrid.className = accelChoices.length === 3 ? 'agy-hf-accel-grid-3' : 'agy-hf-accel-grid';
+  if (accelChoices.length < 3) {
+    accelGrid.style.gridTemplateColumns = 'repeat(' + accelChoices.length + ', minmax(0, 1fr))';
+  }
+  accelChoices.forEach(function (opt) {
+    var isSel = curBackend === opt.value;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+    btn.setAttribute('data-agy-hf-accel', opt.value);
+    btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+    btn.disabled = localHfState.acceleratorSaving || isStarting;
+    var nEl = document.createElement('span');
+    nEl.className = 'agy-hf-accel-name';
+    nEl.textContent = opt.name;
+    btn.appendChild(nEl);
+    var sEl = document.createElement('span');
+    sEl.className = 'agy-hf-accel-sub';
+    sEl.textContent = opt.sub;
+    btn.appendChild(sEl);
+    btn.addEventListener('click', function () {
+      applyDesktopQuickSetting({ backend: opt.value }, 'Desktop accelerator set to ' + opt.name);
+    });
+    accelGrid.appendChild(btn);
+  });
+  accelBlock.appendChild(accelGrid);
+  card.appendChild(accelBlock);
+
+  // GPU Offload Layers quick selector when Desktop has CUDA or Vulkan GPU
+  if (gpu.cuda || (gpu.vulkan && gpu.detected)) {
+    var nglBlock = document.createElement('div');
+    nglBlock.className = 'agy-hf-accel-block';
+    var nglLbl = document.createElement('div');
+    nglLbl.className = 'agy-ai-hint';
+    nglLbl.textContent = 'GPU Offload Layers (-ngl)';
+    nglBlock.appendChild(nglLbl);
+
+    var nglGrid = document.createElement('div');
+    nglGrid.className = 'agy-hf-accel-grid';
+    var curNgl = Number(curSettings.gpuLayers !== undefined ? curSettings.gpuLayers : -1);
+    [
+      { val: -1, name: 'Auto', sub: 'Smart VRAM' },
+      { val: 99, name: 'Full GPU', sub: 'All layers' },
+      { val: 20, name: 'Partial', sub: '20 layers' },
+      { val: 0, name: 'CPU Only', sub: '0 layers' }
+    ].forEach(function (opt) {
+      var isAct = curNgl === opt.val || (opt.val === 99 && curNgl >= 64);
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-hf-accel-btn' + (isAct ? ' active' : '');
+      b.setAttribute('data-agy-hf-ngl', String(opt.val));
+      b.disabled = localHfState.acceleratorSaving || isStarting;
+      var nEl = document.createElement('span');
+      nEl.className = 'agy-hf-accel-name';
+      nEl.textContent = opt.name;
+      b.appendChild(nEl);
+      var sEl = document.createElement('span');
+      sEl.className = 'agy-hf-accel-sub';
+      sEl.textContent = opt.sub;
+      b.appendChild(sEl);
+      b.addEventListener('click', function () {
+        applyDesktopQuickSetting({ gpuLayers: opt.val }, 'Desktop GPU offload set to ' + opt.name);
+      });
+      nglGrid.appendChild(b);
+    });
+    nglBlock.appendChild(nglGrid);
+    card.appendChild(nglBlock);
+  }
+
+  // Runtime Install / Update + Flash Attention row
+  var rtActions = document.createElement('div');
+  rtActions.className = 'agy-ai-row';
+  var targetInstallBe = gpu.cuda ? 'cuda' : ((gpu.vulkan && gpu.detected) ? 'vulkan' : 'cpu');
+  var instBtn = document.createElement('button');
+  instBtn.type = 'button';
+  instBtn.className = 'agy-ai-btn' + (runtimeInstalled ? ' agy-ai-btn-sm' : ' agy-ai-btn-primary');
+  instBtn.setAttribute('data-agy-hf-install-runtime', '1');
+  instBtn.disabled = rtInstalling;
+  instBtn.textContent = rtInstalling
+    ? ('Installing llama.cpp (' + targetInstallBe.toUpperCase() + ')...')
+    : ((runtimeInstalled ? 'Update / Reinstall llama.cpp (' : 'Install llama.cpp (') + targetInstallBe.toUpperCase() + ')');
+  instBtn.addEventListener('click', function () {
+    triggerRuntimeInstall(targetInstallBe, runtimeInstalled);
+  });
+  rtActions.appendChild(instBtn);
+
+  if (gpu.cuda || (gpu.vulkan && gpu.detected)) {
+    var faBtn = document.createElement('button');
+    faBtn.type = 'button';
+    faBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (curSettings.flashAttn ? ' agy-ai-btn-primary' : '');
+    faBtn.setAttribute('data-agy-hf-flash-attn', '1');
+    faBtn.disabled = localHfState.acceleratorSaving || isStarting;
+    faBtn.textContent = 'Flash Attn: ' + (curSettings.flashAttn ? 'On' : 'Off');
+    faBtn.addEventListener('click', function () {
+      applyDesktopQuickSetting({ flashAttn: !curSettings.flashAttn }, 'Flash Attention ' + (!curSettings.flashAttn ? 'enabled' : 'disabled'));
+    });
+    rtActions.appendChild(faBtn);
+  }
+  card.appendChild(rtActions);
+
+  // Live Runtime Install Progress Bar
+  if (rtInstalling && localHfState.installPercent >= 0) {
+    var pct = Math.max(0, Math.min(100, Math.round(localHfState.installPercent)));
+    var pRow = document.createElement('div');
+    pRow.className = 'agy-hf-metric-row';
+    var pL = document.createElement('span');
+    pL.className = 'agy-ai-hint';
+    pL.textContent = localHfState.installMeta || localHfState.runtimeStatusMsg || 'Downloading llama.cpp...';
+    var pR = document.createElement('span');
+    pR.className = 'agy-ai-hint';
+    pR.textContent = pct + '%';
+    pRow.appendChild(pL);
+    pRow.appendChild(pR);
+    card.appendChild(pRow);
+
+    var pTrack = document.createElement('div');
+    pTrack.className = 'agy-hf-progress-track';
+    var pFill = document.createElement('div');
+    pFill.className = 'agy-hf-progress-fill';
+    pFill.style.width = pct + '%';
+    pTrack.appendChild(pFill);
+    card.appendChild(pTrack);
+  }
+  if (localHfState.runtimeStatusMsg) {
+    var rSt = document.createElement('div');
+    rSt.className = 'agy-ai-status ' + (localHfState.runtimeStatusErr ? 'err' : 'ok');
+    rSt.setAttribute('data-agy-hf-install-status', '1');
+    rSt.textContent = localHfState.runtimeStatusMsg;
+    card.appendChild(rSt);
+  }
+
+  var recentLog = (data && data.recentLog)
+    ? String(data.recentLog)
+    : (data && data.server && data.server.recentLog ? String(data.server.recentLog) : '');
+  if (recentLog.trim()) {
+    var logToggle = document.createElement('button');
+    logToggle.type = 'button';
+    logToggle.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-collapse-btn';
+    logToggle.textContent = localHfState.serverLogOpen ? 'Hide Server Log' : 'Show Server Log';
+    logToggle.addEventListener('click', function () {
+      localHfState.serverLogOpen = !localHfState.serverLogOpen;
+      rerenderLocalHf();
+    });
+    card.appendChild(logToggle);
+    if (localHfState.serverLogOpen) {
+      var logPre = document.createElement('pre');
+      logPre.className = 'agy-hf-log';
+      logPre.textContent = recentLog;
+      card.appendChild(logPre);
+    }
+  }
+
+  body.appendChild(card);
+}
+
 function renderEngineSection(body, data) {
+  if (isRemoteLocalAiMode()) {
+    renderDesktopRemoteEngineSection(body, data);
+    return;
+  }
   var card = document.createElement('div');
   card.className = 'agy-ai-section agy-hf-card';
 
@@ -2198,9 +2969,10 @@ function renderDownloadedSection(body, data) {
 
   var head = document.createElement('div');
   head.className = 'agy-hf-card-head';
+  var isRemoteLocal = isRemoteLocalAiMode();
   var title = document.createElement('div');
   title.className = 'agy-ai-label';
-  title.textContent = 'Local Models & Storage';
+  title.textContent = isRemoteLocal ? 'Desktop Models & Ollama' : 'Local Models & Storage';
   head.appendChild(title);
   card.appendChild(head);
 
@@ -2208,27 +2980,44 @@ function renderDownloadedSection(body, data) {
   var storageActions = document.createElement('div');
   storageActions.className = 'agy-hf-storage-actions';
 
-  var openFileBtn = document.createElement('button');
-  openFileBtn.type = 'button';
-  openFileBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
-  openFileBtn.setAttribute('data-agy-hf-open-storage', '1');
-  openFileBtn.disabled = localHfState.localImporting;
-  openFileBtn.textContent = localHfState.localImporting ? 'Opening...' : 'Open From Storage';
-  openFileBtn.title = 'Open an existing .litertlm, .litert, or .gguf file from internal storage (zero-copy when readable)';
-  openFileBtn.addEventListener('click', triggerOpenLocalModelPicker);
-  storageActions.appendChild(openFileBtn);
+  if (!isRemoteLocal) {
+    var openFileBtn = document.createElement('button');
+    openFileBtn.type = 'button';
+    openFileBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    openFileBtn.setAttribute('data-agy-hf-open-storage', '1');
+    openFileBtn.disabled = localHfState.localImporting;
+    openFileBtn.textContent = localHfState.localImporting ? 'Opening...' : 'Open From Storage';
+    openFileBtn.title = 'Open an existing .litertlm, .litert, or .gguf file from internal storage (zero-copy when readable)';
+    openFileBtn.addEventListener('click', triggerOpenLocalModelPicker);
+    storageActions.appendChild(openFileBtn);
+  }
 
   var scanBtn = document.createElement('button');
   scanBtn.type = 'button';
-  scanBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+  scanBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (isRemoteLocal ? ' agy-ai-btn-primary' : '');
   scanBtn.setAttribute('data-agy-hf-scan-storage', '1');
   scanBtn.disabled = localHfState.storageScanLoading;
   scanBtn.textContent = localHfState.storageScanLoading
     ? 'Scanning...'
-    : (localHfState.storageScanOpen ? 'Rescan Storage' : 'Scan Storage');
-  scanBtn.title = 'Scan /storage/emulated/0 (Download, Documents, Models, LLM, AI) for local model files';
+    : (isRemoteLocal
+        ? (localHfState.storageScanOpen ? 'Rescan Desktop Disk' : 'Scan Desktop Disk')
+        : (localHfState.storageScanOpen ? 'Rescan Storage' : 'Scan Storage'));
+  scanBtn.title = isRemoteLocal
+    ? 'Scan Desktop folders (Paragrav models, Downloads, Documents, Models, LM Studio) for .gguf files'
+    : 'Scan /storage/emulated/0 (Download, Documents, Models, LLM, AI) for local model files';
   scanBtn.addEventListener('click', triggerScanExternalStorage);
   storageActions.appendChild(scanBtn);
+
+  if (isRemoteLocal) {
+    var ollamaBtn = document.createElement('button');
+    ollamaBtn.type = 'button';
+    ollamaBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    ollamaBtn.setAttribute('data-agy-hf-refresh-ollama', '1');
+    ollamaBtn.disabled = localHfState.ollamaRefreshing;
+    ollamaBtn.textContent = localHfState.ollamaRefreshing ? 'Checking Ollama...' : 'Refresh Ollama';
+    ollamaBtn.addEventListener('click', triggerRefreshDesktopOllama);
+    storageActions.appendChild(ollamaBtn);
+  }
 
   if (localHfState.storageScanOpen) {
     var hideScanBtn = document.createElement('button');
@@ -2351,6 +3140,16 @@ function renderDownloadedSection(body, data) {
       cancelBtn.setAttribute('data-agy-hf-cancel-dl', modelId);
       cancelBtn.textContent = 'Cancel';
       cancelBtn.addEventListener('click', function () {
+        if (isRemoteLocalAiMode()) {
+          var targetCancelId = dl._derivedModelId || modelId;
+          delete localHfState.activeDownloads[modelId];
+          setLocalStatus('ok', 'Cancelling Desktop download...');
+          rerenderLocalHf();
+          invokeRemoteDesktopLocalAi('cancelDownload', { modelId: targetCancelId }, 15000).then(function (res) {
+            applyRemoteLocalAiEnvelope(res, false);
+          });
+          return;
+        }
         var cRes = callLocalBridge('cancelLocalLlmDownload', modelId);
         if (cRes.available && !cRes.error && cRes.value === false && dl._derivedModelId && dl._derivedModelId !== modelId) {
           cRes = callLocalBridge('cancelLocalLlmDownload', dl._derivedModelId);
@@ -2421,6 +3220,40 @@ function renderDownloadedSection(body, data) {
 
       function triggerStartModel(opts) {
         if (localHfState.serverStarting) return;
+        if (isRemoteLocalAiMode()) {
+          localHfState.serverStarting = true;
+          localHfState.serverStopping = false;
+          localHfState.restartRequired = false;
+          localHfState.startingModelId = id;
+          applyServerStatusSnapshot({ state: 'starting', running: false, loadedModelId: id }, id);
+          setLocalStatus('ok', (opts && opts.isReload ? 'Reloading ' : 'Starting ') + (m.displayName || id) + ' on Desktop...');
+          rerenderLocalHf();
+          var startParams = { modelId: id };
+          if (opts && opts.runtimeMode) startParams.runtimeMode = String(opts.runtimeMode);
+          if (opts && opts.ctxOverride > 0) startParams.ctxOverride = Number(opts.ctxOverride);
+          invokeRemoteDesktopLocalAi('startModel', startParams, 20000).then(function (res) {
+            if (!res || res.ok === false) {
+              localHfState.serverStarting = false;
+              localHfState.startingModelId = '';
+              setLocalStatus('err', String((res && res.error) || 'Failed to start Desktop model server.'));
+              rerenderLocalHf();
+              return;
+            }
+            if (res.data && res.data.alreadyRunning) {
+              localHfState.serverStarting = false;
+              localHfState.startingModelId = '';
+              setLocalStatus('ok', (m.displayName || id) + ' is already running on Desktop.');
+            }
+            applyRemoteLocalAiEnvelope(res, false);
+            syncRemoteLocalAiPolling();
+          }, function (err) {
+            localHfState.serverStarting = false;
+            localHfState.startingModelId = '';
+            setLocalStatus('err', String(err && err.message ? err.message : err));
+            rerenderLocalHf();
+          });
+          return;
+        }
         var android = getAndroidBridge();
         var useOpts = opts && (opts.runtimeMode || opts.ctxOverride > 0)
           && android && typeof android.startLocalLlmServerWithOptions === 'function';
@@ -2496,13 +3329,54 @@ function renderDownloadedSection(body, data) {
         fetchLocalLlmState(false);
       }
 
+      if (isRemoteLocal) {
+        var modelEnabled = (m.enabled !== undefined) ? Boolean(m.enabled) : !Boolean(m.disabled);
+        var togBtn = document.createElement('button');
+        togBtn.type = 'button';
+        togBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-toggle-btn ' + (modelEnabled ? 'enabled' : 'disabled');
+        togBtn.setAttribute('data-agy-hf-toggle-model', id);
+        togBtn.setAttribute('aria-pressed', modelEnabled ? 'true' : 'false');
+        togBtn.disabled = Boolean(localHfState.togglingModels[id]);
+        togBtn.textContent = localHfState.togglingModels[id]
+          ? 'Saving...'
+          : (modelEnabled ? 'Enabled' : 'Disabled');
+        togBtn.title = modelEnabled
+          ? 'Disable this local model in Desktop Model Picker'
+          : 'Enable this local model in Desktop Model Picker';
+        togBtn.addEventListener('click', function () {
+          toggleRemoteLocalModelEnabled(id, !modelEnabled, m.displayName || m.filename || id);
+        });
+        actions.appendChild(togBtn);
+      }
+
       var startBtn = document.createElement('button');
       startBtn.type = 'button';
       startBtn.className = 'agy-ai-btn agy-ai-btn-sm' + ((isLoaded || isStarting) ? '' : ' agy-ai-btn-primary');
       startBtn.setAttribute('data-agy-hf-start-model', id);
-      startBtn.disabled = isLoaded || isStarting;
-      startBtn.textContent = isStartingThis ? 'Starting...' : (isLoaded ? 'Loaded' : 'Load');
+      startBtn.disabled = isStarting || (!isRemoteLocal && isLoaded);
+      startBtn.textContent = isStartingThis ? 'Starting...' : (isLoaded ? (isRemoteLocal ? 'Unload' : 'Loaded') : 'Load');
       startBtn.addEventListener('click', function () {
+        if (isRemoteLocal && isLoaded) {
+          if (localHfState.serverStopping) return;
+          localHfState.serverStopping = true;
+          rerenderLocalHf();
+          invokeRemoteDesktopLocalAi('unloadModel', {}, 15000).then(function (res) {
+            if (!res || res.ok === false) {
+              localHfState.serverStopping = false;
+              setLocalStatus('err', String((res && res.error) || 'Failed to unload model on Desktop.'));
+              rerenderLocalHf();
+              return;
+            }
+            setLocalStatus('ok', 'Unloading ' + (m.displayName || id) + ' on Desktop...');
+            applyRemoteLocalAiEnvelope(res, false);
+            syncRemoteLocalAiPolling();
+          }, function (err) {
+            localHfState.serverStopping = false;
+            setLocalStatus('err', String(err && err.message ? err.message : err));
+            rerenderLocalHf();
+          });
+          return;
+        }
         triggerStartModel(null);
       });
       actions.appendChild(startBtn);
@@ -2546,6 +3420,31 @@ function renderDownloadedSection(body, data) {
       delBtn.addEventListener('click', function () {
         if (localHfState.deletingModels[id]) return;
         localHfState.deletingModels[id] = true;
+        if (isRemoteLocalAiMode()) {
+          rerenderLocalHf();
+          invokeRemoteDesktopLocalAi('deleteModel', { modelId: id }, 20000).then(function (res) {
+            delete localHfState.deletingModels[id];
+            if (!res || res.ok === false) {
+              setLocalStatus('err', String((res && res.error) || 'Failed to delete model on Desktop.'));
+              rerenderLocalHf();
+              return;
+            }
+            var preserved = Boolean(res.data && res.data.preservedExternalFile);
+            setLocalStatus(
+              'ok',
+              preserved
+                ? ('Removed ' + (m.displayName || id) + ' from Desktop Paragrav (original file preserved).')
+                : ('Deleted ' + (m.displayName || id) + ' on Desktop.')
+            );
+            notifyRemoteLocalCatalogRefresh();
+            applyRemoteLocalAiEnvelope(res, false);
+          }, function (err) {
+            delete localHfState.deletingModels[id];
+            setLocalStatus('err', String(err && err.message ? err.message : err));
+            rerenderLocalHf();
+          });
+          return;
+        }
         var r = callLocalBridge('deleteLocalLlmModel', id);
         var delParsed = parseJsonSafe(r.value);
         if (!r.available) {
@@ -2618,9 +3517,62 @@ function renderDownloadedSection(body, data) {
     });
   }
 
+  if (isRemoteLocal) {
+    var gpuInfoO = getDesktopGpuInfo(data);
+    if (gpuInfoO.ollamaInstalled || gpuInfoO.ollamaRunning || gpuInfoO.ollamaModels.length > 0) {
+      var oWrap = document.createElement('div');
+      oWrap.className = 'agy-hf-subpanel';
+      oWrap.setAttribute('data-testid', 'agy-remote-ollama-panel');
+      var oHead = document.createElement('div');
+      oHead.className = 'agy-hf-card-head';
+      var oLbl = document.createElement('span');
+      oLbl.className = 'agy-ai-label';
+      oLbl.textContent = 'Desktop Ollama';
+      oHead.appendChild(oLbl);
+      oHead.appendChild(createHfBadge(
+        gpuInfoO.ollamaRunning ? ('Running · ' + gpuInfoO.ollamaModels.length + ' model' + (gpuInfoO.ollamaModels.length === 1 ? '' : 's')) : 'Installed (Stopped)',
+        gpuInfoO.ollamaRunning ? 'fit' : 'muted'
+      ));
+      oWrap.appendChild(oHead);
+
+      if (gpuInfoO.ollamaModels.length === 0) {
+        var oEmpty = document.createElement('div');
+        oEmpty.className = 'agy-ai-hint';
+        oEmpty.textContent = gpuInfoO.ollamaRunning
+          ? 'Ollama is running on Desktop (' + gpuInfoO.ollamaBaseUrl + ') with no models pulled yet.'
+          : 'Ollama is installed on Desktop. Start Ollama on Desktop and tap Refresh Ollama to list its models.';
+        oWrap.appendChild(oEmpty);
+      } else {
+        gpuInfoO.ollamaModels.forEach(function (om) {
+          if (!om || !om.name) return;
+          var oRow = document.createElement('div');
+          oRow.className = 'agy-hf-file-row';
+          var oInfo = document.createElement('div');
+          oInfo.className = 'agy-hf-file-info';
+          var oName = document.createElement('div');
+          oName.className = 'agy-hf-file-name';
+          oName.textContent = String(om.name);
+          oInfo.appendChild(oName);
+          var oPills = document.createElement('div');
+          oPills.className = 'agy-hf-pills';
+          oPills.appendChild(createHfBadge('Ollama', 'accent'));
+          if (om.parameterSize) oPills.appendChild(createHfBadge(String(om.parameterSize), 'muted'));
+          if (om.quantizationLevel) oPills.appendChild(createHfBadge(String(om.quantizationLevel), 'muted'));
+          if (om.sizeMb > 0) oPills.appendChild(createHfBadge(formatMb(om.sizeMb, false), 'muted'));
+          oInfo.appendChild(oPills);
+          oRow.appendChild(oInfo);
+          oWrap.appendChild(oRow);
+        });
+      }
+      card.appendChild(oWrap);
+    }
+  }
+
   var note = document.createElement('div');
   note.className = 'agy-ai-hint';
-  note.textContent = 'Downloaded models auto-sync to the chat Model Picker under Local.';
+  note.textContent = isRemoteLocal
+    ? 'Enabled Desktop GGUF models sync automatically to the chat Model Picker.'
+    : 'Downloaded models auto-sync to the chat Model Picker under Local.';
   card.appendChild(note);
 
   body.appendChild(card);
@@ -2641,6 +3593,44 @@ function triggerDownload(spec) {
   if (isModelDownloading(spec.repoId, spec.filename)) {
     setLocalStatus('ok', 'Download already in progress: ' + (spec.displayName || spec.filename || spec.repoId));
     rerenderLocalHf();
+    return;
+  }
+  if (isRemoteLocalAiMode()) {
+    var rDerivedId = deriveLocalModelId(spec.repoId, spec.filename);
+    var optId = rDerivedId || String(spec.modelId || (spec.repoId + '/' + spec.filename));
+    localHfState.activeDownloads[optId] = {
+      modelId: optId,
+      repoId: spec.repoId || '',
+      displayName: spec.displayName || spec.filename || spec.repoId,
+      filename: spec.filename || '',
+      downloadedBytes: 0,
+      totalBytes: Number(spec.sizeBytes || 0) || (Number(spec.sizeMb || 0) * 1024 * 1024),
+      percent: 0,
+      _optimistic: true,
+      _derivedModelId: rDerivedId
+    };
+    setLocalStatus('ok', 'Starting download on Desktop: ' + (spec.displayName || spec.filename || spec.repoId));
+    rerenderLocalHf();
+    invokeRemoteDesktopLocalAi('downloadModel', {
+      repoId: String(spec.repoId || ''),
+      filename: String(spec.filename || ''),
+      displayName: String(spec.displayName || ''),
+      thinking: Boolean(spec.thinking),
+      vision: Boolean(spec.vision)
+    }, 20000).then(function (res) {
+      if (!res || res.ok === false) {
+        delete localHfState.activeDownloads[optId];
+        setLocalStatus('err', String((res && res.error) || 'Failed to start download on Desktop.'));
+        rerenderLocalHf();
+        return;
+      }
+      applyRemoteLocalAiEnvelope(res, false);
+      syncRemoteLocalAiPolling();
+    }, function (err) {
+      delete localHfState.activeDownloads[optId];
+      setLocalStatus('err', String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
     return;
   }
   var res = callLocalBridge('downloadLocalLlmModel', JSON.stringify(spec));
@@ -2678,32 +3668,35 @@ function renderGallerySection(body, data) {
   title.textContent = 'Hugging Face Model Gallery';
   card.appendChild(title);
 
-  // Format filter chips (All | LiteRT / NPU | GGUF)
-  var filterRow = document.createElement('div');
-  filterRow.className = 'agy-hf-filter-row';
-  filterRow.setAttribute('data-agy-hf-format-filters', '1');
-  [
-    { id: 'all', label: 'All' },
-    { id: 'litert', label: 'LiteRT / NPU' },
-    { id: 'gguf', label: 'GGUF' }
-  ].forEach(function (flt) {
-    var chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'agy-hf-filter-chip' + (localHfState.galleryFormatFilter === flt.id ? ' active' : '');
-    chip.setAttribute('data-agy-hf-format-filter', flt.id);
-    chip.textContent = flt.label;
-    chip.addEventListener('click', function () {
-      if (localHfState.galleryFormatFilter === flt.id) return;
-      localHfState.galleryFormatFilter = flt.id;
-      if (localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
-        runSearch();
-      } else {
-        rerenderLocalHf();
-      }
+  var isRemoteLocalGallery = isRemoteLocalAiMode();
+  if (!isRemoteLocalGallery) {
+    // Format filter chips (All | LiteRT / NPU | GGUF) — Android only
+    var filterRow = document.createElement('div');
+    filterRow.className = 'agy-hf-filter-row';
+    filterRow.setAttribute('data-agy-hf-format-filters', '1');
+    [
+      { id: 'all', label: 'All' },
+      { id: 'litert', label: 'LiteRT / NPU' },
+      { id: 'gguf', label: 'GGUF' }
+    ].forEach(function (flt) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'agy-hf-filter-chip' + (localHfState.galleryFormatFilter === flt.id ? ' active' : '');
+      chip.setAttribute('data-agy-hf-format-filter', flt.id);
+      chip.textContent = flt.label;
+      chip.addEventListener('click', function () {
+        if (localHfState.galleryFormatFilter === flt.id) return;
+        localHfState.galleryFormatFilter = flt.id;
+        if (localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
+          runSearch();
+        } else {
+          rerenderLocalHf();
+        }
+      });
+      filterRow.appendChild(chip);
     });
-    filterRow.appendChild(chip);
-  });
-  card.appendChild(filterRow);
+    card.appendChild(filterRow);
+  }
 
   var searchRow = document.createElement('div');
   searchRow.className = 'agy-ai-row';
@@ -2712,7 +3705,9 @@ function renderGallerySection(body, data) {
   searchInput.type = 'text';
   searchInput.className = 'agy-ai-input';
   searchInput.setAttribute('data-agy-hf-search', '1');
-  searchInput.placeholder = 'Search Hugging Face (.litertlm, .litert, .gguf)...';
+  searchInput.placeholder = isRemoteLocalGallery
+    ? 'Search Hugging Face (.gguf) for Desktop...'
+    : 'Search Hugging Face (.litertlm, .litert, .gguf)...';
   searchInput.value = localHfState.searchQuery;
   searchInput.addEventListener('input', function (ev) {
     localHfState.searchQuery = String(ev.target.value || '');
@@ -2737,6 +3732,29 @@ function renderGallerySection(body, data) {
     localHfState.searchRequestId = reqId;
     localHfState.searchLoading = true;
     localHfState.searchError = '';
+    if (isRemoteLocalAiMode()) {
+      rerenderLocalHf();
+      invokeRemoteDesktopLocalAi('searchHuggingFace', { query: q, format: 'gguf' }, 24000).then(function (res) {
+        if (localHfState.searchRequestId !== reqId) return;
+        localHfState.searchLoading = false;
+        if (!res || res.ok === false) {
+          localHfState.searchError = String((res && res.error) || 'Hugging Face search failed on Desktop.');
+          localHfState.searchResults = [];
+        } else {
+          localHfState.searchError = '';
+          var d = res.data || {};
+          localHfState.searchResults = Array.isArray(d.models) ? d.models : (Array.isArray(d.results) ? d.results : []);
+        }
+        rerenderLocalHf();
+      }, function (err) {
+        if (localHfState.searchRequestId !== reqId) return;
+        localHfState.searchLoading = false;
+        localHfState.searchError = String(err && err.message ? err.message : err);
+        localHfState.searchResults = [];
+        rerenderLocalHf();
+      });
+      return;
+    }
     var android = getAndroidBridge();
     var call = (android && typeof android.searchHuggingFaceModelsWithFormat === 'function')
       ? callLocalBridge('searchHuggingFaceModelsWithFormat', reqId, q, localHfState.galleryFormatFilter || 'all')
@@ -2876,6 +3894,28 @@ function renderGallerySection(body, data) {
     localHfState.repoFilesError[repoId] = '';
     var fReqId = nextLocalReqId('files');
     localHfState.repoFilesReqIds[repoId] = fReqId;
+    if (isRemoteLocalAiMode()) {
+      rerenderLocalHf();
+      invokeRemoteDesktopLocalAi('listRepoFiles', { repoId: repoId }, 24000).then(function (res) {
+        if (localHfState.repoFilesReqIds[repoId] !== fReqId) return;
+        localHfState.repoFilesLoading[repoId] = false;
+        if (!res || res.ok === false) {
+          localHfState.repoFilesError[repoId] = String((res && res.error) || 'Failed to list repository files.');
+          localHfState.repoFilesById[repoId] = [];
+        } else {
+          localHfState.repoFilesError[repoId] = '';
+          localHfState.repoFilesById[repoId] = (res.data && Array.isArray(res.data.files)) ? res.data.files : [];
+        }
+        rerenderLocalHf();
+      }, function (err) {
+        if (localHfState.repoFilesReqIds[repoId] !== fReqId) return;
+        localHfState.repoFilesLoading[repoId] = false;
+        localHfState.repoFilesError[repoId] = String(err && err.message ? err.message : err);
+        localHfState.repoFilesById[repoId] = [];
+        rerenderLocalHf();
+      });
+      return;
+    }
     var call = callLocalBridge('listHuggingFaceRepoFiles', fReqId, repoId);
     if (!call.available) {
       localHfState.repoFilesLoading[repoId] = false;
@@ -3072,12 +4112,16 @@ function renderSettingsSection(body, data) {
     return;
   }
 
+  var isRemoteLocalSet = isRemoteLocalAiMode();
   var base = getSettingsFromState(data);
   if (!localHfState.settingsDraft) {
     localHfState.settingsDraft = {
       contextSize: base.contextSize,
       kvCacheQuant: base.kvCacheQuant,
       backend: base.backend,
+      gpuLayers: base.gpuLayers,
+      threads: base.threads,
+      flashAttn: base.flashAttn,
       liteRtBackend: base.liteRtBackend,
       idleTimeoutSec: base.idleTimeoutSec,
       compactLocalPrompt: base.compactLocalPrompt,
@@ -3146,6 +4190,9 @@ function renderSettingsSection(body, data) {
     { value: 16384, label: '16384 tokens' },
     { value: 32768, label: '32768 tokens' }
   ];
+  if (isRemoteLocalSet) {
+    ctxOptions.push({ value: 65536, label: '65536 tokens' });
+  }
   var draftCtxNum = Number(draft.contextSize || 8192);
   if (isFinite(draftCtxNum) && draftCtxNum > 0
       && !ctxOptions.some(function (o) { return o.value === draftCtxNum; })) {
@@ -3213,50 +4260,105 @@ function renderSettingsSection(body, data) {
   var npuInfo = rtInfo.npu || getNpuInfo(data);
   var liteRtInfo = rtInfo.litert || getLiteRtInfo(data);
   var availBackends = rtInfo.availableBackends || ['cpu'];
-  addSelectField('LiteRT-LM Accelerator (.litertlm / .litert)', 'data-agy-hf-litert-backend', [
-    {
-      value: 'npu',
-      label: formatBackendLabel('npu', npuInfo) + ' (Auto Fallback)',
-      sub: liteRtInfo.npuReady
-        ? (npuInfo.name + ' NPU ready · auto-falls back to GPU/CPU if unsupported by model')
-        : 'Tries device NPU first, then gracefully falls back to GPU or CPU'
-    },
-    { value: 'gpu', label: 'GPU (LiteRT OpenCL/GL)', sub: 'Runs LiteRT-LM on mobile GPU with CPU fallback' },
-    { value: 'cpu', label: 'CPU (ARM64)', sub: 'Maximum compatibility across all LiteRT-LM models' }
-  ], draft.liteRtBackend || 'npu', function (v) {
-    draft.liteRtBackend = v;
-    rerenderLocalHf();
-  }, 'Preferred compute accelerator for LiteRT-LM (.litertlm / .litert) models');
+  if (isRemoteLocalSet) {
+    var dGpu = getDesktopGpuInfo(data);
+    var dBackends = [];
+    if (dGpu.cuda) dBackends.push({ value: 'cuda', label: 'CUDA (NVIDIA GPU)', sub: 'Hardware CUDA offload on Desktop' });
+    if (dGpu.vulkan && dGpu.detected) dBackends.push({ value: 'vulkan', label: 'Vulkan GPU', sub: 'Hardware Vulkan GPU offload on Desktop' });
+    dBackends.push({ value: 'cpu', label: 'CPU (x64)', sub: 'Desktop CPU execution' });
+    addSelectField('Desktop llama.cpp Backend (.gguf)', 'data-agy-hf-backend', dBackends, draft.backend || dGpu.recommendedBackend, function (v) {
+      draft.backend = v;
+      localHfState.selectedBackend = String(v || 'cpu');
+      rerenderLocalHf();
+    }, 'Compute backend used on Desktop llama-server');
 
-  addSelectField('llama.cpp Backend (.gguf)', 'data-agy-hf-backend', [
-    { value: 'cpu', label: 'CPU', sub: 'Compatible with all ARM64 devices (default)' },
-    {
-      value: 'vulkan',
-      label: 'Vulkan',
-      sub: availBackends.indexOf('vulkan') !== -1 ? 'GPU acceleration via Vulkan' : 'GPU acceleration via Vulkan (optional backend)'
-    },
-    {
-      value: 'opencl',
-      label: 'OpenCL',
-      sub: availBackends.indexOf('opencl') !== -1 ? 'GPU acceleration via OpenCL' : 'GPU acceleration via OpenCL (optional backend)'
-    },
-    {
-      value: 'npu',
-      label: formatBackendLabel('npu', npuInfo),
-      sub: getNpuOptionSubtitle(npuInfo)
+    addSelectField('GPU Offload Layers (-ngl)', 'data-agy-hf-gpu-layers', [
+      { value: -1, label: 'Auto (Smart VRAM)' },
+      { value: 99, label: 'Full GPU (99 layers)' },
+      { value: 32, label: '32 layers' },
+      { value: 20, label: '20 layers' },
+      { value: 0, label: 'CPU Only (0 layers)' }
+    ], draft.gpuLayers !== undefined ? draft.gpuLayers : -1, function (v) {
+      draft.gpuLayers = Number(v);
+    }, 'Number of transformer layers offloaded to Desktop GPU VRAM');
+
+    var thOpts = [
+      { value: 2, label: '2 threads' },
+      { value: 4, label: '4 threads' },
+      { value: 6, label: '6 threads' },
+      { value: 8, label: '8 threads' },
+      { value: 12, label: '12 threads' },
+      { value: 16, label: '16 threads' }
+    ];
+    var curTh = Number(draft.threads || 4);
+    if (isFinite(curTh) && curTh > 0 && !thOpts.some(function (o) { return o.value === curTh; })) {
+      thOpts.unshift({ value: curTh, label: curTh + ' threads' });
     }
-  ], draft.backend, function (v) {
-    draft.backend = v;
-    localHfState.selectedBackend = String(v || 'cpu');
-    rerenderLocalHf();
-  }, 'Compute backend used when starting local llama-server');
+    addSelectField('CPU Threads', 'data-agy-hf-threads', thOpts, curTh, function (v) {
+      draft.threads = Number(v);
+    }, 'CPU worker threads used by Desktop llama-server');
 
-  if (String(draft.backend || '').toLowerCase() === 'npu') {
-    var npuHint = document.createElement('div');
-    npuHint.className = 'agy-hf-npu-banner ' + (npuInfo.nativeSupported ? 'ready' : 'fallback');
-    npuHint.setAttribute('data-agy-hf-npu-settings-hint', '1');
-    npuHint.textContent = npuInfo.statusMessage;
-    card.appendChild(npuHint);
+    var faLabel = document.createElement('label');
+    faLabel.className = 'agy-hf-checkbox-row';
+    var faCb = document.createElement('input');
+    faCb.type = 'checkbox';
+    faCb.setAttribute('data-agy-hf-flash-attn-cb', '1');
+    faCb.checked = draft.flashAttn !== false;
+    faCb.addEventListener('change', function (ev) {
+      draft.flashAttn = Boolean(ev.target.checked);
+    });
+    var faTxt = document.createElement('span');
+    faTxt.className = 'agy-ai-hint';
+    faTxt.textContent = 'Flash Attention (faster prompt processing & lower VRAM usage)';
+    faLabel.appendChild(faCb);
+    faLabel.appendChild(faTxt);
+    card.appendChild(faLabel);
+  } else {
+    addSelectField('LiteRT-LM Accelerator (.litertlm / .litert)', 'data-agy-hf-litert-backend', [
+      {
+        value: 'npu',
+        label: formatBackendLabel('npu', npuInfo) + ' (Auto Fallback)',
+        sub: liteRtInfo.npuReady
+          ? (npuInfo.name + ' NPU ready · auto-falls back to GPU/CPU if unsupported by model')
+          : 'Tries device NPU first, then gracefully falls back to GPU or CPU'
+      },
+      { value: 'gpu', label: 'GPU (LiteRT OpenCL/GL)', sub: 'Runs LiteRT-LM on mobile GPU with CPU fallback' },
+      { value: 'cpu', label: 'CPU (ARM64)', sub: 'Maximum compatibility across all LiteRT-LM models' }
+    ], draft.liteRtBackend || 'npu', function (v) {
+      draft.liteRtBackend = v;
+      rerenderLocalHf();
+    }, 'Preferred compute accelerator for LiteRT-LM (.litertlm / .litert) models');
+
+    addSelectField('llama.cpp Backend (.gguf)', 'data-agy-hf-backend', [
+      { value: 'cpu', label: 'CPU', sub: 'Compatible with all ARM64 devices (default)' },
+      {
+        value: 'vulkan',
+        label: 'Vulkan',
+        sub: availBackends.indexOf('vulkan') !== -1 ? 'GPU acceleration via Vulkan' : 'GPU acceleration via Vulkan (optional backend)'
+      },
+      {
+        value: 'opencl',
+        label: 'OpenCL',
+        sub: availBackends.indexOf('opencl') !== -1 ? 'GPU acceleration via OpenCL' : 'GPU acceleration via OpenCL (optional backend)'
+      },
+      {
+        value: 'npu',
+        label: formatBackendLabel('npu', npuInfo),
+        sub: getNpuOptionSubtitle(npuInfo)
+      }
+    ], draft.backend, function (v) {
+      draft.backend = v;
+      localHfState.selectedBackend = String(v || 'cpu');
+      rerenderLocalHf();
+    }, 'Compute backend used when starting local llama-server');
+
+    if (String(draft.backend || '').toLowerCase() === 'npu') {
+      var npuHint = document.createElement('div');
+      npuHint.className = 'agy-hf-npu-banner ' + (npuInfo.nativeSupported ? 'ready' : 'fallback');
+      npuHint.setAttribute('data-agy-hf-npu-settings-hint', '1');
+      npuHint.textContent = npuInfo.statusMessage;
+      card.appendChild(npuHint);
+    }
   }
 
   if (rtInfo.installed) {
@@ -3383,6 +4485,36 @@ function renderSettingsSection(body, data) {
     } else if (draft.hfToken && draft.hfToken.trim()) {
       payload.hfToken = draft.hfToken.trim();
     }
+    if (isRemoteLocalAiMode()) {
+      delete payload.liteRtBackend;
+      if (draft.gpuLayers !== undefined) payload.gpuLayers = Number(draft.gpuLayers);
+      if (Number(draft.threads) > 0) payload.threads = Number(draft.threads);
+      payload.flashAttn = draft.flashAttn !== false;
+      localHfState.settingsSaving = true;
+      rerenderLocalHf();
+      invokeRemoteDesktopLocalAi('updateSettings', payload, 20000).then(function (res) {
+        localHfState.settingsSaving = false;
+        if (!res || res.ok === false) {
+          setLocalStatus('err', 'Failed to save Desktop settings: ' + String((res && res.error) || 'Unknown error'));
+          rerenderLocalHf();
+          return;
+        }
+        draft.hfToken = '';
+        localHfState.selectedBackend = payload.backend;
+        localHfState.settingsTokenClear = false;
+        localHfState.settingsDraft = null;
+        var rr = Boolean(res.data && res.data.restartRequired);
+        localHfState.restartRequired = rr;
+        setLocalStatus('ok', rr ? 'Desktop Local AI settings saved. Tap Reload on the active model to apply.' : 'Desktop Local AI settings saved.');
+        notifyRemoteLocalCatalogRefresh();
+        applyRemoteLocalAiEnvelope(res, false);
+      }, function (err) {
+        localHfState.settingsSaving = false;
+        setLocalStatus('err', 'Failed to save Desktop settings: ' + String(err && err.message ? err.message : err));
+        rerenderLocalHf();
+      });
+      return;
+    }
     localHfState.settingsSaving = true;
     var res = callLocalBridge('saveLocalLlmSettings', JSON.stringify(payload));
     localHfState.settingsSaving = false;
@@ -3454,7 +4586,30 @@ function renderLocalHfTab(body, ctx) {
     fetchLocalLlmState(true);
   }
 
-  if (localHfState.bridgeMissing) {
+  if (isRemoteLocalAiMode() && localHfState.remoteCapable === false) {
+    if (localHfState.activeCtx && typeof localHfState.activeCtx.renderFallback === 'function') {
+      localHfState.activeCtx.renderFallback(body);
+      return;
+    }
+  }
+
+  if (isRemoteLocalAiMode() && localHfState.remoteLoading && !localHfState.data) {
+    var loadCard = document.createElement('div');
+    loadCard.className = 'agy-ai-section agy-hf-card';
+    loadCard.setAttribute('data-testid', 'agy-remote-localai-loading');
+    var lTitle = document.createElement('div');
+    lTitle.className = 'agy-ai-label';
+    lTitle.textContent = 'Desktop Local AI (llama.cpp)';
+    var lHint = document.createElement('div');
+    lHint.className = 'agy-ai-hint';
+    lHint.textContent = 'Loading Desktop GPU, llama.cpp runtime, and local GGUF models...';
+    loadCard.appendChild(lTitle);
+    loadCard.appendChild(lHint);
+    body.appendChild(loadCard);
+    return;
+  }
+
+  if (localHfState.bridgeMissing && !isRemoteLocalAiMode()) {
     var notice = document.createElement('div');
     notice.className = 'agy-ai-section';
     var nTitle = document.createElement('div');
@@ -3484,14 +4639,22 @@ function renderLocalHfTab(body, ctx) {
 }
 
 function cleanupLocalHfTab() {
+  stopRemoteLocalAiPolling();
   clearServerStartTimer();
   clearThrottleTimers();
+  if (typeof activeLocalAiRemoteStateListener !== 'undefined') {
+    activeLocalAiRemoteStateListener = null;
+  }
   if (localHfState.settingsDraft && typeof localHfState.settingsDraft === 'object') {
     localHfState.settingsDraft.hfToken = '';
   }
   localHfState.activeCtx = null;
   localHfState.activeBodyEl = null;
   localHfState.loaded = false;
+  localHfState.remoteLoading = false;
+  localHfState.remoteCapable = null;
+  localHfState.togglingModels = {};
+  localHfState.ollamaRefreshing = false;
   localHfState.settingsDraft = null;
   localHfState.settingsTokenClear = false;
   localHfState.serverStarting = false;

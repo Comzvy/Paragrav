@@ -1,5 +1,6 @@
 package com.paragrav.remote
 
+import android.webkit.JavascriptInterface
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
 import org.json.JSONArray
@@ -57,6 +58,7 @@ class RemoteByokTest {
             testUriBuilderTerminalHelpersAndBoqDetection()
             testCoordinatorLifecycleAndFailureCleanup()
             testRemoteDesktopAiConfigClientAndBridge()
+            testRemoteDesktopLocalAiAndAmbientSync()
             println("PASS: RemoteByokTest ($passed assertions)")
         }
 
@@ -1726,6 +1728,338 @@ class RemoteByokTest {
             } finally {
                 upstreamClient.destroy()
             }
+        }
+
+        private fun testRemoteDesktopLocalAiAndAmbientSync() {
+            // 1. RemoteWorkspaceBridge token-gating & zero-overload contract across all 19 @JavascriptInterface methods
+            val seenJsMethods = HashSet<String>()
+            for (m in RemoteWorkspaceBridge::class.java.methods) {
+                if (m.isAnnotationPresent(JavascriptInterface::class.java)) {
+                    assertTrue("no overloaded @JavascriptInterface method on RemoteWorkspaceBridge: ${m.name}", seenJsMethods.add(m.name))
+                }
+            }
+            assertEq("RemoteWorkspaceBridge exposes exact 19 @JavascriptInterface methods", 19, seenJsMethods.size)
+
+            val localAiInvokes = AtomicInteger(0)
+            val bridge = RemoteWorkspaceBridge(
+                byokDelegate = null,
+                bridgeToken = "tok-localai-bridge-abcdef",
+                desktopAiDelegate = null,
+                desktopLocalAiDelegate = object : RemoteWorkspaceBridge.DesktopLocalAiBridgeDelegate {
+                    override fun getRemoteDesktopLocalAiStateJson(): String =
+                        "{\"ok\":true,\"loaded\":true,\"capable\":true}"
+
+                    override fun invokeRemoteDesktopLocalAiAsync(requestId: String?, requestJson: String?) {
+                        localAiInvokes.incrementAndGet()
+                    }
+                },
+            )
+            assertTrue("getRemoteDesktopLocalAiState rejects null token", bridge.getRemoteDesktopLocalAiState(null).contains("\"ok\":false"))
+            assertTrue("getRemoteDesktopLocalAiState rejects wrong token", bridge.getRemoteDesktopLocalAiState("wrong").contains("\"ok\":false"))
+            bridge.invokeRemoteDesktopLocalAiAsync("wrong", "r1", "{\"action\":\"status\"}")
+            bridge.invokeRemoteDesktopLocalAiAsync(null, "r2", "{\"action\":\"status\"}")
+            assertEq("unauthorized localAi invoke blocked", 0, localAiInvokes.get())
+
+            assertTrue(
+                "authorized getRemoteDesktopLocalAiState succeeds",
+                bridge.getRemoteDesktopLocalAiState("tok-localai-bridge-abcdef").contains("\"capable\":true"),
+            )
+            bridge.invokeRemoteDesktopLocalAiAsync("tok-localai-bridge-abcdef", "r3", "{\"action\":\"status\"}")
+            assertEq("authorized localAi invoke forwarded", 1, localAiInvokes.get())
+
+            // 2. Metadata validation for Local AI paths & AmbientTheme
+            val scratchDir = "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app\\scratch"
+            val statePath = "$scratchDir\\paragrav-desktop-localai-state.json"
+            val cmdPath = "$scratchDir\\paragrav-desktop-localai-cmd.json"
+            val resPath = "$scratchDir\\paragrav-desktop-localai-res.json"
+            val byokPath = "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\config\\byok-config.json"
+
+            val validMetaJson = JSONObject()
+                .put("format", "paragrav-desktop-remote-v1")
+                .put("product", "Paragrav Desktop")
+                .put("byokConfigPath", byokPath)
+                .put("gatewayPort", 45260)
+                .put("platform", "windows")
+                .put("localAiCapable", true)
+                .put("localAiStatePath", statePath)
+                .put("localAiCmdPath", cmdPath)
+                .put("localAiResPath", resPath)
+                .put(
+                    "ambientTheme",
+                    JSONObject().put("enabled", true).put("color", "#0f8a78").put("glass", "crystal").put("glow", "vivid"),
+                )
+                .toString()
+            val validDesc = RemoteDesktopAiConfigClient.parseRemoteMetadata("pc-localai", validMetaJson, true)
+            assertTrue("valid localAi metadata parsed", validDesc != null && validDesc.localAiCapable)
+            assertEq("parsed localAiStatePath", statePath, validDesc!!.localAiStatePath)
+            assertTrue("parsed normalized ambientTheme", validDesc.ambientThemeJson!!.contains("#0F8A78"))
+
+            // Traversal / UNC / mismatched filename disables localAiCapable fail-closed
+            val badPathMeta = JSONObject(validMetaJson)
+                .put("localAiCmdPath", "C:\\Users\\Alice\\..\\Windows\\paragrav-desktop-localai-cmd.json")
+                .toString()
+            val badDesc = RemoteDesktopAiConfigClient.parseRemoteMetadata("pc-localai", badPathMeta, true)
+            assertTrue("traversal localAiCmdPath falls back to localAiCapable=false", badDesc != null && !badDesc.localAiCapable)
+
+            val uncMeta = JSONObject(validMetaJson)
+                .put("localAiStatePath", "\\\\evil\\share\\paragrav-desktop-localai-state.json")
+                .toString()
+            val uncDesc = RemoteDesktopAiConfigClient.parseRemoteMetadata("pc-localai", uncMeta, true)
+            assertTrue("UNC localAiStatePath falls back to localAiCapable=false", uncDesc != null && !uncDesc.localAiCapable)
+
+            // 3. End-to-end RemoteDesktopLocalAiClient: state load, command/response correlation,
+            //    stale requestId skipping, download polling, BYOK sync callback, ambientTheme sync,
+            //    unknown action & >64KB rejection, and timeout handling.
+            val metaUri = RemoteByokCoordinator.toFileUri("$scratchDir\\paragrav-desktop-remote.json", true)
+            val stateUri = RemoteByokCoordinator.toFileUri(statePath, true)
+            val cmdUri = RemoteByokCoordinator.toFileUri(cmdPath, true)
+            val resUri = RemoteByokCoordinator.toFileUri(resPath, true)
+
+            val dlPercent = AtomicInteger(25)
+            val lastWrittenCmd = AtomicReference("")
+            val resReadCounter = AtomicInteger(0)
+            var forceTimeout = false
+            var simulateOlderDesktop = false
+
+            val rpcCalls = AtomicInteger(0)
+            val fakeRpc = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
+                override fun proxyUnary(
+                    targetUuid: String,
+                    rpcPath: String,
+                    headers: Map<String, String>,
+                    body: ByteArray,
+                    timeoutMs: Int,
+                ): RemoteRelayClient.UnaryResult {
+                    rpcCalls.incrementAndGet()
+                    val req = JSONObject(String(body, StandardCharsets.UTF_8))
+                    return when (rpcPath) {
+                        RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
+                            JSONObject().put("standaloneDir", scratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                            emptyMap(),
+                        )
+                        RemoteDesktopAiConfigClient.RPC_READ_FILE -> {
+                            when (req.optString("uri", "")) {
+                                metaUri -> {
+                                    val metaBody = if (simulateOlderDesktop) {
+                                        JSONObject()
+                                            .put("format", "paragrav-desktop-remote-v1")
+                                            .put("product", "Paragrav Desktop")
+                                            .put("byokConfigPath", byokPath)
+                                            .put("gatewayPort", 45260)
+                                            .put("platform", "windows")
+                                            .toString()
+                                    } else {
+                                        validMetaJson
+                                    }
+                                    RemoteRelayClient.UnaryResult.success(
+                                        JSONObject().put("content", RelayCodec.base64Encode(metaBody.toByteArray(StandardCharsets.UTF_8)))
+                                            .toString().toByteArray(StandardCharsets.UTF_8),
+                                        emptyMap(),
+                                    )
+                                }
+                                stateUri -> {
+                                    val pct = dlPercent.get()
+                                    val stateSnap = JSONObject()
+                                        .put("format", "paragrav-desktop-localai-state-v1")
+                                        .put("ambientTheme", JSONObject().put("enabled", true).put("color", "#0F8A78").put("glass", "crystal").put("glow", "vivid"))
+                                        .put("byokLocalProfileEnabled", true)
+                                        .put("byokLocalEnabled", JSONObject().put("qwen3-1.7b", true))
+                                        .put(
+                                            "state",
+                                            JSONObject()
+                                                .put("ok", true)
+                                                .put("platform", "windows")
+                                                .put("runtime", JSONObject().put("installed", true).put("cudaReady", true))
+                                                .put(
+                                                    "activeDownloads",
+                                                    JSONArray().put(
+                                                        JSONObject()
+                                                            .put("modelId", "qwen3-4b")
+                                                            .put("downloadedBytes", pct * 1024 * 1024)
+                                                            .put("totalBytes", 100 * 1024 * 1024),
+                                                    ),
+                                                ),
+                                        )
+                                        .toString()
+                                    RemoteRelayClient.UnaryResult.success(
+                                        JSONObject().put("content", RelayCodec.base64Encode(stateSnap.toByteArray(StandardCharsets.UTF_8)))
+                                            .toString().toByteArray(StandardCharsets.UTF_8),
+                                        emptyMap(),
+                                    )
+                                }
+                                resUri -> {
+                                    if (forceTimeout) {
+                                        RemoteRelayClient.UnaryResult.success(
+                                            JSONObject().put(
+                                                "content",
+                                                RelayCodec.base64Encode(
+                                                    "{\"requestId\":\"stale-old-id\",\"ok\":true}".toByteArray(StandardCharsets.UTF_8),
+                                                ),
+                                            ).toString().toByteArray(StandardCharsets.UTF_8),
+                                            emptyMap(),
+                                        )
+                                    } else {
+                                        // First poll returns stale requestId; second poll returns matching correlated response!
+                                        val pollN = resReadCounter.incrementAndGet()
+                                        if (pollN == 1) {
+                                            RemoteRelayClient.UnaryResult.success(
+                                                JSONObject().put(
+                                                    "content",
+                                                    RelayCodec.base64Encode(
+                                                        "{\"requestId\":\"old-req-id\",\"ok\":true}".toByteArray(StandardCharsets.UTF_8),
+                                                    ),
+                                                ).toString().toByteArray(StandardCharsets.UTF_8),
+                                                emptyMap(),
+                                            )
+                                        } else {
+                                            val cmdObj = JSONObject(lastWrittenCmd.get())
+                                            val reqId = cmdObj.getString("requestId")
+                                            val action = cmdObj.getString("action")
+                                            val respObj = JSONObject()
+                                                .put("format", "paragrav-desktop-localai-res-v1")
+                                                .put("requestId", reqId)
+                                                .put("action", action)
+                                                .put("ok", true)
+                                                .put("byokSynced", action == "toggleModel")
+                                                .put("state", JSONObject().put("ok", true).put("platform", "windows"))
+                                            if (action == "setAmbientTheme") {
+                                                respObj.put("ambientTheme", cmdObj.getJSONObject("params"))
+                                            }
+                                            RemoteRelayClient.UnaryResult.success(
+                                                JSONObject().put("content", RelayCodec.base64Encode(respObj.toString().toByteArray(StandardCharsets.UTF_8)))
+                                                    .toString().toByteArray(StandardCharsets.UTF_8),
+                                                emptyMap(),
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> RemoteRelayClient.UnaryResult.error(404, 5, "not found")
+                            }
+                        }
+                        RemoteByokCoordinator.RPC_WRITE_FILE -> {
+                            assertEq("WriteFile targets Desktop cmd.json", cmdUri, req.optString("uri", ""))
+                            lastWrittenCmd.set(String(RelayCodec.base64Decode(req.optString("content", "")), StandardCharsets.UTF_8))
+                            resReadCounter.set(0)
+                            RemoteRelayClient.UnaryResult.success("{}".toByteArray(StandardCharsets.UTF_8), emptyMap())
+                        }
+                        else -> RemoteRelayClient.UnaryResult.error(404, 5, "unknown rpc $rpcPath")
+                    }
+                }
+            }
+
+            val ambientUpdates = ArrayList<String>()
+            val byokSyncCount = AtomicInteger(0)
+            val aiClient = RemoteDesktopAiConfigClient(
+                rpcInvoker = fakeRpc,
+                callback = object : RemoteDesktopAiConfigClient.Callback {
+                    override fun getConnectedDesktopUuid(): String = "pc-localai"
+                    override fun onDesktopAiConfigChanged(snapshotJson: String, triggerUserStatusRefresh: Boolean) {}
+                    override fun onDesktopAiConfigResult(requestId: String, resultJson: String, triggerUserStatusRefresh: Boolean) {}
+                    override fun onDesktopAiProfileTestResult(requestId: String, resultJson: String) {}
+                    override fun onDesktopAmbientThemeDiscovered(ambientThemeJson: String) {
+                        ambientUpdates.add(ambientThemeJson)
+                    }
+                },
+            )
+            val localAiClient = RemoteDesktopLocalAiClient(
+                rpcInvoker = fakeRpc,
+                aiConfigClient = aiClient,
+                callback = object : RemoteDesktopLocalAiClient.Callback {
+                    override fun getConnectedDesktopUuid(): String = "pc-localai"
+                    override fun onDesktopLocalAiStateChanged(stateJson: String) {}
+                    override fun onDesktopLocalAiResult(requestId: String, resultJson: String) {}
+                    override fun onDesktopAmbientThemeSynced(ambientThemeJson: String) {
+                        ambientUpdates.add(ambientThemeJson)
+                    }
+                    override fun onDesktopLocalAiByokSynced() {
+                        byokSyncCount.incrementAndGet()
+                    }
+                },
+                initialPollDelayMs = 1L,
+                pollIntervalMs = 5L,
+                commandTimeoutMs = 120L,
+                queryTimeoutMs = 120L,
+            )
+
+            try {
+                // Client-side allowlist & size cap reject BEFORE any relay RPC call
+                val callsBeforeBad = rpcCalls.get()
+                val badAct = JSONObject(localAiClient.invokeCommandSync("pc-localai", "{\"action\":\"execShell\",\"params\":{}}"))
+                assertFalse("unknown action rejected client-side", badAct.getBoolean("ok"))
+                assertEq("zero RPC calls made for disallowed action", callsBeforeBad, rpcCalls.get())
+
+                val hugeJson = "{\"action\":\"status\",\"params\":{\"pad\":\"" + "x".repeat(70_000) + "\"}}"
+                val hugeRes = JSONObject(localAiClient.invokeCommandSync("pc-localai", hugeJson))
+                assertFalse("oversized request (>64KB) rejected client-side", hugeRes.getBoolean("ok"))
+                assertEq("zero RPC calls made for oversized payload", callsBeforeBad, rpcCalls.get())
+
+                // State load + live download polling
+                val st1 = JSONObject(localAiClient.loadStateSync("pc-localai"))
+                assertTrue("loadStateSync ok & capable", st1.getBoolean("ok") && st1.getBoolean("capable"))
+                assertEq(
+                    "download poll 1 sees 25MB",
+                    25 * 1024 * 1024,
+                    st1.getJSONObject("state").getJSONArray("activeDownloads").getJSONObject(0).getInt("downloadedBytes"),
+                )
+                dlPercent.set(80)
+                val st2 = JSONObject(localAiClient.invokeCommandSync("pc-localai", "{\"action\":\"loadState\"}"))
+                assertEq(
+                    "download poll 2 sees 80MB",
+                    80 * 1024 * 1024,
+                    st2.getJSONObject("state").getJSONArray("activeDownloads").getJSONObject(0).getInt("downloadedBytes"),
+                )
+
+                // Correlated toggleModel skips stale requestId on poll 1, succeeds on poll 2, triggers BYOK sync
+                val tog = JSONObject(
+                    localAiClient.invokeCommandSync(
+                        "pc-localai",
+                        "{\"action\":\"toggleModel\",\"params\":{\"modelId\":\"qwen3-1.7b\",\"enabled\":true}}",
+                    ),
+                )
+                assertTrue("toggleModel ok & byokSynced", tog.getBoolean("ok") && tog.getBoolean("byokSynced"))
+                assertEq("onDesktopLocalAiByokSynced called once", 1, byokSyncCount.get())
+
+                // setAmbientTheme persists & fires onDesktopAmbientThemeSynced with normalized color
+                ambientUpdates.clear()
+                val amb = JSONObject(
+                    localAiClient.invokeCommandSync(
+                        "pc-localai",
+                        "{\"action\":\"setAmbientTheme\",\"params\":{\"enabled\":true,\"color\":\"#8b5cf6\",\"glass\":\"balanced\",\"glow\":\"rich\"}}",
+                    ),
+                )
+                assertTrue("setAmbientTheme ok", amb.getBoolean("ok"))
+                assertTrue("ambientTheme callback received normalized color", ambientUpdates.any { it.contains("#8B5CF6") })
+
+                // Timeout handling when Desktop doesn't reply with matching requestId
+                forceTimeout = true
+                val toRes = JSONObject(localAiClient.invokeCommandSync("pc-localai", "{\"action\":\"status\",\"params\":{}}"))
+                assertFalse("timeout returns ok=false", toRes.getBoolean("ok"))
+                assertTrue("timeout flags timedOut=true", toRes.optBoolean("timedOut", false))
+
+                // Older Desktop without localAiCapable gracefully returns capable=false
+                forceTimeout = false
+                simulateOlderDesktop = true
+                aiClient.clearSession()
+                localAiClient.clearSession()
+                val oldRes = JSONObject(localAiClient.loadStateSync("pc-old", forceRediscover = true))
+                assertTrue("older Desktop load ok", oldRes.getBoolean("ok"))
+                assertFalse("older Desktop capable=false", oldRes.getBoolean("capable"))
+            } finally {
+                localAiClient.destroy()
+                aiClient.destroy()
+            }
+
+            // 4. RemoteRelayServer authoritative Desktop ambientTheme survives Android theme updates & resets on target switch
+            val relaySrv = RemoteRelayServer(null, null, 0)
+            relaySrv.setActiveTarget("pc-1", "PC 1", "sess-1", "tok-1", null)
+            relaySrv.setDesktopAmbientThemeJson("{\"enabled\":true,\"color\":\"#0f8a78\",\"glass\":\"crystal\",\"glow\":\"vivid\"}")
+            assertTrue("Desktop ambient theme overrides fallback", relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78"))
+            // Re-calling setActiveTarget for SAME PC preserves Desktop ambient theme
+            relaySrv.setActiveTarget("pc-1", "PC 1", "sess-2", "tok-1", null)
+            assertTrue("Same PC preserves Desktop ambient theme", relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78"))
+            // Switching to DIFFERENT PC resets Desktop ambient theme cleanly
+            relaySrv.setActiveTarget("pc-2", "PC 2", "sess-3", "tok-1", null)
+            assertFalse("Different PC clears previous Desktop ambient theme", relaySrv.getEffectiveAmbientThemeJson().contains("#0F8A78"))
         }
     }
 }

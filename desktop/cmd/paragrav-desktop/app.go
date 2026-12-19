@@ -147,14 +147,15 @@ type App struct {
 	WebDir    string
 	Events    *bridge.EventHub
 	HostProxy *hostProxy
-	Gateway    *gateway.Server
-	RemoteHost *gateway.RemoteHost
-	LocalAI    *localai.Service
-	Catalogue *catalogue.Manager
-	Core      *core.Supervisor
-	Bridge    *bridge.Dispatcher
-	Updater   *updater.Service
-	Workbench *workbench.Server
+	Gateway       *gateway.Server
+	RemoteHost    *gateway.RemoteHost
+	LocalAI       *localai.Service
+	Catalogue     *catalogue.Manager
+	Core          *core.Supervisor
+	Bridge        *bridge.Dispatcher
+	RemoteLocalAI *bridge.RemoteLocalAIBridge
+	Updater       *updater.Service
+	Workbench     *workbench.Server
 	StartURL  string
 	StartedAt time.Time
 
@@ -172,14 +173,19 @@ type App struct {
 // locate its BYOK config & local Gateway port without guessing paths or
 // exposing any credentials.
 type DesktopRemoteMetadata struct {
-	Format         string `json:"format"`
-	Product        string `json:"product"`
-	Version        string `json:"version"`
-	DataDir        string `json:"dataDir"`
-	BYOKConfigPath string `json:"byokConfigPath"`
-	GatewayPort    int    `json:"gatewayPort"`
-	Platform       string `json:"platform"`
-	UpdatedAt      string `json:"updatedAt"`
+	Format           string                   `json:"format"`
+	Product          string                   `json:"product"`
+	Version          string                   `json:"version"`
+	DataDir          string                   `json:"dataDir"`
+	BYOKConfigPath   string                   `json:"byokConfigPath"`
+	GatewayPort      int                      `json:"gatewayPort"`
+	Platform         string                   `json:"platform"`
+	LocalAICapable   bool                     `json:"localAiCapable"`
+	LocalAIStatePath string                   `json:"localAiStatePath,omitempty"`
+	LocalAICmdPath   string                   `json:"localAiCmdPath,omitempty"`
+	LocalAIResPath   string                   `json:"localAiResPath,omitempty"`
+	AmbientTheme     config.AmbientThemePrefs `json:"ambientTheme"`
+	UpdatedAt        string                   `json:"updatedAt"`
 }
 
 // StartApp resolves configuration, creates isolated directories, and starts
@@ -438,9 +444,30 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 			logger.Printf("[bridge/notification] tag=%q cascadeId=%q title=%q body=%q silent=%v",
 				tag, cascadeID, title, body, silent)
 		},
+		OnAmbientThemeChanged: func(amb config.AmbientThemePrefs) {
+			if err := app.WriteRemoteMetadata(); err != nil {
+				logger.Printf("[ambient-theme] refresh remote metadata warning: %v", err)
+			}
+		},
 	})
 	bridgeRef.Store(bridgeDisp)
 	app.Bridge = bridgeDisp
+
+	// 5a. Remote Desktop Local AI & Ambient Theme zero-port scratch IPC channel.
+	remoteLocalAI := bridge.NewRemoteLocalAIBridge(bridge.RemoteLocalAIOptions{
+		Paths:          paths,
+		LocalAI:        localAI,
+		Dispatcher:     bridgeDisp,
+		Events:         events,
+		DesktopVersion: config.AppVersionName,
+		OnMetadataRefresh: func() {
+			if err := app.WriteRemoteMetadata(); err != nil {
+				logger.Printf("[remote-localai] refresh remote metadata warning: %v", err)
+			}
+		},
+		Logger: logger.Printf,
+	})
+	app.RemoteLocalAI = remoteLocalAI
 
 	// 5b. Obtainium-style GitHub Releases Auto-Updater service.
 	upd := updater.NewService(updater.Options{
@@ -500,6 +527,9 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	}
 	if err := app.WriteRemoteMetadata(); err != nil {
 		logger.Printf("write paragrav-desktop-remote.json warning: %v", err)
+	}
+	if app.RemoteLocalAI != nil {
+		app.RemoteLocalAI.Start()
 	}
 	app.startBYOKExternalSyncWatcher()
 
@@ -574,15 +604,26 @@ func (a *App) WriteRemoteMetadata() error {
 	if a.Gateway != nil && a.Gateway.Port() > 0 {
 		gwPort = a.Gateway.Port()
 	}
+	ambient := config.DefaultAmbientThemePrefs()
+	if a.Bridge != nil {
+		ambient = a.Bridge.GetAmbientTheme()
+	} else if a.Prefs != nil {
+		ambient = config.NormalizeAmbientThemePrefs(a.Prefs.Get().AmbientTheme)
+	}
 	meta := DesktopRemoteMetadata{
-		Format:         "paragrav-desktop-remote-v1",
-		Product:        "Paragrav Desktop",
-		Version:        config.AppVersionName,
-		DataDir:        a.Paths.DataDir,
-		BYOKConfigPath: a.Paths.BYOKConfigFile,
-		GatewayPort:    gwPort,
-		Platform:       runtime.GOOS,
-		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+		Format:           "paragrav-desktop-remote-v1",
+		Product:          "Paragrav Desktop",
+		Version:          config.AppVersionName,
+		DataDir:          a.Paths.DataDir,
+		BYOKConfigPath:   a.Paths.BYOKConfigFile,
+		GatewayPort:      gwPort,
+		Platform:         runtime.GOOS,
+		LocalAICapable:   a.LocalAI != nil && strings.TrimSpace(a.Paths.RemoteLocalAIStateFile) != "",
+		LocalAIStatePath: a.Paths.RemoteLocalAIStateFile,
+		LocalAICmdPath:   a.Paths.RemoteLocalAICmdFile,
+		LocalAIResPath:   a.Paths.RemoteLocalAIResFile,
+		AmbientTheme:     ambient,
+		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -666,6 +707,9 @@ func (a *App) Stop(ctx context.Context) {
 
 		if a.byokWatchStop != nil {
 			close(a.byokWatchStop)
+		}
+		if a.RemoteLocalAI != nil {
+			a.RemoteLocalAI.Stop()
 		}
 		if a.Events != nil {
 			a.Events.SetScriptSink(nil)

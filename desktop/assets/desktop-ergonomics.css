@@ -2735,8 +2735,8 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desk
     rgba(255, 255, 255, 0.015) 45%,
     rgba(var(--agy-amb-rgb, 38, 74, 217), 0.16) 100%
   ) !important;
-  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
-  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
   pointer-events: none !important;
   z-index: -1 !important;
 }
@@ -2771,15 +2771,16 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desk
 
 /* Desktop Status Bar, App Menu & Submenu Glass */
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-statusbar {
-  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-sidebar-a, 0.56)) !important;
-  border-top-color: rgba(255, 255, 255, 0.10) !important;
-  -webkit-backdrop-filter: blur(var(--agy-amb-blur, 20px)) saturate(160%) !important;
-  backdrop-filter: blur(var(--agy-amb-blur, 20px)) saturate(160%) !important;
+  background-color: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), 0.78) !important;
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0%, rgba(var(--agy-amb-rgb, 38, 74, 217), 0.10) 100%) !important;
+  border-top-color: rgba(255, 255, 255, 0.11) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-menu,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-submenu {
-  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-popover-a, 0.58)) !important;
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-popover-a, 0.64)) !important;
   background-image: linear-gradient(
     158deg,
     rgba(255, 255, 255, 0.08) 0%,
@@ -2791,15 +2792,15 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-subm
     0 22px 54px rgba(0, 0, 0, 0.68),
     0 0 32px rgba(var(--agy-amb-rgb, 38, 74, 217), 0.16),
     inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
-  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
-  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
 }
 
 /* Desktop FastPick, Shortcuts Modal, Remote Host Card & Agent Toast Glass */
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"],
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-shortcuts-modal,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-agent-toast {
-  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-modal-a, 0.72)) !important;
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-modal-a, 0.74)) !important;
   background-image: linear-gradient(
     160deg,
     rgba(255, 255, 255, 0.07) 0%,
@@ -2811,8 +2812,8 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-agent-to
     0 24px 64px rgba(0, 0, 0, 0.68),
     0 0 36px rgba(var(--agy-amb-rgb, 38, 74, 217), 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
-  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
-  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 12px)) saturate(155%) !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-remote-host-panel {

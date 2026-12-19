@@ -32,18 +32,33 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	k6eTarget := `m=(0,H.useCallback)(W=>{W!==g&&d(W)},[d,g])`
 	k6eRepl := `m=(0,H.useCallback)(W=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)}catch(_){}W!==g&&d(W)},[d,g])`
 
+	xtermOptsTarget := `cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
+	xtermOptsRepl := `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
+
+	wKcTarget := "function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
+	wKcRepl := "function wKc(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
+
+	wSdTarget := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
+	wSdRepl := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:window.__agAmbientTheme?.getSidecarThemePayload?.({theme:c.label,themeType:c.type,cssVariables:k})||{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
+
 	if !strings.Contains(content, icTarget) ||
 		!strings.Contains(content, e3Target) ||
 		!strings.Contains(content, uhdTarget) ||
 		!strings.Contains(content, n0cTarget) ||
-		!strings.Contains(content, k6eTarget) {
+		!strings.Contains(content, k6eTarget) ||
+		!strings.Contains(content, xtermOptsTarget) ||
+		!strings.Contains(content, wKcTarget) ||
+		!strings.Contains(content, wSdTarget) {
 		fmt.Fprintf(os.Stderr,
-			"[web-patch] WARNING: Ambient Glass theme patterns did not match (I_c=%v, e3=%v, UHd=%v, n0c=%v, k6e=%v)\n",
+			"[web-patch] WARNING: Ambient Glass theme patterns did not match (I_c=%v, e3=%v, UHd=%v, n0c=%v, k6e=%v, xterm=%v, wKc=%v, wSd=%v)\n",
 			strings.Contains(content, icTarget),
 			strings.Contains(content, e3Target),
 			strings.Contains(content, uhdTarget),
 			strings.Contains(content, n0cTarget),
 			strings.Contains(content, k6eTarget),
+			strings.Contains(content, xtermOptsTarget),
+			strings.Contains(content, wKcTarget),
+			strings.Contains(content, wSdTarget),
 		)
 		return content, false
 	}
@@ -53,6 +68,9 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	content = strings.Replace(content, uhdTarget, uhdRepl, 1)
 	content = strings.Replace(content, n0cTarget, n0cRepl, 1)
 	content = strings.Replace(content, k6eTarget, k6eRepl, 1)
+	content = strings.Replace(content, xtermOptsTarget, xtermOptsRepl, 1)
+	content = strings.Replace(content, wKcTarget, wKcRepl, 1)
+	content = strings.Replace(content, wSdTarget, wSdRepl, 1)
 
 	fmt.Println("[web-patch] Successfully patched Ambient Glass theme preset & hooks (__agAmbientGlassThemePatch)")
 	return content, true
@@ -71,6 +89,9 @@ func VerifyAmbientGlassTheme(content string) []string {
 		{"ambient_glass:syntax_palette", strings.Contains(content, `"Ambient Glass":{comment:"#7E92BE",punctuation:"#9EB1DA"`)},
 		{"ambient_glass:n0c_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||"",Q_?.customSeeds)`)},
 		{"ambient_glass:k6e_mode_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)`)},
+		{"ambient_glass:xterm_transparency", strings.Contains(content, `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13`)},
+		{"ambient_glass:xterm_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getTerminalTheme?.()`)},
+		{"ambient_glass:sidecar_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getSidecarThemePayload?.(`)},
 	}
 	var failed []string
 	for _, c := range checks {

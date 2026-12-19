@@ -223,9 +223,19 @@
       var glass = (ambientState.glass === 'subtle' || ambientState.glass === 'crystal') ? ambientState.glass : 'balanced';
       var glow = (ambientState.glow === 'soft' || ambientState.glow === 'vivid') ? ambientState.glow : 'rich';
       var root = document.documentElement;
+      var isDesktopHost = root.getAttribute('data-agy-desktop-platform') === 'windows' ||
+        Boolean(window.Android && typeof window.Android.desktopSetPref === 'function');
+      var isFastGlass = !isDesktopHost && (
+        Boolean(window.Android) ||
+        Boolean(origMatchMedia && (origMatchMedia('(hover: none)').matches || origMatchMedia('(pointer: coarse)').matches)) ||
+        (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 768)
+      );
       root.setAttribute('data-agy-ambient', 'true');
       root.setAttribute('data-agy-ambient-glass', glass);
       root.setAttribute('data-agy-ambient-glow', glow);
+      if (isFastGlass) {
+        root.setAttribute('data-agy-ambient-fast', 'true');
+      }
       root.setAttribute('data-agy-custom-theme', 'true');
       root.style.setProperty('--agy-amb-color', hex);
       root.style.setProperty('--agy-amb-rgb', r + ', ' + g + ', ' + b);

@@ -42,41 +42,56 @@ var AMBIENT_GLASS_LEVELS = {
     labelEn: 'Subtle',
     labelId: 'Halus',
     cardAlpha: 0.76,
-    popoverAlpha: 0.78,
+    popoverAlpha: 0.80,
     modalAlpha: 0.84,
     sidebarAlpha: 0.74,
-    composerAlpha: 0.72,
+    composerAlpha: 0.74,
+    fastCardAlpha: 0.84,
+    fastPopoverAlpha: 0.90,
+    fastModalAlpha: 0.92,
+    fastSidebarAlpha: 0.88,
+    fastComposerAlpha: 0.84,
     pillAlpha: 0.24,
-    blurPx: 14,
-    popoverBlurPx: 18,
+    blurPx: 8,
+    popoverBlurPx: 10,
     borderAlpha: 0.12
   },
   balanced: {
     id: 'balanced',
     labelEn: 'Balanced',
     labelId: 'Seimbang',
-    cardAlpha: 0.56,
-    popoverAlpha: 0.58,
-    modalAlpha: 0.72,
-    sidebarAlpha: 0.56,
-    composerAlpha: 0.58,
+    cardAlpha: 0.58,
+    popoverAlpha: 0.64,
+    modalAlpha: 0.74,
+    sidebarAlpha: 0.58,
+    composerAlpha: 0.60,
+    fastCardAlpha: 0.72,
+    fastPopoverAlpha: 0.84,
+    fastModalAlpha: 0.88,
+    fastSidebarAlpha: 0.80,
+    fastComposerAlpha: 0.74,
     pillAlpha: 0.30,
-    blurPx: 20,
-    popoverBlurPx: 24,
+    blurPx: 10,
+    popoverBlurPx: 12,
     borderAlpha: 0.14
   },
   crystal: {
     id: 'crystal',
     labelEn: 'Crystal',
     labelId: 'Kristal',
-    cardAlpha: 0.40,
-    popoverAlpha: 0.44,
-    modalAlpha: 0.62,
-    sidebarAlpha: 0.42,
-    composerAlpha: 0.44,
+    cardAlpha: 0.42,
+    popoverAlpha: 0.50,
+    modalAlpha: 0.64,
+    sidebarAlpha: 0.44,
+    composerAlpha: 0.46,
+    fastCardAlpha: 0.60,
+    fastPopoverAlpha: 0.78,
+    fastModalAlpha: 0.82,
+    fastSidebarAlpha: 0.72,
+    fastComposerAlpha: 0.64,
     pillAlpha: 0.36,
-    blurPx: 26,
-    popoverBlurPx: 30,
+    blurPx: 12,
+    popoverBlurPx: 12,
     borderAlpha: 0.18
   }
 };
@@ -288,4 +303,130 @@ function ambientIsIndonesian() {
 
 function ambientText(en, id) {
   return ambientIsIndonesian() ? id : en;
+}
+
+/**
+ * Detects Android WebView, coarse-pointer / hoverless touch hardware, or narrow
+ * mobile viewports where `backdrop-filter: blur(...)` offscreen FBO readbacks
+ * hurt 60/120fps Skia scroll & drawer transitions. Returns false on Windows
+ * Desktop so floating popovers/modals retain modest (<= 12px) desktop blur.
+ */
+function ambientIsFastGlassEnv(win, doc) {
+  var w = win || (typeof window !== 'undefined' ? window : null);
+  var d = doc || (typeof document !== 'undefined' ? document : null);
+  try {
+    if (d && d.documentElement && d.documentElement.getAttribute('data-agy-desktop-platform') === 'windows') {
+      return false;
+    }
+    if (w && w.Android) {
+      if (typeof w.Android.desktopSetPref === 'function') return false;
+      return true;
+    }
+    if (w && typeof w.matchMedia === 'function') {
+      if (w.matchMedia('(prefers-reduced-transparency: reduce)').matches) return true;
+      if (w.matchMedia('(hover: none)').matches || w.matchMedia('(pointer: coarse)').matches) return true;
+    }
+    if (w && typeof w.innerWidth === 'number' && w.innerWidth > 0 && w.innerWidth <= 768) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * Builds an xterm.js ITheme object for `wKc()` when Ambient Glass is active.
+ * Uses `#04071200` (dark obsidian RGB `(4, 7, 18)` with `0x00` transparent
+ * alpha) so xterm's `minimumContrastRatio: 4.5` computes contrast against dark
+ * obsidian while letting the translucent ambient glass terminal surface and
+ * radial ambient glow shine cleanly behind terminal output. Returns `null`
+ * whenever Ambient Glass is disabled so Default Light / Dark stay untouched.
+ */
+function ambientBuildTerminalTheme(state) {
+  var s = ambientNormalizeState(state);
+  if (!s.enabled) return null;
+  var pal = ambientDerivePalette(s.color);
+  return {
+    foreground: '#F5F7FF',
+    background: '#04071200',
+    cursor: pal.accentHex,
+    cursorAccent: '#03050C',
+    selectionBackground: pal.accentHex + '47',
+    selectionInactiveBackground: pal.accentHex + '29',
+    scrollbarSliderBackground: 'rgba(' + pal.accentRgb + ', 0.24)',
+    scrollbarSliderHoverBackground: 'rgba(' + pal.accentRgb + ', 0.40)',
+    scrollbarSliderActiveBackground: 'rgba(' + pal.accentRgb + ', 0.56)',
+    black: '#0A0F22',
+    red: '#FF7B93',
+    green: '#6EE7B7',
+    yellow: '#FCD34D',
+    blue: pal.accentHex,
+    magenta: '#C084FC',
+    cyan: '#67E8F9',
+    white: '#E6ECFF',
+    brightBlack: '#6E80AD',
+    brightRed: '#FDA4AF',
+    brightGreen: '#A7F3D0',
+    brightYellow: '#FDE68A',
+    brightBlue: '#93C5FD',
+    brightMagenta: '#DDD6FE',
+    brightCyan: '#A5F3FC',
+    brightWhite: '#FFFFFF'
+  };
+}
+
+/**
+ * Builds the `cssVariables` map sent via `postMessage({ type: 'theme-change' })`
+ * to Swarm Board & MCP App sidecar iframes (`iframe[data-testid="sidecar-iframe"]`)
+ * when Ambient Glass is active.
+ */
+function ambientBuildSidecarCssVariables(state) {
+  var s = ambientNormalizeState(state);
+  if (!s.enabled) return null;
+  var pal = ambientDerivePalette(s.color);
+  var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
+  var bg = 'rgba(4, 7, 16, 0.34)';
+  var card = 'rgba(' + pal.deepRgb + ', ' + glass.fastCardAlpha + ')';
+  var sidebar = 'rgba(7, 11, 24, ' + glass.fastSidebarAlpha + ')';
+  var border = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
+  var secondary = 'rgba(' + pal.pillRgb + ', 0.22)';
+  var mutedFg = 'rgba(206, 215, 240, 0.68)';
+  return {
+    '--background': bg,
+    '--content': 'transparent',
+    '--foreground': '#F7F9FF',
+    '--primary': pal.accentHex,
+    '--accent': pal.accentHex,
+    '--primary-foreground': pal.onPrimary,
+    '--secondary': secondary,
+    '--secondary-foreground': 'rgba(238, 243, 255, 0.90)',
+    '--muted': 'rgba(255, 255, 255, 0.07)',
+    '--muted-foreground': mutedFg,
+    '--placeholder': 'rgba(196, 206, 232, 0.52)',
+    '--sidebar': sidebar,
+    '--sidebar-secondary': 'rgba(' + pal.accentRgb + ', 0.22)',
+    '--sidebar-muted': 'rgba(255, 255, 255, 0.07)',
+    '--card': card,
+    '--card-border': border,
+    '--border': border,
+    '--code-foreground': '#E6EEFF',
+    '--error': '#FF7B93',
+    '--vscode-foreground': '#F7F9FF',
+    '--vscode-editor-background': bg,
+    '--vscode-descriptionForeground': mutedFg,
+    '--vscode-disabledForeground': mutedFg,
+    '--vscode-errorForeground': '#FF7B93',
+    '--vscode-icon-foreground': '#F7F9FF',
+    '--vscode-widget-border': border,
+    '--vscode-focusBorder': pal.accentHex,
+    '--vscode-textLink-foreground': pal.accentHex,
+    '--vscode-button-background': pal.accentHex,
+    '--vscode-button-foreground': pal.onPrimary,
+    '--vscode-button-secondaryBackground': secondary,
+    '--vscode-input-background': secondary,
+    '--vscode-input-foreground': '#F7F9FF',
+    '--vscode-input-border': border,
+    '--vscode-editorWidget-background': card,
+    '--vscode-textCodeBlock-background': card,
+    '--vscode-editorGroupHeader-tabsBackground': sidebar
+  };
 }

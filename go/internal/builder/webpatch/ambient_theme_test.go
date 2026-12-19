@@ -15,6 +15,9 @@ func TestPatchAmbientGlassThemeSnippetAndIdempotent(t *testing.T) {
 		`var UHd={dark:{"Default Dark":{background:"#101010",foregroundOverride:"#cccccc",primary:"#007acc"},Catppuccin:{background:"#24273A"}}};`,
 		"function n0c(){if(true){document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&(Q_c(),\nl0c())}}",
 		`var m=(0,H.useCallback)(W=>{W!==g&&d(W)},[d,g]);`,
+		`Q=new U({cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5,screenReaderMode:Lo});`,
+		"function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}};",
+		"function wSd(a,b){a.current.contentWindow?.postMessage({type:\"theme-change\",payload:{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")}",
 	}, "\n")
 
 	patched, mod := PatchAmbientGlassTheme(sample)
@@ -48,6 +51,142 @@ func TestPatchAmbientGlassThemeRealMainJS(t *testing.T) {
 	}
 	if failed := VerifyAmbientGlassTheme(patched); len(failed) != 0 {
 		t.Fatalf("VerifyAmbientGlassTheme failed on real web/main.js: %v", failed)
+	}
+}
+
+func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stylesPath := filepath.Join(repoRoot, "web", "src", "patches", "ambient_theme", "styles.js")
+	raw, err := os.ReadFile(stylesPath)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", stylesPath, err)
+	}
+	src := string(raw)
+
+	// Extract only the CSS string lines inside getAmbientThemeCss() (excluding JS doc comments).
+	startIdx := strings.Index(src, "function getAmbientThemeCss()")
+	if startIdx == -1 {
+		t.Fatalf("getAmbientThemeCss() not found in styles.js")
+	}
+	cssSection := src[startIdx:]
+
+	forbidden := []string{
+		"background-attachment: fixed",
+		"background-attachment:fixed",
+		"filter: blur(",
+		"filter:blur(",
+		"transition: all",
+		"transition:all",
+		":has(",
+	}
+	for _, bad := range forbidden {
+		// Note: "backdrop-filter: blur(" contains substring "filter: blur(" so check standalone filter: blur
+		if bad == "filter: blur(" || bad == "filter:blur(" {
+			cleaned := strings.ReplaceAll(cssSection, "-webkit-backdrop-filter", "")
+			cleaned = strings.ReplaceAll(cleaned, "backdrop-filter", "")
+			if strings.Contains(cleaned, bad) {
+				t.Fatalf("styles.js must not use expensive %q on ambient glow or UI layers", bad)
+			}
+			continue
+		}
+		if strings.Contains(cssSection, bad) {
+			t.Fatalf("styles.js must not contain GPU-expensive pattern %q", bad)
+		}
+	}
+
+	// Verify backdrop-filter: blur(...) appears ONLY inside the desktop fine-pointer media query block
+	// and never on base/Android rules, scrolling chat items, composer, sidebars, drawers, or cards.
+	desktopMediaAnchor := "@media (hover: hover) and (pointer: fine) and (min-width: 769px)"
+	desktopIdx := strings.Index(cssSection, desktopMediaAnchor)
+	if desktopIdx == -1 {
+		t.Fatalf("expected desktop fine-pointer media guard %q in styles.js", desktopMediaAnchor)
+	}
+	beforeDesktop := cssSection[:desktopIdx]
+	if strings.Contains(beforeDesktop, "backdrop-filter: blur(") {
+		t.Fatalf("found backdrop-filter: blur(...) outside desktop fine-pointer media query (Android/mobile must have zero FBO blur!)")
+	}
+	reducedIdx := strings.Index(cssSection[desktopIdx:], "@media (prefers-reduced-transparency: reduce)")
+	if reducedIdx == -1 {
+		t.Fatalf("expected prefers-reduced-transparency block after desktop media block")
+	}
+	afterDesktop := cssSection[desktopIdx+reducedIdx:]
+	if strings.Contains(afterDesktop, "backdrop-filter: blur(") {
+		t.Fatalf("found backdrop-filter: blur(...) after desktop fine-pointer media query (preview card/orbs must stay zero-blur)")
+	}
+	desktopBlock := cssSection[desktopIdx : desktopIdx+reducedIdx]
+	for _, mustNotBlur := range []string{
+		".agy-user-bubble",
+		".surface-composer",
+		"conversation-list-sidebar",
+		"sidebar-popover-backdrop",
+		".agy-term-toolbar",
+		".agy-card",
+		".agy-teammate-bubble",
+	} {
+		if strings.Contains(desktopBlock, mustNotBlur) {
+			t.Fatalf("scrolling/sliding surface %q must never receive backdrop-filter blur even on desktop", mustNotBlur)
+		}
+	}
+
+	// Verify Issue 2 (Android drawer bleed-through & seasonal white line / x button artifacts)
+	// and Issue 3 (universal menu coverage across Swarm, Terminal/xterm, Conversation, Modals).
+	requiredSelectors := []string{
+		// Issue 2: closed portrait push-drawers & seasonal overlays
+		"--agy-amb-canvas-bg:",
+		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
+		"holiday-snow-overlay",
+		"holiday-frost-overlay",
+		"holiday-frost-dismiss-button",
+		"autoscroll-top-fade",
+		// Issue 3: Swarm / Coordinator / Subagents / Agent Board Sidecar / Feeds
+		".agy-teammate-bubble",
+		".agy-agent-bubble",
+		"coordinator-worker-card",
+		"remote-swarm-board-pill",
+		"sidecars-view",
+		"iframe[data-testid=\"sidecar-iframe\"]",
+		"article[data-testid=\"feed-card\"]",
+		"subagent-tab-content",
+		// Issue 3: Terminal & xterm.js
+		"bottom-terminal-panel",
+		"standalone-terminal-view",
+		"terminal-tab-surface",
+		".agy-term-host",
+		".xterm-viewport",
+		".agy-term-toolbar:not(.collapsed)",
+		".agy-term-key",
+		// Issue 3: Conversation, Code, Diffs, Tool Calls, PDF, Media Zoom
+		".agy-user-bubble",
+		".agy-thinking",
+		"mcp-tool-step",
+		"run-command",
+		".md-code-surface",
+		"pre[class*=\"language-\"]",
+		"changed-files-card",
+		"tab-file-tree-sidebar",
+		".pdf-sdk-root",
+		".agy-mz-toolbar",
+		// Issue 3: Settings, BYOK AI Models, Catalogue, Google Accounts, Remote Desktop, Updates, FastPick, Sheets
+		".settings-modal-container",
+		".agy-upd-card",
+		".agy-ai-modal",
+		".agy-cat-modal",
+		".agy-cat-shell",
+		".agy-ga-modal",
+		".agy-ga-banner",
+		".agy-remote-modal",
+		".agy-remote-status-overlay",
+		"customization-card",
+		"data-testid=\"fastpick\"",
+		".agy-picker-sheet",
+	}
+	for _, sel := range requiredSelectors {
+		if !strings.Contains(cssSection, sel) {
+			t.Errorf("missing required Ambient Glass selector/token %q in styles.js", sel)
+		}
 	}
 }
 
@@ -85,7 +224,8 @@ function makeStyle() {
     colorScheme: '', display: '', backgroundImage: '', backgroundColor: '', borderColor: '', color: '', width: '',
     setProperty(k, v) { map.set(k, String(v)); },
     getPropertyValue(k) { return map.get(k) || ''; },
-    removeProperty(k) { map.delete(k); }
+    removeProperty(k) { map.delete(k); },
+    _keys() { return Array.from(map.keys()); }
   };
 }
 function makeClassList() {
@@ -106,9 +246,11 @@ function makeEl(tag, doc) {
   return {
     tagName: String(tag).toUpperCase(),
     id: '', className: '', type: '', value: '', textContent: '', maxLength: 0,
+    contentWindow: null,
     style: makeStyle(), classList: makeClassList(),
     children: [], parentNode: null, ownerDocument: doc,
     get firstChild() { return this.children[0] || null; },
+    get lastElementChild() { return this.children[this.children.length - 1] || null; },
     get nextSibling() {
       if (!this.parentNode) return null;
       const i = this.parentNode.children.indexOf(this);
@@ -136,6 +278,8 @@ function makeEl(tag, doc) {
       const hit = (n, s) => {
         if (s.startsWith('#')) return n.id === s.slice(1);
         if (s.startsWith('.')) return n.className.split(/\s+/).includes(s.slice(1));
+        const tagAttr = s.match(/^([a-zA-Z0-9]+)\[([^=\]]+)="([^"]*)"\]$/);
+        if (tagAttr) return n.tagName === tagAttr[1].toUpperCase() && n.getAttribute(tagAttr[2]) === tagAttr[3];
         const eq = s.match(/^\[([^=\]]+)="([^"]*)"\]$/);
         if (eq) return n.getAttribute(eq[1]) === eq[2];
         const has = s.match(/^\[([^=\]]+)\]$/);
@@ -151,6 +295,7 @@ function makeEl(tag, doc) {
 function makeEnv(opts = {}) {
   const storage = new Map(Object.entries(opts.storage || {}));
   const schedulerSubs = [];
+  const docListeners = new Map();
   const doc = {
     lang: opts.lang || 'en',
     activeElement: null,
@@ -166,10 +311,19 @@ function makeEnv(opts = {}) {
     },
     querySelector(s) { return doc.body.querySelector(s); },
     querySelectorAll(s) { return doc.body.querySelectorAll(s); },
-    addEventListener() {}
+    addEventListener(ev, fn) {
+      if (!docListeners.has(ev)) docListeners.set(ev, []);
+      docListeners.get(ev).push(fn);
+    },
+    dispatchEvent(ev) {
+      (docListeners.get(ev.type) || []).forEach(fn => fn.call(doc, ev));
+    }
   };
   doc.documentElement = makeEl('html', doc);
   doc.documentElement.lang = opts.lang || 'en';
+  if (opts.isDesktop) {
+    doc.documentElement.setAttribute('data-agy-desktop-platform', 'windows');
+  }
   doc.head = makeEl('head', doc);
   doc.body = makeEl('body', doc);
   doc.documentElement.appendChild(doc.head);
@@ -177,6 +331,7 @@ function makeEnv(opts = {}) {
 
   const bridgeCalls = [];
   const win = {
+    innerWidth: opts.innerWidth || (opts.isDesktop ? 1440 : 412),
     location: { search: '' },
     navigator: { language: opts.lang || 'en-US' },
     __AG_HOST_THEME__: opts.hostTheme || 'light',
@@ -205,6 +360,11 @@ function makeEnv(opts = {}) {
       getSystemTheme: () => win.__AG_SYSTEM_THEME__,
       onVisualThemeChanged: (tok, t) => bridgeCalls.push(['onVisualThemeChanged', tok, t]),
       performHapticFeedback: (tok, d) => bridgeCalls.push(['performHapticFeedback', tok, d])
+    },
+    getComputedStyle(el) {
+      return {
+        getPropertyValue(k) { return (el && el.style && el.style.getPropertyValue(k)) || ''; }
+      };
     },
     addEventListener() {},
     dispatchEvent() {},
@@ -235,8 +395,10 @@ function run(env) {
   });
   run(env);
   assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient'), null, 'native enabled:false must beat stale localStorage enabled:true');
+  assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), null, 'no fast attr when disabled');
   assert.strictEqual(env.doc.documentElement.classList.contains('light'), true, 'light theme preserved when native ambient disabled');
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, false, 'store state honors native enabled:false');
+  assert.strictEqual(env.win.__agAmbientTheme.getTerminalTheme(), null, 'terminal theme null when disabled');
   assert.strictEqual(JSON.parse(env.storage.get('paragrav.ambientTheme.v1')).enabled, false, 'stale localStorage scrubbed to native state');
 }
 
@@ -266,7 +428,7 @@ function run(env) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(sub.opts)), { contexts: ['settings'], debounceMs: 40, maxWaitMs: 250, runOnStart: true });
 }
 
-// 4. Settings card mount, swatch click, Desktop persistence, and Light restoration on toggle OFF.
+// 4. Settings card mount, swatch click, Desktop modest <=12px blur tokens, and Light restoration on toggle OFF.
 {
   const env = makeEnv({ hostTheme: 'light', resolvedTheme: 'light', isDesktop: true });
   run(env);
@@ -282,21 +444,41 @@ function run(env) {
   card.querySelector('[data-testid="ambient-preset-indigo"]').click();
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, true);
   assert.strictEqual(env.win.__agAmbientTheme.getState().color, '#5B3CE6');
+  assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), false, 'desktop is not fastGlass');
+  assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), null);
+  assert.ok(parseInt(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), 10) <= 12, 'desktop popover blur capped <= 12px');
   assert.ok(env.bridgeCalls.some(c => c[0] === 'desktopSetPref' && c[2] === 'ambientTheme' && c[3].includes('#5B3CE6')));
   card.querySelector('[data-testid="ambient-glass-toggle"]').click();
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, false);
   assert.strictEqual(env.doc.documentElement.classList.contains('light'), true);
+  assert.strictEqual(env.doc.documentElement.style._keys().some(k => k.startsWith('--agy-amb-')), false, 'all --agy-amb-* vars removed when disabled');
 }
 
-// 5. Android directive persistence + upstream preset & Light mode selection sync + Indonesian i18n.
+// 5. Android Fast-Glass zero-blur mode + directive persistence + upstream preset & Light mode sync + Indonesian i18n.
 {
   const env = makeEnv({ lang: 'id', hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
   run(env);
   env.win.__agAmbientTheme.onUpstreamThemeApplied('dark', 'Ambient Glass', {});
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, true);
+  assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), true, 'Android enables fast-glass mode');
+  assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), 'true', 'data-agy-ambient-fast set on Android');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-blur'), '0px', 'Android blur token is 0px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '0px', 'Android popover blur token is 0px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'), '0.72', 'Android uses tuned fastCardAlpha');
   assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich'));
+
+  // Terminal theme active when enabled, null when disabled.
+  const termTheme = env.win.__agAmbientTheme.getTerminalTheme();
+  assert.ok(termTheme && termTheme.background === '#04071200' && termTheme.foreground === '#F5F7FF', 'transparent obsidian xterm theme active');
+  env.win.__agAmbientTheme.setColor('#0F8A78');
+  const auroraTerm = env.win.__agAmbientTheme.getTerminalTheme();
+  assert.notStrictEqual(auroraTerm.cursor, termTheme.cursor, 'xterm cursor tracks ambient accent color');
+
   env.win.__agAmbientTheme.onUpstreamThemeApplied('dark', 'Dracula', {});
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, false);
+  assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), null, 'fast-glass attr cleared on disable');
+  assert.strictEqual(env.win.__agAmbientTheme.getTerminalTheme(), null, 'xterm theme reverts to stock null when disabled');
+
   env.win.__agAmbientTheme.setEnabled(true);
   env.win.__agAmbientTheme.onUpstreamThemeModeSelected(2);
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, false);
@@ -310,6 +492,42 @@ function run(env) {
   const card = env.win.__agAmbientTheme.mountSettingsCard(env.doc);
   assert.strictEqual(card.querySelector('.agy-amb-section-title').textContent, 'Tema Ambient Kustom');
 }
+
+// 6. Swarm Board & MCP App sidecar-iframe postMessage theme synchronization.
+{
+  const env = makeEnv({ hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
+  run(env);
+  const posted = [];
+  const iframe = env.doc.createElement('iframe');
+  iframe.setAttribute('data-testid', 'sidecar-iframe');
+  iframe.contentWindow = { postMessage(msg, origin) { posted.push({ msg, origin }); } };
+  env.doc.body.appendChild(iframe);
+
+  // Disabled -> getSidecarThemePayload leaves upstream payload untouched.
+  const stockPayload = { theme: 'Default Dark', themeType: 'dark', cssVariables: { '--background': '#101010' } };
+  assert.strictEqual(env.win.__agAmbientTheme.getSidecarThemePayload(stockPayload), stockPayload);
+
+  // Enabling Ambient Glass pushes theme-change to connected Swarm Board sidecar iframes.
+  env.win.__agAmbientTheme.setState({ enabled: true, color: '#5B3CE6' });
+  assert.ok(posted.length >= 1, 'sidecar iframe received theme-change on enable');
+  const lastEnableMsg = posted[posted.length - 1].msg;
+  assert.strictEqual(lastEnableMsg.type, 'theme-change');
+  assert.strictEqual(lastEnableMsg.payload.theme, 'Ambient Glass');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--background'], 'rgba(4, 7, 16, 0.34)');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--content'], 'transparent');
+
+  // Newly loaded sidecar iframe also receives Ambient Glass theme immediately on load event.
+  posted.length = 0;
+  env.doc.dispatchEvent({ type: 'load', target: iframe });
+  assert.strictEqual(posted.length, 1, 'late-loaded sidecar iframe synced on load');
+  assert.strictEqual(posted[0].msg.payload.theme, 'Ambient Glass');
+
+  // Disabling Ambient Glass broadcasts restoration theme-change back to sidecar iframes.
+  posted.length = 0;
+  env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(posted.length, 1, 'sidecar iframe restored on disable');
+  assert.notStrictEqual(posted[0].msg.payload.theme, 'Ambient Glass');
+}
 `
 
 	cmd := exec.Command(nodeBin, "-e", script)
@@ -319,4 +537,3 @@ function run(env) {
 		t.Fatalf("Node Ambient Glass runtime test failed: %v\n%s", err, string(out))
 	}
 }
-

@@ -89,6 +89,7 @@ type ModelRecord struct {
 	Quantization     string `json:"quantization"`
 	SupportsThinking bool   `json:"supportsThinking"`
 	SupportsImages   bool   `json:"supportsImages"`
+	Disabled         bool   `json:"disabled,omitempty"`
 	DownloadedAt     int64  `json:"downloadedAt,omitempty"`
 	ImportedAt       int64  `json:"importedAt,omitempty"`
 }
@@ -755,6 +756,36 @@ func (s *ModelStore) ImportLocalModelPath(filePath string, copyIntoManaged bool,
 		return ModelRecord{}, false, err
 	}
 	return rec, linkedZeroCopy, nil
+}
+
+// SetModelEnabled toggles whether a registered local model is enabled for BYOK
+// routing & chat model picker display, persisting the change atomically.
+func (s *ModelStore) SetModelEnabled(modelID string, enabled bool, totalRAMMB int64) (ModelRecord, bool, error) {
+	cleanID := strings.TrimSpace(modelID)
+	if !IsSafeModelID(cleanID) {
+		return ModelRecord{}, false, fmt.Errorf("unsafe modelId: %q", modelID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg := s.loadConfigLocked(totalRAMMB)
+	found := false
+	var updated ModelRecord
+	for i := range cfg.Models {
+		if cfg.Models[i].ID == cleanID {
+			cfg.Models[i].Disabled = !enabled
+			updated = cfg.Models[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ModelRecord{}, false, nil
+	}
+	if err := s.saveConfigLocked(cfg, totalRAMMB); err != nil {
+		return ModelRecord{}, false, err
+	}
+	return updated, true, nil
 }
 
 // DeleteModel removes modelID from the registry and deletes backing files ONLY

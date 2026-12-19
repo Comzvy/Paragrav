@@ -10,8 +10,9 @@ import java.security.MessageDigest
  * as `window.AgyRemoteBridge`.
  *
  * Intentionally exposes ONLY workspace switching, Desktop instance discovery,
- * saved Remote Desktop metadata, redacted Remote BYOK orchestration, and
- * authenticated Remote Desktop BYOK config management (17 methods, zero overloads)
+ * saved Remote Desktop metadata, redacted Remote BYOK orchestration,
+ * authenticated Remote Desktop BYOK config management, and allowlisted
+ * Remote Desktop Local AI / Ambient Theme control (19 methods, zero overloads)
  * — NEVER local Android filesystem, shell, Shizuku, local Android API keys,
  * LAN bridge tokens, or OAuth token APIs.
  */
@@ -47,10 +48,17 @@ class RemoteWorkspaceBridge {
         )
     }
 
+    /** Internal delegate interface for Desktop Local AI & Ambient Theme IPC over authenticated relay. */
+    internal interface DesktopLocalAiBridgeDelegate {
+        fun getRemoteDesktopLocalAiStateJson(): String
+        fun invokeRemoteDesktopLocalAiAsync(requestId: String?, requestJson: String?)
+    }
+
     private val appContext: Context?
     private val sessionHost: RemoteSessionHost?
     private val byokDelegate: ByokBridgeDelegate?
     private val desktopAiDelegate: DesktopAiBridgeDelegate?
+    private val desktopLocalAiDelegate: DesktopLocalAiBridgeDelegate?
     private val bridgeToken: String
 
     constructor(appContext: Context?, sessionHost: RemoteSessionHost?, bridgeToken: String?) {
@@ -106,6 +114,14 @@ class RemoteWorkspaceBridge {
                 )
             }
         }
+        this.desktopLocalAiDelegate = object : DesktopLocalAiBridgeDelegate {
+            override fun getRemoteDesktopLocalAiStateJson(): String =
+                sessionHost?.getRemoteDesktopLocalAiStateJson() ?: "{\"ok\":false,\"error\":\"Unavailable\"}"
+
+            override fun invokeRemoteDesktopLocalAiAsync(requestId: String?, requestJson: String?) {
+                sessionHost?.invokeRemoteDesktopLocalAiAsync(requestId, requestJson)
+            }
+        }
         this.bridgeToken = bridgeToken ?: ""
     }
 
@@ -114,11 +130,13 @@ class RemoteWorkspaceBridge {
         byokDelegate: ByokBridgeDelegate?,
         bridgeToken: String?,
         desktopAiDelegate: DesktopAiBridgeDelegate? = null,
+        desktopLocalAiDelegate: DesktopLocalAiBridgeDelegate? = null,
     ) {
         this.appContext = null
         this.sessionHost = null
         this.byokDelegate = byokDelegate
         this.desktopAiDelegate = desktopAiDelegate
+        this.desktopLocalAiDelegate = desktopLocalAiDelegate
         this.bridgeToken = bridgeToken ?: ""
     }
 
@@ -275,5 +293,20 @@ class RemoteWorkspaceBridge {
         desktopAiDelegate?.testDesktopAiProfileAsync(
             requestId, profileId, providerId, baseUrl, apiKey, wireProtocol,
         )
+    }
+
+    @JavascriptInterface
+    fun getRemoteDesktopLocalAiState(token: String?): String {
+        if (!isAuthorized(token)) {
+            return "{\"ok\":false,\"error\":\"Unauthorized\"}"
+        }
+        return desktopLocalAiDelegate?.getRemoteDesktopLocalAiStateJson()
+            ?: "{\"ok\":false,\"error\":\"Unavailable\"}"
+    }
+
+    @JavascriptInterface
+    fun invokeRemoteDesktopLocalAiAsync(token: String?, requestId: String?, requestJson: String?) {
+        if (!isAuthorized(token)) return
+        desktopLocalAiDelegate?.invokeRemoteDesktopLocalAiAsync(requestId, requestJson)
     }
 }

@@ -3,6 +3,8 @@ package com.paragrav.remote
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
+import com.paragrav.theme.AmbientThemeConfig
+import com.paragrav.theme.AmbientThemePrefs
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -60,6 +62,7 @@ class RemoteDesktopAiConfigClient internal constructor(
         fun onDesktopAiConfigChanged(snapshotJson: String, triggerUserStatusRefresh: Boolean)
         fun onDesktopAiConfigResult(requestId: String, resultJson: String, triggerUserStatusRefresh: Boolean)
         fun onDesktopAiProfileTestResult(requestId: String, resultJson: String)
+        fun onDesktopAmbientThemeDiscovered(ambientThemeJson: String) {}
     }
 
     internal data class DesktopDescriptor(
@@ -70,6 +73,11 @@ class RemoteDesktopAiConfigClient internal constructor(
         val byokConfigPath: String,
         val gatewayPort: Int,
         val isWindows: Boolean,
+        val localAiCapable: Boolean = false,
+        val localAiStatePath: String = "",
+        val localAiCmdPath: String = "",
+        val localAiResPath: String = "",
+        val ambientThemeJson: String? = null,
     )
 
     private data class CachedSessionState(
@@ -112,6 +120,9 @@ class RemoteDesktopAiConfigClient internal constructor(
     @Volatile
     private var cachedState: CachedSessionState? = null
 
+    private var cachedDescriptorUuid: String = ""
+    private var cachedDescriptor: DesktopDescriptor? = null
+
     @Volatile
     private var destroyed: Boolean = false
 
@@ -153,6 +164,76 @@ class RemoteDesktopAiConfigClient internal constructor(
         sessionGen.incrementAndGet()
         synchronized(stateLock) {
             cachedState = null
+            cachedDescriptorUuid = ""
+            cachedDescriptor = null
+        }
+    }
+
+    internal fun getCachedDescriptor(targetUuid: String): DesktopDescriptor? {
+        val uuid = targetUuid.trim()
+        if (uuid.isEmpty()) return null
+        synchronized(stateLock) {
+            val snap = cachedState
+            if (snap != null && snap.targetUuid == uuid && snap.descriptor != null) {
+                return snap.descriptor
+            }
+            if (cachedDescriptorUuid == uuid) {
+                return cachedDescriptor
+            }
+            return null
+        }
+    }
+
+    internal fun ensureDescriptorSync(targetUuid: String, forceRediscover: Boolean = false): DesktopDescriptor? {
+        val uuid = targetUuid.trim()
+        if (uuid.isEmpty()) return null
+        if (!forceRediscover) {
+            getCachedDescriptor(uuid)?.let { return it }
+        }
+        val startGen = sessionGen.get()
+        val invoker = rpcInvoker ?: return null
+        val discovery = discoverDesktopDescriptor(invoker, uuid)
+        val desc = discovery.descriptor
+        if (desc == null) {
+            if (forceRediscover && discovery.fatalError == null) {
+                synchronized(stateLock) {
+                    if (sessionGen.get() == startGen && cachedDescriptorUuid == uuid) {
+                        cachedDescriptorUuid = ""
+                        cachedDescriptor = null
+                    }
+                }
+            }
+            return null
+        }
+        synchronized(stateLock) {
+            if (sessionGen.get() == startGen) {
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
+                val cur = cachedState
+                if (cur != null && cur.targetUuid == uuid) {
+                    cachedState = cur.copy(descriptor = desc)
+                }
+            }
+        }
+        desc.ambientThemeJson?.let { amb ->
+            callback?.onDesktopAmbientThemeDiscovered(amb)
+        }
+        return desc
+    }
+
+    internal fun updateCachedAmbientTheme(targetUuid: String, ambientThemeJson: String) {
+        val uuid = targetUuid.trim()
+        if (uuid.isEmpty() || ambientThemeJson.isBlank()) return
+        synchronized(stateLock) {
+            val cur = cachedState
+            if (cur != null && cur.targetUuid == uuid && cur.descriptor != null) {
+                cachedState = cur.copy(
+                    descriptor = cur.descriptor.copy(ambientThemeJson = ambientThemeJson),
+                )
+            }
+            if (cachedDescriptorUuid == uuid && cachedDescriptor != null) {
+                cachedDescriptor = cachedDescriptor!!.copy(ambientThemeJson = ambientThemeJson)
+            }
         }
     }
 
@@ -307,6 +388,10 @@ class RemoteDesktopAiConfigClient internal constructor(
             synchronized(stateLock) {
                 if (sessionGen.get() == startGen) {
                     cachedState = unsupported
+                    if (cachedDescriptorUuid == uuid) {
+                        cachedDescriptorUuid = ""
+                        cachedDescriptor = null
+                    }
                 }
             }
             return formatCachedSnapshot(unsupported)
@@ -349,7 +434,12 @@ class RemoteDesktopAiConfigClient internal constructor(
         synchronized(stateLock) {
             if (sessionGen.get() == startGen) {
                 cachedState = next
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
             }
+        }
+        desc.ambientThemeJson?.let { amb ->
+            callback?.onDesktopAmbientThemeDiscovered(amb)
         }
         return formatCachedSnapshot(next)
     }
@@ -462,6 +552,8 @@ class RemoteDesktopAiConfigClient internal constructor(
         synchronized(stateLock) {
             if (sessionGen.get() == startGen) {
                 cachedState = nextCached
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
             }
         }
 
@@ -510,6 +602,8 @@ class RemoteDesktopAiConfigClient internal constructor(
             saved = true,
             cloudCodeSynced = cloudCodeSynced,
             syncNote = syncNote,
+            localAiCapable = desc.localAiCapable,
+            ambientThemeJson = desc.ambientThemeJson,
         )
     }
 
@@ -672,13 +766,13 @@ class RemoteDesktopAiConfigClient internal constructor(
         return DiscoveryResult(null, null)
     }
 
-    private data class ReadFileResult(
+    internal data class ReadFileResult(
         val bytes: ByteArray,
         val notFound: Boolean,
         val error: String?,
     )
 
-    private fun readRemoteFileBytes(
+    internal fun readRemoteFileBytes(
         invoker: RelayRpcInvoker,
         targetUuid: String,
         uri: String,
@@ -749,6 +843,8 @@ class RemoteDesktopAiConfigClient internal constructor(
         saved = false,
         cloudCodeSynced = null,
         syncNote = "",
+        localAiCapable = snap.descriptor?.localAiCapable ?: false,
+        ambientThemeJson = snap.descriptor?.ambientThemeJson,
     )
 
     private fun submitAsync(task: () -> Unit) {
@@ -786,6 +882,9 @@ class RemoteDesktopAiConfigClient internal constructor(
         internal const val RPC_READ_FILE: String =
             "/exa.language_server_pb.LanguageServerService/ReadFile"
         internal const val REMOTE_META_FILENAME: String = "paragrav-desktop-remote.json"
+        internal const val LOCAL_AI_STATE_FILENAME: String = "paragrav-desktop-localai-state.json"
+        internal const val LOCAL_AI_CMD_FILENAME: String = "paragrav-desktop-localai-cmd.json"
+        internal const val LOCAL_AI_RES_FILENAME: String = "paragrav-desktop-localai-res.json"
         internal const val BYOK_CONFIG_FILENAME: String = "byok-config.json"
         internal const val LOCAL_STATE_FORMAT: String = "agy-byok-desktop-state-v1"
         internal const val REMOTE_META_FORMAT: String = "paragrav-desktop-remote-v1"
@@ -822,6 +921,8 @@ class RemoteDesktopAiConfigClient internal constructor(
             saved: Boolean,
             cloudCodeSynced: Boolean?,
             syncNote: String,
+            localAiCapable: Boolean = false,
+            ambientThemeJson: String? = null,
         ): String {
             val out = JSONObject()
             out.put("ok", ok)
@@ -832,6 +933,13 @@ class RemoteDesktopAiConfigClient internal constructor(
             out.put("desktopName", desktopName)
             out.put("gatewayPort", gatewayPort)
             out.put("hybridMode", true)
+            out.put("localAiCapable", localAiCapable)
+            if (!ambientThemeJson.isNullOrBlank()) {
+                try {
+                    out.put("ambientTheme", JSONObject(ambientThemeJson))
+                } catch (_: Throwable) {
+                }
+            }
             if (!configJson.isNullOrBlank()) {
                 try {
                     out.put("config", JSONObject(configJson))
@@ -968,6 +1076,14 @@ class RemoteDesktopAiConfigClient internal constructor(
                 } else {
                     defaultWindows || RemoteByokCoordinator.isWindowsPath(byokPath)
                 }
+                val rawStatePath = obj.optString("localAiStatePath", "").trim()
+                val rawCmdPath = obj.optString("localAiCmdPath", "").trim()
+                val rawResPath = obj.optString("localAiResPath", "").trim()
+                val localAiCapable = obj.optBoolean("localAiCapable", false) &&
+                    isValidRemoteTargetFilePath(rawStatePath, LOCAL_AI_STATE_FILENAME) &&
+                    isValidRemoteTargetFilePath(rawCmdPath, LOCAL_AI_CMD_FILENAME) &&
+                    isValidRemoteTargetFilePath(rawResPath, LOCAL_AI_RES_FILENAME)
+                val ambientJson = parseNormalizedAmbientThemeJson(obj.optJSONObject("ambientTheme"))
                 DesktopDescriptor(
                     targetUuid = targetUuid,
                     product = obj.optString("product", "Paragrav Desktop").trim().ifEmpty { "Paragrav Desktop" },
@@ -976,13 +1092,34 @@ class RemoteDesktopAiConfigClient internal constructor(
                     byokConfigPath = byokPath,
                     gatewayPort = gwPort,
                     isWindows = isWin,
+                    localAiCapable = localAiCapable,
+                    localAiStatePath = if (localAiCapable) rawStatePath else "",
+                    localAiCmdPath = if (localAiCapable) rawCmdPath else "",
+                    localAiResPath = if (localAiCapable) rawResPath else "",
+                    ambientThemeJson = ambientJson,
                 )
             } catch (_: Throwable) {
                 null
             }
         }
 
-        internal fun isValidByokConfigPath(path: String): Boolean {
+        internal fun parseNormalizedAmbientThemeJson(rawObj: JSONObject?): String? {
+            if (rawObj == null) return null
+            if (!rawObj.has("enabled") && !rawObj.has("color") && !rawObj.has("glass") && !rawObj.has("glow")) {
+                return null
+            }
+            val normalized = AmbientThemePrefs.normalize(
+                AmbientThemeConfig(
+                    enabled = rawObj.optBoolean("enabled", false),
+                    color = rawObj.optString("color", AmbientThemePrefs.DEFAULT_COLOR),
+                    glass = rawObj.optString("glass", AmbientThemePrefs.GLASS_BALANCED),
+                    glow = rawObj.optString("glow", AmbientThemePrefs.GLOW_RICH),
+                ),
+            )
+            return normalized.toJson()
+        }
+
+        internal fun isValidRemoteTargetFilePath(path: String, expectedBaseName: String): Boolean {
             if (path.isEmpty() || path.length > 1024) return false
             for (ch in path) {
                 if (ch.code < 0x20 || ch.code == 0x7f) return false
@@ -1003,8 +1140,11 @@ class RemoteDesktopAiConfigClient internal constructor(
             val normalized = path.replace('\\', '/')
             if (normalized.split('/').any { it == ".." }) return false
             val base = normalized.substringAfterLast('/')
-            return base.equals(BYOK_CONFIG_FILENAME, ignoreCase = true)
+            return base.equals(expectedBaseName, ignoreCase = true)
         }
+
+        internal fun isValidByokConfigPath(path: String): Boolean =
+            isValidRemoteTargetFilePath(path, BYOK_CONFIG_FILENAME)
 
         /**
          * Derives Paragrav Desktop's `<DataDir>` from `GetStandaloneDir` (for example

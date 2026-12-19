@@ -32,9 +32,10 @@ const (
 	CallbackNotificationPermissionResult = "__onAgNotificationPermissionResult"
 	CallbackWindowStateChanged           = "__onAgWindowStateChanged"
 	CallbackDesktopShortcut              = "__agDesktopShortcut"
+	CallbackAmbientThemeChanged          = "__onAgAmbientThemeChanged"
 )
 
-// AllCallbacks lists all 17 canonical native-to-JS callback names.
+// AllCallbacks lists all 18 canonical native-to-JS callback names.
 var AllCallbacks = []string{
 	CallbackDirectoryPicked,
 	CallbackSystemThemeChanged,
@@ -53,6 +54,7 @@ var AllCallbacks = []string{
 	CallbackNotificationPermissionResult,
 	CallbackWindowStateChanged,
 	CallbackDesktopShortcut,
+	CallbackAmbientThemeChanged,
 }
 
 const defaultSubscriberBuffer = 64

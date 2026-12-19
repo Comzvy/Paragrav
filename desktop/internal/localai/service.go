@@ -89,8 +89,9 @@ type Service struct {
 	installer  *RuntimeInstaller
 	httpClient *http.Client
 
-	dlMu      sync.Mutex
-	downloads map[string]*activeDownload
+	dlMu               sync.Mutex
+	downloads          map[string]*activeDownload
+	lastDownloadResult map[string]any
 
 	capsMu    sync.Mutex
 	capsCache cachedLlamaFlagCaps
@@ -102,6 +103,7 @@ type Service struct {
 	installing          atomic.Bool
 	installMu           sync.Mutex
 	installCancel       context.CancelFunc
+	installStatus       map[string]any
 	serverState         string // stopped | starting | running | error
 	loadedModelID       string
 	loadedEngine        string
@@ -308,6 +310,7 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 		"llamaBackend":         rtDisc.LlamaBackend,
 		"llamaVersion":         rtDisc.LlamaVersion,
 		"installing":           s.installing.Load(),
+		"installStatus":        s.installStatusSnapshot(),
 		"binaryPath":           rtDisc.LlamaServerPath,
 		"managedDir":           ManagedLlamaDir(s.opts.Paths),
 		"cudaReady":            gpu.CUDA,
@@ -351,23 +354,36 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 		},
 	}
 
+	type modelStateView struct {
+		ModelRecord
+		Enabled bool `json:"enabled"`
+	}
+	modelViews := make([]modelStateView, 0, len(models))
+	for _, m := range models {
+		modelViews = append(modelViews, modelStateView{
+			ModelRecord: m,
+			Enabled:     !m.Disabled,
+		})
+	}
+
 	recentLog := s.readRecentLogTail()
 	serverObj := s.serverStatusMap()
 	serverObj["recentLog"] = recentLog
 
 	state := map[string]any{
-		"ok":              true,
-		"platform":        dev.Platform,
-		"arch":            dev.Arch,
-		"modelsDir":       modelsDir,
-		"runtime":         runtimeObj,
-		"server":          serverObj,
-		"recentLog":       recentLog,
-		"settings":        RedactedSettingsMap(cfg),
-		"device":          dev,
-		"catalog":         CuratedCatalogItems(dev),
-		"models":          models,
-		"activeDownloads": s.activeDownloadsSnapshot(),
+		"ok":                 true,
+		"platform":           dev.Platform,
+		"arch":               dev.Arch,
+		"modelsDir":          modelsDir,
+		"runtime":            runtimeObj,
+		"server":             serverObj,
+		"recentLog":          recentLog,
+		"settings":           RedactedSettingsMap(cfg),
+		"device":             dev,
+		"catalog":            CuratedCatalogItems(dev),
+		"models":             modelViews,
+		"activeDownloads":    s.activeDownloadsSnapshot(),
+		"lastDownloadResult": s.lastDownloadResultSnapshot(),
 	}
 	return marshalJSONString(state)
 }
@@ -458,6 +474,132 @@ func (s *Service) ImportLocalModelPath(filePath string) string {
 		"modelId":        rec.ID,
 		"model":          rec,
 	})
+}
+
+// IsPathInAllowedScanDirs verifies that filePath resolves to an existing regular
+// `.gguf` file strictly inside one of Desktop's configured scan directories
+// (preventing arbitrary filesystem probing or symlink escapes from remote clients).
+func (s *Service) IsPathInAllowedScanDirs(filePath string) bool {
+	raw := strings.TrimSpace(filePath)
+	if raw == "" || strings.IndexByte(raw, 0) >= 0 {
+		return false
+	}
+	absPath, err := filepath.Abs(raw)
+	if err != nil {
+		return false
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absPath); evalErr == nil && resolved != "" {
+		absPath = resolved
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || info.IsDir() || info.Size() < 4 {
+		return false
+	}
+	if !isGGUFFilename(filepath.Base(absPath)) {
+		return false
+	}
+	dev, _ := s.readDeviceResources()
+	cfg := s.store.LoadConfig(dev.TotalRAMMB)
+	scanDirs := s.resolveScanDirs(cfg.ExtraScanDirs)
+	cleanTarget := strings.ToLower(filepath.Clean(absPath))
+	for _, dir := range scanDirs {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			continue
+		}
+		absDir, dErr := filepath.Abs(trimmed)
+		if dErr != nil {
+			continue
+		}
+		if resolvedDir, rErr := filepath.EvalSymlinks(absDir); rErr == nil && resolvedDir != "" {
+			absDir = resolvedDir
+		}
+		cleanDir := strings.ToLower(filepath.Clean(absDir))
+		rel, rErr := filepath.Rel(cleanDir, cleanTarget)
+		if rErr != nil {
+			continue
+		}
+		if rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetModelEnabledJSON toggles whether modelID is enabled in local_llm_config.json,
+// immediately re-syncs the managed `local-huggingface` BYOK profile, and returns JSON.
+func (s *Service) SetModelEnabledJSON(modelID string, enabled bool) string {
+	cleanID := strings.TrimSpace(modelID)
+	if !IsSafeModelID(cleanID) {
+		return marshalJSONString(map[string]any{
+			"ok":    false,
+			"error": "Invalid local model ID",
+		})
+	}
+	dev, _ := s.readDeviceResources()
+	rec, found, err := s.store.SetModelEnabled(cleanID, enabled, dev.TotalRAMMB)
+	if err != nil {
+		return marshalJSONString(map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+	}
+	if !found {
+		return marshalJSONString(map[string]any{
+			"ok":    false,
+			"error": fmt.Sprintf("Model not found: %s", cleanID),
+		})
+	}
+	_ = s.SyncBYOKProfile()
+	s.emitLocalEvent(map[string]any{
+		"type":    "state_changed",
+		"modelId": cleanID,
+		"enabled": enabled,
+	})
+	return marshalJSONString(map[string]any{
+		"ok":      true,
+		"modelId": rec.ID,
+		"enabled": !rec.Disabled,
+		"model":   rec,
+	})
+}
+
+// DeleteModelSync synchronously stops llama-server if modelID is loaded, deletes
+// the managed file (or unlinks external files safely), re-syncs BYOK, and returns JSON.
+func (s *Service) DeleteModelSync(modelID string) string {
+	cleanID := strings.TrimSpace(modelID)
+	if !IsSafeModelID(cleanID) {
+		return marshalJSONString(map[string]any{
+			"ok":    false,
+			"error": "Invalid local model ID",
+		})
+	}
+	s.CancelDownload(cleanID)
+	if s.loadedModel() == cleanID {
+		_ = s.Stop()
+		s.emitLocalEvent(map[string]any{
+			"type": "server_stopped",
+			"ok":   true,
+		})
+	}
+	dev, _ := s.readDeviceResources()
+	res := s.store.DeleteModel(cleanID, dev.TotalRAMMB)
+	_ = s.SyncBYOKProfile()
+
+	ev := map[string]any{
+		"type":                  "model_deleted",
+		"ok":                    res.OK,
+		"modelId":               cleanID,
+		"preservedExternalFile": res.PreservedExternalFile,
+	}
+	if res.ExternalPath != "" {
+		ev["externalPath"] = res.ExternalPath
+	}
+	if !res.OK {
+		ev["error"] = "Model file not found or could not be removed"
+	}
+	s.emitLocalEvent(ev)
+	return marshalJSONString(ev)
 }
 
 // DownloadModelAsync starts a resumable Hugging Face `.gguf` download in the
@@ -580,6 +722,12 @@ func (s *Service) DownloadModelAsync(ctx context.Context, specJSON string) {
 
 		if dlErr != nil {
 			if errors.Is(dlErr, ErrDownloadCancelled) || errors.Is(dlErr, context.Canceled) {
+				s.recordDownloadResult(map[string]any{
+					"modelId": modelID,
+					"status":  "cancelled",
+					"error":   "Download cancelled",
+					"atMs":    time.Now().UnixMilli(),
+				})
 				s.emitLocalEvent(map[string]any{
 					"type":    "download_cancelled",
 					"modelId": modelID,
@@ -587,10 +735,17 @@ func (s *Service) DownloadModelAsync(ctx context.Context, specJSON string) {
 				})
 				return
 			}
+			safeErr := redactSecret(dlErr.Error(), hfToken, "Download failed")
+			s.recordDownloadResult(map[string]any{
+				"modelId": modelID,
+				"status":  "error",
+				"error":   safeErr,
+				"atMs":    time.Now().UnixMilli(),
+			})
 			s.emitLocalEvent(map[string]any{
 				"type":    "download_error",
 				"modelId": modelID,
-				"error":   redactSecret(dlErr.Error(), hfToken, "Download failed"),
+				"error":   safeErr,
 			})
 			return
 		}
@@ -636,6 +791,13 @@ func (s *Service) DownloadModelAsync(ctx context.Context, specJSON string) {
 		_ = s.store.UpsertModel(rec, dev.TotalRAMMB)
 		_ = s.SyncBYOKProfile()
 
+		s.recordDownloadResult(map[string]any{
+			"modelId":     modelID,
+			"displayName": rec.DisplayName,
+			"status":      "complete",
+			"error":       "",
+			"atMs":        time.Now().UnixMilli(),
+		})
 		s.emitLocalEvent(map[string]any{
 			"type":    "download_complete",
 			"modelId": modelID,
@@ -1853,6 +2015,18 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 			s.installing.Store(false)
 		}()
 		startMsg := fmt.Sprintf("Starting official llama.cpp (%s) runtime installation...", strings.ToUpper(chosenBackend))
+		s.setInstallStatus(map[string]any{
+			"installing":      true,
+			"backend":         chosenBackend,
+			"phase":           "resolving",
+			"message":         startMsg,
+			"percent":         0,
+			"downloadedBytes": int64(0),
+			"totalBytes":      int64(0),
+			"bytesPerSec":     float64(0),
+			"error":           "",
+			"updatedAtMs":     time.Now().UnixMilli(),
+		})
 		s.emitLocalEvent(map[string]any{
 			"type":    "install_start",
 			"backend": chosenBackend,
@@ -1862,6 +2036,18 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 		})
 
 		meta, err := s.InstallRuntime(installCtx, chosenBackend, func(p RuntimeInstallProgress) {
+			s.setInstallStatus(map[string]any{
+				"installing":      true,
+				"backend":         chosenBackend,
+				"phase":           p.Phase,
+				"message":         p.Message,
+				"percent":         p.Percent,
+				"downloadedBytes": p.DownloadedBytes,
+				"totalBytes":      p.TotalBytes,
+				"bytesPerSec":     p.BytesPerSec,
+				"error":           "",
+				"updatedAtMs":     time.Now().UnixMilli(),
+			})
 			s.emitLocalEvent(map[string]any{
 				"type":            "install_log",
 				"backend":         chosenBackend,
@@ -1875,6 +2061,15 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 			})
 		})
 		if err != nil {
+			s.setInstallStatus(map[string]any{
+				"installing":  false,
+				"backend":     chosenBackend,
+				"phase":       "error",
+				"message":     err.Error(),
+				"percent":     0,
+				"error":       err.Error(),
+				"updatedAtMs": time.Now().UnixMilli(),
+			})
 			s.emitLocalEvent(map[string]any{
 				"type":    "install_error",
 				"ok":      false,
@@ -1885,6 +2080,16 @@ func (s *Service) InstallRuntimeAsync(ctx context.Context, backend string) {
 		}
 
 		doneMsg := fmt.Sprintf("Installed llama.cpp %s (%s) ready at %s", meta.ReleaseTag, strings.ToUpper(meta.Backend), meta.BinaryPath)
+		s.setInstallStatus(map[string]any{
+			"installing":  false,
+			"backend":     meta.Backend,
+			"version":     meta.ReleaseTag,
+			"phase":       "done",
+			"message":     doneMsg,
+			"percent":     100,
+			"error":       "",
+			"updatedAtMs": time.Now().UnixMilli(),
+		})
 		s.emitLocalEvent(map[string]any{
 			"type":       "install_done",
 			"ok":         true,
@@ -1939,7 +2144,7 @@ func (s *Service) SyncBYOKProfile() error {
 			SupportsThinking: m.SupportsThinking,
 			MaxTokens:        ctxSize,
 			MaxOutputTokens:  maxOut,
-			Enabled:          true,
+			Enabled:          !m.Disabled,
 		})
 	}
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d/v1", activePort)
@@ -2026,6 +2231,44 @@ func (s *Service) activeDownloadsSnapshot() []map[string]any {
 		out = append(out, cp)
 	}
 	return out
+}
+
+func (s *Service) recordDownloadResult(res map[string]any) {
+	s.dlMu.Lock()
+	s.lastDownloadResult = res
+	s.dlMu.Unlock()
+}
+
+func (s *Service) lastDownloadResultSnapshot() map[string]any {
+	s.dlMu.Lock()
+	defer s.dlMu.Unlock()
+	if s.lastDownloadResult == nil {
+		return nil
+	}
+	cp := make(map[string]any, len(s.lastDownloadResult))
+	for k, v := range s.lastDownloadResult {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (s *Service) setInstallStatus(st map[string]any) {
+	s.installMu.Lock()
+	s.installStatus = st
+	s.installMu.Unlock()
+}
+
+func (s *Service) installStatusSnapshot() map[string]any {
+	s.installMu.Lock()
+	defer s.installMu.Unlock()
+	if s.installStatus == nil {
+		return nil
+	}
+	cp := make(map[string]any, len(s.installStatus))
+	for k, v := range s.installStatus {
+		cp[k] = v
+	}
+	return cp
 }
 
 func (s *Service) emitLocalEvent(ev map[string]any) {

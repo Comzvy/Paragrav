@@ -325,10 +325,14 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 	}
 
 	modelsArr := make([]any, 0, len(models))
+	anyModelEnabled := false
 	for _, m := range models {
 		mid := strings.TrimSpace(m.ModelID)
 		if mid == "" {
 			continue
+		}
+		if m.Enabled {
+			anyModelEnabled = true
 		}
 		disp := strings.TrimSpace(m.DisplayName)
 		if disp == "" {
@@ -373,7 +377,7 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 			"baseUrl":            baseURL,
 			"wireProtocol":       "openai",
 			"customHeaders":      map[string]any{},
-			"enabled":            true,
+			"enabled":            anyModelEnabled,
 			"managedLocalLlm":    true,
 			"compactLocalPrompt": true,
 			"maxLocalTools":      24,
@@ -381,11 +385,17 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 		}
 		newProfiles = append(newProfiles, localProfile)
 
-		cfg["enabled"] = true
-		if hasOtherUsable {
-			cfg["multiProviderMode"] = true
-		} else {
-			cfg["activeProfileId"] = LocalHFProfileID
+		if anyModelEnabled {
+			cfg["enabled"] = true
+			if hasOtherUsable {
+				cfg["multiProviderMode"] = true
+			} else {
+				cfg["activeProfileId"] = LocalHFProfileID
+			}
+		} else if !hasOtherUsable {
+			if curActive, _ := cfg["activeProfileId"].(string); curActive == LocalHFProfileID {
+				cfg["activeProfileId"] = ""
+			}
 		}
 	} else {
 		if curActive, _ := cfg["activeProfileId"].(string); curActive == LocalHFProfileID {

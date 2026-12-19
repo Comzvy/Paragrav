@@ -100,6 +100,9 @@ function initAmbientTheme() {
     onUpstreamThemeApplied: ambientOnUpstreamThemeApplied,
     onUpstreamThemeModeSelected: ambientOnUpstreamThemeModeSelected,
     applyHostUpdate: function (raw) {
+      if (ambientIsRemoteControlHost() && ambientHasQueuedRemoteSave()) {
+        return ambientGetState();
+      }
       var parsed = typeof raw === 'string'
         ? (ambientParseDirective(raw) || (function () { try { return JSON.parse(raw); } catch (_) { return null; } })())
         : raw;
@@ -127,6 +130,17 @@ function initAmbientTheme() {
 
   global.__agAmbientTheme = api;
   global.__agAmbientThemeInstalled = true;
+
+  // Listen for live host-pushed Ambient Theme updates (e.g. Desktop WebView2 or
+  // LAN Remote SSE receiving a remote Ambient Theme save from Android).
+  var prevAmbientCb = global.__onAgAmbientThemeChanged;
+  global.__onAgAmbientThemeChanged = function (raw) {
+    try { api.applyHostUpdate(raw); } catch (_) {}
+    if (typeof prevAmbientCb === 'function' && prevAmbientCb !== global.__onAgAmbientThemeChanged) {
+      try { prevAmbientCb.apply(this, arguments); } catch (_) {}
+    }
+  };
+
   return api;
 }
 

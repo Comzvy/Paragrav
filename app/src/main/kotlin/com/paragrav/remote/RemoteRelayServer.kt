@@ -95,6 +95,9 @@ class RemoteRelayServer {
     @Volatile
     private var ambientThemeJson: String = AmbientThemeConfig.DEFAULT.toJson()
 
+    @Volatile
+    private var desktopAmbientThemeJson: String? = null
+
     constructor(appContext: Context, relayClient: RemoteRelayClient?) {
         this.appContext = appContext.applicationContext
         this.webDirOverride = null
@@ -225,12 +228,36 @@ class RemoteRelayServer {
         bridgeToken: String?,
         theme: ThemeManager?,
     ) {
-        this.activeTargetUuid = uuid?.trim() ?: ""
+        val nextUuid = uuid?.trim() ?: ""
+        if (nextUuid != this.activeTargetUuid) {
+            this.desktopAmbientThemeJson = null
+        }
+        this.activeTargetUuid = nextUuid
         this.activeTargetName = if (!name.isNullOrBlank()) name.trim() else "Desktop"
         this.activeSessionId = sessionId ?: ""
         this.remoteBridgeToken = bridgeToken ?: ""
         updateTheme(theme)
     }
+
+    fun setDesktopAmbientThemeJson(rawJson: String?) {
+        if (rawJson.isNullOrBlank()) {
+            this.desktopAmbientThemeJson = null
+            return
+        }
+        try {
+            val normalized = RemoteDesktopAiConfigClient.parseNormalizedAmbientThemeJson(JSONObject(rawJson.trim()))
+            if (normalized != null) {
+                this.desktopAmbientThemeJson = normalized
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun clearDesktopAmbientTheme() {
+        this.desktopAmbientThemeJson = null
+    }
+
+    internal fun getEffectiveAmbientThemeJson(): String = desktopAmbientThemeJson ?: ambientThemeJson
 
     fun updateTheme(theme: ThemeManager?) {
         if (theme == null) return
@@ -591,7 +618,7 @@ class RemoteRelayServer {
             "window.__AG_HOST_THEME__=${quoteJsonString(hostThemeMode)};" +
             "window.__AG_RESOLVED_THEME__=${quoteJsonString(resolvedTheme)};" +
             "window.__AG_SYSTEM_THEME__=${quoteJsonString(systemTheme)};" +
-            "window.__AG_AMBIENT_THEME__=$ambientThemeJson;" +
+            "window.__AG_AMBIENT_THEME__=${getEffectiveAmbientThemeJson()};" +
             "})();</script>"
 
         val headIdx = html.indexOf("<head>")

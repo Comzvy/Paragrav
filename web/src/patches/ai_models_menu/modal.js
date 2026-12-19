@@ -3983,6 +3983,9 @@ function openAiModelsModal(initialProvider, initialTab) {
       refreshBtn.addEventListener('click', function () {
         if (isRemote) {
           refreshRemoteDesktopConfig(true);
+          if (typeof refreshLocalHfTab === 'function' && typeof hasRemoteDesktopLocalAiBridge === 'function' && hasRemoteDesktopLocalAiBridge()) {
+            refreshLocalHfTab();
+          }
         } else if (typeof refreshLocalHfTab === 'function') {
           refreshLocalHfTab();
         }
@@ -4131,12 +4134,20 @@ function openAiModelsModal(initialProvider, initialTab) {
     } else if (activeTab === 'edit') {
       renderEditProfileTab(body);
     } else if (activeTab === 'local') {
-      if (isRemote) {
+      var canControlRemoteLocalAi = isRemote &&
+        typeof hasRemoteDesktopLocalAiBridge === 'function' &&
+        hasRemoteDesktopLocalAiBridge() &&
+        remoteDesktopAiState.localAiCapable !== false &&
+        (!localHfState || localHfState.remoteCapable !== false);
+      if (isRemote && !canControlRemoteLocalAi) {
         renderRemoteDesktopLocalTab(body);
       } else {
         renderLocalHfTab(body, {
           isOpen: function () { return Boolean(activeModalEl && document.body.contains(backdrop)); },
           isActiveTab: function () { return activeTab === 'local'; },
+          isRemote: isRemote,
+          refreshRemoteConfig: isRemote ? function () { refreshRemoteDesktopConfig(false); } : null,
+          renderFallback: isRemote ? renderRemoteDesktopLocalTab : null,
           render: render,
           close: dismissSheet
         });

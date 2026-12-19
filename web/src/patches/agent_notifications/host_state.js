@@ -150,7 +150,7 @@ function installHostStateListeners() {
         setHostForeground(false);
       });
       window.addEventListener('agy:host-resume', function () {
-        setHostForeground(true);
+        refreshHostForegroundFromEnvironment();
       });
       window.addEventListener('focus', function () {
         refreshHostForegroundFromEnvironment();

@@ -551,8 +551,6 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     fun openRemoteDesktopSession(urlOrUuid: String?, name: String?) {
         val host = ensureRemoteSessionHost()
         if (host != null) {
-            remoteDesktopShowing = true
-            notifyHostForegroundState(false)
             CoreServerService.pulseWakeLease(
                 WakeLockHolder.LEASE_REMOTE_DESKTOP,
                 WakeLockHolder.REMOTE_DESKTOP_LEASE_TIMEOUT_MS,
@@ -566,8 +564,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val host = remoteSessionHost
         if (host != null) {
             host.switchToLocal()
-            notifyHostForegroundState(activityResumed)
         }
+        notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
     }
 
     fun closeRemoteDesktopSession() {
@@ -576,8 +574,18 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val host = remoteSessionHost
         if (host != null) {
             host.disconnectDesktop()
-            notifyHostForegroundState(activityResumed)
         }
+        notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
+    }
+
+    /**
+     * Synchronizes [remoteDesktopShowing] and the local WebView foreground state
+     * whenever [RemoteSessionHost] actually shows or hides the Remote Desktop
+     * overlay (including direct calls via `RemoteWorkspaceBridge`).
+     */
+    internal fun onRemoteDesktopVisibilityChanged(showing: Boolean) {
+        remoteDesktopShowing = showing
+        notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
     }
 
     /** Tracks active Voice Mode (manual compatibility hook). */
@@ -743,9 +751,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     private fun resolveRemoteDesktopShowing(): Boolean {
-        val host = remoteSessionHost ?: return false
+        val host = remoteSessionHost ?: return remoteDesktopShowing
         return try {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
+            val mainLooper = Looper.getMainLooper()
+            if (mainLooper != null && Looper.myLooper() == mainLooper) {
                 val showing = host.isShowing()
                 remoteDesktopShowing = showing
                 showing

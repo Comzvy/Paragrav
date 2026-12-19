@@ -214,6 +214,35 @@ function makeEnv(opts) {
   assert.ok(env.cancelledConvs.includes("conv-active"), "returning to foreground should clear active conversation notifications");
 }
 
+// 2b. Lock-screen wake: agy:host-resume fires while native isAppInForeground() is
+//     still false (keyguard locked). Must NOT flip foreground=true or wipe unread notifications!
+{
+  const env = makeEnv({ nativeFg: false, visibilityState: "visible", hasFocus: true });
+  // Ensure initial state is backgrounded.
+  env.emitWin("agy:host-pause");
+  assert.strictEqual(env.api.isHostForeground(), false);
+  assert.strictEqual(env.win.__AG_HOST_FOREGROUND__, false);
+
+  // Android onResume() emits agy:host-resume while screen is still keyguard-locked (nativeFg=false).
+  env.emitWin("agy:host-resume");
+  assert.strictEqual(env.api.isHostForeground(), false, "lock-screen agy:host-resume must stay backgrounded");
+  assert.strictEqual(env.win.__AG_HOST_FOREGROUND__, false, "__AG_HOST_FOREGROUND__ must stay false on locked screen");
+  assert.strictEqual(env.cancelledConvs.length, 0, "lock-screen agy:host-resume must NOT wipe unread notifications");
+
+  // Agent finished while still on lock screen must still deliver.
+  const lockedFinish = { id: "agent-finished-locked-1", body: "Agent finished: on lockscreen" };
+  assert.strictEqual(env.api.shouldShowNotification(lockedFinish), true);
+  new env.win.Notification("Paragrav", { tag: lockedFinish.id, body: lockedFinish.body, data: { cascadeId: "locked" } });
+  assert.strictEqual(env.shown.length, 1);
+
+  // Once user unlocks (nativeFg becomes true), resuming flips foreground=true and clears active conv.
+  env.setNativeFg(true);
+  env.emitWin("agy:host-resume");
+  assert.strictEqual(env.api.isHostForeground(), true);
+  assert.strictEqual(env.win.__AG_HOST_FOREGROUND__, true);
+  assert.ok(env.cancelledConvs.includes("conv-active"), "unlocked resume should clear active conversation notifications");
+}
+
 // 3. Plain browser / Remote WebView (no native bridge): uses document visibility + focus.
 {
   const env = makeEnv({ withBridge: false, visibilityState: "visible", hasFocus: true });

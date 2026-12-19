@@ -672,6 +672,59 @@ class AgentNotificationManagerTest {
                 keyguardLocked = false,
             )
         )
+
+        // Verify MainActivity.onRemoteDesktopVisibilityChanged updates remoteDesktopShowing
+        // and MainActivity.isLocalWorkspaceForeground() symmetrically across dual-WebView
+        // transitions (including direct RemoteSessionHost switchToLocal/disconnectDesktop
+        // callbacks and failed connectDesktop where visibility never flips true).
+        val act = MainActivity()
+        val actResumedField = MainActivity::class.java.getDeclaredField("activityResumed").apply { isAccessible = true }
+        val showingField = MainActivity::class.java.getDeclaredField("remoteDesktopShowing").apply { isAccessible = true }
+        val activeActField = MainActivity::class.java.getDeclaredField("activeActivity").apply { isAccessible = true }
+        val resumedActField = MainActivity::class.java.getDeclaredField("resumedActive").apply { isAccessible = true }
+        val prevActive = activeActField.get(null)
+        val prevResumed = resumedActField.getBoolean(null)
+        try {
+            actResumedField.setBoolean(act, true)
+            showingField.setBoolean(act, false)
+            activeActField.set(null, act)
+            resumedActField.setBoolean(null, true)
+
+            // Initial local workspace (or after a failed remote connect that never showed remote WebView):
+            assertTrue(
+                "local workspace starts foreground while resumed and remote overlay not shown",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+            assertFalse("remoteDesktopShowing initially false", showingField.getBoolean(act))
+
+            // RemoteSessionHost.showDesktopWebView() notifies visibility=true:
+            act.onRemoteDesktopVisibilityChanged(true)
+            assertTrue("remoteDesktopShowing becomes true when remote overlay shows", showingField.getBoolean(act))
+            assertFalse(
+                "isLocalWorkspaceForeground becomes false while remote overlay is showing",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+
+            // RemoteSessionHost.switchToLocal() / disconnectDesktop() notifies visibility=false:
+            act.onRemoteDesktopVisibilityChanged(false)
+            assertFalse("remoteDesktopShowing cleared when returning to local workspace", showingField.getBoolean(act))
+            assertTrue(
+                "isLocalWorkspaceForeground restored to true after returning to local workspace",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+
+            // Returning to local workspace while activity is paused stays backgrounded:
+            actResumedField.setBoolean(act, false)
+            resumedActField.setBoolean(null, false)
+            act.onRemoteDesktopVisibilityChanged(false)
+            assertFalse(
+                "returning to local while paused must remain backgrounded",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+        } finally {
+            activeActField.set(null, prevActive)
+            resumedActField.setBoolean(null, prevResumed)
+        }
     }
 
     @Test

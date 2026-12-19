@@ -2714,6 +2714,7 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desk
 html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay,
 html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass {
   position: relative !important;
+  contain: none !important;
   background-color: transparent !important;
   background-image: none !important;
   border: 1px solid var(--agy-amb-border, rgba(255, 255, 255, 0.14)) !important;
@@ -2728,28 +2729,47 @@ html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy
   position: absolute !important;
   inset: 0 !important;
   border-radius: inherit !important;
-  background-color: var(--agy-amb-glass-popover, rgba(8, 10, 18, 0.68)) !important;
+  background-color: var(--agy-amb-glass-popover, rgba(8, 11, 20, 0.84)) !important;
   background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
-  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
-  backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
   pointer-events: none !important;
   z-index: -1 !important;
 }
 
-/* Leaf Desktop Popovers, Select Dropdowns, Hover Cards & Mention Menus (non-.agy-overlay) */
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.overflow-y-auto,
+html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.overflow-y-auto,
+html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass.overflow-y-auto {
+  background-color: var(--agy-amb-glass-popover, rgba(8, 11, 20, 0.84)) !important;
+  background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.overflow-y-auto::before,
+html.dark[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.overflow-y-auto::before {
+  content: none !important;
+}
+
+/* Floating Overview Panel, Leaf Desktop Popovers, Select Dropdowns, Hover Cards & Mention Menus */
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .animate-overview-panel:not(.bg-transparent):not([data-cards-overlay="true"]),
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="overview-panel-overview-card"],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="overview-panel"][data-layout="cards"] .bg-card,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-popover-popup]:not(.agy-overlay):not(.surface-glass),
-html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-select-popup],
-html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-hover-card-popup],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-select-popup]:not(.agy-overlay),
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-hover-card-popup]:not(.agy-overlay),
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"]:not(.agy-overlay),
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .surface-glass:not(.agy-overlay):not(.agy-fastpick):not(.quick-input-widget):not(.compact-tooltip):not(.agy-toast):not(.agy-selection-pill),
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="coordinator-hover-card"],
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="chat-mention-menu"],
-html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-mention-menu],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-mention-menu][role="listbox"],
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-gem-popover-card {
-  background-color: var(--agy-amb-glass-popover, rgba(8, 10, 18, 0.68)) !important;
+  background-color: var(--agy-amb-glass-popover, rgba(8, 11, 20, 0.84)) !important;
   background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
   border: 1px solid var(--agy-amb-border, rgba(255, 255, 255, 0.14)) !important;
   box-shadow: var(--agy-amb-shadow-popover, 0 20px 50px rgba(0, 0, 0, 0.60)) !important;
-  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
-  backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"],
@@ -2821,12 +2841,12 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desk
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-modal,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-cat-filter-sheet,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-picker-sheet {
-  background-color: var(--agy-amb-glass-modal, rgba(6, 8, 16, 0.72)) !important;
+  background-color: var(--agy-amb-glass-modal, rgba(6, 9, 18, 0.86)) !important;
   background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
   border: 1px solid var(--agy-amb-border, rgba(255, 255, 255, 0.14)) !important;
   box-shadow: var(--gem-shadow-modal) !important;
-  -webkit-backdrop-filter: var(--agy-amb-overlay-backdrop, blur(20px) saturate(135%)) !important;
-  backdrop-filter: var(--agy-amb-overlay-backdrop, blur(20px) saturate(135%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-overlay-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-overlay-backdrop, blur(24px) saturate(140%)) !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"]:hover,
@@ -2863,24 +2883,24 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-menu,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-submenu {
-  background-color: var(--agy-amb-glass-popover, rgba(8, 10, 18, 0.68)) !important;
+  background-color: var(--agy-amb-glass-popover, rgba(8, 11, 20, 0.84)) !important;
   background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
   border: 1px solid var(--agy-amb-border, rgba(255, 255, 255, 0.14)) !important;
   box-shadow: var(--agy-amb-shadow-popover, 0 20px 50px rgba(0, 0, 0, 0.60)) !important;
-  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
-  backdrop-filter: var(--agy-amb-popover-backdrop, blur(20px) saturate(135%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-popover-backdrop, blur(24px) saturate(140%)) !important;
 }
 
 /* Desktop FastPick, Shortcuts Modal, Remote Host Card & Agent Toast Glass */
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"],
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-shortcuts-modal,
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-agent-toast {
-  background-color: var(--agy-amb-glass-modal, rgba(6, 8, 16, 0.72)) !important;
+  background-color: var(--agy-amb-glass-modal, rgba(6, 9, 18, 0.86)) !important;
   background-image: var(--agy-amb-sheen-popover, linear-gradient(160deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.024) 36%, rgba(255, 255, 255, 0) 100%)) !important;
   border: 1px solid var(--agy-amb-border, rgba(255, 255, 255, 0.14)) !important;
   box-shadow: var(--gem-shadow-modal, 0 24px 60px rgba(0, 0, 0, 0.64)) !important;
-  -webkit-backdrop-filter: var(--agy-amb-overlay-backdrop, blur(20px) saturate(135%)) !important;
-  backdrop-filter: var(--agy-amb-overlay-backdrop, blur(20px) saturate(135%)) !important;
+  -webkit-backdrop-filter: var(--agy-amb-overlay-backdrop, blur(24px) saturate(140%)) !important;
+  backdrop-filter: var(--agy-amb-overlay-backdrop, blur(24px) saturate(140%)) !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-remote-host-panel,

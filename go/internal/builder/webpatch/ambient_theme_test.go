@@ -93,6 +93,7 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		".agy-session-speaker-badge",
 		"--agy-amb-sheen-sticky",
 		"--agy-amb-pane-bg",
+		"--agy-amb-drag-modal-bg",
 		"var(--agy-amb-deep-rgb",
 		"var(--agy-amb-pill-rgb",
 		"#070C20",
@@ -232,8 +233,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	}
 
 	// 4. Verify in-flow scrolling surfaces stay zero-blur while floating overlays & scrolled sticky
-	//    headers drop blur cleanly during swipe/drag and under prefers-reduced-transparency: reduce.
-	stickyFrostAnchor := "11b. Scroll-Activated Frosted Obsidian Sticky Headers"
+	//    headers stay steady across touch/drag and drop blur only under prefers-reduced-transparency: reduce.
+	stickyFrostAnchor := "11b. Scroll-Activated Frosted Sticky Headers"
 	stickyFrostIdx := strings.Index(cssSection, stickyFrostAnchor)
 	if stickyFrostIdx == -1 {
 		t.Fatalf("expected Section 11b scroll-activated sticky frost block %q in styles.js", stickyFrostAnchor)
@@ -311,12 +312,6 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"agy-gem-settings-modal-open",
 		`body.agy-gem-settings-modal-open #root > [data-testid="modal-backdrop"]`,
 		`body.agy-gem-settings-modal-open > [data-testid="modal-backdrop"]`,
-		`html[data-agy-ambient="true"].agy-drawer-dragging body[data-agy-custom-theme="true"]`,
-		`html[data-agy-ambient="true"].agy-sheet-dragging body[data-agy-custom-theme="true"]`,
-		`html[data-agy-ambient="true"].agy-swipe-active body[data-agy-custom-theme="true"]`,
-		`html[data-agy-ambient="true"] body[data-agy-custom-theme="true"].agy-gem-drawer-pushing`,
-		`html[data-agy-ambient="true"] [data-agy-swipe-active="1"]`,
-		`html[data-agy-ambient="true"] .aux-drawer-popup[data-swiping]`,
 		`html[data-agy-ambient="true"] body.theme-light pre[class*="language-"]`,
 		`html[data-agy-ambient="true"] body.theme-light :not(pre) > code[class*="language-"]`,
 		"[data-agy-scrolled=\"true\"]",
@@ -475,6 +470,164 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	}
 	if !hasSubagentDockTransparent {
 		t.Fatalf(`expected explicit transparent/borderless/shadowless rule for [data-testid="subagent-tab-composer"] in styles.js`)
+	}
+
+	// Regression guard (#69): Overview Panel (single-card overlay/sibling/gutter + cards-layout cards)
+	// and Base UI popovers/menus MUST receive high-legibility frosted glass (--agy-amb-glass-popover +
+	// --agy-amb-popover-backdrop) and NEVER collide with in-flow card rules (backdrop-filter: none /
+	// --agy-amb-glass-card) or Backdrop Root traps (contain: layout / isolation: isolate).
+	hasOverviewSingleFrost := false
+	hasOverviewCardFrost := false
+	hasOverviewCardsWrapperTransparent := false
+	hasAgyOverlayContainNone := false
+	hasBackdropIsolationAuto := false
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		if strings.Contains(headerPart, ".animate-overview-panel") {
+			isCardsWrapperOnly := strings.Contains(headerPart, ".animate-overview-panel.bg-transparent") ||
+				(strings.Contains(headerPart, "[data-cards-overlay=\"true\"]") && !strings.Contains(headerPart, ":not([data-cards-overlay=\"true\"])"))
+			if isCardsWrapperOnly {
+				if strings.Contains(bodyPart, "background-color: transparent !important") &&
+					strings.Contains(bodyPart, "backdrop-filter: none !important") {
+					hasOverviewCardsWrapperTransparent = true
+				}
+			} else {
+				if strings.Contains(bodyPart, "backdrop-filter: none") {
+					t.Fatalf("floating Overview Panel %q must NOT be overridden with backdrop-filter: none", strings.TrimSpace(headerPart))
+				}
+				if strings.Contains(bodyPart, "var(--agy-amb-glass-card)") {
+					t.Fatalf("floating Overview Panel %q must NOT use low-opacity in-flow --agy-amb-glass-card", strings.TrimSpace(headerPart))
+				}
+				if strings.Contains(bodyPart, "background-color: var(--agy-amb-glass-popover) !important") &&
+					strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-popover-backdrop) !important") {
+					hasOverviewSingleFrost = true
+				}
+			}
+		}
+		if strings.Contains(headerPart, `[data-testid="overview-panel-overview-card"]`) {
+			if strings.Contains(bodyPart, "backdrop-filter: none") || strings.Contains(bodyPart, "var(--agy-amb-glass-card)") {
+				t.Fatalf("floating overview-panel-overview-card must NOT receive backdrop-filter: none or --agy-amb-glass-card (block: %s)", strings.TrimSpace(headerPart))
+			}
+			if strings.Contains(bodyPart, "background-color: var(--agy-amb-glass-popover) !important") &&
+				strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-popover-backdrop) !important") {
+				hasOverviewCardFrost = true
+			}
+		}
+		if strings.Contains(headerPart, `.agy-overlay`) && !strings.Contains(headerPart, "::before") && !strings.Contains(headerPart, "[role=") {
+			if strings.Contains(bodyPart, "contain: none !important") {
+				hasAgyOverlayContainNone = true
+			}
+		}
+		if strings.Contains(headerPart, `[data-agy-swipe-backdrop="1"]`) && strings.Contains(bodyPart, "isolation: auto !important") {
+			hasBackdropIsolationAuto = true
+		}
+	}
+	if !hasOverviewSingleFrost {
+		t.Fatalf("expected high-legibility frosted glass rule (--agy-amb-glass-popover + --agy-amb-popover-backdrop) for .animate-overview-panel in styles.js")
+	}
+	if !hasOverviewCardFrost {
+		t.Fatalf("expected high-legibility frosted glass rule for [data-testid=\"overview-panel-overview-card\"] in styles.js")
+	}
+	if !hasOverviewCardsWrapperTransparent {
+		t.Fatalf("expected transparent outer wrapper rule for .animate-overview-panel.bg-transparent / [data-cards-overlay=\"true\"] in styles.js")
+	}
+	if !hasAgyOverlayContainNone {
+		t.Fatalf("expected contain: none !important on .agy-overlay in styles.js so sheets.js contain:layout never blocks ::before backdrop-filter")
+	}
+	if !hasBackdropIsolationAuto {
+		t.Fatalf("expected isolation: auto !important on [data-agy-swipe-backdrop=\"1\"] in styles.js so custom modals blur live content behind them")
+	}
+	for _, reqOverlay := range []string{
+		"--agy-amb-overlay-backdrop: blur(var(--agy-amb-overlay-blur, 24px)) saturate(140%);",
+		"--agy-amb-popover-backdrop: blur(var(--agy-amb-popover-blur, 24px)) saturate(140%);",
+		"--agy-amb-glass-popover: rgba(8, 11, 20, var(--agy-amb-popover-a, 0.84));",
+		"--agy-amb-glass-modal: rgba(6, 9, 18, var(--agy-amb-modal-a, 0.86));",
+		"--agy-amb-glass-popover: rgba(255, 255, 255, var(--agy-amb-popover-a, 0.88));",
+		"--agy-amb-glass-modal: rgba(250, 251, 255, var(--agy-amb-modal-a, 0.90));",
+		`[data-testid="overview-panel-host"] .animate-overview-panel:not(.bg-transparent):not([data-cards-overlay="true"])`,
+		`[data-testid="overview-panel-host-overlay"]:not(.bg-transparent):not([data-cards-overlay="true"])`,
+		`[data-testid="overview-panel"][data-layout="cards"] .bg-card`,
+		`[data-testid="overview-panel"][data-layout="single"]`,
+		`[data-testid="overview-panel"] .divide-border > :not(:first-child)`,
+		`[data-menu-popup]:not(.agy-overlay)`,
+		`[role="menu"]:not(.agy-overlay)`,
+		`.toolbar-overflow-dropdown`,
+		`[data-mention-menu][role="listbox"]`,
+		`#typeahead-menu > [role="listbox"]`,
+		`.agy-overlay.overflow-y-auto`,
+		`[data-testid="webview-prompt-card"]`,
+		`[data-testid="webview-device-chooser-bubble"]`,
+		`[data-testid="mobile-layer-jump-sheet"]`,
+	} {
+		if !strings.Contains(cssNoComments, reqOverlay) {
+			t.Errorf("missing required high-legibility floating overlay selector/token %q in styles.js", reqOverlay)
+		}
+	}
+
+	// Regression guard (#73): Touch/swipe/drag states MUST NEVER swap glass modal/popover/sticky
+	// surface opacity or drop backdrop-filter blur (which caused bottom sheets to flash bright white
+	// and reveal sharp unblurred text behind them the instant a user touched the sheet!).
+	touchDragTriggers := []string{
+		"[data-swiping]",
+		"[data-agy-sheet-dragging",
+		"[data-agy-swipe-active",
+		".agy-sheet-dragging",
+		".agy-drawer-dragging",
+		".agy-swipe-active",
+		".agy-gem-drawer-pushing",
+		".agy-gem-drawer-animating",
+		".agy-gem-right-pushing",
+		".agy-gem-right-animating",
+		".agy-gem-settings-drawer-pushing",
+		".agy-gem-settings-drawer-animating",
+		".agy-gem-settings-drawer-closing",
+	}
+	forbiddenTouchSwaps := []string{
+		"--agy-amb-glass-modal:",
+		"--agy-amb-glass-popover:",
+		"--agy-amb-sticky-scrim:",
+		"--agy-amb-overlay-backdrop:",
+		"--agy-amb-popover-backdrop:",
+		"--agy-amb-sticky-backdrop:",
+		"--agy-amb-sticky-backdrop-lg:",
+		"--agy-amb-blur:",
+		"--agy-amb-popover-blur:",
+		"--agy-amb-overlay-blur:",
+		"--agy-amb-popover-a:",
+		"--agy-amb-modal-a:",
+	}
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		isTouchDragRule := false
+		for _, trig := range touchDragTriggers {
+			if strings.Contains(headerPart, trig) {
+				isTouchDragRule = true
+				break
+			}
+		}
+		if !isTouchDragRule {
+			continue
+		}
+		for _, badProp := range forbiddenTouchSwaps {
+			if strings.Contains(bodyPart, badProp) {
+				t.Fatalf("touch/drag rule %q must NEVER swap %q (causes bright flash / blur-drop on touch)", strings.TrimSpace(headerPart), badProp)
+			}
+		}
+		if strings.Contains(headerPart, "[data-bottom-sheet-popup]") || strings.Contains(headerPart, ".aux-drawer-popup") ||
+			strings.Contains(headerPart, "[data-swiping]") || strings.Contains(headerPart, "[data-agy-sheet-dragging") ||
+			strings.Contains(headerPart, "[data-agy-swipe-active") {
+			t.Fatalf("styles.js must NOT style bottom-sheet/drawer touch-drag states (%q) with surface/blur changes", strings.TrimSpace(headerPart))
+		}
 	}
 
 	// Regression guard: scroll-aware sticky headers must stay transparent at rest (zero belang)
@@ -699,10 +852,11 @@ function makeEnv(opts = {}) {
   win.window = win;
   return { win, doc, storage, bridgeCalls, schedulerSubs };
 }
+const FILE_SOURCES = FILES.map(f => ({ filename: f, code: fs.readFileSync(f, 'utf8') }));
 function run(env) {
   const ctx = vm.createContext(env.win);
-  for (const f of FILES) {
-    vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
+  for (const s of FILE_SOURCES) {
+    vm.runInContext(s.code, ctx, { filename: s.filename });
   }
 }
 
@@ -770,8 +924,8 @@ function run(env) {
   assert.strictEqual(env.win.__agAmbientTheme.getState().breathe, false);
   assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), false, 'desktop is not fastGlass');
   assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), null);
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '20px', 'balanced popover blur is 20px');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '20px', 'balanced overlay blur is 20px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '24px', 'balanced popover blur is 24px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '24px', 'balanced overlay blur is 24px');
   const deskCall = env.bridgeCalls.find(c => c[0] === 'desktopSetPref' && c[2] === 'ambientTheme');
   assert.ok(deskCall, 'desktopSetPref invoked');
   const deskPayload = JSON.parse(deskCall[3]);
@@ -793,8 +947,8 @@ function run(env) {
   assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), true, 'Android enables fast-glass mode');
   assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), 'true', 'data-agy-ambient-fast set on Android');
   assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-blur'), '0px', 'Android in-flow blur token is 0px');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '20px', 'floating popover blur token is 20px');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '20px', 'floating overlay blur token is 20px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '24px', 'floating popover blur token is 24px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '24px', 'floating overlay blur token is 24px');
   assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'), '0.36', 'Android uses genuinely translucent neutral fastCardAlpha');
   assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich|dark|0'));
 
@@ -1073,6 +1227,52 @@ function run(env) {
   assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), null);
   assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null);
 }
+
+// 11. High-legibility floating overlay frosted glass alpha & blur across ALL 3 presets in BOTH Night & Light modes.
+{
+  for (const isDesktop of [false, true]) {
+    const env = makeEnv({ hostTheme: 'dark', resolvedTheme: 'dark', isDesktop });
+    run(env);
+    const api = env.win.__agAmbientTheme;
+    const root = env.doc.documentElement;
+    const expected = {
+      dark: {
+        subtle:   { popA: 0.88, modA: 0.90, blur: 22 },
+        balanced: { popA: 0.84, modA: 0.86, blur: 24 },
+        crystal:  { popA: 0.80, modA: 0.82, blur: 28 }
+      },
+      light: {
+        subtle:   { popA: 0.92, modA: 0.93, blur: 22 },
+        balanced: { popA: 0.88, modA: 0.90, blur: 24 },
+        crystal:  { popA: 0.84, modA: 0.86, blur: 28 }
+      }
+    };
+    for (const mode of ['dark', 'light']) {
+      const seenPopA = {};
+      const seenBlur = {};
+      for (const glass of ['subtle', 'balanced', 'crystal']) {
+        api.setState({ enabled: true, mode, glass });
+        const popA = parseFloat(root.style.getPropertyValue('--agy-amb-popover-a'));
+        const modA = parseFloat(root.style.getPropertyValue('--agy-amb-modal-a'));
+        const popBlur = parseInt(root.style.getPropertyValue('--agy-amb-popover-blur'), 10);
+        const ovBlur = parseInt(root.style.getPropertyValue('--agy-amb-overlay-blur'), 10);
+        const want = expected[mode][glass];
+        const tag = (isDesktop ? 'desktop' : 'android') + '/' + mode + '/' + glass;
+        assert.strictEqual(popA, want.popA, tag + ' --agy-amb-popover-a');
+        assert.strictEqual(modA, want.modA, tag + ' --agy-amb-modal-a');
+        assert.strictEqual(popBlur, want.blur, tag + ' --agy-amb-popover-blur');
+        assert.strictEqual(ovBlur, want.blur, tag + ' --agy-amb-overlay-blur');
+        assert.ok(popA >= (mode === 'light' ? 0.84 : 0.80), tag + ' popover alpha stays high-legibility');
+        assert.ok(modA >= (mode === 'light' ? 0.86 : 0.82), tag + ' modal alpha stays high-legibility');
+        assert.ok(popBlur >= 22 && popBlur <= 28, tag + ' popover blur within 22..28px frosted range');
+        seenPopA[glass] = popA;
+        seenBlur[glass] = popBlur;
+      }
+      assert.ok(seenPopA.crystal < seenPopA.balanced && seenPopA.balanced < seenPopA.subtle, mode + ' overlay alpha scales monotonically across crystal < balanced < subtle');
+      assert.ok(seenBlur.subtle < seenBlur.balanced && seenBlur.balanced < seenBlur.crystal, mode + ' overlay blur scales monotonically across subtle < balanced < crystal');
+    }
+  }
+}
 `
 
 	scriptPath := filepath.Join(t.TempDir(), "audit.cjs")
@@ -1241,10 +1441,22 @@ function pageHtml(mode) {
       '<div class="agy-ga-header">Google</div><div class="agy-ga-body"><div class="agy-ga-card">Account</div></div><div class="agy-ga-footer">Done</div>' +
     '</div></div>' +
     '<div id="picker-overlay" class="agy-overlay surface-glass" data-popover-popup=""><div data-testid="model-selector-panel"><div role="separator" id="picker-sep"></div></div></div>' +
+    '<div id="plugins-overlay" class="agy-overlay surface-glass overflow-y-auto bg-card"><div role="menuitem">Plugin A</div></div>' +
     '<div id="orch-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-row"></div></div>' +
     '<div id="effort-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-effort"></div></div>' +
     '<div id="quota-overlay" class="agy-overlay"><div data-testid="model-quota-panel"></div></div>' +
     '<div id="leaf-popover" data-popover-popup="">Leaf Popover</div>' +
+    '<div id="mention-listbox" role="listbox" data-mention-menu="" class="bg-card">Mention</div>' +
+    '<div data-testid="overview-panel-host">' +
+      '<div id="overview-single" data-testid="overview-panel-host-overlay" role="dialog" class="animate-overview-panel rounded-xl border border-border bg-card z-50 shadow-xl">' +
+        '<div id="overview-single-inner" data-testid="overview-panel" data-layout="single"><div class="divide-y divide-border"><div>Review</div><div id="overview-subagents-div">Subagents 16</div></div></div>' +
+      '</div>' +
+      '<div id="overview-cards-wrap" data-testid="overview-panel-host-overlay" data-cards-overlay="true" class="animate-overview-panel bg-transparent z-50">' +
+        '<div data-testid="overview-panel" data-layout="cards">' +
+          '<section id="overview-card-main" data-testid="overview-panel-overview-card" class="rounded-2xl border border-border bg-card p-1.5">Overview</section>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
     '</div>' +
     '<script src="/generated/patches/gemini_ui.js"></script>' +
     '<script src="/generated/patches/web_optimizations.js"></script>' +
@@ -1385,6 +1597,18 @@ function pageHtml(mode) {
           'composerBlur: bf(".surface-composer"),' +
           'leafPopoverBlur: bf("#leaf-popover"),' +
           'catModalBlur: bf("#cat-modal"),' +
+          'overviewSingleBg: cs("#overview-single").backgroundColor,' +
+          'overviewSingleBlur: bf("#overview-single"),' +
+          'overviewSingleInnerBg: cs("#overview-single-inner").backgroundColor,' +
+          'overviewCardsWrapBg: cs("#overview-cards-wrap").backgroundColor,' +
+          'overviewCardsWrapBlur: bf("#overview-cards-wrap"),' +
+          'overviewCardMainBg: cs("#overview-card-main").backgroundColor,' +
+          'overviewCardMainBlur: bf("#overview-card-main"),' +
+          'pickerContain: cs("#picker-overlay").contain,' +
+          'pluginsOverlayBg: cs("#plugins-overlay").backgroundColor,' +
+          'pluginsOverlayBlur: bf("#plugins-overlay"),' +
+          'mentionListboxBg: cs("#mention-listbox").backgroundColor,' +
+          'mentionListboxBlur: bf("#mention-listbox"),' +
           'composerFadeImg: cs("#composer-bottom-fade").backgroundImage,' +
           'composerFadeOp: cs("#composer-bottom-fade").opacity,' +
           'twFadeImg: cs("#tw-from-bg-fade").backgroundImage,' +
@@ -1445,8 +1669,20 @@ function pageHtml(mode) {
     assert.ok(android.speakerAvatarShadow && android.speakerAvatarShadow !== 'none', 'Swarm speaker avatar styled');
     assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'Obtainium updates pill tinted');
     assert.strictEqual(android.composerBlur, 'none', 'zero composer blur on Android');
-    assert.ok(android.leafPopoverBlur.includes('blur(20px)'), 'floating popover uses neutral frosted glass blur: ' + android.leafPopoverBlur);
-    assert.ok(android.catModalBlur.includes('blur(20px)'), 'floating modal uses neutral frosted glass blur: ' + android.catModalBlur);
+    assert.ok(android.leafPopoverBlur.includes('blur(24px)'), 'floating popover uses neutral frosted glass blur: ' + android.leafPopoverBlur);
+    assert.ok(android.catModalBlur.includes('blur(24px)'), 'floating modal uses neutral frosted glass blur: ' + android.catModalBlur);
+    assert.strictEqual(android.overviewSingleBg, 'rgba(8, 11, 20, 0.84)', 'Android Night Overview Panel (single) uses high-legibility frosted glass: ' + android.overviewSingleBg);
+    assert.ok(android.overviewSingleBlur.includes('blur(24px)'), 'Android Night Overview Panel (single) applies real frosted blur: ' + android.overviewSingleBlur);
+    assert.strictEqual(android.overviewSingleInnerBg, 'rgba(0, 0, 0, 0)', 'Overview Panel inner container stays transparent (zero double-stacking)');
+    assert.strictEqual(android.overviewCardsWrapBg, 'rgba(0, 0, 0, 0)', 'Overview Panel cards-layout outer wrapper stays transparent');
+    assert.strictEqual(android.overviewCardsWrapBlur, 'none', 'Overview Panel cards-layout outer wrapper has zero blur');
+    assert.strictEqual(android.overviewCardMainBg, 'rgba(8, 11, 20, 0.84)', 'Overview Panel cards-layout card uses high-legibility frosted glass');
+    assert.ok(android.overviewCardMainBlur.includes('blur(24px)'), 'Overview Panel cards-layout card applies real frosted blur');
+    assert.strictEqual(android.pickerContain, 'none', '.agy-overlay clears contain:layout so ::before backdrop-filter blurs live content');
+    assert.strictEqual(android.pluginsOverlayBg, 'rgba(8, 11, 20, 0.84)', 'Scrollable leaf .agy-overlay.overflow-y-auto applies direct frosted glass');
+    assert.ok(android.pluginsOverlayBlur.includes('blur(24px)'), 'Scrollable leaf .agy-overlay.overflow-y-auto applies direct frosted blur');
+    assert.strictEqual(android.mentionListboxBg, 'rgba(8, 11, 20, 0.84)', '@-mention / slash listbox uses high-legibility frosted glass');
+    assert.ok(android.mentionListboxBlur.includes('blur(24px)'), '@-mention / slash listbox applies frosted blur');
     assert.strictEqual(android.composerFadeImg, 'none', 'upstream 48px black composer bottom fade neutralized');
     assert.strictEqual(android.composerFadeOp, '0', 'upstream composer bottom fade opacity 0');
     assert.strictEqual(android.twFadeImg, 'none', 'Tailwind from-background fade neutralized');
@@ -1480,7 +1716,8 @@ function pageHtml(mode) {
       assert.strictEqual(img, 'none', label + ' must have zero sheen gradient: ' + img);
     }
 
-    // Verify scroll-activated frosted obsidian scrim activates on scroll & drops blur on sheet drag.
+    // Verify scroll-activated frosted obsidian scrim activates on scroll AND stays steady on touch/drag
+    // (ZERO brightening flash and ZERO blur-drop when [data-swiping] / [data-agy-sheet-dragging] is active!).
     const androidScrolled = await evalJs('(() => {' +
       'const cs = (s) => getComputedStyle(document.querySelector(s));' +
       'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
@@ -1501,6 +1738,8 @@ function pageHtml(mode) {
         'pluginsBlur: bf("#plugins-sticky-header"),' +
         'sheetBg: cs("#sheet-sticky-hdr").backgroundColor,' +
         'sheetBlur: bf("#sheet-sticky-hdr"),' +
+        'sheetPopupRestBg: cs("#bottom-sheet-el").backgroundColor,' +
+        'sheetPopupRestBlur: bf("#bottom-sheet-el"),' +
         'settingsBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
         'settingsBlur: bf("[data-testid=\\"settings-sidebar\\"] .sticky.top-0"),' +
         'pinnedBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
@@ -1508,9 +1747,17 @@ function pageHtml(mode) {
         'codeGutterXBg: cs("#code-gutter-sticky").backgroundColor,' +
         'codeGutterXBlur: bf("#code-gutter-sticky")' +
       '};' +
-      'document.getElementById("bottom-sheet-el").setAttribute("data-swiping", "");' +
+      'const bsEl = document.getElementById("bottom-sheet-el");' +
+      'bsEl.setAttribute("data-swiping", "");' +
+      'bsEl.setAttribute("data-agy-sheet-dragging", "1");' +
+      'document.documentElement.classList.add("agy-sheet-dragging");' +
+      'out.sheetSwipingPopupBg = cs("#bottom-sheet-el").backgroundColor;' +
+      'out.sheetSwipingPopupBlur = bf("#bottom-sheet-el");' +
       'out.sheetSwipingBlur = bf("#sheet-sticky-hdr");' +
       'out.sheetSwipingBg = cs("#sheet-sticky-hdr").backgroundColor;' +
+      'bsEl.removeAttribute("data-swiping");' +
+      'bsEl.removeAttribute("data-agy-sheet-dragging");' +
+      'document.documentElement.classList.remove("agy-sheet-dragging");' +
       'return out;' +
     '})()');
     for (const [label, bg, blur] of [
@@ -1525,8 +1772,10 @@ function pageHtml(mode) {
     assert.strictEqual(androidScrolled.pluginsImg, 'none', 'Scrolled Plugins header has zero sheen gradient');
     assert.strictEqual(androidScrolled.codeGutterXBg, 'rgba(3, 5, 12, 0.96)', 'Horizontally scrolled code gutter switches to opaque #03050C');
     assert.strictEqual(androidScrolled.codeGutterXBlur, 'none', 'Code gutter stays strictly zero-blur even when horizontally scrolled');
-    assert.strictEqual(androidScrolled.sheetSwipingBlur, 'none', 'Swiping bottom sheet drops sticky blur immediately for 120fps drag');
-    assert.strictEqual(androidScrolled.sheetSwipingBg, 'rgba(3, 5, 12, 0.96)', 'Swiping bottom sheet falls back to solid obsidian scrim');
+    assert.strictEqual(androidScrolled.sheetSwipingPopupBg, androidScrolled.sheetPopupRestBg, 'Touching/swiping bottom sheet MUST keep identical frosted fill (no brightening flash)');
+    assert.strictEqual(androidScrolled.sheetSwipingPopupBlur, androidScrolled.sheetPopupRestBlur, 'Touching/swiping bottom sheet MUST keep identical frosted blur (no sharp text pop-through)');
+    assert.strictEqual(androidScrolled.sheetSwipingBg, androidScrolled.sheetBg, 'Touching/swiping bottom sheet MUST keep scrolled sticky header color steady');
+    assert.strictEqual(androidScrolled.sheetSwipingBlur, androidScrolled.sheetBlur, 'Touching/swiping bottom sheet MUST keep scrolled sticky header blur steady');
     // Single-Light-Source: All 4 modals render true neutral frosted glass (ZERO duplicate radial-gradient glow!)
     for (const [label, bg, img] of [
       ['Catalogue modal', android.catModalBg, android.catModalImg],
@@ -1534,9 +1783,41 @@ function pageHtml(mode) {
       ['AI Models modal', android.aiModalBg, android.aiModalImg],
       ['Google Accounts modal', android.gaModalBg, android.gaModalImg]
     ]) {
-      assert.strictEqual(bg, 'rgba(6, 8, 16, 0.72)', label + ' outer surface must be neutral frosted glass rgba(6, 8, 16, 0.72): ' + bg);
+      assert.strictEqual(bg, 'rgba(6, 9, 18, 0.86)', label + ' outer surface must be neutral frosted glass rgba(6, 9, 18, 0.86): ' + bg);
       assert.ok(!img || !img.includes('radial-gradient('), label + ' must NOT bake a duplicate radial-gradient ambient light: ' + img);
     }
+
+    // Verify Ambient Light mode Overview Panel, bottom sheet steady-on-touch & popover legibility across balanced & crystal presets on Android
+    const androidLight = await evalJs('(() => {' +
+      'const cs = (s) => getComputedStyle(document.querySelector(s));' +
+      'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "light", glass: "balanced" });' +
+      'const bsEl = document.getElementById("bottom-sheet-el");' +
+      'const sheetLightRestBg = cs("#bottom-sheet-el").backgroundColor;' +
+      'const sheetLightRestBlur = bf("#bottom-sheet-el");' +
+      'bsEl.setAttribute("data-swiping", "");' +
+      'bsEl.setAttribute("data-agy-sheet-dragging", "1");' +
+      'document.documentElement.classList.add("agy-sheet-dragging");' +
+      'const sheetLightSwipingBg = cs("#bottom-sheet-el").backgroundColor;' +
+      'const sheetLightSwipingBlur = bf("#bottom-sheet-el");' +
+      'bsEl.removeAttribute("data-swiping");' +
+      'bsEl.removeAttribute("data-agy-sheet-dragging");' +
+      'document.documentElement.classList.remove("agy-sheet-dragging");' +
+      'const balanced = { ovBg: cs("#overview-single").backgroundColor, ovBlur: bf("#overview-single"), cardBg: cs("#overview-card-main").backgroundColor, cardBlur: bf("#overview-card-main"), modalBg: cs("#cat-modal").backgroundColor, sheetLightRestBg, sheetLightRestBlur, sheetLightSwipingBg, sheetLightSwipingBlur };' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "light", glass: "crystal" });' +
+      'const crystal = { ovBg: cs("#overview-single").backgroundColor, ovBlur: bf("#overview-single"), modalBg: cs("#cat-modal").backgroundColor };' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", glass: "balanced" });' +
+      'return { balanced, crystal };' +
+    '})()');
+    assert.strictEqual(androidLight.balanced.ovBg, 'rgba(255, 255, 255, 0.88)', 'Android Light (balanced) Overview Panel uses crisp frosted white: ' + androidLight.balanced.ovBg);
+    assert.ok(androidLight.balanced.ovBlur.includes('blur(24px)'), 'Android Light (balanced) Overview Panel blurs live text: ' + androidLight.balanced.ovBlur);
+    assert.strictEqual(androidLight.balanced.cardBg, 'rgba(255, 255, 255, 0.88)', 'Android Light (balanced) Overview cards-layout card uses crisp frosted white');
+    assert.ok(androidLight.balanced.cardBlur.includes('blur(24px)'), 'Android Light (balanced) Overview cards-layout card blurs live text');
+    assert.strictEqual(androidLight.balanced.modalBg, 'rgba(250, 251, 255, 0.9)', 'Android Light (balanced) modal uses high-legibility frosted pearl');
+    assert.strictEqual(androidLight.balanced.sheetLightSwipingBg, androidLight.balanced.sheetLightRestBg, 'Android Light bottom sheet MUST NOT brighten/flash when touched or dragged');
+    assert.strictEqual(androidLight.balanced.sheetLightSwipingBlur, androidLight.balanced.sheetLightRestBlur, 'Android Light bottom sheet MUST NOT drop blur when touched or dragged');
+    assert.strictEqual(androidLight.crystal.ovBg, 'rgba(255, 255, 255, 0.84)', 'Android Light (crystal) Overview Panel keeps >=0.84 alpha: ' + androidLight.crystal.ovBg);
+    assert.ok(androidLight.crystal.ovBlur.includes('blur(28px)'), 'Android Light (crystal) Overview Panel applies 28px frosted blur: ' + androidLight.crystal.ovBlur);
     assert.strictEqual(android.catShieldDisp, 'none', 'swipe-card-shield hidden under Ambient Glass (no #1e1f20 gray box)');
     assert.strictEqual(android.catHandleBg, 'rgba(0, 0, 0, 0)', 'sheet drag handle transparent over modal glass');
     for (const [label, val] of [
@@ -1617,14 +1898,14 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.pickerBg, 'rgba(0, 0, 0, 0)', 'Desktop Model Picker .agy-overlay must be transparent (not opaque #1E2024)');
     assert.strictEqual(desktop.pickerSelfBlur, 'none', 'Desktop .agy-overlay wrapper keeps backdrop-filter:none for flyout escaping');
     assert.ok(desktop.pickerBeforeBg.startsWith('rgba('), 'Desktop .agy-overlay::before renders neutral translucent frosted glass');
-    assert.ok(desktop.pickerBeforeBlur.includes('blur(20px)'), 'Desktop .agy-overlay::before applies balanced 20px frosted blur: ' + desktop.pickerBeforeBlur);
+    assert.ok(desktop.pickerBeforeBlur.includes('blur(24px)'), 'Desktop .agy-overlay::before applies balanced 24px frosted blur: ' + desktop.pickerBeforeBlur);
     assert.strictEqual(desktop.orchBg, 'rgba(0, 0, 0, 0)', 'Desktop Orchestrator submenu .agy-overlay transparent');
     assert.strictEqual(desktop.effortBg, 'rgba(0, 0, 0, 0)', 'Desktop Effort submenu .agy-overlay transparent');
     assert.strictEqual(desktop.quotaBg, 'rgba(0, 0, 0, 0)', 'Desktop Quota .agy-overlay transparent');
     assert.strictEqual(desktop.panelBg, 'rgba(0, 0, 0, 0)', 'model-selector-panel transparent');
     assert.strictEqual(desktop.quotaInnerBg, 'rgba(0, 0, 0, 0)', 'model-quota-panel transparent');
     assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.1)', 'Desktop separator uses translucent hairline, not #2E323A');
-    assert.ok(desktop.leafPopoverBlur.includes('blur(20px)'), 'Desktop standalone [data-popover-popup] gets 20px frosted blur: ' + desktop.leafPopoverBlur);
+    assert.ok(desktop.leafPopoverBlur.includes('blur(24px)'), 'Desktop standalone [data-popover-popup] gets 24px frosted blur: ' + desktop.leafPopoverBlur);
     assert.strictEqual(desktop.settingsSidebarBg, 'rgba(10, 12, 20, 0.32)', 'Desktop settings-sidebar is clean neutral translucent glass');
     assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is seamless transparent at rest (zero belang)');
     assert.strictEqual(desktop.settingsStickyImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient at rest');
@@ -1644,7 +1925,7 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.statusBarBg, 'rgba(8, 10, 18, 0.36)', 'Desktop statusbar matches pane-title-bar neutral translucent glass tint');
     assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched gradient strip');
     assert.strictEqual(desktop.composerFadeImg, 'none', 'Desktop composer bottom black stripe neutralized');
-    assert.strictEqual(desktop.catModalBg, 'rgba(6, 8, 16, 0.72)', 'Desktop Catalogue modal renders true neutral frosted glass');
+    assert.strictEqual(desktop.catModalBg, 'rgba(6, 9, 18, 0.86)', 'Desktop Catalogue modal renders true neutral frosted glass');
     assert.ok(!desktop.catModalImg || !desktop.catModalImg.includes('radial-gradient('), 'Desktop Catalogue modal has ZERO duplicate radial ambient glow');
     assert.ok(desktop.composerBg.startsWith('rgba('), 'Desktop composer is translucent glass');
     assert.notStrictEqual(desktop.focusedBorder, desktop.restingBorder, 'Desktop composer focus-within updates border');

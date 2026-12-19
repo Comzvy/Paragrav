@@ -69,7 +69,7 @@ function install() {
       };
       state.observer = new MutationObserver(onClassMutation);
       state.observer.observe(doc.documentElement, {
-        attributes: true, attributeFilter: ['class', 'data-agy-ambient']
+        attributes: true, attributeFilter: ['class', 'data-agy-ambient', 'data-agy-ambient-mode']
       });
       if (doc.body) {
         state.observer.observe(doc.body, {

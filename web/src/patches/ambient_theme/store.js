@@ -14,6 +14,7 @@ var _ambientPrevPolarity = null;
 var _ambientObserver = null;
 var _ambientSidecarLoadBound = false;
 var _ambientScrollTrackerBound = false;
+var _ambientVisibilityBound = false;
 var _ambientRemoteTimer = null;
 var _ambientRemoteInFlight = false;
 var _ambientRemotePending = null;
@@ -97,7 +98,9 @@ function ambientSendRemoteDesktopSave(normState) {
         enabled: Boolean(normState.enabled),
         color: String(normState.color || AMBIENT_DEFAULT_STATE.color),
         glass: String(normState.glass || AMBIENT_DEFAULT_STATE.glass),
-        glow: String(normState.glow || AMBIENT_DEFAULT_STATE.glow)
+        glow: String(normState.glow || AMBIENT_DEFAULT_STATE.glow),
+        mode: String(normState.mode || AMBIENT_DEFAULT_STATE.mode),
+        breathe: Boolean(normState.breathe)
       }
     });
     window.AgyRemoteBridge.invokeRemoteDesktopLocalAiAsync(
@@ -159,10 +162,26 @@ function ambientReadStoredState() {
   }
 
   // Native host state (`window.__AG_AMBIENT_THEME__`) is strictly authoritative
-  // whenever present (prevents stale localStorage on local or Remote origins
-  // from resurrecting Ambient Glass after it was disabled natively).
+  // for enabled/color/glass/glow whenever present (prevents stale localStorage
+  // on local or Remote origins from resurrecting Ambient Glass after it was
+  // disabled natively), while preserving web-stored `mode` / `breathe` when
+  // legacy native host payloads omit those optional fields.
   if (fromNative && typeof fromNative === 'object') {
-    return ambientNormalizeState(fromNative);
+    var hasNativeMode = Object.prototype.hasOwnProperty.call(fromNative, 'mode');
+    var hasNativeBreathe = Object.prototype.hasOwnProperty.call(fromNative, 'breathe');
+    var mergedNative = {
+      enabled: fromNative.enabled,
+      color: fromNative.color,
+      glass: fromNative.glass,
+      glow: fromNative.glow,
+      mode: hasNativeMode
+        ? fromNative.mode
+        : (fromStorage && typeof fromStorage === 'object' ? fromStorage.mode : AMBIENT_DEFAULT_STATE.mode),
+      breathe: hasNativeBreathe
+        ? fromNative.breathe
+        : Boolean(fromStorage && typeof fromStorage === 'object' && fromStorage.breathe)
+    };
+    return ambientNormalizeState(mergedNative);
   }
   if (fromStorage && typeof fromStorage === 'object') {
     return ambientNormalizeState(fromStorage);
@@ -251,15 +270,19 @@ function ambientApplyCssVariables(root, state, isFast) {
   var glow = AMBIENT_GLOW_LEVELS[s.glow] || AMBIENT_GLOW_LEVELS.rich;
   var fast = Boolean(isFast);
 
+  var isLight = s.mode === 'light';
   var props = {
     '--agy-amb-color': pal.baseHex,
     '--agy-amb-rgb': pal.baseRgb,
     '--agy-amb-accent': pal.accentHex,
     '--agy-amb-accent-rgb': pal.accentRgb,
+    '--agy-amb-light-accent': pal.lightAccentHex,
+    '--agy-amb-light-accent-rgb': pal.lightAccentRgb,
+    '--agy-amb-light-on-primary': pal.lightOnPrimary,
     '--agy-amb-deep': pal.deepHex,
     '--agy-amb-deep-rgb': pal.deepRgb,
-    '--agy-amb-sticky': pal.stickyHex,
-    '--agy-amb-sticky-rgb': pal.stickyRgb,
+    '--agy-amb-sticky': isLight ? pal.lightStickyHex : pal.stickyHex,
+    '--agy-amb-sticky-rgb': isLight ? pal.lightStickyRgb : pal.stickyRgb,
     '--agy-amb-bloom': pal.bloomHex,
     '--agy-amb-bloom-rgb': pal.bloomRgb,
     '--agy-amb-pill-rgb': pal.pillRgb,
@@ -270,8 +293,11 @@ function ambientApplyCssVariables(root, state, isFast) {
     '--agy-amb-sidebar-a': String(fast ? glass.fastSidebarAlpha : glass.sidebarAlpha),
     '--agy-amb-composer-a': String(fast ? glass.fastComposerAlpha : glass.composerAlpha),
     '--agy-amb-pill-a': String(glass.pillAlpha),
+    '--agy-amb-sheen-a': String(glass.sheenTopAlpha),
+    '--agy-amb-sheen-pop-a': String(glass.sheenPopAlpha),
     '--agy-amb-blur': fast ? '0px' : (glass.blurPx + 'px'),
-    '--agy-amb-popover-blur': fast ? '0px' : (glass.popoverBlurPx + 'px'),
+    '--agy-amb-popover-blur': glass.popoverBlurPx + 'px',
+    '--agy-amb-overlay-blur': glass.overlayBlurPx + 'px',
     '--agy-amb-border-a': String(glass.borderAlpha),
     '--agy-amb-glow-1': String(glow.primaryAlpha),
     '--agy-amb-glow-2': String(glow.secondaryAlpha),
@@ -291,12 +317,14 @@ function ambientClearCssVariables(root) {
   if (!root || !root.style) return;
   var keys = [
     '--agy-amb-color', '--agy-amb-rgb', '--agy-amb-accent', '--agy-amb-accent-rgb',
+    '--agy-amb-light-accent', '--agy-amb-light-accent-rgb', '--agy-amb-light-on-primary',
     '--agy-amb-deep', '--agy-amb-deep-rgb', '--agy-amb-sticky', '--agy-amb-sticky-rgb',
     '--agy-amb-bloom', '--agy-amb-bloom-rgb',
     '--agy-amb-pill-rgb', '--agy-amb-on-primary',
     '--agy-amb-card-a', '--agy-amb-popover-a', '--agy-amb-modal-a',
     '--agy-amb-sidebar-a', '--agy-amb-composer-a', '--agy-amb-pill-a',
-    '--agy-amb-blur', '--agy-amb-popover-blur', '--agy-amb-border-a',
+    '--agy-amb-sheen-a', '--agy-amb-sheen-pop-a',
+    '--agy-amb-blur', '--agy-amb-popover-blur', '--agy-amb-overlay-blur', '--agy-amb-border-a',
     '--agy-amb-glow-1', '--agy-amb-glow-2', '--agy-amb-glow-3', '--agy-amb-tint-pct'
   ];
   for (var i = 0; i < keys.length; i++) {
@@ -360,7 +388,7 @@ function ambientGetSidecarThemePayload(basePayload) {
   }
   return {
     theme: AMBIENT_UPSTREAM_PRESET_NAME,
-    themeType: 'dark',
+    themeType: _ambientState.mode === 'light' ? 'light' : 'dark',
     cssVariables: merged
   };
 }
@@ -543,6 +571,31 @@ function installAmbientScrollTracker(doc) {
   }
 }
 
+function ambientSyncVisibilityPaused(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.documentElement) return;
+  var root = targetDoc.documentElement;
+  try {
+    var paused = Boolean(_ambientState.enabled && _ambientState.breathe && targetDoc.hidden);
+    if (paused) {
+      root.setAttribute('data-agy-ambient-paused', 'true');
+    } else {
+      root.removeAttribute('data-agy-ambient-paused');
+    }
+  } catch (_) {}
+}
+
+function installAmbientVisibilityPause(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || _ambientVisibilityBound || typeof targetDoc.addEventListener !== 'function') return;
+  _ambientVisibilityBound = true;
+  try {
+    targetDoc.addEventListener('visibilitychange', function () {
+      ambientSyncVisibilityPaused(targetDoc);
+    }, false);
+  } catch (_) {}
+}
+
 function ambientApplyToDom(doc, state, wasEnabled) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return;
@@ -560,51 +613,81 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         _ambientPrevPolarity = ambientDetectDomPolarity(targetDoc);
       }
       ambientApplyCssVariables(root, s, isFast);
+      var isLightMode = s.mode === 'light';
       if (root.getAttribute('data-agy-ambient') !== 'true') {
         root.setAttribute('data-agy-ambient', 'true');
       }
+      root.setAttribute('data-agy-ambient-mode', s.mode);
       root.setAttribute('data-agy-ambient-glass', s.glass);
       root.setAttribute('data-agy-ambient-glow', s.glow);
+      if (s.breathe) {
+        root.setAttribute('data-agy-ambient-breathe', 'true');
+      } else {
+        root.removeAttribute('data-agy-ambient-breathe');
+      }
       if (isFast) {
         root.setAttribute('data-agy-ambient-fast', 'true');
       } else {
         root.removeAttribute('data-agy-ambient-fast');
       }
       root.setAttribute('data-agy-custom-theme', 'true');
-      root.style.colorScheme = 'dark';
-      root.classList.add('dark');
-      root.classList.remove('light');
+      if (isLightMode) {
+        root.style.colorScheme = 'light';
+        root.classList.remove('dark');
+        root.classList.add('light');
+      } else {
+        root.style.colorScheme = 'dark';
+        root.classList.add('dark');
+        root.classList.remove('light');
+      }
 
       if (body) {
         if (body.getAttribute('data-agy-ambient') !== 'true') {
           body.setAttribute('data-agy-ambient', 'true');
         }
+        body.setAttribute('data-agy-ambient-mode', s.mode);
         body.setAttribute('data-agy-ambient-glass', s.glass);
         body.setAttribute('data-agy-ambient-glow', s.glow);
+        if (s.breathe) {
+          body.setAttribute('data-agy-ambient-breathe', 'true');
+        } else {
+          body.removeAttribute('data-agy-ambient-breathe');
+        }
         if (isFast) {
           body.setAttribute('data-agy-ambient-fast', 'true');
         } else {
           body.removeAttribute('data-agy-ambient-fast');
         }
         body.setAttribute('data-agy-custom-theme', 'true');
-        body.classList.add('dark', 'theme-dark');
-        body.classList.remove('light', 'theme-light');
+        if (isLightMode) {
+          body.classList.remove('dark', 'theme-dark');
+          body.classList.add('light', 'theme-light');
+        } else {
+          body.classList.add('dark', 'theme-dark');
+          body.classList.remove('light', 'theme-light');
+        }
       }
       ensureAmbientBackdropLayer(targetDoc, true);
+      ambientSyncVisibilityPaused(targetDoc);
       ambientSyncScrolledContainers(targetDoc);
     } else {
       var hadAmbientAttr = root.getAttribute('data-agy-ambient') === 'true';
       shouldRestoreSidecars = Boolean(wasEnabled || hadAmbientAttr);
       root.removeAttribute('data-agy-ambient');
+      root.removeAttribute('data-agy-ambient-mode');
       root.removeAttribute('data-agy-ambient-glass');
       root.removeAttribute('data-agy-ambient-glow');
+      root.removeAttribute('data-agy-ambient-breathe');
+      root.removeAttribute('data-agy-ambient-paused');
       root.removeAttribute('data-agy-ambient-fast');
       ambientClearCssVariables(root);
 
       if (body) {
         body.removeAttribute('data-agy-ambient');
+        body.removeAttribute('data-agy-ambient-mode');
         body.removeAttribute('data-agy-ambient-glass');
         body.removeAttribute('data-agy-ambient-glow');
+        body.removeAttribute('data-agy-ambient-breathe');
         body.removeAttribute('data-agy-ambient-fast');
       }
       ensureAmbientBackdropLayer(targetDoc, false);
@@ -674,15 +757,19 @@ function ambientSetState(patch, opts) {
     enabled: patch && Object.prototype.hasOwnProperty.call(patch, 'enabled') ? patch.enabled : prev.enabled,
     color: patch && Object.prototype.hasOwnProperty.call(patch, 'color') ? patch.color : prev.color,
     glass: patch && Object.prototype.hasOwnProperty.call(patch, 'glass') ? patch.glass : prev.glass,
-    glow: patch && Object.prototype.hasOwnProperty.call(patch, 'glow') ? patch.glow : prev.glow
+    glow: patch && Object.prototype.hasOwnProperty.call(patch, 'glow') ? patch.glow : prev.glow,
+    mode: patch && Object.prototype.hasOwnProperty.call(patch, 'mode') ? patch.mode : prev.mode,
+    breathe: patch && Object.prototype.hasOwnProperty.call(patch, 'breathe') ? patch.breathe : prev.breathe
   });
 
   var enabledChanged = merged.enabled !== prev.enabled;
   var colorChanged = merged.color !== prev.color;
   var glassChanged = merged.glass !== prev.glass;
   var glowChanged = merged.glow !== prev.glow;
-  var changed = enabledChanged || colorChanged || glassChanged || glowChanged;
-  var colorOnlyDrag = colorChanged && !enabledChanged && !glassChanged && !glowChanged && !(opts && opts.immediate === true);
+  var modeChanged = merged.mode !== prev.mode;
+  var breatheChanged = merged.breathe !== prev.breathe;
+  var changed = enabledChanged || colorChanged || glassChanged || glowChanged || modeChanged || breatheChanged;
+  var colorOnlyDrag = colorChanged && !enabledChanged && !glassChanged && !glowChanged && !modeChanged && !breatheChanged && !(opts && opts.immediate === true);
 
   _ambientState = merged;
   if (!opts || opts.persist !== false) {
@@ -773,11 +860,18 @@ function installAmbientDomGuard(doc) {
     if (_ambientApplying || !_ambientState.enabled) return;
     var root = targetDoc.documentElement;
     var body = targetDoc.body;
+    var wantLight = _ambientState.mode === 'light';
+    var polarityMismatch = wantLight
+      ? (!root.classList.contains('light') || root.classList.contains('dark') ||
+         (body && (!body.classList.contains('theme-light') || body.classList.contains('dark') || body.classList.contains('theme-dark'))))
+      : (!root.classList.contains('dark') || root.classList.contains('light') ||
+         (body && (!body.classList.contains('dark') || body.classList.contains('theme-light'))));
     var needsReassert =
       root.getAttribute('data-agy-ambient') !== 'true' ||
-      !root.classList.contains('dark') ||
-      root.classList.contains('light') ||
-      (body && (body.getAttribute('data-agy-ambient') !== 'true' || !body.classList.contains('dark') || body.classList.contains('theme-light'))) ||
+      root.getAttribute('data-agy-ambient-mode') !== _ambientState.mode ||
+      polarityMismatch ||
+      (body && body.getAttribute('data-agy-ambient') !== 'true') ||
+      (body && body.getAttribute('data-agy-ambient-mode') !== _ambientState.mode) ||
       (body && !targetDoc.getElementById(AMBIENT_BG_ID));
     if (needsReassert) {
       ambientApplyToDom(targetDoc, _ambientState);
@@ -787,12 +881,12 @@ function installAmbientDomGuard(doc) {
   try {
     _ambientObserver.observe(targetDoc.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'data-agy-ambient', 'data-agy-custom-theme', 'style']
+      attributeFilter: ['class', 'data-agy-ambient', 'data-agy-ambient-mode', 'data-agy-custom-theme', 'style']
     });
     if (targetDoc.body) {
       _ambientObserver.observe(targetDoc.body, {
         attributes: true,
-        attributeFilter: ['class', 'data-agy-ambient']
+        attributeFilter: ['class', 'data-agy-ambient', 'data-agy-ambient-mode']
       });
     }
   } catch (_) {}

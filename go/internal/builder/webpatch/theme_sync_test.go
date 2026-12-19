@@ -85,6 +85,7 @@ function makeEnv(opts) {
     __AG_HOST_THEME__: opts.hostTheme || 'system',
     __AG_SYSTEM_THEME__: systemTheme,
     __AG_RESOLVED_THEME__: nativeTheme,
+    __AG_AMBIENT_THEME__: opts.nativeAmbient,
     __AG_NATIVE_BRIDGE_TOKEN__: 'tok-test',
     Android: {
       getTheme: () => nativeTheme,
@@ -169,11 +170,19 @@ function makeEnv(opts) {
   assert.strictEqual(env.calls.length, 0);
 }
 
-// 4. Ambient Glass attribute mutation toggles native dark/light without redundant bridge spam.
+// 4. Ambient Glass Night & Light mode mutations toggle native dark/light without redundant bridge spam.
 {
   const env = makeEnv({ hostTheme: 'system', nativeTheme: 'light', systemTheme: 'light', bodyClasses: ['theme-light'] });
   env.calls.length = 0;
   env.docEl.setAttribute('data-agy-ambient', 'true');
+  env.advance(100);
+  assert.deepStrictEqual(env.calls, [['onVisualThemeChanged', 'tok-test', 'dark']]);
+  env.calls.length = 0;
+  env.docEl.setAttribute('data-agy-ambient-mode', 'light');
+  env.advance(100);
+  assert.deepStrictEqual(env.calls, [['onVisualThemeChanged', 'tok-test', 'light']]);
+  env.calls.length = 0;
+  env.docEl.setAttribute('data-agy-ambient-mode', 'dark');
   env.advance(100);
   assert.deepStrictEqual(env.calls, [['onVisualThemeChanged', 'tok-test', 'dark']]);
   env.setNativeTheme('light');
@@ -181,8 +190,27 @@ function makeEnv(opts) {
   env.win.__agThemeSync.sync();
   assert.strictEqual(env.calls.length, 0);
   env.docEl.removeAttribute('data-agy-ambient');
+  env.docEl.removeAttribute('data-agy-ambient-mode');
   env.advance(100);
   assert.deepStrictEqual(env.calls, [['onVisualThemeChanged', 'tok-test', 'light']]);
+}
+
+// 5. Ambient Glass Light mode cold boot sets html.light + colorScheme=light + breathe attr (zero dark flash).
+{
+  const env = makeEnv({
+    hostTheme: 'dark',
+    nativeTheme: 'light',
+    systemTheme: 'dark',
+    bodyClasses: [],
+    nativeAmbient: { enabled: true, color: '#264AD9', glass: 'balanced', glow: 'rich', mode: 'light', breathe: true }
+  });
+  assert.strictEqual(env.docEl.getAttribute('data-agy-ambient'), 'true');
+  assert.strictEqual(env.docEl.getAttribute('data-agy-ambient-mode'), 'light');
+  assert.strictEqual(env.docEl.getAttribute('data-agy-ambient-breathe'), 'true');
+  assert.strictEqual(env.docEl.classList.contains('light'), true);
+  assert.strictEqual(env.docEl.classList.contains('dark'), false);
+  assert.strictEqual(env.docEl.style.colorScheme, 'light');
+  assert.strictEqual(env.win.__agThemeSync.getTheme(), 'light');
 }
 
 console.log('THEME_SYNC_BEHAVIORAL_OK');

@@ -47,7 +47,15 @@ function installTouchGestures(global, doc) {
 
   function computeDrawerParallaxPx(kind, openProgress, width) {
     var clamped = Math.max(0, Math.min(1, openProgress));
-    var offset = (1 - clamped) * width * DRAWER_PARALLAX_RATIO;
+    var isAmbient = Boolean(
+      doc && doc.documentElement &&
+      doc.documentElement.getAttribute('data-agy-ambient') === 'true'
+    );
+    // Under Ambient Glass, portrait 100vw push-drawers glide side-by-side (1:1)
+    // directly over the ONE fixed root ambient light canvas so neither transparent
+    // panel ever overlaps or bleeds through the other.
+    var ratio = isAmbient ? 1 : DRAWER_PARALLAX_RATIO;
+    var offset = (1 - clamped) * width * ratio;
     return kind === 'side-panel' ? offset : -offset;
   }
 
@@ -682,10 +690,12 @@ function installTouchGestures(global, doc) {
       '  }',
       '  .agy-shell.agy-gem-drawer-pushing .agy-sheet {',
       '    z-index: 55 !important;',
-      '    background: var(--background) !important;',
       '    will-change: transform;',
       '    backface-visibility: hidden;',
       '    -webkit-backface-visibility: hidden;',
+      '  }',
+      '  html:not([data-agy-ambient="true"]) .agy-shell.agy-gem-drawer-pushing .agy-sheet {',
+      '    background: var(--background) !important;',
       '  }',
       '  .agy-shell.agy-gem-drawer-pushing [data-testid="sidebar-popover-backdrop"] {',
       '    background: transparent !important;',
@@ -701,10 +711,13 @@ function installTouchGestures(global, doc) {
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-pane,',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-header {',
       '    z-index: 55 !important;',
-      '    background-color: var(--background) !important;',
       '    will-change: transform;',
       '    backface-visibility: hidden;',
       '    -webkit-backface-visibility: hidden;',
+      '  }',
+      '  html:not([data-agy-ambient="true"]) .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-pane,',
+      '  html:not([data-agy-ambient="true"]) .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-header {',
+      '    background-color: var(--background) !important;',
       '  }',
       '  .agy-gem-settings-shell.agy-gem-settings-drawer-pushing .agy-gem-settings-menu-btn {',
       '    z-index: 56 !important;',
@@ -724,10 +737,12 @@ function installTouchGestures(global, doc) {
       '  }',
       '  .agy-gem-right-host.agy-gem-right-pushing .agy-gem-right-main {',
       '    z-index: 55 !important;',
-      '    background-color: var(--background) !important;',
       '    will-change: transform;',
       '    backface-visibility: hidden;',
       '    -webkit-backface-visibility: hidden;',
+      '  }',
+      '  html:not([data-agy-ambient="true"]) .agy-gem-right-host.agy-gem-right-pushing .agy-gem-right-main {',
+      '    background-color: var(--background) !important;',
       '  }',
       '  .agy-gem-right-host.agy-gem-right-pushing [data-testid="side-panel-popover"] > div:first-child {',
       '    background: transparent !important;',

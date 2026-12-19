@@ -23,6 +23,7 @@ function initAmbientTheme() {
   if (doc && (doc.head || doc.documentElement)) {
     installAmbientThemeStyles(doc);
     installAmbientScrollTracker(doc);
+    installAmbientVisibilityPause(doc);
     if (_ambientState.enabled) {
       ambientApplyToDom(doc, _ambientState);
     }
@@ -34,6 +35,7 @@ function initAmbientTheme() {
     installAmbientDomGuard(doc);
     installAmbientSidecarBridge(doc);
     installAmbientScrollTracker(doc);
+    installAmbientVisibilityPause(doc);
     installAmbientSettingsObserver(doc);
   }
 
@@ -65,6 +67,7 @@ function initAmbientTheme() {
     PRESETS: AMBIENT_PRESETS.slice(),
     GLASS_LEVELS: Object.keys(AMBIENT_GLASS_LEVELS),
     GLOW_LEVELS: Object.keys(AMBIENT_GLOW_LEVELS),
+    MODES: AMBIENT_MODES.slice(),
     getState: ambientGetState,
     setState: ambientSetState,
     setEnabled: function (enabled) {
@@ -79,11 +82,19 @@ function initAmbientTheme() {
     setGlow: function (glow) {
       return ambientSetState({ glow: glow });
     },
+    setMode: function (mode) {
+      return ambientSetState({ mode: mode });
+    },
+    setBreathe: function (breathe) {
+      return ambientSetState({ breathe: Boolean(breathe) });
+    },
     reset: function () {
       return ambientSetState({
         color: AMBIENT_DEFAULT_STATE.color,
         glass: AMBIENT_DEFAULT_STATE.glass,
-        glow: AMBIENT_DEFAULT_STATE.glow
+        glow: AMBIENT_DEFAULT_STATE.glow,
+        mode: AMBIENT_DEFAULT_STATE.mode,
+        breathe: AMBIENT_DEFAULT_STATE.breathe
       });
     },
     subscribe: ambientSubscribe,
@@ -109,7 +120,19 @@ function initAmbientTheme() {
         ? (ambientParseDirective(raw) || (function () { try { return JSON.parse(raw); } catch (_) { return null; } })())
         : raw;
       if (!parsed || typeof parsed !== 'object') return ambientGetState();
-      var next = ambientSetState(parsed, { persist: false });
+      var patch = {
+        enabled: parsed.enabled,
+        color: parsed.color,
+        glass: parsed.glass,
+        glow: parsed.glow
+      };
+      if (Object.prototype.hasOwnProperty.call(parsed, 'mode')) {
+        patch.mode = parsed.mode;
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, 'breathe')) {
+        patch.breathe = parsed.breathe;
+      }
+      var next = ambientSetState(patch, { persist: false });
       ambientSyncLocalStorage(next);
       return next;
     },
@@ -122,8 +145,12 @@ function initAmbientTheme() {
         color: s.color,
         glass: s.glass,
         glow: s.glow,
+        mode: s.mode,
+        breathe: s.breathe,
         fastGlass: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-fast') === 'true'),
         domActive: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true'),
+        domMode: (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-mode')) || null,
+        breathingActive: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-breathe') === 'true'),
         backdropMounted: Boolean(doc && doc.getElementById(AMBIENT_BG_ID)),
         styleMounted: Boolean(doc && doc.getElementById(AMBIENT_STYLE_ID))
       };

@@ -66,6 +66,13 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	}
 	src := string(raw)
 
+	desktopCssPath := filepath.Join(repoRoot, "desktop", "assets", "desktop-ergonomics.css")
+	desktopRaw, err := os.ReadFile(desktopCssPath)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", desktopCssPath, err)
+	}
+	desktopCss := string(desktopRaw)
+
 	// Extract only the CSS string lines inside getAmbientThemeCss() (excluding JS doc comments).
 	startIdx := strings.Index(src, "function getAmbientThemeCss()")
 	if startIdx == -1 {
@@ -85,6 +92,9 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		".agy-session-speaker-pill",
 		".agy-session-speaker-badge",
 		"--agy-amb-sheen-sticky",
+		"--agy-amb-pane-bg",
+		"var(--agy-amb-deep-rgb",
+		"var(--agy-amb-pill-rgb",
 		"#070C20",
 	}
 	for _, bad := range forbidden {
@@ -102,24 +112,111 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		}
 	}
 
-	// Verify backdrop-filter blur appears ONLY inside Section 11 (Desktop fine-pointer floating popovers)
-	// and Section 11b (single-instance scroll-activated sticky headers), NEVER on unscrolled base/Android
-	// surfaces, chat bubbles, composer, drawers, cards, or multi-line code/diff rows.
-	desktopMediaAnchor := "@media (hover: hover) and (pointer: fine) and (min-width: 769px)"
-	desktopIdx := strings.Index(cssSection, desktopMediaAnchor)
-	if desktopIdx == -1 {
-		t.Fatalf("expected desktop fine-pointer media guard %q in styles.js", desktopMediaAnchor)
+	// Single-Light-Source Strict Invariants:
+	// 1. var(--agy-amb-canvas-bg) MUST be referenced STRICTLY ONCE in styles.js (inside
+	//    #agy-ambient-glass-bg::before) and ZERO times in desktop-ergonomics.css.
+	canvasRefCount := strings.Count(cssSection, "var(--agy-amb-canvas-bg)")
+	if canvasRefCount != 1 {
+		t.Fatalf("expected strictly 1 consumer of var(--agy-amb-canvas-bg) (the single root #agy-ambient-glass-bg::before), got %d", canvasRefCount)
 	}
-	beforeDesktop := cssSection[:desktopIdx]
-	if strings.Contains(beforeDesktop, "backdrop-filter: blur(") || strings.Contains(beforeDesktop, "backdrop-filter: var(--agy-amb-sticky-backdrop") {
-		t.Fatalf("found backdrop-filter blur outside Section 11 / 11b (unscrolled Android/mobile must have zero FBO blur!)")
+	if strings.Contains(desktopCss, "--agy-amb-canvas-bg") {
+		t.Fatalf("desktop-ergonomics.css must NOT re-bake --agy-amb-canvas-bg onto Desktop modals or panels")
 	}
+	for _, badDesktop := range []string{"--agy-amb-pane-bg", "var(--agy-amb-rgb", "var(--agy-amb-deep-rgb", "var(--agy-amb-pill-rgb"} {
+		if strings.Contains(desktopCss, badDesktop) {
+			t.Fatalf("desktop-ergonomics.css must NOT contain per-panel colored glow/fill token %q", badDesktop)
+		}
+	}
+
+	// 2. var(--agy-amb-rgb must appear ONLY inside the two --agy-amb-canvas-bg: declarations
+	//    (Night & Light root light source), NEVER on cards, menus, popovers, pills, sidebars, or modals.
+	stripCssComments := func(s string) string {
+		for {
+			start := strings.Index(s, "/*")
+			if start == -1 {
+				return s
+			}
+			end := strings.Index(s[start+2:], "*/")
+			if end == -1 {
+				return s[:start]
+			}
+			s = s[:start] + s[start+2+end+2:]
+		}
+	}
+	cssNoComments := stripCssComments(cssSection)
+	// Strip the two --agy-amb-canvas-bg: ... ; declarations and verify zero remaining var(--agy-amb-rgb references.
+	strippedCanvasDecls := cssNoComments
+	for {
+		idx := strings.Index(strippedCanvasDecls, "--agy-amb-canvas-bg:")
+		if idx == -1 {
+			break
+		}
+		semi := strings.Index(strippedCanvasDecls[idx:], ";")
+		if semi == -1 {
+			t.Fatalf("unterminated --agy-amb-canvas-bg declaration in styles.js")
+		}
+		strippedCanvasDecls = strippedCanvasDecls[:idx] + strippedCanvasDecls[idx+semi+1:]
+	}
+	if strings.Contains(strippedCanvasDecls, "var(--agy-amb-rgb") {
+		t.Fatalf("var(--agy-amb-rgb) must appear ONLY inside root --agy-amb-canvas-bg definitions, never on cards/menus/popovers/pills")
+	}
+
+	// 3. Pure-opacity GPU Ambient Breathing Glow invariants:
+	breatheAnchor := "@keyframes agyAmbGlowBreathe {"
+	breatheIdx := strings.Index(cssNoComments, breatheAnchor)
+	if breatheIdx == -1 {
+		t.Fatalf("expected %q in styles.js for GPU-composited breathing glow", breatheAnchor)
+	}
+	breatheEnd := strings.Index(cssNoComments[breatheIdx:], "/* ===")
+	if breatheEnd == -1 {
+		breatheEnd = len(cssNoComments) - breatheIdx
+	}
+	breatheChunk := cssNoComments[breatheIdx : breatheIdx+breatheEnd]
+	// Isolate the @keyframes agyAmbGlowBreathe block (balanced braces).
+	kfBodyStart := strings.Index(breatheChunk, "{")
+	depth := 0
+	kfEnd := -1
+	for i := kfBodyStart; i < len(breatheChunk); i++ {
+		if breatheChunk[i] == '{' {
+			depth++
+		} else if breatheChunk[i] == '}' {
+			depth--
+			if depth == 0 {
+				kfEnd = i
+				break
+			}
+		}
+	}
+	if kfEnd == -1 {
+		t.Fatalf("unbalanced braces in @keyframes agyAmbGlowBreathe")
+	}
+	kfBody := breatheChunk[kfBodyStart+1 : kfEnd]
+	if !strings.Contains(kfBody, "opacity:") {
+		t.Fatalf("@keyframes agyAmbGlowBreathe must animate opacity")
+	}
+	for _, bannedKfProp := range []string{"background", "filter", "box-shadow", "transform", "width", "height"} {
+		if strings.Contains(kfBody, bannedKfProp) {
+			t.Fatalf("@keyframes agyAmbGlowBreathe must animate strictly opacity (found forbidden %q)", bannedKfProp)
+		}
+	}
+	for _, breatheGuard := range []string{
+		`html[data-agy-ambient="true"][data-agy-ambient-breathe="true"] #agy-ambient-glass-bg::before`,
+		`html[data-agy-ambient="true"][data-agy-ambient-paused="true"] #agy-ambient-glass-bg::before`,
+		`animation-play-state: paused !important;`,
+		`@media (prefers-reduced-motion: reduce)`,
+	} {
+		if !strings.Contains(cssSection, breatheGuard) {
+			t.Fatalf("missing Ambient Breathing lifecycle/accessibility guard %q in styles.js", breatheGuard)
+		}
+	}
+
+	// 4. Verify in-flow scrolling surfaces stay zero-blur while floating overlays & scrolled sticky
+	//    headers drop blur cleanly during swipe/drag and under prefers-reduced-transparency: reduce.
 	stickyFrostAnchor := "11b. Scroll-Activated Frosted Obsidian Sticky Headers"
-	stickyFrostRelIdx := strings.Index(cssSection[desktopIdx:], stickyFrostAnchor)
-	if stickyFrostRelIdx == -1 {
+	stickyFrostIdx := strings.Index(cssSection, stickyFrostAnchor)
+	if stickyFrostIdx == -1 {
 		t.Fatalf("expected Section 11b scroll-activated sticky frost block %q in styles.js", stickyFrostAnchor)
 	}
-	stickyFrostIdx := desktopIdx + stickyFrostRelIdx
 	reducedRelIdx := strings.Index(cssSection[stickyFrostIdx:], "@media (prefers-reduced-transparency: reduce)")
 	if reducedRelIdx == -1 {
 		t.Fatalf("expected prefers-reduced-transparency block after Section 11b")
@@ -129,50 +226,68 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	if strings.Contains(afterReduced, "backdrop-filter: blur(") {
 		t.Fatalf("found backdrop-filter: blur(...) after prefers-reduced-transparency block (preview card/orbs must stay zero-blur)")
 	}
-	if !strings.Contains(afterReduced, "--agy-amb-sticky-backdrop: none;") ||
-		!strings.Contains(afterReduced, "--agy-amb-sticky-scrim: var(--agy-amb-sticky, #03050C);") ||
-		!strings.Contains(afterReduced, `html[data-agy-ambient="true"] body[data-agy-theme]`) {
-		t.Fatalf("prefers-reduced-transparency block must override body[data-agy-theme], disable sticky backdrop blur, and force solid #03050C sticky scrim")
-	}
-	desktopBlock := cssSection[desktopIdx:stickyFrostIdx]
-	for _, mustNotBlur := range []string{
-		".agy-user-bubble",
-		".surface-composer",
-		"conversation-list-sidebar",
-		"sidebar-popover-backdrop",
-		".agy-term-toolbar",
-		".agy-card",
-		".agy-teammate-bubble",
+	for _, reqReduced := range []string{
+		"--agy-amb-sticky-backdrop: none;",
+		"--agy-amb-overlay-backdrop: none;",
+		"--agy-amb-popover-backdrop: none;",
+		"--agy-amb-sticky-scrim: var(--agy-amb-sticky, var(--agy-amb-base, #03050C));",
+		`html[data-agy-ambient="true"] body[data-agy-theme]`,
+		`html[data-agy-ambient="true"][data-agy-ambient-mode="light"]`,
+		"--agy-amb-sticky-scrim: #F6F8FC;",
 	} {
-		if strings.Contains(desktopBlock, mustNotBlur) {
-			t.Fatalf("scrolling/sliding surface %q must never receive desktop popover backdrop-filter blur", mustNotBlur)
+		if !strings.Contains(afterReduced, reqReduced) {
+			t.Fatalf("prefers-reduced-transparency block missing required Night/Light fallback %q", reqReduced)
 		}
 	}
-	stickyFrostBlock := cssSection[stickyFrostIdx:reducedIdx]
-	for _, mustNotBlurSticky := range []string{
-		".agy-user-bubble",
-		".surface-composer",
-		".agy-term-toolbar",
-		".agy-card",
-		".agy-teammate-bubble",
-		"code-gutter",
-		"div.bg-background.sticky.top-0.z-20.w-full",
-	} {
-		if strings.Contains(stickyFrostBlock, mustNotBlurSticky) {
-			t.Fatalf("multi-item/card surface %q must never receive scroll-activated sticky blur", mustNotBlurSticky)
+	// Scrolling/in-flow multi-item surfaces must NEVER be in any rule block that applies backdrop-filter blur.
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		appliesBlur := strings.Contains(bodyPart, "backdrop-filter: blur(") ||
+			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-overlay-backdrop)") ||
+			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-popover-backdrop)") ||
+			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-sticky-backdrop")
+		if !appliesBlur {
+			continue
+		}
+		for _, mustNotBlur := range []string{
+			".agy-user-bubble",
+			".surface-composer",
+			".agy-term-toolbar",
+			".agy-card",
+			".agy-teammate-bubble",
+			"code-gutter",
+			"div.bg-background.sticky.top-0.z-20.w-full",
+		} {
+			if strings.Contains(headerPart, mustNotBlur) {
+				t.Fatalf("in-flow scrolling surface %q must never receive backdrop-filter blur (block: %s)", mustNotBlur, strings.TrimSpace(headerPart))
+			}
 		}
 	}
 
-	// Verify Issue 2 (Android drawer bleed-through & seasonal white line / x button artifacts)
-	// and Issue 3 (universal menu coverage across Swarm, Terminal/xterm, Conversation, Modals).
+	// Verify Issue 2 (Android drawer bleed-through & seasonal white line / x button artifacts),
+	// Issue 3 (universal menu coverage), Single-Light-Source, Breathing, and Ambient Light mode tokens.
 	requiredSelectors := []string{
-		// Issue 2: closed portrait push-drawers & seasonal overlays
+		// Single root light, Night/Light tokens, and GPU breathing
 		"--agy-amb-canvas-bg:",
-		"--agy-amb-pane-bg:",
+		"--agy-amb-base: #03050C;",
+		"--agy-amb-base: #F6F8FC;",
+		`html[data-agy-ambient="true"][data-agy-ambient-mode="light"]`,
+		"--agy-amb-fg: #0F172A;",
+		"--agy-amb-sticky-scrim: rgba(246, 248, 252, 0.84);",
+		"--agy-amb-overlay-backdrop:",
+		"--agy-amb-popover-backdrop:",
 		"--agy-amb-glass-sticky:",
 		"--agy-amb-sticky-scrim:",
 		"--agy-amb-sticky-backdrop:",
 		"--agy-amb-sticky-backdrop-lg:",
+		"agyAmbGlowBreathe",
+		"agyAmbPushDrawerReveal",
+		"agy-gem-settings-modal-open",
 		"[data-agy-scrolled=\"true\"]",
 		"[data-agy-scrolled-x=\"true\"] [data-testid=\"code-gutter\"].sticky",
 		".sticky.top-0.bg-background:not(.agy-pill)",
@@ -254,20 +369,7 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	}
 
 	// Regression guard: scroll-aware sticky headers must stay transparent at rest (zero belang)
-	// AND have matching [data-agy-scrolled="true"] frosted obsidian backing when scrolled (zero bleed).
-	stripCssComments := func(s string) string {
-		for {
-			start := strings.Index(s, "/*")
-			if start == -1 {
-				return s
-			}
-			end := strings.Index(s[start+2:], "*/")
-			if end == -1 {
-				return s[:start]
-			}
-			s = s[:start] + s[start+2+end+2:]
-		}
-	}
+	// AND have matching [data-agy-scrolled="true"] frosted obsidian/pearl backing when scrolled (zero bleed).
 	for _, pair := range [][2]string{
 		{`div.sticky.top-0.z-20.bg-background:not(.w-full)`, `[data-agy-scrolled="true"] div.sticky.top-0.z-20.bg-background:not(.w-full)`},
 		{`[data-testid="settings-sidebar"] .sticky.top-0`, `[data-testid="settings-sidebar"] [data-agy-scrolled="true"] .sticky.top-0`},
@@ -408,6 +510,7 @@ function makeEnv(opts = {}) {
   const docListeners = new Map();
   const doc = {
     lang: opts.lang || 'en',
+    hidden: false,
     activeElement: null,
     createElement(tag) { return makeEl(tag, doc); },
     getElementById(id) {
@@ -538,7 +641,7 @@ function run(env) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(sub.opts)), { contexts: ['settings'], debounceMs: 40, maxWaitMs: 250, runOnStart: true });
 }
 
-// 4. Settings card mount, swatch click, Desktop modest <=12px blur tokens, and Light restoration on toggle OFF.
+// 4. Settings card mount, swatch click, Desktop true frosted overlay blur tokens, and Light restoration on toggle OFF.
 {
   const env = makeEnv({ hostTheme: 'light', resolvedTheme: 'light', isDesktop: true });
   run(env);
@@ -554,17 +657,25 @@ function run(env) {
   card.querySelector('[data-testid="ambient-preset-indigo"]').click();
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, true);
   assert.strictEqual(env.win.__agAmbientTheme.getState().color, '#5B3CE6');
+  assert.strictEqual(env.win.__agAmbientTheme.getState().mode, 'dark');
+  assert.strictEqual(env.win.__agAmbientTheme.getState().breathe, false);
   assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), false, 'desktop is not fastGlass');
   assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), null);
-  assert.ok(parseInt(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), 10) <= 12, 'desktop popover blur capped <= 12px');
-  assert.ok(env.bridgeCalls.some(c => c[0] === 'desktopSetPref' && c[2] === 'ambientTheme' && c[3].includes('#5B3CE6')));
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '20px', 'balanced popover blur is 20px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '20px', 'balanced overlay blur is 20px');
+  const deskCall = env.bridgeCalls.find(c => c[0] === 'desktopSetPref' && c[2] === 'ambientTheme');
+  assert.ok(deskCall, 'desktopSetPref invoked');
+  const deskPayload = JSON.parse(deskCall[3]);
+  assert.strictEqual(deskPayload.color, '#5B3CE6');
+  assert.strictEqual(deskPayload.mode, 'dark');
+  assert.strictEqual(deskPayload.breathe, false);
   card.querySelector('[data-testid="ambient-glass-toggle"]').click();
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, false);
   assert.strictEqual(env.doc.documentElement.classList.contains('light'), true);
   assert.strictEqual(env.doc.documentElement.style._keys().some(k => k.startsWith('--agy-amb-')), false, 'all --agy-amb-* vars removed when disabled');
 }
 
-// 5. Android Fast-Glass zero-blur mode + directive persistence + upstream preset & Light mode sync + Indonesian i18n.
+// 5. Android Fast-Glass (zero-blur in-flow cards, frosted overlays) + 6-part directive + upstream preset & i18n.
 {
   const env = makeEnv({ lang: 'id', hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
   run(env);
@@ -572,10 +683,11 @@ function run(env) {
   assert.strictEqual(env.win.__agAmbientTheme.getState().enabled, true);
   assert.strictEqual(env.win.__agAmbientTheme.isFastGlass(), true, 'Android enables fast-glass mode');
   assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ambient-fast'), 'true', 'data-agy-ambient-fast set on Android');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-blur'), '0px', 'Android blur token is 0px');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '0px', 'Android popover blur token is 0px');
-  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'), '0.72', 'Android uses tuned fastCardAlpha');
-  assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich'));
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-blur'), '0px', 'Android in-flow blur token is 0px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-popover-blur'), '20px', 'floating popover blur token is 20px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), '20px', 'floating overlay blur token is 20px');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'), '0.36', 'Android uses genuinely translucent neutral fastCardAlpha');
+  assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich|dark|0'));
 
   // Terminal theme active when enabled, null when disabled.
   const termTheme = env.win.__agAmbientTheme.getTerminalTheme();
@@ -691,6 +803,164 @@ function run(env) {
   env.win.__agAmbientTheme.setEnabled(false);
   assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), null, 'disable clears data-agy-scrolled');
   assert.strictEqual(scroller.getAttribute('data-agy-scrolled-x'), null, 'disable clears data-agy-scrolled-x');
+}
+
+// 8. Wire contract: 6-part directive backward compatibility (4-part, 5-part, 6-part) & Glass intensity presets.
+{
+  const env = makeEnv({ hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
+  run(env);
+  const api = env.win.__agAmbientTheme;
+
+  const plain = (o) => JSON.parse(JSON.stringify(o));
+  // Legacy 4-part directive defaults mode='dark', breathe=false.
+  const p4 = api.parseDirective('__pref:ambient_theme=1|#0F8A78|crystal|vivid');
+  assert.deepStrictEqual(plain(p4), { enabled: true, color: '#0F8A78', glass: 'crystal', glow: 'vivid', mode: 'dark', breathe: false });
+  // 5-part directive defaults breathe=false.
+  const p5 = api.parseDirective('__pref:ambient_theme=1|#0F8A78|crystal|vivid|light');
+  assert.deepStrictEqual(plain(p5), { enabled: true, color: '#0F8A78', glass: 'crystal', glow: 'vivid', mode: 'light', breathe: false });
+  // Full 6-part directive preserves mode & breathe; >6 parts rejected.
+  const p6 = api.parseDirective('__pref:ambient_theme=1|#0F8A78|crystal|vivid|light|1');
+  assert.deepStrictEqual(plain(p6), { enabled: true, color: '#0F8A78', glass: 'crystal', glow: 'vivid', mode: 'light', breathe: true });
+  assert.strictEqual(api.parseDirective('__pref:ambient_theme=1|#0F8A78|crystal|vivid|light|1|extra'), null);
+  assert.strictEqual(api.serializeDirective(p6), '__pref:ambient_theme=1|#0F8A78|crystal|vivid|light|1');
+
+  // Glass presets visibly shift translucency & overlay frost blur.
+  api.setState({ enabled: true, glass: 'subtle' });
+  const subtleCardA = parseFloat(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'));
+  const subtleBlur = parseInt(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), 10);
+  api.setGlass('crystal');
+  const crystalCardA = parseFloat(env.doc.documentElement.style.getPropertyValue('--agy-amb-card-a'));
+  const crystalBlur = parseInt(env.doc.documentElement.style.getPropertyValue('--agy-amb-overlay-blur'), 10);
+  assert.ok(crystalCardA < subtleCardA, 'crystal glass must be more transparent than subtle glass');
+  assert.ok(crystalBlur > subtleBlur, 'crystal overlay blur must be deeper than subtle blur');
+}
+
+// 9. Ambient Light / Night Mode selector, zero-flash Light cold boot, DOM polarity, xterm & sidecar sync.
+{
+  const env = makeEnv({
+    hostTheme: 'dark',
+    resolvedTheme: 'light',
+    systemTheme: 'dark',
+    nativeAmbient: { enabled: true, color: '#264AD9', glass: 'balanced', glow: 'rich', mode: 'light', breathe: true },
+    isDesktop: false
+  });
+  run(env);
+  const root = env.doc.documentElement;
+  const body = env.doc.body;
+  assert.strictEqual(root.getAttribute('data-agy-ambient'), 'true');
+  assert.strictEqual(root.getAttribute('data-agy-ambient-mode'), 'light');
+  assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), 'true');
+  assert.strictEqual(root.classList.contains('light'), true, 'Ambient Light cold boot sets html.light');
+  assert.strictEqual(root.classList.contains('dark'), false, 'Ambient Light cold boot removes html.dark');
+  assert.strictEqual(root.style.colorScheme, 'light');
+  assert.strictEqual(body.classList.contains('theme-light'), true, 'Ambient Light sets body.theme-light');
+  assert.strictEqual(body.classList.contains('theme-dark'), false, 'Ambient Light removes body.theme-dark');
+  assert.strictEqual(root.style.getPropertyValue('--agy-amb-sticky'), '#F6F8FC');
+  assert.strictEqual(root.style.getPropertyValue('--agy-amb-sticky-rgb'), '246, 248, 252');
+
+  const lightTerm = env.win.__agAmbientTheme.getTerminalTheme();
+  assert.strictEqual(lightTerm.background, '#F6F8FC00', 'Light xterm uses transparent daylight base');
+  assert.strictEqual(lightTerm.foreground, '#0F172A', 'Light xterm uses crisp dark slate ink');
+
+  const lightSidecar = env.win.__agAmbientTheme.getSidecarThemePayload({ theme: 'Default Dark', themeType: 'dark', cssVariables: {} });
+  assert.strictEqual(lightSidecar.themeType, 'light');
+  assert.strictEqual(lightSidecar.cssVariables['--background'], '#F6F8FC');
+  assert.strictEqual(lightSidecar.cssVariables['--foreground'], '#0F172A');
+
+  const scroller = env.doc.createElement('div');
+  scroller.setAttribute('data-testid', 'settings-main-scroller');
+  const themeSection = env.doc.createElement('section');
+  themeSection.id = 'theme';
+  scroller.appendChild(themeSection);
+  body.appendChild(scroller);
+  const card = env.win.__agAmbientTheme.mountSettingsCard(env.doc);
+
+  // Switch Light -> Night via Settings UI button.
+  env.bridgeCalls.length = 0;
+  card.querySelector('[data-testid="ambient-mode-dark"]').click();
+  assert.strictEqual(env.win.__agAmbientTheme.getState().mode, 'dark');
+  assert.strictEqual(root.getAttribute('data-agy-ambient-mode'), 'dark');
+  assert.strictEqual(root.classList.contains('dark'), true);
+  assert.strictEqual(root.classList.contains('light'), false);
+  assert.strictEqual(body.classList.contains('theme-dark'), true);
+  assert.strictEqual(root.style.getPropertyValue('--agy-amb-sticky'), '#03050C');
+  assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich|dark|1'));
+
+  // Switch Night -> Light via Settings UI button.
+  env.bridgeCalls.length = 0;
+  card.querySelector('[data-testid="ambient-mode-light"]').click();
+  assert.strictEqual(env.win.__agAmbientTheme.getState().mode, 'light');
+  assert.strictEqual(root.getAttribute('data-agy-ambient-mode'), 'light');
+  assert.strictEqual(root.classList.contains('light'), true);
+  assert.strictEqual(body.classList.contains('theme-light'), true);
+  assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich|light|1'));
+
+  const pr = env.win.__agAmbientTheme.probe();
+  assert.strictEqual(pr.mode, 'light');
+  assert.strictEqual(pr.domMode, 'light');
+  assert.strictEqual(pr.breathe, true);
+  assert.strictEqual(pr.breathingActive, true);
+}
+
+// 10. Ambient Breathing Glow toggle + visibilitychange auto-pause + Reset & disable cleanup.
+{
+  const env = makeEnv({ hostTheme: 'dark', resolvedTheme: 'dark', isDesktop: false });
+  run(env);
+  const root = env.doc.documentElement;
+  const body = env.doc.body;
+  const scroller = env.doc.createElement('div');
+  scroller.setAttribute('data-testid', 'settings-main-scroller');
+  const themeSection = env.doc.createElement('section');
+  themeSection.id = 'theme';
+  scroller.appendChild(themeSection);
+  body.appendChild(scroller);
+  const card = env.win.__agAmbientTheme.mountSettingsCard(env.doc);
+
+  env.win.__agAmbientTheme.setEnabled(true);
+  assert.strictEqual(env.win.__agAmbientTheme.getState().breathe, false);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), null);
+
+  // Toggle Breathing ON via Settings UI switch.
+  env.bridgeCalls.length = 0;
+  const breatheBtn = card.querySelector('[data-testid="ambient-glass-breathe-toggle"]');
+  assert.ok(breatheBtn, 'ambient-glass-breathe-toggle rendered');
+  breatheBtn.click();
+  assert.strictEqual(env.win.__agAmbientTheme.getState().breathe, true);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), 'true');
+  assert.strictEqual(body.getAttribute('data-agy-ambient-breathe'), 'true');
+  assert.strictEqual(card.querySelector('.agy-amb-preview-glow').getAttribute('data-breathing'), 'true');
+  assert.strictEqual(JSON.parse(env.storage.get('paragrav.ambientTheme.v1')).breathe, true);
+  assert.ok(env.bridgeCalls.some(c => c[0] === 'performHapticFeedback' && c[2] === '__pref:ambient_theme=1|#264AD9|balanced|rich|dark|1'));
+
+  // Backgrounding tab/app pauses CSS breathing via data-agy-ambient-paused="true".
+  env.doc.hidden = true;
+  env.doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), 'true', 'document.hidden sets data-agy-ambient-paused');
+  env.doc.hidden = false;
+  env.doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null, 'foregrounding removes data-agy-ambient-paused');
+
+  // Toggle Breathing OFF.
+  breatheBtn.click();
+  assert.strictEqual(env.win.__agAmbientTheme.getState().breathe, false);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), null);
+  assert.strictEqual(card.querySelector('.agy-amb-preview-glow').getAttribute('data-breathing'), 'false');
+
+  // Reset restores mode='dark' and breathe=false.
+  env.win.__agAmbientTheme.setState({ enabled: true, color: '#0F8A78', mode: 'light', breathe: true });
+  card.querySelector('[data-testid="ambient-glass-reset"]').click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(env.win.__agAmbientTheme.getState())), {
+    enabled: true, color: '#264AD9', glass: 'balanced', glow: 'rich', mode: 'dark', breathe: false
+  });
+
+  // Disable clears all mode/breathe/paused attributes.
+  env.win.__agAmbientTheme.setState({ enabled: true, mode: 'light', breathe: true });
+  env.doc.hidden = true;
+  env.doc.dispatchEvent({ type: 'visibilitychange' });
+  env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-mode'), null);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), null);
+  assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null);
 }
 `
 
@@ -982,14 +1252,16 @@ function pageHtml(mode) {
     const android = await evalJs('(() => {' +
         'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
         'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
-        'let blurredCount = 0;' +
-        'for (const el of document.querySelectorAll("*")) {' +
+        'let inFlowBlurredCount = 0;' +
+        'for (const sel of [".surface-composer", ".agy-teammate-bubble", "#plugins-sticky-header", "#sheet-sticky-hdr", "#desktop-sidebar-nav", "#code-gutter-sticky"]) {' +
+          'const el = document.querySelector(sel); if (!el) continue;' +
           'const c = getComputedStyle(el);' +
-          'if ((c.backdropFilter && c.backdropFilter !== "none") || (c.webkitBackdropFilter && c.webkitBackdropFilter !== "none")) blurredCount++;' +
+          'if ((c.backdropFilter && c.backdropFilter !== "none") || (c.webkitBackdropFilter && c.webkitBackdropFilter !== "none")) inFlowBlurredCount++;' +
         '}' +
         'return {' +
           'fast: document.documentElement.getAttribute("data-agy-ambient-fast"),' +
-          'blurredCount,' +
+          'inFlowBlurredCount,' +
+          'rootGlowImg: cs("#agy-ambient-glass-bg", "::before").backgroundImage,' +
           'titleBarBg: cs("[data-testid=\\"pane-title-bar\\"]").backgroundColor,' +
           'auxClusterBg: cs("#aux-cluster-inner").backgroundColor,' +
           'winReserveBg: cs("[data-testid=\\"window-controls-reserve\\"]").backgroundColor,' +
@@ -1001,6 +1273,7 @@ function pageHtml(mode) {
           'updPillBg: cs(".agy-upd-pill").backgroundColor,' +
           'composerBlur: bf(".surface-composer"),' +
           'leafPopoverBlur: bf("#leaf-popover"),' +
+          'catModalBlur: bf("#cat-modal"),' +
           'composerFadeImg: cs("#composer-bottom-fade").backgroundImage,' +
           'composerFadeOp: cs("#composer-bottom-fade").opacity,' +
           'twFadeImg: cs("#tw-from-bg-fade").backgroundImage,' +
@@ -1049,8 +1322,9 @@ function pageHtml(mode) {
       '})()');
 
     assert.strictEqual(android.fast, 'true', 'Android activates fast-glass');
-    assert.strictEqual(android.blurredCount, 0, 'Android fast-glass MUST have strictly blurredCount === 0 across entire DOM');
-    assert.strictEqual(android.titleBarBg, 'rgba(4, 7, 18, 0.42)', 'pane-title-bar gets translucent glass header tint');
+    assert.strictEqual(android.inFlowBlurredCount, 0, 'Android in-flow/scrolling elements MUST stay strictly zero-blur');
+    assert.ok(android.rootGlowImg && android.rootGlowImg.includes('radial-gradient('), 'single root #agy-ambient-glass-bg::before owns the ambient radial light');
+    assert.strictEqual(android.titleBarBg, 'rgba(8, 10, 18, 0.36)', 'pane-title-bar gets neutral translucent glass header tint');
     assert.strictEqual(android.auxClusterBg, 'rgba(0, 0, 0, 0)', 'top-right aux cluster wrapper is transparent (not opaque #03050C)');
     assert.strictEqual(android.winReserveBg, 'rgba(0, 0, 0, 0)', 'window-controls-reserve is transparent');
     assert.strictEqual(android.leftDrawerVis, 'hidden', 'closed portrait left drawer hidden');
@@ -1060,7 +1334,8 @@ function pageHtml(mode) {
     assert.ok(android.speakerAvatarShadow && android.speakerAvatarShadow !== 'none', 'Swarm speaker avatar styled');
     assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'Obtainium updates pill tinted');
     assert.strictEqual(android.composerBlur, 'none', 'zero composer blur on Android');
-    assert.strictEqual(android.leafPopoverBlur, 'none', 'zero popover blur on Android fast-glass');
+    assert.ok(android.leafPopoverBlur.includes('blur(20px)'), 'floating popover uses neutral frosted glass blur: ' + android.leafPopoverBlur);
+    assert.ok(android.catModalBlur.includes('blur(20px)'), 'floating modal uses neutral frosted glass blur: ' + android.catModalBlur);
     assert.strictEqual(android.composerFadeImg, 'none', 'upstream 48px black composer bottom fade neutralized');
     assert.strictEqual(android.composerFadeOp, '0', 'upstream composer bottom fade opacity 0');
     assert.strictEqual(android.twFadeImg, 'none', 'Tailwind from-background fade neutralized');
@@ -1084,7 +1359,7 @@ function pageHtml(mode) {
       assert.strictEqual(bg, 'rgba(0, 0, 0, 0)', label + ' must be transparent at rest (zero belang stripe): ' + bg);
       assert.strictEqual(img, 'none', label + ' must have zero gradient sheen: ' + img);
     }
-    assert.strictEqual(android.codeGutterStickyBg, 'rgba(4, 7, 18, 0.48)', 'Unscrolled code gutter stays translucent obsidian (zero vertical stripe)');
+    assert.strictEqual(android.codeGutterStickyBg, 'rgba(8, 10, 18, 0.44)', 'Unscrolled code gutter stays translucent neutral glass (zero vertical stripe)');
     for (const [label, val, img] of [
       ['CSV sticky header', android.csvStickyBg, android.csvStickyImg],
       ['PDF comments sticky header', android.pdfCommentsHdrBg, 'none'],
@@ -1141,18 +1416,18 @@ function pageHtml(mode) {
     assert.strictEqual(androidScrolled.codeGutterXBlur, 'none', 'Code gutter stays strictly zero-blur even when horizontally scrolled');
     assert.strictEqual(androidScrolled.sheetSwipingBlur, 'none', 'Swiping bottom sheet drops sticky blur immediately for 120fps drag');
     assert.strictEqual(androidScrolled.sheetSwipingBg, 'rgba(3, 5, 12, 0.96)', 'Swiping bottom sheet falls back to solid obsidian scrim');
-    // Request 2: All 4 modals match Settings Ambient Glass 1:1 even after lazy <style> + swipe-card-shield injection!
+    // Single-Light-Source: All 4 modals render true neutral frosted glass (ZERO duplicate radial-gradient glow!)
     for (const [label, bg, img] of [
       ['Catalogue modal', android.catModalBg, android.catModalImg],
       ['Remote Desktop modal', android.remModalBg, android.remModalImg],
       ['AI Models modal', android.aiModalBg, android.aiModalImg],
       ['Google Accounts modal', android.gaModalBg, android.gaModalImg]
     ]) {
-      assert.strictEqual(bg, 'rgb(3, 5, 12)', label + ' outer canvas must be opaque #03050C (zero handle bleed)');
-      assert.ok(img && img.includes('radial-gradient('), label + ' must carry --agy-amb-canvas-bg radial ambient glow');
+      assert.strictEqual(bg, 'rgba(6, 8, 16, 0.72)', label + ' outer surface must be neutral frosted glass rgba(6, 8, 16, 0.72): ' + bg);
+      assert.ok(!img || !img.includes('radial-gradient('), label + ' must NOT bake a duplicate radial-gradient ambient light: ' + img);
     }
     assert.strictEqual(android.catShieldDisp, 'none', 'swipe-card-shield hidden under Ambient Glass (no #1e1f20 gray box)');
-    assert.strictEqual(android.catHandleBg, 'rgba(0, 0, 0, 0)', 'sheet drag handle transparent over modal glow');
+    assert.strictEqual(android.catHandleBg, 'rgba(0, 0, 0, 0)', 'sheet drag handle transparent over modal glass');
     for (const [label, val] of [
       ['cat-shell', android.catShellBg], ['cat-header', android.catHeaderBg], ['cat-body', android.catBodyBg], ['cat-footer', android.catFooterBg],
       ['rem-header', android.remHeaderBg], ['rem-body', android.remBodyBg],
@@ -1164,7 +1439,7 @@ function pageHtml(mode) {
     for (const [label, val] of [
       ['cat-card', android.catCardBg], ['rem-byok-card', android.remByokBg], ['ai-section', android.aiSectionBg], ['ga-card', android.gaCardBg]
     ]) {
-      assert.strictEqual(val, 'rgba(255, 255, 255, 0.055)', label + ' matches Settings Ambient Glass glassy card');
+      assert.strictEqual(val, 'rgba(255, 255, 255, 0.045)', label + ' matches Settings Ambient Glass neutral glassy card');
     }
 
     // 2. Windows Desktop 1440x900 computed-style verification (with desktop-ergonomics.css loaded!)
@@ -1230,22 +1505,22 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.fast, null, 'Desktop does not set fast-glass');
     assert.strictEqual(desktop.pickerBg, 'rgba(0, 0, 0, 0)', 'Desktop Model Picker .agy-overlay must be transparent (not opaque #1E2024)');
     assert.strictEqual(desktop.pickerSelfBlur, 'none', 'Desktop .agy-overlay wrapper keeps backdrop-filter:none for flyout escaping');
-    assert.ok(desktop.pickerBeforeBg.startsWith('rgba('), 'Desktop .agy-overlay::before renders translucent ambient glass');
-    assert.ok(desktop.pickerBeforeBlur.includes('blur(12px)'), 'Desktop .agy-overlay::before applies modest 12px blur: ' + desktop.pickerBeforeBlur);
+    assert.ok(desktop.pickerBeforeBg.startsWith('rgba('), 'Desktop .agy-overlay::before renders neutral translucent frosted glass');
+    assert.ok(desktop.pickerBeforeBlur.includes('blur(20px)'), 'Desktop .agy-overlay::before applies balanced 20px frosted blur: ' + desktop.pickerBeforeBlur);
     assert.strictEqual(desktop.orchBg, 'rgba(0, 0, 0, 0)', 'Desktop Orchestrator submenu .agy-overlay transparent');
     assert.strictEqual(desktop.effortBg, 'rgba(0, 0, 0, 0)', 'Desktop Effort submenu .agy-overlay transparent');
     assert.strictEqual(desktop.quotaBg, 'rgba(0, 0, 0, 0)', 'Desktop Quota .agy-overlay transparent');
     assert.strictEqual(desktop.panelBg, 'rgba(0, 0, 0, 0)', 'model-selector-panel transparent');
     assert.strictEqual(desktop.quotaInnerBg, 'rgba(0, 0, 0, 0)', 'model-quota-panel transparent');
-    assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.11)', 'Desktop separator uses translucent hairline, not #2E323A');
-    assert.ok(desktop.leafPopoverBlur.includes('blur(12px)'), 'Desktop standalone [data-popover-popup] gets 12px blur: ' + desktop.leafPopoverBlur);
-    assert.strictEqual(desktop.settingsSidebarBg, 'rgba(5, 8, 18, 0.46)', 'Desktop settings-sidebar is translucent glass, not opaque #080A11');
+    assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.1)', 'Desktop separator uses translucent hairline, not #2E323A');
+    assert.ok(desktop.leafPopoverBlur.includes('blur(20px)'), 'Desktop standalone [data-popover-popup] gets 20px frosted blur: ' + desktop.leafPopoverBlur);
+    assert.strictEqual(desktop.settingsSidebarBg, 'rgba(10, 12, 20, 0.32)', 'Desktop settings-sidebar is clean neutral translucent glass');
     assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is seamless transparent at rest (zero belang)');
     assert.strictEqual(desktop.settingsStickyImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient at rest');
     assert.strictEqual(desktop.settingsStickyScrolledBg, 'rgba(3, 5, 12, 0.84)', 'Desktop settings-sidebar .sticky.top-0 activates #03050C obsidian scrim when scrolled');
     assert.strictEqual(desktop.settingsStickyScrolledImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient when scrolled');
     assert.ok(desktop.settingsStickyScrolledBlur.includes('blur(14px)'), 'Desktop settings-sidebar .sticky.top-0 frosts scrolled nav rows smoothly: ' + desktop.settingsStickyScrolledBlur);
-    assert.ok(desktop.desktopNavBg.startsWith('rgba(7, 10, 22,'), 'Desktop sidebar [role=navigation] renders unified full-height glass rail: ' + desktop.desktopNavBg);
+    assert.ok(desktop.desktopNavBg.startsWith('rgba(10, 12, 20,'), 'Desktop sidebar [role=navigation] renders unified neutral glass rail: ' + desktop.desktopNavBg);
     assert.strictEqual(desktop.desktopNavBorderR, '1px', 'Desktop sidebar [role=navigation] owns continuous full-height 1px right border');
     assert.strictEqual(desktop.desktopMidListBg, 'rgba(0, 0, 0, 0)', 'Inner conversation-list-sidebar is transparent (zero 4-band belang)');
     assert.strictEqual(desktop.desktopMidListImg, 'none', 'Inner conversation-list-sidebar has no separate gradient seam');
@@ -1255,11 +1530,11 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.desktopBottomShelvesBg, 'rgba(3, 5, 12, 0.84)', 'Desktop real-DOM sibling bottom-sticky-shelves uses frosted #03050C obsidian scrim');
     assert.ok(desktop.desktopBottomShelvesBlur.includes('blur(14px)'), 'Desktop bottom-sticky-shelves carries frosted blur: ' + desktop.desktopBottomShelvesBlur);
     assert.strictEqual(desktop.desktopBottomShelfInnerBg, 'rgba(0, 0, 0, 0)', 'Inner G4 section-header inside bottom-sticky-shelves is transparent (zero double-stacking)');
-    assert.strictEqual(desktop.statusBarBg, 'rgba(4, 7, 18, 0.42)', 'Desktop statusbar matches pane-title-bar translucent glass tint');
-    assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched bright blue gradient strip');
+    assert.strictEqual(desktop.statusBarBg, 'rgba(8, 10, 18, 0.36)', 'Desktop statusbar matches pane-title-bar neutral translucent glass tint');
+    assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched gradient strip');
     assert.strictEqual(desktop.composerFadeImg, 'none', 'Desktop composer bottom black stripe neutralized');
-    assert.strictEqual(desktop.catModalBg, 'rgb(3, 5, 12)', 'Desktop Catalogue modal matches Settings obsidian base');
-    assert.ok(desktop.catModalImg && desktop.catModalImg.includes('radial-gradient('), 'Desktop Catalogue modal carries radial ambient glow');
+    assert.strictEqual(desktop.catModalBg, 'rgba(6, 8, 16, 0.72)', 'Desktop Catalogue modal renders true neutral frosted glass');
+    assert.ok(!desktop.catModalImg || !desktop.catModalImg.includes('radial-gradient('), 'Desktop Catalogue modal has ZERO duplicate radial ambient glow');
     assert.ok(desktop.composerBg.startsWith('rgba('), 'Desktop composer is translucent glass');
     assert.notStrictEqual(desktop.focusedBorder, desktop.restingBorder, 'Desktop composer focus-within updates border');
     assert.notStrictEqual(desktop.focusedBorder, 'rgba(138, 180, 248, 0.4)', 'Desktop composer focus-within uses Ambient accent border, not Default Dark');
@@ -1615,7 +1890,7 @@ function buildPageHtml(view, themeMode) {
     assert.ok(topbarBeforeMeasure.moreRight <= topbarBeforeMeasure.overLeft + 0.5,
       'more-actions-overflow must not overlap toggle-overview-panel: ' + JSON.stringify(topbarBeforeMeasure));
     assert.strictEqual(topbarBeforeMeasure.auxWrapBg, 'rgba(0, 0, 0, 0)', 'top-right aux wrapper must be transparent (zero black box)');
-    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(4, 7, 18, 0.42)', 'pane-title-bar keeps translucent Ambient Glass tint');
+    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(8, 10, 18, 0.36)', 'pane-title-bar keeps neutral translucent Ambient Glass tint');
     assert.strictEqual(Math.round(topbarBeforeMeasure.auxW), 30, 'compact portrait toggle-aux-sidebar width is 30px');
 
     const topbarAfterMeasure = await evalJs('(() => {' +
@@ -1759,18 +2034,18 @@ function buildPageHtml(view, themeMode) {
       'return { idle, afterPointerDown, duringOpen, afterSettle, motionClassResults };' +
     '})()');
 
-    assert.strictEqual(settingsAudit.idle.blurredCount, 0, 'Android Settings MUST have blurredCount === 0');
-    assert.strictEqual(settingsAudit.idle.modalBg, 'rgb(3, 5, 12)', 'settings-modal-container owns opaque obsidian canvas');
-    assert.ok(settingsAudit.idle.modalImg.includes('radial-gradient('), 'settings-modal-container owns radial ambient glow');
+    assert.strictEqual(settingsAudit.idle.blurredCount, 0, 'Android fullscreen portrait Settings MUST have blurredCount === 0');
+    assert.strictEqual(settingsAudit.idle.modalBg, 'rgba(0, 0, 0, 0)', 'fullscreen portrait settings-modal-container is transparent directly over single root #agy-ambient-glass-bg');
+    assert.strictEqual(settingsAudit.idle.modalImg, 'none', 'fullscreen portrait settings-modal-container paints ZERO duplicate radial gradients');
     assert.strictEqual(settingsAudit.idle.modalShadow, 'none', 'fullscreen portrait settings-modal-container drops invisible outer shadow');
     assert.strictEqual(settingsAudit.idle.modalTrans, 'none', 'fullscreen portrait settings-modal-container kills non-GPU transitions');
     assert.strictEqual(settingsAudit.idle.shellBg, 'rgba(0, 0, 0, 0)', 'settings-shell is transparent (no duplicate canvas)');
     assert.strictEqual(settingsAudit.idle.shellImg, 'none', 'settings-shell paints zero duplicate radial gradients');
-    assert.strictEqual(settingsAudit.idle.paneBg, 'rgb(3, 5, 12)', 'sliding settings-pane stays opaque obsidian (zero bleed-through)');
-    assert.strictEqual(settingsAudit.idle.paneRadialCount, 1, 'sliding settings-pane uses lightweight single-bloom gradient (not 3-layer canvas-bg): ' + settingsAudit.idle.paneImg);
+    assert.strictEqual(settingsAudit.idle.paneBg, 'rgba(0, 0, 0, 0)', 'sliding settings-pane is transparent over single root ambient light (side-by-side non-overlapping push)');
+    assert.strictEqual(settingsAudit.idle.paneRadialCount, 0, 'sliding settings-pane paints ZERO duplicate radial gradients: ' + settingsAudit.idle.paneImg);
     assert.ok(settingsAudit.idle.paneContain === 'content' || (settingsAudit.idle.paneContain.includes('layout') && settingsAudit.idle.paneContain.includes('paint')), 'settings-pane isolates layout+paint: ' + settingsAudit.idle.paneContain);
     assert.strictEqual(settingsAudit.idle.paneTrans, 'transform', 'settings-pane ONLY transitions transform');
-    assert.strictEqual(settingsAudit.idle.headerBg, 'rgb(3, 5, 12)', 'settings-header opaque #03050C obsidian (zero close-button bleed)');
+    assert.strictEqual(settingsAudit.idle.headerBg, 'rgba(0, 0, 0, 0)', 'settings-header transparent directly over single root ambient light');
     assert.strictEqual(settingsAudit.idle.headerTrans, 'transform', 'settings-header ONLY transitions transform');
     assert.ok(settingsAudit.idle.cardShadow.includes('inset') && !settingsAudit.idle.cardShadow.includes('20px'), 'portrait Settings cards avoid heavy blurred drop-shadow spread: ' + settingsAudit.idle.cardShadow);
 

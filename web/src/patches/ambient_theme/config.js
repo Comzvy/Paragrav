@@ -23,8 +23,15 @@ var AMBIENT_DEFAULT_STATE = {
   enabled: false,
   color: '#264AD9',
   glass: 'balanced',
-  glow: 'rich'
+  glow: 'rich',
+  mode: 'dark',
+  breathe: false
 };
+
+var AMBIENT_MODES = [
+  { id: 'dark',  labelEn: 'Night', labelId: 'Malam' },
+  { id: 'light', labelEn: 'Light', labelId: 'Terang' }
+];
 
 var AMBIENT_PRESETS = [
   { id: 'cobalt',  labelEn: 'Cobalt',  labelId: 'Kobalt',  color: '#264AD9' },
@@ -41,57 +48,66 @@ var AMBIENT_GLASS_LEVELS = {
     id: 'subtle',
     labelEn: 'Subtle',
     labelId: 'Halus',
-    cardAlpha: 0.76,
-    popoverAlpha: 0.80,
-    modalAlpha: 0.84,
-    sidebarAlpha: 0.74,
-    composerAlpha: 0.74,
-    fastCardAlpha: 0.84,
-    fastPopoverAlpha: 0.90,
-    fastModalAlpha: 0.92,
-    fastSidebarAlpha: 0.88,
-    fastComposerAlpha: 0.84,
-    pillAlpha: 0.24,
-    blurPx: 8,
-    popoverBlurPx: 10,
-    borderAlpha: 0.12
+    cardAlpha: 0.48,
+    popoverAlpha: 0.78,
+    modalAlpha: 0.80,
+    sidebarAlpha: 0.42,
+    composerAlpha: 0.48,
+    fastCardAlpha: 0.50,
+    fastPopoverAlpha: 0.78,
+    fastModalAlpha: 0.80,
+    fastSidebarAlpha: 0.44,
+    fastComposerAlpha: 0.50,
+    pillAlpha: 0.10,
+    sheenTopAlpha: 0.06,
+    sheenPopAlpha: 0.08,
+    blurPx: 14,
+    popoverBlurPx: 16,
+    overlayBlurPx: 16,
+    borderAlpha: 0.11
   },
   balanced: {
     id: 'balanced',
     labelEn: 'Balanced',
     labelId: 'Seimbang',
-    cardAlpha: 0.58,
-    popoverAlpha: 0.64,
-    modalAlpha: 0.74,
-    sidebarAlpha: 0.58,
-    composerAlpha: 0.60,
-    fastCardAlpha: 0.72,
-    fastPopoverAlpha: 0.84,
-    fastModalAlpha: 0.88,
-    fastSidebarAlpha: 0.80,
-    fastComposerAlpha: 0.74,
-    pillAlpha: 0.30,
-    blurPx: 10,
-    popoverBlurPx: 12,
+    cardAlpha: 0.34,
+    popoverAlpha: 0.68,
+    modalAlpha: 0.72,
+    sidebarAlpha: 0.28,
+    composerAlpha: 0.34,
+    fastCardAlpha: 0.36,
+    fastPopoverAlpha: 0.68,
+    fastModalAlpha: 0.72,
+    fastSidebarAlpha: 0.30,
+    fastComposerAlpha: 0.36,
+    pillAlpha: 0.11,
+    sheenTopAlpha: 0.08,
+    sheenPopAlpha: 0.095,
+    blurPx: 18,
+    popoverBlurPx: 20,
+    overlayBlurPx: 20,
     borderAlpha: 0.14
   },
   crystal: {
     id: 'crystal',
     labelEn: 'Crystal',
     labelId: 'Kristal',
-    cardAlpha: 0.42,
-    popoverAlpha: 0.50,
-    modalAlpha: 0.64,
-    sidebarAlpha: 0.44,
-    composerAlpha: 0.46,
-    fastCardAlpha: 0.60,
-    fastPopoverAlpha: 0.78,
-    fastModalAlpha: 0.82,
-    fastSidebarAlpha: 0.72,
-    fastComposerAlpha: 0.64,
-    pillAlpha: 0.36,
-    blurPx: 12,
-    popoverBlurPx: 12,
+    cardAlpha: 0.18,
+    popoverAlpha: 0.56,
+    modalAlpha: 0.62,
+    sidebarAlpha: 0.16,
+    composerAlpha: 0.20,
+    fastCardAlpha: 0.20,
+    fastPopoverAlpha: 0.56,
+    fastModalAlpha: 0.62,
+    fastSidebarAlpha: 0.18,
+    fastComposerAlpha: 0.22,
+    pillAlpha: 0.13,
+    sheenTopAlpha: 0.105,
+    sheenPopAlpha: 0.12,
+    blurPx: 22,
+    popoverBlurPx: 24,
+    overlayBlurPx: 24,
     borderAlpha: 0.18
   }
 };
@@ -101,27 +117,27 @@ var AMBIENT_GLOW_LEVELS = {
     id: 'soft',
     labelEn: 'Soft',
     labelId: 'Lembut',
-    primaryAlpha: 0.42,
+    primaryAlpha: 0.46,
     secondaryAlpha: 0.24,
-    tertiaryAlpha: 0.14,
+    tertiaryAlpha: 0.12,
     tintMixPct: 10
   },
   rich: {
     id: 'rich',
     labelEn: 'Rich',
     labelId: 'Kaya',
-    primaryAlpha: 0.62,
+    primaryAlpha: 0.68,
     secondaryAlpha: 0.36,
-    tertiaryAlpha: 0.20,
+    tertiaryAlpha: 0.18,
     tintMixPct: 16
   },
   vivid: {
     id: 'vivid',
     labelEn: 'Vivid',
     labelId: 'Terang',
-    primaryAlpha: 0.78,
+    primaryAlpha: 0.84,
     secondaryAlpha: 0.48,
-    tertiaryAlpha: 0.28,
+    tertiaryAlpha: 0.25,
     tintMixPct: 22
   }
 };
@@ -214,7 +230,16 @@ function ambientDerivePalette(hex) {
   // Pill/circular glass button fill (echoes reference image's luminous frosted circles).
   var pillRgb = ambientMixRgb(baseRgb, { r: 145, g: 175, b: 255 }, 0.18);
 
-  // Foreground contrast on primary CTA button.
+  // Accessible darker accent for Ambient Light mode (#F6F8FC canvas) so links,
+  // switches, and active borders keep strong contrast even for bright pastel picks.
+  var inkBase = { r: 15, g: 23, b: 42 };
+  var lightDarkenWeight = lum > 0.42 ? 0.46 : (lum > 0.24 ? 0.22 : 0.06);
+  var lightAccentRgb = ambientMixRgb(baseRgb, inkBase, lightDarkenWeight);
+  var lightAccentHex = ambientRgbToHex(lightAccentRgb.r, lightAccentRgb.g, lightAccentRgb.b);
+  var lightAccentLum = ambientRelativeLuminance(lightAccentRgb);
+  var lightOnPrimary = lightAccentLum > 0.46 ? '#0F172A' : '#FFFFFF';
+
+  // Foreground contrast on primary CTA button (Night mode).
   var accentLum = ambientRelativeLuminance(accentRgb);
   var onPrimary = accentLum > 0.46 ? '#050814' : '#FFFFFF';
 
@@ -223,10 +248,15 @@ function ambientDerivePalette(hex) {
     baseRgb: baseRgb.r + ', ' + baseRgb.g + ', ' + baseRgb.b,
     accentHex: accentHex,
     accentRgb: accentRgb.r + ', ' + accentRgb.g + ', ' + accentRgb.b,
+    lightAccentHex: lightAccentHex,
+    lightAccentRgb: lightAccentRgb.r + ', ' + lightAccentRgb.g + ', ' + lightAccentRgb.b,
+    lightOnPrimary: lightOnPrimary,
     deepHex: deepHex,
     deepRgb: deepRgb.r + ', ' + deepRgb.g + ', ' + deepRgb.b,
     stickyHex: stickyHex,
     stickyRgb: stickyRgb.r + ', ' + stickyRgb.g + ', ' + stickyRgb.b,
+    lightStickyHex: '#F6F8FC',
+    lightStickyRgb: '246, 248, 252',
     bloomHex: bloomHex,
     bloomRgb: bloomRgb.r + ', ' + bloomRgb.g + ', ' + bloomRgb.b,
     pillRgb: pillRgb.r + ', ' + pillRgb.g + ', ' + pillRgb.b,
@@ -246,20 +276,30 @@ function ambientNormalizeGlow(raw) {
   return AMBIENT_DEFAULT_STATE.glow;
 }
 
+function ambientNormalizeMode(raw) {
+  var v = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (v === 'light') return 'light';
+  return 'dark';
+}
+
 function ambientNormalizeState(raw) {
   if (!raw || typeof raw !== 'object') {
     return {
       enabled: AMBIENT_DEFAULT_STATE.enabled,
       color: AMBIENT_DEFAULT_STATE.color,
       glass: AMBIENT_DEFAULT_STATE.glass,
-      glow: AMBIENT_DEFAULT_STATE.glow
+      glow: AMBIENT_DEFAULT_STATE.glow,
+      mode: AMBIENT_DEFAULT_STATE.mode,
+      breathe: AMBIENT_DEFAULT_STATE.breathe
     };
   }
   return {
     enabled: Boolean(raw.enabled),
     color: ambientNormalizeHex(raw.color, AMBIENT_DEFAULT_STATE.color),
     glass: ambientNormalizeGlass(raw.glass),
-    glow: ambientNormalizeGlow(raw.glow)
+    glow: ambientNormalizeGlow(raw.glow),
+    mode: ambientNormalizeMode(raw.mode),
+    breathe: Boolean(raw.breathe)
   };
 }
 
@@ -269,7 +309,9 @@ function ambientSerializeDirective(state) {
     (s.enabled ? '1' : '0') + '|' +
     s.color + '|' +
     s.glass + '|' +
-    s.glow;
+    s.glow + '|' +
+    s.mode + '|' +
+    (s.breathe ? '1' : '0');
 }
 
 function ambientParseDirective(raw) {
@@ -278,14 +320,18 @@ function ambientParseDirective(raw) {
   if (trimmed.indexOf(AMBIENT_DIRECTIVE_PREFIX) !== 0) return null;
   var body = trimmed.slice(AMBIENT_DIRECTIVE_PREFIX.length);
   var parts = body.split('|');
-  if (parts.length < 1 || parts.length > 4) return null;
+  if (parts.length < 1 || parts.length > 6) return null;
   var flag = parts[0].trim().toLowerCase();
   if (flag !== '0' && flag !== '1' && flag !== 'true' && flag !== 'false') return null;
+  var modePart = parts.length >= 5 ? parts[4] : AMBIENT_DEFAULT_STATE.mode;
+  var breathePart = parts.length >= 6 ? parts[5].trim().toLowerCase() : '';
   return ambientNormalizeState({
     enabled: flag === '1' || flag === 'true',
     color: parts[1] || AMBIENT_DEFAULT_STATE.color,
     glass: parts[2] || AMBIENT_DEFAULT_STATE.glass,
-    glow: parts[3] || AMBIENT_DEFAULT_STATE.glow
+    glow: parts[3] || AMBIENT_DEFAULT_STATE.glow,
+    mode: modePart,
+    breathe: breathePart === '1' || breathePart === 'true'
   });
 }
 
@@ -353,6 +399,35 @@ function ambientBuildTerminalTheme(state) {
   var s = ambientNormalizeState(state);
   if (!s.enabled) return null;
   var pal = ambientDerivePalette(s.color);
+  if (s.mode === 'light') {
+    return {
+      foreground: '#0F172A',
+      background: '#F6F8FC00',
+      cursor: pal.lightAccentHex,
+      cursorAccent: '#F6F8FC',
+      selectionBackground: pal.lightAccentHex + '38',
+      selectionInactiveBackground: pal.lightAccentHex + '22',
+      scrollbarSliderBackground: 'rgba(15, 23, 42, 0.22)',
+      scrollbarSliderHoverBackground: 'rgba(15, 23, 42, 0.36)',
+      scrollbarSliderActiveBackground: 'rgba(15, 23, 42, 0.50)',
+      black: '#0F172A',
+      red: '#DC2626',
+      green: '#059669',
+      yellow: '#B45309',
+      blue: pal.lightAccentHex,
+      magenta: '#7C3AED',
+      cyan: '#0284C7',
+      white: '#475569',
+      brightBlack: '#64748B',
+      brightRed: '#EF4444',
+      brightGreen: '#10B981',
+      brightYellow: '#D97706',
+      brightBlue: '#2563EB',
+      brightMagenta: '#8B5CF6',
+      brightCyan: '#0EA5E9',
+      brightWhite: '#1E293B'
+    };
+  }
   return {
     foreground: '#F5F7FF',
     background: '#04071200',
@@ -385,22 +460,69 @@ function ambientBuildTerminalTheme(state) {
 /**
  * Builds the `cssVariables` map sent via `postMessage({ type: 'theme-change' })`
  * to Swarm Board & MCP App sidecar iframes (`iframe[data-testid="sidecar-iframe"]`)
- * when Ambient Glass is active.
+ * when Ambient Glass is active (both Night `#03050C` and Light `#F6F8FC` modes).
  */
 function ambientBuildSidecarCssVariables(state) {
   var s = ambientNormalizeState(state);
   if (!s.enabled) return null;
   var pal = ambientDerivePalette(s.color);
   var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
+  if (s.mode === 'light') {
+    var lightBg = pal.lightStickyHex;
+    var lightCard = 'rgba(255, 255, 255, ' + Math.min(0.88, (glass.cardAlpha + 0.34)).toFixed(2) + ')';
+    var lightBorder = 'rgba(15, 23, 42, ' + glass.borderAlpha + ')';
+    var lightSec = 'rgba(15, 23, 42, 0.06)';
+    var lightMutedFg = '#475569';
+    return {
+      '--background': lightBg,
+      '--content': 'transparent',
+      '--foreground': '#0F172A',
+      '--primary': pal.lightAccentHex,
+      '--accent': pal.lightAccentHex,
+      '--primary-foreground': pal.lightOnPrimary,
+      '--secondary': lightSec,
+      '--secondary-foreground': '#334155',
+      '--muted': 'rgba(15, 23, 42, 0.05)',
+      '--muted-foreground': lightMutedFg,
+      '--placeholder': '#64748B',
+      '--sidebar': lightBg,
+      '--sidebar-secondary': 'rgba(' + pal.lightAccentRgb + ', 0.14)',
+      '--sidebar-muted': 'rgba(15, 23, 42, 0.05)',
+      '--card': lightCard,
+      '--card-border': lightBorder,
+      '--border': lightBorder,
+      '--code-foreground': '#1E293B',
+      '--error': '#DC2626',
+      '--vscode-foreground': '#0F172A',
+      '--vscode-editor-background': lightBg,
+      '--vscode-descriptionForeground': lightMutedFg,
+      '--vscode-disabledForeground': lightMutedFg,
+      '--vscode-errorForeground': '#DC2626',
+      '--vscode-icon-foreground': '#0F172A',
+      '--vscode-widget-border': lightBorder,
+      '--vscode-focusBorder': pal.lightAccentHex,
+      '--vscode-textLink-foreground': pal.lightAccentHex,
+      '--vscode-button-background': pal.lightAccentHex,
+      '--vscode-button-foreground': pal.lightOnPrimary,
+      '--vscode-button-secondaryBackground': lightSec,
+      '--vscode-input-background': 'rgba(255, 255, 255, 0.72)',
+      '--vscode-input-foreground': '#0F172A',
+      '--vscode-input-border': lightBorder,
+      '--vscode-editorWidget-background': lightCard,
+      '--vscode-textCodeBlock-background': lightCard,
+      '--vscode-editorGroupHeader-tabsBackground': lightBg
+    };
+  }
   // Sidecars (e.g. Swarm Board) reuse `--background` directly on html/body,
   // sticky `.header`, sticky `.toolbar`, clamped fades, and SVG halos. Keep it
   // opaque `#03050C` matching Paragrav's `--agy-amb-obsidian` so the iframe blends
-  // seamlessly with the surrounding tab strip while blocking scrolled bleed-through.
+  // seamlessly with the surrounding tab strip while blocking scrolled bleed-through,
+  // and keep `--card` / `--secondary` neutral glass (no per-card accent wash).
   var bg = pal.stickyHex;
-  var card = 'rgba(' + pal.deepRgb + ', ' + glass.fastCardAlpha + ')';
+  var card = 'rgba(14, 17, 26, ' + glass.fastCardAlpha + ')';
   var sidebar = pal.stickyHex;
   var border = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
-  var secondary = 'rgba(' + pal.pillRgb + ', 0.22)';
+  var secondary = 'rgba(255, 255, 255, 0.08)';
   var mutedFg = 'rgba(206, 215, 240, 0.68)';
   return {
     '--background': bg,

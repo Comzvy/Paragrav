@@ -974,11 +974,14 @@ function syncSettingsLayoutState(docArg, opts) {
 
   var classes = getGeminiClassesSafe();
   var settingsScroller = null;
+  var settingsModalEl = null;
   try {
     settingsScroller = doc.querySelector('[data-testid="settings-main-scroller"]');
+    settingsModalEl = doc.querySelector('.settings-modal-container');
   } catch (_) {}
   var settingsOpen = Boolean(settingsScroller);
   gemToggleClass(doc.body, classes.SETTINGS_OPEN, settingsOpen);
+  gemToggleClass(doc.body, 'agy-gem-settings-modal-open', Boolean(settingsOpen && settingsModalEl));
 
   var settingsParts = (opts && opts.parts && opts.parts.shell && opts.parts.shell.isConnected !== false)
     ? opts.parts

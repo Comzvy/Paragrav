@@ -1,15 +1,19 @@
 /**
  * patches/theme_sync/resolve.js - theme resolution (classList > storage > host).
  */
-function isAmbientActive() {
+function resolveAmbientMode() {
   try {
-    return Boolean(
-      doc && doc.documentElement &&
-      doc.documentElement.getAttribute('data-agy-ambient') === 'true'
-    );
+    if (!doc || !doc.documentElement) return null;
+    if (doc.documentElement.getAttribute('data-agy-ambient') !== 'true') return null;
+    var mode = doc.documentElement.getAttribute('data-agy-ambient-mode');
+    return mode === 'light' ? 'light' : 'dark';
   } catch (e) {
-    return false;
+    return null;
   }
+}
+
+function isAmbientActive() {
+  return resolveAmbientMode() !== null;
 }
 
 function fromClassList() {
@@ -28,7 +32,8 @@ function hasExplicitDomTheme() {
 }
 
 function resolveTheme() {
-  if (isAmbientActive()) return 'dark';
+  var amb = resolveAmbientMode();
+  if (amb) return amb;
   var cl = fromClassList();
   if (cl) return cl;
   var ht = getHostTheme();

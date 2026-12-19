@@ -31,25 +31,68 @@ function ambientUpdateCardUi(cardRoot, state) {
     sw.setAttribute('aria-checked', s.enabled ? 'true' : 'false');
   }
 
+  var breatheSw = cardRoot.querySelector('[data-testid="ambient-glass-breathe-toggle"]');
+  if (breatheSw) {
+    breatheSw.setAttribute('aria-checked', s.breathe ? 'true' : 'false');
+  }
+
   var preview = cardRoot.querySelector('[data-testid="ambient-glass-preview"]');
   if (preview) {
-    preview.style.backgroundImage =
-      'radial-gradient(90% 85% at 88% 82%, rgba(' + pal.baseRgb + ', ' + glow.primaryAlpha + ') 0%, ' +
-      'rgba(' + pal.bloomRgb + ', ' + glow.secondaryAlpha + ') 40%, rgba(2, 3, 8, 0) 84%), ' +
-      'radial-gradient(64% 60% at 96% 18%, rgba(' + pal.baseRgb + ', ' + glow.tertiaryAlpha + ') 0%, rgba(2, 3, 8, 0) 76%), ' +
-      'linear-gradient(142deg, #010205 0%, #03050C 52%, #070D21 100%)';
+    var isLight = s.mode === 'light';
+    var previewGlow = preview.querySelector('.agy-amb-preview-glow');
+    var glowBg = isLight
+      ? (
+        'radial-gradient(64% 62% at 86% 84%, rgba(' + pal.baseRgb + ', ' + (glow.primaryAlpha * 0.44).toFixed(3) + ') 0%, ' +
+        'rgba(' + pal.baseRgb + ', ' + (glow.secondaryAlpha * 0.40).toFixed(3) + ') 46%, rgba(246, 248, 252, 0) 100%), ' +
+        'radial-gradient(125% 110% at 86% 84%, rgba(' + pal.baseRgb + ', ' + (glow.secondaryAlpha * 0.36).toFixed(3) + ') 0%, ' +
+        'rgba(' + pal.baseRgb + ', ' + (glow.tertiaryAlpha * 0.34).toFixed(3) + ') 44%, rgba(246, 248, 252, 0) 80%)'
+      )
+      : (
+        'radial-gradient(64% 62% at 86% 84%, rgba(' + pal.baseRgb + ', ' + glow.primaryAlpha + ') 0%, ' +
+        'rgba(' + pal.bloomRgb + ', ' + glow.secondaryAlpha + ') 44%, rgba(2, 3, 8, 0) 100%), ' +
+        'radial-gradient(125% 110% at 86% 84%, rgba(' + pal.baseRgb + ', ' + glow.secondaryAlpha + ') 0%, ' +
+        'rgba(' + pal.bloomRgb + ', ' + glow.tertiaryAlpha + ') 42%, rgba(2, 3, 8, 0) 80%)'
+      );
+    var baseGrad = isLight
+      ? 'linear-gradient(148deg, #FAFBFD 0%, #F6F8FC 56%, #EEF2F9 100%)'
+      : 'linear-gradient(148deg, #010205 0%, #03050C 56%, #050814 100%)';
+    preview.setAttribute('data-mode', s.mode);
+    preview.style.backgroundColor = isLight ? '#F6F8FC' : '#03050C';
+    preview.style.backgroundImage = baseGrad;
+    preview.style.borderColor = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.14)';
+    if (previewGlow) {
+      previewGlow.style.backgroundImage = glowBg;
+      previewGlow.setAttribute('data-breathing', s.breathe ? 'true' : 'false');
+    } else {
+      preview.style.backgroundImage = glowBg + ', ' + baseGrad;
+    }
     var pCard = preview.querySelector('.agy-amb-preview-card');
     if (pCard) {
-      pCard.style.backgroundColor = 'rgba(' + pal.deepRgb + ', ' + glass.popoverAlpha + ')';
-      pCard.style.backgroundImage =
-        'linear-gradient(155deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.02) 50%, rgba(' + pal.baseRgb + ', 0.18) 100%)';
-      pCard.style.borderColor = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
+      pCard.style.backgroundColor = isLight
+        ? ('rgba(255, 255, 255, ' + Math.min(0.84, glass.cardAlpha + 0.24).toFixed(2) + ')')
+        : ('rgba(12, 15, 24, ' + glass.cardAlpha + ')');
+      pCard.style.backgroundImage = isLight
+        ? 'linear-gradient(160deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.16) 40%, rgba(255,255,255,0) 100%)'
+        : ('linear-gradient(160deg, rgba(255,255,255,' + glass.sheenTopAlpha + ') 0%, rgba(255,255,255,0.022) 38%, rgba(255,255,255,0) 100%)');
+      pCard.style.borderColor = isLight
+        ? ('rgba(15, 23, 42, ' + glass.borderAlpha + ')')
+        : ('rgba(255, 255, 255, ' + glass.borderAlpha + ')');
     }
     var orbs = preview.querySelectorAll('.agy-amb-preview-orb');
     for (var o = 0; o < orbs.length; o++) {
-      orbs[o].style.backgroundColor = 'rgba(' + pal.pillRgb + ', ' + glass.pillAlpha + ')';
-      orbs[o].style.borderColor = 'rgba(' + pal.accentRgb + ', 0.36)';
+      orbs[o].style.backgroundColor = isLight
+        ? 'rgba(255, 255, 255, 0.68)'
+        : ('rgba(255, 255, 255, ' + glass.pillAlpha + ')');
+      orbs[o].style.borderColor = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.22)';
     }
+  }
+
+  var modeBtns = cardRoot.querySelectorAll('[data-agy-amb-mode]');
+  for (var m = 0; m < modeBtns.length; m++) {
+    modeBtns[m].setAttribute(
+      'aria-pressed',
+      modeBtns[m].getAttribute('data-agy-amb-mode') === s.mode ? 'true' : 'false'
+    );
   }
 
   var swatches = cardRoot.querySelectorAll('[data-agy-amb-preset]');
@@ -89,7 +132,9 @@ function ambientUpdateCardUi(cardRoot, state) {
     var isCustom =
       s.color !== AMBIENT_DEFAULT_STATE.color ||
       s.glass !== AMBIENT_DEFAULT_STATE.glass ||
-      s.glow !== AMBIENT_DEFAULT_STATE.glow;
+      s.glow !== AMBIENT_DEFAULT_STATE.glow ||
+      s.mode !== AMBIENT_DEFAULT_STATE.mode ||
+      s.breathe !== AMBIENT_DEFAULT_STATE.breathe;
     resetBtn.style.display = isCustom ? '' : 'none';
   }
 }
@@ -158,6 +203,10 @@ function ambientBuildSettingsCard(doc) {
   preview.setAttribute('data-testid', 'ambient-glass-preview');
   preview.setAttribute('aria-hidden', 'true');
 
+  var previewGlow = doc.createElement('div');
+  previewGlow.className = 'agy-amb-preview-glow';
+  preview.appendChild(previewGlow);
+
   var pCard = doc.createElement('div');
   pCard.className = 'agy-amb-preview-card';
   var l1 = doc.createElement('div');
@@ -190,6 +239,47 @@ function ambientBuildSettingsCard(doc) {
   preview.appendChild(orbsWrap);
   previewWrap.appendChild(preview);
   card.appendChild(previewWrap);
+
+  // Row 1b: Ambient Mode (Night / Light)
+  var rowMode = doc.createElement('div');
+  rowMode.className = 'agy-amb-row';
+  rowMode.setAttribute('data-testid', 'ambient-glass-mode-row');
+
+  var modeCopy = doc.createElement('div');
+  modeCopy.className = 'agy-amb-row-copy';
+  var modeLbl = doc.createElement('div');
+  modeLbl.className = 'agy-amb-row-label';
+  modeLbl.textContent = ambientText('Ambient Mode', 'Mode Ambient');
+  var modeDesc = doc.createElement('div');
+  modeDesc.className = 'agy-amb-row-desc';
+  modeDesc.textContent = ambientText(
+    'Switch Ambient Glass between Night obsidian and Light daylight surfaces',
+    'Pilih tampilan Ambient Glass mode Malam (gelap) atau Terang (cerah)'
+  );
+  modeCopy.appendChild(modeLbl);
+  modeCopy.appendChild(modeDesc);
+
+  var modeSeg = doc.createElement('div');
+  modeSeg.className = 'agy-amb-seg';
+  modeSeg.setAttribute('role', 'group');
+  modeSeg.setAttribute('aria-label', ambientText('Ambient appearance mode', 'Mode tampilan ambient'));
+  for (var mi = 0; mi < AMBIENT_MODES.length; mi++) {
+    (function (mInfo) {
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-amb-seg-btn';
+      b.setAttribute('data-agy-amb-mode', mInfo.id);
+      b.setAttribute('data-testid', 'ambient-mode-' + mInfo.id);
+      b.textContent = ambientText(mInfo.labelEn, mInfo.labelId);
+      b.addEventListener('click', function () {
+        ambientSetState({ enabled: true, mode: mInfo.id });
+      });
+      modeSeg.appendChild(b);
+    })(AMBIENT_MODES[mi]);
+  }
+  rowMode.appendChild(modeCopy);
+  rowMode.appendChild(modeSeg);
+  card.appendChild(rowMode);
 
   // Row 2: Ambient Color Swatches + Custom Color Picker
   var rowColor = doc.createElement('div');
@@ -276,7 +366,9 @@ function ambientBuildSettingsCard(doc) {
     ambientSetState({
       color: AMBIENT_DEFAULT_STATE.color,
       glass: AMBIENT_DEFAULT_STATE.glass,
-      glow: AMBIENT_DEFAULT_STATE.glow
+      glow: AMBIENT_DEFAULT_STATE.glow,
+      mode: AMBIENT_DEFAULT_STATE.mode,
+      breathe: AMBIENT_DEFAULT_STATE.breathe
     });
   });
   swatches.appendChild(resetBtn);
@@ -370,6 +462,44 @@ function ambientBuildSettingsCard(doc) {
   rowGlow.appendChild(glowCopy);
   rowGlow.appendChild(glowSeg);
   card.appendChild(rowGlow);
+
+  // Row 5: Auto Dim & Brighten (Ambient Breathing) ON/OFF toggle
+  var rowBreathe = doc.createElement('div');
+  rowBreathe.className = 'agy-amb-row';
+  rowBreathe.setAttribute('data-testid', 'ambient-glass-breathe-row');
+
+  var breatheCopy = doc.createElement('div');
+  breatheCopy.className = 'agy-amb-row-copy';
+  var breatheLbl = doc.createElement('div');
+  breatheLbl.className = 'agy-amb-row-label';
+  breatheLbl.textContent = ambientText('Ambient Breathing', 'Cahaya Bernapas Otomatis');
+  var breatheDesc = doc.createElement('div');
+  breatheDesc.className = 'agy-amb-row-desc';
+  breatheDesc.textContent = ambientText(
+    'Smoothly dims and brightens the ambient glow on its own using low-power GPU compositing',
+    'Meredupkan dan menerangkan cahaya ambient otomatis secara halus dan hemat daya'
+  );
+  breatheCopy.appendChild(breatheLbl);
+  breatheCopy.appendChild(breatheDesc);
+
+  var breatheSw = doc.createElement('button');
+  breatheSw.type = 'button';
+  breatheSw.className = 'agy-amb-switch';
+  breatheSw.setAttribute('role', 'switch');
+  breatheSw.setAttribute('data-testid', 'ambient-glass-breathe-toggle');
+  breatheSw.setAttribute('aria-label', ambientText('Toggle ambient glow breathing', 'Aktifkan cahaya ambient meredup dan menerang otomatis'));
+  var breatheKnob = doc.createElement('span');
+  breatheKnob.className = 'agy-amb-switch-knob';
+  breatheSw.appendChild(breatheKnob);
+  breatheSw.addEventListener('click', function () {
+    var cur = ambientGetState();
+    var nextBreathe = !cur.breathe;
+    ambientSetState(nextBreathe ? { enabled: true, breathe: true } : { breathe: false });
+  });
+
+  rowBreathe.appendChild(breatheCopy);
+  rowBreathe.appendChild(breatheSw);
+  card.appendChild(rowBreathe);
 
   ambientUpdateCardUi(wrap, ambientGetState());
   return wrap;

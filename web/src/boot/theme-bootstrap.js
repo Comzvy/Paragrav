@@ -187,11 +187,15 @@
           var p = t.slice('__pref:ambient_theme='.length).split('|');
           var f = (p[0] || '').trim().toLowerCase();
           if (f !== '0' && f !== '1' && f !== 'true' && f !== 'false') return null;
+          var m = (p[4] || '').trim().toLowerCase();
+          var br = (p[5] || '').trim().toLowerCase();
           return {
             enabled: f === '1' || f === 'true',
             color: parseHex(p[1]),
             glass: (p[2] === 'subtle' || p[2] === 'crystal') ? p[2] : 'balanced',
-            glow: (p[3] === 'soft' || p[3] === 'vivid') ? p[3] : 'rich'
+            glow: (p[3] === 'soft' || p[3] === 'vivid') ? p[3] : 'rich',
+            mode: m === 'light' ? 'light' : 'dark',
+            breathe: br === '1' || br === 'true'
           };
         }
         return JSON.parse(t);
@@ -201,19 +205,29 @@
     };
     var nativeAmb = parseAmbient(window.__AG_AMBIENT_THEME__);
     var storedAmb = null;
-    if (nativeAmb && typeof nativeAmb === 'object') {
-      // Native host state is strictly authoritative (prevents stale localStorage
-      // from resurrecting a disabled Ambient Glass theme after reload/Remote sync).
-      ambientState = nativeAmb;
-    } else {
-      try {
-        if (window.localStorage) {
-          storedAmb = parseAmbient(window.localStorage.getItem('paragrav.ambientTheme.v1'));
-        }
-      } catch (e) {}
-      if (storedAmb && typeof storedAmb === 'object') {
-        ambientState = storedAmb;
+    try {
+      if (window.localStorage) {
+        storedAmb = parseAmbient(window.localStorage.getItem('paragrav.ambientTheme.v1'));
       }
+    } catch (e) {}
+    if (nativeAmb && typeof nativeAmb === 'object') {
+      // Native host state is strictly authoritative for enabled/color/glass/glow
+      // (prevents stale localStorage from resurrecting disabled Ambient Glass),
+      // while preserving web-stored `mode` / `breathe` if omitted by legacy payload.
+      ambientState = {
+        enabled: nativeAmb.enabled,
+        color: nativeAmb.color,
+        glass: nativeAmb.glass,
+        glow: nativeAmb.glow,
+        mode: Object.prototype.hasOwnProperty.call(nativeAmb, 'mode')
+          ? (String(nativeAmb.mode || '').toLowerCase() === 'light' ? 'light' : 'dark')
+          : (storedAmb && typeof storedAmb === 'object' && String(storedAmb.mode || '').toLowerCase() === 'light' ? 'light' : 'dark'),
+        breathe: Object.prototype.hasOwnProperty.call(nativeAmb, 'breathe')
+          ? Boolean(nativeAmb.breathe)
+          : Boolean(storedAmb && typeof storedAmb === 'object' && storedAmb.breathe)
+      };
+    } else if (storedAmb && typeof storedAmb === 'object') {
+      ambientState = storedAmb;
     }
     if (ambientState && ambientState.enabled) {
       var hex = parseHex(ambientState.color);
@@ -222,6 +236,7 @@
       var b = parseInt(hex.slice(5, 7), 16);
       var glass = (ambientState.glass === 'subtle' || ambientState.glass === 'crystal') ? ambientState.glass : 'balanced';
       var glow = (ambientState.glow === 'soft' || ambientState.glow === 'vivid') ? ambientState.glow : 'rich';
+      var ambMode = String(ambientState.mode || '').toLowerCase() === 'light' ? 'light' : 'dark';
       var root = document.documentElement;
       var isDesktopHost = root.getAttribute('data-agy-desktop-platform') === 'windows' ||
         Boolean(window.Android && typeof window.Android.desktopSetPref === 'function');
@@ -231,8 +246,12 @@
         (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 768)
       );
       root.setAttribute('data-agy-ambient', 'true');
+      root.setAttribute('data-agy-ambient-mode', ambMode);
       root.setAttribute('data-agy-ambient-glass', glass);
       root.setAttribute('data-agy-ambient-glow', glow);
+      if (ambientState.breathe) {
+        root.setAttribute('data-agy-ambient-breathe', 'true');
+      }
       if (isFastGlass) {
         root.setAttribute('data-agy-ambient-fast', 'true');
       }
@@ -241,7 +260,7 @@
       root.style.setProperty('--agy-amb-rgb', r + ', ' + g + ', ' + b);
       root.style.setProperty('--agy-amb-deep-rgb', Math.round(6 * 0.8 + r * 0.2) + ', ' + Math.round(9 * 0.8 + g * 0.2) + ', ' + Math.round(18 * 0.8 + b * 0.2));
       root.style.setProperty('--agy-amb-bloom-rgb', Math.round(r * 0.72 + 12 * 0.28) + ', ' + Math.round(g * 0.72 + 18 * 0.28) + ', ' + Math.round(b * 0.72 + 40 * 0.28));
-      theme = 'dark';
+      theme = ambMode;
     }
   } catch (e) {}
 

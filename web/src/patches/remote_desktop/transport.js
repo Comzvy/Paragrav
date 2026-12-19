@@ -48,6 +48,7 @@ function installNativeRemoteTransport() {
   var validatedWsUrl = String(target.wsUrl).trim();
 
   var sessionId = String(target.sessionId || ('agy-rc-' + Date.now()));
+  var portRefreshSeq = 0;
   var channel = new MessageChannel();
   var hostPort = channel.port1;
   var clientPort = channel.port2;
@@ -311,31 +312,49 @@ function installNativeRemoteTransport() {
     ensureWebSocket();
   }
 
-  hostPort.onmessage = function (ev) {
-    var msg = ev && ev.data;
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.sessionId && msg.sessionId !== sessionId) return;
-    var id = msg.id;
-    if (typeof id !== 'number') return;
+  function bindHostPort(port) {
+    port.onmessage = function (ev) {
+      var msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.sessionId && msg.sessionId !== sessionId) return;
+      var id = msg.id;
+      if (typeof id !== 'number') return;
 
-    if (msg.kind === 'cancel') {
-      delete inflightIds[id];
-      sendOverWs({ type: 'cancel', id: id });
-      return;
-    }
+      if (msg.kind === 'ping') {
+        postToMainJs({
+          sessionId: sessionId,
+          id: id,
+          kind: 'pong'
+        });
+        return;
+      }
 
-    if (msg.kind === 'unary' || msg.kind === 'stream') {
-      inflightIds[id] = msg.kind;
-      sendOverWs({
-        type: msg.kind,
-        id: id,
-        targetUuid: target.uuid,
-        path: msg.path || '',
-        headers: msg.headers || {},
-        bodyB64: uint8ToBase64(msg.body)
-      });
-    }
-  };
+      if (msg.kind === 'cancel') {
+        delete inflightIds[id];
+        sendOverWs({ type: 'cancel', id: id });
+        return;
+      }
+
+      if (msg.kind === 'unary' || msg.kind === 'stream') {
+        inflightIds[id] = msg.kind;
+        sendOverWs({
+          type: msg.kind,
+          id: id,
+          targetUuid: target.uuid,
+          path: msg.path || '',
+          headers: msg.headers || {},
+          bodyB64: uint8ToBase64(msg.body)
+        });
+      }
+    };
+  }
+
+  bindHostPort(hostPort);
+
+  function resolvePostTargetOrigin() {
+    var origin = window.location && window.location.origin;
+    return (origin && origin !== 'null') ? origin : '/';
+  }
 
   function dispatchInitialConfig() {
     if (handshakeSent) return;
@@ -343,7 +362,7 @@ function installNativeRemoteTransport() {
     ensureWebSocket();
     try {
       var origin = window.location && window.location.origin;
-      var targetOrigin = (origin && origin !== 'null') ? origin : '/';
+      var targetOrigin = resolvePostTargetOrigin();
       window.postMessage({
         type: 'INITIAL_CONFIG',
         parentOrigin: origin || '',
@@ -351,6 +370,7 @@ function installNativeRemoteTransport() {
         isByoa: false,
         remoteControlVersion: 'v2',
         messagePortEnabled: true,
+        proxyPortRefreshEnabled: true,
         binaryUnaryEnabled: false,
         voiceTransportEnabled: false,
         portSessionId: sessionId
@@ -376,8 +396,29 @@ function installNativeRemoteTransport() {
     return res;
   };
 
-  // Cleanly tear down reconnect timers and socket on page unload/navigation.
+  // Cleanly tear down reconnect timers and socket on page unload/navigation,
+  // and handle MessagePort refresh requests from main.js XChannelTransport.
   if (typeof origAddEventListener === 'function') {
+    origAddEventListener('message', function (ev) {
+      if (tornDown || !ev || ev.source !== window) return;
+      var data = ev.data;
+      if (!data || data.type !== 'PROXY_PORT_REFRESH_REQUEST') return;
+      try {
+        portRefreshSeq++;
+        var nextSessionId = String(target.sessionId || 'agy-rc') + '-r' + portRefreshSeq;
+        var nextChannel = new MessageChannel();
+        var prevPort = hostPort;
+        sessionId = nextSessionId;
+        hostPort = nextChannel.port1;
+        bindHostPort(hostPort);
+        try { if (prevPort && typeof prevPort.close === 'function') prevPort.close(); } catch (_) {}
+        window.postMessage({
+          type: 'PROXY_PORT_REFRESH',
+          portSessionId: nextSessionId
+        }, resolvePostTargetOrigin(), [nextChannel.port2]);
+      } catch (_) {}
+    });
+
     origAddEventListener('pagehide', function () {
       tornDown = true;
       if (reconnectTimer) {

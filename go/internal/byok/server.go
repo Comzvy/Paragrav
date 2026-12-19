@@ -552,7 +552,11 @@ func isCatalogQuotaExhausted(entry map[string]any, nowMs int64) bool {
 }
 
 func isStreamingPath(subPath string) bool {
-	return strings.Contains(subPath, "streamGenerateContent") || strings.Contains(subPath, "streamProxyCommand")
+	return strings.Contains(subPath, "streamGenerateContent") ||
+		strings.Contains(subPath, "streamProxyCommand") ||
+		strings.Contains(subPath, "StreamProxyCommand") ||
+		strings.Contains(subPath, "connectInstance") ||
+		strings.Contains(subPath, "ConnectInstance")
 }
 
 func resolveReadTimeout(subPath string, forceStream bool) time.Duration {

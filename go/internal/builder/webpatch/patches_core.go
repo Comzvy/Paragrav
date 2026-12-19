@@ -1275,6 +1275,72 @@ func PatchRemoteAvatarSpacer(content string) (string, bool) {
 	return content, true
 }
 
+// PatchRemoteControlBoot prevents blank white screens and Electron onboarding hijacks
+// when connecting via Remote Control to Paragrav Desktop:
+//  1. Disables multi-screen Electron onboarding (`screens:[2,9,7]`) in isRemoteControl
+//     mode (matching ej.Web.Desktop), while preserving `/onboarding?login=true` when
+//     Desktop is signed out and preventing `RLe` from returning `null` on `initialized===false`.
+//  2. Ensures `Xef.subscribe()` marks `this.initialized=!0` on the initial
+//     `JetboxSubscribeToStateResponse` even when both `appState` and `userConfig` are
+//     empty (`{}` on fresh Paragrav Desktop installs), and unblocks `this.initialized`
+//     on `onError` in Remote Control mode or when connecting to older Desktop servers
+//     where `JetboxSubscribeToState` is unimplemented/not-found (codes 12 / 5).
+func PatchRemoteControlBoot(content string) (string, bool) {
+	if strings.Contains(content, "__agRemoteControlBootPatch") {
+		fmt.Println("[web-patch] Remote Control boot & state initialization patch already present in main.js")
+		return content, false
+	}
+
+	modified := false
+
+	rcOnbTarget := `onboarding:{feature:{enabled:!0,screens:[2,9,7]}},machineSwitcher:{feature:a.instanceSelectorComponent??null}`
+	rcOnbRepl := `/*__agRemoteControlBootPatch*/onboarding:{feature:{enabled:!1,screens:[]}},machineSwitcher:{feature:a.instanceSelectorComponent??null}`
+	if strings.Contains(content, rcOnbTarget) {
+		content = strings.Replace(content, rcOnbTarget, rcOnbRepl, 1)
+		modified = true
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Remote Control onboarding feature pattern did not match in main.js")
+	}
+
+	xefInitTarget := `this.serverUserConfigReceived=!0;d.userConfig=a;b=!0}b&&(this.rootProvider.setState(d),this.initialized=!0,`
+	xefInitRepl := `this.serverUserConfigReceived=!0;d.userConfig=a;b=!0}(b||!this.initialized)&&(this.rootProvider.setState(d),this.initialized=!0,`
+	if idx := strings.Index(content, xefInitTarget); idx != -1 {
+		fireProp := ""
+		after := content[idx+len(xefInitTarget):minInt(len(content), idx+len(xefInitTarget)+80)]
+		if dotFire := strings.Index(after, ".fire()"); dotFire > 0 {
+			cand := after[:dotFire]
+			if strings.HasPrefix(cand, "this.") {
+				fireProp = cand
+			}
+		}
+		content = strings.Replace(content, xefInitTarget, xefInitRepl, 1)
+		modified = true
+
+		if fireProp != "" {
+			discAnchor := `"[Settings] Failed to flush pre-hydration custom models:"`
+			if dIdx := strings.Index(content, discAnchor); dIdx != -1 {
+				dEnd := minInt(len(content), dIdx+260)
+				dWin := content[dIdx:dEnd]
+				oldDisc := `,onDisconnect:()=>{this.connectionHealthProvider.setState(!1)}})`
+				if strings.Contains(dWin, oldDisc) {
+					newDisc := fmt.Sprintf(
+						`,onError:_agErr=>{if(!this.initialized&&(Xj()||_agErr?.code===12||_agErr?.code===5)){this.initialized=!0;%s.fire()}},onDisconnect:()=>{this.connectionHealthProvider.setState(!1)}})`,
+						fireProp,
+					)
+					content = content[:dIdx] + strings.Replace(dWin, oldDisc, newDisc, 1) + content[dEnd:]
+				}
+			}
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Xef JetboxSubscribeToState initialization pattern did not match in main.js")
+	}
+
+	if modified {
+		fmt.Println("[web-patch] Successfully patched Remote Control boot & state initialization (__agRemoteControlBootPatch)")
+	}
+	return content, modified
+}
+
 // PatchGoogleAccountsHooks (12/26) hooks userStatus sync and quota summary for Google Accounts.
 func PatchGoogleAccountsHooks(content string) (string, bool) {
 	if strings.Contains(content, "__agGoogleAccountsPatch") {

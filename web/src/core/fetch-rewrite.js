@@ -151,11 +151,17 @@ function installFetchRewrite() {
             }
 
             return bodyPromise.then(function (bodyData) {
+              var sameOriginTarget = false;
+              try {
+                if (global.location && global.location.origin && global.location.origin !== 'null') {
+                  sameOriginTarget = new URL(targetUrl).origin === global.location.origin;
+                }
+              } catch (e) {}
               var nextOpts = {
                 method: reqMethod,
                 headers: reqHeaders,
                 body: bodyData,
-                credentials: 'omit'
+                credentials: sameOriginTarget ? 'same-origin' : 'omit'
               };
               if (reqSignal) {
                 nextOpts.signal = reqSignal;

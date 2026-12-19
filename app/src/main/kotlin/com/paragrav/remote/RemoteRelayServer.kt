@@ -31,6 +31,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.regex.Matcher
+import java.util.regex.Pattern
 
 /**
  * Embedded loopback HTTP + RFC 6455 WebSocket server strictly on 127.0.0.1.
@@ -600,13 +602,7 @@ class RemoteRelayServer {
             boot + html
         }
         val nonce = if (relayToken.length >= 8) relayToken.substring(0, 8) else "1"
-        injected = injected.replace(
-            "./generated/patches/remote_desktop.js",
-            "./generated/patches/remote_desktop.js?v=$nonce",
-        ).replace(
-            "./generated/patches/ai_models_menu.js",
-            "./generated/patches/ai_models_menu.js?v=$nonce",
-        )
+        injected = appendVersionToLocalAssetTags(injected, nonce)
 
         val bytes = injected.toByteArray(StandardCharsets.UTF_8)
         val header = StringBuilder()
@@ -629,35 +625,12 @@ class RemoteRelayServer {
     @Throws(IOException::class)
     private fun serveStaticAsset(out: OutputStream, path: String, headOnly: Boolean) {
         val relPath = if (path.startsWith("/")) path.substring(1) else path
-        if (relPath.isEmpty() || relPath.contains("..")) {
+        if (!isSafeRelativeAssetPath(relPath)) {
             writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
             return
         }
-        val webDir = resolveWebDir()
-        if (webDir == null) {
-            writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
-            return
-        }
-        val target = File(webDir, relPath)
-        try {
-            val canonicalWeb = webDir.canonicalPath
-            val canonicalTarget = target.canonicalPath
-            if (!canonicalTarget.startsWith(canonicalWeb + File.separator)
-                && canonicalTarget != canonicalWeb
-            ) {
-                writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden")
-                return
-            }
-        } catch (_: IOException) {
-            writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
-            return
-        }
-        if (!target.isFile || !target.canRead()) {
-            writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
-            return
-        }
-
-        val mime = MimeTypes.getMimeType(target.name)
+        val fileName = relPath.substringAfterLast('/')
+        val mime = MimeTypes.getMimeType(fileName)
         val contentType = if (MimeTypes.isTextMime(mime)) "$mime; charset=UTF-8" else mime
         val noCache = relPath.startsWith("generated/")
             || relPath.endsWith(".js")
@@ -668,23 +641,78 @@ class RemoteRelayServer {
         } else {
             "public, max-age=31536000, immutable"
         }
-        val len = target.length()
+
+        val webDir = resolveWebDir()
+        if (webDir != null) {
+            val target = File(webDir, relPath)
+            val insideRoot = try {
+                val canonicalWeb = webDir.canonicalPath
+                val canonicalTarget = target.canonicalPath
+                canonicalTarget.startsWith(canonicalWeb + File.separator) || canonicalTarget == canonicalWeb
+            } catch (_: IOException) {
+                writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
+                return
+            }
+            if (!insideRoot) {
+                writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden")
+                return
+            }
+            if (target.isFile && target.canRead()) {
+                val len = target.length()
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: $contentType\r\n" +
+                    "Cache-Control: $cacheHeader\r\n" +
+                    "Content-Length: $len\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(header.toByteArray(StandardCharsets.US_ASCII))
+                if (!headOnly) {
+                    BufferedInputStream(FileInputStream(target), 64 * 1024).use { fis ->
+                        val buf = ByteArray(32 * 1024)
+                        var n: Int
+                        while (fis.read(buf).also { n = it } != -1) {
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                out.flush()
+                return
+            }
+        }
+
+        // Fallback to packaged APK assets/web/<relPath> when filesDir/web has not
+        // finished extracting yet (mirrors readWebIndexHtml() fallback).
+        val apkBytes = readApkWebAssetBytes(relPath)
+        if (apkBytes == null) {
+            writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found")
+            return
+        }
         val header = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: $contentType\r\n" +
             "Cache-Control: $cacheHeader\r\n" +
-            "Content-Length: $len\r\n" +
+            "Content-Length: ${apkBytes.size}\r\n" +
             "Connection: close\r\n\r\n"
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
         if (!headOnly) {
-            BufferedInputStream(FileInputStream(target), 64 * 1024).use { fis ->
-                val buf = ByteArray(32 * 1024)
-                var n: Int
-                while (fis.read(buf).also { n = it } != -1) {
-                    out.write(buf, 0, n)
-                }
-            }
+            out.write(apkBytes)
         }
         out.flush()
+    }
+
+    private fun readApkWebAssetBytes(relPath: String): ByteArray? {
+        val ctx = appContext ?: return null
+        return try {
+            ctx.assets.open("web/$relPath").use { input ->
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(32 * 1024)
+                var n: Int
+                while (input.read(buf).also { n = it } != -1) {
+                    baos.write(buf, 0, n)
+                }
+                baos.toByteArray()
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun resolveWebDir(): File? {
@@ -926,6 +954,48 @@ class RemoteRelayServer {
                 return false
             }
             return o == "http://127.0.0.1:$port" || o == "http://localhost:$port"
+        }
+
+        private val LOCAL_ASSET_TAG_PATTERN: Pattern = Pattern.compile(
+            "(<(?:script|link)\\b[^>]*?\\b(?:src|href)\\s*=\\s*)([\"'])(\\./[^\"']+)\\2",
+            Pattern.CASE_INSENSITIVE,
+        )
+
+        @JvmStatic
+        internal fun isSafeRelativeAssetPath(relPath: String?): Boolean {
+            if (relPath.isNullOrEmpty()) return false
+            if (relPath.startsWith("/") || relPath.endsWith("/")) return false
+            if (relPath.contains("..") || relPath.contains('\\')) return false
+            for (i in relPath.indices) {
+                val c = relPath[i].code
+                if (c < 0x20 || c == 0x7F) return false
+            }
+            return true
+        }
+
+        @JvmStatic
+        internal fun appendVersionToLocalAssetTags(html: String, versionToken: String): String {
+            if (html.isEmpty() || versionToken.isEmpty()) return html
+            val matcher = LOCAL_ASSET_TAG_PATTERN.matcher(html)
+            val sb = StringBuffer(html.length + 128)
+            while (matcher.find()) {
+                val prefix = matcher.group(1) ?: ""
+                val quote = matcher.group(2) ?: "\""
+                val url = matcher.group(3) ?: ""
+                val hashIdx = url.indexOf('#')
+                val base = if (hashIdx >= 0) url.substring(0, hashIdx) else url
+                val frag = if (hashIdx >= 0) url.substring(hashIdx) else ""
+                val alreadyVersioned = base.contains("?v=") || base.contains("&v=")
+                val nextUrl = if (alreadyVersioned) {
+                    url
+                } else {
+                    val sep = if (base.contains('?')) "&" else "?"
+                    "$base${sep}v=$versionToken$frag"
+                }
+                matcher.appendReplacement(sb, Matcher.quoteReplacement("$prefix$quote$nextUrl$quote"))
+            }
+            matcher.appendTail(sb)
+            return sb.toString()
         }
 
         @JvmStatic

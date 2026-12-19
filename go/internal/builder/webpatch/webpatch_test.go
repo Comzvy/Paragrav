@@ -322,7 +322,31 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 		t.Fatalf("patched web/main.js missing hook-safe embedded Catalogue & Remote Settings screens")
 	}
 	// Verify full pipeline idempotency on real v2.42.0 web/main.js
+	if !strings.Contains(patched, "__agRemoteControlBootPatch") ||
+		!strings.Contains(patched, `/*__agRemoteControlBootPatch*/onboarding:{feature:{enabled:!1,screens:[]}},machineSwitcher:`) ||
+		!strings.Contains(patched, `(b||!this.initialized)&&(this.rootProvider.setState(d),this.initialized=!0,`) ||
+		!strings.Contains(patched, `onError:_agErr=>{if(!this.initialized&&(Xj()||_agErr?.code===12||_agErr?.code===5)){this.initialized=!0;`) {
+		t.Fatalf("patched web/main.js missing Remote Control blank-screen boot & empty JetboxSubscribeToState hydration patch")
+	}
 	if _, modified2, err2 := PatchMainContent(patched); err2 != nil || modified2 {
 		t.Fatalf("PatchMainContent must be idempotent on real web/main.js (modified2=%v, err=%v)", modified2, err2)
+	}
+}
+
+func TestPatchRemoteControlBootUnit(t *testing.T) {
+	src := `onboarding:{feature:{enabled:!0,screens:[2,9,7]}},machineSwitcher:{feature:a.instanceSelectorComponent??null};` +
+		`this.serverUserConfigReceived=!0;d.userConfig=a;b=!0}b&&(this.rootProvider.setState(d),this.initialized=!0,this.JSC$26830__onDidChange.fire());` +
+		`k&&!this.disposed&&Nef(this,k).catch(l=>{console.warn("[Settings] Failed to flush pre-hydration custom models:",l)})},onDisconnect:()=>{this.connectionHealthProvider.setState(!1)}})`
+	patched, mod := PatchRemoteControlBoot(src)
+	if !mod {
+		t.Fatal("expected PatchRemoteControlBoot to modify snippet")
+	}
+	if !strings.Contains(patched, `onboarding:{feature:{enabled:!1,screens:[]}}`) ||
+		!strings.Contains(patched, `(b||!this.initialized)&&(this.rootProvider.setState(d),this.initialized=!0,this.JSC$26830__onDidChange.fire())`) ||
+		!strings.Contains(patched, `onError:_agErr=>{if(!this.initialized&&(Xj()||_agErr?.code===12||_agErr?.code===5)){this.initialized=!0;this.JSC$26830__onDidChange.fire()}}`) {
+		t.Fatalf("unexpected PatchRemoteControlBoot output: %s", patched)
+	}
+	if _, mod2 := PatchRemoteControlBoot(patched); mod2 {
+		t.Fatal("PatchRemoteControlBoot must be idempotent")
 	}
 }

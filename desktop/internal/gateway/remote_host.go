@@ -1160,6 +1160,12 @@ func rewriteBootHTMLForLAN(html, targetHost string, targetPort int, incomingHost
 	out := rewriteLoopbackOriginString(html, targetHost, incomingHost)
 	if targetPort > 0 && incomingPort > 0 && targetPort != incomingPort {
 		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":%d`, targetPort), fmt.Sprintf(`"enginePort":%d`, incomingPort))
+		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":"%d"`, targetPort), fmt.Sprintf(`"enginePort":"%d"`, incomingPort))
+	}
+	const desktopPlatformInit = `window.__AG_DESKTOP_PLATFORM__="windows";`
+	const lanRemotePlatformInit = `window.__AG_LAN_REMOTE_CLIENT__=true;if(!(navigator.maxTouchPoints>0&&/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||""))){window.__AG_DESKTOP_PLATFORM__="windows";}`
+	if strings.Contains(out, desktopPlatformInit) && !strings.Contains(out, `__AG_LAN_REMOTE_CLIENT__`) {
+		out = strings.Replace(out, desktopPlatformInit, lanRemotePlatformInit, 1)
 	}
 	return out
 }

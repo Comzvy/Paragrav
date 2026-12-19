@@ -11,6 +11,8 @@ var currentWorkspaceState = getWorkspaceState();
 var currentRemoteByokState = null;
 var remoteBootResolved = false;
 var remoteBootTimer = null;
+var remoteRootMountObserver = null;
+var remoteRootMountPoll = null;
 
 function ensureCurrentRemoteByokState() {
   if (!currentRemoteByokState && isRemoteWorkspace() && typeof isRemoteByokSupported === 'function' && isRemoteByokSupported()) {
@@ -151,8 +153,62 @@ function updateRemoteNavIndicators() {
   }
 }
 
+function stopRemoteRootMountWatch() {
+  if (remoteRootMountObserver) {
+    try { remoteRootMountObserver.disconnect(); } catch (_) {}
+    remoteRootMountObserver = null;
+  }
+  if (remoteRootMountPoll) {
+    clearInterval(remoteRootMountPoll);
+    remoteRootMountPoll = null;
+  }
+}
+
+function hasRemoteUiMounted() {
+  if (document.querySelector('[data-testid="conversation-list-sidebar"]')) {
+    return true;
+  }
+  var root = document.getElementById('root');
+  return Boolean(root && root.childElementCount > 0);
+}
+
+function watchRemoteRootUntilMounted() {
+  if (remoteBootResolved) return;
+  if (hasRemoteUiMounted()) {
+    hideRemoteStatusOverlay();
+    return;
+  }
+  if (!remoteRootMountObserver && typeof MutationObserver === 'function') {
+    var targetNode = document.getElementById('root') || document.body;
+    if (targetNode) {
+      try {
+        remoteRootMountObserver = new MutationObserver(function () {
+          if (hasRemoteUiMounted()) {
+            hideRemoteStatusOverlay();
+          }
+        });
+        remoteRootMountObserver.observe(targetNode, { childList: true, subtree: true });
+      } catch (_) {
+        remoteRootMountObserver = null;
+      }
+    }
+  }
+  if (!remoteRootMountPoll) {
+    remoteRootMountPoll = setInterval(function () {
+      if (remoteBootResolved) {
+        stopRemoteRootMountWatch();
+        return;
+      }
+      if (hasRemoteUiMounted()) {
+        hideRemoteStatusOverlay();
+      }
+    }, 200);
+  }
+}
+
 function hideRemoteStatusOverlay() {
   remoteBootResolved = true;
+  stopRemoteRootMountWatch();
   if (remoteBootTimer) {
     clearTimeout(remoteBootTimer);
     remoteBootTimer = null;
@@ -235,6 +291,7 @@ function renderRemoteStatusOverlay(mode, detailText) {
     retryBtn.addEventListener('click', function () {
       remoteBootResolved = false;
       renderRemoteStatusOverlay('loading', '');
+      watchRemoteRootUntilMounted();
       window.location.reload();
     });
 
@@ -257,23 +314,29 @@ function renderRemoteStatusOverlay(mode, detailText) {
 function initRemoteBootOverlay() {
   if (!isRemoteWorkspace()) return;
   if (remoteBootResolved) return;
-  if (document.querySelector('[data-testid="conversation-list-sidebar"]')) {
+  if (hasRemoteUiMounted()) {
     hideRemoteStatusOverlay();
     return;
   }
   renderRemoteStatusOverlay('loading', '');
+  watchRemoteRootUntilMounted();
   if (!remoteBootTimer) {
     remoteBootTimer = setTimeout(function () {
-      if (!remoteBootResolved && !document.querySelector('[data-testid="conversation-list-sidebar"]')) {
+      remoteBootTimer = null;
+      if (!remoteBootResolved && !hasRemoteUiMounted()) {
         renderRemoteStatusOverlay('error',
           'Desktop did not respond (it may be offline or disconnected).');
       }
-    }, 12000);
+    }, 15000);
   }
 }
 
 window.__agRemoteOnTransportReady = function () {
-  hideRemoteStatusOverlay();
+  if (hasRemoteUiMounted()) {
+    hideRemoteStatusOverlay();
+  } else {
+    watchRemoteRootUntilMounted();
+  }
   if (isRemoteWorkspace() && typeof isRemoteByokSupported === 'function' && isRemoteByokSupported()) {
     currentRemoteByokState = getRemoteByokState();
     updateRemoteNavIndicators();

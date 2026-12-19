@@ -50,6 +50,7 @@ class RemoteProtocolTest {
             testErrorCodeMapping()
             testLoopbackWebSocketHandshakeAndEcho()
             testRemoteRelayServerBootAuthAndHostOrigin()
+            testRemoteRelayServerFullWebIndexAssetsAndStreamUpstreamError()
             if (!pureJvmOnly) {
                 testRelayFallbackOn401AndExpiryParsing()
                 testStreamTimeoutKeepAliveAndCommittedResponseGuard()
@@ -999,6 +1000,172 @@ class RemoteProtocolTest {
                 assertEq("pre-commit failover delivers fallback chunk", 1, chunks2.size)
                 assertEq("pre-commit failover payload", "from-fallback", chunks2[0])
                 assertEq("pre-commit failover completes cleanly", 1, done2.get())
+            }
+        }
+
+        @Throws(Exception::class)
+        private fun testRemoteRelayServerFullWebIndexAssetsAndStreamUpstreamError() {
+            // 1. Path safety & local asset tag versioning helpers
+            assertTrue("valid nested asset path", RemoteRelayServer.isSafeRelativeAssetPath("generated/patches/ambient_theme.js"))
+            assertTrue("rejects parent traversal", !RemoteRelayServer.isSafeRelativeAssetPath("../secret.txt"))
+            assertTrue("rejects backslash traversal", !RemoteRelayServer.isSafeRelativeAssetPath("generated\\main.js"))
+            assertTrue("rejects leading slash", !RemoteRelayServer.isSafeRelativeAssetPath("/generated/main.js"))
+            assertTrue("rejects NUL byte", !RemoteRelayServer.isSafeRelativeAssetPath("generated/main.js\u0000.png"))
+
+            val sampleHtml = "<head><link rel=\"stylesheet\" href=\"./compiled_tailwind.css\">" +
+                "<script src=\"./generated/patches/ambient_theme.js\"></script>" +
+                "<script src=\"./generated/patches/app_updates.js\"></script></head>"
+            val versioned = RemoteRelayServer.appendVersionToLocalAssetTags(sampleHtml, "ab12cd34")
+            assertTrue("versions css link", versioned.contains("./compiled_tailwind.css?v=ab12cd34"))
+            assertTrue("versions ambient_theme.js", versioned.contains("./generated/patches/ambient_theme.js?v=ab12cd34"))
+            assertTrue("versions app_updates.js", versioned.contains("./generated/patches/app_updates.js?v=ab12cd34"))
+
+            // 2. Serve real repo web/index.html (if generated/ exists) or a full synthetic mirror of web/index.html
+            //    and prove EVERY <script src="..."> and <link href="..."> resolves 200 OK with query params stripped.
+            val candidateDirs = arrayOf(File("web"), File("../web"))
+            var realWebDir: File? = null
+            for (cand in candidateDirs) {
+                if (File(cand, "index.html").isFile && File(cand, "generated/patches/remote_desktop.js").isFile) {
+                    realWebDir = cand
+                    break
+                }
+            }
+
+            var tempWebDir: File? = null
+            val activeWebDir = if (realWebDir != null) {
+                realWebDir
+            } else {
+                tempWebDir = createTempDir("agy-relay-full-web-")
+                val realIdx = candidateDirs.map { File(it, "index.html") }.firstOrNull { it.isFile }
+                val idxBytes = realIdx?.readBytes()
+                    ?: (
+                        "<!doctype html><html><head>" +
+                            "<link rel=\"stylesheet\" href=\"./compiled_tailwind.css\" />" +
+                            "<link rel=\"stylesheet\" href=\"./jetbox.css\" />" +
+                            "<script src=\"./generated/bridge.core.js\"></script>" +
+                            "<script src=\"./generated/boot/theme-bootstrap.js\"></script>" +
+                            "</head><body><div id=\"root\"></div>" +
+                            "<script src=\"./prism_bundle.js\"></script>" +
+                            "<script type=\"module\" src=\"./generated/main.js\"></script>" +
+                            "<script src=\"./generated/patches/gemini_ui.js\"></script>" +
+                            "<script src=\"./generated/patches/ambient_theme.js\"></script>" +
+                            "<script src=\"./generated/patches/web_optimizations.js\"></script>" +
+                            "<script src=\"./generated/patches/ai_models_menu.js\"></script>" +
+                            "<script src=\"./generated/patches/app_updates.js\"></script>" +
+                            "<script src=\"./generated/patches/agent_notifications.js\"></script>" +
+                            "<script src=\"./generated/patches/remote_desktop.js\"></script>" +
+                            "</body></html>"
+                        ).toByteArray(StandardCharsets.UTF_8)
+                Files.write(File(tempWebDir, "index.html").toPath(), idxBytes)
+                val tagRe = java.util.regex.Pattern.compile("(?:src|href)\\s*=\\s*[\"']\\./([^\"'?]+)[\"']")
+                val m = tagRe.matcher(String(idxBytes, StandardCharsets.UTF_8))
+                while (m.find()) {
+                    val rel = m.group(1) ?: continue
+                    val f = File(tempWebDir, rel)
+                    f.parentFile?.mkdirs()
+                    Files.write(f.toPath(), "/* stub $rel */".toByteArray(StandardCharsets.UTF_8))
+                }
+                tempWebDir
+            }
+
+            val server = RemoteRelayServer(activeWebDir, null, 0)
+            server.setActiveTarget("pc-e2e-1", "DesktopE2E", "sess-e2e-1", "bridge-secret-e2e", null)
+            try {
+                val port = server.start()
+                val bootToken = server.getBootToken()
+                val htmlResp = sendRawHttp(
+                    port,
+                    "GET /?boot=$bootToken HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n",
+                )
+                assertTrue("boot GET / returns 200 OK", htmlResp.startsWith("HTTP/1.1 200 OK"))
+                val cookieVal = server.getSessionCookieToken()
+
+                val assetMatcher = java.util.regex.Pattern.compile(
+                    "<(?:script|link)\\b[^>]*?\\b(?:src|href)\\s*=\\s*[\"'](\\./[^\"']+)[\"']",
+                    java.util.regex.Pattern.CASE_INSENSITIVE,
+                ).matcher(htmlResp)
+
+                var checkedAssets = 0
+                while (assetMatcher.find()) {
+                    val rawRef = assetMatcher.group(1) ?: continue
+                    assertTrue("asset tag carries ?v= version param ($rawRef)", rawRef.contains("?v="))
+                    val reqPath = "/" + rawRef.removePrefix("./")
+                    // Use HEAD for multi-MB main.js and GET for all other bundles to verify both paths cleanly.
+                    val method = if (reqPath.startsWith("/generated/main.js")) "HEAD" else "GET"
+                    val assetResp = sendRawHttp(
+                        port,
+                        "$method $reqPath HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: agy_remote_session=$cookieVal\r\nConnection: close\r\n\r\n",
+                    )
+                    assertTrue("$method $reqPath resolves 200 OK", assetResp.startsWith("HTTP/1.1 200 OK"))
+                    assertTrue("$method $reqPath has non-zero Content-Length", !assetResp.contains("Content-Length: 0\r\n"))
+                    checkedAssets++
+                }
+                assertTrue("verified all >= 12 Remote HTML script/link tags (got $checkedAssets)", checkedAssets >= 12)
+            } finally {
+                server.stop()
+                deleteRecursive(tempWebDir)
+            }
+
+            // 3. RemoteRelayClient.streamProxyCommand reports upstream x-http-status error via onError (NOT onChunk + onDone)
+            ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { errSs ->
+                val tErr = Thread {
+                    try {
+                        errSs.accept().use { s ->
+                            s.soTimeout = 3000
+                            s.getInputStream().read(ByteArray(2048))
+                            val errPayload = "{\"code\":\"unimplemented\",\"message\":\"JetboxSubscribeToState not implemented\"}"
+                                .toByteArray(StandardCharsets.UTF_8)
+                            val event = "data: {\"payload\":\"" +
+                                RelayCodec.base64Encode(errPayload) +
+                                "\",\"headers\":{\"x-http-status\":\"501\",\"content-type\":\"application/json\"}}\n\n"
+                            val wire = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                                "Content-Length: ${event.length}\r\nConnection: close\r\n\r\n$event"
+                            s.getOutputStream().write(wire.toByteArray(StandardCharsets.UTF_8))
+                            s.getOutputStream().flush()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                tErr.start()
+
+                val client = RemoteRelayClient(
+                    object : RemoteRelayClient.TokenSource {
+                        override fun getAccessToken(forceRefresh: Boolean): String = "tok-err-stream"
+                        override fun getSelfInstanceId(): String = ""
+                        override fun invalidate() {}
+                    },
+                    arrayOf("http://127.0.0.1:${errSs.localPort}"),
+                    "paragrav-test/1.0",
+                )
+                val chunkCalls = AtomicInteger(0)
+                val doneCalls = AtomicInteger(0)
+                val gotStatus = AtomicInteger(0)
+                val gotCanonical = AtomicInteger(0)
+
+                client.streamProxyCommand(
+                    "pc-1",
+                    "/exa.language_server_pb.LanguageServerService/JetboxSubscribeToState",
+                    null,
+                    ByteArray(5),
+                    object : RemoteRelayClient.StreamListener {
+                        override fun onChunk(payload: ByteArray, headers: Map<String, String>) {
+                            chunkCalls.incrementAndGet()
+                        }
+                        override fun onDone() {
+                            doneCalls.incrementAndGet()
+                        }
+                        override fun onError(status: Int, canonicalCode: Int, errorText: String?) {
+                            gotStatus.set(status)
+                            gotCanonical.set(canonicalCode)
+                        }
+                    },
+                    RemoteRelayClient.CancelHandle(),
+                )
+                tErr.join(2000)
+                assertEq("upstream error stream never emits bogus chunk", 0, chunkCalls.get())
+                assertEq("upstream error stream never emits onDone", 0, doneCalls.get())
+                assertEq("upstream error stream reports HTTP 501", 501, gotStatus.get())
+                assertEq("upstream error stream maps canonical UNIMPLEMENTED (12)", 12, gotCanonical.get())
             }
         }
     }

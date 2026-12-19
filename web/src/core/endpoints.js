@@ -40,14 +40,34 @@ function isLoopbackHttpUrl(raw) {
   }
 }
 
-function sanitizeEndpointEntry(key, value) {
+function isTrustedCoreHttpUrl(raw, allowSamePageOrigin) {
+  if (isLoopbackHttpUrl(raw)) return true;
+  if (!allowSamePageOrigin || !raw) return false;
+  var s = String(raw).trim();
+  if (!s || /[\u0000-\u001f\u007f]/.test(s)) return false;
+  try {
+    if (!global.location || (global.location.protocol !== 'http:' && global.location.protocol !== 'https:')) {
+      return false;
+    }
+    var pageOrigin = String(global.location.origin || '');
+    if (!pageOrigin || pageOrigin === 'null') return false;
+    var u = new URL(s);
+    if (u.username || u.password) return false;
+    if (u.port && !parseValidPort(u.port)) return false;
+    return u.origin === pageOrigin;
+  } catch (e) {
+    return false;
+  }
+}
+
+function sanitizeEndpointEntry(key, value, allowSamePageOrigin) {
   if (!key || isForbiddenEndpointKey(key)) return null;
   if (value === undefined || value === null) return null;
   if (key === 'enginePort' || key === 'port') {
     return parseValidPort(value);
   }
   var s = String(value).trim();
-  return isLoopbackHttpUrl(s) ? s : null;
+  return isTrustedCoreHttpUrl(s, Boolean(allowSamePageOrigin)) ? s : null;
 }
 
 function parseEndpointSpec(raw) {
@@ -92,7 +112,7 @@ try {
   var initialEndpoints = parseEndpointSpec(global.__AG_ENDPOINTS__);
   for (var ik in initialEndpoints) {
     if (Object.prototype.hasOwnProperty.call(initialEndpoints, ik)) {
-      var validInit = sanitizeEndpointEntry(ik, initialEndpoints[ik]);
+      var validInit = sanitizeEndpointEntry(ik, initialEndpoints[ik], true);
       if (validInit !== null) ENDPOINTS[ik] = validInit;
     }
   }
@@ -134,25 +154,42 @@ function endpoint(name) {
 }
 
 function setEndpoint(name, value) {
-  var valid = sanitizeEndpointEntry(name, value);
+  var valid = sanitizeEndpointEntry(name, value, true);
   if (valid === null) return null;
   ENDPOINTS[name] = valid;
   global.__AG_ENDPOINTS__ = ENDPOINTS;
   return ENDPOINTS[name];
 }
 
+function sameOriginForConfiguredPort(portStr) {
+  if (!portStr || !global.location) return '';
+  try {
+    var proto = global.location.protocol;
+    if (proto !== 'http:' && proto !== 'https:') return '';
+    var pageOrigin = String(global.location.origin || '');
+    if (!pageOrigin || pageOrigin === 'null') return '';
+    var locPort = global.location.port
+      ? parseValidPort(global.location.port)
+      : (proto === 'https:' ? '443' : '80');
+    if (locPort === portStr && !isLoopbackHost(global.location.hostname)) {
+      return pageOrigin.replace(/\/$/, '');
+    }
+  } catch (e) {}
+  return '';
+}
+
 // The base origin of the core server. Prefer full injected URLs over a bare
-// port, which maps to loopback http (v2.42.0+ serves ConnectRPC + WS on --http_server_port).
+// port, which maps to loopback http (or same-origin HTTP(S) on paired LAN Remote Host).
 function baseOrigin() {
-  if (CONFIG.engineBaseUrl && isLoopbackHttpUrl(CONFIG.engineBaseUrl)) return String(CONFIG.engineBaseUrl).replace(/\/$/, '');
-  if (ENDPOINTS.core && isLoopbackHttpUrl(ENDPOINTS.core)) return String(ENDPOINTS.core).replace(/\/$/, '');
-  if (ENDPOINTS.core_http && isLoopbackHttpUrl(ENDPOINTS.core_http)) return String(ENDPOINTS.core_http).replace(/\/$/, '');
-  if (CONFIG.apiPrefix && isLoopbackHttpUrl(CONFIG.apiPrefix)) return String(CONFIG.apiPrefix).replace(/\/$/, '');
-  if (ENDPOINTS.core_https && isLoopbackHttpUrl(ENDPOINTS.core_https)) return String(ENDPOINTS.core_https).replace(/\/$/, '');
+  if (CONFIG.engineBaseUrl && isTrustedCoreHttpUrl(CONFIG.engineBaseUrl, true)) return String(CONFIG.engineBaseUrl).replace(/\/$/, '');
+  if (ENDPOINTS.core && isTrustedCoreHttpUrl(ENDPOINTS.core, true)) return String(ENDPOINTS.core).replace(/\/$/, '');
+  if (ENDPOINTS.core_http && isTrustedCoreHttpUrl(ENDPOINTS.core_http, true)) return String(ENDPOINTS.core_http).replace(/\/$/, '');
+  if (CONFIG.apiPrefix && isTrustedCoreHttpUrl(CONFIG.apiPrefix, true)) return String(CONFIG.apiPrefix).replace(/\/$/, '');
+  if (ENDPOINTS.core_https && isTrustedCoreHttpUrl(ENDPOINTS.core_https, true)) return String(ENDPOINTS.core_https).replace(/\/$/, '');
   var cfgPort = parseValidPort(CONFIG.enginePort);
-  if (cfgPort) return 'http://127.0.0.1:' + cfgPort;
+  if (cfgPort) return sameOriginForConfiguredPort(cfgPort) || ('http://127.0.0.1:' + cfgPort);
   var epPort = parseValidPort(ENDPOINTS.enginePort);
-  if (epPort) return 'http://127.0.0.1:' + epPort;
+  if (epPort) return sameOriginForConfiguredPort(epPort) || ('http://127.0.0.1:' + epPort);
   return '';
 }
 

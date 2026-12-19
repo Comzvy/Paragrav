@@ -809,8 +809,11 @@ func VerifyPatchedContent(content string) []string {
 		{"mobile_project_settings:switch", mpsAnchor != -1},
 		{"mobile_project_settings:switch_single", strings.Count(content, MobileProjectSettingsCases) == 1},
 		{"mobile_project_settings:xec", strings.Contains(content, "_agPid=")},
-		// Remote avatar spacer
+		// Remote avatar spacer & Remote Control boot/hydration guard
 		{"remote_avatar_spacer", strings.Contains(content, "__agRemoteAvatarSpacerPatch")},
+		{"remote_control_boot:onboarding_disabled", strings.Contains(content, "__agRemoteControlBootPatch") && strings.Contains(content, `/*__agRemoteControlBootPatch*/onboarding:{feature:{enabled:!1,screens:[]}},machineSwitcher:`)},
+		{"remote_control_boot:xef_empty_snapshot_init", strings.Contains(content, `(b||!this.initialized)&&(this.rootProvider.setState(d),this.initialized=!0,`)},
+		{"remote_control_boot:xef_error_init", strings.Contains(content, `onError:_agErr=>{if(!this.initialized&&(Xj()||_agErr?.code===12||_agErr?.code===5)){this.initialized=!0;`)},
 		// Google accounts quota hooks
 		{"google_accounts_hooks", strings.Contains(content, "__agGoogleAccountsPatch")},
 		{"google_accounts_hooks:quota_fetcher", strings.Contains(content, "window.__agGoogleAccounts?.setQuotaFetcher?.")},
@@ -967,6 +970,7 @@ func PatchMainContent(content string) (string, bool, error) {
 		PatchDefaultProjectDir,
 		PatchMobileProjectSettings,
 		PatchRemoteAvatarSpacer,
+		PatchRemoteControlBoot,
 		PatchGoogleAccountsHooks,
 		PatchDesktopPortraitUX,
 		PatchCustomizationsStoreBridge,

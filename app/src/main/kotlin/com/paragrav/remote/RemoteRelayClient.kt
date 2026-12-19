@@ -562,6 +562,18 @@ class RemoteRelayClient(
                             val payloadB64 = obj.optString("payload", "")
                             val chunk = RelayCodec.base64Decode(payloadB64)
                             val headers = jsonToHeaderMap(obj.optJSONObject("headers"))
+                            val upstreamErrStatus = RelayCodec.extractUpstreamErrorStatus(headers)
+                            if (upstreamErrStatus != null) {
+                                val code = upstreamErrStatus.toIntOrNull() ?: 500
+                                val err = parseConnectOrRawError(code, chunk)
+                                responseCommitted.set(true)
+                                try {
+                                    listener?.onError(code, err.canonicalCode, err.message)
+                                } finally {
+                                    handle.cancel()
+                                }
+                                return@ChunkHandler
+                            }
                             if (chunk.isNotEmpty() || headers.isNotEmpty()) {
                                 responseCommitted.set(true)
                                 listener?.onChunk(chunk, headers)

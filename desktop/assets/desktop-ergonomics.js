@@ -21,6 +21,8 @@
   }
 
   var rootEl = doc && doc.documentElement;
+  var isLanRemoteClient = Boolean(global.__AG_LAN_REMOTE_CLIENT__ === true);
+  var isLanMobileTouch = Boolean(isLanRemoteClient && !global.__AG_DESKTOP_PLATFORM__);
   function isNativeTitlebar() {
     return Boolean(global.__AG_NATIVE_TITLEBAR__ === true);
   }
@@ -37,9 +39,13 @@
   }
 
   if (rootEl) {
-    rootEl.setAttribute('data-agy-desktop-platform', 'windows');
-    rootEl.setAttribute('data-agy-desktop-mode', 'true');
-    rootEl.setAttribute('data-agy-native-titlebar', isNativeTitlebar() ? 'true' : 'false');
+    if (!isLanMobileTouch) {
+      rootEl.setAttribute('data-agy-desktop-platform', 'windows');
+      rootEl.setAttribute('data-agy-desktop-mode', 'true');
+      rootEl.setAttribute('data-agy-native-titlebar', isNativeTitlebar() ? 'true' : 'false');
+    } else {
+      rootEl.setAttribute('data-agy-lan-remote-mobile', 'true');
+    }
     try {
       var b0 = bridge();
       var hasVoice = !!(b0 && typeof b0.isVoiceRecognitionAvailable === 'function' && b0.isVoiceRecognitionAvailable());
@@ -76,15 +82,17 @@
       }
     };
   }
-  try {
-    Object.defineProperty(global, '__agAttachSwipeDismiss', {
-      configurable: true,
-      enumerable: true,
-      get: function () { return desktopSwipeNoop; },
-      set: function () { /* Intentionally blocked on Windows desktop */ }
-    });
-  } catch (_) {
-    global.__agAttachSwipeDismiss = desktopSwipeNoop;
+  if (!isLanMobileTouch) {
+    try {
+      Object.defineProperty(global, '__agAttachSwipeDismiss', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return desktopSwipeNoop; },
+        set: function () { /* Intentionally blocked on Windows desktop */ }
+      });
+    } catch (_) {
+      global.__agAttachSwipeDismiss = desktopSwipeNoop;
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -92,7 +100,7 @@
   // --------------------------------------------------------------------------
   var clearingKb = false;
   function clearKeyboardState() {
-    if (!rootEl || clearingKb) return;
+    if (!rootEl || clearingKb || isLanMobileTouch) return;
     clearingKb = true;
     try {
       if (rootEl.hasAttribute('data-agy-kb-open')) {
@@ -166,6 +174,7 @@
 
   var terminalToolbarDisabled = false;
   function disableMobileTerminalToolbar() {
+    if (isLanMobileTouch) return false;
     if (global.__agTerminalMobile && typeof global.__agTerminalMobile.setToolbarEnabled === 'function') {
       try {
         global.__agTerminalMobile.setToolbarEnabled(false);
@@ -744,7 +753,7 @@
   }
 
   function mountWindowControls() {
-    if (!doc || !doc.body || isNativeTitlebar()) return;
+    if (!doc || !doc.body || isNativeTitlebar() || isLanRemoteClient) return;
     if (doc.getElementById('agy-win-controls')) return;
 
     var bar = doc.createElement('div');

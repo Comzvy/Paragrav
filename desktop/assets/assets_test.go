@@ -231,6 +231,8 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		"data-agy-plugin-icon-fix",
 		`html[data-agy-ambient="true"][data-agy-desktop-platform="windows"]`,
 		`blur(var(--agy-amb-popover-blur, 12px))`,
+		`html.dark:not([data-agy-ambient="true"])[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay.surface-glass`,
+		`[data-popover-popup]:not(.agy-overlay):not(.surface-glass)`,
 	} {
 		if !strings.Contains(css, sel) {
 			t.Errorf("desktop-ergonomics.css missing %q", sel)

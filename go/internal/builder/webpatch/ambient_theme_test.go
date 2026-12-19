@@ -81,6 +81,9 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"transition: all",
 		"transition:all",
 		":has(",
+		`data-testid="pane-titlebar"`,
+		".agy-session-speaker-pill",
+		".agy-session-speaker-badge",
 	}
 	for _, bad := range forbidden {
 		// Note: "backdrop-filter: blur(" contains substring "filter: blur(" so check standalone filter: blur
@@ -137,6 +140,10 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		// Issue 2: closed portrait push-drawers & seasonal overlays
 		"--agy-amb-canvas-bg:",
 		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
+		".agy-gem-settings-shell:not(.agy-gem-settings-drawer-open):not(.agy-gem-settings-drawer-pushing):not(.agy-gem-settings-drawer-animating):not(.agy-gem-settings-drawer-closing) [data-testid=\"settings-menu-drawer\"]",
+		".agy-shell div.absolute.right-0.z-50 > div.bg-background",
+		"data-testid=\"window-controls-reserve\"",
+		"data-testid=\"pane-title-bar\"",
 		"holiday-snow-overlay",
 		"holiday-frost-overlay",
 		"holiday-frost-dismiss-button",
@@ -144,6 +151,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		// Issue 3: Swarm / Coordinator / Subagents / Agent Board Sidecar / Feeds
 		".agy-teammate-bubble",
 		".agy-agent-bubble",
+		".agy-session-speaker-avatar",
+		".agy-session-speaker-name",
 		"coordinator-worker-card",
 		"remote-swarm-board-pill",
 		"sidecars-view",
@@ -172,6 +181,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		// Issue 3: Settings, BYOK AI Models, Catalogue, Google Accounts, Remote Desktop, Updates, FastPick, Sheets
 		".settings-modal-container",
 		".agy-upd-card",
+		".agy-upd-pill",
+		".agy-upd-toggle-row",
 		".agy-ai-modal",
 		".agy-cat-modal",
 		".agy-cat-shell",
@@ -535,5 +546,306 @@ function run(env) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Node Ambient Glass runtime test failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestAmbientThemeLiveChromiumComputedStyles(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+	candidates := []string{
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+	}
+	var browserBin string
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			browserBin = p
+			break
+		}
+	}
+	if browserBin == "" {
+		if p, err := exec.LookPath("google-chrome"); err == nil {
+			browserBin = p
+		} else if p, err := exec.LookPath("chromium"); err == nil {
+			browserBin = p
+		}
+	}
+	if browserBin == "" {
+		t.Skip("no headless Chromium/Edge binary available on host")
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambBundle := filepath.Join(repoRoot, "web", "generated", "patches", "ambient_theme.js")
+	if _, err := os.Stat(ambBundle); err != nil {
+		t.Skipf("generated ambient_theme.js not built yet at %s", ambBundle)
+	}
+
+	script := `
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const ROOT = process.env.AGY_REPO_ROOT;
+const BROWSER = process.env.AGY_BROWSER_BIN;
+const WEB_DIR = path.join(ROOT, 'web');
+const DESKTOP_CSS = path.join(ROOT, 'desktop', 'assets', 'desktop-ergonomics.css');
+
+function getFreePort() {
+  return new Promise((res, rej) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => res(p));
+    });
+    s.on('error', rej);
+  });
+}
+
+function pageHtml(mode) {
+  const isDesktop = mode === 'desktop';
+  return '<!DOCTYPE html><html lang="en" class="dark"' +
+    (isDesktop ? ' data-agy-desktop-platform="windows" data-agy-desktop-mode="true"' : '') +
+    '><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>' +
+    '<script>' +
+    'window.__AG_HOST_THEME__="dark";window.__AG_SYSTEM_THEME__="dark";window.__AG_RESOLVED_THEME__="dark";' +
+    'window.__AG_AMBIENT_THEME__={enabled:true,color:"#264AD9",glass:"balanced",glow:"rich"};' +
+    (isDesktop
+      ? 'window.Android={getTheme:()=>"dark",getSystemTheme:()=>"dark",desktopSetPref:()=>true,onVisualThemeChanged:()=>{}};'
+      : 'window.Android={getTheme:()=>"dark",getSystemTheme:()=>"dark",performHapticFeedback:()=>{},onVisualThemeChanged:()=>{}};') +
+    '</script>' +
+    '<script src="/generated/boot/theme-bootstrap.js"></script>' +
+    '<link rel="stylesheet" href="/jetbox.css"/>' +
+    '<link rel="stylesheet" href="/compiled_tailwind.css"/>' +
+    (isDesktop ? '<link rel="stylesheet" href="/__desktop/desktop-ergonomics.css"/>' : '') +
+    '</head><body data-agy-theme="gemini" class="dark theme-dark"><div id="root">' +
+    '<div class="agy-shell">' +
+      '<div data-testid="sidebar-popover-backdrop" style="pointer-events:none;opacity:0"></div>' +
+      '<div role="dialog" aria-hidden="true" class="surface-opaque"><button data-testid="settings-button"></button></div>' +
+      '<div class="agy-sheet">' +
+        '<div data-testid="pane-title-bar"><button>Tab</button></div>' +
+        '<div class="absolute right-0 z-50 flex items-center shrink-0">' +
+          '<div id="aux-cluster-inner" class="relative flex items-center gap-1 bg-background"><button data-testid="toggle-aux-sidebar"></button></div>' +
+          '<div data-testid="window-controls-reserve" class="bg-background"></div>' +
+        '</div>' +
+        '<div class="agy-teammate-bubble" style="--session-speaker-accent:#60A5FA">' +
+          '<span class="agy-session-speaker-avatar">SM</span>' +
+          '<span class="agy-session-speaker-name">@surface-mapper</span>' +
+        '</div>' +
+        '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="settings-modal-container agy-gem-settings-shell">' +
+      '<div data-testid="settings-menu-drawer" class="agy-gem-settings-drawer"></div>' +
+      '<div class="agy-gem-settings-pane">' +
+        '<div class="agy-gem-settings-header"></div>' +
+        '<div data-testid="settings-sidebar"><div class="sticky top-0"><div class="agy-field"><input data-testid="settings-search-input"/></div></div></div>' +
+        '<div data-testid="settings-main-scroller"><div class="agy-upd-card"><span class="agy-upd-pill">Up to date</span></div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div id="picker-overlay" class="agy-overlay surface-glass" data-popover-popup=""><div data-testid="model-selector-panel"><div role="separator" id="picker-sep"></div></div></div>' +
+    '<div id="orch-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-row"></div></div>' +
+    '<div id="effort-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-effort"></div></div>' +
+    '<div id="quota-overlay" class="agy-overlay"><div data-testid="model-quota-panel"></div></div>' +
+    '<div id="leaf-popover" data-popover-popup="">Leaf Popover</div>' +
+    '</div>' +
+    '<script src="/generated/patches/gemini_ui.js"></script>' +
+    '<script src="/generated/patches/app_updates.js"></script>' +
+    '<script src="/generated/patches/ambient_theme.js"></script>' +
+    '</body></html>';
+}
+
+(async () => {
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/test') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(pageHtml(u.searchParams.get('mode') || 'android'));
+      return;
+    }
+    if (u.pathname === '/__desktop/desktop-ergonomics.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+      res.end(fs.readFileSync(DESKTOP_CSS));
+      return;
+    }
+    const full = path.resolve(WEB_DIR, u.pathname.replace(/^\/+/, ''));
+    if (!full.startsWith(path.resolve(WEB_DIR)) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      res.writeHead(404); res.end(); return;
+    }
+    const ct = full.endsWith('.css') ? 'text/css' : (full.endsWith('.js') ? 'application/javascript' : 'application/octet-stream');
+    res.writeHead(200, { 'Content-Type': ct });
+    res.end(fs.readFileSync(full));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const httpPort = srv.address().port;
+  const debugPort = await getFreePort();
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-amb-cdp-'));
+
+  const proc = spawn(BROWSER, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profileDir, 'about:blank'
+  ], { stdio: 'ignore' });
+
+  try {
+    let pageInfo = null;
+    for (let i = 0; i < 60; i++) {
+      try {
+        const list = await fetch('http://127.0.0.1:' + debugPort + '/json/list').then(r => r.json());
+        pageInfo = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (pageInfo) break;
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 150));
+    }
+    assert.ok(pageInfo, 'connected to headless Chromium CDP target');
+    const ws = new WebSocket(pageInfo.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }); });
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.id && pending.has(m.id)) {
+        const p = pending.get(m.id); pending.delete(m.id);
+        if (m.error) p.rej(new Error(m.error.message)); else p.res(m.result);
+      }
+    });
+    const send = (method, params = {}) => new Promise((res, rej) => {
+      const reqId = ++id; pending.set(reqId, { res, rej });
+      ws.send(JSON.stringify({ id: reqId, method, params }));
+    });
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+    const evalJs = async (expr) => {
+      const r = await send('Runtime.evaluate', { returnByValue: true, expression: expr });
+      if (r.exceptionDetails) {
+        throw new Error('Runtime.evaluate exception: ' + JSON.stringify(r.exceptionDetails));
+      }
+      return r.result && r.result.value;
+    };
+    const navigateAndWaitReady = async (url) => {
+      await send('Page.navigate', { url });
+      for (let i = 0; i < 80; i++) {
+        try {
+          const ready = await evalJs('Boolean(document.readyState === "complete" && window.__agAmbientTheme && document.getElementById("leaf-popover"))');
+          if (ready) return;
+        } catch (_) {}
+        await new Promise(r => setTimeout(r, 125));
+      }
+      throw new Error('Timed out waiting for page ready: ' + url);
+    };
+
+    // 1. Android 390x844 computed-style verification
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await navigateAndWaitReady('http://127.0.0.1:' + httpPort + '/test?mode=android');
+
+    const android = await evalJs('(() => {' +
+        'const cs = (s) => getComputedStyle(document.querySelector(s));' +
+        'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+        'return {' +
+          'fast: document.documentElement.getAttribute("data-agy-ambient-fast"),' +
+          'titleBarBg: cs("[data-testid=\\"pane-title-bar\\"]").backgroundColor,' +
+          'auxClusterBg: cs("#aux-cluster-inner").backgroundColor,' +
+          'winReserveBg: cs("[data-testid=\\"window-controls-reserve\\"]").backgroundColor,' +
+          'leftDrawerVis: cs("[data-testid=\\"sidebar-popover-backdrop\\"] + div[role=\\"dialog\\"]").visibility,' +
+          'settingsDrawerVis: cs("[data-testid=\\"settings-menu-drawer\\"]").visibility,' +
+          'settingsDrawerOp: cs("[data-testid=\\"settings-menu-drawer\\"]").opacity,' +
+          'speakerAvatarShadow: cs(".agy-session-speaker-avatar").boxShadow,' +
+          'updPillBg: cs(".agy-upd-pill").backgroundColor,' +
+          'composerBlur: bf(".surface-composer"),' +
+          'leafPopoverBlur: bf("#leaf-popover")' +
+        '};' +
+      '})()');
+
+    assert.strictEqual(android.fast, 'true', 'Android activates fast-glass');
+    assert.strictEqual(android.titleBarBg, 'rgba(4, 7, 18, 0.42)', 'pane-title-bar gets translucent glass header tint');
+    assert.strictEqual(android.auxClusterBg, 'rgba(0, 0, 0, 0)', 'top-right aux cluster wrapper is transparent (not opaque #03050C)');
+    assert.strictEqual(android.winReserveBg, 'rgba(0, 0, 0, 0)', 'window-controls-reserve is transparent');
+    assert.strictEqual(android.leftDrawerVis, 'hidden', 'closed portrait left drawer hidden');
+    assert.strictEqual(android.settingsDrawerVis, 'hidden', 'closed portrait settings drawer hidden');
+    assert.strictEqual(android.settingsDrawerOp, '0', 'closed portrait settings drawer opacity 0');
+    assert.ok(android.speakerAvatarShadow && android.speakerAvatarShadow !== 'none', 'Swarm speaker avatar styled');
+    assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'Obtainium updates pill tinted');
+    assert.strictEqual(android.composerBlur, 'none', 'zero composer blur on Android');
+    assert.strictEqual(android.leafPopoverBlur, 'none', 'zero popover blur on Android fast-glass');
+
+    // 2. Windows Desktop 1440x900 computed-style verification (with desktop-ergonomics.css loaded!)
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await navigateAndWaitReady('http://127.0.0.1:' + httpPort + '/test?mode=desktop');
+
+    const desktop = await evalJs('(() => {' +
+        'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
+        'const bf = (s, p) => { const c = cs(s, p); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+        'const compEl = document.querySelector(".surface-composer");' +
+        'compEl.style.setProperty("transition", "none", "important");' +
+        'const restingBorder = cs(".surface-composer").borderColor;' +
+        'document.getElementById("comp-in").focus();' +
+        'const focusedBorder = cs(".surface-composer").borderColor;' +
+        'const res = {' +
+          'fast: document.documentElement.getAttribute("data-agy-ambient-fast"),' +
+          'pickerBg: cs("#picker-overlay").backgroundColor,' +
+          'pickerSelfBlur: bf("#picker-overlay"),' +
+          'pickerBeforeBg: cs("#picker-overlay", "::before").backgroundColor,' +
+          'pickerBeforeBlur: bf("#picker-overlay", "::before"),' +
+          'orchBg: cs("#orch-overlay").backgroundColor,' +
+          'effortBg: cs("#effort-overlay").backgroundColor,' +
+          'quotaBg: cs("#quota-overlay").backgroundColor,' +
+          'panelBg: cs("[data-testid=\\"model-selector-panel\\"]").backgroundColor,' +
+          'quotaInnerBg: cs("[data-testid=\\"model-quota-panel\\"]").backgroundColor,' +
+          'sepBg: cs("#picker-sep").backgroundColor,' +
+          'leafPopoverBlur: bf("#leaf-popover"),' +
+          'settingsSidebarBg: cs("[data-testid=\\"settings-sidebar\\"]").backgroundColor,' +
+          'settingsStickyBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
+          'composerBg: cs(".surface-composer").backgroundColor,' +
+          'restingBorder,' +
+          'focusedBorder' +
+        '};' +
+        'window.__agAmbientTheme.setEnabled(false);' +
+        'res.disabledPickerBg = cs("#picker-overlay").backgroundColor;' +
+        'return res;' +
+      '})()');
+
+    assert.strictEqual(desktop.fast, null, 'Desktop does not set fast-glass');
+    assert.strictEqual(desktop.pickerBg, 'rgba(0, 0, 0, 0)', 'Desktop Model Picker .agy-overlay must be transparent (not opaque #1E2024)');
+    assert.strictEqual(desktop.pickerSelfBlur, 'none', 'Desktop .agy-overlay wrapper keeps backdrop-filter:none for flyout escaping');
+    assert.ok(desktop.pickerBeforeBg.startsWith('rgba('), 'Desktop .agy-overlay::before renders translucent ambient glass');
+    assert.ok(desktop.pickerBeforeBlur.includes('blur(12px)'), 'Desktop .agy-overlay::before applies modest 12px blur: ' + desktop.pickerBeforeBlur);
+    assert.strictEqual(desktop.orchBg, 'rgba(0, 0, 0, 0)', 'Desktop Orchestrator submenu .agy-overlay transparent');
+    assert.strictEqual(desktop.effortBg, 'rgba(0, 0, 0, 0)', 'Desktop Effort submenu .agy-overlay transparent');
+    assert.strictEqual(desktop.quotaBg, 'rgba(0, 0, 0, 0)', 'Desktop Quota .agy-overlay transparent');
+    assert.strictEqual(desktop.panelBg, 'rgba(0, 0, 0, 0)', 'model-selector-panel transparent');
+    assert.strictEqual(desktop.quotaInnerBg, 'rgba(0, 0, 0, 0)', 'model-quota-panel transparent');
+    assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.11)', 'Desktop separator uses translucent hairline, not #2E323A');
+    assert.ok(desktop.leafPopoverBlur.includes('blur(12px)'), 'Desktop standalone [data-popover-popup] gets 12px blur: ' + desktop.leafPopoverBlur);
+    assert.strictEqual(desktop.settingsSidebarBg, 'rgba(5, 8, 18, 0.46)', 'Desktop settings-sidebar is translucent glass, not opaque #080A11');
+    assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is transparent');
+    assert.ok(desktop.composerBg.startsWith('rgba('), 'Desktop composer is translucent glass');
+    assert.notStrictEqual(desktop.focusedBorder, desktop.restingBorder, 'Desktop composer focus-within updates border');
+    assert.notStrictEqual(desktop.focusedBorder, 'rgba(138, 180, 248, 0.4)', 'Desktop composer focus-within uses Ambient accent border, not Default Dark');
+    assert.strictEqual(desktop.disabledPickerBg, 'rgb(30, 32, 36)', 'Disabling Ambient Glass restores Default Dark #1E2024 on Desktop');
+
+    ws.close();
+  } finally {
+    proc.kill();
+    srv.close();
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch (_) {}
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+
+	cmd := exec.Command(nodeBin, "-e", script)
+	cmd.Env = append(os.Environ(), "AGY_REPO_ROOT="+repoRoot, "AGY_BROWSER_BIN="+browserBin)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Live Chromium Ambient Glass computed-style audit failed: %v\n%s", err, string(out))
 	}
 }

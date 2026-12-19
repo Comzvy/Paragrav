@@ -1105,8 +1105,10 @@ function installTouchGestures(global, doc) {
 
   function measureDrawerWidth(info, usePush) {
     if (usePush) {
+      var vw = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+      if (vw > 0) return Math.max(240, vw);
       var rectW = (info.shell && info.shell.getBoundingClientRect && info.shell.getBoundingClientRect().width) || 0;
-      return Math.max(240, rectW || global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360);
+      return Math.max(240, rectW || 360);
     }
     var dw = (info.drawer && info.drawer.getBoundingClientRect && info.drawer.getBoundingClientRect().width) || 0;
     if (info.kind === 'side-panel') {
@@ -1203,6 +1205,14 @@ function installTouchGestures(global, doc) {
 
     // 1d. Closed Settings sidebar (portrait <= 520px interior rightward swipe)
     if (left && left.kind === 'settings' && !left.isOpen) {
+      // Skip swipe detection & forced layout reads when tapping the Settings hamburger or close button directly.
+      if (target && (
+        (left.toggleBtn && (target === left.toggleBtn || (typeof left.toggleBtn.contains === 'function' && left.toggleBtn.contains(target)))) ||
+        (left.modalCloseBtn && (target === left.modalCloseBtn || (typeof left.modalCloseBtn.contains === 'function' && left.modalCloseBtn.contains(target)))) ||
+        safeClosest(asElement(target), '[data-testid="open-settings-menu-btn"], .agy-gem-settings-menu-btn, .agy-gem-settings-modal-close')
+      )) {
+        return;
+      }
       var useClosedSettingsPush = prepareDrawerPushInfo(left);
       if (!useClosedSettingsPush || !left.toggleBtn) return;
       var maxSettingsX = Math.max(EDGE_OPEN_ZONE_PX, Math.round(viewportW * PORTRAIT_OPEN_MAX_X_RATIO));
@@ -1514,11 +1524,6 @@ function installTouchGestures(global, doc) {
               drawerDrag.info.toggleBtn && typeof drawerDrag.info.toggleBtn.click === 'function') {
             drawerDrag.preMountedOnLock = true;
             try { drawerDrag.info.toggleBtn.click(); } catch (_) {}
-            try {
-              if (typeof global.__agInjectSettingsNavNow === 'function') {
-                global.__agInjectSettingsNavNow();
-              }
-            } catch (_) {}
             syncSettingsDrawerNodesDuringDrag(drawerDrag, drawerDrag.progress);
             var lockedDragRefS = drawerDrag;
             if (typeof global.requestAnimationFrame === 'function') {

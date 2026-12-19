@@ -83,6 +83,46 @@ class CoreServerServiceTest {
             "blocks launcher icon sync while MainActivity is live",
             CoreServerService.shouldSyncLauncherIconOnTaskRemoved(MainActivity::class.java),
         )
+
+        // Background OS day/night config change guard: allowed when backgrounded with
+        // MainActivity (or no activity) live, blocked when foregrounded or while the
+        // target-to-disable launcher trampoline itself is transiently active.
+        assertTrue(
+            "allows config-change icon sync when backgrounded and MainActivity is live",
+            CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = false,
+                liveLauncherClass = MainActivity::class.java,
+                targetDark = false,
+            ) && CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = false,
+                liveLauncherClass = MainActivity::class.java,
+                targetDark = true,
+            ),
+        )
+        assertTrue(
+            "allows config-change icon sync when backgrounded and no Activity is live",
+            CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = false,
+                liveLauncherClass = null,
+                targetDark = false,
+            ),
+        )
+        assertFalse(
+            "blocks config-change icon sync while MainActivity is foregrounded",
+            CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = true,
+                liveLauncherClass = MainActivity::class.java,
+                targetDark = false,
+            ),
+        )
+        assertFalse(
+            "blocks config-change icon sync if LauncherDarkActivity trampoline is transiently live",
+            CoreServerService.shouldSyncLauncherIconOnConfigChanged(
+                isForegroundActive = false,
+                liveLauncherClass = LauncherDarkActivity::class.java,
+                targetDark = false,
+            ),
+        )
     }
 
     @Test

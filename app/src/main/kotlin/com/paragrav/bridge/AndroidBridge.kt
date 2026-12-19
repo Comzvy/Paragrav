@@ -33,6 +33,8 @@ import com.paragrav.runtime.RuntimeManager
 import com.paragrav.shell.ShizukuBridge
 import com.paragrav.theme.AmbientThemeConfig
 import com.paragrav.theme.AmbientThemePrefs
+import com.paragrav.theme.LauncherIconSwitcher
+import com.paragrav.theme.ThemeController
 import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
@@ -1265,7 +1267,13 @@ class AndroidBridge {
     private fun applyAmbientTheme(next: AmbientThemeConfig) {
         val saved = AmbientThemePrefs.save(appContext, next)
         ambientTheme = saved
-        val act = currentActivity() ?: return
+        val act = currentActivity()
+        val launcherDark = ThemeController.resolveLauncherDark(act ?: appContext)
+        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+        }
+        if (act == null) return
         act.runOnUiThread {
             if (act.isFinishing || act.isDestroyed) return@runOnUiThread
             try {

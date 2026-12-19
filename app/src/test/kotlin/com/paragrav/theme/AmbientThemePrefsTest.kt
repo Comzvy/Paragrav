@@ -94,18 +94,22 @@ class AmbientThemePrefsTest {
         bridge.performHapticFeedback("wrong-token", "__pref:ambient_theme=1|#5B3CE6|crystal|vivid")
         assertFalse("bad token rejected", AmbientThemePrefs.load(null).enabled)
 
-        // Valid token enables & persists Ambient Glass config.
+        // Valid token enables & persists Ambient Glass config and schedules dark launcher icon.
+        LauncherIconSwitcher.resetForTest()
         bridge.performHapticFeedback(validToken, "__pref:ambient_theme=1|#5B3CE6|crystal|vivid")
         assertTrue("valid token enables ambient", AmbientThemePrefs.load(null).enabled)
+        assertEq("enabling ambient schedules dark launcher icon", true, LauncherIconSwitcher.getPendingDark())
         assertEq(
             "bridge JSON reflects updated config",
             "{\"enabled\":true,\"color\":\"#5B3CE6\",\"glass\":\"crystal\",\"glow\":\"vivid\"}",
             bridge.getAmbientThemeJson(),
         )
 
-        // Valid token disables Ambient Glass config cleanly.
+        // Valid token disables Ambient Glass config cleanly and reschedules non-ambient icon polarity.
         bridge.performHapticFeedback(validToken, "__pref:ambient_theme=0|#264AD9|balanced|rich")
         assertFalse("valid token disables ambient", AmbientThemePrefs.load(null).enabled)
+        assertEq("disabling ambient schedules light launcher icon on null/light context", false, LauncherIconSwitcher.getPendingDark())
+        LauncherIconSwitcher.resetForTest()
         AmbientThemePrefs.resetCacheForTests()
     }
 

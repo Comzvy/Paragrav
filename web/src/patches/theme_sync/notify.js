@@ -29,8 +29,37 @@ function applyDomTheme(theme) {
   }
 }
 
-function pushNativeTheme(theme) {
-  if (theme === state.last) return theme;
+function getNativeTheme() {
+  try {
+    if (window.Android && typeof window.Android.getTheme === 'function') {
+      var t = window.Android.getTheme();
+      if (t === 'dark' || t === 'light') return t;
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+function isSettlingSystemChange() {
+  if (!state.systemSettleUntil) return false;
+  var now = typeof Date.now === 'function' ? Date.now() : 0;
+  return now > 0 && now < state.systemSettleUntil;
+}
+
+function pushNativeTheme(theme, allowMismatchResync) {
+  // Do not push speculative fallback themes to native before the Web UI has
+  // painted an explicit DOM theme class (body.theme-light/theme-dark) or
+  // Ambient Glass attribute.
+  if (!hasExplicitDomTheme()) return theme;
+
+  var nativeDisagrees = false;
+  if (allowMismatchResync && !isAmbientActive() && !isSettlingSystemChange()) {
+    var nativeTheme = getNativeTheme();
+    if (nativeTheme && nativeTheme !== theme) {
+      nativeDisagrees = true;
+    }
+  }
+
+  if (theme === state.last && !nativeDisagrees) return theme;
   state.last = theme;
   state.notifications++;
   try {
@@ -47,8 +76,8 @@ function pushNativeTheme(theme) {
   return theme;
 }
 
-function notify() {
+function notify(allowMismatchResync) {
   var theme = resolveTheme();
   applyDomTheme(theme);
-  return pushNativeTheme(theme);
+  return pushNativeTheme(theme, Boolean(allowMismatchResync));
 }

@@ -4,14 +4,14 @@
 window.__agThemeSync = {
   __installed: true,
   getTheme: resolveTheme,
-  sync: notify,
+  sync: function () { return notify(true); },
   probe: function () {
     return {
       installed: state.installed,
       theme: resolveTheme(),
       last: state.last,
       notifications: state.notifications,
-      hostTheme: hostTheme,
+      hostTheme: getHostTheme(),
       hasAndroid: state.hasAndroid,
       observers: state.observer ? 1 : 0
     };

@@ -1,9 +1,13 @@
 package com.paragrav.theme
 
+import android.content.Intent
+import android.content.res.Configuration
 import com.paragrav.bridge.UiBridge
+import com.paragrav.core.AgentNotificationManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.launcher.LauncherDarkActivity
 import com.paragrav.ui.launcher.LauncherLightActivity
+import com.paragrav.ui.launcher.LauncherTrampolineActivity
 import com.paragrav.ui.splash.SplashController
 import org.junit.Test
 
@@ -314,6 +318,108 @@ class ThemeParityTest {
         LauncherIconSwitcher.resetForTest()
     }
 
+    private fun testLauncherTrampolineAndAuthoritativeResolution() {
+        // LauncherDarkActivity & LauncherLightActivity MUST be lightweight trampolines
+        // (not subclasses of MainActivity) so MainActivity stays the sole live task root
+        // and onStop()/background icon switches never force-finish the live app.
+        assertTrue(
+            "LauncherDarkActivity extends LauncherTrampolineActivity",
+            LauncherTrampolineActivity::class.java.isAssignableFrom(LauncherDarkActivity::class.java),
+        )
+        assertTrue(
+            "LauncherLightActivity extends LauncherTrampolineActivity",
+            LauncherTrampolineActivity::class.java.isAssignableFrom(LauncherLightActivity::class.java),
+        )
+        assertFalse(
+            "LauncherDarkActivity does not extend MainActivity",
+            MainActivity::class.java.isAssignableFrom(LauncherDarkActivity::class.java),
+        )
+        assertFalse(
+            "LauncherLightActivity does not extend MainActivity",
+            MainActivity::class.java.isAssignableFrom(LauncherLightActivity::class.java),
+        )
+
+        // Trampoline action forwarding: skip plain ACTION_MAIN, preserve notification & VIEW actions.
+        assertFalse("null action not forwarded", LauncherTrampolineActivity.shouldForwardAction(null))
+        assertFalse("blank action not forwarded", LauncherTrampolineActivity.shouldForwardAction("   "))
+        assertFalse("ACTION_MAIN not forwarded", LauncherTrampolineActivity.shouldForwardAction(Intent.ACTION_MAIN))
+        assertTrue(
+            "notification action forwarded to MainActivity",
+            LauncherTrampolineActivity.shouldForwardAction(AgentNotificationManager.ACTION_OPEN_AGENT_NOTIFICATION),
+        )
+        assertTrue(
+            "VIEW deep-link action forwarded to MainActivity",
+            LauncherTrampolineActivity.shouldForwardAction(Intent.ACTION_VIEW),
+        )
+
+        // Active trampoline tracking guard.
+        LauncherTrampolineActivity.setActiveTrampolineClassForTest(LauncherDarkActivity::class.java)
+        assertEq(
+            "active trampoline class tracked",
+            LauncherDarkActivity::class.java,
+            LauncherTrampolineActivity.getActiveTrampolineClass(),
+        )
+        assertFalse(
+            "cannot disable transiently launching LauncherDarkActivity",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetDark = false,
+                liveActivityClassName = LauncherTrampolineActivity.getActiveTrampolineClass()?.name,
+            ),
+        )
+        LauncherTrampolineActivity.setActiveTrampolineClassForTest(null)
+        assertEq("active trampoline cleared", null, LauncherTrampolineActivity.getActiveTrampolineClass())
+
+        // Authoritative launcher dark resolution (Ambient Glass + System/Dark/Light modes).
+        assertFalse(
+            "MODE_SYSTEM + light OS + ambient off -> light icon",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_SYSTEM, systemDark = false, ambientEnabled = false),
+        )
+        assertTrue(
+            "MODE_SYSTEM + dark OS + ambient off -> dark icon",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_SYSTEM, systemDark = true, ambientEnabled = false),
+        )
+        assertTrue(
+            "MODE_DARK + light OS + ambient off -> dark icon",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_DARK, systemDark = false, ambientEnabled = false),
+        )
+        assertFalse(
+            "MODE_LIGHT + dark OS + ambient off -> light icon",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_LIGHT, systemDark = true, ambientEnabled = false),
+        )
+        assertTrue(
+            "MODE_SYSTEM + light OS + ambient ON -> dark icon (Ambient Glass regression)",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_SYSTEM, systemDark = false, ambientEnabled = true),
+        )
+        assertTrue(
+            "MODE_LIGHT + light OS + ambient ON -> dark icon (Ambient Glass regression)",
+            ThemeController.resolveLauncherDark(ThemeColors.MODE_LIGHT, systemDark = false, ambientEnabled = true),
+        )
+
+        // Direct uiMode decoding for onConfigurationChanged(newConfig) without stale resources.
+        assertEq(
+            "UI_MODE_NIGHT_YES decodes true",
+            true,
+            ThemeResolver.nightFromUiMode(Configuration.UI_MODE_NIGHT_YES),
+        )
+        assertEq(
+            "UI_MODE_NIGHT_NO decodes false",
+            false,
+            ThemeResolver.nightFromUiMode(Configuration.UI_MODE_NIGHT_NO),
+        )
+        assertEq(
+            "UI_MODE_NIGHT_UNDEFINED decodes null",
+            null,
+            ThemeResolver.nightFromUiMode(Configuration.UI_MODE_NIGHT_UNDEFINED),
+        )
+
+        // Null-context authoritative resolution honors cached AmbientThemePrefs.
+        AmbientThemePrefs.resetCacheForTests()
+        assertFalse("resolveLauncherDark(null) defaults light when ambient off", ThemeController.resolveLauncherDark(null))
+        AmbientThemePrefs.save(null, AmbientThemeConfig(enabled = true))
+        assertTrue("resolveLauncherDark(null) resolves dark when ambient on", ThemeController.resolveLauncherDark(null))
+        AmbientThemePrefs.resetCacheForTests()
+    }
+
     @Test
     fun runSuite() {
         passed = 0
@@ -322,6 +428,7 @@ class ThemeParityTest {
         testStockThemeManagerSurfaceAndClassCount()
         testFirstOpenDefaultsAndLauncherSwitchGuard()
         testLauncherIconSwitcherLiveActivitySafety()
+        testLauncherTrampolineAndAuthoritativeResolution()
         println("ThemeParityTest: ALL $passed ASSERTIONS PASSED")
     }
 

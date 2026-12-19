@@ -1,6 +1,17 @@
 /**
  * patches/theme_sync/resolve.js - theme resolution (classList > storage > host).
  */
+function isAmbientActive() {
+  try {
+    return Boolean(
+      doc && doc.documentElement &&
+      doc.documentElement.getAttribute('data-agy-ambient') === 'true'
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
 function fromClassList() {
   try {
     var body = doc && doc.body;
@@ -12,16 +23,17 @@ function fromClassList() {
   return null;
 }
 
+function hasExplicitDomTheme() {
+  return isAmbientActive() || fromClassList() !== null;
+}
+
 function resolveTheme() {
-  try {
-    if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true') {
-      return 'dark';
-    }
-  } catch (e) { /* ignore */ }
+  if (isAmbientActive()) return 'dark';
   var cl = fromClassList();
   if (cl) return cl;
-  if (hostTheme === 'light') return 'light';
-  if (hostTheme === 'dark') return 'dark';
+  var ht = getHostTheme();
+  if (ht === 'light') return 'light';
+  if (ht === 'dark') return 'dark';
   if (typeof window !== 'undefined' && window.Android && typeof window.Android.getSystemTheme === 'function') {
     try {
       var st = window.Android.getSystemTheme();

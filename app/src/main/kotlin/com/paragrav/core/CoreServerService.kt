@@ -3,6 +3,7 @@ package com.paragrav.core
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -16,8 +17,9 @@ import com.paragrav.log.LogRingBuffer
 import com.paragrav.runtime.OverlaySync
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.theme.LauncherIconSwitcher
-import com.paragrav.theme.ThemeManager
+import com.paragrav.theme.ThemeController
 import com.paragrav.ui.MainActivity
+import com.paragrav.ui.launcher.LauncherTrampolineActivity
 import com.paragrav.util.ProcessUtils
 import com.paragrav.util.StreamDrain
 import java.io.File
@@ -388,7 +390,7 @@ class CoreServerService : Service() {
                 try {
                     if (!reopened && shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
                         val appCtx = applicationContext ?: this@CoreServerService
-                        LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeManager(appCtx).isDark())
+                        LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
                     }
                 } catch (_: Throwable) {
                 }
@@ -467,6 +469,27 @@ class CoreServerService : Service() {
         LocalLlmManager.onLowMemoryAsync()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (destroyed || stoppingByUser) return
+        val appCtx = applicationContext ?: this
+        try {
+            val desiredDark = ThemeController.resolveLauncherDark(appCtx, newConfig)
+            val liveClass = LauncherTrampolineActivity.getActiveTrampolineClass()
+                ?: MainActivity.getActiveLauncherClass()
+            if (shouldSyncLauncherIconOnConfigChanged(
+                    isForegroundActive = MainActivity.isForegroundActive(),
+                    liveLauncherClass = liveClass,
+                    targetDark = desiredDark,
+                ) && MainActivity.canSyncLauncherIconInBackground(appCtx)
+            ) {
+                LauncherIconSwitcher.applyPendingOrSync(appCtx, desiredDark)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "onConfigurationChanged launcher icon sync failed: ${t.message}")
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         if (destroyed || stoppingByUser) return
@@ -475,7 +498,7 @@ class CoreServerService : Service() {
             if (destroyed || stoppingByUser) return@postDelayed
             try {
                 if (shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
-                    LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeManager(appCtx).isDark())
+                    LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "onTaskRemoved launcher icon sync failed: ${t.message}")
@@ -504,6 +527,15 @@ class CoreServerService : Service() {
         @JvmStatic
         internal fun shouldSyncLauncherIconOnTaskRemoved(liveLauncherClass: Class<*>?): Boolean =
             liveLauncherClass == null
+
+        /** Pure-JVM guard: sync launcher icon on OS day/night config change only when backgrounded and safe. */
+        @JvmStatic
+        internal fun shouldSyncLauncherIconOnConfigChanged(
+            isForegroundActive: Boolean,
+            liveLauncherClass: Class<*>?,
+            targetDark: Boolean,
+        ): Boolean = !isForegroundActive &&
+            LauncherIconSwitcher.canSafelyApplySwitch(targetDark, liveLauncherClass?.name)
 
         @JvmField
         val ACTION_STOP_APP: String = "${BuildConfig.APPLICATION_ID}.action.STOP_APP"

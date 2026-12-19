@@ -16,6 +16,16 @@
     </style>
 
     <!--
+      MainActivity manifest theme: disables the OS preview window for the
+      intra-process trampoline handoff so a pinned dark/light theme never
+      flashes the opposite OS day/night color between Launcher*Activity's
+      native SplashThemeDark/SplashThemeLight and MainActivity's frame-0 paint.
+    -->
+    <style name="MainActivityTheme" parent="@style/AppTheme">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+
+    <!--
       OS starting-window themes bound to the launcher activity, so the tapped icon
       encodes the persisted in-app theme (ThemeManager.applyLauncherIcon). Solid
       windowBackground (no centered logo): the logo is the system splash icon on

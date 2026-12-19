@@ -40,8 +40,12 @@ import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.runtime.RuntimePaths
 import com.paragrav.shell.ShizukuBridge
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.LauncherIconSwitcher
+import com.paragrav.theme.ThemeColors
+import com.paragrav.theme.ThemeController
 import com.paragrav.theme.ThemeManager
+import com.paragrav.theme.ThemeResolver
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.lifecycle.AppLifecycle
 import com.paragrav.ui.lifecycle.BackNavigator
@@ -261,6 +265,18 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        try {
+            val splashThemeName = if (ThemeController.resolveLauncherDark(this)) {
+                "SplashThemeDark"
+            } else {
+                "SplashThemeLight"
+            }
+            val splashThemeId = resources?.getIdentifier(splashThemeName, "style", packageName) ?: 0
+            if (splashThemeId != 0) {
+                setTheme(splashThemeId)
+            }
+        } catch (_: Throwable) {
+        }
         super.onCreate(savedInstanceState)
         CoreServerService.cancelPendingProcessExit()
         activeActivity = this
@@ -299,7 +315,13 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         androidBridge = bridge
 
         val root = FrameLayout(this)
-        root.setBackgroundColor(tm.getBackgroundColor())
+        root.setBackgroundColor(
+            if (AmbientThemePrefs.load(this).enabled) {
+                AmbientThemePrefs.COLOR_OBSIDIAN
+            } else {
+                tm.getBackgroundColor()
+            },
+        )
         rootLayout = root
         setContentView(root)
         TouchMotionHelper.installWebViewEdgeToEdgeImeInsets(window, root, null)
@@ -1062,11 +1084,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 Log.w(TAG, "error destroying webView", e)
             }
         }
-        val shouldFlushLauncherIcon = isFinishing && !isChangingConfigurations && isStoragePermissionSettled()
+        val shouldFlushLauncherIcon = !isChangingConfigurations && isStoragePermissionSettled()
         val appCtx = applicationContext
         super.onDestroy()
         if (shouldFlushLauncherIcon) {
-            LauncherIconSwitcher.onAppBackgrounded(appCtx)
+            LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
         }
     }
 
@@ -1090,7 +1112,24 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        refreshTheme()
+        refreshTheme(newConfig)
+        if (!activityStarted) {
+            val desiredDark = ThemeController.resolveLauncherDark(this, newConfig)
+            if (shouldApplyLauncherIconSwitchOnStop(
+                    isChangingConfigurations = isChangingConfigurations,
+                    suppressLauncherSwitchOnStop = suppressLauncherSwitchOnStop,
+                    awaitingStoragePermissionResult = awaitingStoragePermissionResult,
+                    awaitingNotificationSettingsResult = awaitingNotificationSettingsResult,
+                    appLoaded = appLoaded,
+                    storagePermissionSettled = isStoragePermissionSettled(),
+                    isFinishing = isFinishing,
+                    liveActivityClassName = javaClass.name,
+                    pendingDark = desiredDark,
+                )
+            ) {
+                LauncherIconSwitcher.applyPendingOrSync(this, desiredDark)
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1147,6 +1186,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         notifyHostForegroundState(false)
         CoreServerService.releaseWakeLease(WakeLockHolder.LEASE_FOREGROUND)
         maybeSuspendIdleWebView()
+        val desiredDark = ThemeController.resolveLauncherDark(this)
+        LauncherIconSwitcher.scheduleSwitch(desiredDark)
         if (shouldApplyLauncherIconSwitchOnStop(
                 isChangingConfigurations = isChangingConfigurations,
                 suppressLauncherSwitchOnStop = suppressLauncherSwitchOnStop,
@@ -1156,10 +1197,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 storagePermissionSettled = isStoragePermissionSettled(),
                 isFinishing = isFinishing,
                 liveActivityClassName = javaClass.name,
-                pendingDark = LauncherIconSwitcher.getPendingDark(),
+                pendingDark = desiredDark,
             )
         ) {
-            LauncherIconSwitcher.onAppBackgrounded(this)
+            LauncherIconSwitcher.applyPendingOrSync(this, desiredDark)
         }
     }
 
@@ -1210,7 +1251,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             refreshTheme()
         } else {
             initialResumeCompleted = true
-            themeManager?.let { LauncherIconSwitcher.scheduleSwitch(it.isDark()) }
+            LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherDark(this))
         }
         handler.removeCallbacks(pollServer)
         if (!awaitingStoragePermissionResult) {
@@ -1245,20 +1286,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
     }
 
-    private fun isStoragePermissionSettled(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return try {
-                Environment.isExternalStorageManager()
-            } catch (_: Exception) {
-                true
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
-        }
-        return true
-    }
+    private fun isStoragePermissionSettled(): Boolean = isStoragePermissionSettled(this)
 
     /** Atomically repaints all native surfaces (bars, root, splash, WebViews) after an in-app theme switch. */
     internal fun applyNativeThemeColorsOnUiThread() {
@@ -1270,17 +1298,26 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         remoteSessionHost?.applyTheme(tm)
     }
 
-    private fun refreshTheme() {
+    private fun refreshTheme(config: Configuration? = null) {
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
         remoteSessionHost?.applyTheme(tm)
-        if (tm != null) {
-            LauncherIconSwitcher.scheduleSwitch(tm.isDark())
-        }
+        LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherDark(this, config))
         val wv = webViewHost?.getWebView()
         if (wv != null) {
-            val resolved = tm?.getTheme() ?: "light"
-            val system = tm?.getSystemTheme() ?: "light"
+            val mode = tm?.mode() ?: ThemeColors.MODE_SYSTEM
+            val resolvedDark = if (config != null) {
+                ThemeResolver.isDark(mode, config, this)
+            } else {
+                tm?.isDark() ?: false
+            }
+            val systemDark = if (config != null) {
+                ThemeResolver.isSystemDark(config, this)
+            } else {
+                ThemeResolver.isSystemDark(this)
+            }
+            val resolved = if (resolvedDark) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
+            val system = if (systemDark) ThemeColors.THEME_DARK else ThemeColors.THEME_LIGHT
             // __agOnSystemThemeChanged (boot/theme-bootstrap.js) fires a
             // prefers-color-scheme "change" so a Web UI in "system" mode
             // re-themes, then re-syncs the painted theme back to native.
@@ -2070,6 +2107,49 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         @JvmStatic
         fun suppressNextLauncherIconSwitch() {
             activeActivity?.suppressLauncherSwitchOnStop = true
+        }
+
+        private fun isStoragePermissionSettled(context: Context?): Boolean {
+            if (context == null) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return try {
+                    Environment.isExternalStorageManager()
+                } catch (_: Exception) {
+                    true
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                return try {
+                    context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                        PackageManager.PERMISSION_GRANTED
+                } catch (_: Exception) {
+                    true
+                }
+            }
+            return true
+        }
+
+        /**
+         * Returns `true` when background launcher icon sync (e.g. from OS day/night
+         * config change or background theme reconciliation) is allowed without
+         * interfering with active permission, picker, or startup flows.
+         */
+        @JvmStatic
+        internal fun canSyncLauncherIconInBackground(context: Context?): Boolean {
+            val act = activeActivity
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                if (act.activityStarted ||
+                    act.isChangingConfigurations ||
+                    act.suppressLauncherSwitchOnStop ||
+                    act.awaitingStoragePermissionResult ||
+                    act.awaitingNotificationSettingsResult ||
+                    !act.appLoaded
+                ) {
+                    return false
+                }
+                return act.isStoragePermissionSettled()
+            }
+            return isStoragePermissionSettled(context)
         }
 
         /**

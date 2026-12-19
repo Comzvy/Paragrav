@@ -87,17 +87,21 @@
 
         <!--
           Paragrav MainActivity is NOT the launcher: the LAUNCHER intent-filter
-          lives on two REAL launcher activities (dynamic icon). Only one is
-          enabled at a time; ThemeManager.applyLauncherIcon() toggles them to
-          match the persisted theme. LauncherDarkActivity is enabled by default
-          so a fresh install has exactly one launcher entry.
+          lives on two lightweight launcher trampoline activities (dynamic icon
+          + theme-matched OS starting window). Each trampoline immediately
+          forwards into MainActivity and finishes so MainActivity (never
+          disabled) remains the sole live ActivityRecord and Recents task root,
+          allowing LauncherIconSwitcher to swap icons cleanly without killing
+          or force-finishing the live task. Only one launcher activity is
+          enabled at a time; LauncherDarkActivity is enabled by default so a
+          fresh install has exactly one launcher entry.
           MainActivity accepts both the Paragrav deep-link scheme (paragrav://)
           and the configured OAuth callback scheme (@string/oauth_scheme).
         -->
         <activity
             android:name="com.paragrav.ui.MainActivity"
             android:exported="true"
-            android:theme="@style/SplashTheme"
+            android:theme="@style/MainActivityTheme"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:windowSoftInputMode="adjustResize">
@@ -114,13 +118,13 @@
             android:name="com.paragrav.ui.launcher.LauncherDarkActivity"
             android:enabled="true"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:theme="@style/SplashThemeDark"
             android:icon="@mipmap/ic_launcher_dark"
             android:roundIcon="@mipmap/ic_launcher_dark_round"
-            android:label="@string/app_name"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
-            android:windowSoftInputMode="adjustResize">
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -131,13 +135,13 @@
             android:name="com.paragrav.ui.launcher.LauncherLightActivity"
             android:enabled="false"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:theme="@style/SplashThemeLight"
             android:icon="@mipmap/ic_launcher_light"
             android:roundIcon="@mipmap/ic_launcher_light_round"
-            android:label="@string/app_name"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
-            android:windowSoftInputMode="adjustResize">
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

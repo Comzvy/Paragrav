@@ -2,6 +2,7 @@ package com.paragrav.theme
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import com.paragrav.ui.MainActivity
 import com.paragrav.util.MainThreadPost
 
@@ -46,7 +47,11 @@ class ThemeController(context: Context) {
         // the main thread. Apply right away so status/nav bars and the window
         // background track the Web UI without waiting for a resume.
         val dark = isDark()
-        LauncherIconSwitcher.scheduleSwitch(dark)
+        val launcherDark = isLauncherDark()
+        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+        }
         val activity = currentContext as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
@@ -68,7 +73,7 @@ class ThemeController(context: Context) {
      */
     fun setThemeByUser(theme: String?): Boolean {
         val changed = setTheme(theme)
-        LauncherIconSwitcher.scheduleSwitch(isDark())
+        LauncherIconSwitcher.scheduleSwitch(isLauncherDark())
         return changed
     }
 
@@ -93,7 +98,11 @@ class ThemeController(context: Context) {
                 setMode(reconciled)
             }
         }
-        LauncherIconSwitcher.scheduleSwitch(if (ambientEnabled) true else dark)
+        val launcherDark = if (ambientEnabled) true else dark
+        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+        }
         val activity = currentContext as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
@@ -130,13 +139,55 @@ class ThemeController(context: Context) {
 
     fun getForegroundHex(): String = if (isDark()) ThemeColors.FG_DARK_HEX else ThemeColors.FG_LIGHT_HEX
 
-    fun isLauncherDark(): Boolean = isDark()
+    fun isLauncherDark(): Boolean = isLauncherDark(null)
+
+    fun isLauncherDark(config: Configuration?): Boolean =
+        resolveLauncherDark(
+            mode = mode,
+            systemDark = ThemeResolver.isSystemDark(config, currentContext ?: appContext),
+            ambientEnabled = AmbientThemePrefs.load(appContext).enabled,
+        )
 
     fun applyLauncherIcon() {
         LauncherIconSwitcher.apply(currentContext ?: appContext, isLauncherDark())
     }
 
     companion object {
+        /**
+         * Single source of truth for launcher icon polarity: Ambient Glass is always
+         * dark obsidian; otherwise explicit dark/light pins override OS mode, and
+         * `MODE_SYSTEM` follows [systemDark].
+         */
+        @JvmStatic
+        internal fun resolveLauncherDark(
+            mode: Int,
+            systemDark: Boolean,
+            ambientEnabled: Boolean,
+        ): Boolean = ambientEnabled || when (mode) {
+            ThemeColors.MODE_DARK -> true
+            ThemeColors.MODE_LIGHT -> false
+            else -> systemDark
+        }
+
+        /**
+         * Resolves authoritative launcher icon polarity directly from persisted
+         * [AmbientThemePrefs], [ThemePrefs], and live OS configuration ([config] preferred).
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun resolveLauncherDark(context: Context?, config: Configuration? = null): Boolean {
+            if (AmbientThemePrefs.load(context).enabled) {
+                return true
+            }
+            if (context == null) {
+                return ThemeResolver.nightFromConfiguration(config) ?: false
+            }
+            val appCtx = context.applicationContext ?: context
+            val persistedMode = ThemePrefs.load(appCtx)
+            val systemDark = ThemeResolver.isSystemDark(config, context)
+            return resolveLauncherDark(persistedMode, systemDark, false)
+        }
+
         /**
          * Reconciles persisted theme mode when the Web UI paints a visual theme.
          * When the current persisted mode already resolves to [visualDark] (e.g., an explicit

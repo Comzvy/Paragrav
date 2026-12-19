@@ -6,18 +6,18 @@ import android.content.pm.PackageManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.launcher.LauncherDarkActivity
 import com.paragrav.ui.launcher.LauncherLightActivity
+import com.paragrav.ui.launcher.LauncherTrampolineActivity
 
 /**
  * Dynamic launcher icon switcher.
  *
- * Switches real launcher activities cleanly without killing the running app or
- * kicking the user out. Because disabling a real `<activity>` component while an
- * instance of that component is still alive causes Android WindowManager to
- * unconditionally force-finish the Activity and remove its Task (even with
- * `DONT_KILL_APP` — e.g. during Pixel Recents screenshots, Screenshot Edit/Share,
- * or transient app backgrounding), any switch that would disable the currently
- * live non-finishing Activity is deferred until the Activity exits or its Task
- * is removed.
+ * Switches the lightweight launcher trampoline activities ([LauncherDarkActivity]
+ * and [LauncherLightActivity]) without killing the running app or kicking the
+ * user out. Because [MainActivity] (never disabled) is the sole live task root,
+ * switching launcher components on `onStop()` or background configuration
+ * changes succeeds cleanly with `DONT_KILL_APP`. As defense-in-depth, any switch
+ * that would disable a currently live launcher component (including during a
+ * trampoline's brief `onCreate` handoff) is still deferred until it exits.
  */
 object LauncherIconSwitcher {
 
@@ -68,9 +68,12 @@ object LauncherIconSwitcher {
     fun apply(context: Context?, dark: Boolean) {
         if (context == null) return
         val liveClassName = MainActivity.getActiveLauncherClass()?.name
-        if (!canSafelyApplySwitch(dark, liveClassName)) {
+        val activeTrampolineName = LauncherTrampolineActivity.getActiveTrampolineClass()?.name
+        if (!canSafelyApplySwitch(dark, liveClassName) ||
+            !canSafelyApplySwitch(dark, activeTrampolineName)
+        ) {
             // Retain pending switch so it runs cleanly once this Activity finishes
-            // or its Task is removed (never force-finishing the live Task).
+            // or its Task is removed (never force-finishing a live launcher component).
             pendingDark = dark
             return
         }
@@ -130,14 +133,15 @@ object LauncherIconSwitcher {
     }
 
     /**
-     * Applies any queued launcher icon switch (or reconciles to [fallbackDark])
-     * when no live Activity of the component to disable is running.
+     * Reconciles the launcher icon directly to the authoritative [authoritativeDark]
+     * state, superseding any stale queued `pendingDark` (for example after OS
+     * day/night mode changed while the app was backgrounded).
      */
     @JvmStatic
     @Synchronized
-    fun applyPendingOrSync(context: Context?, fallbackDark: Boolean) {
+    fun applyPendingOrSync(context: Context?, authoritativeDark: Boolean) {
         if (context == null) return
-        val desiredDark = pendingDark ?: fallbackDark
-        apply(context, desiredDark)
+        pendingDark = authoritativeDark
+        apply(context, authoritativeDark)
     }
 }

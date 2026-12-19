@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -595,5 +596,66 @@ func TestRemoteAmbientThemePersistenceAndLiveBroadcast(t *testing.T) {
 	}
 	if host.titleBarDark == nil || *host.titleBarDark {
 		t.Fatalf("expected DWM titlebar restored to light=false after ambient disable, got %v", host.titleBarDark)
+	}
+}
+
+func TestRemoteLocalAIPollConsecutiveSameSizeAndIdenticalMtime(t *testing.T) {
+	rem, _, _, disp, _, paths, _, _ := setupRealRemoteLocalAIEnv(t, "", "")
+
+	fixedTime := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	nowMs := time.Now().UnixMilli()
+
+	cmd1 := fmt.Sprintf(
+		`{"format":"%s","requestId":"req-same-1","action":"setAmbientTheme","params":{"enabled":true,"color":"#112233","glass":"balanced","glow":"rich"},"sentAtMs":%d}`,
+		RemoteLocalAICmdFormat, nowMs,
+	)
+	cmd2 := fmt.Sprintf(
+		`{"format":"%s","requestId":"req-same-2","action":"setAmbientTheme","params":{"enabled":true,"color":"#445566","glass":"balanced","glow":"rich"},"sentAtMs":%d}`,
+		RemoteLocalAICmdFormat, nowMs,
+	)
+	if len(cmd1) != len(cmd2) {
+		t.Fatalf("test setup error: expected identical byte lengths, got %d vs %d", len(cmd1), len(cmd2))
+	}
+
+	// Command 1 with fixed timestamp
+	if err := os.WriteFile(paths.RemoteLocalAICmdFile, []byte(cmd1), 0o600); err != nil {
+		t.Fatalf("write cmd1: %v", err)
+	}
+	if err := os.Chtimes(paths.RemoteLocalAICmdFile, fixedTime, fixedTime); err != nil {
+		t.Fatalf("chtimes cmd1: %v", err)
+	}
+	if !rem.PollCommandOnce(context.Background()) {
+		t.Fatal("expected PollCommandOnce to process cmd1")
+	}
+	if got := disp.GetAmbientTheme().Color; got != "#112233" {
+		t.Fatalf("expected #112233 after cmd1, got %q", got)
+	}
+	if _, err := os.Stat(paths.RemoteLocalAICmdFile); !os.IsNotExist(err) {
+		t.Fatalf("cmd1 file should have been removed after read")
+	}
+
+	// Command 2 with EXACT same byte size and EXACT same Windows timestamp tick!
+	if err := os.WriteFile(paths.RemoteLocalAICmdFile, []byte(cmd2), 0o600); err != nil {
+		t.Fatalf("write cmd2: %v", err)
+	}
+	if err := os.Chtimes(paths.RemoteLocalAICmdFile, fixedTime, fixedTime); err != nil {
+		t.Fatalf("chtimes cmd2: %v", err)
+	}
+	if !rem.PollCommandOnce(context.Background()) {
+		t.Fatal("expected PollCommandOnce to process consecutive same-size cmd2 with identical mtime")
+	}
+	var resp2 RemoteLocalAIResponse
+	raw2, err := os.ReadFile(paths.RemoteLocalAIResFile)
+	if err != nil {
+		t.Fatalf("read res2: %v", err)
+	}
+	if err := json.Unmarshal(raw2, &resp2); err != nil {
+		t.Fatalf("unmarshal res2: %v", err)
+	}
+	if !resp2.OK || resp2.RequestID != "req-same-2" {
+		t.Fatalf("expected ok response for req-same-2, got %+v", resp2)
+	}
+	if got := disp.GetAmbientTheme().Color; got != "#445566" {
+		t.Fatalf("expected #445566 after cmd2, got %q", got)
 	}
 }

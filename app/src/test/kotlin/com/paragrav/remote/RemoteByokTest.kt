@@ -1818,10 +1818,12 @@ class RemoteByokTest {
             val dlPercent = AtomicInteger(25)
             val lastWrittenCmd = AtomicReference("")
             val resReadCounter = AtomicInteger(0)
+            val remoteAmbientColor = AtomicReference("#0F8A78")
             var forceTimeout = false
             var simulateOlderDesktop = false
 
             val rpcCalls = AtomicInteger(0)
+            val discoveryCalls = AtomicInteger(0)
             val fakeRpc = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
                 override fun proxyUnary(
                     targetUuid: String,
@@ -1833,10 +1835,13 @@ class RemoteByokTest {
                     rpcCalls.incrementAndGet()
                     val req = JSONObject(String(body, StandardCharsets.UTF_8))
                     return when (rpcPath) {
-                        RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
-                            JSONObject().put("standaloneDir", scratchDir).toString().toByteArray(StandardCharsets.UTF_8),
-                            emptyMap(),
-                        )
+                        RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> {
+                            discoveryCalls.incrementAndGet()
+                            RemoteRelayClient.UnaryResult.success(
+                                JSONObject().put("standaloneDir", scratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                                emptyMap(),
+                            )
+                        }
                         RemoteDesktopAiConfigClient.RPC_READ_FILE -> {
                             when (req.optString("uri", "")) {
                                 metaUri -> {
@@ -1849,7 +1854,16 @@ class RemoteByokTest {
                                             .put("platform", "windows")
                                             .toString()
                                     } else {
-                                        validMetaJson
+                                        JSONObject(validMetaJson)
+                                            .put(
+                                                "ambientTheme",
+                                                JSONObject()
+                                                    .put("enabled", true)
+                                                    .put("color", remoteAmbientColor.get())
+                                                    .put("glass", "crystal")
+                                                    .put("glow", "vivid"),
+                                            )
+                                            .toString()
                                     }
                                     RemoteRelayClient.UnaryResult.success(
                                         JSONObject().put("content", RelayCodec.base64Encode(metaBody.toByteArray(StandardCharsets.UTF_8)))
@@ -1993,9 +2007,11 @@ class RemoteByokTest {
                 assertFalse("oversized request (>64KB) rejected client-side", hugeRes.getBoolean("ok"))
                 assertEq("zero RPC calls made for oversized payload", callsBeforeBad, rpcCalls.get())
 
-                // State load + live download polling
+                // State load + live download polling (verifies ensureDescriptorSync caches descriptor without rediscovery)
                 val st1 = JSONObject(localAiClient.loadStateSync("pc-localai"))
                 assertTrue("loadStateSync ok & capable", st1.getBoolean("ok") && st1.getBoolean("capable"))
+                assertEq("initial discovery ran exactly once", 1, discoveryCalls.get())
+                assertTrue("descriptor cached after ensureDescriptorSync", aiClient.getCachedDescriptor("pc-localai") != null)
                 assertEq(
                     "download poll 1 sees 25MB",
                     25 * 1024 * 1024,
@@ -2003,11 +2019,28 @@ class RemoteByokTest {
                 )
                 dlPercent.set(80)
                 val st2 = JSONObject(localAiClient.invokeCommandSync("pc-localai", "{\"action\":\"loadState\"}"))
+                assertEq("subsequent loadState reuses cached descriptor (0 rediscovery RPCs)", 1, discoveryCalls.get())
                 assertEq(
                     "download poll 2 sees 80MB",
                     80 * 1024 * 1024,
                     st2.getJSONObject("state").getJSONArray("activeDownloads").getJSONObject(0).getInt("downloadedBytes"),
                 )
+
+                // forceRediscover=true refreshes the cached descriptor for subsequent calls
+                remoteAmbientColor.set("#E11D48")
+                val refreshedDesc = aiClient.ensureDescriptorSync("pc-localai", forceRediscover = true)
+                assertEq("forceRediscover ran discovery once more", 2, discoveryCalls.get())
+                assertTrue(
+                    "forceRediscover updated cached descriptor ambientTheme",
+                    refreshedDesc?.ambientThemeJson?.contains("#E11D48") == true &&
+                        aiClient.getCachedDescriptor("pc-localai")?.ambientThemeJson?.contains("#E11D48") == true,
+                )
+                assertTrue(
+                    "cached descriptor reused after forceRediscover",
+                    aiClient.ensureDescriptorSync("pc-localai", forceRediscover = false)
+                        ?.ambientThemeJson?.contains("#E11D48") == true,
+                )
+                assertEq("no extra discovery after forceRediscover refresh", 2, discoveryCalls.get())
 
                 // Correlated toggleModel skips stale requestId on poll 1, succeeds on poll 2, triggers BYOK sync
                 val tog = JSONObject(
@@ -2040,6 +2073,7 @@ class RemoteByokTest {
                 forceTimeout = false
                 simulateOlderDesktop = true
                 aiClient.clearSession()
+                assertTrue("clearSession clears cached descriptor", aiClient.getCachedDescriptor("pc-localai") == null)
                 localAiClient.clearSession()
                 val oldRes = JSONObject(localAiClient.loadStateSync("pc-old", forceRediscover = true))
                 assertTrue("older Desktop load ok", oldRes.getBoolean("ok"))

@@ -342,21 +342,40 @@ func (b *RemoteLocalAIBridge) PollCommandOnce(ctx context.Context) bool {
 	}
 
 	info, err := os.Stat(cmdPath)
-	if err != nil || info.IsDir() {
+	if err != nil {
+		if os.IsNotExist(err) {
+			b.cmdMu.Lock()
+			b.lastMtime = 0
+			b.lastSize = 0
+			b.cmdMu.Unlock()
+		}
+		return false
+	}
+	if info.IsDir() {
 		return false
 	}
 
+	mtime := info.ModTime().UnixNano()
+	size := info.Size()
+
 	b.cmdMu.Lock()
-	if info.ModTime().UnixNano() == b.lastMtime && info.Size() == b.lastSize {
+	if b.lastMtime != 0 && mtime == b.lastMtime && size == b.lastSize {
 		b.cmdMu.Unlock()
 		return false
 	}
-	b.lastMtime = info.ModTime().UnixNano()
-	b.lastSize = info.Size()
 	b.cmdMu.Unlock()
 
-	if info.Size() > maxRemoteLocalAICmdBytes {
-		_ = os.Remove(cmdPath)
+	if size > maxRemoteLocalAICmdBytes {
+		rmErr := os.Remove(cmdPath)
+		b.cmdMu.Lock()
+		if rmErr == nil || os.IsNotExist(rmErr) {
+			b.lastMtime = 0
+			b.lastSize = 0
+		} else {
+			b.lastMtime = mtime
+			b.lastSize = size
+		}
+		b.cmdMu.Unlock()
 		b.writeResponse(resPath, RemoteLocalAIResponse{
 			Format:        RemoteLocalAIResFormat,
 			RequestID:     "",
@@ -371,11 +390,25 @@ func (b *RemoteLocalAIBridge) PollCommandOnce(ctx context.Context) bool {
 
 	raw, readErr := os.ReadFile(cmdPath)
 	if readErr != nil {
+		// Transient Windows sharing violation or concurrent write: do not latch
+		// lastMtime/lastSize so the next poll tick retries cleanly.
 		return false
 	}
 	// Immediately remove cmd file after reading so commands (and any optional hfToken)
 	// never linger on disk in scratch/.
-	_ = os.Remove(cmdPath)
+	rmErr := os.Remove(cmdPath)
+	b.cmdMu.Lock()
+	if rmErr == nil || os.IsNotExist(rmErr) {
+		// File was unlinked cleanly; reset latch so a subsequent same-size command
+		// written within the same Windows timestamp tick is never skipped.
+		b.lastMtime = 0
+		b.lastSize = 0
+	} else {
+		// Only latch when Remove failed (e.g. locked file) so we avoid spinning.
+		b.lastMtime = mtime
+		b.lastSize = size
+	}
+	b.cmdMu.Unlock()
 
 	if len(raw) > maxRemoteLocalAICmdBytes {
 		b.writeResponse(resPath, RemoteLocalAIResponse{

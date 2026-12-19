@@ -120,6 +120,9 @@ class RemoteDesktopAiConfigClient internal constructor(
     @Volatile
     private var cachedState: CachedSessionState? = null
 
+    private var cachedDescriptorUuid: String = ""
+    private var cachedDescriptor: DesktopDescriptor? = null
+
     @Volatile
     private var destroyed: Boolean = false
 
@@ -161,15 +164,24 @@ class RemoteDesktopAiConfigClient internal constructor(
         sessionGen.incrementAndGet()
         synchronized(stateLock) {
             cachedState = null
+            cachedDescriptorUuid = ""
+            cachedDescriptor = null
         }
     }
 
     internal fun getCachedDescriptor(targetUuid: String): DesktopDescriptor? {
         val uuid = targetUuid.trim()
         if (uuid.isEmpty()) return null
-        val snap = synchronized(stateLock) { cachedState } ?: return null
-        if (snap.targetUuid != uuid) return null
-        return snap.descriptor
+        synchronized(stateLock) {
+            val snap = cachedState
+            if (snap != null && snap.targetUuid == uuid && snap.descriptor != null) {
+                return snap.descriptor
+            }
+            if (cachedDescriptorUuid == uuid) {
+                return cachedDescriptor
+            }
+            return null
+        }
     }
 
     internal fun ensureDescriptorSync(targetUuid: String, forceRediscover: Boolean = false): DesktopDescriptor? {
@@ -178,9 +190,31 @@ class RemoteDesktopAiConfigClient internal constructor(
         if (!forceRediscover) {
             getCachedDescriptor(uuid)?.let { return it }
         }
+        val startGen = sessionGen.get()
         val invoker = rpcInvoker ?: return null
         val discovery = discoverDesktopDescriptor(invoker, uuid)
-        val desc = discovery.descriptor ?: return null
+        val desc = discovery.descriptor
+        if (desc == null) {
+            if (forceRediscover && discovery.fatalError == null) {
+                synchronized(stateLock) {
+                    if (sessionGen.get() == startGen && cachedDescriptorUuid == uuid) {
+                        cachedDescriptorUuid = ""
+                        cachedDescriptor = null
+                    }
+                }
+            }
+            return null
+        }
+        synchronized(stateLock) {
+            if (sessionGen.get() == startGen) {
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
+                val cur = cachedState
+                if (cur != null && cur.targetUuid == uuid) {
+                    cachedState = cur.copy(descriptor = desc)
+                }
+            }
+        }
         desc.ambientThemeJson?.let { amb ->
             callback?.onDesktopAmbientThemeDiscovered(amb)
         }
@@ -196,6 +230,9 @@ class RemoteDesktopAiConfigClient internal constructor(
                 cachedState = cur.copy(
                     descriptor = cur.descriptor.copy(ambientThemeJson = ambientThemeJson),
                 )
+            }
+            if (cachedDescriptorUuid == uuid && cachedDescriptor != null) {
+                cachedDescriptor = cachedDescriptor!!.copy(ambientThemeJson = ambientThemeJson)
             }
         }
     }
@@ -351,6 +388,10 @@ class RemoteDesktopAiConfigClient internal constructor(
             synchronized(stateLock) {
                 if (sessionGen.get() == startGen) {
                     cachedState = unsupported
+                    if (cachedDescriptorUuid == uuid) {
+                        cachedDescriptorUuid = ""
+                        cachedDescriptor = null
+                    }
                 }
             }
             return formatCachedSnapshot(unsupported)
@@ -393,6 +434,8 @@ class RemoteDesktopAiConfigClient internal constructor(
         synchronized(stateLock) {
             if (sessionGen.get() == startGen) {
                 cachedState = next
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
             }
         }
         desc.ambientThemeJson?.let { amb ->
@@ -509,6 +552,8 @@ class RemoteDesktopAiConfigClient internal constructor(
         synchronized(stateLock) {
             if (sessionGen.get() == startGen) {
                 cachedState = nextCached
+                cachedDescriptorUuid = uuid
+                cachedDescriptor = desc
             }
         }
 

@@ -310,6 +310,12 @@ function installSwipeDismissHelper(global, doc) {
 
     function syncCardShieldOpaqueColor() {
       if (!cardShieldEl || !cardShieldEl.style) return;
+      try {
+        if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true') {
+          cardShieldEl.style.backgroundColor = 'transparent';
+          return;
+        }
+      } catch (_) {}
       var resolved = '';
       try {
         if (typeof global.getComputedStyle === 'function') {

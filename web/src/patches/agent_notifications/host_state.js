@@ -65,8 +65,48 @@ function isHostForeground() {
     && (typeof document.hasFocus !== 'function' || document.hasFocus());
 }
 
-function shouldAllowForegroundNotification() {
-  return hasNativeBridge();
+function shouldShowNotification(notif) {
+  var tag = '';
+  var body = '';
+  if (notif && typeof notif === 'object') {
+    tag = notif.id || notif.tag || '';
+    body = notif.body || '';
+  } else if (typeof notif === 'string') {
+    tag = notif;
+  }
+  var fg = isHostForeground();
+  if (isAgentFinishedNotification(tag, body)) {
+    // "Agent finished" notifications must ONLY appear when the host app is in
+    // the background — suppress them whenever the app is open and active on
+    // screen (even if document.hasFocus() momentarily flickers false).
+    return !fg;
+  }
+  if (!fg) {
+    return true;
+  }
+  if (hasNativeBridge()) {
+    return true;
+  }
+  return typeof document === 'undefined' || !document.hasFocus();
+}
+
+function shouldAllowForegroundNotification(notif) {
+  if (!hasNativeBridge()) {
+    return false;
+  }
+  if (notif && typeof notif === 'object') {
+    if (isAgentFinishedNotification(notif.id || notif.tag, notif.body)) {
+      return !isHostForeground();
+    }
+    return true;
+  }
+  if (typeof notif === 'string' && isAgentFinishedNotification(notif, '')) {
+    return !isHostForeground();
+  }
+  // Unscoped/legacy call: only bypass !document.hasFocus() when the host app is
+  // genuinely in the background (e.g. Android WebView where document.hasFocus()
+  // remains stuck true after pause or screen lock).
+  return !isHostForeground();
 }
 
 function setHostForeground(fg) {
@@ -84,6 +124,25 @@ function setHostForeground(fg) {
   }
 }
 
+function refreshHostForegroundFromEnvironment() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    setHostForeground(false);
+    return;
+  }
+  var bridge = getNativeBridge();
+  if (bridge && typeof bridge.isAppInForeground === 'function') {
+    try {
+      setHostForeground(!!bridge.isAppInForeground(getBridgeToken()));
+      return;
+    } catch (_) {}
+  }
+  if (typeof document !== 'undefined' && typeof document.hasFocus === 'function') {
+    setHostForeground(document.visibilityState === 'visible' && document.hasFocus());
+    return;
+  }
+  setHostForeground(true);
+}
+
 function installHostStateListeners() {
   try {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -91,23 +150,18 @@ function installHostStateListeners() {
         setHostForeground(false);
       });
       window.addEventListener('agy:host-resume', function () {
-        setHostForeground(true);
+        refreshHostForegroundFromEnvironment();
+      });
+      window.addEventListener('focus', function () {
+        refreshHostForegroundFromEnvironment();
+      });
+      window.addEventListener('blur', function () {
+        refreshHostForegroundFromEnvironment();
       });
     }
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden') {
-          setHostForeground(false);
-          return;
-        }
-        var bridge = getNativeBridge();
-        if (bridge && typeof bridge.isAppInForeground === 'function') {
-          try {
-            setHostForeground(!!bridge.isAppInForeground(getBridgeToken()));
-            return;
-          } catch (_) {}
-        }
-        setHostForeground(true);
+        refreshHostForegroundFromEnvironment();
       });
     }
   } catch (_) {}

@@ -413,6 +413,7 @@ class RemoteSessionHost(
                 localWv.visibility = View.VISIBLE
                 localWv.onResume()
             }
+            activity.onRemoteDesktopVisibilityChanged(false)
             broadcastWorkspaceState()
         }
     }
@@ -436,6 +437,7 @@ class RemoteSessionHost(
                 localWv.visibility = View.VISIBLE
                 localWv.onResume()
             }
+            activity.onRemoteDesktopVisibilityChanged(false)
             broadcastWorkspaceState()
         }
     }
@@ -671,6 +673,7 @@ class RemoteSessionHost(
             container.bringToFront()
         }
         remoteWebView?.onResume()
+        activity.onRemoteDesktopVisibilityChanged(true)
     }
 
     private fun broadcastWorkspaceState() {

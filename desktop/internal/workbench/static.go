@@ -18,7 +18,7 @@ import (
 const (
 	cacheControlImmutable   = "public, max-age=31536000, immutable"
 	cacheControlNoStore     = "no-cache, no-store, must-revalidate"
-	mainJSTransformRevision = "win-desktop-v8"
+	mainJSTransformRevision = "win-desktop-v9"
 )
 
 var (
@@ -61,14 +61,13 @@ var (
 	mainJSRemoteRpcHookOld    = []byte(`hostPairingEnabled:E.hostPairingEnabled}}finally{B()}}),C;return{handleCascadeUserInteraction:`)
 	mainJSRemoteRpcHookNew    = []byte(`hostPairingEnabled:E.hostPairingEnabled}}finally{B()}}),C;try{if(typeof window!=="undefined"){window.__agNativeRemoteRpc={getRemoteControlInfo:A,mintRemoteControlPairingSecret:async z=>n(B=>B.mintRemoteControlPairingSecret(Ec(oga,{}),z?.signal?{timeoutMs:1E4,signal:z.signal}:{timeoutMs:1E4})),unpairRemoteControlDevice:async z=>n(async B=>{var D=e,E=e;try{E(await D(B.unpairRemoteControlDevice(Ec(nga,{clientInstanceId:z}),{timeoutMs:15E3})))}finally{D()}})};}}catch(_){}return{handleCascadeUserInteraction:`)
 
-	// Windows Desktop Agent-Finished Notification unlock (v7 #139):
-	// Allow Dnb() "Agent finished" completion notifications (still respecting
-	// Settings -> Notifications enableNotificationsForSpecialEvents, USER_CANCELED,
-	// and subagent filtering) to surface on Windows Desktop even when the user
-	// stays viewing the active conversation, while keeping approval prompts gated
-	// on unfocused/other-conversation state.
+	// Windows Desktop Agent-Finished background-only gate:
+	// Suppress Dnb() "Agent finished" completion notifications whenever the
+	// Paragrav window is open and actively in the foreground (even when viewing
+	// another conversation, home, or settings), while keeping background
+	// notifications reliable and approval prompts gated on unfocused/other-chat state.
 	mainJSAgentFinishedGateOld = []byte(`if(l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`)
-	mainJSAgentFinishedGateNew = []byte(`var _agInView=l(p,Rn(t)??void 0);if(_agInView&&!(typeof window!=="undefined"&&window.__AG_DESKTOP_PLATFORM__==="windows"&&window.__agAllowForegroundAgentFinished!==!1))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`)
+	mainJSAgentFinishedGateNew = []byte(`if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`)
 )
 
 // TransformMainJSForWindowsDesktop applies an in-memory Windows desktop runtime

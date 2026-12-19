@@ -409,7 +409,10 @@ func PatchAgentNotifications(content string) (string, bool) {
 	}
 
 	uaeSendTarget := `else if(typeof document==="undefined"||!document.hasFocus()){try{var g=new Notification(a.title,{body:a.body,silent:f,tag:a.id})}`
-	uaeSendRepl := `else if(/*__agAgentNotificationsPatch*/typeof document==="undefined"||!document.hasFocus()||!!window.__agAgentNotifications?.shouldAllowForegroundNotification?.()){try{var g=new Notification(a.title,{body:a.body,silent:f,tag:a.id,data:a.payload})}`
+	uaeSendRepl := `else if(/*__agAgentNotificationsPatch*/window.__agAgentNotifications?.shouldShowNotification?window.__agAgentNotifications.shouldShowNotification(a):(typeof document==="undefined"||!document.hasFocus()||!!window.__agAgentNotifications?.shouldAllowForegroundNotification?.(a))){try{var g=new Notification(a.title,{body:a.body,silent:f,tag:a.id,data:a.payload})}`
+
+	dnbFinishTarget := `if(l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`
+	dnbFinishRepl := `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`
 
 	uaeClearTarget := `async clearNotifications(a){this.extensionApi?this.extensionApi.clearBrowserNotifications({cascadeId:a}).catch(b=>{console.error("[WebNotificationService] Failed to clear notifications:",b)}):this.isEmbedded?(a=P2e(new P8,(new n2e).setCascadeId(a)),R8(a)):this.tracker.clear(a)}`
 	uaeClearRepl := `async clearNotifications(a){this.extensionApi?this.extensionApi.clearBrowserNotifications({cascadeId:a}).catch(b=>{console.error("[WebNotificationService] Failed to clear notifications:",b)}):this.isEmbedded?(a=P2e(new P8,(new n2e).setCascadeId(a)),R8(a)):(this.tracker.clear(a),window.__agAgentNotifications?.clearForConversation?.(a))}`
@@ -426,10 +429,12 @@ func PatchAgentNotifications(content string) (string, bool) {
 	eaeSoundTarget := `function K3e(a){return Qj(Pj(),"enable-notifications-settings")&&(a?.getEnableSoundsForSpecialEvents()??!1)}`
 	eaeSoundRepl := `function K3e(a){return(!!window.__agAgentNotifications?.hasNativeBridge?.()||Qj(Pj(),"enable-notifications-settings"))&&(a?.getEnableSoundsForSpecialEvents()??!1)}`
 
-	if strings.Contains(content, uaeSendTarget) && strings.Contains(content, uaeClearTarget) &&
-		strings.Contains(content, dgbInviewTarget) && strings.Contains(content, routerNavTarget) &&
-		strings.Contains(content, notifSettingsTarget) && strings.Contains(content, eaeSoundTarget) {
+	if strings.Contains(content, uaeSendTarget) && strings.Contains(content, dnbFinishTarget) &&
+		strings.Contains(content, uaeClearTarget) && strings.Contains(content, dgbInviewTarget) &&
+		strings.Contains(content, routerNavTarget) && strings.Contains(content, notifSettingsTarget) &&
+		strings.Contains(content, eaeSoundTarget) {
 		content = strings.Replace(content, uaeSendTarget, uaeSendRepl, 1)
+		content = strings.Replace(content, dnbFinishTarget, dnbFinishRepl, 1)
 		content = strings.Replace(content, uaeClearTarget, uaeClearRepl, 1)
 		content = strings.Replace(content, dgbInviewTarget, dgbInviewRepl, 1)
 		content = strings.Replace(content, routerNavTarget, routerNavRepl, 1)
@@ -440,8 +445,9 @@ func PatchAgentNotifications(content string) (string, bool) {
 	}
 
 	fmt.Fprintf(os.Stderr,
-		"[web-patch] WARNING: Agent notifications patterns did not match (uae_send=%v, uae_clear=%v, dgb_inview=%v, router_nav=%v, notif_settings=%v, eae_sound=%v)\n",
+		"[web-patch] WARNING: Agent notifications patterns did not match (uae_send=%v, dnb_finish=%v, uae_clear=%v, dgb_inview=%v, router_nav=%v, notif_settings=%v, eae_sound=%v)\n",
 		strings.Contains(content, uaeSendTarget),
+		strings.Contains(content, dnbFinishTarget),
 		strings.Contains(content, uaeClearTarget),
 		strings.Contains(content, dgbInviewTarget),
 		strings.Contains(content, routerNavTarget),
@@ -885,7 +891,8 @@ func VerifyPatchedContent(content string) []string {
 		{"context_indicator:DQ", strings.Contains(content, "_agNarrowPop=Kfc()<2,t=(VL()||(_agNarrowPop&&UL()))&&!m,")},
 		{"context_indicator:H9", strings.Contains(content, `b?.store("contextUsageIndicatorEnabled",String(c));try{f(await d(H9(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}`)},
 		// Agent notifications
-		{"agent_notifications:uae_send", strings.Contains(content, "__agAgentNotificationsPatch") && strings.Contains(content, "shouldAllowForegroundNotification") && strings.Contains(content, "tag:a.id,data:a.payload")},
+		{"agent_notifications:uae_send", strings.Contains(content, "__agAgentNotificationsPatch") && strings.Contains(content, "shouldShowNotification(a)") && strings.Contains(content, "shouldAllowForegroundNotification") && strings.Contains(content, "tag:a.id,data:a.payload")},
+		{"agent_notifications:dnb_agent_finished", strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`)},
 		{"agent_notifications:uae_clear", strings.Contains(content, "window.__agAgentNotifications?.clearForConversation?.(a)")},
 		{"agent_notifications:dgb_inview", strings.Contains(content, "window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():")},
 		{"agent_notifications:router_nav", strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(WEe)")},

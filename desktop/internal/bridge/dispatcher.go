@@ -1879,6 +1879,17 @@ func extractCascadeIDFromNotificationTag(tag string) string {
 	return strings.TrimSpace(rest[:lastDash])
 }
 
+func isAgentFinishedNotification(tag, body string) bool {
+	cleanTag := strings.ToLower(strings.TrimSpace(tag))
+	if cleanTag == "agent-finished" ||
+		strings.HasPrefix(cleanTag, "agent-finished-") ||
+		strings.HasPrefix(cleanTag, "agy_agent:agent-finished-") {
+		return true
+	}
+	cleanBody := strings.ToLower(strings.TrimSpace(body))
+	return cleanBody == "agent finished" || strings.HasPrefix(cleanBody, "agent finished:")
+}
+
 func (d *Dispatcher) dispatchNotification(tag, title, body string, silent bool, cascadeID string) bool {
 	cleanTitle := strings.TrimSpace(title)
 	cleanBody := strings.TrimSpace(body)
@@ -1891,6 +1902,11 @@ func (d *Dispatcher) dispatchNotification(tag, title, body string, silent bool, 
 	cleanTag := strings.TrimSpace(tag)
 	if cleanTag == "" {
 		cleanTag = fmt.Sprintf("agy-notif-%d", d.notifSeq.Add(1))
+	}
+	// Suppress "Agent finished" notifications whenever the desktop window is
+	// open and active in the foreground; deliver only when genuinely backgrounded.
+	if isAgentFinishedNotification(cleanTag, cleanBody) && d.host != nil && d.host.IsForeground() {
+		return false
 	}
 	cleanCascade := strings.TrimSpace(cascadeID)
 	if cleanCascade == "" {

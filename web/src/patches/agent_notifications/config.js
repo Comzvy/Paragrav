@@ -37,6 +37,27 @@ function hasNativeBridge() {
   return !!getNativeBridge();
 }
 
+function isAgentFinishedNotification(tag, body) {
+  try {
+    if (typeof tag === 'string') {
+      var cleanTag = tag.trim().toLowerCase();
+      if (cleanTag === 'agent-finished'
+          || cleanTag.indexOf('agent-finished-') === 0
+          || cleanTag.indexOf('agy_agent:agent-finished-') === 0) {
+        return true;
+      }
+    }
+    if (typeof body === 'string') {
+      var cleanBody = body.trim().toLowerCase();
+      if (cleanBody === 'agent finished'
+          || cleanBody.indexOf('agent finished:') === 0) {
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
 function extractCascadeId(tag, options) {
   try {
     if (options && typeof options === 'object') {

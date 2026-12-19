@@ -1192,7 +1192,8 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 	if !strings.Contains(mainBody, "window.__agPickNativeFolder") {
 		t.Fatalf("served real /generated/main.js missing native File Explorer __agPickNativeFolder hook for Add Folder")
 	}
-	// Verify native Antigravity Desktop Remote Control unlocks (Workstream D #100):
+	// Verify native Antigravity Desktop Remote Control unlocks (Workstream D #100)
+	// and background-only Agent-finished gating (never unlocked in foreground):
 	for _, rcNeedle := range []string{
 		`b==="remote-control-setting-enabled"`,
 		`"remote-control-setting-enabled"]`,
@@ -1201,11 +1202,14 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 		`(b||f)&&H.createElement(psd,null)`,
 		`window.__agNativeRemotePrefs=`,
 		`window.__agNativeRemoteRpc=`,
-		`window.__agAllowForegroundAgentFinished!==!1`,
+		`if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`,
 	} {
 		if !strings.Contains(mainBody, rcNeedle) {
 			t.Fatalf("served real /generated/main.js missing v7 desktop unlock %q", rcNeedle)
 		}
+	}
+	if strings.Contains(mainBody, `window.__agAllowForegroundAgentFinished`) {
+		t.Fatalf("served real /generated/main.js must NOT bypass foreground suppression for Agent finished")
 	}
 
 	// Verify transformed real main.js has 100% valid JS syntax when node is available.
@@ -1234,7 +1238,7 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 func TestMainJSTouchGateWindowsTransformAndTitlebarFlags(t *testing.T) {
 	webDir := createTestWebDir(t)
 	mainPath := filepath.Join(webDir, "generated", "main.js")
-	origMain := `touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]};var m="Browser tools are not available in the Paragrav Android desktop app.",d="/storage/emulated/0";`
+	origMain := `touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]};var m="Browser tools are not available in the Paragrav Android desktop app.",d="/storage/emulated/0";if(l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`
 	if err := os.WriteFile(mainPath, []byte(origMain), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1267,6 +1271,16 @@ func TestMainJSTouchGateWindowsTransformAndTitlebarFlags(t *testing.T) {
 	}
 	if strings.Contains(got, `/storage/emulated/0`) || !strings.Contains(got, `window.__APP_CONFIG__.userHome`) {
 		t.Fatalf("main.js /storage/emulated/0 default dir was not transformed: %s", got)
+	}
+	if strings.Contains(got, `window.__agAllowForegroundAgentFinished`) {
+		t.Fatalf("main.js must never unlock foreground Agent finished notifications: %s", got)
+	}
+	if !strings.Contains(got, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;`) {
+		t.Fatalf("main.js legacy agent-finished gate was not upgraded to background-only: %s", got)
+	}
+	// Idempotency check on already-upgraded main.js.
+	if again := string(TransformMainJSForWindowsDesktop([]byte(got))); again != got {
+		t.Fatalf("TransformMainJSForWindowsDesktop is not idempotent on upgraded agent-finished gate")
 	}
 	etag := rec.Header().Get("ETag")
 	if !strings.Contains(etag, mainJSTransformRevision) {

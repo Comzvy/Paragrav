@@ -538,6 +538,195 @@ class AgentNotificationManagerTest {
         assertTrue("MainActivity.remoteDesktopShowing is volatile", Modifier.isVolatile(showingField.modifiers))
     }
 
+    private fun testBackgroundOnlyAgentFinishedPolicy() {
+        // Agent-finished classifier matches canonical tag and body forms.
+        assertTrue(
+            "matches canonical agent-finished tag",
+            AgentNotificationManager.isAgentFinishedNotification(
+                "agent-finished-93f0e7d0-c9ee-40ac-aa21-fcd0f643c603-5",
+                "Done"
+            )
+        )
+        assertTrue(
+            "matches prefixed android agent-finished tag",
+            AgentNotificationManager.isAgentFinishedNotification(
+                "agy_agent:agent-finished-conv-1-2",
+                ""
+            )
+        )
+        assertTrue(
+            "matches exact Agent finished body",
+            AgentNotificationManager.isAgentFinishedNotification("custom-tag", "Agent finished")
+        )
+        assertTrue(
+            "matches Agent finished summary body",
+            AgentNotificationManager.isAgentFinishedNotification("custom-tag", "Agent finished: Fix bug")
+        )
+        assertFalse(
+            "action-required notification is distinct from agent-finished",
+            AgentNotificationManager.isAgentFinishedNotification("5conv-c", "Command: npm test")
+        )
+        assertFalse(
+            "remote-control session notification is distinct from agent-finished",
+            AgentNotificationManager.isAgentFinishedNotification("remote-control-session-1", "Connected")
+        )
+
+        // Suppression policy: suppress agent-finished ONLY while host is foregrounded.
+        assertTrue(
+            "agent-finished suppressed while app is foregrounded",
+            AgentNotificationManager.shouldSuppressNotification(
+                "agent-finished-conv-1-4",
+                "Agent finished: task",
+                true
+            )
+        )
+        assertFalse(
+            "agent-finished delivered while app is backgrounded",
+            AgentNotificationManager.shouldSuppressNotification(
+                "agent-finished-conv-1-4",
+                "Agent finished: task",
+                false
+            )
+        )
+        assertFalse(
+            "action-required NOT suppressed while app is foregrounded",
+            AgentNotificationManager.shouldSuppressNotification(
+                "5conv-c",
+                "Command: npm test",
+                true
+            )
+        )
+        assertFalse(
+            "action-required delivered while app is backgrounded",
+            AgentNotificationManager.shouldSuppressNotification(
+                "5conv-c",
+                "Command: npm test",
+                false
+            )
+        )
+
+        // MainActivity pure-JVM foreground visibility gate (including screen off / lockscreen).
+        assertTrue(
+            "active resumed interactive unlocked local workspace is foreground",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = true,
+                isFinishing = false,
+                isDestroyed = false,
+                remoteDesktopShowing = false,
+                screenInteractive = true,
+                keyguardLocked = false,
+            )
+        )
+        assertFalse(
+            "paused activity is background",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = false,
+                isFinishing = false,
+                isDestroyed = false,
+                remoteDesktopShowing = false,
+                screenInteractive = true,
+                keyguardLocked = false,
+            )
+        )
+        assertFalse(
+            "screen off is background even if activityResumed not yet cleared",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = true,
+                isFinishing = false,
+                isDestroyed = false,
+                remoteDesktopShowing = false,
+                screenInteractive = false,
+                keyguardLocked = false,
+            )
+        )
+        assertFalse(
+            "locked keyguard is background even if screen is interactive",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = true,
+                isFinishing = false,
+                isDestroyed = false,
+                remoteDesktopShowing = false,
+                screenInteractive = true,
+                keyguardLocked = true,
+            )
+        )
+        assertFalse(
+            "remote desktop overlay hides local workspace",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = true,
+                isFinishing = false,
+                isDestroyed = false,
+                remoteDesktopShowing = true,
+                screenInteractive = true,
+                keyguardLocked = false,
+            )
+        )
+        assertFalse(
+            "finishing activity is not foreground",
+            MainActivity.resolveLocalWorkspaceForeground(
+                activityResumed = true,
+                isFinishing = true,
+                isDestroyed = false,
+                remoteDesktopShowing = false,
+                screenInteractive = true,
+                keyguardLocked = false,
+            )
+        )
+
+        // Verify MainActivity.onRemoteDesktopVisibilityChanged updates remoteDesktopShowing
+        // and MainActivity.isLocalWorkspaceForeground() symmetrically across dual-WebView
+        // transitions (including direct RemoteSessionHost switchToLocal/disconnectDesktop
+        // callbacks and failed connectDesktop where visibility never flips true).
+        val act = MainActivity()
+        val actResumedField = MainActivity::class.java.getDeclaredField("activityResumed").apply { isAccessible = true }
+        val showingField = MainActivity::class.java.getDeclaredField("remoteDesktopShowing").apply { isAccessible = true }
+        val activeActField = MainActivity::class.java.getDeclaredField("activeActivity").apply { isAccessible = true }
+        val resumedActField = MainActivity::class.java.getDeclaredField("resumedActive").apply { isAccessible = true }
+        val prevActive = activeActField.get(null)
+        val prevResumed = resumedActField.getBoolean(null)
+        try {
+            actResumedField.setBoolean(act, true)
+            showingField.setBoolean(act, false)
+            activeActField.set(null, act)
+            resumedActField.setBoolean(null, true)
+
+            // Initial local workspace (or after a failed remote connect that never showed remote WebView):
+            assertTrue(
+                "local workspace starts foreground while resumed and remote overlay not shown",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+            assertFalse("remoteDesktopShowing initially false", showingField.getBoolean(act))
+
+            // RemoteSessionHost.showDesktopWebView() notifies visibility=true:
+            act.onRemoteDesktopVisibilityChanged(true)
+            assertTrue("remoteDesktopShowing becomes true when remote overlay shows", showingField.getBoolean(act))
+            assertFalse(
+                "isLocalWorkspaceForeground becomes false while remote overlay is showing",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+
+            // RemoteSessionHost.switchToLocal() / disconnectDesktop() notifies visibility=false:
+            act.onRemoteDesktopVisibilityChanged(false)
+            assertFalse("remoteDesktopShowing cleared when returning to local workspace", showingField.getBoolean(act))
+            assertTrue(
+                "isLocalWorkspaceForeground restored to true after returning to local workspace",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+
+            // Returning to local workspace while activity is paused stays backgrounded:
+            actResumedField.setBoolean(act, false)
+            resumedActField.setBoolean(null, false)
+            act.onRemoteDesktopVisibilityChanged(false)
+            assertFalse(
+                "returning to local while paused must remain backgrounded",
+                MainActivity.isLocalWorkspaceForeground()
+            )
+        } finally {
+            activeActField.set(null, prevActive)
+            resumedActField.setBoolean(null, prevResumed)
+        }
+    }
+
     @Test
     fun runSuite() {
         passed = 0
@@ -551,6 +740,7 @@ class AgentNotificationManagerTest {
         testApi33PermissionStrategyAndNoOverride()
         testRateLimitingAndActiveCapEviction()
         testMainActivityPendingTtlAndVolatileFields()
+        testBackgroundOnlyAgentFinishedPolicy()
         println("AgentNotificationManagerTest: ALL $passed ASSERTIONS PASSED")
     }
 

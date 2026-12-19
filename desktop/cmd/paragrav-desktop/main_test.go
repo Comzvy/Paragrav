@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"paragrav-desktop/internal/contracts"
+	"paragrav-desktop/internal/win32"
 	"paragrav-desktop/internal/workbench"
 )
 
@@ -271,9 +272,33 @@ func TestFullStackHeadlessStandaloneIntegration(t *testing.T) {
 			t.Fatalf("RemoteHost still enabled after disable: %+v", stOff)
 		}
 
-		// 6. Agent notification delivery + history + click routing through App/HostProxy/Bridge
+		// 6. Agent notification foreground suppression + background delivery + click routing
 		evCh, unsub := app.Events.Subscribe()
 		defer unsub()
+
+		// While host is foregrounded (default HeadlessHost state), Agent finished MUST be suppressed.
+		resp, res = postBridge("showAgentNotification", app.Tokens.BridgeToken, []any{
+			app.Tokens.BridgeToken,
+			"agent-finished-cid-test-fg",
+			"Paragrav",
+			"Agent finished: foreground suppressed",
+			false,
+			"cid-test",
+		})
+		if resp.StatusCode != http.StatusOK || res.Value != false {
+			t.Fatalf("expected foreground agent-finished suppressed (false), status=%d res=%+v", resp.StatusCode, res)
+		}
+		if lastNotif := app.HostProxy.LastNotification(); lastNotif != nil {
+			t.Fatalf("expected no notification delivered while foregrounded, got %+v", lastNotif)
+		}
+
+		// Background the host window and verify Agent finished delivers cleanly.
+		if hh, ok := app.HostProxy.current().(*win32.HeadlessHost); ok {
+			hh.SetForeground(false)
+			defer hh.SetForeground(true)
+		} else {
+			t.Fatalf("expected HeadlessHost in headless integration test")
+		}
 		resp, res = postBridge("showAgentNotification", app.Tokens.BridgeToken, []any{
 			app.Tokens.BridgeToken,
 			"agent-finished-cid-test-1",

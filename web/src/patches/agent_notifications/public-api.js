@@ -14,6 +14,8 @@ window.__agAgentNotifications = Object.freeze({
   hasNativeBridge: hasNativeBridge,
   isHostForeground: isHostForeground,
   setHostForeground: setHostForeground,
+  isAgentFinishedNotification: isAgentFinishedNotification,
+  shouldShowNotification: shouldShowNotification,
   shouldAllowForegroundNotification: shouldAllowForegroundNotification,
   registerNavigator: registerNavigator,
   clearForConversation: clearForConversation,

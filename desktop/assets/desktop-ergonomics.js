@@ -596,6 +596,35 @@
     verRow.setAttribute('data-testid', 'agy-menu-version');
     verRow.textContent = 'Version 1.0.0 (Core 2.42.0)';
 
+    var updateRow = buildAppMenuItem({
+      label: 'Check for Updates',
+      testId: 'agy-menu-check-updates',
+      onClick: function () {
+        closeAppMenu();
+        var hdrs = { 'Content-Type': 'application/json' };
+        var t = tok();
+        if (t) hdrs['X-Paragrav-Bridge-Token'] = t;
+        if (typeof global.fetch === 'function') {
+          global.fetch('/__paragrav_updates/check', {
+            method: 'POST',
+            headers: hdrs,
+            credentials: 'same-origin'
+          }).then(function (r) { return r.json(); }).then(function (st) {
+            var msg = (st && st.lastError)
+              ? ('Update check failed: ' + st.lastError)
+              : ((st && st.message) ? st.message : 'Checked GitHub Releases for updates.');
+            try {
+              showAgentNotificationToast({ title: 'Paragrav Updates', body: msg, tag: 'paragrav-update-check' });
+            } catch (_) {}
+            if (global.__agAppUpdates && typeof global.__agAppUpdates.refreshCard === 'function') {
+              try { global.__agAppUpdates.refreshCard(); } catch (_) {}
+            }
+          }).catch(function () {});
+        }
+      }
+    });
+    updateRow.addEventListener('mouseenter', closeAppSubmenu);
+
     var restartRow = buildAppMenuItem({
       label: 'Restart Core Engine',
       testId: 'agy-menu-restart-core',
@@ -616,6 +645,7 @@
     menu.appendChild(zoomRow);
     menu.appendChild(sep);
     menu.appendChild(verRow);
+    menu.appendChild(updateRow);
     menu.appendChild(restartRow);
 
     doc.body.appendChild(menu);

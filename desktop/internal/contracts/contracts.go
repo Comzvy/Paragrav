@@ -314,3 +314,15 @@ type WorkbenchService interface {
 	StartURL() string
 	Handler() http.Handler
 }
+
+// UpdaterService manages Paragrav Desktop's Obtainium-style GitHub Releases
+// auto-update checks, SHA-256-verified downloads, and safe staging/application.
+type UpdaterService interface {
+	StatusJSON() string
+	CheckJSON(ctx context.Context) string
+	UpdatePrefsJSON(patchJSON string) string
+	DownloadJSON(ctx context.Context) string
+	ApplyJSON(ctx context.Context) string
+	OpenUpdateFolder() error
+	OpenReleasePage(kind string) error
+}

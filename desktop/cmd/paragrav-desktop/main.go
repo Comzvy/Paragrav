@@ -19,6 +19,7 @@ import (
 	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
 	"paragrav-desktop/internal/core"
+	"paragrav-desktop/internal/updater"
 	"paragrav-desktop/internal/win32"
 )
 
@@ -33,6 +34,15 @@ func main() {
 	if cfg.ShowVersion {
 		attachParentConsoleIfCLI()
 		fmt.Println(VersionString())
+		return
+	}
+
+	if cfg.CheckUpdate {
+		attachParentConsoleIfCLI()
+		if err := runCheckUpdate(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "check-update failed: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -87,6 +97,33 @@ func runInstallCore(cfg CLIConfig) error {
 		return err
 	}
 	fmt.Printf("Installed core binary: %s\n", extractedPath)
+	return nil
+}
+
+func runCheckUpdate(cfg CLIConfig) error {
+	paths, err := config.ResolvePaths(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	_ = paths.EnsureDirs()
+	svc := updater.NewService(updater.Options{
+		Paths:          paths,
+		CurrentVersion: config.AppVersionName,
+		CoreVersion:    config.CoreVersion,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	snap := svc.Check(ctx)
+	if snap.LastError != "" {
+		return fmt.Errorf("%s", snap.LastError)
+	}
+	if snap.UpdateAvailable && snap.LatestRelease != nil {
+		fmt.Printf("Update available: v%s (current: v%s)\n", snap.LatestRelease.Version, snap.CurrentVersion)
+		fmt.Printf("Asset: %s\n", snap.LatestRelease.AssetName)
+		fmt.Printf("Release: %s\n", snap.LatestRelease.HTMLURL)
+		return nil
+	}
+	fmt.Printf("Paragrav Desktop v%s is up to date.\n", snap.CurrentVersion)
 	return nil
 }
 

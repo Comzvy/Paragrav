@@ -5,6 +5,7 @@ import com.paragrav.BuildConfig
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
+import com.paragrav.ui.touch.TouchMotionHelper
 import org.json.JSONObject
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -90,6 +91,11 @@ object AppHtmlInjector {
             val safeEndpoints = AndroidBridge.escapeJsonForEvaluateJavascript(endpoints.toString())
             val safeCsrf = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(bridge.getCsrfToken()))
             val safeToken = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(bridge.getBlobBridgeToken()))
+            val safeInsetsBoot = if (TouchMotionHelper.isEdgeToEdgeActive()) {
+                TouchMotionHelper.buildSafeInsetsJs(TouchMotionHelper.getLastSafeBottomCssPx())
+            } else {
+                ""
+            }
             boot = "<meta http-equiv=\"Content-Security-Policy\" content=\"$CSP\">" +
                 "<script>(function(){" +
                 "window.__APP_CONFIG__=$safeConfig;" +
@@ -102,6 +108,7 @@ object AppHtmlInjector {
                 "window.__AG_TOUCH_HAPTICS_ENABLED__=${bridge.isTouchHapticsEnabled()};" +
                 "window.__AG_KEEP_SCREEN_ON__=${bridge.isKeepScreenOnEnabled()};" +
                 "window.__AG_AMBIENT_THEME__=${AndroidBridge.escapeJsonForEvaluateJavascript(bridge.getAmbientThemeJson())};" +
+                safeInsetsBoot +
                 "window.AndroidBridge=window.Android;" +
                 "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){window.__onDirectoryPicked=null;resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{window.__onDirectoryPicked=null;resolve(null);}});}};" +
                 "})();</script>" +

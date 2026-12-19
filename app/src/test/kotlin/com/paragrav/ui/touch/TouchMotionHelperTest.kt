@@ -190,8 +190,9 @@ class TouchMotionHelperTest {
     }
 
     private fun testEdgeToEdgeImeInsetsPolicy() {
-        // Basic portrait system bars with IME closed
-        val closed = TouchMotionHelper.computeEdgeToEdgePadding(
+        // Basic portrait gesture nav with IME closed: WebView bleeds behind transparent
+        // nav bar (root bottom=0) and forwards nav height via safeBottom for CSS clearance.
+        val closedGesture = TouchMotionHelper.computeEdgeToEdgePadding(
             sysLeft = 0,
             sysTop = 108,
             sysRight = 0,
@@ -201,12 +202,27 @@ class TouchMotionHelperTest {
             cutoutRight = 0,
             imeBottom = 0,
         )
-        assertEq("closed left", 0, closed.left)
-        assertEq("closed top", 108, closed.top)
-        assertEq("closed right", 0, closed.right)
-        assertEq("closed bottom uses nav bar", 63, closed.bottom)
+        assertEq("closed gesture left", 0, closedGesture.left)
+        assertEq("closed gesture top", 108, closedGesture.top)
+        assertEq("closed gesture right", 0, closedGesture.right)
+        assertEq("closed gesture root bottom is 0 (bleeds behind nav bar)", 0, closedGesture.bottom)
+        assertEq("closed gesture safeBottom carries nav bar height", 63, closedGesture.safeBottom)
 
-        // Portrait with IME open (uses max of nav bar and IME, never doubles)
+        // Portrait 3-button nav with IME closed: root bottom=0, safeBottom=126
+        val closed3Btn = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 108,
+            sysRight = 0,
+            sysBottom = 126,
+            cutoutLeft = 0,
+            cutoutTop = 108,
+            cutoutRight = 0,
+            imeBottom = 0,
+        )
+        assertEq("closed 3-button root bottom is 0", 0, closed3Btn.bottom)
+        assertEq("closed 3-button safeBottom carries full nav bar height", 126, closed3Btn.safeBottom)
+
+        // Portrait with IME open (uses IME for root bottom, safeBottom drops to 0 — never doubles)
         val open = TouchMotionHelper.computeEdgeToEdgePadding(
             sysLeft = 0,
             sysTop = 108,
@@ -219,8 +235,24 @@ class TouchMotionHelperTest {
         )
         assertEq("open top", 108, open.top)
         assertEq("open bottom uses ime without double-adding nav bar", 920, open.bottom)
+        assertEq("open safeBottom clears to 0 while IME covers nav bar", 0, open.safeBottom)
 
-        // Landscape display cutout + negative clamping safety
+        // Partial/floating IME smaller than 3-button nav bar: split cleanly without double-adding
+        val partialIme = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 108,
+            sysRight = 0,
+            sysBottom = 126,
+            cutoutLeft = 0,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = 40,
+        )
+        assertEq("partial IME root bottom", 40, partialIme.bottom)
+        assertEq("partial IME remaining safeBottom", 86, partialIme.safeBottom)
+        assertEq("partial IME bottom + safeBottom equals sysBottom", 126, partialIme.bottom + partialIme.safeBottom)
+
+        // Landscape display cutout + bottom gesture nav + negative clamping safety
         val landscape = TouchMotionHelper.computeEdgeToEdgePadding(
             sysLeft = 0,
             sysTop = -5,
@@ -234,7 +266,24 @@ class TouchMotionHelperTest {
         assertEq("landscape left honors cutout", 112, landscape.left)
         assertEq("landscape top clamps negative", 0, landscape.top)
         assertEq("landscape right honors system bar", 48, landscape.right)
-        assertEq("landscape bottom honors nav bar over negative ime", 42, landscape.bottom)
+        assertEq("landscape root bottom clamps negative ime to 0", 0, landscape.bottom)
+        assertEq("landscape safeBottom honors nav bar over negative ime", 42, landscape.safeBottom)
+
+        // Landscape 3-button nav docked on right side (sysBottom = 0)
+        val landscape3Btn = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 72,
+            sysRight = 126,
+            sysBottom = 0,
+            cutoutLeft = 108,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = 0,
+        )
+        assertEq("landscape 3-btn left cutout", 108, landscape3Btn.left)
+        assertEq("landscape 3-btn right nav bar", 126, landscape3Btn.right)
+        assertEq("landscape 3-btn bottom 0", 0, landscape3Btn.bottom)
+        assertEq("landscape 3-btn safeBottom 0", 0, landscape3Btn.safeBottom)
 
         // 180-degree rotated display cutout on bottom edge
         val invertedCutout = TouchMotionHelper.computeEdgeToEdgePadding(
@@ -248,7 +297,22 @@ class TouchMotionHelperTest {
             imeBottom = 0,
             cutoutBottom = 108,
         )
-        assertEq("180-degree bottom cutout respected over smaller nav bar", 108, invertedCutout.bottom)
+        assertEq("180-degree bottom cutout respected natively", 108, invertedCutout.bottom)
+        assertEq("180-degree bottom cutout covers smaller nav bar so safeBottom is 0", 0, invertedCutout.safeBottom)
+
+        val invertedWithTallerNav = TouchMotionHelper.computeEdgeToEdgePadding(
+            sysLeft = 0,
+            sysTop = 63,
+            sysRight = 0,
+            sysBottom = 126,
+            cutoutLeft = 0,
+            cutoutTop = 0,
+            cutoutRight = 0,
+            imeBottom = 0,
+            cutoutBottom = 40,
+        )
+        assertEq("smaller bottom cutout padded natively", 40, invertedWithTallerNav.bottom)
+        assertEq("excess 3-button nav height forwarded via safeBottom", 86, invertedWithTallerNav.safeBottom)
 
         val invertedWithIme = TouchMotionHelper.computeEdgeToEdgePadding(
             sysLeft = 0,
@@ -262,6 +326,29 @@ class TouchMotionHelperTest {
             cutoutBottom = 108,
         )
         assertEq("IME wins over bottom cutout when larger", 900, invertedWithIme.bottom)
+        assertEq("IME clears safeBottom to 0", 0, invertedWithIme.safeBottom)
+
+        // CSS px (dp) conversion & JS bridge payload tests
+        assertEq("zero inset -> 0 CSS px", 0, TouchMotionHelper.insetPxToCssPx(0, 2.625f))
+        assertEq("negative inset -> 0 CSS px", 0, TouchMotionHelper.insetPxToCssPx(-20, 2.625f))
+        assertEq("63px @ 2.625x -> 24 CSS px", 24, TouchMotionHelper.insetPxToCssPx(63, 2.625f))
+        assertEq("126px @ 2.625x -> 48 CSS px", 48, TouchMotionHelper.insetPxToCssPx(126, 2.625f))
+        assertEq("56px @ 2.8x avoids IEEE754 +1 jitter -> 20 CSS px", 20, TouchMotionHelper.insetPxToCssPx(56, 2.8f))
+        assertEq("50px @ 2.1x -> 24 CSS px", 24, TouchMotionHelper.insetPxToCssPx(50, 2.1f))
+        assertEq("zero density falls back to 1f", 48, TouchMotionHelper.insetPxToCssPx(48, 0f))
+        assertEq("NaN density falls back to 1f", 24, TouchMotionHelper.insetPxToCssPx(24, Float.NaN))
+
+        val js24 = TouchMotionHelper.buildSafeInsetsJs(24)
+        assertTrue("JS sets --agy-safe-bottom", js24.contains("--agy-safe-bottom"))
+        assertTrue("JS sets data-agy-edge-bottom", js24.contains("data-agy-edge-bottom"))
+        assertTrue("JS notifies __agSetSafeInsets", js24.contains("__agSetSafeInsets"))
+        assertTrue("JS passes 24", js24.endsWith("(24);"))
+        assertTrue("JS clamps negative to 0", TouchMotionHelper.buildSafeInsetsJs(-12).endsWith("(0);"))
+
+        TouchMotionHelper.resetEdgeToEdgeStateForTests()
+        assertFalse("null window is not edge-to-edge", TouchMotionHelper.isEdgeToEdgeWindow(null))
+        assertFalse("fresh state not active", TouchMotionHelper.isEdgeToEdgeActive())
+        assertEq("fresh lastSafeBottomCssPx is 0", 0, TouchMotionHelper.getLastSafeBottomCssPx())
 
         // Zero-duration / Animations-Off IME tracking policy
         assertFalse(

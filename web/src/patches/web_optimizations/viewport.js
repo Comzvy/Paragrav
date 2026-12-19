@@ -16,6 +16,7 @@ function installViewport(global, doc) {
     var cachedDesktopMode = null;
     var lastOrientation = '';
     var lastNarrow = null;
+    var lastSafeBottom = -1;
     var viewportRaf = 0;
 
     function isWindowsDesktopHost() {
@@ -24,6 +25,28 @@ function installViewport(global, doc) {
         if (rootEl && rootEl.getAttribute('data-agy-desktop-platform') === 'windows') return true;
       } catch (_) {}
       return false;
+    }
+
+    function applySafeInsets(insets) {
+      if (isWindowsDesktopHost() || !rootEl || !rootEl.style) return;
+      var rawBottom = insets && typeof insets.bottom === 'number'
+        ? insets.bottom
+        : (insets ? Number(insets.bottom) : 0);
+      var bottom = isFinite(rawBottom) && rawBottom > 0 ? Math.round(rawBottom) : 0;
+      if (bottom === lastSafeBottom) return;
+      lastSafeBottom = bottom;
+      rootEl.style.setProperty('--agy-safe-bottom', bottom + 'px');
+      if (bottom > 0) {
+        rootEl.setAttribute('data-agy-edge-bottom', 'true');
+      } else {
+        rootEl.removeAttribute('data-agy-edge-bottom');
+      }
+      global.__AG_SAFE_INSETS__ = { bottom: bottom };
+    }
+
+    global.__agSetSafeInsets = applySafeInsets;
+    if (global.__AG_SAFE_INSETS__) {
+      applySafeInsets(global.__AG_SAFE_INSETS__);
     }
 
     function readDesktopMode(forceRefresh) {

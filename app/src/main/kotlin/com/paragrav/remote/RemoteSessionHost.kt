@@ -26,6 +26,7 @@ import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.lifecycle.BackNavigator
 import com.paragrav.ui.touch.TouchHapticsPrefs
+import com.paragrav.ui.touch.TouchMotionHelper
 import com.paragrav.ui.webview.AgyWebChromeClient
 import com.paragrav.ui.webview.PopupWindowHandler
 import com.paragrav.ui.webview.WebSettingsFactory
@@ -364,6 +365,7 @@ class RemoteSessionHost(
                             remoteWebView = wv
                             container.removeAllViews()
                             container.addView(wv, ViewParams.full())
+                            TouchMotionHelper.registerEdgeToEdgeWebView(rootLayout, wv)
                         }
                         applyRemoteWebViewSurface(wv)
 
@@ -846,6 +848,7 @@ class RemoteSessionHost(
         remoteContainer?.removeAllViews()
         val wv = remoteWebView
         if (wv != null) {
+            TouchMotionHelper.unregisterEdgeToEdgeWebView(rootLayout, wv)
             try {
                 wv.stopLoading()
                 wv.webChromeClient = null
@@ -916,6 +919,7 @@ class RemoteSessionHost(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                TouchMotionHelper.syncWebViewSafeInsets(rootLayout, view)
                 broadcastWorkspaceState()
                 dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
                 dispatchRemoteDesktopLocalAiStateChanged(desktopLocalAiClient.getCachedStateJson())

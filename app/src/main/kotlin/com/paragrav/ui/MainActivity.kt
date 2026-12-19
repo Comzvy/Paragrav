@@ -485,6 +485,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
      */
     override fun onPageFinished(url: String?) {
         Log.i(TAG, "onPageFinished ${SensitiveDataRedactor.safeUrl(url)}")
+        TouchMotionHelper.syncWebViewSafeInsets(rootLayout, getWebView())
         syncRemoteDesktopShowingOnUiThread()
         notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
         dispatchPendingNotificationClick()
@@ -508,6 +509,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         if (deadHost != null) {
             deadHost.markDestroyed()
             val deadWv = deadHost.getWebView()
+            TouchMotionHelper.unregisterEdgeToEdgeWebView(rootLayout, deadWv)
             try {
                 rootLayout?.removeView(deadWv)
             } catch (_: Throwable) {

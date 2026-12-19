@@ -90,7 +90,7 @@ function ensureRemoteStyles() {
     '    max-width: 100%; max-height: calc(100% - 10px);',
     '    border-radius: 28px 28px 0 0;',
     '    border-left: none; border-right: none; border-bottom: none;',
-    '    padding-bottom: env(safe-area-inset-bottom, 0px);',
+    '    padding-bottom: var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px));',
     '  }',
     '  .agy-remote-body { border-radius: 0; }',
     '}',

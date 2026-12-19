@@ -1,12 +1,14 @@
 package com.paragrav.theme
 
 import android.app.Activity
+import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
 import android.view.Window
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import com.paragrav.ui.touch.TouchMotionHelper
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -24,17 +26,24 @@ object ActivityPainter {
         activity: Activity?,
         dark: Boolean,
         backgroundColor: Int = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT,
+        edgeToEdgeNavigationBar: Boolean = false,
     ) {
         if (activity == null) {
             return
         }
         val bg = backgroundColor
         val window = activity.window ?: return
+        val transparentNav = edgeToEdgeNavigationBar || TouchMotionHelper.isEdgeToEdgeWindow(window)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         @Suppress("DEPRECATION")
         window.statusBarColor = bg
         @Suppress("DEPRECATION")
-        window.navigationBarColor = bg
+        window.navigationBarColor = computeNavigationBarColor(bg, Build.VERSION.SDK_INT, transparentNav)
+        if (shouldDisableNavigationBarContrast(Build.VERSION.SDK_INT, transparentNav)) {
+            @Suppress("DEPRECATION")
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+            Api30.applyTransparentNavigationBar(window)
+        }
         // Window background comes from a day/night resource (system-resolved);
         // override it so a forced in-app mode never flashes the other theme.
         window.setBackgroundDrawable(ColorDrawable(bg))
@@ -93,6 +102,54 @@ object ActivityPainter {
     }
 
     /**
+     * Immediately clears the system navigation-bar color, divider, and contrast
+     * enforcement scrim on API 30+ once edge-to-edge bottom bleed is enabled.
+     */
+    @JvmStatic
+    internal fun applyTransparentNavigationBar(window: Window?) {
+        if (window == null || !shouldDisableNavigationBarContrast(Build.VERSION.SDK_INT, edgeToEdge = true)) {
+            return
+        }
+        try {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            @Suppress("DEPRECATION")
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+            Api30.applyTransparentNavigationBar(window)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Pure-JVM computation of `window.navigationBarColor`:
+     * transparent (`Color.TRANSPARENT`) on API 30+ when edge-to-edge bottom bleed
+     * is active so the WebView canvas flows seamlessly behind gesture/3-button
+     * navigation, and solid [backgroundColor] otherwise (API 24-29 or non-edge-to-edge
+     * activities such as `AgentBrowserActivity`).
+     */
+    @JvmStatic
+    internal fun computeNavigationBarColor(
+        backgroundColor: Int,
+        sdkInt: Int,
+        edgeToEdge: Boolean,
+    ): Int = if (edgeToEdge && sdkInt >= Build.VERSION_CODES.R) {
+        Color.TRANSPARENT
+    } else {
+        backgroundColor
+    }
+
+    /**
+     * Pure-JVM decision on whether to disable Android's automatic navigation-bar
+     * contrast scrim (`isNavigationBarContrastEnforced = false`) and divider color.
+     */
+    @JvmStatic
+    internal fun shouldDisableNavigationBarContrast(
+        sdkInt: Int,
+        edgeToEdge: Boolean,
+    ): Boolean = edgeToEdge && sdkInt >= Build.VERSION_CODES.R
+
+    /**
      * Pure-JVM computation of API 30+ `WindowInsetsController` appearance mask
      * (`APPEARANCE_LIGHT_STATUS_BARS | APPEARANCE_LIGHT_NAVIGATION_BARS` for light theme,
      * `0` for dark theme).
@@ -111,6 +168,17 @@ object ActivityPainter {
         private const val LIGHT_BARS_MASK: Int =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+
+        fun applyTransparentNavigationBar(window: Window) {
+            try {
+                window.navigationBarDividerColor = Color.TRANSPARENT
+            } catch (_: Throwable) {
+            }
+            try {
+                window.isNavigationBarContrastEnforced = false
+            } catch (_: Throwable) {
+            }
+        }
 
         fun applySystemBarsAppearance(window: Window, dark: Boolean): Boolean = try {
             val controller = window.insetsController

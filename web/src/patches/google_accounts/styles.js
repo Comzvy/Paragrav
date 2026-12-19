@@ -49,7 +49,7 @@ function ensureGaStyles() {
     '  background: var(--card, #1e1f20);',
     '}',
     '.agy-ga-footer {',
-    '  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px)) 16px;',
+    '  padding: 10px 16px calc(12px + var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px))) 16px;',
     '  border-top: 1px solid var(--border, rgba(128,128,128,0.18));',
     '  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;',
     '  background: var(--card, #1e1f20);',

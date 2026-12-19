@@ -1,5 +1,6 @@
 package com.paragrav.theme
 
+import android.graphics.Color
 import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
@@ -81,11 +82,65 @@ class ActivityPainterTest {
         )
     }
 
+    private fun testEdgeToEdgeNavigationBarPolicy() {
+        val surfaces = intArrayOf(
+            AmbientThemePrefs.COLOR_LIGHT_BASE,
+            AmbientThemePrefs.COLOR_OBSIDIAN,
+            ThemeColors.COLOR_LIGHT,
+            ThemeColors.COLOR_DARK,
+        )
+        for (bg in surfaces) {
+            assertEq(
+                "API 30 edge-to-edge uses transparent nav bar for bg=0x${Integer.toHexString(bg)}",
+                Color.TRANSPARENT,
+                ActivityPainter.computeNavigationBarColor(bg, Build.VERSION_CODES.R, edgeToEdge = true),
+            )
+            assertEq(
+                "API 34 edge-to-edge uses transparent nav bar for bg=0x${Integer.toHexString(bg)}",
+                Color.TRANSPARENT,
+                ActivityPainter.computeNavigationBarColor(bg, Build.VERSION_CODES.UPSIDE_DOWN_CAKE, edgeToEdge = true),
+            )
+            assertEq(
+                "API 30 non-edge-to-edge keeps solid bg=0x${Integer.toHexString(bg)}",
+                bg,
+                ActivityPainter.computeNavigationBarColor(bg, Build.VERSION_CODES.R, edgeToEdge = false),
+            )
+            assertEq(
+                "API 29 legacy keeps solid bg=0x${Integer.toHexString(bg)}",
+                bg,
+                ActivityPainter.computeNavigationBarColor(bg, Build.VERSION_CODES.Q, edgeToEdge = true),
+            )
+            assertEq(
+                "API 24 legacy keeps solid bg=0x${Integer.toHexString(bg)}",
+                bg,
+                ActivityPainter.computeNavigationBarColor(bg, Build.VERSION_CODES.N, edgeToEdge = true),
+            )
+        }
+
+        assertTrue(
+            "API 30 edge-to-edge disables nav bar contrast scrim",
+            ActivityPainter.shouldDisableNavigationBarContrast(Build.VERSION_CODES.R, edgeToEdge = true),
+        )
+        assertTrue(
+            "API 34 edge-to-edge disables nav bar contrast scrim",
+            ActivityPainter.shouldDisableNavigationBarContrast(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, edgeToEdge = true),
+        )
+        assertTrue(
+            "API 30 non-edge-to-edge keeps default contrast scrim",
+            !ActivityPainter.shouldDisableNavigationBarContrast(Build.VERSION_CODES.R, edgeToEdge = false),
+        )
+        assertTrue(
+            "API 29 legacy keeps default contrast scrim",
+            !ActivityPainter.shouldDisableNavigationBarContrast(Build.VERSION_CODES.Q, edgeToEdge = true),
+        )
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testLegacySystemUiFlags()
         testApi30InsetsAppearance()
+        testEdgeToEdgeNavigationBarPolicy()
         println("ActivityPainterTest: ALL $passed ASSERTIONS PASSED")
     }
 

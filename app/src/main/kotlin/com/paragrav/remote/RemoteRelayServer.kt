@@ -7,6 +7,7 @@ import com.paragrav.theme.AmbientThemeConfig
 import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
+import com.paragrav.ui.touch.TouchMotionHelper
 import com.paragrav.util.AssetReader
 import com.paragrav.util.MimeTypes
 import org.json.JSONObject
@@ -610,6 +611,11 @@ class RemoteRelayServer {
             ",\"relayOrigin\":" + quoteJsonString(origin) +
             "}"
 
+        val safeInsetsBoot = if (TouchMotionHelper.isEdgeToEdgeActive()) {
+            TouchMotionHelper.buildSafeInsetsJs(TouchMotionHelper.getLastSafeBottomCssPx())
+        } else {
+            ""
+        }
         val boot = "<meta http-equiv=\"Content-Security-Policy\" content=\"$csp\">" +
             "<script>(function(){" +
             "window.__APP_CONFIG__=$configJson;" +
@@ -619,6 +625,7 @@ class RemoteRelayServer {
             "window.__AG_RESOLVED_THEME__=${quoteJsonString(resolvedTheme)};" +
             "window.__AG_SYSTEM_THEME__=${quoteJsonString(systemTheme)};" +
             "window.__AG_AMBIENT_THEME__=${getEffectiveAmbientThemeJson()};" +
+            safeInsetsBoot +
             "})();</script>"
 
         val headIdx = html.indexOf("<head>")

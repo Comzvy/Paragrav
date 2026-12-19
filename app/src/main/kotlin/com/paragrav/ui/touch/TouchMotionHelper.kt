@@ -11,7 +11,9 @@ import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.webkit.WebView
+import com.paragrav.theme.ActivityPainter
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -192,20 +194,46 @@ object TouchMotionHelper {
 
     /**
      * Resolved pixel padding for an edge-to-edge root container hosting a full-screen
-     * [WebView] (combining system bars, display cutout, and IME bottom inset).
+     * [WebView] (combining system bars, display cutout, and IME bottom inset), plus
+     * [safeBottom] — the unpadded bottom system navigation-bar inset (in physical px)
+     * forwarded to the WebView as `--agy-safe-bottom` so the web canvas bleeds
+     * seamlessly behind the transparent navigation bar while bottom controls reserve
+     * clearance above gesture / 3-button navigation.
      */
     data class EdgePadding(
         val left: Int,
         val top: Int,
         val right: Int,
         val bottom: Int,
+        val safeBottom: Int = 0,
     )
 
-    private val installedEdgeToEdgeRoots = java.util.WeakHashMap<View, Boolean>()
+    private class RootInsetState {
+        var safeBottomCssPx: Int = 0
+        var hasInsets: Boolean = false
+        val webViews: java.util.WeakHashMap<WebView, Int> = java.util.WeakHashMap()
+    }
+
+    private val installedEdgeToEdgeRoots = java.util.WeakHashMap<View, RootInsetState>()
+    private val edgeToEdgeWindows = java.util.WeakHashMap<Window, Boolean>()
+
+    @Volatile
+    private var lastSafeBottomCssPx: Int = 0
+
+    @Volatile
+    private var anyEdgeToEdgeInstalled: Boolean = false
 
     /**
      * Pure-JVM computation of edge-to-edge container padding from system bars,
      * display cutout, and IME bottom insets (all edges clamped to `>= 0`).
+     *
+     * Top, left, and right reserve system bars & display cutouts natively so fixed
+     * headers and sidebars never collide with the status bar or camera cutout.
+     * Bottom reserves only [cutoutBottom] and [imeBottom] natively, while forwarding
+     * the remaining navigation-bar height (`max(0, sysBottom - bottom)`) in [EdgePadding.safeBottom]
+     * so the WebView canvas renders seamlessly behind the transparent navigation bar
+     * (zero solid white/black cutoff strip) and bottom UI controls stay clear of
+     * both gesture and 3-button navigation without ever double-padding with the IME.
      */
     @JvmStatic
     @JvmOverloads
@@ -219,12 +247,158 @@ object TouchMotionHelper {
         cutoutRight: Int,
         imeBottom: Int,
         cutoutBottom: Int = 0,
-    ): EdgePadding = EdgePadding(
-        left = maxOf(0, sysLeft, cutoutLeft),
-        top = maxOf(0, sysTop, cutoutTop),
-        right = maxOf(0, sysRight, cutoutRight),
-        bottom = maxOf(0, sysBottom, cutoutBottom, imeBottom),
-    )
+    ): EdgePadding {
+        val rootBottom = maxOf(0, cutoutBottom, imeBottom)
+        val webSafeBottom = maxOf(0, sysBottom - rootBottom)
+        return EdgePadding(
+            left = maxOf(0, sysLeft, cutoutLeft),
+            top = maxOf(0, sysTop, cutoutTop),
+            right = maxOf(0, sysRight, cutoutRight),
+            bottom = rootBottom,
+            safeBottom = webSafeBottom,
+        )
+    }
+
+    /**
+     * Converts a physical pixel inset into CSS pixels (`dp`) using [density],
+     * clamping negative inputs to `0` and safely guarding invalid/zero density.
+     */
+    @JvmStatic
+    fun insetPxToCssPx(insetPx: Int, density: Float): Int {
+        if (insetPx <= 0) {
+            return 0
+        }
+        val d = if (density.isFinite() && density > 0f) density else 1f
+        return (insetPx / d).roundToInt().coerceAtLeast(0)
+    }
+
+    /**
+     * Pure-JVM builder for the inline JS snippet that synchronizes `--agy-safe-bottom`,
+     * `data-agy-edge-bottom`, and `window.__AG_SAFE_INSETS__` inside a host WebView.
+     */
+    @JvmStatic
+    internal fun buildSafeInsetsJs(safeBottomCssPx: Int): String {
+        val clamped = safeBottomCssPx.coerceAtLeast(0)
+        return "(function(b){var r=document.documentElement;if(r&&r.style){" +
+            "r.style.setProperty('--agy-safe-bottom',b+'px');" +
+            "if(b>0){r.setAttribute('data-agy-edge-bottom','true');}" +
+            "else{r.removeAttribute('data-agy-edge-bottom');}}" +
+            "window.__AG_SAFE_INSETS__={bottom:b};" +
+            "if(window.__agSetSafeInsets){window.__agSetSafeInsets({bottom:b});}" +
+            "})($clamped);"
+    }
+
+    /** Returns `true` when [window] has active API 30+ edge-to-edge bottom bleed. */
+    @JvmStatic
+    internal fun isEdgeToEdgeWindow(window: Window?): Boolean {
+        if (window == null) {
+            return false
+        }
+        return synchronized(edgeToEdgeWindows) {
+            edgeToEdgeWindows[window] == true
+        }
+    }
+
+    /** Returns `true` once any host window has enabled API 30+ edge-to-edge bottom bleed. */
+    @JvmStatic
+    internal fun isEdgeToEdgeActive(): Boolean = anyEdgeToEdgeInstalled
+
+    /** Latest resolved bottom safe-area inset in CSS px (`dp`) for frame-0 HTML boot injection. */
+    @JvmStatic
+    fun getLastSafeBottomCssPx(): Int = lastSafeBottomCssPx
+
+    /** Registers an additional host [WebView] (e.g., Remote Desktop) on an edge-to-edge root. */
+    @JvmStatic
+    fun registerEdgeToEdgeWebView(rootView: View?, webView: WebView?) {
+        if (rootView == null || webView == null) {
+            return
+        }
+        var dispatchValue: Int? = null
+        synchronized(installedEdgeToEdgeRoots) {
+            val state = installedEdgeToEdgeRoots[rootView] ?: return
+            if (!state.webViews.containsKey(webView)) {
+                state.webViews[webView] = -1
+            }
+            if (state.hasInsets && state.webViews[webView] != state.safeBottomCssPx) {
+                state.webViews[webView] = state.safeBottomCssPx
+                dispatchValue = state.safeBottomCssPx
+            }
+        }
+        dispatchValue?.let { dispatchSafeBottomToWebView(webView, it) }
+    }
+
+    /** Unregisters a destroyed [WebView] from edge-to-edge inset dispatch. */
+    @JvmStatic
+    fun unregisterEdgeToEdgeWebView(rootView: View?, webView: WebView?) {
+        if (rootView == null || webView == null) {
+            return
+        }
+        synchronized(installedEdgeToEdgeRoots) {
+            installedEdgeToEdgeRoots[rootView]?.webViews?.remove(webView)
+        }
+    }
+
+    /**
+     * Re-applies the latest edge-to-edge safe bottom inset to [webView] (e.g., from
+     * `onPageFinished` after navigation, reload, or desktop-mode reload).
+     */
+    @JvmStatic
+    fun syncWebViewSafeInsets(rootView: View?, webView: WebView?) {
+        if (rootView == null || webView == null) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api30.refreshSafeBottomFromRootWindowInsets(rootView)
+        }
+        var dispatchValue: Int? = null
+        synchronized(installedEdgeToEdgeRoots) {
+            val state = installedEdgeToEdgeRoots[rootView] ?: return
+            val target = if (state.hasInsets) state.safeBottomCssPx else lastSafeBottomCssPx
+            state.webViews[webView] = target
+            dispatchValue = target
+        }
+        dispatchValue?.let { dispatchSafeBottomToWebView(webView, it) }
+    }
+
+    private fun updateSafeBottomAndDispatch(rootView: View, safeBottomCssPx: Int) {
+        val clamped = safeBottomCssPx.coerceAtLeast(0)
+        lastSafeBottomCssPx = clamped
+        val targets = ArrayList<WebView>(2)
+        synchronized(installedEdgeToEdgeRoots) {
+            val state = installedEdgeToEdgeRoots[rootView] ?: return
+            state.safeBottomCssPx = clamped
+            state.hasInsets = true
+            val keys = ArrayList(state.webViews.keys)
+            for (wv in keys) {
+                if (state.webViews[wv] != clamped) {
+                    state.webViews[wv] = clamped
+                    targets.add(wv)
+                }
+            }
+        }
+        for (wv in targets) {
+            dispatchSafeBottomToWebView(wv, clamped)
+        }
+    }
+
+    private fun dispatchSafeBottomToWebView(webView: WebView, safeBottomCssPx: Int) {
+        try {
+            webView.evaluateJavascript(buildSafeInsetsJs(safeBottomCssPx), null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    internal fun resetEdgeToEdgeStateForTests() {
+        synchronized(installedEdgeToEdgeRoots) {
+            installedEdgeToEdgeRoots.clear()
+        }
+        synchronized(edgeToEdgeWindows) {
+            edgeToEdgeWindows.clear()
+        }
+        lastSafeBottomCssPx = 0
+        anyEdgeToEdgeInstalled = false
+    }
 
     /**
      * Pure-JVM decision on whether an IME `WindowInsetsAnimation` should be
@@ -270,16 +444,18 @@ object TouchMotionHelper {
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window != null) {
-            val alreadyInstalled = synchronized(installedEdgeToEdgeRoots) {
-                if (installedEdgeToEdgeRoots[rootView] == true) {
-                    true
-                } else {
-                    installedEdgeToEdgeRoots[rootView] = true
-                    false
+            var shouldInstall = false
+            synchronized(installedEdgeToEdgeRoots) {
+                if (installedEdgeToEdgeRoots[rootView] == null) {
+                    installedEdgeToEdgeRoots[rootView] = RootInsetState()
+                    shouldInstall = true
                 }
             }
-            if (!alreadyInstalled) {
+            if (shouldInstall) {
                 Api30.installEdgeToEdgeImeInsets(window, rootView)
+            }
+            if (webView != null) {
+                registerEdgeToEdgeWebView(rootView, webView)
             }
             return
         }
@@ -364,27 +540,48 @@ object TouchMotionHelper {
             }
         }
 
+        fun extractPadding(insets: WindowInsets): EdgePadding {
+            val sys = insets.getInsets(WindowInsets.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            return computeEdgeToEdgePadding(
+                sysLeft = sys.left,
+                sysTop = sys.top,
+                sysRight = sys.right,
+                sysBottom = sys.bottom,
+                cutoutLeft = cutout.left,
+                cutoutTop = cutout.top,
+                cutoutRight = cutout.right,
+                imeBottom = ime.bottom,
+                cutoutBottom = cutout.bottom,
+            )
+        }
+
+        fun refreshSafeBottomFromRootWindowInsets(rootView: View) {
+            try {
+                val insets = rootView.rootWindowInsets ?: return
+                val p = extractPadding(insets)
+                val density = rootView.resources?.displayMetrics?.density ?: 1f
+                val safeBottomCss = insetPxToCssPx(p.safeBottom, density)
+                synchronized(installedEdgeToEdgeRoots) {
+                    val state = installedEdgeToEdgeRoots[rootView] ?: return
+                    state.safeBottomCssPx = safeBottomCss
+                    state.hasInsets = true
+                }
+                lastSafeBottomCssPx = safeBottomCss
+            } catch (_: Throwable) {
+            }
+        }
+
         fun installEdgeToEdgeImeInsets(window: Window, rootView: View) {
             try {
                 window.setDecorFitsSystemWindows(false)
                 window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-
-                fun extractPadding(insets: WindowInsets): EdgePadding {
-                    val sys = insets.getInsets(WindowInsets.Type.systemBars())
-                    val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
-                    val ime = insets.getInsets(WindowInsets.Type.ime())
-                    return computeEdgeToEdgePadding(
-                        sysLeft = sys.left,
-                        sysTop = sys.top,
-                        sysRight = sys.right,
-                        sysBottom = sys.bottom,
-                        cutoutLeft = cutout.left,
-                        cutoutTop = cutout.top,
-                        cutoutRight = cutout.right,
-                        imeBottom = ime.bottom,
-                        cutoutBottom = cutout.bottom,
-                    )
+                synchronized(edgeToEdgeWindows) {
+                    edgeToEdgeWindows[window] = true
                 }
+                anyEdgeToEdgeInstalled = true
+                ActivityPainter.applyTransparentNavigationBar(window)
 
                 fun applyPaddingIfChanged(left: Int, top: Int, right: Int, bottom: Int) {
                     if (rootView.paddingLeft != left ||
@@ -408,14 +605,26 @@ object TouchMotionHelper {
                 )
 
                 rootView.setWindowInsetsAnimationCallback(null)
-                rootView.setOnApplyWindowInsetsListener { _, insets ->
+                rootView.setOnApplyWindowInsetsListener { v, insets ->
                     val p = extractPadding(insets)
                     applyPaddingIfChanged(p.left, p.top, p.right, p.bottom)
+                    val density = v.resources?.displayMetrics?.density ?: 1f
+                    updateSafeBottomAndDispatch(v, insetPxToCssPx(p.safeBottom, density))
                     WindowInsets.CONSUMED
                 }
 
                 rootView.requestApplyInsets()
             } catch (_: Throwable) {
+                synchronized(edgeToEdgeWindows) {
+                    edgeToEdgeWindows.remove(window)
+                    if (edgeToEdgeWindows.isEmpty()) {
+                        anyEdgeToEdgeInstalled = false
+                    }
+                }
+                synchronized(installedEdgeToEdgeRoots) {
+                    installedEdgeToEdgeRoots.remove(rootView)
+                }
+                lastSafeBottomCssPx = 0
                 try {
                     window.setDecorFitsSystemWindows(true)
                     @Suppress("DEPRECATION")

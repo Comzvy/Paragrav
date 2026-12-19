@@ -123,6 +123,7 @@ src/patches/media_zoom/filter.js
 src/patches/media_zoom/styles.js
 src/patches/media_zoom/controller.js
 src/patches/media_zoom/toolbar.js
+src/patches/media_zoom/gallery.js
 src/patches/media_zoom/lightbox.js
 src/patches/media_zoom/manager.js
 src/patches/media_zoom/public-api.js

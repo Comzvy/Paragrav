@@ -23,9 +23,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     enhanceMediaViewport: enhanceMediaViewport,
     createZoomController: createZoomController,
     buildZoomToolbar: buildZoomToolbar,
+    buildGalleryControls: buildGalleryControls,
+    collectGalleryForElement: collectGalleryForElement,
+    findGalleryBySrcInDocument: findGalleryBySrcInDocument,
     openInlineLightbox: openInlineLightbox,
     closeInlineLightbox: closeInlineLightbox,
     isInlineLightboxOpen: isInlineLightboxOpen,
+    getInlineLightboxState: getInlineLightboxState,
     isInspectableInlineMedia: isInspectableInlineMedia,
     findInspectableInlineTarget: findInspectableInlineTarget,
     extractInlineMediaInfo: extractInlineMediaInfo,
@@ -49,7 +53,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       rubberBandAxis: mzRubberBandAxis,
       applyRubberBandPan: mzApplyRubberBandPan,
       rubberBandZoom: mzRubberBandZoom,
-      isAtFit: mzIsAtFit
+      isAtFit: mzIsAtFit,
+      computeSlideOffset: mzComputeSlideOffset,
+      evaluateSlideGesture: mzEvaluateSlideGesture
     }),
     getActiveCount: function () {
       pruneDisconnectedEntries();

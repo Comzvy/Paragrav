@@ -28,6 +28,10 @@ function createZoomController(opts) {
   var touchGuardScopeEl = (opts && opts.touchGuardScopeEl) || null;
   var touchGuardTargetEl = (opts && opts.touchGuardTargetEl) || null;
   var keyTargetCheckFn = typeof (opts && opts.keyTargetCheck) === 'function' ? opts.keyTargetCheck : null;
+  var hasGalleryFn = typeof (opts && opts.hasGallery) === 'function' ? opts.hasGallery : null;
+  var canSlidePrevFn = typeof (opts && opts.canSlidePrev) === 'function' ? opts.canSlidePrev : null;
+  var canSlideNextFn = typeof (opts && opts.canSlideNext) === 'function' ? opts.canSlideNext : null;
+  var onSlideNavigate = typeof (opts && opts.onSlideNavigate) === 'function' ? opts.onSlideNavigate : null;
 
   var doc = (stage && stage.ownerDocument) || document;
   var win = (doc && doc.defaultView) || window;
@@ -44,7 +48,7 @@ function createZoomController(opts) {
   var isInteracting = false;
 
   // Touch / gesture tracking
-  var gestureMode = 'none'; // 'none' | 'pan' | 'pinch' | 'dismiss'
+  var gestureMode = 'none'; // 'none' | 'pan' | 'pinch' | 'dismiss' | 'slide'
   var dragStartX = 0;
   var dragStartY = 0;
   var dragOriginTx = 0;
@@ -57,6 +61,14 @@ function createZoomController(opts) {
   var dismissHapticFired = false;
   var dismissTimerId = 0;
   var dismissClosing = false;
+
+  // Horizontal 1:1 gallery slide tracking
+  var slideDx = 0;
+  var slideHapticFired = false;
+  var slideTimerId = 0;
+  var slideEnterRafId = 0;
+  var slideGhostEl = null;
+  var slideAnimating = false;
 
   var pinchStartState = null;
   var pinchStartMid = null;
@@ -241,6 +253,7 @@ function createZoomController(opts) {
     dismissOpenContextMenus();
     stopInertia();
     clearAnimation();
+    clearSlideVisuals(true);
     if (settleTimerId) {
       clearTimeout(settleTimerId);
       settleTimerId = 0;
@@ -487,6 +500,213 @@ function createZoomController(opts) {
     setState(1, 0, 0, true);
   }
 
+  function prefersReducedMotion() {
+    try {
+      if (win && typeof win.matchMedia === 'function') {
+        var mql = win.matchMedia('(prefers-reduced-motion: reduce)');
+        if (mql && mql.matches) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function clearSlideVisuals(restoreTransform) {
+    if (slideTimerId) {
+      clearTimeout(slideTimerId);
+      slideTimerId = 0;
+    }
+    if (slideEnterRafId) {
+      cancelRaf(slideEnterRafId);
+      slideEnterRafId = 0;
+    }
+    if (slideGhostEl) {
+      try {
+        if (slideGhostEl.parentNode) slideGhostEl.parentNode.removeChild(slideGhostEl);
+      } catch (_) {}
+      slideGhostEl = null;
+    }
+    slideAnimating = false;
+    slideDx = 0;
+    slideHapticFired = false;
+    if (restoreTransform && transformEl && transformEl.style) {
+      transformEl.style.transition = '';
+      transformEl.style.opacity = '';
+    }
+  }
+
+  function createOutgoingSlideGhost(startDx) {
+    if (!stage || !doc || typeof doc.createElement !== 'function') return null;
+    var srcImg = contentEl;
+    if (srcImg && srcImg.tagName && srcImg.tagName.toLowerCase() !== 'img' && typeof srcImg.querySelector === 'function') {
+      srcImg = srcImg.querySelector('img');
+    }
+    if (!srcImg) return null;
+    var rawSrc = srcImg.currentSrc || srcImg.src || (typeof srcImg.getAttribute === 'function' ? srcImg.getAttribute('src') : '') || '';
+    if (!isSafeMediaSrc(rawSrc)) return null;
+    try {
+      var ghost = doc.createElement('div');
+      ghost.className = 'agy-mz-slide-ghost';
+      ghost.setAttribute('aria-hidden', 'true');
+      var ghostImg = doc.createElement('img');
+      ghostImg.src = String(rawSrc).trim();
+      ghostImg.alt = '';
+      ghostImg.draggable = false;
+      if (srcImg.classList && srcImg.classList.contains('agy-mz-svg-surface')) {
+        ghostImg.className = 'agy-mz-media-img agy-mz-svg-surface';
+      }
+      if (srcImg.style && srcImg.style.backgroundColor) {
+        ghostImg.style.backgroundColor = srcImg.style.backgroundColor;
+      }
+      ghost.appendChild(ghostImg);
+      ghost.style.transform = 'translate3d(' + (Number(startDx) || 0).toFixed(1) + 'px, 0px, 0) scale(1)';
+      ghost.style.opacity = '1';
+      stage.appendChild(ghost);
+      return ghost;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function slideNavigate(dir, fromDx, fromVelX) {
+    if (destroyed || dismissClosing || !onSlideNavigate) return false;
+    if (dir !== -1 && dir !== 1) return false;
+    var allowed = dir === -1
+      ? (canSlidePrevFn ? Boolean(canSlidePrevFn()) : true)
+      : (canSlideNextFn ? Boolean(canSlideNextFn()) : true);
+    if (!allowed) return false;
+
+    clearSlideVisuals(true);
+    stopInertia();
+    clearAnimation();
+
+    var m = measureMetrics();
+    var startDx = typeof fromDx === 'number' && Number.isFinite(fromDx) ? fromDx : 0;
+    var reduced = prefersReducedMotion();
+    var ghost = !reduced ? createOutgoingSlideGhost(startDx) : null;
+    slideGhostEl = ghost;
+
+    // Reset zoom/pan state cleanly to Fit before displaying adjacent image.
+    state.scale = 1;
+    state.tx = 0;
+    state.ty = 0;
+    cachedBaseW = 0;
+    cachedBaseH = 0;
+
+    var navigated = false;
+    try {
+      navigated = onSlideNavigate(dir) !== false;
+    } catch (_) {
+      navigated = false;
+    }
+    if (!navigated) {
+      clearSlideVisuals(true);
+      setState(1, 0, 0, true);
+      return false;
+    }
+
+    if (onStateChange) {
+      try {
+        onStateChange({ scale: 1, tx: 0, ty: 0, atFit: true, minZoom: minZoom });
+      } catch (_) {}
+    }
+
+    if (reduced || !transformEl || !transformEl.style) {
+      clearSlideVisuals(true);
+      applyTransformNow();
+      return true;
+    }
+
+    slideAnimating = true;
+    isInteracting = false;
+    isAnimating = false;
+    updateStageClasses();
+
+    var speedBoost = Math.min(60, Math.round(Math.abs(Number(fromVelX) || 0) * 45));
+    var dur = Math.max(150, (typeof MZ_SLIDE_ANIM_MS === 'number' ? MZ_SLIDE_ANIM_MS : 220) - speedBoost);
+    var exitX = -dir * Math.max(Math.abs(startDx) + 64, Math.min(m.stageW * 0.5, 280));
+    var enterX = dir * Math.min(m.stageW * 0.34, 160);
+
+    transformEl.style.transition = 'none';
+    transformEl.style.transform = 'translate3d(' + enterX.toFixed(1) + 'px, 0px, 0) scale(1)';
+    transformEl.style.opacity = '0.2';
+
+    slideEnterRafId = scheduleRaf(function () {
+      slideEnterRafId = 0;
+      if (destroyed || !slideAnimating) return;
+      var ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+      if (slideGhostEl && slideGhostEl.style) {
+        slideGhostEl.style.transition = 'transform ' + dur + 'ms ' + ease + ', opacity ' + dur + 'ms ease';
+        slideGhostEl.style.transform = 'translate3d(' + exitX.toFixed(1) + 'px, 0px, 0) scale(1)';
+        slideGhostEl.style.opacity = '0';
+      }
+      if (transformEl && transformEl.style) {
+        transformEl.style.transition = 'transform ' + dur + 'ms ' + ease + ', opacity ' + dur + 'ms ease-out';
+        transformEl.style.transform = 'translate3d(0px, 0px, 0) scale(1)';
+        transformEl.style.opacity = '1';
+      }
+    });
+
+    slideTimerId = setTimeout(function () {
+      slideTimerId = 0;
+      clearSlideVisuals(true);
+      applyTransformNow();
+    }, dur + 50);
+
+    return true;
+  }
+
+  function applySlideFrame(rawDx, clientX, clientY) {
+    var sm = measureMetrics();
+    var canPrev = canSlidePrevFn ? Boolean(canSlidePrevFn()) : false;
+    var canNext = canSlideNextFn ? Boolean(canSlideNextFn()) : false;
+    slideDx = mzComputeSlideOffset(rawDx, sm.stageW, canPrev, canNext);
+    if (transformEl && transformEl.style) {
+      transformEl.style.transition = 'none';
+      transformEl.style.transform = 'translate3d(' + slideDx.toFixed(1) + 'px, 0px, 0) scale(1)';
+      var fade = Math.max(0.76, 1 - Math.abs(slideDx) / Math.max(360, sm.stageW * 2.2));
+      transformEl.style.opacity = fade.toFixed(3);
+    }
+    recordVelocitySample(clientX, clientY);
+    var distThreshold = Math.min(96, Math.max(56, sm.stageW * 0.22));
+    var movingAllowed = (slideDx > 0 && canPrev) || (slideDx < 0 && canNext);
+    if (!slideHapticFired && movingAllowed && Math.abs(slideDx) >= distThreshold) {
+      slideHapticFired = true;
+      triggerMzHaptic('clock_tick');
+    }
+  }
+
+  function finishSlideGesture(isCancel) {
+    var m = measureMetrics();
+    var now = nowMs();
+    if ((now - lastMoveTime) > MZ_VELOCITY_STALE_MS) {
+      velX = 0;
+      velY = 0;
+    }
+    var canPrev = canSlidePrevFn ? Boolean(canSlidePrevFn()) : false;
+    var canNext = canSlideNextFn ? Boolean(canSlideNextFn()) : false;
+    var curDx = slideDx;
+    var curVx = velX;
+    var decision = isCancel
+      ? { commit: false, dir: 0 }
+      : mzEvaluateSlideGesture(curDx, curVx, m.stageW, canPrev, canNext);
+
+    if (decision.commit && decision.dir !== 0) {
+      triggerMzHaptic('light');
+      if (slideNavigate(decision.dir, curDx, curVx)) {
+        return;
+      }
+    }
+
+    // Spring smoothly back to center (0, 0)
+    slideDx = 0;
+    slideHapticFired = false;
+    if (transformEl && transformEl.style) {
+      transformEl.style.transition = '';
+      transformEl.style.opacity = '';
+    }
+    setState(1, 0, 0, true);
+  }
+
   function findTouchById(touchList, id) {
     if (!touchList) return null;
     for (var i = 0; i < touchList.length; i++) {
@@ -505,6 +725,8 @@ function createZoomController(opts) {
     resetVelocity();
     if (prevMode === 'dismiss') {
       restoreDismissVisuals(false);
+    } else if (prevMode === 'slide') {
+      clearSlideVisuals(true);
     }
     pinchStartState = { scale: state.scale, tx: state.tx, ty: state.ty };
     pinchStartMid = {
@@ -701,6 +923,14 @@ function createZoomController(opts) {
       return;
     }
 
+    if (gestureMode === 'slide' && ev.touches.length === 1) {
+      if (ev.cancelable) ev.preventDefault();
+      if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      var stouch = findTouchById(ev.touches, dragTouchId) || ev.touches[0];
+      applySlideFrame(stouch.clientX - dragStartX, stouch.clientX, stouch.clientY);
+      return;
+    }
+
     if (gestureMode === 'pan' && ev.touches.length === 1) {
       if (!(allowScrollAtFit && state.scale <= 1.01)) {
         if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -724,6 +954,19 @@ function createZoomController(opts) {
           recordVelocitySample(t.clientX, t.clientY);
           suppressClickUntil = nowMs() + 450;
           if (ev.cancelable) ev.preventDefault();
+          return;
+        }
+        var allowSlideNow = Boolean(onSlideNavigate) && (!hasGalleryFn || hasGalleryFn()) && state.scale <= 1.01;
+        if (allowSlideNow && Math.abs(dx) > Math.abs(dy)) {
+          gestureMode = 'slide';
+          dragMoved = true;
+          tapStart = null;
+          slideDx = 0;
+          slideHapticFired = false;
+          suppressClickUntil = nowMs() + 450;
+          if (ev.cancelable) ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          applySlideFrame(dx, t.clientX, t.clientY);
           return;
         }
         if (Math.hypot(dx, dy) > MZ_TAP_MAX_MOVE_PX) {
@@ -775,6 +1018,10 @@ function createZoomController(opts) {
     pinchStartState = null;
     dragTouchId = null;
 
+    if (prevMode === 'slide' || prevMode === 'dismiss' || prevMode === 'pinch' || !(allowScrollAtFit && state.scale <= 1.01)) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    }
+
     var now = nowMs();
     lastTouchEndMs = now;
 
@@ -782,6 +1029,13 @@ function createZoomController(opts) {
       tapStart = null;
       suppressClickUntil = now + 450;
       finishDismissGesture(false);
+      return;
+    }
+
+    if (prevMode === 'slide') {
+      tapStart = null;
+      suppressClickUntil = now + 450;
+      finishSlideGesture(false);
       return;
     }
 
@@ -852,6 +1106,10 @@ function createZoomController(opts) {
     resetVelocity();
     if (prevMode === 'dismiss') {
       finishDismissGesture(true);
+      return;
+    }
+    if (prevMode === 'slide') {
+      finishSlideGesture(true);
       return;
     }
     var cancelMetrics = measureMetrics();
@@ -1030,7 +1288,7 @@ function createZoomController(opts) {
       toggleActualOrFit(true);
       return;
     }
-    // Arrow keys pan when zoomed in; when at Fit (1x), leave ArrowLeft/ArrowRight to upstream gallery navigation.
+    // Arrow keys pan when zoomed in; when at Fit (1x), navigate gallery prev/next.
     if (state.scale > 1.02 && (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown')) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1038,6 +1296,18 @@ function createZoomController(opts) {
       var dX = key === 'ArrowLeft' ? panStep : (key === 'ArrowRight' ? -panStep : 0);
       var dY = key === 'ArrowUp' ? panStep : (key === 'ArrowDown' ? -panStep : 0);
       setState(state.scale, state.tx + dX, state.ty + dY, true);
+      return;
+    }
+    if (!ev.shiftKey && state.scale <= 1.02 && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+      if (onSlideNavigate && (!hasGalleryFn || hasGalleryFn())) {
+        var targetMenu = getEventElement(ev.target);
+        if (targetMenu && typeof targetMenu.closest === 'function') {
+          try { if (targetMenu.closest('[role="menu"]')) return; } catch (_) {}
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        slideNavigate(key === 'ArrowLeft' ? -1 : 1, 0, 0);
+      }
     }
   }
 
@@ -1054,6 +1324,7 @@ function createZoomController(opts) {
     if (destroyed) return;
     cachedBaseW = 0;
     cachedBaseH = 0;
+    if (slideAnimating) return;
     var m = measureMetrics();
     var clamped = mzClampPan(state.tx, state.ty, m.stageW, m.stageH, m.baseW, m.baseH, state.scale);
     state.tx = clamped.x;
@@ -1164,6 +1435,7 @@ function createZoomController(opts) {
     destroyed = true;
     stopInertia();
     clearAnimation();
+    clearSlideVisuals(true);
     if (renderRafId) {
       cancelRaf(renderRafId);
       renderRafId = 0;
@@ -1236,6 +1508,8 @@ function createZoomController(opts) {
     resetToFit: resetToFit,
     toggleActualOrFit: toggleActualOrFit,
     handleSmartDoubleTap: handleSmartDoubleTap,
+    slideNavigate: slideNavigate,
+    isSlideAnimating: function () { return slideAnimating; },
     refreshMetrics: onResize,
     measureMetrics: measureMetrics,
     destroy: destroy

@@ -288,3 +288,35 @@ function mzIsAtFit(state) {
     Math.abs(state.tx || 0) <= 2 &&
     Math.abs(state.ty || 0) <= 2;
 }
+
+function mzComputeSlideOffset(rawDx, stageW, canPrev, canNext) {
+  var dx = Number(rawDx) || 0;
+  var sw = Math.max(1, Number(stageW) || 360);
+  if (dx > 0 && !canPrev) {
+    return mzRubberBandAxis(dx, 0, Math.min(96, Math.max(48, sw * 0.22))).val;
+  }
+  if (dx < 0 && !canNext) {
+    return mzRubberBandAxis(dx, 0, Math.min(96, Math.max(48, sw * 0.22))).val;
+  }
+  return dx;
+}
+
+function mzEvaluateSlideGesture(dx, velocityX, stageW, canPrev, canNext) {
+  var d = Number(dx) || 0;
+  var vx = Number(velocityX) || 0;
+  var sw = Math.max(1, Number(stageW) || 360);
+  if (Math.abs(d) < 1) return { commit: false, dir: 0 };
+  // Swiping right (dx > 0) reveals previous (-1); swiping left (dx < 0) reveals next (+1).
+  var dir = d > 0 ? -1 : 1;
+  var allowed = dir === -1 ? Boolean(canPrev) : Boolean(canNext);
+  if (!allowed) return { commit: false, dir: 0 };
+  var distThreshold = Math.min(96, Math.max(56, sw * 0.22));
+  var flickVel = typeof MZ_SLIDE_FLICK_VELOCITY === 'number' ? MZ_SLIDE_FLICK_VELOCITY : 0.38;
+  var flickMinPx = typeof MZ_SLIDE_FLICK_MIN_PX === 'number' ? MZ_SLIDE_FLICK_MIN_PX : 24;
+  var isDistPass = Math.abs(d) >= distThreshold;
+  var isFlickPass = Math.abs(vx) >= flickVel && Math.abs(d) >= flickMinPx && (vx * d > 0);
+  if (isDistPass || isFlickPass) {
+    return { commit: true, dir: dir };
+  }
+  return { commit: false, dir: 0 };
+}

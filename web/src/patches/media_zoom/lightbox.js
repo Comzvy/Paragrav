@@ -112,10 +112,26 @@ function isInlineLightboxOpen() {
   return true;
 }
 
-function openInlineLightbox(mediaInfo, docOverride) {
+function getInlineLightboxState() {
+  if (!isInlineLightboxOpen() || !activeInlineLightbox) return null;
+  return typeof activeInlineLightbox.getGalleryState === 'function'
+    ? activeInlineLightbox.getGalleryState()
+    : null;
+}
+
+function openInlineLightbox(mediaInfo, docOverride, galleryOpts) {
   var doc = docOverride || (typeof document !== 'undefined' ? document : null);
-  if (!doc || !mediaInfo || !isSafeMediaSrc(mediaInfo.src)) return false;
-  var safeSrc = String(mediaInfo.src).trim();
+  if (!doc || !mediaInfo) return false;
+
+  var normalized = normalizeGalleryInput(mediaInfo, galleryOpts);
+  if (!normalized.items.length) return false;
+
+  var galleryItems = normalized.items;
+  var galleryIndex = normalized.index;
+  function getActiveItem() {
+    return galleryItems[galleryIndex] || galleryItems[0];
+  }
+  var initialItem = getActiveItem();
 
   ensureMediaZoomStyles(doc);
   closeInlineLightbox();
@@ -125,13 +141,13 @@ function openInlineLightbox(mediaInfo, docOverride) {
   overlay.className = 'agy-mz-overlay';
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-label', mediaInfo.alt || 'Image preview');
+  overlay.setAttribute('aria-label', initialItem.alt || 'Image preview');
   overlay.setAttribute('data-testid', 'agy-media-zoom-lightbox');
   overlay.setAttribute('data-state', 'open');
   overlay.setAttribute('data-open', '');
   overlay.tabIndex = -1;
 
-  // Header with Copy, Download, Close buttons
+  // Header with optional gallery counter (left) + Copy, Download, Close buttons (right)
   var header = doc.createElement('div');
   header.className = 'agy-mz-header';
   header.setAttribute('data-testid', 'agy-mz-lightbox-header');
@@ -173,13 +189,13 @@ function openInlineLightbox(mediaInfo, docOverride) {
   transformLayer.className = 'agy-mz-transform-layer';
 
   var img = doc.createElement('img');
-  img.src = safeSrc;
-  img.alt = mediaInfo.alt || 'Image preview';
+  img.src = initialItem.src;
+  img.alt = initialItem.alt || 'Image preview';
   img.draggable = false;
-  img.className = mediaInfo.isSvg ? 'agy-mz-media-img agy-mz-svg-surface' : 'agy-mz-media-img';
+  img.className = initialItem.isSvg ? 'agy-mz-media-img agy-mz-svg-surface' : 'agy-mz-media-img';
   img.setAttribute('data-testid', 'agy-mz-lightbox-image');
-  if (mediaInfo.bg) {
-    img.style.backgroundColor = mediaInfo.bg;
+  if (initialItem.bg) {
+    img.style.backgroundColor = initialItem.bg;
   }
 
   transformLayer.appendChild(img);
@@ -203,15 +219,65 @@ function openInlineLightbox(mediaInfo, docOverride) {
   host.appendChild(overlay);
 
   var toolbar = null;
-  var controller = createZoomController({
+  var galleryControls = null;
+  var controller = null;
+
+  var chromeEls = [header, footer];
+  if (galleryItems.length > 1) {
+    galleryControls = buildGalleryControls({
+      doc: doc,
+      stageHost: stage,
+      counterHost: header,
+      counterInStage: false,
+      onNavigate: function (dir) {
+        if (controller) controller.slideNavigate(dir, 0, 0);
+      }
+    });
+    galleryControls.sync(galleryIndex, galleryItems.length);
+    for (var ci = 0; ci < galleryControls.chromeEls.length; ci++) {
+      chromeEls.push(galleryControls.chromeEls[ci]);
+    }
+  }
+
+  function applyGalleryItem(nextIdx) {
+    if (nextIdx < 0 || nextIdx >= galleryItems.length) return false;
+    galleryIndex = nextIdx;
+    var item = getActiveItem();
+    img.src = item.src;
+    img.alt = item.alt || 'Image preview';
+    img.className = item.isSvg ? 'agy-mz-media-img agy-mz-svg-surface' : 'agy-mz-media-img';
+    img.style.backgroundColor = item.bg || '';
+    overlay.setAttribute('aria-label', item.alt || 'Image preview');
+    if (galleryControls) {
+      galleryControls.sync(galleryIndex, galleryItems.length);
+    }
+    return true;
+  }
+
+  controller = createZoomController({
     stage: stage,
     transformEl: transformLayer,
     contentEl: img,
     keyScopeEl: overlay,
+    keyTargetCheck: function () {
+      return isInlineLightboxOpen() && activeInlineLightbox && activeInlineLightbox.overlay === overlay;
+    },
     contextMenuScopeEl: overlay,
     backdropEl: backdrop,
-    chromeEls: [header, footer],
+    chromeEls: chromeEls,
     wheelZoomWithoutCtrl: true,
+    hasGallery: function () {
+      return galleryItems.length > 1;
+    },
+    canSlidePrev: function () {
+      return galleryIndex > 0;
+    },
+    canSlideNext: function () {
+      return galleryIndex < galleryItems.length - 1;
+    },
+    onSlideNavigate: function (dir) {
+      return applyGalleryItem(galleryIndex + dir);
+    },
     onBackdropTap: function () {
       closeInlineLightbox();
     },
@@ -230,7 +296,8 @@ function openInlineLightbox(mediaInfo, docOverride) {
   var onCopyClick = function (ev) {
     ev.stopPropagation();
     triggerMzHaptic('tap');
-    copyInlineMediaToClipboard(safeSrc, function (ok) {
+    var cur = getActiveItem();
+    copyInlineMediaToClipboard(cur.src, function (ok) {
       if (!ok || !copyBtn.isConnected) return;
       copyBtn.textContent = '';
       copyBtn.appendChild(createInlineIconSvg(doc, 'check'));
@@ -246,7 +313,8 @@ function openInlineLightbox(mediaInfo, docOverride) {
   var onDownloadClick = function (ev) {
     ev.stopPropagation();
     triggerMzHaptic('tap');
-    downloadInlineMedia(doc, safeSrc, mediaInfo.filename || 'image');
+    var cur = getActiveItem();
+    downloadInlineMedia(doc, cur.src, cur.filename || 'image');
   };
   var onCloseClick = function (ev) {
     ev.stopPropagation();
@@ -260,6 +328,9 @@ function openInlineLightbox(mediaInfo, docOverride) {
     if (ev.target === footer && mzIsAtFit(controller.getState())) {
       closeInlineLightbox();
     }
+  };
+  var onOverlayTouchBubble = function (ev) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   };
   var onKeyDown = function (ev) {
     if (ev && ev.__agyMzInternalDismiss) return;
@@ -275,6 +346,9 @@ function openInlineLightbox(mediaInfo, docOverride) {
   closeBtn.addEventListener('click', onCloseClick);
   header.addEventListener('click', onHeaderClick);
   footer.addEventListener('click', onFooterClick);
+  overlay.addEventListener('touchstart', onOverlayTouchBubble, { passive: true });
+  overlay.addEventListener('touchmove', onOverlayTouchBubble, { passive: true });
+  overlay.addEventListener('touchend', onOverlayTouchBubble, { passive: true });
   doc.addEventListener('keydown', onKeyDown, true);
 
   try {
@@ -285,6 +359,16 @@ function openInlineLightbox(mediaInfo, docOverride) {
     overlay: overlay,
     controller: controller,
     toolbar: toolbar,
+    galleryControls: galleryControls,
+    getGalleryState: function () {
+      var cur = getActiveItem();
+      return {
+        index: galleryIndex,
+        count: galleryItems.length,
+        src: cur ? cur.src : '',
+        alt: cur ? cur.alt : ''
+      };
+    },
     destroy: function () {
       if (copyFeedbackTimer) {
         clearTimeout(copyFeedbackTimer);
@@ -296,8 +380,12 @@ function openInlineLightbox(mediaInfo, docOverride) {
         closeBtn.removeEventListener('click', onCloseClick);
         header.removeEventListener('click', onHeaderClick);
         footer.removeEventListener('click', onFooterClick);
+        overlay.removeEventListener('touchstart', onOverlayTouchBubble);
+        overlay.removeEventListener('touchmove', onOverlayTouchBubble);
+        overlay.removeEventListener('touchend', onOverlayTouchBubble);
         doc.removeEventListener('keydown', onKeyDown, true);
       } catch (_) {}
+      try { if (galleryControls) galleryControls.destroy(); } catch (_) {}
       try { toolbar.destroy(); } catch (_) {}
       try { controller.destroy(); } catch (_) {}
       try {

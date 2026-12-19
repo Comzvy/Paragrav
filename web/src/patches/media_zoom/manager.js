@@ -17,6 +17,7 @@ var MZ_SCAN_DEBOUNCE_MS = 32;
 var MZ_SCAN_MAX_WAIT_MS = 150;
 var mzBackHookInstalled = false;
 var mzInlineTouchStart = null;
+var mzLastModalTrigger = null;
 var mzInlineCleanups = [];
 
 var MZ_OBSERVER_MEDIA_SELECTOR = MZ_MODAL_SELECTOR + ', ' + MZ_VIEWPORT_SELECTOR + ', ' + MZ_VIEWPORT_CONTENT_SELECTOR;
@@ -98,6 +99,10 @@ function enhanceMediaModal(modalEl) {
   var modalChrome = [];
   if (modalHeader) modalChrome.push(modalHeader);
   if (footerSlot) modalChrome.push(footerSlot);
+  var upstreamPrevBtn = modalEl.querySelector(MZ_MODAL_PREV_SELECTOR);
+  var upstreamNextBtn = modalEl.querySelector(MZ_MODAL_NEXT_SELECTOR);
+  if (upstreamPrevBtn) modalChrome.push(upstreamPrevBtn);
+  if (upstreamNextBtn) modalChrome.push(upstreamNextBtn);
   var modalBackdrop = modalEl.previousElementSibling &&
     modalEl.previousElementSibling.nodeType === 1 &&
     (modalEl.previousElementSibling.hasAttribute('data-backdrop') ||
@@ -106,19 +111,168 @@ function enhanceMediaModal(modalEl) {
     ? modalEl.previousElementSibling
     : null;
 
+  function getUpstreamNavBtn(sel) {
+    try {
+      var btn = modalEl.querySelector(sel);
+      if (!btn || btn.disabled || btn.hidden) return null;
+      if (btn.getAttribute && btn.getAttribute('aria-disabled') === 'true') return null;
+      return btn;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  var hasUpstreamNav = Boolean(upstreamPrevBtn || upstreamNextBtn);
+  var initialSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || img.currentSrc || '').trim();
+  var injectedGallery = null;
+  if (!hasUpstreamNav) {
+    var candidateGallery = null;
+    if (mzLastModalTrigger &&
+        (nowMs() - mzLastModalTrigger.time) <= MZ_GALLERY_TRIGGER_MAX_AGE_MS &&
+        mzLastModalTrigger.gallery &&
+        mzLastModalTrigger.gallery.items.length > 1) {
+      var g = mzLastModalTrigger.gallery;
+      var clickedItem = g.items[g.index];
+      if (clickedItem && clickedItem.src === initialSrc) {
+        candidateGallery = g;
+      } else {
+        for (var gi = 0; gi < g.items.length; gi++) {
+          if (g.items[gi] && g.items[gi].src === initialSrc) {
+            candidateGallery = { items: g.items, index: gi, container: g.container, kind: g.kind };
+            break;
+          }
+        }
+        // When a thumbnail in a strict attachment strip opens a higher-res modal URL,
+        // keep the gallery intact and preserve the full-res initialSrc for the active slot.
+        if (!candidateGallery && (g.kind === 'strict' || g.kind === 'input-attachment') && initialSrc && isSafeMediaSrc(initialSrc)) {
+          var clonedItems = g.items.map(function (it, idx) {
+            if (idx === g.index) {
+              return {
+                src: initialSrc,
+                alt: it.alt,
+                filename: it.filename,
+                isSvg: it.isSvg,
+                bg: it.bg,
+                element: it.element
+              };
+            }
+            return it;
+          });
+          candidateGallery = { items: clonedItems, index: g.index, container: g.container, kind: g.kind };
+        }
+      }
+    }
+    // Consume the recorded trigger so it cannot leak to an unrelated later modal.
+    mzLastModalTrigger = null;
+    if (!candidateGallery && initialSrc) {
+      var matchedGallery = findGalleryBySrcInDocument(doc, initialSrc);
+      if (matchedGallery && matchedGallery.items.length > 1) {
+        candidateGallery = matchedGallery;
+      }
+    }
+    if (candidateGallery && candidateGallery.items.length > 1) {
+      injectedGallery = {
+        items: candidateGallery.items.slice(),
+        index: candidateGallery.index,
+        initialIndex: candidateGallery.index,
+        initialSrc: initialSrc,
+        applyingSrc: false
+      };
+    }
+  }
+
   var toolbar = null;
+  var controller = null;
+  var galleryControls = null;
+  var lastSrc = initialSrc;
+
+  if (injectedGallery) {
+    galleryControls = buildGalleryControls({
+      doc: doc,
+      stageHost: stage,
+      counterHost: stage,
+      counterInStage: true,
+      onNavigate: function (dir) {
+        if (controller) controller.slideNavigate(dir, 0, 0);
+      }
+    });
+    galleryControls.sync(injectedGallery.index, injectedGallery.items.length);
+    for (var gc = 0; gc < galleryControls.chromeEls.length; gc++) {
+      modalChrome.push(galleryControls.chromeEls[gc]);
+    }
+  }
+
+  function applyInjectedGalleryIndex(nextIdx) {
+    if (!injectedGallery) return false;
+    if (nextIdx < 0 || nextIdx >= injectedGallery.items.length) return false;
+    injectedGallery.index = nextIdx;
+    var item = injectedGallery.items[nextIdx];
+    injectedGallery.applyingSrc = true;
+    try {
+      img.src = item.src;
+      if (typeof img.setAttribute === 'function') {
+        img.setAttribute('src', item.src);
+        img.setAttribute('alt', item.alt || 'Image preview');
+      } else {
+        img.alt = item.alt || 'Image preview';
+      }
+      lastSrc = item.src;
+      if (typeof modalEl.setAttribute === 'function') {
+        modalEl.setAttribute('aria-label', item.alt || 'Image preview');
+      }
+    } finally {
+      injectedGallery.applyingSrc = false;
+    }
+    if (galleryControls) {
+      galleryControls.sync(injectedGallery.index, injectedGallery.items.length);
+    }
+    return true;
+  }
+
   var stageParent = stage.parentElement || null;
-  var controller = createZoomController({
+  controller = createZoomController({
     stage: stage,
     transformEl: transformEl,
     contentEl: img,
     keyScopeEl: modalEl,
+    keyTargetCheck: function (ev) {
+      if (isInlineLightboxOpen()) return false;
+      if (!modalEl || modalEl.isConnected === false) return false;
+      if (modalEl.hasAttribute && modalEl.hasAttribute('data-closed')) return false;
+      var t = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
+      if (t && mzSafeClosest(t, '[data-testid="media-modal-side-panel"]')) return false;
+      return true;
+    },
     contextMenuScopeEl: modalEl,
     touchGuardScopeEl: modalEl,
     touchGuardTargetEl: stageParent,
     backdropEl: modalBackdrop,
     chromeEls: modalChrome,
     wheelZoomWithoutCtrl: true,
+    hasGallery: function () {
+      if (injectedGallery) return injectedGallery.items.length > 1;
+      return Boolean(
+        modalEl.querySelector(MZ_MODAL_PREV_SELECTOR) ||
+        modalEl.querySelector(MZ_MODAL_NEXT_SELECTOR)
+      );
+    },
+    canSlidePrev: function () {
+      if (injectedGallery) return injectedGallery.index > 0;
+      return Boolean(getUpstreamNavBtn(MZ_MODAL_PREV_SELECTOR));
+    },
+    canSlideNext: function () {
+      if (injectedGallery) return injectedGallery.index < injectedGallery.items.length - 1;
+      return Boolean(getUpstreamNavBtn(MZ_MODAL_NEXT_SELECTOR));
+    },
+    onSlideNavigate: function (dir) {
+      if (injectedGallery) {
+        return applyInjectedGalleryIndex(injectedGallery.index + dir);
+      }
+      var btn = getUpstreamNavBtn(dir < 0 ? MZ_MODAL_PREV_SELECTOR : MZ_MODAL_NEXT_SELECTOR);
+      if (!btn || typeof btn.click !== 'function') return false;
+      btn.click();
+      return true;
+    },
     canDragDismiss: function () {
       return !(modalEl && modalEl.getAttribute && modalEl.getAttribute('data-media-side-panel-open') === 'true');
     },
@@ -135,9 +289,45 @@ function enhanceMediaModal(modalEl) {
     footerSlot.appendChild(toolbar.el);
   }
 
-  // Reset zoom/pan if img src changes in place, refresh metrics if side panel toggles,
-  // and detach promptly if modal closes.
-  var lastSrc = img.getAttribute ? img.getAttribute('src') : img.src;
+  var onModalActionClickCapture = function (ev) {
+    if (!injectedGallery || injectedGallery.index === injectedGallery.initialIndex) return;
+    var targetEl = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
+    if (!targetEl) return;
+    var cur = injectedGallery.items[injectedGallery.index];
+    if (!cur || !cur.src) return;
+    if (mzSafeClosest(targetEl, MZ_MODAL_COPY_SELECTOR)) {
+      ev.preventDefault();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+      ev.stopPropagation();
+      triggerMzHaptic('tap');
+      copyInlineMediaToClipboard(cur.src);
+      return;
+    }
+    if (mzSafeClosest(targetEl, MZ_MODAL_DOWNLOAD_SELECTOR)) {
+      ev.preventDefault();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+      ev.stopPropagation();
+      triggerMzHaptic('tap');
+      downloadInlineMedia(doc, cur.src, cur.filename || 'image.png');
+    }
+  };
+  var onModalTouchBubble = function (ev) {
+    if (modalEl && modalEl.getAttribute && modalEl.getAttribute('data-media-side-panel-open') === 'true') {
+      var t = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
+      if (t && mzSafeClosest(t, '[data-testid="media-modal-side-panel"]')) return;
+    }
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  };
+  if (typeof modalEl.addEventListener === 'function') {
+    modalEl.addEventListener('click', onModalActionClickCapture, true);
+    modalEl.addEventListener('touchstart', onModalTouchBubble, { passive: true });
+    modalEl.addEventListener('touchmove', onModalTouchBubble, { passive: true });
+    modalEl.addEventListener('touchend', onModalTouchBubble, { passive: true });
+  }
+
+  // Reset zoom/pan if img src changes in place, preserve active injected gallery
+  // item against React re-renders, refresh metrics if side panel toggles, and
+  // detach promptly if modal closes.
   var lastSidePanelOpen = modalEl && modalEl.getAttribute ? modalEl.getAttribute('data-media-side-panel-open') : null;
   var imgObserver = null;
   try {
@@ -147,11 +337,19 @@ function enhanceMediaModal(modalEl) {
           pruneDisconnectedEntries();
           return;
         }
-        var nextSrc = img.getAttribute ? img.getAttribute('src') : img.src;
+        var nextSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || '').trim();
+        if (injectedGallery && !injectedGallery.applyingSrc &&
+            injectedGallery.index !== injectedGallery.initialIndex &&
+            nextSrc === injectedGallery.initialSrc) {
+          applyInjectedGalleryIndex(injectedGallery.index);
+          return;
+        }
         if (nextSrc !== lastSrc) {
           lastSrc = nextSrc;
-          controller.resetToFit(false);
-          controller.refreshMetrics();
+          if (!controller.isSlideAnimating()) {
+            controller.resetToFit(false);
+            controller.refreshMetrics();
+          }
           return;
         }
         var nextSidePanelOpen = modalEl && modalEl.getAttribute ? modalEl.getAttribute('data-media-side-panel-open') : null;
@@ -171,8 +369,18 @@ function enhanceMediaModal(modalEl) {
     img: img,
     controller: controller,
     toolbar: toolbar,
+    galleryControls: galleryControls,
     destroy: function () {
       try { if (imgObserver) imgObserver.disconnect(); } catch (_) {}
+      try {
+        if (typeof modalEl.removeEventListener === 'function') {
+          modalEl.removeEventListener('click', onModalActionClickCapture, true);
+          modalEl.removeEventListener('touchstart', onModalTouchBubble);
+          modalEl.removeEventListener('touchmove', onModalTouchBubble);
+          modalEl.removeEventListener('touchend', onModalTouchBubble);
+        }
+      } catch (_) {}
+      try { if (galleryControls) galleryControls.destroy(); } catch (_) {}
       try { if (toolbar) toolbar.destroy(); } catch (_) {}
       try { controller.destroy(); } catch (_) {}
       try {
@@ -386,7 +594,7 @@ function mzIsOwnInjectedNode(node) {
   if (!node || node.nodeType !== 1) return false;
   var cls = mzGetClassString(node);
   if (!cls) return false;
-  return /\bagy-mz-(?:overlay|backdrop|toolbar|inline-bar|btn|inline-btn|icon-btn|header|stage|footer|floating-footer|transform-layer|media-img|sep)\b/.test(cls);
+  return /\bagy-mz-(?:overlay|backdrop|toolbar|inline-bar|btn|inline-btn|icon-btn|nav-btn|nav-prev|nav-next|counter|counter-stage|slide-ghost|hidden|header|stage|footer|floating-footer|transform-layer|media-img|sep)\b/.test(cls);
 }
 
 function mzNodeMatchesMediaViewer(node) {
@@ -416,7 +624,7 @@ function mzMutationRecordsNeedScan(records) {
     var target = rec.target;
     var targetEl = target && target.nodeType === 1 ? target : (target && target.parentElement);
 
-    if (targetEl && mzSafeClosest(targetEl, '.agy-mz-overlay, .agy-mz-toolbar, .agy-mz-inline-bar, .agy-mz-floating-footer')) {
+    if (targetEl && mzSafeClosest(targetEl, '.agy-mz-overlay, .agy-mz-toolbar, .agy-mz-inline-bar, .agy-mz-floating-footer, .agy-mz-nav-btn, .agy-mz-counter, .agy-mz-slide-ghost')) {
       continue;
     }
 
@@ -531,6 +739,24 @@ function installInlineTapInspector(doc) {
     mzInlineTouchStart = null;
   };
 
+  var onClickCaptureRecordTrigger = function (ev) {
+    try {
+      var tEl = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
+      if (!tEl) return;
+      if (mzSafeClosest(tEl, '.agy-mz-overlay, ' + MZ_MODAL_SELECTOR + ':not([data-closed])')) return;
+      var mediaEl = mzResolveTriggerMediaElement(tEl);
+      if (!mediaEl || !mediaEl.tagName || mediaEl.tagName.toLowerCase() !== 'img') return;
+      var collected = collectGalleryForElement(mediaEl, 'modal');
+      if (collected && collected.items && collected.items.length > 0) {
+        mzLastModalTrigger = {
+          time: nowMs(),
+          el: mediaEl,
+          gallery: collected
+        };
+      }
+    } catch (_) {}
+  };
+
   var onClick = function (ev) {
     try {
       if (ev.defaultPrevented) return;
@@ -568,22 +794,25 @@ function installInlineTapInspector(doc) {
       var info = extractInlineMediaInfo(mediaEl);
       if (!info || !info.src) return;
 
+      var gallery = collectGalleryForElement(mediaEl, 'inline');
       ev.preventDefault();
       ev.stopPropagation();
       triggerMzHaptic('tap');
-      openInlineLightbox(info, doc);
+      openInlineLightbox(info, doc, gallery && gallery.items && gallery.items.length > 1 ? gallery : undefined);
     } catch (_) {}
   };
 
   doc.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
   doc.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
   doc.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
+  doc.addEventListener('click', onClickCaptureRecordTrigger, true);
   doc.addEventListener('click', onClick, false);
 
   mzInlineCleanups.push(function () {
     doc.removeEventListener('touchstart', onTouchStart, true);
     doc.removeEventListener('touchmove', onTouchMove, true);
     doc.removeEventListener('touchcancel', onTouchCancel, true);
+    doc.removeEventListener('click', onClickCaptureRecordTrigger, true);
     doc.removeEventListener('click', onClick, false);
   });
 }
@@ -742,5 +971,6 @@ function teardownMediaZoom() {
     try { mzInlineCleanups[k](); } catch (_) {}
   }
   mzInlineCleanups = [];
+  mzLastModalTrigger = null;
   mzInstalled = false;
 }

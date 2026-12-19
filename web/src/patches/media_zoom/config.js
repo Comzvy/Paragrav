@@ -33,11 +33,19 @@ var MZ_MIN_INLINE_SVG_W = 96;
 var MZ_MIN_INLINE_SVG_H = 64;
 
 var MZ_ANIM_DURATION_MS = 210;
+var MZ_SLIDE_ANIM_MS = 220;
+var MZ_SLIDE_FLICK_VELOCITY = 0.38;
+var MZ_SLIDE_FLICK_MIN_PX = 24;
+var MZ_GALLERY_TRIGGER_MAX_AGE_MS = 4000;
 
 var MZ_STAGE_SELECTOR = '[data-testid="media-modal-stage"]';
 var MZ_MODAL_SELECTOR = '[data-testid="media-modal"]';
 var MZ_MODAL_IMAGE_SELECTOR = '[data-testid="media-modal-image"]';
 var MZ_MODAL_CLOSE_SELECTOR = '[data-testid="media-modal-close"]';
+var MZ_MODAL_PREV_SELECTOR = '[data-testid="media-modal-previous"]';
+var MZ_MODAL_NEXT_SELECTOR = '[data-testid="media-modal-next"]';
+var MZ_MODAL_COPY_SELECTOR = '[data-testid="media-modal-copy"]';
+var MZ_MODAL_DOWNLOAD_SELECTOR = '[data-testid="media-modal-download"]';
 var MZ_VIEWPORT_SELECTOR = '[data-testid="zoomable-media-viewport"]';
 var MZ_VIEWPORT_STAGE_SELECTOR = '[data-testid="media-viewport-stage"]';
 var MZ_VIEWPORT_TOOLBAR_SELECTOR = '[data-testid="media-viewport-toolbar"]';

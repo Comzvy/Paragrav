@@ -201,6 +201,11 @@ function ambientDerivePalette(hex) {
   var deepRgb = ambientMixRgb(obsidian, baseRgb, 0.20);
   var deepHex = ambientRgbToHex(deepRgb.r, deepRgb.g, deepRgb.b);
 
+  // Deep ambient-tinted obsidian base for opaque/high-opacity sticky headers
+  // and sidecar canvases so scrolling content never bleeds through pinned bars.
+  var stickyRgb = ambientMixRgb({ r: 4, g: 7, b: 16 }, baseRgb, 0.08);
+  var stickyHex = ambientRgbToHex(stickyRgb.r, stickyRgb.g, stickyRgb.b);
+
   // Mid-tone glowing bloom color for secondary radial gradient stops.
   var bloomRgb = ambientMixRgb(baseRgb, { r: 12, g: 18, b: 40 }, 0.28);
   var bloomHex = ambientRgbToHex(bloomRgb.r, bloomRgb.g, bloomRgb.b);
@@ -219,6 +224,8 @@ function ambientDerivePalette(hex) {
     accentRgb: accentRgb.r + ', ' + accentRgb.g + ', ' + accentRgb.b,
     deepHex: deepHex,
     deepRgb: deepRgb.r + ', ' + deepRgb.g + ', ' + deepRgb.b,
+    stickyHex: stickyHex,
+    stickyRgb: stickyRgb.r + ', ' + stickyRgb.g + ', ' + stickyRgb.b,
     bloomHex: bloomHex,
     bloomRgb: bloomRgb.r + ', ' + bloomRgb.g + ', ' + bloomRgb.b,
     pillRgb: pillRgb.r + ', ' + pillRgb.g + ', ' + pillRgb.b,
@@ -384,9 +391,12 @@ function ambientBuildSidecarCssVariables(state) {
   if (!s.enabled) return null;
   var pal = ambientDerivePalette(s.color);
   var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
-  var bg = 'rgba(4, 7, 16, 0.34)';
+  // Sidecars (e.g. Swarm Board) reuse `--background` directly on sticky headers,
+  // sticky toolbars, clamped fades, and SVG halos, so it must stay opaque
+  // ambient-tinted obsidian rather than low-alpha rgba().
+  var bg = pal.stickyHex;
   var card = 'rgba(' + pal.deepRgb + ', ' + glass.fastCardAlpha + ')';
-  var sidebar = 'rgba(7, 11, 24, ' + glass.fastSidebarAlpha + ')';
+  var sidebar = 'rgba(' + pal.stickyRgb + ', 0.96)';
   var border = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
   var secondary = 'rgba(' + pal.pillRgb + ', 0.22)';
   var mutedFg = 'rgba(206, 215, 240, 0.68)';

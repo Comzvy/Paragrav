@@ -2788,7 +2788,8 @@ html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desk
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .sticky.top-0 {
-  background-color: transparent !important;
+  background-color: var(--agy-amb-glass-sticky, rgba(7, 12, 32, 0.96)) !important;
+  background-image: var(--agy-amb-sheen-sticky) !important;
 }
 
 html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] .agy-field {

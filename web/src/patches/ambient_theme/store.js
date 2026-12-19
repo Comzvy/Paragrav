@@ -257,6 +257,8 @@ function ambientApplyCssVariables(root, state, isFast) {
     '--agy-amb-accent-rgb': pal.accentRgb,
     '--agy-amb-deep': pal.deepHex,
     '--agy-amb-deep-rgb': pal.deepRgb,
+    '--agy-amb-sticky': pal.stickyHex,
+    '--agy-amb-sticky-rgb': pal.stickyRgb,
     '--agy-amb-bloom': pal.bloomHex,
     '--agy-amb-bloom-rgb': pal.bloomRgb,
     '--agy-amb-pill-rgb': pal.pillRgb,
@@ -288,7 +290,8 @@ function ambientClearCssVariables(root) {
   if (!root || !root.style) return;
   var keys = [
     '--agy-amb-color', '--agy-amb-rgb', '--agy-amb-accent', '--agy-amb-accent-rgb',
-    '--agy-amb-deep', '--agy-amb-deep-rgb', '--agy-amb-bloom', '--agy-amb-bloom-rgb',
+    '--agy-amb-deep', '--agy-amb-deep-rgb', '--agy-amb-sticky', '--agy-amb-sticky-rgb',
+    '--agy-amb-bloom', '--agy-amb-bloom-rgb',
     '--agy-amb-pill-rgb', '--agy-amb-on-primary',
     '--agy-amb-card-a', '--agy-amb-popover-a', '--agy-amb-modal-a',
     '--agy-amb-sidebar-a', '--agy-amb-composer-a', '--agy-amb-pill-a',

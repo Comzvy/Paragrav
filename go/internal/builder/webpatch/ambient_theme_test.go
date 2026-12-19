@@ -140,6 +140,14 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		// Issue 2: closed portrait push-drawers & seasonal overlays
 		"--agy-amb-canvas-bg:",
 		"--agy-amb-pane-bg:",
+		"--agy-amb-glass-sticky:",
+		"--agy-amb-sheen-sticky:",
+		".sticky.top-0.bg-background",
+		".sticky.top-0.bg-sidebar",
+		".sticky.top-0.bg-secondary",
+		"[data-testid=\"bottom-sticky-shelves\"]",
+		"[data-testid=\"code-gutter\"].sticky",
+		".pdf-sdk-root .comments-header-bar",
 		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
 		".agy-gem-settings-shell:not(.agy-gem-settings-drawer-open):not(.agy-gem-settings-drawer-pushing):not(.agy-gem-settings-drawer-animating):not(.agy-gem-settings-drawer-closing) [data-testid=\"settings-menu-drawer\"]",
 		".agy-shell div.absolute.right-0.z-50 > div.bg-background",
@@ -206,6 +214,29 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	for _, sel := range requiredSelectors {
 		if !strings.Contains(cssSection, sel) {
 			t.Errorf("missing required Ambient Glass selector/token %q in styles.js", sel)
+		}
+	}
+
+	// Regression guard: sticky headers must NEVER be forced transparent in styles.js.
+	for _, block := range strings.Split(cssSection, "}") {
+		if !strings.Contains(block, "background-color: transparent !important") {
+			continue
+		}
+		headerPart := block
+		if brace := strings.Index(block, "{"); brace != -1 {
+			headerPart = block[:brace]
+		}
+		for _, forbiddenStickySel := range []string{
+			"div.sticky.top-0.z-20.bg-background:not(.w-full)",
+			`[role="navigation"] .sticky.top-0`,
+			`[role="navigation"] .sticky.bottom-0`,
+			`[data-testid="settings-sidebar"] .sticky.top-0`,
+			`[data-bottom-sheet-popup] .sticky.top-0`,
+			`[data-bottom-sheet-popup] .sticky.bottom-0`,
+		} {
+			if strings.Contains(headerPart, forbiddenStickySel) {
+				t.Errorf("sticky header selector %q must never be inside a transparent !important block in styles.js", forbiddenStickySel)
+			}
 		}
 	}
 }
@@ -528,13 +559,20 @@ function run(env) {
   assert.strictEqual(env.win.__agAmbientTheme.getSidecarThemePayload(stockPayload), stockPayload);
 
   // Enabling Ambient Glass pushes theme-change to connected Swarm Board sidecar iframes.
+  // Sidecar --background must remain opaque ambient-tinted obsidian (never low-alpha rgba)
+  // so Swarm sticky .header and .toolbar never let scrolling board posts bleed through.
   env.win.__agAmbientTheme.setState({ enabled: true, color: '#5B3CE6' });
   assert.ok(posted.length >= 1, 'sidecar iframe received theme-change on enable');
   const lastEnableMsg = posted[posted.length - 1].msg;
   assert.strictEqual(lastEnableMsg.type, 'theme-change');
   assert.strictEqual(lastEnableMsg.payload.theme, 'Ambient Glass');
-  assert.strictEqual(lastEnableMsg.payload.cssVariables['--background'], 'rgba(4, 7, 16, 0.34)');
+  const expectedIndigoSticky = env.win.__agAmbientTheme.derivePalette('#5B3CE6').stickyHex;
+  assert.ok(/^#[0-9A-F]{6}$/.test(expectedIndigoSticky), 'derived stickyHex is opaque 6-digit hex: ' + expectedIndigoSticky);
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--background'], expectedIndigoSticky, 'sidecar --background must be opaque ambient-tinted obsidian');
+  assert.strictEqual(lastEnableMsg.payload.cssVariables['--vscode-editor-background'], expectedIndigoSticky, 'sidecar editor background matches opaque --background');
   assert.strictEqual(lastEnableMsg.payload.cssVariables['--content'], 'transparent');
+  assert.strictEqual(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky'), expectedIndigoSticky, '--agy-amb-sticky token set on root');
+  assert.ok(env.doc.documentElement.style.getPropertyValue('--agy-amb-sticky-rgb').length > 0, '--agy-amb-sticky-rgb token set on root');
 
   // Newly loaded sidecar iframe also receives Ambient Glass theme immediately on load event.
   posted.length = 0;
@@ -648,6 +686,8 @@ function pageHtml(mode) {
             '<div id="sidebar-top-nav" data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>' +
             '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true">' +
               '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
+              '<div style="position: sticky; top: 0px; z-index: 10"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
+              '<div id="sidebar-bottom-shelves" data-testid="bottom-sticky-shelves" class="absolute bottom-0 left-0 right-0 bg-sidebar">Archived</div>' +
             '</div>' +
             '<div id="sidebar-footer-wrap" class="bg-sidebar"><button data-testid="settings-button">Settings</button></div>' +
           '</div>' +
@@ -671,7 +711,13 @@ function pageHtml(mode) {
           '<div id="hover-actions-bar" style="background:linear-gradient(to right, transparent 0%, var(--background) 30%)"><button>Copy</button></div>' +
           '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
         '</div>' +
-        '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background"></div>' +
+        '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background">' +
+          '<div id="plugins-sticky-header" class="sticky top-0 z-20 bg-background">Plugins</div>' +
+        '</div>' +
+        '<div data-testid="csv-file-viewer"><div id="csv-sticky-hdr" role="row" class="sticky top-0 z-10 bg-secondary">Col</div></div>' +
+        '<div id="code-gutter-sticky" data-testid="code-gutter" class="sticky left-0 z-20 bg-background">1</div>' +
+        '<div class="pdf-sdk-root"><div id="pdf-comments-hdr" class="comments-header-bar" style="position:sticky;top:0;background:var(--sdk-background-viewport)">Comments</div></div>' +
+        '<div data-bottom-sheet-popup=""><div id="sheet-sticky-hdr" class="sticky top-0 z-10 bg-background">Usage</div></div>' +
       '</div>' +
     '</div>' +
     (isDesktop ? '<div id="agy-desktop-statusbar">Status</div>' : '') +
@@ -847,6 +893,13 @@ function pageHtml(mode) {
           'hoverBarImg: cs("#hover-actions-bar").backgroundImage,' +
           'hoverBarOp: cs("#hover-actions-bar").opacity,' +
           'pluginsPageBg: cs("#plugins-page-wrap").backgroundColor,' +
+          'pluginsStickyBg: cs("#plugins-sticky-header").backgroundColor,' +
+          'csvStickyBg: cs("#csv-sticky-hdr").backgroundColor,' +
+          'codeGutterStickyBg: cs("#code-gutter-sticky").backgroundColor,' +
+          'pdfCommentsHdrBg: cs("#pdf-comments-hdr").backgroundColor,' +
+          'sheetStickyBg: cs("#sheet-sticky-hdr").backgroundColor,' +
+          'pinnedSecHdrBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
+          'bottomShelvesBg: cs("#sidebar-bottom-shelves").backgroundColor,' +
           'catModalBg: cs("#cat-modal").backgroundColor,' +
           'catModalImg: cs("#cat-modal").backgroundImage,' +
           'catShieldDisp: cs("#cat-modal > .agy-swipe-card-shield").display,' +
@@ -893,7 +946,25 @@ function pageHtml(mode) {
     assert.strictEqual(android.twFadeImg, 'none', 'Tailwind from-background fade neutralized');
     assert.strictEqual(android.hoverBarImg, 'none', 'hover action bar inline var(--background) gradient neutralized');
     assert.strictEqual(android.hoverBarOp, '1', 'hover action bar remains visible for interactive buttons');
+    const parseAlpha = (c) => {
+      if (!c) return 0;
+      const rgba = c.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/);
+      if (rgba) return parseFloat(rgba[1]);
+      if (/^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$/.test(c)) return 1;
+      return 0;
+    };
     assert.strictEqual(android.pluginsPageBg, 'rgba(0, 0, 0, 0)', 'Plugins/Customizations bg-background shell transparent');
+    for (const [label, val] of [
+      ['Plugins sticky header', android.pluginsStickyBg],
+      ['CSV sticky header', android.csvStickyBg],
+      ['Code gutter sticky', android.codeGutterStickyBg],
+      ['PDF comments sticky header', android.pdfCommentsHdrBg],
+      ['Bottom sheet sticky header', android.sheetStickyBg],
+      ['Pinned sidebar section header', android.pinnedSecHdrBg],
+      ['Bottom sticky shelves', android.bottomShelvesBg]
+    ]) {
+      assert.ok(parseAlpha(val) >= 0.94, label + ' must be high-opacity (never transparent bleed-through): ' + val);
+    }
     // Request 2: All 4 modals match Settings Ambient Glass 1:1 even after lazy <style> + swipe-card-shield injection!
     for (const [label, bg, img] of [
       ['Catalogue modal', android.catModalBg, android.catModalImg],
@@ -981,7 +1052,7 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.11)', 'Desktop separator uses translucent hairline, not #2E323A');
     assert.ok(desktop.leafPopoverBlur.includes('blur(12px)'), 'Desktop standalone [data-popover-popup] gets 12px blur: ' + desktop.leafPopoverBlur);
     assert.strictEqual(desktop.settingsSidebarBg, 'rgba(5, 8, 18, 0.46)', 'Desktop settings-sidebar is translucent glass, not opaque #080A11');
-    assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is transparent');
+    assert.ok(parseAlpha(desktop.settingsStickyBg) >= 0.94, 'Desktop settings-sidebar .sticky.top-0 must be high-opacity over scrolled nav items: ' + desktop.settingsStickyBg);
     assert.ok(desktop.desktopNavBg.startsWith('rgba(7, 10, 22,'), 'Desktop sidebar [role=navigation] renders unified full-height glass rail: ' + desktop.desktopNavBg);
     assert.strictEqual(desktop.desktopNavBorderR, '1px', 'Desktop sidebar [role=navigation] owns continuous full-height 1px right border');
     assert.strictEqual(desktop.desktopMidListBg, 'rgba(0, 0, 0, 0)', 'Inner conversation-list-sidebar is transparent (zero 4-band belang)');

@@ -178,7 +178,7 @@ func PatchSettingsMenuSwipe(content string) (string, bool) {
 		`var _cl=null,_tm=null,` +
 		`_ct=()=>{_tm!==null&&(clearTimeout(_tm),_tm=null)},` +
 		`_rst=()=>{_ct();_cl?.();_cl=null},` +
-		`_onS=k=>{_rst();if(!k.touches||k.touches.length!==1)return;` +
+		`_onS=k=>{if(window.__agTouchGestures&&window.__agTouchGestures.installed)return;_rst();if(!k.touches||k.touches.length!==1)return;` +
 		`var l=k.touches[0],n=l.target??k.target;n instanceof Element||(n=n?.parentElement);` +
 		`if(!(n instanceof Element&&_root.contains(n)))return;` +
 		`var _rc=_root.getBoundingClientRect();if(_rc.width<=0)return;` +

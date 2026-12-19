@@ -979,19 +979,27 @@ function installDomScheduler(global, doc) {
     if (inSettingsFastPath) return;
     inSettingsFastPath = true;
     stats.fastPathRuns++;
+    var motionPaused = isMotionPaused();
+    var hooksSynced = false;
     try {
       if (global.__agGeminiSidebarHooks &&
           typeof global.__agGeminiSidebarHooks.syncSettingsImmediate === 'function') {
-        global.__agGeminiSidebarHooks.syncSettingsImmediate(doc);
-      } else if (global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
+        global.__agGeminiSidebarHooks.syncSettingsImmediate(doc, { fastTransition: motionPaused });
+        hooksSynced = true;
+      } else if (!motionPaused && global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
         global.__agGeminiUi.syncState(doc);
+        hooksSynced = true;
       }
     } catch (_) {}
-    try {
-      if (typeof global.__agInjectSettingsNavNow === 'function') {
-        global.__agInjectSettingsNavNow();
-      }
-    } catch (_) {}
+    // Never run heavy card/JNI injectors synchronously mid-drawer-animation (and never double-run
+    // when syncSettingsImmediate already ran them on initial Settings open).
+    if (!motionPaused && !hooksSynced) {
+      try {
+        if (typeof global.__agInjectSettingsNavNow === 'function') {
+          global.__agInjectSettingsNavNow();
+        }
+      } catch (_) {}
+    }
     inSettingsFastPath = false;
   }
 
@@ -1046,20 +1054,51 @@ function installDomScheduler(global, doc) {
     return active;
   }
 
-  function isMotionPaused() {
-    if (hasActiveMotionToken()) return true;
+  function hasActiveDrawerMotionClass() {
     try {
       var rootCls = doc && doc.documentElement && doc.documentElement.classList;
       if (rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging'))) {
+        return true;
+      }
+      var bodyCls = doc && doc.body && doc.body.classList;
+      if (bodyCls && (
+        bodyCls.contains('agy-gem-settings-drawer-animating') ||
+        bodyCls.contains('agy-gem-settings-drawer-pushing') ||
+        bodyCls.contains('agy-gem-settings-drawer-closing') ||
+        bodyCls.contains('agy-gem-drawer-animating') ||
+        bodyCls.contains('agy-gem-drawer-pushing') ||
+        bodyCls.contains('agy-gem-right-animating') ||
+        bodyCls.contains('agy-gem-right-pushing')
+      )) {
         return true;
       }
     } catch (_) {}
     return false;
   }
 
+  function isMotionPaused() {
+    if (hasActiveMotionToken()) return true;
+    return hasActiveDrawerMotionClass();
+  }
+
+  function armClassMotionPoll() {
+    if (motionResumeTimer) return;
+    motionResumeTimer = setTimer(function () {
+      motionResumeTimer = 0;
+      if (isMotionPaused()) {
+        armClassMotionPoll();
+      } else {
+        flushDeferredAfterMotion();
+      }
+    }, 60);
+  }
+
   function flushDeferredAfterMotion() {
     clearMotionResumeTimer();
-    if (isMotionPaused()) return;
+    if (isMotionPaused()) {
+      armClassMotionPoll();
+      return;
+    }
     for (var i = 0; i < subscriberOrder.length; i++) {
       var sub = subscribers[subscriberOrder[i]];
       if (sub && !sub.removed && sub.dirtyDuringMotion) {
@@ -1126,6 +1165,7 @@ function installDomScheduler(global, doc) {
       stats.deferredDuringMotion++;
       sub.dirtyDuringMotion = true;
       mergeContextFlags(sub.pendingContexts, contexts);
+      armClassMotionPoll();
       return;
     }
     var meta = {
@@ -1157,6 +1197,7 @@ function installDomScheduler(global, doc) {
       mergeContextFlags(sub.pendingContexts, contexts);
       clearSubTimer(sub);
       sub.burstStartedAt = 0;
+      armClassMotionPoll();
       return;
     }
     if (typeof sub.predicate === 'function') {

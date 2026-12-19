@@ -139,6 +139,7 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	requiredSelectors := []string{
 		// Issue 2: closed portrait push-drawers & seasonal overlays
 		"--agy-amb-canvas-bg:",
+		"--agy-amb-pane-bg:",
 		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
 		".agy-gem-settings-shell:not(.agy-gem-settings-drawer-open):not(.agy-gem-settings-drawer-pushing):not(.agy-gem-settings-drawer-animating):not(.agy-gem-settings-drawer-closing) [data-testid=\"settings-menu-drawer\"]",
 		".agy-shell div.absolute.right-0.z-50 > div.bg-background",
@@ -549,7 +550,11 @@ function run(env) {
 }
 `
 
-	cmd := exec.Command(nodeBin, "-e", script)
+	scriptPath := filepath.Join(t.TempDir(), "audit.cjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("failed to write audit script: %v", err)
+	}
+	cmd := exec.Command(nodeBin, scriptPath)
 	cmd.Env = append(os.Environ(), "AGY_REPO_ROOT="+repoRoot)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1003,10 +1008,586 @@ function pageHtml(mode) {
 })().catch((e) => { console.error(e); process.exit(1); });
 `
 
-	cmd := exec.Command(nodeBin, "-e", script)
+	scriptPath := filepath.Join(t.TempDir(), "audit.cjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("failed to write audit script: %v", err)
+	}
+	cmd := exec.Command(nodeBin, scriptPath)
 	cmd.Env = append(os.Environ(), "AGY_REPO_ROOT="+repoRoot, "AGY_BROWSER_BIN="+browserBin)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Live Chromium Ambient Glass computed-style audit failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestAndroidTopbarOverlapAndSettingsDrawerSmoothnessInChromium(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+	candidates := []string{
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+	}
+	var browserBin string
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			browserBin = p
+			break
+		}
+	}
+	if browserBin == "" {
+		if p, err := exec.LookPath("google-chrome"); err == nil {
+			browserBin = p
+		} else if p, err := exec.LookPath("chromium"); err == nil {
+			browserBin = p
+		}
+	}
+	if browserBin == "" {
+		t.Skip("no headless Chromium/Edge binary available on host")
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		filepath.Join("web", "generated", "boot", "theme-bootstrap.js"),
+		filepath.Join("web", "generated", "patches", "gemini_ui.js"),
+		filepath.Join("web", "generated", "patches", "web_optimizations.js"),
+		filepath.Join("web", "generated", "patches", "ambient_theme.js"),
+	} {
+		if _, err := os.Stat(filepath.Join(repoRoot, rel)); err != nil {
+			t.Skipf("generated bundle not built yet at %s", rel)
+		}
+	}
+
+	script := `
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const ROOT = process.env.AGY_REPO_ROOT;
+const BROWSER = process.env.AGY_BROWSER_BIN;
+const WEB_DIR = path.join(ROOT, 'web');
+const SHOT_DIR = process.env.AGY_SAVE_SCREENSHOT_DIR || '';
+
+function getFreePort() {
+  return new Promise((res, rej) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => res(p));
+    });
+    s.on('error', rej);
+  });
+}
+
+const ICONS = {
+  dockLeft: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/></svg>',
+  dockRight: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>',
+  search: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>',
+  moreVert: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></svg>',
+  article: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="12.5" x2="16" y2="12.5"/><line x1="8" y1="16" x2="13" y2="16"/></svg>',
+  menu: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
+  close: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>'
+};
+
+function buildPageHtml(view, themeMode) {
+  const isAmbient = themeMode === 'ambient';
+  const isDark = themeMode !== 'light';
+  const htmlCls = isDark ? 'dark' : 'light';
+  const bodyCls = isDark ? 'dark theme-dark' : 'theme-light';
+  const hostTheme = isDark ? 'dark' : 'light';
+
+  const topbarView = '<div class="agy-shell flex flex-col w-full h-screen relative overflow-hidden">' +
+    '<style id="upstream-layout-vars">.agy-layout-vars { --sidebar-width: 0px; --aux-pane-width: 0px; --card-gap-right: 0px; }</style>' +
+    '<div class="agy-sheet flex-1 flex flex-col min-w-0 min-h-0 relative w-full h-full">' +
+      '<div data-testid="pane-title-bar" class="flex w-full min-w-0 select-none items-center justify-between overflow-hidden relative" style="height:var(--pane-titlebar-height, 40px);min-height:40px">' +
+        '<div class="agy-layout-vars flex items-center gap-1 min-w-0 pl-2 text-secondary-foreground">' +
+          '<div class="flex items-center">' +
+            '<button type="button" data-testid="sidebar-toggle" class="agy-button-icon-lg">' + ICONS.dockRight + '</button>' +
+            '<button type="button" data-testid="sidebar-search-button" class="agy-button-icon-lg">' + ICONS.search + '</button>' +
+          '</div>' +
+          '<nav class="flex min-w-0 flex-1 overflow-hidden"><ol class="flex min-w-0 items-center overflow-hidden">' +
+            '<li class="flex items-center shrink-0"><span data-testid="breadcrumb-segment"><span class="truncate">Paragrav</span></span><span aria-hidden="true" class="mx-1 opacity-50">/</span></li>' +
+            '<li class="flex items-center min-w-0 overflow-hidden"><span data-testid="breadcrumb-segment" class="min-w-0"><span class="truncate">Paragrav App Usage Duration & Smoothness</span></span></li>' +
+          '</ol></nav>' +
+        '</div>' +
+        '<div class="agy-layout-vars flex items-center justify-end shrink-0" data-testid="pane-titlebar-toolbar" style="padding-right:max(8px, calc(var(--right-cluster-width, 44px) - 4px - var(--aux-pane-width) - var(--card-gap-right, 0px)))">' +
+          '<div class="flex items-center gap-1">' +
+            '<button type="button" data-testid="more-actions-overflow" class="agy-button-icon-lg shrink-0">' + ICONS.moreVert + '</button>' +
+            '<button type="button" data-testid="toggle-overview-panel" class="agy-button-icon-lg shrink-0">' + ICONS.article + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div id="right-floating-cluster" class="absolute right-0 z-50 flex items-center shrink-0" style="height:40px;top:0;padding-top:0">' +
+        '<div id="aux-cluster-inner" class="relative flex items-center gap-1 bg-background pr-2">' +
+          '<button type="button" data-testid="toggle-aux-sidebar" class="agy-button-icon-lg">' + ICONS.dockLeft + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div data-testid="conversation-view" class="flex-1 flex flex-col justify-between p-4 min-h-0">' +
+        '<div data-testid="agent-response" class="space-y-3" style="padding-top:12px">' +
+          '<div data-testid="agent-message-bubble"><p>Top-right header icons now keep upstream <code>--right-cluster-width</code> clearance with zero overlap and a seamless translucent Ambient Glass header.</p></div>' +
+        '</div>' +
+        '<div class="surface-composer p-3 rounded-3xl"><div class="surface-composer-card"><input id="comp-in" type="text" placeholder="Ask anything, @ to mention, / for actions" style="width:100%;background:transparent;border:0;outline:0;color:inherit"/></div></div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+
+  const settingsView = '<div class="fixed inset-0 flex items-center justify-center">' +
+    '<style>' +
+      '.settings-modal-container { transition: max-width 200ms ease, max-height 200ms ease, border-radius 200ms ease, border-color 200ms ease, box-shadow 200ms ease; }' +
+    '</style>' +
+    '<div class="agy-dialog bg-background w-full h-full overflow-hidden flex flex-col relative settings-modal-container rounded-none shadow-none border-transparent max-w-full max-h-full">' +
+      '<button type="button" id="settings-close-x" class="absolute z-30 no-focus-ring top-1.5 right-4 p-2">' + ICONS.close + '</button>' +
+      '<div class="flex-1 overflow-hidden min-h-0 flex">' +
+        '<div id="settings-shell" class="relative w-full h-full flex flex-col overflow-hidden">' +
+          '<div id="settings-header" class="h-12 w-full bg-background flex items-center px-16 shrink-0 z-20">' +
+            '<div class="flex items-center gap-1.5 select-none"><span class="text-sm font-medium text-muted-foreground">Settings</span><span class="text-sm font-medium">Appearance</span></div>' +
+          '</div>' +
+          '<button type="button" data-testid="open-settings-menu-btn" aria-label="Open settings menu" class="absolute top-2 left-4 z-30 p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors">' + ICONS.menu + '</button>' +
+          '<div id="settings-pane" class="flex-1 min-h-0 w-full relative">' +
+            '<div class="relative w-full h-full min-h-0 flex-grow flex flex-col">' +
+              '<div data-testid="settings-main-scroller" class="flex w-full h-full overflow-auto min-h-0" style="mask-image:linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent)">' +
+                '<div class="grow w-full p-4">' +
+                  '<div class="flex flex-col max-w-2xl gap-8">' +
+                    '<section id="theme">' +
+                      '<h3 style="margin:0 0 8px 0">Theme</h3>' +
+                      '<div class="agy-card p-4" id="theme-card">' +
+                        '<div class="flex justify-between items-center py-2 px-3"><div><div style="font-weight:500">Appearance Mode</div><div style="font-size:12px;opacity:.7">System, Light, Dark, or Ambient Glass</div></div><span style="font-size:13px;opacity:.85">Dark</span></div>' +
+                      '</div>' +
+                    '</section>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+
+  return '<!DOCTYPE html><html lang="en" class="' + htmlCls + '"><head><meta charset="utf-8"/>' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1"/>' +
+    '<script>' +
+    'window.__AG_HOST_THEME__="' + hostTheme + '";window.__AG_SYSTEM_THEME__="' + hostTheme + '";window.__AG_RESOLVED_THEME__="' + hostTheme + '";' +
+    'window.__AG_AMBIENT_THEME__={enabled:' + (isAmbient ? 'true' : 'false') + ',color:"#264AD9",glass:"balanced",glow:"rich"};' +
+    'window.Android={getTheme:()=>"' + hostTheme + '",getSystemTheme:()=>"' + hostTheme + '",performHapticFeedback:()=>{},onVisualThemeChanged:()=>{}};' +
+    '</script>' +
+    '<script src="/generated/boot/theme-bootstrap.js"></script>' +
+    '<link rel="stylesheet" href="/jetbox.css"/>' +
+    '<link rel="stylesheet" href="/compiled_tailwind.css"/>' +
+    '<style>html,body,#root{margin:0;padding:0;width:100%;height:100%;overflow:hidden;}</style>' +
+    '</head><body data-agy-theme="gemini" class="' + bodyCls + '"><div id="root">' +
+    (view === 'settings' ? settingsView : topbarView) +
+    '</div>' +
+    '<script src="/generated/patches/web_optimizations.js"></script>' +
+    '<script src="/generated/patches/gemini_ui.js"></script>' +
+    '<script src="/generated/patches/ambient_theme.js"></script>' +
+    '<script>' +
+    '(function(){' +
+      // Simulate upstream WBe ResizeObserver measuring right floating cluster -> --right-cluster-width
+      'var rc = document.getElementById("right-floating-cluster");' +
+      'var st = document.getElementById("upstream-layout-vars");' +
+      'if (rc && st && st.sheet && st.sheet.cssRules[0]) {' +
+        'var applyWidth = function(){ var w = Math.ceil(rc.getBoundingClientRect().width); if (w > 0) st.sheet.cssRules[0].style.setProperty("--right-cluster-width", (w + 8) + "px"); };' +
+        'window.__measureRightCluster = applyWidth;' +
+      '}' +
+      'window.__auxToggleClicks = 0;' +
+      'var auxBtn = document.querySelector("[data-testid=\\"toggle-aux-sidebar\\"]");' +
+      'if (auxBtn) auxBtn.addEventListener("click", function(){ window.__auxToggleClicks++; });' +
+      // Wire realistic React vBd mount/unmount behavior on settings-menu-drawer
+      'var shell = document.getElementById("settings-shell");' +
+      'var openBtn = document.querySelector("[data-testid=\\"open-settings-menu-btn\\"]");' +
+      'var pane = document.getElementById("settings-pane");' +
+      'function unmountDrawer() {' +
+        'var bd = shell && shell.querySelector("[data-testid=\\"settings-menu-backdrop\\"]");' +
+        'var dr = shell && shell.querySelector("[data-testid=\\"settings-menu-drawer\\"]");' +
+        'if (bd) bd.remove();' +
+        'if (dr) dr.remove();' +
+      '}' +
+      'function mountDrawer() {' +
+        'if (!shell || shell.querySelector("[data-testid=\\"settings-menu-drawer\\"]")) return;' +
+        'var bd = document.createElement("div");' +
+        'bd.setAttribute("data-testid", "settings-menu-backdrop");' +
+        'bd.className = "absolute inset-0 bg-black/45 z-40 transition-opacity animate-in fade-in";' +
+        'bd.addEventListener("click", unmountDrawer);' +
+        'var dr = document.createElement("div");' +
+        'dr.setAttribute("data-testid", "settings-menu-drawer");' +
+        'dr.className = "surface-opaque absolute left-0 top-0 bottom-0 w-[240px] bg-sidebar z-50 shadow-2xl flex flex-col animate-in slide-in-from-left duration-200";' +
+        'dr.innerHTML = ' + JSON.stringify(
+          '<div class="flex justify-end items-center px-4 py-2"><button type="button" id="drawer-close-btn" class="p-1 rounded">' + ICONS.close + '</button></div>' +
+          '<div class="flex-1 overflow-hidden min-h-0"><div data-testid="settings-sidebar" class="h-full w-full flex flex-col bg-sidebar">' +
+            '<div class="flex-1 flex flex-col gap-1 pb-3 overflow-y-auto">' +
+              '<div class="sticky top-0"><div class="agy-field relative flex items-center"><input data-testid="settings-search-input" placeholder="Search settings"/></div></div>' +
+              '<div class="px-4 pt-1 pb-0.5"><h2 class="uppercase">Application</h2></div>' +
+              '<button type="button" data-testid="settings-nav-item-General" class="flex items-center"><span>General</span></button>' +
+              '<button type="button" data-testid="settings-nav-item-Appearance" class="flex items-center bg-sidebar-secondary"><span>Appearance</span></button>' +
+              '<button type="button" data-testid="settings-nav-item-Models" class="flex items-center"><span>Models &amp; Usage</span></button>' +
+              '<button type="button" data-testid="settings-nav-item-Remote" class="flex items-center"><span>Remote</span></button>' +
+              '<button type="button" data-testid="settings-nav-item-Catalogue" class="flex items-center"><span>Catalogue</span></button>' +
+            '</div>' +
+          '</div></div>'
+        ) + ';' +
+        'shell.insertBefore(bd, pane);' +
+        'shell.insertBefore(dr, pane);' +
+        'var closeBtn = dr.querySelector("#drawer-close-btn");' +
+        'if (closeBtn) closeBtn.addEventListener("click", unmountDrawer);' +
+        'dr.querySelectorAll("[data-testid^=\\"settings-nav-item-\\"]").forEach(function(b){ b.addEventListener("click", unmountDrawer); });' +
+      '}' +
+      'if (openBtn) openBtn.addEventListener("click", mountDrawer);' +
+    '})();' +
+    '</script>' +
+    '</body></html>';
+}
+
+(async () => {
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/page') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildPageHtml(u.searchParams.get('view') || 'topbar', u.searchParams.get('theme') || 'ambient'));
+      return;
+    }
+    const full = path.resolve(WEB_DIR, u.pathname.replace(/^\/+/, ''));
+    if (!full.startsWith(path.resolve(WEB_DIR)) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      res.writeHead(404); res.end(); return;
+    }
+    const ct = full.endsWith('.css') ? 'text/css' : (full.endsWith('.js') ? 'application/javascript' : 'application/octet-stream');
+    res.writeHead(200, { 'Content-Type': ct });
+    res.end(fs.readFileSync(full));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const httpPort = srv.address().port;
+  const debugPort = await getFreePort();
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-smooth-cdp-'));
+
+  const proc = spawn(BROWSER, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--disable-background-networking', '--disable-sync', '--mute-audio',
+    '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profileDir, 'about:blank'
+  ], { stdio: 'ignore' });
+
+  try {
+    let pageInfo = null;
+    for (let i = 0; i < 200; i++) {
+      if (proc.exitCode !== null) break;
+      try {
+        const list = await fetch('http://127.0.0.1:' + debugPort + '/json/list').then(r => r.json());
+        pageInfo = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (pageInfo) break;
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 150));
+    }
+    assert.ok(pageInfo, 'connected to headless Chromium CDP target');
+    const ws = new WebSocket(pageInfo.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }); });
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.id && pending.has(m.id)) {
+        const p = pending.get(m.id); pending.delete(m.id);
+        if (m.error) p.rej(new Error(m.error.message)); else p.res(m.result);
+      }
+    });
+    const send = (method, params = {}) => new Promise((res, rej) => {
+      const reqId = ++id; pending.set(reqId, { res, rej });
+      ws.send(JSON.stringify({ id: reqId, method, params }));
+    });
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+
+    const evalJs = async (expr) => {
+      const r = await send('Runtime.evaluate', { returnByValue: true, awaitPromise: true, expression: expr });
+      if (r.exceptionDetails) throw new Error('Runtime.evaluate exception: ' + JSON.stringify(r.exceptionDetails));
+      return r.result && r.result.value;
+    };
+    const gotoPage = async (view, theme) => {
+      await send('Page.navigate', { url: 'http://127.0.0.1:' + httpPort + '/page?view=' + view + '&theme=' + theme });
+      for (let i = 0; i < 80; i++) {
+        try {
+          const ok = await evalJs('document.readyState === "complete" && Boolean(window.__agAmbientTheme) && Boolean(window.__agDomScheduler) && Boolean(window.__agGeminiUi)');
+          if (ok) { await new Promise(r => setTimeout(r, 80)); return; }
+        } catch (_) {}
+        await new Promise(r => setTimeout(r, 100));
+      }
+      throw new Error('Timed out waiting for page ready: ' + view + '/' + theme);
+    };
+    const saveShot = async (filename) => {
+      if (!SHOT_DIR) return;
+      const res = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(SHOT_DIR, filename), Buffer.from(res.data, 'base64'));
+    };
+
+    // === TEST 1 (Request 2): Top-right header on Android 390x844 in Ambient Theme ===
+    await gotoPage('topbar', 'ambient');
+    const topbarBeforeMeasure = await evalJs('(() => {' +
+      'const rMore = document.querySelector("[data-testid=\\"more-actions-overflow\\"]").getBoundingClientRect();' +
+      'const rOver = document.querySelector("[data-testid=\\"toggle-overview-panel\\"]").getBoundingClientRect();' +
+      'const rAux = document.querySelector("[data-testid=\\"toggle-aux-sidebar\\"]").getBoundingClientRect();' +
+      'const toolbarCs = getComputedStyle(document.querySelector("[data-testid=\\"pane-titlebar-toolbar\\"]"));' +
+      'const auxWrapCs = getComputedStyle(document.getElementById("aux-cluster-inner"));' +
+      'const barCs = getComputedStyle(document.querySelector("[data-testid=\\"pane-title-bar\\"]"));' +
+      'return {' +
+        'moreRight: rMore.right, overLeft: rOver.left, overRight: rOver.right,' +
+        'auxLeft: rAux.left, auxRight: rAux.right, auxW: rAux.width, auxH: rAux.height,' +
+        'toolbarPadRight: parseFloat(toolbarCs.paddingRight),' +
+        'auxWrapBg: auxWrapCs.backgroundColor, barBg: barCs.backgroundColor' +
+      '};' +
+    '})()');
+    assert.ok(topbarBeforeMeasure.overRight <= topbarBeforeMeasure.auxLeft,
+      'Frame-0 (fallback 44px) MUST NOT overlap toggle-overview-panel and toggle-aux-sidebar: ' + JSON.stringify(topbarBeforeMeasure));
+    assert.ok(topbarBeforeMeasure.moreRight <= topbarBeforeMeasure.overLeft + 0.5,
+      'more-actions-overflow must not overlap toggle-overview-panel: ' + JSON.stringify(topbarBeforeMeasure));
+    assert.strictEqual(topbarBeforeMeasure.auxWrapBg, 'rgba(0, 0, 0, 0)', 'top-right aux wrapper must be transparent (zero black box)');
+    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(4, 7, 18, 0.42)', 'pane-title-bar keeps translucent Ambient Glass tint');
+    assert.strictEqual(Math.round(topbarBeforeMeasure.auxW), 30, 'compact portrait toggle-aux-sidebar width is 30px');
+
+    const topbarAfterMeasure = await evalJs('(() => {' +
+      'window.__measureRightCluster();' +
+      'const rOver = document.querySelector("[data-testid=\\"toggle-overview-panel\\"]").getBoundingClientRect();' +
+      'const rAux = document.querySelector("[data-testid=\\"toggle-aux-sidebar\\"]").getBoundingClientRect();' +
+      'const auxBtn = document.querySelector("[data-testid=\\"toggle-aux-sidebar\\"]");' +
+      'auxBtn.click();' +
+      'return { overRight: rOver.right, auxLeft: rAux.left, gapPx: rAux.left - rOver.right, clicks: window.__auxToggleClicks };' +
+    '})()');
+    assert.ok(topbarAfterMeasure.gapPx >= 2, 'measured --right-cluster-width keeps clean gap between overview & aux icons: ' + JSON.stringify(topbarAfterMeasure));
+    assert.strictEqual(topbarAfterMeasure.clicks, 1, 'toggle-aux-sidebar remains clickable');
+    await saveShot('verify_android_ambient_topbar.png');
+
+    // Verify Default Light & Dark remain untouched and non-overlapping when Ambient Glass is disabled
+    for (const theme of ['light', 'dark']) {
+      await gotoPage('topbar', theme);
+      const res = await evalJs('(() => {' +
+        'window.__measureRightCluster();' +
+        'const rOver = document.querySelector("[data-testid=\\"toggle-overview-panel\\"]").getBoundingClientRect();' +
+        'const rAux = document.querySelector("[data-testid=\\"toggle-aux-sidebar\\"]").getBoundingClientRect();' +
+        'return {' +
+          'ambientAttr: document.documentElement.getAttribute("data-agy-ambient"),' +
+          'gapPx: rAux.left - rOver.right,' +
+          'bodyBg: getComputedStyle(document.body).backgroundColor' +
+        '};' +
+      '})()');
+      assert.strictEqual(res.ambientAttr, null, theme + ' must not activate Ambient Glass');
+      assert.ok(res.gapPx >= 2, theme + ' topbar icons must not overlap: ' + JSON.stringify(res));
+      if (theme === 'light') assert.strictEqual(res.bodyBg, 'rgb(251, 249, 247)', 'Default Light canvas untouched');
+      if (theme === 'dark') assert.strictEqual(res.bodyBg, 'rgb(19, 19, 20)', 'Default Dark canvas untouched');
+    }
+
+    // === TEST 2 (Request 3): Android 390x844 Settings Push-Drawer Smoothness & GPU Invariants (Ambient Theme) ===
+    await gotoPage('settings', 'ambient');
+    // Wait for Ambient settings card mount & initial sync
+    await new Promise(r => setTimeout(r, 120));
+    await saveShot('verify_android_ambient_settings_closed.png');
+
+    const settingsAudit = await evalJs('(async () => {' +
+      'const cs = (el) => getComputedStyle(el);' +
+      'const modal = document.querySelector(".settings-modal-container");' +
+      'const shell = document.getElementById("settings-shell");' +
+      'const pane = document.getElementById("settings-pane");' +
+      'const header = document.getElementById("settings-header");' +
+      'const scroller = document.querySelector("[data-testid=\\"settings-main-scroller\\"]");' +
+      'const openBtn = document.querySelector("[data-testid=\\"open-settings-menu-btn\\"]");' +
+      'const card = document.getElementById("theme-card");' +
+
+      // Spy on __agInjectSettingsNavNow and subscribe to settings context
+      'let injectNowCalls = 0;' +
+      'const origInject = window.__agInjectSettingsNavNow;' +
+      'window.__agInjectSettingsNavNow = function(){ injectNowCalls++; return typeof origInject === "function" ? origInject() : 0; };' +
+      'let settingsSubCalls = 0;' +
+      'window.__agDomScheduler.subscribe("test-settings-spy", () => { settingsSubCalls++; }, { contexts: ["settings"], debounceMs: 10, maxWaitMs: 30, runOnStart: false });' +
+
+      // Check blurredCount === 0
+      'let blurredCount = 0;' +
+      'for (const el of document.querySelectorAll("*")) {' +
+        'const c = cs(el);' +
+        'if ((c.backdropFilter && c.backdropFilter !== "none") || (c.webkitBackdropFilter && c.webkitBackdropFilter !== "none")) blurredCount++;' +
+      '}' +
+
+      // Capture idle properties
+      'const idle = {' +
+        'blurredCount,' +
+        'modalBg: cs(modal).backgroundColor,' +
+        'modalImg: cs(modal).backgroundImage,' +
+        'modalShadow: cs(modal).boxShadow,' +
+        'modalTrans: cs(modal).transitionProperty,' +
+        'shellBg: cs(shell).backgroundColor,' +
+        'shellImg: cs(shell).backgroundImage,' +
+        'paneBg: cs(pane).backgroundColor,' +
+        'paneImg: cs(pane).backgroundImage,' +
+        'paneRadialCount: (cs(pane).backgroundImage.match(/radial-gradient\\(/g) || []).length,' +
+        'paneContain: cs(pane).contain,' +
+        'paneTrans: cs(pane).transitionProperty,' +
+        'headerBg: cs(header).backgroundColor,' +
+        'headerTrans: cs(header).transitionProperty,' +
+        'cardShadow: cs(card).boxShadow' +
+      '};' +
+
+      // 1. pointerdown pre-warm BEFORE click
+      'openBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));' +
+      'const afterPointerDown = {' +
+        'shellAnimating: shell.classList.contains("agy-gem-settings-drawer-animating"),' +
+        'bodyAnimating: document.body.classList.contains("agy-gem-settings-drawer-animating"),' +
+        'paneWillChange: cs(pane).willChange,' +
+        'paneTransform: cs(pane).transform,' +
+        'motionPaused: window.__agDomScheduler.isMotionPaused(),' +
+        'scrollerMask: cs(scroller).maskImage || cs(scroller).webkitMaskImage' +
+      '};' +
+
+      // 2. click to open drawer
+      'const statsBeforeClick = window.__agDomScheduler.getStats();' +
+      'openBtn.click();' +
+      'await new Promise(r => setTimeout(r, 30));' +
+      'const drawer = document.querySelector("[data-testid=\\"settings-menu-drawer\\"]");' +
+      'const sidebar = document.querySelector("[data-testid=\\"settings-sidebar\\"]");' +
+      'const backdrop = document.querySelector("[data-testid=\\"settings-menu-backdrop\\"]");' +
+      'window.__agDomScheduler.notify(["settings"]);' +
+      'await new Promise(r => setTimeout(r, 50));' +
+      'const statsDuringAnim = window.__agDomScheduler.getStats();' +
+      'const duringOpen = {' +
+        'drawerMounted: Boolean(drawer),' +
+        'shellOpen: shell.classList.contains("agy-gem-settings-drawer-open"),' +
+        'drawerVis: drawer ? cs(drawer).visibility : "",' +
+        'drawerOp: drawer ? cs(drawer).opacity : "",' +
+        'drawerBg: drawer ? cs(drawer).backgroundColor : "",' +
+        'drawerImg: drawer ? cs(drawer).backgroundImage : "",' +
+        'drawerShadow: drawer ? cs(drawer).boxShadow : "",' +
+        'drawerTrans: drawer ? cs(drawer).transitionProperty : "",' +
+        'drawerContain: drawer ? cs(drawer).contain : "",' +
+        'sidebarBg: sidebar ? cs(sidebar).backgroundColor : "",' +
+        'backdropTrans: backdrop ? cs(backdrop).transitionProperty : "",' +
+        'paneTrans: cs(pane).transitionProperty,' +
+        'btnTrans: cs(openBtn).transitionProperty,' +
+        'motionPaused: window.__agDomScheduler.isMotionPaused(),' +
+        'injectNowCallsDuringOpen: injectNowCalls,' +
+        'settingsSubCallsDuringAnim: settingsSubCalls,' +
+        'deferredDelta: statsDuringAnim.deferredDuringMotion - statsBeforeClick.deferredDuringMotion' +
+      '};' +
+
+      // 3. Wait for open transition to settle (~360ms)
+      'await new Promise(r => setTimeout(r, 360));' +
+      'const afterSettle = {' +
+        'shellAnimating: shell.classList.contains("agy-gem-settings-drawer-animating"),' +
+        'motionPaused: window.__agDomScheduler.isMotionPaused(),' +
+        'settingsSubCallsAfterSettle: settingsSubCalls,' +
+        'paneTransform: cs(pane).transform' +
+      '};' +
+
+      // 4. Test all 6 drawer motion classes pause dom-scheduler
+      'const motionClassResults = {};' +
+      'for (const cls of ["agy-gem-settings-drawer-animating","agy-gem-settings-drawer-pushing","agy-gem-drawer-animating","agy-gem-drawer-pushing","agy-gem-right-animating","agy-gem-right-pushing"]) {' +
+        'document.body.classList.add(cls);' +
+        'motionClassResults[cls] = window.__agDomScheduler.isMotionPaused();' +
+        'document.body.classList.remove(cls);' +
+      '}' +
+
+      'return { idle, afterPointerDown, duringOpen, afterSettle, motionClassResults };' +
+    '})()');
+
+    assert.strictEqual(settingsAudit.idle.blurredCount, 0, 'Android Settings MUST have blurredCount === 0');
+    assert.strictEqual(settingsAudit.idle.modalBg, 'rgb(3, 5, 12)', 'settings-modal-container owns opaque obsidian canvas');
+    assert.ok(settingsAudit.idle.modalImg.includes('radial-gradient('), 'settings-modal-container owns radial ambient glow');
+    assert.strictEqual(settingsAudit.idle.modalShadow, 'none', 'fullscreen portrait settings-modal-container drops invisible outer shadow');
+    assert.strictEqual(settingsAudit.idle.modalTrans, 'none', 'fullscreen portrait settings-modal-container kills non-GPU transitions');
+    assert.strictEqual(settingsAudit.idle.shellBg, 'rgba(0, 0, 0, 0)', 'settings-shell is transparent (no duplicate canvas)');
+    assert.strictEqual(settingsAudit.idle.shellImg, 'none', 'settings-shell paints zero duplicate radial gradients');
+    assert.strictEqual(settingsAudit.idle.paneBg, 'rgb(3, 5, 12)', 'sliding settings-pane stays opaque obsidian (zero bleed-through)');
+    assert.strictEqual(settingsAudit.idle.paneRadialCount, 1, 'sliding settings-pane uses lightweight single-bloom gradient (not 3-layer canvas-bg): ' + settingsAudit.idle.paneImg);
+    assert.ok(settingsAudit.idle.paneContain === 'content' || (settingsAudit.idle.paneContain.includes('layout') && settingsAudit.idle.paneContain.includes('paint')), 'settings-pane isolates layout+paint: ' + settingsAudit.idle.paneContain);
+    assert.strictEqual(settingsAudit.idle.paneTrans, 'transform', 'settings-pane ONLY transitions transform');
+    assert.strictEqual(settingsAudit.idle.headerBg, 'rgb(4, 7, 18)', 'settings-header opaque obsidian (zero close-button bleed)');
+    assert.strictEqual(settingsAudit.idle.headerTrans, 'transform', 'settings-header ONLY transitions transform');
+    assert.ok(settingsAudit.idle.cardShadow.includes('inset') && !settingsAudit.idle.cardShadow.includes('20px'), 'portrait Settings cards avoid heavy blurred drop-shadow spread: ' + settingsAudit.idle.cardShadow);
+
+    assert.strictEqual(settingsAudit.afterPointerDown.shellAnimating, true, 'pointerdown pre-warms animating class on shell');
+    assert.strictEqual(settingsAudit.afterPointerDown.bodyAnimating, true, 'pointerdown pre-warms animating class on body');
+    assert.strictEqual(settingsAudit.afterPointerDown.paneWillChange, 'transform', 'pointerdown promotes pane will-change: transform');
+    assert.notStrictEqual(settingsAudit.afterPointerDown.paneTransform, 'none', 'pointerdown promotes pane to GPU matrix before click');
+    assert.strictEqual(settingsAudit.afterPointerDown.motionPaused, true, 'dom-scheduler pauses immediately on animating class');
+    assert.strictEqual(settingsAudit.afterPointerDown.scrollerMask, 'none', 'scrolled mask-image stripped during active slide');
+
+    assert.strictEqual(settingsAudit.duringOpen.drawerMounted, true, 'settings-menu-drawer mounted on tap');
+    assert.strictEqual(settingsAudit.duringOpen.shellOpen, true, 'shell marked open synchronously');
+    assert.strictEqual(settingsAudit.duringOpen.drawerVis, 'visible', 'open drawer visible');
+    assert.strictEqual(settingsAudit.duringOpen.drawerOp, '1', 'open drawer opacity 1');
+    assert.strictEqual(settingsAudit.duringOpen.drawerBg, 'rgba(0, 0, 0, 0)', 'portrait settings drawer transparent over cached modal canvas');
+    assert.strictEqual(settingsAudit.duringOpen.drawerImg, 'none', 'portrait settings drawer rasterizes ZERO radial gradients on mount');
+    assert.strictEqual(settingsAudit.duringOpen.drawerShadow, 'none', 'portrait settings drawer has zero box-shadow');
+    assert.strictEqual(settingsAudit.duringOpen.drawerTrans, 'none', 'portrait settings drawer has no competing CSS transitions');
+    assert.strictEqual(settingsAudit.duringOpen.sidebarBg, 'rgba(0, 0, 0, 0)', 'portrait settings-sidebar transparent over cached modal canvas');
+    assert.strictEqual(settingsAudit.duringOpen.backdropTrans, 'none', 'portrait invisible settings backdrop has zero opacity transition');
+    assert.strictEqual(settingsAudit.duringOpen.paneTrans, 'transform', 'pane ONLY transitions transform during open');
+    assert.strictEqual(settingsAudit.duringOpen.btnTrans, 'transform', 'menu button ONLY transitions transform during open');
+    assert.strictEqual(settingsAudit.duringOpen.motionPaused, true, 'dom-scheduler stays paused during open slide');
+    assert.strictEqual(settingsAudit.duringOpen.injectNowCallsDuringOpen, 0, 'zero synchronous __agInjectSettingsNavNow calls on drawer open tap');
+    assert.strictEqual(settingsAudit.duringOpen.settingsSubCallsDuringAnim, 0, 'settings subscribers deferred during open slide');
+    assert.ok(settingsAudit.duringOpen.deferredDelta > 0, 'dom-scheduler recorded deferred notifications during slide');
+
+    assert.strictEqual(settingsAudit.afterSettle.shellAnimating, false, 'animating class cleaned up after settle (zero idle will-change)');
+    assert.strictEqual(settingsAudit.afterSettle.motionPaused, false, 'dom-scheduler resumes cleanly after settle');
+    assert.ok(settingsAudit.afterSettle.settingsSubCallsAfterSettle >= 1, 'deferred settings subscriber flushed after settle');
+
+    for (const [cls, paused] of Object.entries(settingsAudit.motionClassResults)) {
+      assert.strictEqual(paused, true, 'dom-scheduler MUST pause during active class ' + cls);
+    }
+
+    await saveShot('verify_android_ambient_settings_open.png');
+
+    // === TEST 3 (Request 3): Default Dark Settings Push-Drawer Smoothness (Ambient Disabled) ===
+    await gotoPage('settings', 'dark');
+    const darkSettings = await evalJs('(async () => {' +
+      'const cs = (el) => getComputedStyle(el);' +
+      'const pane = document.getElementById("settings-pane");' +
+      'const modal = document.querySelector(".settings-modal-container");' +
+      'const openBtn = document.querySelector("[data-testid=\\"open-settings-menu-btn\\"]");' +
+      'openBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));' +
+      'const preWarm = { willChange: cs(pane).willChange, transform: cs(pane).transform, paused: window.__agDomScheduler.isMotionPaused() };' +
+      'openBtn.click();' +
+      'await new Promise(r => setTimeout(r, 360));' +
+      'const drawer = document.querySelector("[data-testid=\\"settings-menu-drawer\\"]");' +
+      'return {' +
+        'ambientAttr: document.documentElement.getAttribute("data-agy-ambient"),' +
+        'modalTrans: cs(modal).transitionProperty,' +
+        'paneBg: cs(pane).backgroundColor,' +
+        'paneTrans: cs(pane).transitionProperty,' +
+        'drawerBg: drawer ? cs(drawer).backgroundColor : "",' +
+        'preWarm' +
+      '};' +
+    '})()');
+    assert.strictEqual(darkSettings.ambientAttr, null, 'Default Dark has Ambient disabled');
+    assert.strictEqual(darkSettings.modalTrans, 'none', 'Default Dark portrait modal drops non-GPU transitions');
+    assert.strictEqual(darkSettings.paneBg, 'rgb(19, 19, 20)', 'Default Dark settings pane keeps stock #131314');
+    assert.strictEqual(darkSettings.paneTrans, 'transform', 'Default Dark settings pane ONLY transitions transform');
+    assert.strictEqual(darkSettings.drawerBg, 'rgb(19, 19, 20)', 'Default Dark settings drawer keeps stock #131314');
+    assert.strictEqual(darkSettings.preWarm.willChange, 'transform', 'Default Dark pre-warms GPU layer on pointerdown');
+    assert.strictEqual(darkSettings.preWarm.paused, true, 'Default Dark pauses dom-scheduler during Settings drawer motion');
+
+    ws.close();
+  } finally {
+    proc.kill();
+    srv.close();
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch (_) {}
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+
+	scriptPath := filepath.Join(t.TempDir(), "audit.cjs")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("failed to write audit script: %v", err)
+	}
+	cmd := exec.Command(nodeBin, scriptPath)
+	cmd.Env = append(os.Environ(), "AGY_REPO_ROOT="+repoRoot, "AGY_BROWSER_BIN="+browserBin)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Live Chromium Android topbar & Settings drawer smoothness audit failed: %v\n%s", err, string(out))
 	}
 }

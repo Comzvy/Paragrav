@@ -349,14 +349,27 @@ function installSwipeDismissHelper(global, doc) {
       });
     }
 
+    var swipeActiveRootFlag = false;
     function setActiveWillChange(active) {
+      var want = Boolean(active);
       try {
-        if (active) {
+        if (want) {
           sheet.setAttribute('data-agy-swipe-active', '1');
           if (scrimEl) scrimEl.setAttribute('data-agy-swipe-active', '1');
         } else {
           sheet.removeAttribute('data-agy-swipe-active');
           if (scrimEl) scrimEl.removeAttribute('data-agy-swipe-active');
+        }
+        if (want !== swipeActiveRootFlag) {
+          swipeActiveRootFlag = want;
+          var rootEl = doc && doc.documentElement;
+          if (rootEl && rootEl.classList) {
+            var prevCount = Number(rootEl.__agySwipeActiveCount) || 0;
+            var nextCount = Math.max(0, prevCount + (want ? 1 : -1));
+            rootEl.__agySwipeActiveCount = nextCount;
+            if (nextCount > 0) rootEl.classList.add('agy-swipe-active');
+            else rootEl.classList.remove('agy-swipe-active');
+          }
         }
       } catch (_) {}
     }

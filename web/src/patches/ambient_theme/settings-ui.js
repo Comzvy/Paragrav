@@ -62,7 +62,7 @@ function ambientUpdateCardUi(cardRoot, state) {
     preview.style.borderColor = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.14)';
     if (previewGlow) {
       previewGlow.style.backgroundImage = glowBg;
-      previewGlow.setAttribute('data-breathing', s.breathe ? 'true' : 'false');
+      previewGlow.setAttribute('data-breathing', (s.enabled && s.breathe) ? 'true' : 'false');
     } else {
       preview.style.backgroundImage = glowBg + ', ' + baseGrad;
     }

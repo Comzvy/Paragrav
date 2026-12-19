@@ -127,6 +127,14 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 			t.Fatalf("desktop-ergonomics.css must NOT contain per-panel colored glow/fill token %q", badDesktop)
 		}
 	}
+	// Every Windows Desktop light-mode override (`html:not(.dark)...`) MUST exclude Ambient Glass
+	// (`:not([data-agy-ambient="true"])`) so Ambient Light mode overlays never get forced solid #FFFFFF!
+	if strings.Contains(desktopCss, `html:not(.dark)[data-agy-desktop-platform="windows"]`) {
+		t.Fatalf("desktop-ergonomics.css contains unguarded html:not(.dark)[data-agy-desktop-platform=\"windows\"] rule that clobbers Ambient Light mode")
+	}
+	if !strings.Contains(desktopCss, `--agy-amb-active-accent-rgb`) {
+		t.Fatalf("desktop-ergonomics.css sash hover must use mode-aware --agy-amb-active-accent-rgb")
+	}
 
 	// 2. var(--agy-amb-rgb must appear ONLY inside the two --agy-amb-canvas-bg: declarations
 	//    (Night & Light root light source), NEVER on cards, menus, popovers, pills, sidebars, or modals.
@@ -202,12 +210,25 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	for _, breatheGuard := range []string{
 		`html[data-agy-ambient="true"][data-agy-ambient-breathe="true"] #agy-ambient-glass-bg::before`,
 		`html[data-agy-ambient="true"][data-agy-ambient-paused="true"] #agy-ambient-glass-bg::before`,
+		`html[data-agy-ambient="true"].agy-swipe-active #agy-ambient-glass-bg::before`,
 		`animation-play-state: paused !important;`,
 		`@media (prefers-reduced-motion: reduce)`,
 	} {
 		if !strings.Contains(cssSection, breatheGuard) {
 			t.Fatalf("missing Ambient Breathing lifecycle/accessibility guard %q in styles.js", breatheGuard)
 		}
+	}
+	// Fast-glass shadow blocks must target body[data-agy-custom-theme="true"] and have zero duplicate Light blocks.
+	for _, fastGuard := range []string{
+		`html[data-agy-ambient="true"][data-agy-ambient-fast="true"]:not([data-agy-ambient-mode="light"]) body[data-agy-custom-theme="true"]`,
+		`html[data-agy-ambient="true"][data-agy-ambient-fast="true"][data-agy-ambient-mode="light"] body[data-agy-custom-theme="true"]`,
+	} {
+		if !strings.Contains(cssSection, fastGuard) {
+			t.Fatalf("missing fast-glass body-scoped shadow selector %q in styles.js", fastGuard)
+		}
+	}
+	if strings.Contains(cssSection, `html[data-agy-ambient="true"][data-agy-ambient-mode="light"][data-agy-ambient-fast="true"]`) {
+		t.Fatalf("duplicate Light fast-glass shadow block found in styles.js")
 	}
 
 	// 4. Verify in-flow scrolling surfaces stay zero-blur while floating overlays & scrolled sticky
@@ -288,6 +309,16 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"agyAmbGlowBreathe",
 		"agyAmbPushDrawerReveal",
 		"agy-gem-settings-modal-open",
+		`body.agy-gem-settings-modal-open #root > [data-testid="modal-backdrop"]`,
+		`body.agy-gem-settings-modal-open > [data-testid="modal-backdrop"]`,
+		`html[data-agy-ambient="true"].agy-drawer-dragging body[data-agy-custom-theme="true"]`,
+		`html[data-agy-ambient="true"].agy-sheet-dragging body[data-agy-custom-theme="true"]`,
+		`html[data-agy-ambient="true"].agy-swipe-active body[data-agy-custom-theme="true"]`,
+		`html[data-agy-ambient="true"] body[data-agy-custom-theme="true"].agy-gem-drawer-pushing`,
+		`html[data-agy-ambient="true"] [data-agy-swipe-active="1"]`,
+		`html[data-agy-ambient="true"] .aux-drawer-popup[data-swiping]`,
+		`html[data-agy-ambient="true"] body.theme-light pre[class*="language-"]`,
+		`html[data-agy-ambient="true"] body.theme-light :not(pre) > code[class*="language-"]`,
 		"[data-agy-scrolled=\"true\"]",
 		"[data-agy-scrolled-x=\"true\"] [data-testid=\"code-gutter\"].sticky",
 		".sticky.top-0.bg-background:not(.agy-pill)",
@@ -366,6 +397,34 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		if !strings.Contains(cssSection, sel) {
 			t.Errorf("missing required Ambient Glass selector/token %q in styles.js", sel)
 		}
+	}
+
+	// Regression guard (#59): Subagent & Side-Question outer composer docks wrap .surface-composer
+	// and must NEVER be styled with glass card fill/border/shadow (only transparent borderless dock).
+	hasSubagentDockTransparent := false
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		if strings.Contains(headerPart, `[data-testid="subagent-tab-composer"]`) ||
+			strings.Contains(headerPart, `[data-testid="side-question-tab-composer"]`) ||
+			strings.Contains(headerPart, `[data-side-panel-composer]`) {
+			if strings.Contains(bodyPart, "var(--agy-amb-glass-composer)") || strings.Contains(bodyPart, "border: 1px solid") {
+				t.Fatalf("outer composer dock %q must NOT paint a rectangular glass box/border around .surface-composer", strings.TrimSpace(headerPart))
+			}
+			if strings.Contains(headerPart, `[data-testid="subagent-tab-composer"]`) &&
+				strings.Contains(bodyPart, "background-color: transparent !important") &&
+				strings.Contains(bodyPart, "border: none !important") &&
+				strings.Contains(bodyPart, "box-shadow: none !important") {
+				hasSubagentDockTransparent = true
+			}
+		}
+	}
+	if !hasSubagentDockTransparent {
+		t.Fatalf(`expected explicit transparent/borderless/shadowless rule for [data-testid="subagent-tab-composer"] in styles.js`)
 	}
 
 	// Regression guard: scroll-aware sticky headers must stay transparent at rest (zero belang)
@@ -953,11 +1012,13 @@ function run(env) {
     enabled: true, color: '#264AD9', glass: 'balanced', glow: 'rich', mode: 'dark', breathe: false
   });
 
-  // Disable clears all mode/breathe/paused attributes.
+  // Disable clears all mode/breathe/paused attributes and pauses preview glow animation.
   env.win.__agAmbientTheme.setState({ enabled: true, mode: 'light', breathe: true });
+  assert.strictEqual(card.querySelector('.agy-amb-preview-glow').getAttribute('data-breathing'), 'true');
   env.doc.hidden = true;
   env.doc.dispatchEvent({ type: 'visibilitychange' });
   env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(card.querySelector('.agy-amb-preview-glow').getAttribute('data-breathing'), 'false', 'preview glow must not animate while Ambient Glass is disabled');
   assert.strictEqual(root.getAttribute('data-agy-ambient-mode'), null);
   assert.strictEqual(root.getAttribute('data-agy-ambient-breathe'), null);
   assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null);

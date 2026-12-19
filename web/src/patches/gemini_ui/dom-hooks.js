@@ -736,7 +736,7 @@ function clearRightCloseAnimation(doc, host) {
   setSchedulerMotion(false, 'right-drawer');
 }
 
-function armRightCloseAnimation(doc, host, fallbackMs, pauseScheduler) {
+function armRightCloseAnimation(doc, host, fallbackMs, pauseScheduler, onSettled) {
   if (!doc) return;
   if (_gemRightAnimTimer) {
     clearTimeout(_gemRightAnimTimer);
@@ -758,6 +758,9 @@ function armRightCloseAnimation(doc, host, fallbackMs, pauseScheduler) {
     if (finished) return;
     finished = true;
     clearRightCloseAnimation(doc, host);
+    if (typeof onSettled === 'function') {
+      try { onSettled(); } catch (_) {}
+    }
   }
   var mainEl = null;
   try {
@@ -815,6 +818,46 @@ function syncLeftDrawerFast(doc) {
       }
     } catch (_) {}
   }
+  return true;
+}
+
+function syncRightDrawerFast(doc) {
+  if (!doc || !doc.body) return false;
+  if (doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.RIGHT_PUSHING)) {
+    return false;
+  }
+  var rightParts = findRightSidebarParts(doc);
+  var rightOpen = Boolean(rightParts && rightParts.isOpen);
+  var host = rightParts && rightParts.host;
+  var prevOpen = Boolean(
+    (host && host.classList && host.classList.contains(SIDEBAR_CLASSES.RIGHT_OPEN)) ||
+    (doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.RIGHT_OPEN))
+  );
+  if (rightOpen === prevOpen && rightOpen === _gemLastRightOpen) {
+    return false;
+  }
+  if (rightParts) {
+    if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_HOST, true);
+    if (rightParts.main) gemToggleClass(rightParts.main, SIDEBAR_CLASSES.RIGHT_MAIN, true);
+    if (rightParts.backdrop) gemToggleClass(rightParts.backdrop, SIDEBAR_CLASSES.RIGHT_BACKDROP, true);
+    if (rightParts.drawer) {
+      gemToggleClass(rightParts.drawer, SIDEBAR_CLASSES.RIGHT_DRAWER, true);
+      if (!rightOpen && typeof rightParts.drawer.removeAttribute === 'function') {
+        try {
+          rightParts.drawer.removeAttribute('data-agy-drawer-settled');
+          rightParts.drawer.removeAttribute('data-agy-drawer-reveal');
+        } catch (_) {}
+      }
+    }
+  }
+  _gemLastRightOpen = rightOpen;
+  if (host && !gemPrefersReducedMotion()) {
+    armRightCloseAnimation(doc, host, rightOpen ? 320 : 270, true, function () {
+      syncGeminiDomState(doc);
+    });
+  }
+  if (host) gemToggleClass(host, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
+  gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
   return true;
 }
 
@@ -1126,26 +1169,32 @@ function syncGeminiDomState(docArg) {
   // 3b. Right Sidebar Push-Drawer tagging & empty tab-strip collapse
   var rightParts = findRightSidebarParts(doc);
   var rightOpen = Boolean(rightParts && rightParts.isOpen);
+  var isRightPushing = Boolean(doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.RIGHT_PUSHING));
+  var prevRightOpen = Boolean(doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.RIGHT_OPEN));
   if (rightParts) {
     if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_HOST, true);
     if (rightParts.main) gemToggleClass(rightParts.main, SIDEBAR_CLASSES.RIGHT_MAIN, true);
     if (rightParts.backdrop) gemToggleClass(rightParts.backdrop, SIDEBAR_CLASSES.RIGHT_BACKDROP, true);
     if (rightParts.drawer) {
       gemToggleClass(rightParts.drawer, SIDEBAR_CLASSES.RIGHT_DRAWER, true);
-      if (!rightOpen && typeof rightParts.drawer.removeAttribute === 'function') {
+      if (!isRightPushing && !rightOpen && typeof rightParts.drawer.removeAttribute === 'function') {
         try {
           rightParts.drawer.removeAttribute('data-agy-drawer-settled');
           rightParts.drawer.removeAttribute('data-agy-drawer-reveal');
         } catch (_) {}
       }
     }
-    if (_gemLastRightOpen !== rightOpen && !gemPrefersReducedMotion()) {
-      armRightCloseAnimation(doc, rightParts.host, rightOpen ? 320 : 270, false);
+    if (!isRightPushing) {
+      if (_gemLastRightOpen !== rightOpen && prevRightOpen !== rightOpen && !gemPrefersReducedMotion()) {
+        armRightCloseAnimation(doc, rightParts.host, rightOpen ? 320 : 270, false);
+      }
+      if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
     }
-    if (rightParts.host) gemToggleClass(rightParts.host, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
   }
-  gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
-  _gemLastRightOpen = rightOpen;
+  if (!isRightPushing) {
+    gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_OPEN, rightOpen);
+    _gemLastRightOpen = rightOpen;
+  }
   syncRightTabStripState(doc);
 
   // 4. Floating Model Picker / Permissions Popover card tagging (.agy-gem-popover-card)
@@ -1391,7 +1440,7 @@ function installGeminiDomHooks(docArg) {
       }
       if (gemSafeClosest(
         t,
-        '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
+        '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], [data-testid="side-panel-popover-backdrop"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
       )) {
         var rPartsDown = findRightSidebarParts(doc);
         if (rPartsDown && rPartsDown.host) {
@@ -1497,12 +1546,16 @@ function installGeminiDomHooks(docArg) {
       // Right Sidebar toggle & backdrop instant sync (with opaque-bg close animation window)
       var auxToggleOrBackdrop = gemSafeClosest(
         t,
-        '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
+        '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], [data-testid="side-panel-popover-backdrop"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
       );
       if (auxToggleOrBackdrop) {
-        var rPartsClick = findRightSidebarParts(doc);
-        if (rPartsClick && rPartsClick.host) {
-          armRightCloseAnimation(doc, rPartsClick.host, rPartsClick.isOpen ? 270 : 320, true);
+        if (!(doc.body && doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.RIGHT_PUSHING))) {
+          var rPartsClick = findRightSidebarParts(doc);
+          if (rPartsClick && rPartsClick.host && !gemPrefersReducedMotion()) {
+            armRightCloseAnimation(doc, rPartsClick.host, rPartsClick.isOpen ? 270 : 320, true, function () {
+              syncGeminiDomState(doc);
+            });
+          }
         }
         return;
       }
@@ -1568,23 +1621,24 @@ function installGeminiDomHooks(docArg) {
       var clickedAuxToggle = Boolean(
         gemSafeClosest(
           t,
-          '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
+          '[data-testid="toggle-aux-sidebar"], [data-testid="mobile-toggle-aux-sidebar"], [data-testid="side-panel-popover-backdrop"], .' + SIDEBAR_CLASSES.RIGHT_BACKDROP
         )
       );
       if (clickedAuxToggle) {
-        var rPartsBubble = findRightSidebarParts(doc);
-        if (rPartsBubble && rPartsBubble.host) {
-          var nextRightOpen = Boolean(rPartsBubble.isOpen);
-          if (nextRightOpen !== _gemLastRightOpen) {
-            _gemLastRightOpen = nextRightOpen;
-            armRightCloseAnimation(doc, rPartsBubble.host, nextRightOpen ? 320 : 270, true);
-            gemToggleClass(rPartsBubble.host, SIDEBAR_CLASSES.RIGHT_OPEN, nextRightOpen);
-            gemToggleClass(doc.body, SIDEBAR_CLASSES.RIGHT_OPEN, nextRightOpen);
-            return;
+        if (!syncRightDrawerFast(doc)) {
+          if (typeof Promise === 'function') {
+            Promise.resolve().then(function () {
+              if (!syncRightDrawerFast(doc) && typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(function () {
+                  if (!syncRightDrawerFast(doc)) {
+                    syncGeminiDomState(doc);
+                  }
+                });
+              }
+            });
+          } else {
+            scheduleQuickDomSync(doc);
           }
-        }
-        if (typeof Promise === 'function') {
-          Promise.resolve().then(function () { syncGeminiDomState(doc); });
         }
         return;
       }

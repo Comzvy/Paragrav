@@ -190,6 +190,14 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		".agy-ga-banner",
 		".agy-remote-modal",
 		".agy-remote-status-overlay",
+		".agy-swipe-card-shield",
+		"[data-testid=\"sidebar-split\"] [role=\"navigation\"]",
+		"[data-testid=\"conversation-view\"] div.absolute.bottom-0.pointer-events-none",
+		"[data-testid=\"subagent-tab-conversation\"] div.absolute.bottom-0.pointer-events-none",
+		"[data-testid=\"side-question-tab-conversation\"] div.absolute.bottom-0.pointer-events-none",
+		"div[style*=\"linear-gradient\"][style*=\"var(--background)\"]",
+		".agy-remote-byok-modes",
+		".agy-remote-ws-tab-active",
 		"customization-card",
 		"data-testid=\"fastpick\"",
 		".agy-picker-sheet",
@@ -629,6 +637,17 @@ function pageHtml(mode) {
     (isDesktop ? '<link rel="stylesheet" href="/__desktop/desktop-ergonomics.css"/>' : '') +
     '</head><body data-agy-theme="gemini" class="dark theme-dark"><div id="root">' +
     '<div class="agy-shell">' +
+      '<div data-testid="sidebar-split">' +
+        '<div class="contents" style="--color-sidebar: var(--shell-canvas); --sidebar: var(--shell-canvas);">' +
+          '<div id="desktop-sidebar-nav" role="navigation" class="h-full flex flex-col pb-2 bg-sidebar">' +
+            '<div id="sidebar-top-nav" data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>' +
+            '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true">' +
+              '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
+            '</div>' +
+            '<div id="sidebar-footer-wrap" class="bg-sidebar"><button data-testid="settings-button">Settings</button></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
       '<div data-testid="sidebar-popover-backdrop" style="pointer-events:none;opacity:0"></div>' +
       '<div role="dialog" aria-hidden="true" class="surface-opaque"><button data-testid="settings-button"></button></div>' +
       '<div class="agy-sheet">' +
@@ -637,13 +656,20 @@ function pageHtml(mode) {
           '<div id="aux-cluster-inner" class="relative flex items-center gap-1 bg-background"><button data-testid="toggle-aux-sidebar"></button></div>' +
           '<div data-testid="window-controls-reserve" class="bg-background"></div>' +
         '</div>' +
-        '<div class="agy-teammate-bubble" style="--session-speaker-accent:#60A5FA">' +
-          '<span class="agy-session-speaker-avatar">SM</span>' +
-          '<span class="agy-session-speaker-name">@surface-mapper</span>' +
+        '<div data-testid="conversation-view">' +
+          '<div class="agy-teammate-bubble" style="--session-speaker-accent:#60A5FA">' +
+            '<span class="agy-session-speaker-avatar">SM</span>' +
+            '<span class="agy-session-speaker-name">@surface-mapper</span>' +
+          '</div>' +
+          '<div id="composer-bottom-fade" class="absolute bottom-0 z-10 pointer-events-none left-4" style="height:48px;background:linear-gradient(to top, var(--background), transparent)"></div>' +
+          '<div id="tw-from-bg-fade" class="bg-gradient-to-t from-background to-transparent"></div>' +
+          '<div id="hover-actions-bar" style="background:linear-gradient(to right, transparent 0%, var(--background) 30%)"><button>Copy</button></div>' +
+          '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
         '</div>' +
-        '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
+        '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background"></div>' +
       '</div>' +
     '</div>' +
+    (isDesktop ? '<div id="agy-desktop-statusbar">Status</div>' : '') +
     '<div class="settings-modal-container agy-gem-settings-shell">' +
       '<div data-testid="settings-menu-drawer" class="agy-gem-settings-drawer"></div>' +
       '<div class="agy-gem-settings-pane">' +
@@ -652,6 +678,22 @@ function pageHtml(mode) {
         '<div data-testid="settings-main-scroller"><div class="agy-upd-card"><span class="agy-upd-pill">Up to date</span></div></div>' +
       '</div>' +
     '</div>' +
+    '<div class="agy-cat-backdrop" id="cat-bd"><div class="agy-cat-modal" id="cat-modal">' +
+      '<div class="agy-sheet-handle" id="cat-handle"><div class="agy-sheet-handle-pill"></div></div>' +
+      '<div class="agy-cat-shell"><div class="agy-cat-header">Catalogue</div><div class="agy-cat-body"><div class="agy-cat-card">Item</div></div><div class="agy-cat-footer">Footer</div></div>' +
+    '</div></div>' +
+    '<div class="agy-remote-backdrop" id="rem-bd"><div class="agy-remote-modal" id="rem-modal">' +
+      '<div class="agy-sheet-handle"><div class="agy-sheet-handle-pill"></div></div>' +
+      '<div class="agy-remote-header">Remote</div><div class="agy-remote-body"><div class="agy-remote-byok-card">BYOK</div><div class="agy-remote-card">Host</div></div>' +
+    '</div></div>' +
+    '<div class="agy-ai-backdrop" id="ai-bd"><div class="agy-ai-modal" id="ai-modal">' +
+      '<div class="agy-sheet-handle"><div class="agy-sheet-handle-pill"></div></div>' +
+      '<div class="agy-ai-shell"><div class="agy-ai-header">AI</div><div class="agy-ai-body"><div class="agy-ai-section">Config</div></div><div class="agy-ai-footer">Save</div></div>' +
+    '</div></div>' +
+    '<div class="agy-ga-backdrop" id="ga-bd"><div class="agy-ga-modal" id="ga-modal">' +
+      '<div class="agy-sheet-handle"><div class="agy-sheet-handle-pill"></div></div>' +
+      '<div class="agy-ga-header">Google</div><div class="agy-ga-body"><div class="agy-ga-card">Account</div></div><div class="agy-ga-footer">Done</div>' +
+    '</div></div>' +
     '<div id="picker-overlay" class="agy-overlay surface-glass" data-popover-popup=""><div data-testid="model-selector-panel"><div role="separator" id="picker-sep"></div></div></div>' +
     '<div id="orch-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-row"></div></div>' +
     '<div id="effort-overlay" class="agy-overlay"><div data-testid="orchestrator-picker-effort"></div></div>' +
@@ -659,17 +701,39 @@ function pageHtml(mode) {
     '<div id="leaf-popover" data-popover-popup="">Leaf Popover</div>' +
     '</div>' +
     '<script src="/generated/patches/gemini_ui.js"></script>' +
+    '<script src="/generated/patches/web_optimizations.js"></script>' +
     '<script src="/generated/patches/app_updates.js"></script>' +
     '<script src="/generated/patches/ambient_theme.js"></script>' +
+    '<script src="/__lazy_modal_styles.js"></script>' +
+    '<script>' +
+    'if (typeof window.__agAttachSwipeDismiss === "function") {' +
+      'window.__agAttachSwipeDismiss(document.getElementById("cat-bd"), document.getElementById("cat-modal"), function(){}, {});' +
+      'window.__agAttachSwipeDismiss(document.getElementById("rem-bd"), document.getElementById("rem-modal"), function(){}, {});' +
+      'window.__agAttachSwipeDismiss(document.getElementById("ai-bd"), document.getElementById("ai-modal"), function(){}, {});' +
+      'window.__agAttachSwipeDismiss(document.getElementById("ga-bd"), document.getElementById("ga-modal"), function(){}, {});' +
+    '}' +
+    '</script>' +
     '</body></html>';
 }
 
 (async () => {
+  const lazyModalStylesJs = [
+    path.join(ROOT, 'web/src/patches/catalogue/styles.js'),
+    path.join(ROOT, 'web/src/patches/remote_desktop/styles.js'),
+    path.join(ROOT, 'web/src/patches/ai_models_menu/styles.js'),
+    path.join(ROOT, 'web/src/patches/google_accounts/styles.js')
+  ].map((f) => fs.readFileSync(f, 'utf8')).join('\n') +
+    '\nensureCatalogueStyles();ensureRemoteStyles();ensureStyles();ensureGaStyles();\n';
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/test') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(pageHtml(u.searchParams.get('mode') || 'android'));
+      return;
+    }
+    if (u.pathname === '/__lazy_modal_styles.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(lazyModalStylesJs);
       return;
     }
     if (u.pathname === '/__desktop/desktop-ergonomics.css') {
@@ -692,12 +756,14 @@ function pageHtml(mode) {
 
   const proc = spawn(BROWSER, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--disable-background-networking', '--disable-sync', '--mute-audio',
     '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profileDir, 'about:blank'
   ], { stdio: 'ignore' });
 
   try {
     let pageInfo = null;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 200; i++) {
+      if (proc.exitCode !== null) break;
       try {
         const list = await fetch('http://127.0.0.1:' + debugPort + '/json/list').then(r => r.json());
         pageInfo = list.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
@@ -749,34 +815,105 @@ function pageHtml(mode) {
     await navigateAndWaitReady('http://127.0.0.1:' + httpPort + '/test?mode=android');
 
     const android = await evalJs('(() => {' +
-        'const cs = (s) => getComputedStyle(document.querySelector(s));' +
+        'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
         'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+        'let blurredCount = 0;' +
+        'for (const el of document.querySelectorAll("*")) {' +
+          'const c = getComputedStyle(el);' +
+          'if ((c.backdropFilter && c.backdropFilter !== "none") || (c.webkitBackdropFilter && c.webkitBackdropFilter !== "none")) blurredCount++;' +
+        '}' +
         'return {' +
           'fast: document.documentElement.getAttribute("data-agy-ambient-fast"),' +
+          'blurredCount,' +
           'titleBarBg: cs("[data-testid=\\"pane-title-bar\\"]").backgroundColor,' +
           'auxClusterBg: cs("#aux-cluster-inner").backgroundColor,' +
           'winReserveBg: cs("[data-testid=\\"window-controls-reserve\\"]").backgroundColor,' +
           'leftDrawerVis: cs("[data-testid=\\"sidebar-popover-backdrop\\"] + div[role=\\"dialog\\"]").visibility,' +
+          'leftDrawerAfterOp: cs("[data-testid=\\"sidebar-popover-backdrop\\"] + div[role=\\"dialog\\"]", "::after").opacity,' +
           'settingsDrawerVis: cs("[data-testid=\\"settings-menu-drawer\\"]").visibility,' +
           'settingsDrawerOp: cs("[data-testid=\\"settings-menu-drawer\\"]").opacity,' +
           'speakerAvatarShadow: cs(".agy-session-speaker-avatar").boxShadow,' +
           'updPillBg: cs(".agy-upd-pill").backgroundColor,' +
           'composerBlur: bf(".surface-composer"),' +
-          'leafPopoverBlur: bf("#leaf-popover")' +
+          'leafPopoverBlur: bf("#leaf-popover"),' +
+          'composerFadeImg: cs("#composer-bottom-fade").backgroundImage,' +
+          'composerFadeOp: cs("#composer-bottom-fade").opacity,' +
+          'twFadeImg: cs("#tw-from-bg-fade").backgroundImage,' +
+          'hoverBarImg: cs("#hover-actions-bar").backgroundImage,' +
+          'hoverBarOp: cs("#hover-actions-bar").opacity,' +
+          'pluginsPageBg: cs("#plugins-page-wrap").backgroundColor,' +
+          'catModalBg: cs("#cat-modal").backgroundColor,' +
+          'catModalImg: cs("#cat-modal").backgroundImage,' +
+          'catShieldDisp: cs("#cat-modal > .agy-swipe-card-shield").display,' +
+          'catHandleBg: cs("#cat-handle").backgroundColor,' +
+          'catShellBg: cs("#cat-modal .agy-cat-shell").backgroundColor,' +
+          'catHeaderBg: cs("#cat-modal .agy-cat-header").backgroundColor,' +
+          'catBodyBg: cs("#cat-modal .agy-cat-body").backgroundColor,' +
+          'catFooterBg: cs("#cat-modal .agy-cat-footer").backgroundColor,' +
+          'catCardBg: cs("#cat-modal .agy-cat-card").backgroundColor,' +
+          'remModalBg: cs("#rem-modal").backgroundColor,' +
+          'remModalImg: cs("#rem-modal").backgroundImage,' +
+          'remHeaderBg: cs("#rem-modal .agy-remote-header").backgroundColor,' +
+          'remBodyBg: cs("#rem-modal .agy-remote-body").backgroundColor,' +
+          'remByokBg: cs("#rem-modal .agy-remote-byok-card").backgroundColor,' +
+          'aiModalBg: cs("#ai-modal").backgroundColor,' +
+          'aiModalImg: cs("#ai-modal").backgroundImage,' +
+          'aiHeaderBg: cs("#ai-modal .agy-ai-header").backgroundColor,' +
+          'aiBodyBg: cs("#ai-modal .agy-ai-body").backgroundColor,' +
+          'aiFooterBg: cs("#ai-modal .agy-ai-footer").backgroundColor,' +
+          'aiSectionBg: cs("#ai-modal .agy-ai-section").backgroundColor,' +
+          'gaModalBg: cs("#ga-modal").backgroundColor,' +
+          'gaModalImg: cs("#ga-modal").backgroundImage,' +
+          'gaHeaderBg: cs("#ga-modal .agy-ga-header").backgroundColor,' +
+          'gaBodyBg: cs("#ga-modal .agy-ga-body").backgroundColor,' +
+          'gaCardBg: cs("#ga-modal .agy-ga-card").backgroundColor' +
         '};' +
       '})()');
 
     assert.strictEqual(android.fast, 'true', 'Android activates fast-glass');
+    assert.strictEqual(android.blurredCount, 0, 'Android fast-glass MUST have strictly blurredCount === 0 across entire DOM');
     assert.strictEqual(android.titleBarBg, 'rgba(4, 7, 18, 0.42)', 'pane-title-bar gets translucent glass header tint');
     assert.strictEqual(android.auxClusterBg, 'rgba(0, 0, 0, 0)', 'top-right aux cluster wrapper is transparent (not opaque #03050C)');
     assert.strictEqual(android.winReserveBg, 'rgba(0, 0, 0, 0)', 'window-controls-reserve is transparent');
     assert.strictEqual(android.leftDrawerVis, 'hidden', 'closed portrait left drawer hidden');
+    assert.strictEqual(android.leftDrawerAfterOp, '0', 'portrait drawer ::after black fade neutralized');
     assert.strictEqual(android.settingsDrawerVis, 'hidden', 'closed portrait settings drawer hidden');
     assert.strictEqual(android.settingsDrawerOp, '0', 'closed portrait settings drawer opacity 0');
     assert.ok(android.speakerAvatarShadow && android.speakerAvatarShadow !== 'none', 'Swarm speaker avatar styled');
     assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'Obtainium updates pill tinted');
     assert.strictEqual(android.composerBlur, 'none', 'zero composer blur on Android');
     assert.strictEqual(android.leafPopoverBlur, 'none', 'zero popover blur on Android fast-glass');
+    assert.strictEqual(android.composerFadeImg, 'none', 'upstream 48px black composer bottom fade neutralized');
+    assert.strictEqual(android.composerFadeOp, '0', 'upstream composer bottom fade opacity 0');
+    assert.strictEqual(android.twFadeImg, 'none', 'Tailwind from-background fade neutralized');
+    assert.strictEqual(android.hoverBarImg, 'none', 'hover action bar inline var(--background) gradient neutralized');
+    assert.strictEqual(android.hoverBarOp, '1', 'hover action bar remains visible for interactive buttons');
+    assert.strictEqual(android.pluginsPageBg, 'rgba(0, 0, 0, 0)', 'Plugins/Customizations bg-background shell transparent');
+    // Request 2: All 4 modals match Settings Ambient Glass 1:1 even after lazy <style> + swipe-card-shield injection!
+    for (const [label, bg, img] of [
+      ['Catalogue modal', android.catModalBg, android.catModalImg],
+      ['Remote Desktop modal', android.remModalBg, android.remModalImg],
+      ['AI Models modal', android.aiModalBg, android.aiModalImg],
+      ['Google Accounts modal', android.gaModalBg, android.gaModalImg]
+    ]) {
+      assert.strictEqual(bg, 'rgb(3, 5, 12)', label + ' outer canvas must be opaque #03050C (zero handle bleed)');
+      assert.ok(img && img.includes('radial-gradient('), label + ' must carry --agy-amb-canvas-bg radial ambient glow');
+    }
+    assert.strictEqual(android.catShieldDisp, 'none', 'swipe-card-shield hidden under Ambient Glass (no #1e1f20 gray box)');
+    assert.strictEqual(android.catHandleBg, 'rgba(0, 0, 0, 0)', 'sheet drag handle transparent over modal glow');
+    for (const [label, val] of [
+      ['cat-shell', android.catShellBg], ['cat-header', android.catHeaderBg], ['cat-body', android.catBodyBg], ['cat-footer', android.catFooterBg],
+      ['rem-header', android.remHeaderBg], ['rem-body', android.remBodyBg],
+      ['ai-header', android.aiHeaderBg], ['ai-body', android.aiBodyBg], ['ai-footer', android.aiFooterBg],
+      ['ga-header', android.gaHeaderBg], ['ga-body', android.gaBodyBg]
+    ]) {
+      assert.strictEqual(val, 'rgba(0, 0, 0, 0)', label + ' must be transparent (zero opaque #1e1f20 gray)');
+    }
+    for (const [label, val] of [
+      ['cat-card', android.catCardBg], ['rem-byok-card', android.remByokBg], ['ai-section', android.aiSectionBg], ['ga-card', android.gaCardBg]
+    ]) {
+      assert.strictEqual(val, 'rgba(255, 255, 255, 0.055)', label + ' matches Settings Ambient Glass glassy card');
+    }
 
     // 2. Windows Desktop 1440x900 computed-style verification (with desktop-ergonomics.css loaded!)
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -805,6 +942,18 @@ function pageHtml(mode) {
           'leafPopoverBlur: bf("#leaf-popover"),' +
           'settingsSidebarBg: cs("[data-testid=\\"settings-sidebar\\"]").backgroundColor,' +
           'settingsStickyBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
+          'desktopNavBg: cs("#desktop-sidebar-nav").backgroundColor,' +
+          'desktopNavBorderR: cs("#desktop-sidebar-nav").borderRightWidth,' +
+          'desktopMidListBg: cs("#sidebar-mid-list").backgroundColor,' +
+          'desktopMidListImg: cs("#sidebar-mid-list").backgroundImage,' +
+          'desktopMidListBorderR: cs("#sidebar-mid-list").borderRightStyle,' +
+          'desktopSecHdrBg: cs("#sidebar-sec-hdr").backgroundColor,' +
+          'desktopFooterBg: cs("#sidebar-footer-wrap").backgroundColor,' +
+          'statusBarBg: cs("#agy-desktop-statusbar").backgroundColor,' +
+          'statusBarImg: cs("#agy-desktop-statusbar").backgroundImage,' +
+          'composerFadeImg: cs("#composer-bottom-fade").backgroundImage,' +
+          'catModalBg: cs("#cat-modal").backgroundColor,' +
+          'catModalImg: cs("#cat-modal").backgroundImage,' +
           'composerBg: cs(".surface-composer").backgroundColor,' +
           'restingBorder,' +
           'focusedBorder' +
@@ -828,6 +977,18 @@ function pageHtml(mode) {
     assert.ok(desktop.leafPopoverBlur.includes('blur(12px)'), 'Desktop standalone [data-popover-popup] gets 12px blur: ' + desktop.leafPopoverBlur);
     assert.strictEqual(desktop.settingsSidebarBg, 'rgba(5, 8, 18, 0.46)', 'Desktop settings-sidebar is translucent glass, not opaque #080A11');
     assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is transparent');
+    assert.ok(desktop.desktopNavBg.startsWith('rgba(7, 10, 22,'), 'Desktop sidebar [role=navigation] renders unified full-height glass rail: ' + desktop.desktopNavBg);
+    assert.strictEqual(desktop.desktopNavBorderR, '1px', 'Desktop sidebar [role=navigation] owns continuous full-height 1px right border');
+    assert.strictEqual(desktop.desktopMidListBg, 'rgba(0, 0, 0, 0)', 'Inner conversation-list-sidebar is transparent (zero 4-band belang)');
+    assert.strictEqual(desktop.desktopMidListImg, 'none', 'Inner conversation-list-sidebar has no separate gradient seam');
+    assert.strictEqual(desktop.desktopMidListBorderR, 'none', 'Inner conversation-list-sidebar has no broken mid-height right border');
+    assert.strictEqual(desktop.desktopSecHdrBg, 'rgba(0, 0, 0, 0)', 'Sidebar section-header is transparent');
+    assert.strictEqual(desktop.desktopFooterBg, 'rgba(0, 0, 0, 0)', 'Sidebar bottom Settings wrapper is transparent');
+    assert.strictEqual(desktop.statusBarBg, 'rgba(4, 7, 18, 0.42)', 'Desktop statusbar matches pane-title-bar translucent glass tint');
+    assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched bright blue gradient strip');
+    assert.strictEqual(desktop.composerFadeImg, 'none', 'Desktop composer bottom black stripe neutralized');
+    assert.strictEqual(desktop.catModalBg, 'rgb(3, 5, 12)', 'Desktop Catalogue modal matches Settings obsidian base');
+    assert.ok(desktop.catModalImg && desktop.catModalImg.includes('radial-gradient('), 'Desktop Catalogue modal carries radial ambient glow');
     assert.ok(desktop.composerBg.startsWith('rgba('), 'Desktop composer is translucent glass');
     assert.notStrictEqual(desktop.focusedBorder, desktop.restingBorder, 'Desktop composer focus-within updates border');
     assert.notStrictEqual(desktop.focusedBorder, 'rgba(138, 180, 248, 0.4)', 'Desktop composer focus-within uses Ambient accent border, not Default Dark');

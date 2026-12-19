@@ -331,6 +331,7 @@ function findSettingsLayoutParts(doc) {
       for (var i = 0; i < cur.children.length; i++) {
         var ch = cur.children[i];
         if (!ch || ch.nodeType !== 1) continue;
+        if (ch.classList && ch.classList.contains(SIDEBAR_CLASSES.SETTINGS_GHOST)) continue;
         var tag = (ch.tagName || '').toUpperCase();
         if (tag === 'BUTTON' ||
             (ch.classList && ch.classList.contains('h-12')) ||
@@ -479,6 +480,9 @@ function prepareSettingsDrawerGhost(drawerEl) {
     clone.setAttribute(attrs.MARKER, '1');
     clone.setAttribute('aria-hidden', 'true');
     clone.removeAttribute('id');
+    clone.removeAttribute('data-testid');
+    clone.removeAttribute('data-agy-drawer-reveal');
+    clone.removeAttribute('data-agy-drawer-settled');
     clone.className = SIDEBAR_CLASSES.SETTINGS_GHOST;
     clone.style.transition = '';
     clone.style.transform = '';
@@ -939,12 +943,21 @@ function syncSettingsLayoutState(docArg, opts) {
   var standaloneDrawer = null;
   if (!settingsParts || !settingsParts.drawer) {
     try {
-      standaloneDrawer = doc.querySelector('[data-testid="settings-menu-drawer"]');
+      standaloneDrawer = doc.querySelector('[data-testid="settings-menu-drawer"]:not(.' + SIDEBAR_CLASSES.SETTINGS_GHOST + ')');
+      if (standaloneDrawer === _gemSettingsGhostEl) {
+        standaloneDrawer = null;
+      }
       if (!standaloneDrawer) {
-        var sb = doc.querySelector('[data-testid="settings-sidebar"]');
-        if (sb && sb.parentElement && sb.parentElement.classList &&
-            sb.parentElement.classList.contains('surface-opaque')) {
-          standaloneDrawer = sb.parentElement;
+        var sidebars = doc.querySelectorAll('[data-testid="settings-sidebar"]');
+        for (var si = 0; si < sidebars.length; si++) {
+          var sb = sidebars[si];
+          if (!sb || gemSafeClosest(sb, '.' + SIDEBAR_CLASSES.SETTINGS_GHOST)) continue;
+          if (sb.parentElement && sb.parentElement.classList &&
+              sb.parentElement.classList.contains('surface-opaque') &&
+              !sb.parentElement.classList.contains(SIDEBAR_CLASSES.SETTINGS_GHOST)) {
+            standaloneDrawer = sb.parentElement;
+            break;
+          }
         }
       }
     } catch (_) {}
@@ -964,8 +977,9 @@ function syncSettingsLayoutState(docArg, opts) {
       applySettingsDrawerRevealState(doc, settingsParts.shell, settingsParts.drawer);
     }
 
-    if (drawerStateChanged && !(opts && opts.fastTransition) && !gemPrefersReducedMotion() &&
-        !(settingsParts.shell.classList && settingsParts.shell.classList.contains(SIDEBAR_CLASSES.SETTINGS_DRAWER_PUSHING))) {
+    if (drawerStateChanged && !gemPrefersReducedMotion() &&
+        !(settingsParts.shell.classList && settingsParts.shell.classList.contains(SIDEBAR_CLASSES.SETTINGS_DRAWER_PUSHING)) &&
+        !(doc.body.classList && doc.body.classList.contains(SIDEBAR_CLASSES.SETTINGS_DRAWER_PUSHING))) {
       armSettingsDrawerAnimating(doc, settingsParts.shell, settingsParts.pane, settingsDrawerOpen ? 320 : 270, true);
     }
 
@@ -1466,7 +1480,9 @@ function installGeminiDomHooks(docArg) {
               if (closedSynced) return;
               if (!closingDrawerRef.isConnected) {
                 closedSynced = true;
-                syncSettingsLayoutState(doc, { fastTransition: true });
+                if (_gemLastSettingsDrawerOpen || _gemPendingSettingsGhost) {
+                  syncSettingsLayoutState(doc, { fastTransition: true });
+                }
               }
             };
             if (typeof Promise === 'function') {
@@ -1678,7 +1694,9 @@ function installGeminiDomHooks(docArg) {
           if (finalized) return;
           if (!drawerRef.isConnected) {
             finalized = true;
-            syncSettingsLayoutState(targetDoc, { fastTransition: true });
+            if (_gemLastSettingsDrawerOpen || _gemPendingSettingsGhost) {
+              syncSettingsLayoutState(targetDoc, { fastTransition: true });
+            }
           }
         };
         if (typeof Promise === 'function') {

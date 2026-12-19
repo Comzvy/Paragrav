@@ -402,6 +402,7 @@ function installTouchGestures(global, doc) {
         for (var i = 0; i < cur.children.length; i++) {
           var ch = cur.children[i];
           if (!ch || ch.nodeType !== 1) continue;
+          if (ch.classList && ch.classList.contains('agy-gem-settings-ghost')) continue;
           if ((ch.tagName || '').toUpperCase() === 'BUTTON' ||
               (ch.classList && ch.classList.contains('h-12')) ||
               (ch.classList && ch.classList.contains('surface-opaque') && ch.querySelector && ch.querySelector('[data-testid="settings-sidebar"]'))) {
@@ -581,8 +582,9 @@ function installTouchGestures(global, doc) {
       settingsBackdrop = doc.querySelector('[data-testid="settings-menu-backdrop"]');
     } catch (_) {}
     if (settingsBackdrop) {
-      var settingsDrawer = doc.querySelector('[data-testid="settings-menu-drawer"]') || settingsBackdrop.nextElementSibling;
-      if (settingsDrawer && settingsDrawer !== settingsBackdrop) {
+      var settingsDrawer = doc.querySelector('[data-testid="settings-menu-drawer"]:not(.agy-gem-settings-ghost)') || settingsBackdrop.nextElementSibling;
+      if (settingsDrawer && settingsDrawer !== settingsBackdrop &&
+          !(settingsDrawer.classList && settingsDrawer.classList.contains('agy-gem-settings-ghost'))) {
         return {
           kind: 'settings',
           side: 'left',

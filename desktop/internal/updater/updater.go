@@ -298,6 +298,7 @@ type Service struct {
 	startupDelay     time.Duration
 	checkInterval    time.Duration
 	httpClient       *http.Client
+	downloadClient   *http.Client
 	host             contracts.Win32Host
 	onUpdateFound    func(rel ReleaseInfo)
 	logger           func(format string, args ...any)
@@ -385,8 +386,10 @@ func NewService(opts Options) *Service {
 
 	allowTest := opts.AllowTestHosts
 	client := opts.HTTPClient
+	dlClient := opts.HTTPClient
 	if client == nil {
 		client = newGuardedHTTPClient(allowTest, 45*time.Second)
+		dlClient = newGuardedHTTPClient(allowTest, 15*time.Minute)
 	}
 
 	s := &Service{
@@ -406,6 +409,7 @@ func NewService(opts Options) *Service {
 		startupDelay:         startupDelay,
 		checkInterval:        checkInterval,
 		httpClient:           client,
+		downloadClient:       dlClient,
 		host:                 opts.Host,
 		onUpdateFound:        opts.OnUpdateAvailable,
 		logger:               opts.Logger,
@@ -925,7 +929,10 @@ func (s *Service) Download(ctx context.Context) StatusSnapshot {
 	if baseDir == "" {
 		baseDir = filepath.Join(os.TempDir(), "paragrav-updates")
 	}
-	verDir := filepath.Join(baseDir, "v"+rel.Version)
+	verDir, verErr := resolveSafeVersionDir(baseDir, rel.Version)
+	if verErr != nil {
+		return s.setErrorState(fmt.Sprintf("Blocked unsafe release version path: %v", verErr))
+	}
 	if err := os.MkdirAll(verDir, 0o755); err != nil {
 		return s.setErrorState(fmt.Sprintf("Create update directory: %v", err))
 	}
@@ -949,7 +956,7 @@ func (s *Service) Download(ctx context.Context) StatusSnapshot {
 	s.message = fmt.Sprintf("Downloading %s...", cleanAsset)
 	s.mu.Unlock()
 
-	dlClient := s.httpClient
+	dlClient := s.downloadClient
 	if dlClient == nil {
 		dlClient = newGuardedHTTPClient(s.allowTestHosts, 15*time.Minute)
 	}
@@ -1111,7 +1118,7 @@ func (s *Service) ApplyJSON(ctx context.Context) string {
 // ManualInstallRequired if the current install directory is read-only or ephemeral.
 func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 	s.mu.Lock()
-	if s.state == "downloading" || s.state == "applying" {
+	if s.state == "downloading" || s.state == "applying" || (s.state == "applied" && s.restartRequired) {
 		snap := s.snapshotLocked()
 		s.mu.Unlock()
 		return snap
@@ -1255,6 +1262,31 @@ func (s *Service) setErrorState(msg string) StatusSnapshot {
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
 	return snap
+}
+
+// resolveSafeVersionDir computes `<absBase>/v<version>` while strictly validating
+// SemVer 2.0.0 syntax and ensuring the resulting directory stays a single direct
+// child inside baseDir (zero path traversal).
+func resolveSafeVersionDir(baseDir, rawVersion string) (string, error) {
+	norm := NormalizeVersion(rawVersion)
+	if _, ok := ParseSemver(norm); !ok {
+		return "", fmt.Errorf("invalid release version %q", rawVersion)
+	}
+	if strings.ContainsAny(norm, `/\:`) || strings.Contains(norm, "..") {
+		return "", fmt.Errorf("unsafe characters in release version %q", rawVersion)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	verDir := filepath.Join(absBase, "v"+norm)
+	rel, err := filepath.Rel(absBase, verDir)
+	if err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+		strings.ContainsAny(rel, `/\`) {
+		return "", fmt.Errorf("version directory %q escapes updates root", verDir)
+	}
+	return verDir, nil
 }
 
 // SafeExtractZip extracts zipPath into destDir with strict Zip-Slip, symlink,

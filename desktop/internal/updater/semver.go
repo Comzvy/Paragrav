@@ -22,28 +22,29 @@ func NormalizeVersion(raw string) string {
 	return s
 }
 
-// ParseSemver parses strings like "v1.0.0", "1.2.3-beta.1", or "2.0.0+build.5".
+// ParseSemver parses strings like "v1.0.0", "1.2.3-beta.1", or "2.0.0+build.5"
+// strictly enforcing SemVer 2.0.0 identifier characters ([0-9A-Za-z-]+) so
+// path traversal sequences (e.g. "../", "/", "\") are always rejected.
 func ParseSemver(raw string) (Semver, bool) {
 	s := NormalizeVersion(raw)
 	if s == "" {
 		return Semver{}, false
 	}
-	// Strip build metadata (+...) which does not affect precedence per SemVer 2.0.0.
+	// Validate and strip build metadata (+...) which does not affect precedence per SemVer 2.0.0.
 	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		buildPart := s[plus+1:]
+		if !isValidSemverDotSeparatedIdentifiers(buildPart) {
+			return Semver{}, false
+		}
 		s = s[:plus]
 	}
 	var pre []string
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
 		prePart := s[dash+1:]
-		if prePart == "" {
+		if !isValidSemverDotSeparatedIdentifiers(prePart) {
 			return Semver{}, false
 		}
 		pre = strings.Split(prePart, ".")
-		for _, id := range pre {
-			if id == "" {
-				return Semver{}, false
-			}
-		}
 		s = s[:dash]
 	}
 
@@ -72,6 +73,24 @@ func ParseSemver(raw string) (Semver, bool) {
 		Patch:      patch,
 		Prerelease: pre,
 	}, true
+}
+
+func isValidSemverDotSeparatedIdentifiers(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, id := range strings.Split(s, ".") {
+		if id == "" {
+			return false
+		}
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func parseNonNegInt(s string) (int, error) {

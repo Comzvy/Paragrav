@@ -429,7 +429,7 @@ jobs:
           (
             cd desktop
             GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
-            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -o "../dist/desktop-stage/paragrav-desktop.exe" ./cmd/paragrav-desktop
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui -X paragrav-desktop/internal/config.AppVersionName=${VERSION}" -o "../dist/desktop-stage/paragrav-desktop.exe" ./cmd/paragrav-desktop
           )
           cp -a web/. dist/desktop-stage/web/
           rm -rf dist/desktop-stage/web/src dist/desktop-stage/web/src.manifest dist/desktop-stage/web/main.js

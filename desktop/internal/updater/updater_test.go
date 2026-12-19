@@ -39,6 +39,13 @@ func TestCompareSemverAndIsNewerVersion(t *testing.T) {
 		{"v1.0.0+build.1", "v1.0.0+build.2", 0, true},
 		{"not-a-version", "1.0.0", 0, false},
 		{"1.0.0", "bad", 0, false},
+		{"v9.9.9-../../evil", "1.0.0", 0, false},
+		{"v9.9.9+../../evil", "1.0.0", 0, false},
+		{"v9.9.9-a/b", "1.0.0", 0, false},
+		{"v9.9.9-a\\b", "1.0.0", 0, false},
+		{"v9.9.9+", "1.0.0", 0, false},
+		{"v9.9.9-", "1.0.0", 0, false},
+		{"v9.9.9-beta..1", "1.0.0", 0, false},
 	}
 	for _, tc := range cases {
 		got, ok := CompareSemver(tc.a, tc.b)
@@ -350,6 +357,12 @@ func TestEndToEndCheckDownloadVerifyAndApply(t *testing.T) {
 	if ap.LastError != "" || !ap.RestartRequired || ap.ManualInstallRequired {
 		t.Fatalf("expected atomic apply with RestartRequired=true, got %+v", ap)
 	}
+	// Calling Apply() a second time while awaiting restart must be an idempotent no-op
+	// preserving both the installed executable and original .bak backup.
+	ap2 := svc.Apply(context.Background())
+	if ap2.LastError != "" || !ap2.RestartRequired || ap2.State != "applied" {
+		t.Fatalf("second Apply() should be idempotent, got %+v", ap2)
+	}
 	gotExe, err := os.ReadFile(exePath)
 	if err != nil || string(gotExe) != "NEW-BINARY-v1.2.0" {
 		t.Fatalf("exe content = %q (err=%v), want NEW-BINARY-v1.2.0", string(gotExe), err)
@@ -450,5 +463,50 @@ func TestObtainiumCanonicalConfigMatchesSchema(t *testing.T) {
 		if strings.TrimSpace(string(rawFile)) != strings.TrimSpace(exportRaw) {
 			t.Fatalf("obtainium.json diverged from BuildObtainiumExportJSON():\nfile:\n%s\nwant:\n%s", string(rawFile), exportRaw)
 		}
+	}
+}
+
+func TestResolveSafeVersionDirRejectsTraversal(t *testing.T) {
+	base := t.TempDir()
+	for _, bad := range []string{
+		"9.9.9-../../evil",
+		"9.9.9+../../evil",
+		"v9.9.9-a/b",
+		"v9.9.9-a\\b",
+		"../escape",
+		"1.0.0+bad..meta",
+		"",
+	} {
+		if got, err := resolveSafeVersionDir(base, bad); err == nil {
+			t.Errorf("resolveSafeVersionDir(%q) = %q, want error", bad, got)
+		}
+	}
+	goodDir, err := resolveSafeVersionDir(base, "v1.2.3-rc.1+build.42")
+	if err != nil {
+		t.Fatalf("resolveSafeVersionDir valid semver failed: %v", err)
+	}
+	if filepath.Dir(goodDir) != base || filepath.Base(goodDir) != "v1.2.3-rc.1+build.42" {
+		t.Fatalf("unexpected goodDir: %q (base=%q)", goodDir, base)
+	}
+}
+
+func TestDownloadClientHasDedicatedLongTimeoutAndSSRFGuard(t *testing.T) {
+	svc := NewService(Options{})
+	if svc.httpClient == nil || svc.downloadClient == nil {
+		t.Fatalf("expected both httpClient and downloadClient initialized")
+	}
+	if svc.httpClient.Timeout != 45*time.Second {
+		t.Fatalf("httpClient.Timeout = %v, want 45s", svc.httpClient.Timeout)
+	}
+	if svc.downloadClient.Timeout != 15*time.Minute {
+		t.Fatalf("downloadClient.Timeout = %v, want 15m", svc.downloadClient.Timeout)
+	}
+	if svc.downloadClient == svc.httpClient {
+		t.Fatalf("downloadClient must be distinct from 45s api httpClient")
+	}
+	// Verify CheckRedirect enforces GitHub host allowlist on downloadClient too.
+	evilReq, _ := http.NewRequest(http.MethodGet, "https://evil.example.com/payload.zip", nil)
+	if err := svc.downloadClient.CheckRedirect(evilReq, nil); err == nil {
+		t.Fatalf("expected downloadClient.CheckRedirect to reject non-GitHub redirect host")
 	}
 }

@@ -6,10 +6,12 @@
     <img src="https://img.shields.io/badge/Android%207.0%2B-ARM64%20(v8.0--A%2B)-3DDC84?style=flat-square" alt="Android 7.0+ ARM64" />
     <img src="https://img.shields.io/badge/Windows%2011-x64%20WebView2-0078D4?style=flat-square" alt="Windows 11 x64 WebView2" />
     <img src="https://img.shields.io/badge/Core-v2.42.0%20%7C%20Local%20AI%20%2B%20BYOK-38BDF8?style=flat-square" alt="Core v2.42.0 Local AI + BYOK" />
+    <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.paragrav%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FComzvy%2FParagrav%22%2C%22author%22%3A%22Comzvy%22%2C%22name%22%3A%22Paragrav%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Eparagrav-v.*-arm64%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Ultra-lightweight%20AI%20workbench%20for%20Android%20ARM64%20-%20auto-updates%20from%20official%20Paragrav%20GitHub%20Releases.%5C%22%7D%22%7D"><img src="https://img.shields.io/badge/Obtainium-Auto--Update-6438B5?style=flat-square" alt="Get it on Obtainium" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-F59E0B?style=flat-square" alt="Apache-2.0 License" /></a>
   </p>
   <p>
     <a href="#platforms">Platforms</a> ·
+    <a href="#auto-updates">Auto-Updates</a> ·
     <a href="#key-features">Features</a> ·
     <a href="#ui-ux--themes">UI &amp; Themes</a> ·
     <a href="#local-ports--security">Ports &amp; Security</a> ·
@@ -33,6 +35,27 @@ Paragrav delivers one unified workbench across mobile and desktop with strictly 
 | **Native Integration** | Bionic `$PREFIX` terminal, `pkg` manager, event-driven `agy-daemon`, `agy-upgrade` backups, `:browser` CDP, Voice Mode, optional Shizuku (`rish`) | Unified 38px DWM frameless titlebar (`--native-titlebar` option), Per-Monitor V2 DPI, system tray, single-instance lock, Explorer pickers, Action Center notifications, `--headless` mode |
 | **Remote Control** | Dual-WebView **Android ⇄ Desktop** switcher, QR/link pairing, and Android BYOK bridge (Loopback Mode A / LAN Mode B) | Opt-in LAN **Remote Control Host** (`0.0.0.0:45263`) with 64-hex pairing token, QR/link sharing, and `HttpOnly; SameSite=Strict` session cookies |
 | **Isolated Data** | App-private sandbox (`/data/user/0/com.paragrav/files`) | `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`) with owner-only Windows ACLs; never touches host user profile |
+| **Auto-Updates** | One-click **[Obtainium](#auto-updates)** (`obtainium.json`, tracks `paragrav-v*-arm64.apk`) + in-app **Settings ➔ General ➔ Updates** | Built-in Obtainium-style **GitHub Releases Auto-Updater** (`paragrav-desktop-v*-windows-amd64.zip`, `SHA256SUMS.txt` verification, atomic swap, `--check-update`) |
+
+## Auto-Updates
+
+Paragrav delivers direct, store-free automatic updates from [GitHub Releases](https://github.com/Comzvy/Paragrav/releases) on both **Android** and **Windows 11 Desktop**:
+
+### Android — Obtainium (1-Click Setup)
+
+[![Add Paragrav to Obtainium](https://img.shields.io/badge/Get%20it%20on-Obtainium-6438B5?style=for-the-badge)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.paragrav%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FComzvy%2FParagrav%22%2C%22author%22%3A%22Comzvy%22%2C%22name%22%3A%22Paragrav%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Eparagrav-v.*-arm64%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Ultra-lightweight%20AI%20workbench%20for%20Android%20ARM64%20-%20auto-updates%20from%20official%20Paragrav%20GitHub%20Releases.%5C%22%7D%22%7D)
+
+1. **One-click link:** Install [Obtainium](https://obtainium.imranr.dev/), then tap the badge above (or open **Settings ➔ General ➔ Updates ➔ Add to Obtainium** inside Paragrav Android). Obtainium imports Paragrav (`com.paragrav`) pre-configured to track `https://github.com/Comzvy/Paragrav` with `apkFilterRegEx: ^paragrav-v.*-arm64\.apk$`, `fallbackToOlderReleases: true`, and `versionDetection: true`.
+2. **Import JSON file:** Alternatively, download [`obtainium.json`](obtainium.json) and import it in Obtainium via **Import/Export ➔ Obtainium Import** (or tap **Copy obtainium.json** inside Paragrav Settings).
+3. **Manual URL:** Or paste `https://github.com/Comzvy/Paragrav` into Obtainium's **Add App** screen. Official `v1.0.0+` APKs are signed with the same RSA-4096 production key and upgrade cleanly in place.
+
+### Windows 11 Desktop — Built-in Obtainium-Style Auto-Updater
+
+Because Obtainium itself is Android-only, Paragrav for Desktop ships a native **Obtainium-style GitHub Releases updater** (`desktop/internal/updater/`):
+
+- **Automatic background checks:** Polls `https://api.github.com/repos/Comzvy/Paragrav/releases` over strict HTTPS GitHub-only hosts, matches `^paragrav-desktop-v.*-windows-amd64\.(zip|exe)$` (with `fallbackToOlderReleases` and opt-in pre-releases), and notifies when a newer version is published.
+- **In-app controls:** Open **Settings ➔ General ➔ Updates** (or **Settings ➔ Auto-Updates** in Standalone Mode, or **Paragrav App Menu ➔ Check for Updates**) to check on demand, download & verify against `SHA256SUMS.txt` (fail-closed on mismatch), and atomically install with automatic rollback.
+- **CLI check:** Run `.\paragrav-desktop.exe --check-update` to check for updates from PowerShell or Windows Task Scheduler.
 
 ## Key Features
 
@@ -83,6 +106,6 @@ gradle :app:testStandardDebugUnitTest
 
 ## Documentation & License
 
-- **Docs:** [Usage Guide](docs/usage.md) · [Architecture](docs/ARCHITECTURE.md) · [Docs Index](docs/README.md) · [Native Engine (`rust/`)](rust/README.md) · [Contributing](.github/CONTRIBUTING.md) · [Security Policy](.github/SECURITY.md) · [Release Notes](RELEASE_NOTES.md)
+- **Docs:** [Usage Guide](docs/usage.md) · [Obtainium Config](obtainium.json) · [Architecture](docs/ARCHITECTURE.md) · [Docs Index](docs/README.md) · [Native Engine (`rust/`)](rust/README.md) · [Contributing](.github/CONTRIBUTING.md) · [Security Policy](.github/SECURITY.md) · [Release Notes](RELEASE_NOTES.md)
 - **Paragrav code ([`LICENSE`](LICENSE)):** Original Android, Windows Desktop, native runtime, web UI patches, iconography, and documentation are licensed under **Apache-2.0**.
 - **Upstream & third-party ([`NOTICE`](NOTICE) · [`LICENSES/`](LICENSES/)):** Upstream `language_server` binaries and workbench web bundles (`web/main.js`, `web/compiled_tailwind.css`, etc.) are **proprietary to Google LLC** (not Apache-2.0); bundled open-source components and optional on-demand runtimes are attributed in [`NOTICE`](NOTICE) and [`LICENSES/`](LICENSES/).

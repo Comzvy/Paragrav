@@ -148,3 +148,9 @@ src/patches/gemini_ui/drawer.js
 src/patches/gemini_ui/sheets.js
 src/patches/gemini_ui/dom-hooks.js
 src/patches/gemini_ui/public-api.js
+
+bundle iife patches/app_updates.js
+src/patches/app_updates/config.js
+src/patches/app_updates/styles.js
+src/patches/app_updates/inject.js
+src/patches/app_updates/public-api.js

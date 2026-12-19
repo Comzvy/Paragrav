@@ -64,6 +64,9 @@ type Options struct {
 	// Notifications optionally exposes native notification history for /__paragrav_health.
 	Notifications contracts.NotificationHistory
 
+	// Updater optionally provides Obtainium-style GitHub Releases auto-updates over /__paragrav_updates/*.
+	Updater contracts.UpdaterService
+
 	// ForceStandalone forces Standalone UI on StartURL() and "/" (e.g. --no-core).
 	ForceStandalone bool
 
@@ -441,6 +444,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/__paragrav_sidecar/"):
 		s.handleSidecarProxy(w, r)
+		return
+	case strings.HasPrefix(path, "/__paragrav_updates/"):
+		s.handleUpdates(w, r)
 		return
 	}
 

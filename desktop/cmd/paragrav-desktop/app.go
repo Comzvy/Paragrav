@@ -24,6 +24,7 @@ import (
 	"paragrav-desktop/internal/core"
 	"paragrav-desktop/internal/gateway"
 	"paragrav-desktop/internal/localai"
+	"paragrav-desktop/internal/updater"
 	"paragrav-desktop/internal/win32"
 	"paragrav-desktop/internal/workbench"
 )
@@ -54,6 +55,7 @@ type CLIConfig struct {
 	ExitAfterScreenshot    bool
 	URLPath                string
 	ShowVersion            bool
+	CheckUpdate            bool
 }
 
 // ParseFlags parses CLI arguments into CLIConfig.
@@ -80,6 +82,7 @@ func ParseFlags(args []string) (CLIConfig, error) {
 	fs.BoolVar(&cfg.ExitAfterScreenshot, "exit-after-screenshot", false, "Exit cleanly immediately after capturing --screenshot")
 	fs.StringVar(&cfg.URLPath, "url-path", "", "Optional initial workbench URL path override (e.g. /__paragrav_standalone)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "Print Paragrav Desktop version and exit")
+	fs.BoolVar(&cfg.CheckUpdate, "check-update", false, "Check GitHub Releases for a newer Paragrav Desktop version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -149,6 +152,7 @@ type App struct {
 	Catalogue *catalogue.Manager
 	Core      *core.Supervisor
 	Bridge    *bridge.Dispatcher
+	Updater   *updater.Service
 	Workbench *workbench.Server
 	StartURL  string
 	StartedAt time.Time
@@ -418,6 +422,16 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	bridgeRef.Store(bridgeDisp)
 	app.Bridge = bridgeDisp
 
+	// 5b. Obtainium-style GitHub Releases Auto-Updater service.
+	upd := updater.NewService(updater.Options{
+		Paths:          paths,
+		CurrentVersion: config.AppVersionName,
+		CoreVersion:    config.CoreVersion,
+		Host:           proxy,
+		Logger:         logger.Printf,
+	})
+	app.Updater = upd
+
 	// 6. Workbench HTTP Front-Door (port 45259).
 	reportStatus("Launching Workbench...")
 	wb, err := workbench.New(workbench.Options{
@@ -433,6 +447,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		Bridge:          bridgeDisp,
 		Events:          events,
 		Notifications:   proxy,
+		Updater:         upd,
 		ForceStandalone: cfg.NoCore || coreSup.Mode() == contracts.CoreModeStandalone,
 		NativeTitlebar:  cfg.NativeTitlebar,
 	})
@@ -453,6 +468,11 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	// Apply persisted KeepScreenOn state.
 	if prefs.Get().KeepScreenOn {
 		_ = proxy.SetKeepScreenOn(true)
+	}
+
+	// Start non-blocking Obtainium-style background GitHub Release checks in interactive GUI sessions.
+	if !cfg.Headless && strings.TrimSpace(cfg.ScreenshotPath) == "" {
+		upd.StartBackgroundLoop(ctx)
 	}
 
 	if err := app.WriteRuntimeStatus(true); err != nil {
@@ -556,6 +576,9 @@ func (a *App) Stop(ctx context.Context) {
 			if err := a.RemoteHost.Stop(stopCtx); err != nil {
 				a.logger.Printf("remote host stop warning: %v", err)
 			}
+		}
+		if a.Updater != nil {
+			a.Updater.Stop()
 		}
 		if a.Workbench != nil {
 			if err := a.Workbench.Stop(stopCtx); err != nil {

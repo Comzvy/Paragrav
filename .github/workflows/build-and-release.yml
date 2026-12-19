@@ -79,11 +79,13 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Go (1.22)
+      - name: Setup Go (1.26)
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
         with:
-          go-version: '1.22.x'
-          cache-dependency-path: go/go.mod
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            go/go.mod
+            desktop/go.mod
 
       - name: Setup Rust (stable)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -145,6 +147,11 @@ jobs:
           set -euo pipefail
           (cd go && go vet ./... && go test -count=1 -v ./...)
 
+      - name: Verify Desktop Go Vet & Cross-Platform Updater Tests
+        run: |
+          set -euo pipefail
+          (cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 -v ./internal/updater/... ./assets/...)
+
       - name: Build & Validate WebView Bundles + Theme CSS Invariants
         run: |
           set -euo pipefail
@@ -201,6 +208,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       apk: ${{ steps.version.outputs.apk }}
+      desktop_zip: ${{ steps.version.outputs.desktop_zip }}
       artifact_name: ${{ steps.version.outputs.artifact_name }}
 
     steps:
@@ -216,11 +224,13 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Go (1.22)
+      - name: Setup Go (1.26)
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
         with:
-          go-version: '1.22.x'
-          cache-dependency-path: go/go.mod
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            go/go.mod
+            desktop/go.mod
 
       - name: Setup Rust (aarch64-linux-android + aarch64-unknown-linux-gnu)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -410,13 +420,30 @@ jobs:
           fi
 
           APK="paragrav-v${VERSION}-arm64.apk"
+          DESKTOP_ZIP="paragrav-desktop-v${VERSION}-windows-amd64.zip"
           mv dist/paragrav.apk "dist/$APK"
-          (cd dist && sha256sum "$APK" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+          # Package Paragrav for Desktop (Windows 11 x64 portable bundle + built web/)
+          rm -rf dist/desktop-stage
+          mkdir -p dist/desktop-stage/web
+          (
+            cd desktop
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -o "../dist/desktop-stage/paragrav-desktop.exe" ./cmd/paragrav-desktop
+          )
+          cp -a web/. dist/desktop-stage/web/
+          rm -rf dist/desktop-stage/web/src dist/desktop-stage/web/src.manifest dist/desktop-stage/web/main.js
+          cp -a LICENSE NOTICE dist/desktop-stage/
+          (cd dist/desktop-stage && zip -r -q "../$DESKTOP_ZIP" .)
+          rm -rf dist/desktop-stage
+
+          (cd dist && sha256sum "$APK" "$DESKTOP_ZIP" > SHA256SUMS.txt && cat SHA256SUMS.txt)
           bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
             echo "apk=$APK"
+            echo "desktop_zip=$DESKTOP_ZIP"
             echo "artifact_name=paragrav-${VERSION}"
           } >> "$GITHUB_OUTPUT"
 
@@ -426,6 +453,7 @@ jobs:
           name: ${{ steps.version.outputs.artifact_name }}
           path: |
             dist/${{ steps.version.outputs.apk }}
+            dist/${{ steps.version.outputs.desktop_zip }}
             dist/SHA256SUMS.txt
             dist/RELEASE_BODY.md
             dist/companion/*
@@ -481,9 +509,11 @@ jobs:
           INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           TAG: ${{ needs.build.outputs.tag }}
           APK: ${{ needs.build.outputs.apk }}
+          DESKTOP_ZIP: ${{ needs.build.outputs.desktop_zip }}
         run: |
           set -euo pipefail
           test -f "dist/$APK"
+          test -f "dist/$DESKTOP_ZIP"
           test -f "dist/SHA256SUMS.txt"
           test -f "dist/RELEASE_BODY.md"
           (cd dist && sha256sum -c SHA256SUMS.txt)
@@ -514,12 +544,13 @@ jobs:
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.build.outputs.tag }}
-          name: Paragrav for Android ${{ needs.build.outputs.tag }}
+          name: Paragrav ${{ needs.build.outputs.tag }}
           draft: ${{ steps.flags.outputs.draft }}
           prerelease: ${{ steps.flags.outputs.prerelease }}
           make_latest: ${{ steps.flags.outputs.make_latest }}
           files: |
             dist/${{ needs.build.outputs.apk }}
+            dist/${{ needs.build.outputs.desktop_zip }}
             dist/SHA256SUMS.txt
             dist/companion/*
           body_path: dist/RELEASE_BODY.md

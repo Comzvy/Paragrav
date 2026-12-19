@@ -1498,6 +1498,14 @@ class AndroidBridge {
     ): Boolean {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        if (AgentNotificationManager.shouldSuppressNotification(
+                tag,
+                body,
+                MainActivity.isLocalWorkspaceForeground(),
+            )
+        ) {
+            return false
+        }
         return AgentNotificationManager.show(ctx, tag, title, body, silent, cascadeId)
     }
 

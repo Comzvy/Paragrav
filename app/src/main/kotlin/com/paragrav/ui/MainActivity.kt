@@ -2,6 +2,8 @@ package com.paragrav.ui
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -11,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Window
@@ -725,22 +728,44 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         remoteDesktopShowing = host != null && host.isShowing()
     }
 
-    private fun isLocalWorkspaceForegroundInternal(): Boolean {
-        if (!activityResumed || isFinishing || isDestroyed) {
-            return false
-        }
-        val host = remoteSessionHost ?: return true
+    private fun isDeviceScreenInteractive(): Boolean = try {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isInteractive ?: true
+    } catch (_: Throwable) {
+        true
+    }
+
+    private fun isDeviceKeyguardLocked(): Boolean = try {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        km?.isKeyguardLocked ?: false
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun resolveRemoteDesktopShowing(): Boolean {
+        val host = remoteSessionHost ?: return false
         return try {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 val showing = host.isShowing()
                 remoteDesktopShowing = showing
-                !showing
+                showing
             } else {
-                !remoteDesktopShowing
+                remoteDesktopShowing
             }
         } catch (_: Throwable) {
-            !remoteDesktopShowing
+            remoteDesktopShowing
         }
+    }
+
+    private fun isLocalWorkspaceForegroundInternal(): Boolean {
+        return resolveLocalWorkspaceForeground(
+            activityResumed = activityResumed,
+            isFinishing = isFinishing,
+            isDestroyed = isDestroyed,
+            remoteDesktopShowing = resolveRemoteDesktopShowing(),
+            screenInteractive = isDeviceScreenInteractive(),
+            keyguardLocked = isDeviceKeyguardLocked(),
+        )
     }
 
     private fun notifyHostForegroundState(foreground: Boolean) {
@@ -1063,6 +1088,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             themeManager?.applyToActivity(this)
+        }
+        if (appLoaded) {
+            notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
         }
     }
 
@@ -1981,6 +2009,27 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         /** True while [MainActivity] is started in the foreground (used by [CoreServerService] on cold bind). */
         @JvmStatic
         fun isForegroundActive(): Boolean = foregroundActive
+
+        /**
+         * Pure-JVM foreground visibility gate: returns `true` only when [MainActivity]
+         * is actively resumed on an interactive, unlocked screen and showing the local
+         * workspace (not covered by the Remote Desktop overlay).
+         */
+        @JvmStatic
+        internal fun resolveLocalWorkspaceForeground(
+            activityResumed: Boolean,
+            isFinishing: Boolean,
+            isDestroyed: Boolean,
+            remoteDesktopShowing: Boolean,
+            screenInteractive: Boolean,
+            keyguardLocked: Boolean,
+        ): Boolean =
+            activityResumed &&
+                !isFinishing &&
+                !isDestroyed &&
+                !remoteDesktopShowing &&
+                screenInteractive &&
+                !keyguardLocked
 
         /**
          * True only while [MainActivity] is resumed and the local Android WebView workspace

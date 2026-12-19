@@ -447,6 +447,9 @@ func (h *Host) Run() error {
 				log.Printf("[win32/webview2] recovered panic in NavigationCompletedCallback: %v", rec)
 			}
 		}()
+		active := h.IsForeground()
+		h.foreground.Store(active)
+		h.syncHostForegroundJSUI(active)
 		if h.opts.OnNavCompleted != nil {
 			go h.opts.OnNavCompleted(h)
 		}
@@ -1059,16 +1062,47 @@ func (h *Host) dispatchNotificationClick(tag string) {
 	}
 }
 
+// isWindowActiveForeground evaluates whether hwnd is genuinely open, visible,
+// non-minimized, and the active OS foreground window.
+func isWindowActiveForeground(hwnd, fg uintptr, visible, iconic bool) bool {
+	if hwnd == 0 || !visible || iconic {
+		return false
+	}
+	return fg != 0 && fg == hwnd
+}
+
 func (h *Host) IsForeground() bool {
 	hwnd := h.hwnd.Load()
 	if hwnd == 0 {
 		return false
 	}
 	fg, _, _ := procGetForegroundWindow.Call()
-	if fg != 0 {
-		return fg == hwnd
+	visible := isWindowVisible(hwnd)
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	return isWindowActiveForeground(hwnd, fg, visible, iconic != 0)
+}
+
+func (h *Host) setForegroundUI(active bool) {
+	prev := h.foreground.Swap(active)
+	if prev == active {
+		return
 	}
-	return h.foreground.Load()
+	h.syncHostForegroundJSUI(active)
+}
+
+func (h *Host) syncHostForegroundJSUI(active bool) {
+	if !h.chromiumReady.Load() || h.chromium == nil || h.closing.Load() || h.closed.Load() {
+		return
+	}
+	state := "false"
+	if active {
+		state = "true"
+	}
+	h.chromium.Eval(
+		"(function(){try{window.__AG_HOST_FOREGROUND__=" + state + ";" +
+			"if(window.__agAgentNotifications&&typeof window.__agAgentNotifications.setHostForeground==='function'){" +
+			"window.__agAgentNotifications.setHostForeground(" + state + ");}}catch(e){}})();",
+	)
 }
 
 func (h *Host) EvalJS(script string) error {
@@ -1733,6 +1767,7 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 
 	case wmSize:
 		if wParam == sizeMinimized {
+			h.setForegroundUI(false)
 			return 0
 		}
 		if wParam == sizeMaximized || wParam == sizeRestored {
@@ -1796,8 +1831,8 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		}
 
 	case wmActivate:
-		active := loword(wParam) != waInactive
-		h.foreground.Store(active)
+		active := loword(wParam) != waInactive && hiword(wParam) == 0 && isWindowVisible(hwnd)
+		h.setForegroundUI(active)
 
 	case wmSetFocus:
 		h.safeFocusChromiumUI(hwnd)
@@ -1808,6 +1843,7 @@ func (h *Host) handleWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 			h.reportCurrentBounds(hwnd)
 			h.ensureTrayIconUI()
 			_, _, _ = procShowWindow.Call(hwnd, swHide)
+			h.setForegroundUI(false)
 			return 0
 		}
 		h.closing.Store(true)

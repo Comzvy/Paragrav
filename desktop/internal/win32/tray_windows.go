@@ -176,6 +176,7 @@ func (h *Host) dispatchTrayCommandUI(hwnd uintptr, cmd uintptr) {
 	case trayCmdShowHide:
 		if isWindowVisible(hwnd) {
 			_, _, _ = procShowWindow.Call(hwnd, swHide)
+			h.setForegroundUI(false)
 		} else {
 			h.showAndFocusUI(hwnd)
 		}

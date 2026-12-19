@@ -842,6 +842,30 @@ func TestHostAndHeadlessNotificationTrackingAndClick(t *testing.T) {
 	}
 }
 
+func TestIsWindowActiveForegroundStates(t *testing.T) {
+	const myHWND uintptr = 0x1234
+	const otherHWND uintptr = 0x9999
+
+	if !isWindowActiveForeground(myHWND, myHWND, true, false) {
+		t.Fatal("visible non-minimized foreground HWND must return true")
+	}
+	if isWindowActiveForeground(myHWND, myHWND, true, true) {
+		t.Fatal("minimized (iconic) window must return false")
+	}
+	if isWindowActiveForeground(myHWND, myHWND, false, false) {
+		t.Fatal("hidden-to-tray (invisible) window must return false")
+	}
+	if isWindowActiveForeground(myHWND, otherHWND, true, false) {
+		t.Fatal("unfocused window (another app active) must return false")
+	}
+	if isWindowActiveForeground(myHWND, 0, true, false) {
+		t.Fatal("lock-screen / null foreground HWND must return false")
+	}
+	if isWindowActiveForeground(0, 0, true, false) {
+		t.Fatal("zero window handle must return false")
+	}
+}
+
 func TestDPIRoundingRightEdgeClampCOMQueryInterfaceAndPendingScriptCap(t *testing.T) {
 	// 1. scaleForDPI / unscaleForDPI round-trip cleanly without 1-2px truncation drift at 125% / 150%.
 	for _, dpi := range []uint32{96, 120, 144, 168, 192} {

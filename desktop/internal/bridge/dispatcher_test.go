@@ -1603,17 +1603,65 @@ func TestDesktopShowNotificationSenderAndClickCallback(t *testing.T) {
 		t.Fatalf("timed out waiting for __onAgNotificationClick event")
 	}
 
-	// 6. Fallback to Win32Host.ShowNotification(tag, title, body, silent) when Notifications is nil.
+	// 6. Fallback to Win32Host.ShowNotification(tag, title, body, silent) when Notifications is nil:
+	//    - While foregrounded (default host.foreground == true), "agent-finished-*" MUST be suppressed.
+	//    - Non-agent-finished (e.g. action-required) notifications remain allowed while foregrounded.
+	//    - Once backgrounded (host.foreground == false), "agent-finished-*" IS delivered.
 	dHost, _, _, tok2, _, host, _, _ := setupTestDispatcher(t)
-	hRes := dHost.Dispatch(context.Background(), "desktopShowNotification", rawArgs(tok2.BridgeToken, `{"title":"Paragrav","body":"Done","tag":"agent-finished-conv-host-3"}`), tok2.BridgeToken)
+	hSuppressed := dHost.Dispatch(context.Background(), "desktopShowNotification", rawArgs(tok2.BridgeToken, `{"title":"Paragrav","body":"Agent finished: Done","tag":"agent-finished-conv-host-3"}`), tok2.BridgeToken)
+	if !hSuppressed.OK || hSuppressed.Value != false {
+		t.Fatalf("expected foreground agent-finished suppressed (false), got %+v", hSuppressed)
+	}
+	hSuppressedShow := dHost.Dispatch(context.Background(), "showAgentNotification", rawArgs(tok2.BridgeToken, "agent-finished-conv-host-4", "Paragrav", "Agent finished: Done", false, "conv-host"), tok2.BridgeToken)
+	if !hSuppressedShow.OK || hSuppressedShow.Value != false {
+		t.Fatalf("expected foreground showAgentNotification suppressed (false), got %+v", hSuppressedShow)
+	}
+	hActionReq := dHost.Dispatch(context.Background(), "showAgentNotification", rawArgs(tok2.BridgeToken, "5conv-other", "Requesting permission", "Command: npm test", false, "conv-other"), tok2.BridgeToken)
+	if !hActionReq.OK || hActionReq.Value != true {
+		t.Fatalf("expected action-required notification allowed in foreground, got %+v", hActionReq)
+	}
+
+	host.mu.Lock()
+	host.foreground = false
+	host.mu.Unlock()
+
+	hRes := dHost.Dispatch(context.Background(), "desktopShowNotification", rawArgs(tok2.BridgeToken, `{"title":"Paragrav","body":"Agent finished: Done","tag":"agent-finished-conv-host-3"}`), tok2.BridgeToken)
 	if !hRes.OK || hRes.Value != true {
-		t.Fatalf("desktopShowNotification host fallback failed: %+v", hRes)
+		t.Fatalf("desktopShowNotification host fallback in background failed: %+v", hRes)
 	}
 	host.mu.Lock()
 	shown := append([]string(nil), host.shownNotifs...)
 	host.mu.Unlock()
-	if len(shown) != 1 || shown[0] != "agent-finished-conv-host-3" {
-		t.Fatalf("expected host.ShowNotification tag recorded, got %#v", shown)
+	if len(shown) != 2 || shown[0] != "5conv-other" || shown[1] != "agent-finished-conv-host-3" {
+		t.Fatalf("expected [5conv-other agent-finished-conv-host-3] recorded, got %#v", shown)
+	}
+}
+
+func TestIsAgentFinishedNotificationClassifier(t *testing.T) {
+	positives := [][2]string{
+		{"agent-finished-conv-1-5", "Done"},
+		{"AGENT-FINISHED-conv-2-0", ""},
+		{"agent-finished", "Complete"},
+		{"agy_agent:agent-finished-abc-3", "Ready"},
+		{"custom-tag", "Agent finished"},
+		{"custom-tag", "Agent finished: built APK"},
+		{"", "  agent finished: lowercase  "},
+	}
+	for _, tc := range positives {
+		if !isAgentFinishedNotification(tc[0], tc[1]) {
+			t.Errorf("isAgentFinishedNotification(%q, %q) = false, want true", tc[0], tc[1])
+		}
+	}
+	negatives := [][2]string{
+		{"5conv-c", "Command: npm test"},
+		{"remote-control-session-1", "Connected from Pixel"},
+		{"agy_task", "Build finished"},
+		{"tag-1", "Ready"},
+	}
+	for _, tc := range negatives {
+		if isAgentFinishedNotification(tc[0], tc[1]) {
+			t.Errorf("isAgentFinishedNotification(%q, %q) = true, want false", tc[0], tc[1])
+		}
 	}
 }
 

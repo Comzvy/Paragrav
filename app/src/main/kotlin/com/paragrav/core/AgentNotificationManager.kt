@@ -253,6 +253,36 @@ object AgentNotificationManager {
     }
 
     /**
+     * Returns `true` when `tag` or `body` represents an "Agent finished" completion
+     * notification (distinct from action-required / permission prompts or
+     * persistent foreground service notifications).
+     */
+    @JvmStatic
+    fun isAgentFinishedNotification(tag: String?, body: String?): Boolean {
+        val cleanTag = tag?.trim()?.lowercase() ?: ""
+        if (cleanTag == "agent-finished" ||
+            cleanTag.startsWith("agent-finished-") ||
+            cleanTag.startsWith("${NOTIFICATION_TAG_PREFIX}agent-finished-")
+        ) {
+            return true
+        }
+        val cleanBody = body?.trim()?.lowercase() ?: ""
+        return cleanBody == "agent finished" || cleanBody.startsWith("agent finished:")
+    }
+
+    /**
+     * Pure-JVM policy gate: "Agent finished" notifications must ONLY appear when
+     * the app is genuinely in the background — suppress them whenever the app
+     * workspace is open and active on screen.
+     */
+    @JvmStatic
+    fun shouldSuppressNotification(
+        tag: String?,
+        body: String?,
+        isHostForeground: Boolean,
+    ): Boolean = isHostForeground && isAgentFinishedNotification(tag, body)
+
+    /**
      * Posts a native Android notification for an agent event (completion or
      * action required). Returns `true` if the notification was submitted.
      */

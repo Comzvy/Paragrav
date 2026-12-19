@@ -4866,6 +4866,14 @@
     }
     var active = Object.create(null);
     var seq = 0;
+    function isAgentFinishedNotif(tag, body) {
+      var t = typeof tag === 'string' ? tag.trim().toLowerCase() : '';
+      if (t === 'agent-finished' || t.indexOf('agent-finished-') === 0 || t.indexOf('agy_agent:agent-finished-') === 0) {
+        return true;
+      }
+      var b = typeof body === 'string' ? body.trim().toLowerCase() : '';
+      return b === 'agent finished' || b.indexOf('agent finished:') === 0;
+    }
     function DesktopNotification(title, options) {
       var opts = (options && typeof options === 'object') ? options : {};
       this.title = title == null ? 'Paragrav' : String(title);
@@ -4876,9 +4884,22 @@
       this.onclick = null;
       this.onclose = null;
       var cascadeId = (opts.data && typeof opts.data.cascadeId === 'string') ? opts.data.cascadeId : (typeof opts.cascadeId === 'string' ? opts.cascadeId : '');
+      var tok = typeof global.__AG_NATIVE_BRIDGE_TOKEN__ === 'string' ? global.__AG_NATIVE_BRIDGE_TOKEN__ : '';
+      if (isAgentFinishedNotif(this.tag, this.body)) {
+        var inFg = false;
+        try {
+          if (typeof bridge.isAppInForeground === 'function') {
+            inFg = !!bridge.isAppInForeground(tok);
+          } else if (doc) {
+            inFg = doc.visibilityState === 'visible' && (typeof doc.hasFocus !== 'function' || doc.hasFocus());
+          }
+        } catch (_) {}
+        if (inFg) {
+          return;
+        }
+      }
       active[this.tag] = this;
       try {
-        var tok = typeof global.__AG_NATIVE_BRIDGE_TOKEN__ === 'string' ? global.__AG_NATIVE_BRIDGE_TOKEN__ : '';
         bridge.desktopShowNotification(tok, JSON.stringify({
           title: this.title,
           body: this.body,

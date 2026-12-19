@@ -118,6 +118,11 @@ function createNotificationPolyfill() {
     this._closed = false;
     this._listeners = Object.create(null);
 
+    if (isAgentFinishedNotification(resolvedTag, resolvedBody) && isHostForeground()) {
+      this._closed = true;
+      return;
+    }
+
     // Replace any existing JS entry with the same tag without cancelling the newly posted Android alert
     var prev = state.activeByTag.get(resolvedTag);
     if (prev && prev !== this) {

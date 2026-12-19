@@ -44,6 +44,7 @@ type Paths struct {
 	OAuthLegacyTokenFile    string
 	RemoteMetaFile          string
 	RemoteMetaGeminiFile    string
+	RemoteMetaScratchFile   string
 
 	// Desktop host config, secrets, logs, and runtime dirs under DataDir
 	CoreDir             string
@@ -121,6 +122,7 @@ func ResolvePaths(overrideDataDir string) (*Paths, error) {
 		OAuthLegacyTokenFile:    filepath.Join(geminiDir, "jetski-standalone-oauth-token"),
 		RemoteMetaFile:          filepath.Join(geminiDir, "antigravity-app", "paragrav-desktop-remote.json"),
 		RemoteMetaGeminiFile:    filepath.Join(geminiDir, "paragrav-desktop-remote.json"),
+		RemoteMetaScratchFile:   filepath.Join(geminiDir, "antigravity-app", "scratch", "paragrav-desktop-remote.json"),
 		CoreDir:                 coreDir,
 		CoreBinaryFile:          filepath.Join(coreDir, "language_server.exe"),
 		ConfigDir:               configDir,
@@ -148,6 +150,7 @@ func (p *Paths) EnsureDirs() error {
 		p.DataDir,
 		p.HomeDir,
 		p.AppDataDir,
+		filepath.Join(p.AppDataDir, "scratch"),
 		p.GeminiConfigDir,
 		p.ProjectsDir,
 		p.SkillsDir,

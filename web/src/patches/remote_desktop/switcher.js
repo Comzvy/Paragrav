@@ -8,18 +8,10 @@
 
 var REMOTE_OVERLAY_ID = 'agy-remote-status-overlay';
 var currentWorkspaceState = getWorkspaceState();
-var currentRemoteByokState = null;
 var remoteBootResolved = false;
 var remoteBootTimer = null;
 var remoteRootMountObserver = null;
 var remoteRootMountPoll = null;
-
-function ensureCurrentRemoteByokState() {
-  if (!currentRemoteByokState && isRemoteWorkspace() && typeof isRemoteByokSupported === 'function' && isRemoteByokSupported()) {
-    currentRemoteByokState = getRemoteByokState();
-  }
-  return currentRemoteByokState;
-}
 
 function removeLegacyFloatingBadge() {
   var old = document.getElementById('agy-ws-floating-badge');
@@ -38,10 +30,6 @@ function patchDesktopInstanceTrigger() {
   var st = currentWorkspaceState || getWorkspaceState();
   var target = window.__AG_REMOTE_TARGET__;
   var label = (st && st.name) || (target && target.name) || 'Desktop';
-  var byokSt = ensureCurrentRemoteByokState();
-  var byokActive = !!(byokSt && byokSt.active);
-  var byokModels = byokActive && typeof byokSt.modelCount === 'number' ? byokSt.modelCount : 0;
-  var byokKey = byokActive ? ('1:' + byokModels) : '0';
 
   for (var i = 0; i < triggers.length; i++) {
     var trigger = triggers[i];
@@ -60,15 +48,11 @@ function patchDesktopInstanceTrigger() {
 
     if (trigger.getAttribute('data-agy-instance-trigger-patched') !== '1'
         || trigger.getAttribute('data-agy-instance-name') !== label
-        || trigger.getAttribute('data-agy-byok-badge-key') !== byokKey
         || !hasPatchedLabel) {
       ensureRemoteStyles();
       trigger.setAttribute('data-agy-instance-trigger-patched', '1');
       trigger.setAttribute('data-agy-instance-name', label);
-      trigger.setAttribute('data-agy-byok-badge-key', byokKey);
-      trigger.setAttribute('title', 'Connected Desktop: ' + label + (byokActive
-        ? (' · Android API Keys active' + (byokModels > 0 ? (' (' + byokModels + (byokModels === 1 ? ' model' : ' models') + ')') : ''))
-        : ''));
+      trigger.setAttribute('title', 'Connected Desktop: ' + label);
       trigger.textContent = '';
 
       var dot = document.createElement('span');
@@ -82,13 +66,6 @@ function patchDesktopInstanceTrigger() {
 
       trigger.appendChild(dot);
       trigger.appendChild(txt);
-      if (byokActive) {
-        var byokBadge = document.createElement('span');
-        byokBadge.className = 'agy-remote-byok-topbar-badge';
-        byokBadge.setAttribute('data-agy-remote-byok-badge', '1');
-        byokBadge.textContent = 'BYOK';
-        trigger.appendChild(byokBadge);
-      }
       trigger.appendChild(chev);
     }
 
@@ -109,8 +86,6 @@ function patchDesktopInstanceTrigger() {
 function updateRemoteNavIndicators() {
   var st = currentWorkspaceState || getWorkspaceState();
   var connected = !!st.connected && !!st.uuid;
-  var byokSt = ensureCurrentRemoteByokState();
-  var byokActive = isRemoteWorkspace() && !!(byokSt && byokSt.active);
   var navItems = document.querySelectorAll('[data-testid="settings-nav-item-Remote"]');
   for (var i = 0; i < navItems.length; i++) {
     var btn = navItems[i];
@@ -122,21 +97,10 @@ function updateRemoteNavIndicators() {
       trailingChevron = lastEl;
     }
     var byokTag = btn.querySelector('[data-agy-remote-nav-byok]');
-    var dot = btn.querySelector('[data-agy-remote-nav-dot]');
-    if (byokActive) {
-      if (!byokTag) {
-        ensureRemoteStyles();
-        byokTag = document.createElement('span');
-        byokTag.setAttribute('data-agy-remote-nav-byok', '1');
-        byokTag.className = 'agy-remote-byok-topbar-badge';
-        byokTag.style.marginLeft = 'auto';
-        byokTag.textContent = 'BYOK';
-        if (trailingChevron) btn.insertBefore(byokTag, trailingChevron);
-        else btn.appendChild(byokTag);
-      }
-    } else if (byokTag && byokTag.parentNode) {
+    if (byokTag && byokTag.parentNode) {
       byokTag.parentNode.removeChild(byokTag);
     }
+    var dot = btn.querySelector('[data-agy-remote-nav-dot]');
     if (connected) {
       if (!dot) {
         ensureRemoteStyles();
@@ -146,7 +110,7 @@ function updateRemoteNavIndicators() {
         if (trailingChevron) btn.insertBefore(dot, trailingChevron);
         else btn.appendChild(dot);
       }
-      dot.style.marginLeft = byokActive ? '4px' : 'auto';
+      dot.style.marginLeft = 'auto';
     } else if (dot && dot.parentNode) {
       dot.parentNode.removeChild(dot);
     }
@@ -337,20 +301,7 @@ window.__agRemoteOnTransportReady = function () {
   } else {
     watchRemoteRootUntilMounted();
   }
-  if (isRemoteWorkspace() && typeof isRemoteByokSupported === 'function' && isRemoteByokSupported()) {
-    currentRemoteByokState = getRemoteByokState();
-    updateRemoteNavIndicators();
-    patchDesktopInstanceTrigger();
-  }
 };
-
-if (typeof onRemoteByokStateChange === 'function') {
-  onRemoteByokStateChange(function (nextState) {
-    currentRemoteByokState = nextState;
-    updateRemoteNavIndicators();
-    patchDesktopInstanceTrigger();
-  });
-}
 
 window.__agRemoteOnTransportError = function (msg) {
   if (!isRemoteWorkspace()) return;

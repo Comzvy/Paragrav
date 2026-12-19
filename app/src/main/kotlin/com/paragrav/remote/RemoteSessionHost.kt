@@ -58,7 +58,6 @@ class RemoteSessionHost(
     private val authClient: RemoteAuthClient
     private val relayClient: RemoteRelayClient
     private val relayServer: RemoteRelayServer
-    private val byokCoordinator: RemoteByokCoordinator
     private val desktopAiConfigClient: RemoteDesktopAiConfigClient
     private val remoteBridgeToken: String
     private val workspaceBridge: RemoteWorkspaceBridge
@@ -103,25 +102,6 @@ class RemoteSessionHost(
         )
         this.relayClient = RemoteRelayClient(this.authClient)
         this.relayServer = RemoteRelayServer(activity, this.relayClient)
-        this.byokCoordinator = RemoteByokCoordinator(
-            activity,
-            this.relayClient,
-            object : RemoteByokCoordinator.StateCallback {
-                override fun getConnectedDesktopUuid(): String = connectedUuid
-
-                override fun onByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
-                    dispatchRemoteByokStateChanged(stateJson, triggerUserStatusRefresh)
-                }
-
-                override fun onByokRequestResult(
-                    requestId: String,
-                    stateJson: String,
-                    triggerUserStatusRefresh: Boolean,
-                ) {
-                    dispatchRemoteByokResult(requestId, stateJson)
-                }
-            },
-        )
         this.desktopAiConfigClient = RemoteDesktopAiConfigClient(
             this.relayClient,
             object : RemoteDesktopAiConfigClient.Callback {
@@ -253,7 +233,6 @@ class RemoteSessionHost(
                 connectedName = fallbackName
                 showDesktopWebView()
                 broadcastWorkspaceState()
-                byokCoordinator.broadcastCurrentState()
                 desktopAiConfigClient.preloadForDesktop(uuid)
                 broadcastConnectResult(true, uuid, connectedName, false, false, "")
             }
@@ -299,8 +278,6 @@ class RemoteSessionHost(
                     val prevUuid = connectedUuid
                     val switchingDifferentPc = prevUuid.isNotEmpty() && prevUuid != uuid
                     if (switchingDifferentPc) {
-                        // Reset previous Desktop's CloudCodeURL & stop LAN bridge BEFORE switching target
-                        byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
                         desktopAiConfigClient.clearSession()
                     }
                     if (destroyed || connectGeneration.get() != gen) {
@@ -353,7 +330,6 @@ class RemoteSessionHost(
                         wv.loadUrl(url)
                         broadcastWorkspaceState()
                         broadcastConnectResult(true, uuid, displayName, false, false, "")
-                        byokCoordinator.onDesktopConnected(uuid)
                         desktopAiConfigClient.preloadForDesktop(uuid)
                     }
                 } catch (t: Throwable) {
@@ -420,11 +396,9 @@ class RemoteSessionHost(
         }
     }
 
-    /** Disconnects the active Desktop session, resets Remote BYOK, cancels streams, frees WebView RAM, and returns to Android. */
+    /** Disconnects the active Desktop session, cancels streams, frees WebView RAM, and returns to Android. */
     fun disconnectDesktop() {
         connectGeneration.incrementAndGet()
-        val prevUuid = connectedUuid
-        byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
         desktopAiConfigClient.clearSession()
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
@@ -544,8 +518,6 @@ class RemoteSessionHost(
     fun destroy() {
         destroyed = true
         connectGeneration.incrementAndGet()
-        val prevUuid = connectedUuid
-        byokCoordinator.destroy(prevUuid)
         desktopAiConfigClient.destroy()
         relayServer.stop()
         bgExecutor.shutdownNow()
@@ -554,16 +526,24 @@ class RemoteSessionHost(
         rootLayout = null
     }
 
-    fun getRemoteByokStateJson(): String = byokCoordinator.getStateJson()
+    fun getRemoteByokStateJson(): String = REMOVED_ANDROID_BYOK_SYNC_JSON
 
-    fun saveRemoteByokPrefsJson(prefsJson: String?): String = byokCoordinator.savePrefsJson(prefsJson)
+    fun saveRemoteByokPrefsJson(@Suppress("UNUSED_PARAMETER") prefsJson: String?): String =
+        REMOVED_ANDROID_BYOK_SYNC_JSON
 
-    fun enableRemoteByokAsync(optionsJson: String?, requestId: String?) {
-        byokCoordinator.enableAsync(optionsJson, requestId)
+    fun enableRemoteByokAsync(
+        @Suppress("UNUSED_PARAMETER") optionsJson: String?,
+        requestId: String?,
+    ) {
+        if (!requestId.isNullOrEmpty()) {
+            dispatchRemoteByokResult(requestId, REMOVED_ANDROID_BYOK_SYNC_JSON)
+        }
     }
 
     fun disableRemoteByokAsync(requestId: String?) {
-        byokCoordinator.disableAsync(requestId)
+        if (!requestId.isNullOrEmpty()) {
+            dispatchRemoteByokResult(requestId, REMOVED_ANDROID_BYOK_SYNC_JSON)
+        }
     }
 
     fun getCachedRemoteDesktopAiConfigJson(): String = desktopAiConfigClient.getCachedStateJson()
@@ -639,20 +619,6 @@ class RemoteSessionHost(
                 val safeRes = AndroidBridge.escapeJsonForEvaluateJavascript(resultJson)
                 val js = "window.__onAgAiProfileTestResult&&window.__onAgAiProfileTestResult(" +
                     "$safeReqId,$safeRes);"
-                target.evaluateJavascript(js, null)
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    private fun dispatchRemoteByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
-        activity.runOnUiThread {
-            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-            val target = remoteWebView ?: return@runOnUiThread
-            try {
-                val safeState = AndroidBridge.escapeJsonForEvaluateJavascript(stateJson)
-                val js = "window.__onAgRemoteByokStateChanged&&window.__onAgRemoteByokStateChanged(" +
-                    "$safeState,${if (triggerUserStatusRefresh) "true" else "false"});"
                 target.evaluateJavascript(js, null)
             } catch (_: Throwable) {
             }
@@ -780,7 +746,6 @@ class RemoteSessionHost(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 broadcastWorkspaceState()
-                byokCoordinator.broadcastCurrentState()
                 dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
             }
 
@@ -822,5 +787,9 @@ class RemoteSessionHost(
 
     companion object {
         private const val TAG = "RemoteSessionHost"
+        private const val REMOVED_ANDROID_BYOK_SYNC_JSON =
+            "{\"ok\":false,\"enabled\":false,\"active\":false,\"busy\":false," +
+                "\"status\":\"disabled\"," +
+                "\"error\":\"Android-to-Desktop BYOK sync has been removed. Use Desktop API Keys (BYOK) instead.\"}"
     }
 }

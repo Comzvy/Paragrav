@@ -647,6 +647,11 @@ function openAiModelsModal(initialProvider, initialTab) {
 
   function refreshRemoteDesktopConfig(forceFull) {
     if (!isRemote || typeof loadRemoteDesktopAiConfigAsync !== 'function') return;
+    if (forceFull && !remoteDesktopAiState.supported) {
+      remoteDesktopAiState.loaded = false;
+      remoteDesktopAiState.supported = true;
+      remoteDesktopAiState.error = '';
+    }
     remoteLoading = true;
     remoteLoadError = '';
     render();
@@ -1072,7 +1077,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       coexPill.textContent = remoteLoading ? 'LOADING' : 'DESKTOP';
     } else if (isRemote && !remoteDesktopAiState.supported) {
       coexPill.className = 'agy-ai-pill off';
-      coexPill.textContent = 'SYNC MODE';
+      coexPill.textContent = 'UNAVAILABLE';
     } else {
       coexPill.className = 'agy-ai-pill ' + ((hybridMode ? cfg.enabled : byokReady) ? 'active' : 'off');
       coexPill.textContent = hybridMode
@@ -1188,19 +1193,6 @@ function openAiModelsModal(initialProvider, initialTab) {
           refreshRemoteDesktopConfig(true);
         });
         remoteActions.appendChild(reloadDeskBtn);
-
-        if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
-          var syncAndroidBtn = document.createElement('button');
-          syncAndroidBtn.type = 'button';
-          syncAndroidBtn.className = 'agy-ai-btn agy-ai-btn-sm';
-          syncAndroidBtn.setAttribute('data-testid', 'byok-remote-open-android-sync-btn');
-          syncAndroidBtn.textContent = 'Sync Android Keys';
-          syncAndroidBtn.addEventListener('click', function () {
-            dismissSheet();
-            try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
-          });
-          remoteActions.appendChild(syncAndroidBtn);
-        }
         coexSec.appendChild(remoteActions);
       }
       body.appendChild(coexSec);
@@ -3953,7 +3945,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       remoteFootHint.textContent = remoteLoading
         ? 'Connecting to Desktop...'
         : (!remoteDesktopAiState.supported
-            ? 'Upstream Desktop — use Android Keys sync'
+            ? 'Desktop BYOK config unavailable'
             : ('Desktop (' + getRemoteTargetName() + ')'));
       footer.appendChild(remoteFootHint);
 
@@ -4103,17 +4095,6 @@ function openAiModelsModal(initialProvider, initialTab) {
           refreshRemoteDesktopConfig(true);
         });
         retryRow.appendChild(retryBtn);
-        if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
-          var syncFallbackBtn = document.createElement('button');
-          syncFallbackBtn.type = 'button';
-          syncFallbackBtn.className = 'agy-ai-btn';
-          syncFallbackBtn.textContent = 'Sync Android API Keys';
-          syncFallbackBtn.addEventListener('click', function () {
-            dismissSheet();
-            try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
-          });
-          retryRow.appendChild(syncFallbackBtn);
-        }
         loadSec.appendChild(retryRow);
       }
       body.appendChild(loadSec);
@@ -4129,25 +4110,13 @@ function openAiModelsModal(initialProvider, initialTab) {
       uHint.className = 'agy-ai-hint';
       uHint.style.marginTop = '4px';
       uHint.textContent = remoteDesktopAiState.error
-        || 'This Desktop does not expose Paragrav Desktop\'s built-in BYOK config. You can still sync your Android API Keys to this Desktop.';
+        || 'Connected Desktop does not expose Paragrav Desktop\'s built-in BYOK config.';
       var uRow = document.createElement('div');
       uRow.className = 'agy-ai-row';
       uRow.style.marginTop = '10px';
-      if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
-        var openSyncBtn = document.createElement('button');
-        openSyncBtn.type = 'button';
-        openSyncBtn.className = 'agy-ai-btn agy-ai-btn-primary';
-        openSyncBtn.setAttribute('data-testid', 'agy-ai-remote-sync-android-btn');
-        openSyncBtn.textContent = 'Sync Android API Keys to Desktop';
-        openSyncBtn.addEventListener('click', function () {
-          dismissSheet();
-          try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
-        });
-        uRow.appendChild(openSyncBtn);
-      }
       var recheckBtn = document.createElement('button');
       recheckBtn.type = 'button';
-      recheckBtn.className = 'agy-ai-btn';
+      recheckBtn.className = 'agy-ai-btn agy-ai-btn-primary';
       recheckBtn.textContent = 'Retry';
       recheckBtn.addEventListener('click', function () {
         refreshRemoteDesktopConfig(true);

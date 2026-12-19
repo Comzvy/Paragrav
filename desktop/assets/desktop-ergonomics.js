@@ -1980,10 +1980,6 @@
   var REMOTE_REPLACEMENTS = [
     [/Switch between Android and Desktop workspaces or pair a Desktop PC\./gi, 'Enable Remote Control to pair a phone via QR code, or connect to another Paragrav host.'],
     [/Enable Settings\s*(?:->|→)\s*Application\s*(?:->|→)\s*Enable Remote Control on Desktop Paragrav,\s*then tap Refresh\./gi, 'Enable Remote Control on the target Paragrav host, then click Refresh.'],
-    [/Detected Android IPs \(tap to fill\)/gi, 'Detected Local Network IPs (click to fill)'],
-    [/Use Android API Keys on Desktop/gi, 'Share Local API Keys with Remote Host'],
-    [/Android API Keys \(BYOK\)/gi, 'Local API Keys (BYOK)'],
-    [/share your Android Custom API Keys/gi, 'share your Local Custom API Keys'],
     [/isolated from Android/gi, 'isolated from This PC'],
     [/Back to Android/gi, 'Back to This PC'],
     [/Paragrav Android/gi, 'Paragrav Desktop'],

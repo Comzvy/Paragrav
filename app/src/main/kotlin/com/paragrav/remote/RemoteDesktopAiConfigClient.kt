@@ -542,40 +542,51 @@ class RemoteDesktopAiConfigClient internal constructor(
         }
         val isWindows = RemoteByokCoordinator.isWindowsPath(standaloneDir)
 
-        // 1. Primary: read strictly secret-free <standaloneDir>/paragrav-desktop-remote.json
-        val metaPath = RemoteByokCoordinator.joinTargetPath(
-            standaloneDir,
-            "",
-            REMOTE_META_FILENAME,
-            isWindows,
-        )
-        val metaRead = readRemoteFileBytes(
-            invoker,
-            targetUuid,
-            RemoteByokCoordinator.toFileUri(metaPath, isWindows),
-        )
-        if (metaRead.error == null && !metaRead.notFound && metaRead.bytes.isNotEmpty()) {
-            val parsed = parseRemoteMetadata(
-                targetUuid,
-                String(metaRead.bytes, StandardCharsets.UTF_8),
+        // 1. Primary: read strictly secret-free paragrav-desktop-remote.json from GetStandaloneDir
+        //    and its parent directories (real v2.42.0 language_server returns <AppDataDir>/scratch,
+        //    while Paragrav Desktop writes paragrav-desktop-remote.json into <AppDataDir>/scratch,
+        //    <AppDataDir>, and <GeminiDir>).
+        var firstRpcError: String? = null
+        val candidateDirs = resolveCandidateMetaDirs(standaloneDir, isWindows)
+        for (dir in candidateDirs) {
+            val metaPath = RemoteByokCoordinator.joinTargetPath(
+                dir,
+                "",
+                REMOTE_META_FILENAME,
                 isWindows,
             )
-            if (parsed != null) {
-                return DiscoveryResult(parsed, null)
+            val metaRead = readRemoteFileBytes(
+                invoker,
+                targetUuid,
+                RemoteByokCoordinator.toFileUri(metaPath, isWindows),
+            )
+            if (metaRead.error == null && !metaRead.notFound && metaRead.bytes.isNotEmpty()) {
+                val parsed = parseRemoteMetadata(
+                    targetUuid,
+                    String(metaRead.bytes, StandardCharsets.UTF_8),
+                    isWindows,
+                )
+                if (parsed != null) {
+                    return DiscoveryResult(parsed, null)
+                }
+            } else if (metaRead.error != null && firstRpcError == null) {
+                firstRpcError = metaRead.error
             }
         }
 
-        // 2. Fallback for older Paragrav Desktop builds without paragrav-desktop-remote.json:
-        //    <DataDir>/home/.gemini[/antigravity-app] -> probe <DataDir>/logs/gateway.port
+        // 2. Fallback for Paragrav Desktop builds without paragrav-desktop-remote.json:
+        //    <DataDir>/home/.gemini[/<appDataDir>[/scratch]] -> probe <DataDir>/logs/gateway.port,
+        //    <DataDir>/logs/desktop-runtime.json, or <DataDir>/config/byok-config.json.
         val derivedDataDir = deriveParagravDataDir(standaloneDir, isWindows)
         if (derivedDataDir != null) {
+            val byokPath = RemoteByokCoordinator.joinTargetPath(derivedDataDir, "config", BYOK_CONFIG_FILENAME, isWindows)
+
             val portPath = RemoteByokCoordinator.joinTargetPath(derivedDataDir, "logs", "gateway.port", isWindows)
             val portRead = readRemoteFileBytes(
                 invoker,
                 targetUuid,
                 RemoteByokCoordinator.toFileUri(portPath, isWindows),
             )
-            val byokPath = RemoteByokCoordinator.joinTargetPath(derivedDataDir, "config", BYOK_CONFIG_FILENAME, isWindows)
             if (portRead.error == null && !portRead.notFound && portRead.bytes.isNotEmpty()) {
                 val gwPort = String(portRead.bytes, StandardCharsets.UTF_8).trim().toIntOrNull()
                 if (gwPort != null && gwPort in 1..65535) {
@@ -592,8 +603,40 @@ class RemoteDesktopAiConfigClient internal constructor(
                         null,
                     )
                 }
+            } else if (portRead.error != null && firstRpcError == null) {
+                firstRpcError = portRead.error
             }
-            // Secondary fallback: if byok-config.json exists with canonical desktop state envelope.
+
+            // Secondary fallback: <DataDir>/logs/desktop-runtime.json (secret-free runtime status).
+            val runtimePath = RemoteByokCoordinator.joinTargetPath(derivedDataDir, "logs", "desktop-runtime.json", isWindows)
+            val runtimeRead = readRemoteFileBytes(
+                invoker,
+                targetUuid,
+                RemoteByokCoordinator.toFileUri(runtimePath, isWindows),
+            )
+            if (runtimeRead.error == null && !runtimeRead.notFound && runtimeRead.bytes.isNotEmpty()) {
+                val rtPort = parseGatewayPortFromRuntimeJson(
+                    String(runtimeRead.bytes, StandardCharsets.UTF_8),
+                )
+                if (rtPort != null && rtPort in 1..65535) {
+                    return DiscoveryResult(
+                        DesktopDescriptor(
+                            targetUuid = targetUuid,
+                            product = "Paragrav Desktop",
+                            version = "",
+                            dataDir = derivedDataDir,
+                            byokConfigPath = byokPath,
+                            gatewayPort = rtPort,
+                            isWindows = isWindows,
+                        ),
+                        null,
+                    )
+                }
+            } else if (runtimeRead.error != null && firstRpcError == null) {
+                firstRpcError = runtimeRead.error
+            }
+
+            // Tertiary fallback: if byok-config.json exists with canonical desktop state envelope.
             val cfgProbe = readRemoteFileBytes(
                 invoker,
                 targetUuid,
@@ -615,7 +658,14 @@ class RemoteDesktopAiConfigClient internal constructor(
                         null,
                     )
                 }
+            } else if (cfgProbe.error != null && firstRpcError == null) {
+                firstRpcError = cfgProbe.error
             }
+        }
+
+        // Preserve transport/RPC errors as retryable load errors instead of caching unsupported Desktop.
+        if (firstRpcError != null) {
+            return DiscoveryResult(null, "Failed to query Desktop BYOK metadata: $firstRpcError")
         }
 
         // Connected Desktop does not expose Paragrav Desktop BYOK metadata (likely upstream Antigravity).
@@ -744,9 +794,9 @@ class RemoteDesktopAiConfigClient internal constructor(
         private const val RPC_TIMEOUT_MS: Int = 15_000
         private const val SET_CLOUDCODE_TIMEOUT_MS: Int = 10_000
 
-        private const val UNSUPPORTED_DESKTOP_MSG =
+        internal const val UNSUPPORTED_DESKTOP_MSG =
             "Connected Desktop does not expose Paragrav Desktop's built-in BYOK config. " +
-                "You can still sync your Android API Keys to this Desktop via Settings -> Remote."
+                "Make sure you are connected to Paragrav Desktop and tap Retry."
 
         internal fun buildUnaryJsonHeaders(): Map<String, String> = mapOf(
             "Content-Type" to "application/json",
@@ -813,12 +863,79 @@ class RemoteDesktopAiConfigClient internal constructor(
             if (res == null || res.ok) return false
             if (res.status == 404 || res.canonicalCode == 5) return true
             val low = res.errorText?.lowercase(Locale.US) ?: ""
+            if (low.contains("access is denied") || low.contains("permission denied")) {
+                return false
+            }
             return low.contains("not found") ||
                 low.contains("no such file") ||
                 low.contains("cannot find the file") ||
                 low.contains("cannot find the path") ||
                 low.contains("does not exist") ||
-                low.contains("enoent")
+                low.contains("enoent") ||
+                low.contains("failed to stat file before reading")
+        }
+
+        /**
+         * Returns ordered candidate directories where `paragrav-desktop-remote.json` may live,
+         * starting with `standaloneDir` (e.g. `<DataDir>/home/.gemini/antigravity-app/scratch` on
+         * v2.42.0 `language_server`) and walking up at most 2 parent levels (stopping once `.gemini`
+         * is reached, never escaping above filesystem root).
+         */
+        internal fun resolveCandidateMetaDirs(standaloneDir: String, isWindows: Boolean): List<String> {
+            val out = ArrayList<String>(3)
+            var cur = trimTrailingSeparators(standaloneDir, isWindows)
+            if (cur.isEmpty()) return out
+            for (depth in 0..2) {
+                if (cur.isEmpty() || out.contains(cur)) break
+                out.add(cur)
+                val baseName = cur.replace('\\', '/').substringAfterLast('/')
+                if (baseName.equals(".gemini", ignoreCase = isWindows)) {
+                    break
+                }
+                val parent = parentDirectory(cur, isWindows) ?: break
+                cur = parent
+            }
+            return out
+        }
+
+        private fun trimTrailingSeparators(path: String, isWindows: Boolean): String {
+            var p = path.trim()
+            if (isWindows) {
+                p = p.replace('/', '\\')
+            }
+            while (p.length > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+                if (isWindows && p.length == 3 && p[1] == ':') {
+                    break
+                }
+                p = p.substring(0, p.length - 1)
+            }
+            return p
+        }
+
+        private fun parentDirectory(path: String, isWindows: Boolean): String? {
+            val clean = trimTrailingSeparators(path, isWindows)
+            if (clean.isEmpty() || clean == "/") return null
+            if (isWindows && clean.length == 3 && clean[1] == ':' && clean[2] == '\\') {
+                return null
+            }
+            val sep = if (isWindows) '\\' else '/'
+            val idx = clean.lastIndexOf(sep)
+            if (idx <= 0) {
+                return if (!isWindows && idx == 0 && clean.length > 1) "/" else null
+            }
+            if (isWindows && idx == 2 && clean[1] == ':') {
+                return null // Never walk up to bare drive root like C:\
+            }
+            val parent = clean.substring(0, idx)
+            return if (parent.isEmpty()) null else parent
+        }
+
+        private fun parseGatewayPortFromRuntimeJson(rawJson: String): Int? = try {
+            val obj = JSONObject(rawJson.trim())
+            val p = obj.optInt("gatewayPort", -1)
+            if (p in 1..65535) p else null
+        } catch (_: Throwable) {
+            null
         }
 
         /**
@@ -890,28 +1007,31 @@ class RemoteDesktopAiConfigClient internal constructor(
         }
 
         /**
-         * Derives Paragrav Desktop's `<DataDir>` from `GetStandaloneDir` for older
-         * Paragrav Desktop versions that have not written `paragrav-desktop-remote.json`.
+         * Derives Paragrav Desktop's `<DataDir>` from `GetStandaloneDir` (for example
+         * `<DataDir>/home/.gemini/antigravity-app/scratch`, `<DataDir>/home/.gemini/antigravity-app`,
+         * or `<DataDir>/home/.gemini`) for Paragrav Desktop versions without
+         * `paragrav-desktop-remote.json`.
          */
         internal fun deriveParagravDataDir(standaloneDir: String, isWindows: Boolean): String? {
             val trimmed = standaloneDir.trim().trimEnd('/', '\\')
             if (trimmed.isEmpty()) return null
             val norm = trimmed.replace('\\', '/')
-            val suffixes = listOf("/home/.gemini/antigravity-app", "/home/.gemini")
-            for (suf in suffixes) {
-                val matches = if (isWindows) {
-                    norm.endsWith(suf, ignoreCase = true)
-                } else {
-                    norm.endsWith(suf)
-                }
-                if (matches) {
-                    val prefix = norm.substring(0, norm.length - suf.length)
-                    if (prefix.isNotEmpty()) {
-                        return if (isWindows) prefix.replace('/', '\\') else prefix
-                    }
-                }
+            val marker = "/home/.gemini"
+            val idx = if (isWindows) {
+                norm.lastIndexOf(marker, ignoreCase = true)
+            } else {
+                norm.lastIndexOf(marker)
             }
-            return null
+            if (idx <= 0) return null
+            val tail = norm.substring(idx + marker.length)
+            if (tail.isNotEmpty() && !tail.startsWith("/")) {
+                return null
+            }
+            val tailSegments = tail.trim('/').split('/').filter { it.isNotEmpty() }
+            if (tailSegments.size > 2) return null
+            val prefix = norm.substring(0, idx)
+            if (prefix.isEmpty()) return null
+            return if (isWindows) prefix.replace('/', '\\') else prefix
         }
 
         /**

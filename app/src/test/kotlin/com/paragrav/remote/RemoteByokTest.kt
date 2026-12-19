@@ -476,6 +476,20 @@ class RemoteByokTest {
                 "file:///C:/Users/Alice%20Smith/.paragrav/agy-remote-byok/config.json",
                 RemoteByokCoordinator.toFileUri(winPath, true),
             )
+            assertEq(
+                "Windows joinTargetPath with empty subDir emits single backslash",
+                "C:\\Users\\Alice\\.paragrav\\scratch\\paragrav-desktop-remote.json",
+                RemoteByokCoordinator.joinTargetPath(
+                    "C:\\Users\\Alice\\.paragrav\\scratch", "", "paragrav-desktop-remote.json", true,
+                ),
+            )
+            assertEq(
+                "POSIX joinTargetPath with empty subDir emits single slash",
+                "/Users/alice/.paragrav/scratch/paragrav-desktop-remote.json",
+                RemoteByokCoordinator.joinTargetPath(
+                    "/Users/alice/.paragrav/scratch/", "", "paragrav-desktop-remote.json", false,
+                ),
+            )
 
             assertEq(
                 "Windows UNC file URI",
@@ -1110,6 +1124,34 @@ class RemoteByokTest {
                     true,
                 ),
             )
+            assertEq(
+                "deriveParagravDataDir Windows v2.42.0 scratch dir",
+                "C:\\Users\\Alice\\AppData\\Local\\Paragrav",
+                RemoteDesktopAiConfigClient.deriveParagravDataDir(
+                    "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app\\scratch",
+                    true,
+                ),
+            )
+            assertEq(
+                "deriveParagravDataDir POSIX v2.42.0 scratch dir",
+                "/home/alice/.local/share/Paragrav",
+                RemoteDesktopAiConfigClient.deriveParagravDataDir(
+                    "/home/alice/.local/share/Paragrav/home/.gemini/antigravity-app/scratch",
+                    false,
+                ),
+            )
+            val winCandidates = RemoteDesktopAiConfigClient.resolveCandidateMetaDirs(
+                "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app\\scratch",
+                true,
+            )
+            assertEq("Windows scratch resolves 3 candidate metadata dirs", 3, winCandidates.size)
+            assertEq("candidate[0] is scratch", "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app\\scratch", winCandidates[0])
+            assertEq("candidate[1] is antigravity-app", "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app", winCandidates[1])
+            assertEq("candidate[2] is .gemini", "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini", winCandidates[2])
+            assertFalse(
+                "UNSUPPORTED_DESKTOP_MSG must not mention syncing Android API Keys",
+                RemoteDesktopAiConfigClient.UNSUPPORTED_DESKTOP_MSG.contains("Android API Keys", ignoreCase = true),
+            )
 
             // 3. SSRF protection on test/fetch endpoints
             assertTrue(
@@ -1376,6 +1418,282 @@ class RemoteByokTest {
                 client.destroy()
             }
 
+            // 4b. Real v2.42.0 Windows language_server.exe: GetStandaloneDir returns ...\antigravity-app\scratch,
+            //     ReadFile returns HTTP 500 {"code":"unknown","message":"failed to stat file before reading: ..."} for missing files,
+            //     and already-installed Paragrav Desktop placed paragrav-desktop-remote.json in parent antigravity-app\.
+            val winScratchDir = "C:\\Users\\Administrator\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app\\scratch"
+            val winScratchMetaUri = "file:///C:/Users/Administrator/AppData/Local/Paragrav/home/.gemini/antigravity-app/scratch/paragrav-desktop-remote.json"
+            val winParentMetaUri = "file:///C:/Users/Administrator/AppData/Local/Paragrav/home/.gemini/antigravity-app/paragrav-desktop-remote.json"
+            val winRealByokPath = "C:\\Users\\Administrator\\AppData\\Local\\Paragrav\\config\\byok-config.json"
+            val winRealByokUri = "file:///C:/Users/Administrator/AppData/Local/Paragrav/config/byok-config.json"
+            val readUrisSeen = ArrayList<String>()
+            val scratchWritten = AtomicReference("")
+            val scratchCloudUrl = AtomicReference("")
+            val scratchExistingClient = RemoteDesktopAiConfigClient(
+                rpcInvoker = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
+                    override fun proxyUnary(
+                        targetUuid: String,
+                        rpcPath: String,
+                        headers: Map<String, String>,
+                        body: ByteArray,
+                        timeoutMs: Int,
+                    ): RemoteRelayClient.UnaryResult {
+                        val req = JSONObject(String(body, StandardCharsets.UTF_8))
+                        return when (rpcPath) {
+                            RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
+                                JSONObject().put("standaloneDir", winScratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                                emptyMap(),
+                            )
+                            RemoteDesktopAiConfigClient.RPC_READ_FILE -> {
+                                val uri = req.optString("uri", "")
+                                readUrisSeen.add(uri)
+                                assertFalse("ReadFile URI must NEVER have double slash in path: $uri", uri.substringAfter("file:///").contains("//"))
+                                when (uri) {
+                                    winScratchMetaUri -> RemoteRelayClient.UnaryResult.error(
+                                        500,
+                                        2,
+                                        "{\"code\":\"unknown\",\"message\":\"failed to stat file before reading: GetFileAttributesEx C:\\\\Users\\\\Administrator\\\\AppData\\\\Local\\\\Paragrav\\\\home\\\\.gemini\\\\antigravity-app\\\\scratch\\\\paragrav-desktop-remote.json: The system cannot find the file specified.\"}",
+                                    )
+                                    winParentMetaUri -> {
+                                        val meta = JSONObject()
+                                            .put("format", "paragrav-desktop-remote-v1")
+                                            .put("product", "Paragrav Desktop")
+                                            .put("byokConfigPath", winRealByokPath)
+                                            .put("gatewayPort", 45260)
+                                            .put("platform", "windows")
+                                        RemoteRelayClient.UnaryResult.success(
+                                            JSONObject()
+                                                .put("content", RelayCodec.base64Encode(meta.toString().toByteArray(StandardCharsets.UTF_8)))
+                                                .put("language", "LANGUAGE_JSON")
+                                                .toString()
+                                                .toByteArray(StandardCharsets.UTF_8),
+                                            emptyMap(),
+                                        )
+                                    }
+                                    winRealByokUri -> RemoteRelayClient.UnaryResult.success(
+                                        JSONObject()
+                                            .put("content", RelayCodec.base64Encode(initialByokBytes))
+                                            .put("language", "LANGUAGE_JSON")
+                                            .toString()
+                                            .toByteArray(StandardCharsets.UTF_8),
+                                        emptyMap(),
+                                    )
+                                    else -> RemoteRelayClient.UnaryResult.error(
+                                        500,
+                                        2,
+                                        "{\"code\":\"unknown\",\"message\":\"failed to stat file before reading: unexpected $uri\"}",
+                                    )
+                                }
+                            }
+                            RemoteByokCoordinator.RPC_WRITE_FILE -> {
+                                assertEq("WriteFile targets Desktop byok-config.json", winRealByokUri, req.optString("uri", ""))
+                                scratchWritten.set(String(RelayCodec.base64Decode(req.optString("content", "")), StandardCharsets.UTF_8))
+                                RemoteRelayClient.UnaryResult.success("{}".toByteArray(StandardCharsets.UTF_8), emptyMap())
+                            }
+                            RemoteByokCoordinator.RPC_SET_CLOUD_CODE_URL -> {
+                                scratchCloudUrl.set(req.optString("url", ""))
+                                RemoteRelayClient.UnaryResult.success("{}".toByteArray(StandardCharsets.UTF_8), emptyMap())
+                            }
+                            else -> RemoteRelayClient.UnaryResult.error(404, 5, "unknown rpc $rpcPath")
+                        }
+                    }
+                },
+                callback = null,
+            )
+            try {
+                val res = JSONObject(scratchExistingClient.loadDesktopAiConfigSync("desktop-bugkgo7-mighty-vertex"))
+                assertTrue("v2.42.0 scratch parent discovery ok", res.getBoolean("ok"))
+                assertTrue("v2.42.0 scratch parent discovery supported", res.getBoolean("supported"))
+                assertEq("v2.42.0 scratch parent discovery source", "paragrav_desktop", res.getString("source"))
+                assertEq("v2.42.0 scratch parent discovery port", 45260, res.getInt("gatewayPort"))
+                assertEq("first ReadFile probed scratch metadata", winScratchMetaUri, readUrisSeen[0])
+                assertEq("second ReadFile found parent antigravity-app metadata", winParentMetaUri, readUrisSeen[1])
+                assertEq("third ReadFile read Desktop byok-config.json", winRealByokUri, readUrisSeen[2])
+                val saveRes = JSONObject(
+                    scratchExistingClient.saveDesktopAiConfigSync(
+                        "desktop-bugkgo7-mighty-vertex",
+                        res.getJSONObject("config").toString(),
+                        null,
+                    ),
+                )
+                assertTrue("v2.42.0 save ok", saveRes.getBoolean("ok") && saveRes.getBoolean("saved"))
+                assertTrue("v2.42.0 save wrote envelope", scratchWritten.get().contains("agy-byok-desktop-state-v1"))
+                assertTrue("v2.42.0 save refreshed CloudCodeURL", scratchCloudUrl.get().startsWith("http://127.0.0.1:45260/cloudcode/s"))
+            } finally {
+                scratchExistingClient.destroy()
+            }
+
+            // 4c. Fresh Paragrav Desktop (metadata in scratch\, byok-config.json NOT created yet; localized non-English Windows stat error):
+            //     must return supported=true with empty editable config AND create byok-config.json on save.
+            val freshWritten = AtomicReference("")
+            val freshClient = RemoteDesktopAiConfigClient(
+                rpcInvoker = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
+                    override fun proxyUnary(
+                        targetUuid: String,
+                        rpcPath: String,
+                        headers: Map<String, String>,
+                        body: ByteArray,
+                        timeoutMs: Int,
+                    ): RemoteRelayClient.UnaryResult {
+                        val req = JSONObject(String(body, StandardCharsets.UTF_8))
+                        return when (rpcPath) {
+                            RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
+                                JSONObject().put("standaloneDir", winScratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                                emptyMap(),
+                            )
+                            RemoteDesktopAiConfigClient.RPC_READ_FILE -> {
+                                when (req.optString("uri", "")) {
+                                    winScratchMetaUri -> {
+                                        val meta = JSONObject()
+                                            .put("format", "paragrav-desktop-remote-v1")
+                                            .put("product", "Paragrav Desktop")
+                                            .put("byokConfigPath", winRealByokPath)
+                                            .put("gatewayPort", 45260)
+                                            .put("platform", "windows")
+                                        RemoteRelayClient.UnaryResult.success(
+                                            JSONObject()
+                                                .put("content", RelayCodec.base64Encode(meta.toString().toByteArray(StandardCharsets.UTF_8)))
+                                                .toString()
+                                                .toByteArray(StandardCharsets.UTF_8),
+                                            emptyMap(),
+                                        )
+                                    }
+                                    winRealByokUri -> RemoteRelayClient.UnaryResult.error(
+                                        500,
+                                        2,
+                                        "{\"code\":\"unknown\",\"message\":\"failed to stat file before reading: GetFileAttributesEx C:\\\\Users\\\\Administrator\\\\AppData\\\\Local\\\\Paragrav\\\\config\\\\byok-config.json: Sistem tidak dapat menemukan berkas yang ditentukan.\"}",
+                                    )
+                                    else -> RemoteRelayClient.UnaryResult.error(404, 5, "not found")
+                                }
+                            }
+                            RemoteByokCoordinator.RPC_WRITE_FILE -> {
+                                assertEq("fresh save creates Desktop byok-config.json", winRealByokUri, req.optString("uri", ""))
+                                assertTrue("fresh save sets overwrite=true", req.optBoolean("overwrite", false))
+                                freshWritten.set(String(RelayCodec.base64Decode(req.optString("content", "")), StandardCharsets.UTF_8))
+                                RemoteRelayClient.UnaryResult.success("{}".toByteArray(StandardCharsets.UTF_8), emptyMap())
+                            }
+                            RemoteByokCoordinator.RPC_SET_CLOUD_CODE_URL ->
+                                RemoteRelayClient.UnaryResult.success("{}".toByteArray(StandardCharsets.UTF_8), emptyMap())
+                            else -> RemoteRelayClient.UnaryResult.error(404, 5, "unknown rpc $rpcPath")
+                        }
+                    }
+                },
+                callback = null,
+            )
+            try {
+                val freshRes = JSONObject(freshClient.loadDesktopAiConfigSync("desktop-fresh"))
+                assertTrue("fresh Desktop load ok", freshRes.getBoolean("ok"))
+                assertTrue("fresh Desktop without byok-config.json still supported=true", freshRes.getBoolean("supported"))
+                assertEq("fresh Desktop has 0 profiles initially", 0, freshRes.getJSONObject("config").getJSONArray("profiles").length())
+                val newCfg = JSONObject()
+                    .put("schemaVersion", 2)
+                    .put("enabled", true)
+                    .put("activeProfileId", "prof_new")
+                    .put(
+                        "profiles",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "prof_new")
+                                .put("name", "Fresh Key")
+                                .put("providerId", "openai")
+                                .put("apiKey", "sk-fresh-12345678")
+                                .put("baseUrl", "https://api.openai.com/v1")
+                                .put("wireProtocol", "openai")
+                                .put("enabled", true)
+                                .put("models", JSONArray().put(JSONObject().put("modelId", "gpt-4.1").put("enabled", true))),
+                        ),
+                    )
+                val saveNew = JSONObject(freshClient.saveDesktopAiConfigSync("desktop-fresh", newCfg.toString(), null))
+                assertTrue("fresh Desktop first-time save ok", saveNew.getBoolean("ok") && saveNew.getBoolean("saved"))
+                assertTrue("fresh Desktop save created byok-config.json payload", freshWritten.get().contains("Fresh Key"))
+            } finally {
+                freshClient.destroy()
+            }
+
+            // 4d. Fallback discovery via deriveParagravDataDir + logs/desktop-runtime.json when metadata files are absent
+            val runtimeJsonUri = "file:///C:/Users/Administrator/AppData/Local/Paragrav/logs/desktop-runtime.json"
+            val runtimeFallbackClient = RemoteDesktopAiConfigClient(
+                rpcInvoker = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
+                    override fun proxyUnary(
+                        targetUuid: String,
+                        rpcPath: String,
+                        headers: Map<String, String>,
+                        body: ByteArray,
+                        timeoutMs: Int,
+                    ): RemoteRelayClient.UnaryResult {
+                        val req = JSONObject(String(body, StandardCharsets.UTF_8))
+                        return when (rpcPath) {
+                            RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
+                                JSONObject().put("standaloneDir", winScratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                                emptyMap(),
+                            )
+                            RemoteDesktopAiConfigClient.RPC_READ_FILE -> {
+                                when (req.optString("uri", "")) {
+                                    runtimeJsonUri -> RemoteRelayClient.UnaryResult.success(
+                                        JSONObject()
+                                            .put("content", RelayCodec.base64Encode("{\"gatewayPort\":45999,\"coreVersion\":\"2.42.0\"}".toByteArray(StandardCharsets.UTF_8)))
+                                            .toString()
+                                            .toByteArray(StandardCharsets.UTF_8),
+                                        emptyMap(),
+                                    )
+                                    else -> RemoteRelayClient.UnaryResult.error(
+                                        500,
+                                        2,
+                                        "{\"code\":\"unknown\",\"message\":\"failed to stat file before reading: missing\"}",
+                                    )
+                                }
+                            }
+                            else -> RemoteRelayClient.UnaryResult.error(404, 5, "unknown rpc $rpcPath")
+                        }
+                    }
+                },
+                callback = null,
+            )
+            try {
+                val rtRes = JSONObject(runtimeFallbackClient.loadDesktopAiConfigSync("desktop-rt"))
+                assertTrue("desktop-runtime.json fallback ok", rtRes.getBoolean("ok"))
+                assertTrue("desktop-runtime.json fallback supported=true", rtRes.getBoolean("supported"))
+                assertEq("desktop-runtime.json fallback extracts gateway_port", 45999, rtRes.getInt("gatewayPort"))
+            } finally {
+                runtimeFallbackClient.destroy()
+            }
+
+            // 4e. Transient/permission RPC failure during metadata probe returns retryable ok=false (NEVER caches supported=false)
+            val errClient = RemoteDesktopAiConfigClient(
+                rpcInvoker = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
+                    override fun proxyUnary(
+                        targetUuid: String,
+                        rpcPath: String,
+                        headers: Map<String, String>,
+                        body: ByteArray,
+                        timeoutMs: Int,
+                    ): RemoteRelayClient.UnaryResult {
+                        return when (rpcPath) {
+                            RemoteByokCoordinator.RPC_GET_STANDALONE_DIR -> RemoteRelayClient.UnaryResult.success(
+                                JSONObject().put("standaloneDir", winScratchDir).toString().toByteArray(StandardCharsets.UTF_8),
+                                emptyMap(),
+                            )
+                            RemoteDesktopAiConfigClient.RPC_READ_FILE -> RemoteRelayClient.UnaryResult.error(
+                                500,
+                                2,
+                                "{\"code\":\"unknown\",\"message\":\"failed to stat file before reading: Access is denied.\"}",
+                            )
+                            else -> RemoteRelayClient.UnaryResult.error(404, 5, "unknown")
+                        }
+                    }
+                },
+                callback = null,
+            )
+            try {
+                val errRes = JSONObject(errClient.loadDesktopAiConfigSync("desktop-perm-err"))
+                assertFalse("Access denied returns retryable ok=false", errRes.getBoolean("ok"))
+                assertTrue("Access denied preserves diagnostic error", errRes.optString("error", "").contains("Access is denied"))
+                val cachedAfterErr = JSONObject(errClient.getCachedStateJson())
+                assertFalse("Access denied must NOT cache unsupported state", cachedAfterErr.getBoolean("loaded"))
+            } finally {
+                errClient.destroy()
+            }
+
             // 5. Upstream non-Paragrav Desktop (no metadata & no Paragrav home/.gemini layout) -> supported=false
             val upstreamClient = RemoteDesktopAiConfigClient(
                 rpcInvoker = object : RemoteDesktopAiConfigClient.RelayRpcInvoker {
@@ -1404,6 +1722,7 @@ class RemoteByokTest {
                 assertTrue("upstream load ok", upRes.getBoolean("ok"))
                 assertFalse("upstream supported=false", upRes.getBoolean("supported"))
                 assertEq("upstream source", "upstream_desktop", upRes.getString("source"))
+                assertFalse("upstream error must not mention Android API Keys sync", upRes.optString("error", "").contains("Android API Keys", ignoreCase = true))
             } finally {
                 upstreamClient.destroy()
             }

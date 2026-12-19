@@ -18,7 +18,7 @@ function getActiveSummaryText() {
       return 'Desktop (' + getRemoteTargetName() + ') — Manage API Keys & BYOK models on Desktop';
     }
     if (!remoteDesktopAiState.supported) {
-      return 'Desktop (' + getRemoteTargetName() + ') — Tap Manage Keys to sync Android API keys';
+      return 'Desktop (' + getRemoteTargetName() + ') — Built-in Desktop BYOK config not detected';
     }
   }
   var cfg = loadAiConfig();

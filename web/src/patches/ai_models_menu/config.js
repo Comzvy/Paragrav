@@ -5,9 +5,6 @@
  */
 'use strict';
 
-if (window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl) {
-  return;
-}
 if (window.__agAiModels && window.__agAiModels.__installed) {
   return;
 }
@@ -15,12 +12,233 @@ if (window.__agAiModels && window.__agAiModels.__installed) {
 var STORAGE_KEY = 'agy_ai_models_config_v1';
 var devSessionConfig = null;
 
+function isRemoteControlMode() {
+  return Boolean(typeof window !== 'undefined' && window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl);
+}
+
+function getRemoteBridgeToken() {
+  if (typeof window !== 'undefined' && window.__AG_REMOTE_BRIDGE_TOKEN__ !== undefined && window.__AG_REMOTE_BRIDGE_TOKEN__ !== null) {
+    return String(window.__AG_REMOTE_BRIDGE_TOKEN__);
+  }
+  return '';
+}
+
+function getRemoteTargetName() {
+  if (remoteDesktopAiState && remoteDesktopAiState.desktopName) {
+    return String(remoteDesktopAiState.desktopName);
+  }
+  if (typeof window !== 'undefined' && window.__AG_REMOTE_TARGET__ && window.__AG_REMOTE_TARGET__.name) {
+    return String(window.__AG_REMOTE_TARGET__.name);
+  }
+  return 'Desktop';
+}
+
+function hasRemoteDesktopAiBridge() {
+  return Boolean(
+    isRemoteControlMode() &&
+    typeof window !== 'undefined' &&
+    window.AgyRemoteBridge &&
+    typeof window.AgyRemoteBridge.loadRemoteDesktopAiConfigAsync === 'function'
+  );
+}
+
+var remoteDesktopAiState = {
+  loaded: false,
+  loading: false,
+  supported: true,
+  source: '',
+  desktopProduct: '',
+  desktopName: '',
+  gatewayPort: 0,
+  error: '',
+  config: null,
+  slotMap: {}
+};
+
+var pendingRemoteDesktopAiReqs = {};
+var remoteDesktopAiReqSeq = 0;
+var activeModalRemoteStateListener = null;
+var remoteDesktopAutoLoadTriggered = false;
+
+function refreshInlineAiSummaries() {
+  try {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    var summaryEls = document.querySelectorAll('[data-agy-ai-summary="1"]');
+    for (var i = 0; i < summaryEls.length; i++) {
+      if (typeof getActiveSummaryText === 'function') {
+        summaryEls[i].textContent = getActiveSummaryText();
+      }
+    }
+  } catch (_) {}
+}
+
+function triggerRemoteDesktopUserStatusRefresh(delayedRetry) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agUserStatusRefresh === 'function') {
+      window.__agUserStatusRefresh();
+      if (delayedRetry) {
+        setTimeout(function () {
+          try {
+            if (typeof window.__agUserStatusRefresh === 'function') {
+              window.__agUserStatusRefresh();
+            }
+          } catch (_) {}
+        }, 2600);
+      }
+    }
+  } catch (_) {}
+}
+
+function applyRemoteDesktopAiSnapshot(rawSnapshot, triggerRefresh) {
+  if (!rawSnapshot) return null;
+  var parsed = null;
+  try {
+    parsed = typeof rawSnapshot === 'string' ? JSON.parse(rawSnapshot) : rawSnapshot;
+  } catch (_) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  var isLoaded = parsed.loaded === true || parsed.saved === true || (parsed.ok === true && (parsed.config || parsed.supported === false));
+  if (isLoaded) {
+    remoteDesktopAiState.loaded = true;
+    remoteDesktopAiState.loading = false;
+    remoteDesktopAiState.supported = parsed.supported !== false;
+    remoteDesktopAiState.source = parsed.source ? String(parsed.source) : remoteDesktopAiState.source;
+    remoteDesktopAiState.desktopProduct = parsed.desktopProduct ? String(parsed.desktopProduct) : remoteDesktopAiState.desktopProduct;
+    if (parsed.desktopName) {
+      remoteDesktopAiState.desktopName = String(parsed.desktopName);
+    }
+    if (typeof parsed.gatewayPort === 'number' && parsed.gatewayPort > 0) {
+      remoteDesktopAiState.gatewayPort = parsed.gatewayPort;
+    }
+    remoteDesktopAiState.error = parsed.error ? String(parsed.error) : '';
+    if (parsed.config && typeof parsed.config === 'object') {
+      remoteDesktopAiState.config = parsed.config;
+    }
+    if (parsed.slotMap && typeof parsed.slotMap === 'object') {
+      var smRes = validateSlotMap(parsed.slotMap);
+      if (smRes.ok) {
+        remoteDesktopAiState.slotMap = smRes.slotMap;
+      }
+    }
+    invalidateModelDisplayCache();
+    refreshInlineAiSummaries();
+    if (typeof activeModalRemoteStateListener === 'function') {
+      try { activeModalRemoteStateListener(parsed); } catch (_) {}
+    }
+  } else if (parsed.ok === false && parsed.error) {
+    remoteDesktopAiState.loading = false;
+    remoteDesktopAiState.error = String(parsed.error);
+  }
+
+  if (triggerRefresh) {
+    triggerRemoteDesktopUserStatusRefresh(parsed.cloudCodeSynced === false);
+  }
+  return parsed;
+}
+
+function hydrateRemoteDesktopAiCacheSync() {
+  if (!isRemoteControlMode() || remoteDesktopAiState.loaded) return;
+  try {
+    if (typeof window !== 'undefined' && window.AgyRemoteBridge &&
+        typeof window.AgyRemoteBridge.getCachedRemoteDesktopAiConfig === 'function') {
+      var raw = window.AgyRemoteBridge.getCachedRemoteDesktopAiConfig(getRemoteBridgeToken());
+      if (raw) {
+        applyRemoteDesktopAiSnapshot(raw, false);
+      }
+    }
+  } catch (_) {}
+}
+
+window.__onAgRemoteDesktopAiConfigChanged = function (snapshot, triggerRefresh) {
+  applyRemoteDesktopAiSnapshot(snapshot, Boolean(triggerRefresh));
+};
+
+window.__onAgRemoteDesktopAiConfigResult = function (requestId, res, triggerRefresh) {
+  var key = String(requestId || '');
+  var parsed = applyRemoteDesktopAiSnapshot(res, Boolean(triggerRefresh));
+  if (!parsed) {
+    try {
+      parsed = typeof res === 'string' ? JSON.parse(res) : (res || { ok: false, error: 'Empty response' });
+    } catch (e) {
+      parsed = { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+  var entry = pendingRemoteDesktopAiReqs[key];
+  if (!entry) return;
+  delete pendingRemoteDesktopAiReqs[key];
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.resolve(parsed);
+};
+
+function loadRemoteDesktopAiConfigAsync() {
+  if (!hasRemoteDesktopAiBridge()) {
+    return Promise.resolve({
+      ok: false,
+      loaded: false,
+      supported: false,
+      error: 'Remote Desktop BYOK bridge requires a newer Paragrav Android build.'
+    });
+  }
+  remoteDesktopAiState.loading = true;
+  return new Promise(function (resolve) {
+    var reqId = 'rd_load_' + (++remoteDesktopAiReqSeq) + '_' + Date.now();
+    var timer = setTimeout(function () {
+      if (pendingRemoteDesktopAiReqs[reqId]) {
+        delete pendingRemoteDesktopAiReqs[reqId];
+        remoteDesktopAiState.loading = false;
+        resolve({ ok: false, error: 'Timed out loading API Key configuration from Desktop.' });
+      }
+    }, 20000);
+    pendingRemoteDesktopAiReqs[reqId] = { resolve: resolve, timer: timer };
+    try {
+      window.AgyRemoteBridge.loadRemoteDesktopAiConfigAsync(getRemoteBridgeToken(), reqId);
+    } catch (e) {
+      delete pendingRemoteDesktopAiReqs[reqId];
+      clearTimeout(timer);
+      remoteDesktopAiState.loading = false;
+      resolve({ ok: false, error: String(e && e.message ? e.message : e) });
+    }
+  });
+}
+
+function saveRemoteDesktopAiConfigAsync(cfg, slotMap) {
+  invalidateModelDisplayCache();
+  purgeLegacyLocalStorage();
+  if (!hasRemoteDesktopAiBridge() || typeof window.AgyRemoteBridge.saveRemoteDesktopAiConfigAsync !== 'function') {
+    return Promise.resolve({
+      ok: false,
+      error: 'Remote Desktop BYOK save bridge is unavailable.'
+    });
+  }
+  return new Promise(function (resolve) {
+    var reqId = 'rd_save_' + (++remoteDesktopAiReqSeq) + '_' + Date.now();
+    var timer = setTimeout(function () {
+      if (pendingRemoteDesktopAiReqs[reqId]) {
+        delete pendingRemoteDesktopAiReqs[reqId];
+        resolve({ ok: false, error: 'Timed out saving API Key configuration to Desktop.' });
+      }
+    }, 25000);
+    pendingRemoteDesktopAiReqs[reqId] = { resolve: resolve, timer: timer };
+    try {
+      var cfgStr = JSON.stringify(cfg);
+      var slotsStr = JSON.stringify(slotMap || remoteDesktopAiState.slotMap || {});
+      window.AgyRemoteBridge.saveRemoteDesktopAiConfigAsync(getRemoteBridgeToken(), reqId, cfgStr, slotsStr);
+    } catch (e) {
+      delete pendingRemoteDesktopAiReqs[reqId];
+      clearTimeout(timer);
+      resolve({ ok: false, error: String(e && e.message ? e.message : e) });
+    }
+  });
+}
+
 function hasNativeAiConfigReader() {
-  return !!(window.Android && typeof window.Android.getAiConfig === 'function');
+  return !!(window.Android && typeof window.Android.getAiConfig === 'function') || hasRemoteDesktopAiBridge();
 }
 
 function hasNativeAiConfigWriter() {
-  return !!(window.Android && typeof window.Android.saveAiConfig === 'function');
+  return !!(window.Android && typeof window.Android.saveAiConfig === 'function') || hasRemoteDesktopAiBridge();
 }
 
 function purgeLegacyLocalStorage() {
@@ -614,6 +832,14 @@ function mergeConfigs(defaults, loaded) {
 
 function loadAiConfig() {
   var defaults = getDefaultConfig();
+  if (isRemoteControlMode()) {
+    purgeLegacyLocalStorage();
+    hydrateRemoteDesktopAiCacheSync();
+    if (remoteDesktopAiState.config && typeof remoteDesktopAiState.config === 'object') {
+      return mergeConfigs(defaults, remoteDesktopAiState.config);
+    }
+    return defaults;
+  }
   if (hasNativeAiConfigReader()) {
     purgeLegacyLocalStorage();
     try {
@@ -645,6 +871,13 @@ function loadAiConfig() {
 
 function saveAiConfigToBridge(cfg) {
   invalidateModelDisplayCache();
+  if (isRemoteControlMode()) {
+    purgeLegacyLocalStorage();
+    try {
+      remoteDesktopAiState.config = JSON.parse(JSON.stringify(cfg));
+    } catch (_) {}
+    return hasRemoteDesktopAiBridge();
+  }
   if (hasNativeAiConfigWriter()) {
     purgeLegacyLocalStorage();
     try {
@@ -669,6 +902,31 @@ function saveAiConfigToBridge(cfg) {
 }
 
 function fetchProviderModelsFromBridge(providerId, baseUrl, apiKey, wireProtocol) {
+  if (isRemoteControlMode() && window.AgyRemoteBridge &&
+      typeof window.AgyRemoteBridge.fetchRemoteDesktopAiModelsAsync === 'function') {
+    return new Promise(function (resolve) {
+      try {
+        var reqId = 'pt_' + (++profileTestSeq) + '_' + Date.now();
+        var timer = setTimeout(function () {
+          if (pendingProfileTests[reqId]) {
+            delete pendingProfileTests[reqId];
+            resolve({ ok: false, error: 'Model fetch timed out after 30s.' });
+          }
+        }, 30000);
+        pendingProfileTests[reqId] = { resolve: resolve, timer: timer };
+        window.AgyRemoteBridge.fetchRemoteDesktopAiModelsAsync(
+          getRemoteBridgeToken(),
+          reqId,
+          String(providerId || ''),
+          String(baseUrl || ''),
+          String(apiKey || ''),
+          String(wireProtocol || 'openai')
+        );
+      } catch (e) {
+        resolve({ ok: false, error: String(e && e.message ? e.message : e) });
+      }
+    });
+  }
   return new Promise(function (resolve) {
     setTimeout(function () {
       try {
@@ -687,7 +945,7 @@ function fetchProviderModelsFromBridge(providerId, baseUrl, apiKey, wireProtocol
         resolve({ ok: false, error: String(e && e.message ? e.message : e) });
         return;
       }
-      resolve({ ok: false, error: 'Android bridge is not available in this environment.' });
+      resolve({ ok: false, error: 'AI model discovery bridge is not available in this environment.' });
     }, 30);
   });
 }
@@ -727,6 +985,27 @@ window.__onAgAiProfileTestResult = function (requestId, res) {
 function testAiProfileAsyncViaBridge(profileId, providerId, baseUrl, apiKey, wireProtocol) {
   return new Promise(function (resolve) {
     try {
+      if (isRemoteControlMode() && window.AgyRemoteBridge &&
+          typeof window.AgyRemoteBridge.testRemoteDesktopAiProfileAsync === 'function') {
+        var rReqId = 'pt_' + (++profileTestSeq) + '_' + Date.now();
+        var rTimer = setTimeout(function () {
+          if (pendingProfileTests[rReqId]) {
+            delete pendingProfileTests[rReqId];
+            resolve({ ok: false, error: 'Profile test timed out after 30s.' });
+          }
+        }, 30000);
+        pendingProfileTests[rReqId] = { resolve: resolve, timer: rTimer };
+        window.AgyRemoteBridge.testRemoteDesktopAiProfileAsync(
+          getRemoteBridgeToken(),
+          rReqId,
+          String(profileId || ''),
+          String(providerId || ''),
+          String(baseUrl || ''),
+          String(apiKey || ''),
+          String(wireProtocol || 'openai')
+        );
+        return;
+      }
       if (window.Android && typeof window.Android.testAiProfileAsync === 'function') {
         var reqId = 'pt_' + (++profileTestSeq) + '_' + Date.now();
         var timer = setTimeout(function () {
@@ -824,6 +1103,9 @@ window.__onAgAiProfileSwitched = function (ev) {
 scrubLegacyLocalStorageOnInit();
 
 function isHybridModeViaBridge() {
+  if (isRemoteControlMode()) {
+    return true;
+  }
   try {
     if (window.Android && typeof window.Android.isHybridAiMode === 'function') {
       return Boolean(window.Android.isHybridAiMode(getBridgeToken()));
@@ -941,6 +1223,10 @@ function isValidCustomHeaderEntry(key, value) {
 }
 
 function loadAiSlotMapFromBridge() {
+  if (isRemoteControlMode()) {
+    hydrateRemoteDesktopAiCacheSync();
+    return remoteDesktopAiState.slotMap || {};
+  }
   try {
     if (window.Android && typeof window.Android.getAiSlotMap === 'function') {
       var raw = window.Android.getAiSlotMap(getBridgeToken());
@@ -959,6 +1245,11 @@ function saveAiSlotMapToBridge(slotMap) {
     var res = validateSlotMap(slotMap);
     if (!res.ok) return false;
     if (Object.keys(res.slotMap).length === 0) return true;
+    if (isRemoteControlMode()) {
+      var nextSlots = Object.assign({}, remoteDesktopAiState.slotMap || {}, res.slotMap);
+      remoteDesktopAiState.slotMap = nextSlots;
+      return true;
+    }
     if (window.Android && typeof window.Android.saveAiSlotMap === 'function') {
       return Boolean(window.Android.saveAiSlotMap(getBridgeToken(), JSON.stringify(res.slotMap)));
     }

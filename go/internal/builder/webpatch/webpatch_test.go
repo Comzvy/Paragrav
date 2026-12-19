@@ -223,8 +223,12 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 		!strings.Contains(hybPatched, `group:{groupName:"Local",options:_localHfOpts}`) ||
 		!strings.Contains(hybPatched, `className:"inline-flex items-center gap-1.5 min-w-0"},"Local",`) ||
 		!strings.Contains(hybPatched, `tagDescription:"Local models run offline on Android and are unavailable on Cloud Remote."`) ||
+		!strings.Contains(hybPatched, `"byok-remote-configure-row"`) ||
+		!strings.Contains(hybPatched, `"+ Configure Desktop API Keys..."`) ||
+		!strings.Contains(hybPatched, `"byok-remote-enable-row"`) ||
+		!strings.Contains(hybPatched, `window.__agOpenAiModelsModal||window.__agRemoteDesktop?.openByokSettings`) ||
 		strings.Contains(hybPatched, "Local HF") {
-		t.Fatalf("PatchHybridModels did not emit clean Local display labels: %s", hybPatched)
+		t.Fatalf("PatchHybridModels did not emit clean Local/Remote Desktop BYOK controls: %s", hybPatched)
 	}
 
 	ctxSrc := `function K8d(a){a=VI(a);return Gl(a,{selector:F8d,equalityFn:G8d})};` +

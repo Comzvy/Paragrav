@@ -342,52 +342,54 @@ var FALLBACK_BWG_PLUGINS = [
   }
 ];
 
-window.__agMcpPluginsFallback = {
-  getAvailableCascadePlugins: function (req) {
-    var q = (req && req.searchQuery ? String(req.searchQuery) : '').trim().toLowerCase();
-    var filtered = !q
-      ? FALLBACK_MCP_SERVERS
-      : FALLBACK_MCP_SERVERS.filter(function (item) {
-          return (
-            item.title.toLowerCase().indexOf(q) !== -1 ||
-            item.id.toLowerCase().indexOf(q) !== -1 ||
-            item.description.toLowerCase().indexOf(q) !== -1
-          );
-        });
-    return { plugins: filtered };
-  },
-  getBuildWithGooglePlugins: function () {
-    return { plugins: FALLBACK_BWG_PLUGINS };
-  },
-  installPluginLocally: function (uid) {
-    var match = null;
-    for (var i = 0; i < FALLBACK_BWG_PLUGINS.length; i++) {
-      if (FALLBACK_BWG_PLUGINS[i].plugin.uid === uid) {
-        match = FALLBACK_BWG_PLUGINS[i].plugin;
-        break;
+if (typeof isRemoteControlMode !== 'function' || !isRemoteControlMode()) {
+  window.__agMcpPluginsFallback = {
+    getAvailableCascadePlugins: function (req) {
+      var q = (req && req.searchQuery ? String(req.searchQuery) : '').trim().toLowerCase();
+      var filtered = !q
+        ? FALLBACK_MCP_SERVERS
+        : FALLBACK_MCP_SERVERS.filter(function (item) {
+            return (
+              item.title.toLowerCase().indexOf(q) !== -1 ||
+              item.id.toLowerCase().indexOf(q) !== -1 ||
+              item.description.toLowerCase().indexOf(q) !== -1
+            );
+          });
+      return { plugins: filtered };
+    },
+    getBuildWithGooglePlugins: function () {
+      return { plugins: FALLBACK_BWG_PLUGINS };
+    },
+    installPluginLocally: function (uid) {
+      var match = null;
+      for (var i = 0; i < FALLBACK_BWG_PLUGINS.length; i++) {
+        if (FALLBACK_BWG_PLUGINS[i].plugin.uid === uid) {
+          match = FALLBACK_BWG_PLUGINS[i].plugin;
+          break;
+        }
       }
-    }
-    var name = match ? match.name : uid;
-    var desc = match ? match.description : '';
-    if (window.Android && typeof window.Android.installLocalPlugin === 'function') {
-      var resStr = window.Android.installLocalPlugin(getBridgeToken(), uid, name, desc);
-      var res = JSON.parse(resStr || '{}');
-      if (!res.ok) {
-        throw new Error(res.error || 'Failed to install local plugin');
+      var name = match ? match.name : uid;
+      var desc = match ? match.description : '';
+      if (window.Android && typeof window.Android.installLocalPlugin === 'function') {
+        var resStr = window.Android.installLocalPlugin(getBridgeToken(), uid, name, desc);
+        var res = JSON.parse(resStr || '{}');
+        if (!res.ok) {
+          throw new Error(res.error || 'Failed to install local plugin');
+        }
+        return {};
       }
-      return {};
-    }
-    throw new Error('Android local plugin bridge unavailable');
-  },
-  removePluginLocally: function (uid) {
-    if (window.Android && typeof window.Android.removeLocalPlugin === 'function') {
-      var resStr = window.Android.removeLocalPlugin(getBridgeToken(), uid);
-      var res = JSON.parse(resStr || '{}');
-      if (!res.ok) {
-        throw new Error(res.error || 'Failed to remove local plugin');
+      throw new Error('Android local plugin bridge unavailable');
+    },
+    removePluginLocally: function (uid) {
+      if (window.Android && typeof window.Android.removeLocalPlugin === 'function') {
+        var resStr = window.Android.removeLocalPlugin(getBridgeToken(), uid);
+        var res = JSON.parse(resStr || '{}');
+        if (!res.ok) {
+          throw new Error(res.error || 'Failed to remove local plugin');
+        }
+        return {};
       }
-      return {};
+      throw new Error('Android local plugin bridge unavailable');
     }
-    throw new Error('Android local plugin bridge unavailable');
-  }
-};
+  };
+}

@@ -351,6 +351,41 @@ function mountRemoteUi(autoStartScanner, opts) {
 
     byokSectionHost.textContent = '';
 
+    if (inDesktop && typeof window !== 'undefined' && typeof window.__agOpenAiModelsModal === 'function') {
+      var deskHdr = document.createElement('div');
+      deskHdr.className = 'agy-remote-section-hdr';
+      var deskTitle = document.createElement('span');
+      deskTitle.textContent = 'Desktop API Keys (BYOK)';
+      deskHdr.appendChild(deskTitle);
+      byokSectionHost.appendChild(deskHdr);
+
+      var deskCard = document.createElement('div');
+      deskCard.className = 'agy-remote-byok-card';
+      deskCard.setAttribute('data-testid', 'agy-remote-desktop-byok-card');
+      var deskRow = document.createElement('div');
+      deskRow.className = 'agy-remote-row';
+      deskRow.style.justifyContent = 'space-between';
+      deskRow.style.gap = '10px';
+      var deskDesc = document.createElement('div');
+      deskDesc.className = 'agy-remote-hint';
+      deskDesc.style.flex = '1 1 180px';
+      deskDesc.textContent = 'View, add, edit, or test Custom API Keys configured directly on Paragrav Desktop.';
+      var deskBtn = document.createElement('button');
+      deskBtn.type = 'button';
+      deskBtn.className = 'agy-remote-btn agy-remote-btn-primary';
+      deskBtn.setAttribute('data-testid', 'agy-remote-desktop-byok-open-btn');
+      deskBtn.textContent = 'Manage Desktop Keys';
+      deskBtn.addEventListener('click', function () {
+        if (typeof window.__agOpenAiModelsModal === 'function') {
+          window.__agOpenAiModelsModal();
+        }
+      });
+      deskRow.appendChild(deskDesc);
+      deskRow.appendChild(deskBtn);
+      deskCard.appendChild(deskRow);
+      byokSectionHost.appendChild(deskCard);
+    }
+
     var hdr = document.createElement('div');
     hdr.className = 'agy-remote-section-hdr';
     var hdrTitle = document.createElement('span');

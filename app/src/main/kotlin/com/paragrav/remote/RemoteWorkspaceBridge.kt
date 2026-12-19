@@ -10,9 +10,10 @@ import java.security.MessageDigest
  * as `window.AgyRemoteBridge`.
  *
  * Intentionally exposes ONLY workspace switching, Desktop instance discovery,
- * saved Remote Desktop metadata, and redacted Remote BYOK orchestration (12 methods,
- * zero overloads) — NEVER local filesystem, shell, Shizuku, raw API keys, LAN bridge
- * tokens, or OAuth token APIs.
+ * saved Remote Desktop metadata, redacted Remote BYOK orchestration, and
+ * authenticated Remote Desktop BYOK config management (17 methods, zero overloads)
+ * — NEVER local Android filesystem, shell, Shizuku, local Android API keys,
+ * LAN bridge tokens, or OAuth token APIs.
  */
 class RemoteWorkspaceBridge {
 
@@ -24,9 +25,32 @@ class RemoteWorkspaceBridge {
         fun disableRemoteByokAsync(requestId: String?)
     }
 
+    /** Internal delegate interface for Desktop BYOK config CRUD/test over authenticated relay. */
+    internal interface DesktopAiBridgeDelegate {
+        fun getCachedDesktopAiConfigJson(): String
+        fun loadDesktopAiConfigAsync(requestId: String?)
+        fun saveDesktopAiConfigAsync(requestId: String?, configJson: String?, slotMapJson: String?)
+        fun fetchDesktopAiModelsAsync(
+            requestId: String?,
+            providerId: String?,
+            baseUrl: String?,
+            apiKey: String?,
+            wireProtocol: String?,
+        )
+        fun testDesktopAiProfileAsync(
+            requestId: String?,
+            profileId: String?,
+            providerId: String?,
+            baseUrl: String?,
+            apiKey: String?,
+            wireProtocol: String?,
+        )
+    }
+
     private val appContext: Context?
     private val sessionHost: RemoteSessionHost?
     private val byokDelegate: ByokBridgeDelegate?
+    private val desktopAiDelegate: DesktopAiBridgeDelegate?
     private val bridgeToken: String
 
     constructor(appContext: Context?, sessionHost: RemoteSessionHost?, bridgeToken: String?) {
@@ -47,14 +71,54 @@ class RemoteWorkspaceBridge {
                 sessionHost?.disableRemoteByokAsync(requestId)
             }
         }
+        this.desktopAiDelegate = object : DesktopAiBridgeDelegate {
+            override fun getCachedDesktopAiConfigJson(): String =
+                sessionHost?.getCachedRemoteDesktopAiConfigJson() ?: "{\"ok\":false,\"error\":\"Unavailable\"}"
+
+            override fun loadDesktopAiConfigAsync(requestId: String?) {
+                sessionHost?.loadRemoteDesktopAiConfigAsync(requestId)
+            }
+
+            override fun saveDesktopAiConfigAsync(requestId: String?, configJson: String?, slotMapJson: String?) {
+                sessionHost?.saveRemoteDesktopAiConfigAsync(requestId, configJson, slotMapJson)
+            }
+
+            override fun fetchDesktopAiModelsAsync(
+                requestId: String?,
+                providerId: String?,
+                baseUrl: String?,
+                apiKey: String?,
+                wireProtocol: String?,
+            ) {
+                sessionHost?.fetchRemoteDesktopAiModelsAsync(requestId, providerId, baseUrl, apiKey, wireProtocol)
+            }
+
+            override fun testDesktopAiProfileAsync(
+                requestId: String?,
+                profileId: String?,
+                providerId: String?,
+                baseUrl: String?,
+                apiKey: String?,
+                wireProtocol: String?,
+            ) {
+                sessionHost?.testRemoteDesktopAiProfileAsync(
+                    requestId, profileId, providerId, baseUrl, apiKey, wireProtocol,
+                )
+            }
+        }
         this.bridgeToken = bridgeToken ?: ""
     }
 
     /** Internal constructor for pure-JVM unit tests. */
-    internal constructor(byokDelegate: ByokBridgeDelegate?, bridgeToken: String?) {
+    internal constructor(
+        byokDelegate: ByokBridgeDelegate?,
+        bridgeToken: String?,
+        desktopAiDelegate: DesktopAiBridgeDelegate? = null,
+    ) {
         this.appContext = null
         this.sessionHost = null
         this.byokDelegate = byokDelegate
+        this.desktopAiDelegate = desktopAiDelegate
         this.bridgeToken = bridgeToken ?: ""
     }
 
@@ -157,5 +221,59 @@ class RemoteWorkspaceBridge {
     fun disableRemoteByokAsync(token: String?, requestId: String?) {
         if (!isAuthorized(token)) return
         byokDelegate?.disableRemoteByokAsync(requestId)
+    }
+
+    @JavascriptInterface
+    fun getCachedRemoteDesktopAiConfig(token: String?): String {
+        if (!isAuthorized(token)) {
+            return "{\"ok\":false,\"error\":\"Unauthorized\"}"
+        }
+        return desktopAiDelegate?.getCachedDesktopAiConfigJson() ?: "{\"ok\":false,\"error\":\"Unavailable\"}"
+    }
+
+    @JavascriptInterface
+    fun loadRemoteDesktopAiConfigAsync(token: String?, requestId: String?) {
+        if (!isAuthorized(token)) return
+        desktopAiDelegate?.loadDesktopAiConfigAsync(requestId)
+    }
+
+    @JavascriptInterface
+    fun saveRemoteDesktopAiConfigAsync(
+        token: String?,
+        requestId: String?,
+        configJson: String?,
+        slotMapJson: String?,
+    ) {
+        if (!isAuthorized(token)) return
+        desktopAiDelegate?.saveDesktopAiConfigAsync(requestId, configJson, slotMapJson)
+    }
+
+    @JavascriptInterface
+    fun fetchRemoteDesktopAiModelsAsync(
+        token: String?,
+        requestId: String?,
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?,
+    ) {
+        if (!isAuthorized(token)) return
+        desktopAiDelegate?.fetchDesktopAiModelsAsync(requestId, providerId, baseUrl, apiKey, wireProtocol)
+    }
+
+    @JavascriptInterface
+    fun testRemoteDesktopAiProfileAsync(
+        token: String?,
+        requestId: String?,
+        profileId: String?,
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?,
+    ) {
+        if (!isAuthorized(token)) return
+        desktopAiDelegate?.testDesktopAiProfileAsync(
+            requestId, profileId, providerId, baseUrl, apiKey, wireProtocol,
+        )
     }
 }

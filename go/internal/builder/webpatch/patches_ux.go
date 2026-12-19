@@ -840,6 +840,7 @@ func VerifyPatchedContent(content string) []string {
 		{"hybrid_models:Xbe", strings.Contains(content, "__agHybridModelsPatch") && strings.Contains(content, `"local-hf-section-header"`) && strings.Contains(content, `group:{groupName:"Local",options:_localHfOpts}`) && !strings.Contains(content, `"Local HF"`)},
 		{"hybrid_models:header_refresh_Obe", strings.Contains(content, `t&&H.createElement(Obe,{deferMenuFocus:!0})`)},
 		{"hybrid_models:remote_desktop_byok", strings.Contains(content, `"byok-remote-enable-row"`) && strings.Contains(content, "window.__agRemoteDesktop?.openByokSettings") && strings.Contains(content, "+ Use Android API Keys on Desktop...")},
+		{"hybrid_models:remote_desktop_byok_modal", strings.Contains(content, `"byok-remote-configure-row"`) && strings.Contains(content, "+ Configure Desktop API Keys...") && strings.Contains(content, "window.__agOpenAiModelsModal||window.__agRemoteDesktop?.openByokSettings")},
 		{"hybrid_models:cloud_remote_filter", strings.Contains(content, "__agCloudRemoteByokFilterPatch") && strings.Contains(content, "_agPms=Md()?.core.projectManagementService,") && strings.Contains(content, `fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"`)},
 		{"hybrid_models:cloud_remote_badge", strings.Contains(content, `"Local / Desktop only"`)},
 		{"hybrid_models:cloud_remote_prop", strings.Contains(content, "isCloudRemote:_agIsCloudRemote,")},

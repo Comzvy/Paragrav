@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -367,5 +368,341 @@ func TestPackBootstrapPreservesDotfiles(t *testing.T) {
 	}
 	if seen["./.profile"] != tar.TypeSymlink {
 		t.Fatalf("expected ./.profile symlink preserved, got entries: %v", seen)
+	}
+}
+
+func TestAiModelsMenuRemoteControlUI(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+	// Resolve repo root's web/ directory from go/internal/builder.
+	webDir, err := filepath.Abs(filepath.Join("..", "..", "..", "web"))
+	if err != nil {
+		t.Fatalf("resolve web dir: %v", err)
+	}
+	bundlePath := filepath.Join(webDir, "generated", "patches", "ai_models_menu.js")
+	if _, err := os.Stat(bundlePath); err != nil {
+		if _, bErr := BuildWebBundles(WebBuildOptions{WebDir: webDir, SkipMainPatch: true}); bErr != nil {
+			t.Fatalf("build web bundles: %v", bErr)
+		}
+	}
+
+	script := `
+const fs = require('fs');
+const assert = require('assert');
+const bundleCode = fs.readFileSync(process.argv[1], 'utf8');
+
+class FakeEl {
+  constructor(tag) {
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.nodeType = 1;
+    this.children = [];
+    this.childNodes = this.children;
+    this.parentNode = null;
+    this.parentElement = null;
+    this.attrs = Object.create(null);
+    this.style = {};
+    this.className = '';
+    this.listeners = Object.create(null);
+    this._text = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.type = '';
+    this.id = '';
+    this.classList = {
+      add: (...c) => { this.className = (this.className + ' ' + c.join(' ')).trim(); },
+      remove: () => {}
+    };
+  }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0] || null; }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 ? (this.parentNode.children[i + 1] || null) : null;
+  }
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map(c => c.textContent).join('');
+  }
+  set textContent(v) {
+    this._text = String(v == null ? '' : v);
+    this.children.length = 0;
+  }
+  set innerHTML(v) {
+    this._text = String(v || '');
+    this.children.length = 0;
+  }
+  get innerHTML() { return this._text; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    c.parentElement = this;
+    this.children.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this;
+    c.parentElement = this;
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) this.children.splice(idx, 0, c);
+    else this.children.push(c);
+    return c;
+  }
+  removeChild(c) {
+    const idx = this.children.indexOf(c);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      c.parentNode = null;
+      c.parentElement = null;
+    }
+    return c;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) {
+    const arr = this.listeners[ev];
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  click() {
+    const arr = (this.listeners.click || []).slice();
+    arr.forEach(fn => fn({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} }));
+  }
+  _matches(sel) {
+    const parts = sel.split(',').map(s => s.trim()).filter(Boolean);
+    return parts.some(p => {
+      if (p.startsWith('#')) return this.id === p.slice(1);
+      if (p.startsWith('.')) return (' ' + this.className + ' ').includes(' ' + p.slice(1) + ' ');
+      const segs = p.match(/\[[^\]]+\]/g);
+      if (segs && segs.length > 0) {
+        const tagPrefix = p.slice(0, p.indexOf('[')).trim();
+        if (tagPrefix && this.tagName.toLowerCase() !== tagPrefix.toLowerCase()) return false;
+        return segs.every(s => {
+          const inner = s.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq === -1) return this.getAttribute(inner) !== null;
+          const k = inner.slice(0, eq).replace(/\*$/, '');
+          const want = inner.slice(eq + 1).replace(/^["']|["']$/g, '');
+          const val = k === 'class' ? this.className : (this.getAttribute(k) || '');
+          return inner.includes('*=') ? val.includes(want) : val === want;
+        });
+      }
+      return this.tagName.toLowerCase() === p.toLowerCase();
+    });
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch._matches(sel)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) {
+    let cur = this;
+    while (cur) { if (cur._matches(sel)) return cur; cur = cur.parentElement; }
+    return null;
+  }
+}
+
+const head = new FakeEl('head');
+const body = new FakeEl('body');
+// Mount a realistic Settings -> Account DOM and a Welcome Google Sign-in button
+const scroller = new FakeEl('div');
+scroller.setAttribute('data-testid', 'settings-main-scroller');
+const col = new FakeEl('div');
+col.className = 'flex flex-col max-w-2xl gap-8';
+const desc = new FakeEl('p');
+desc.textContent = 'Manage your plan, credentials, and general preferences.';
+col.appendChild(desc);
+scroller.appendChild(col);
+body.appendChild(scroller);
+
+const authWrap = new FakeEl('div');
+const googleLoginBtn = new FakeEl('button');
+googleLoginBtn.textContent = 'Continue with Google';
+authWrap.appendChild(googleLoginBtn);
+body.appendChild(authWrap);
+
+const storageMap = new Map();
+const localStorage = {
+  getItem: (k) => storageMap.has(k) ? storageMap.get(k) : null,
+  setItem: (k, v) => { storageMap.set(k, String(v)); },
+  removeItem: (k) => { storageMap.delete(k); }
+};
+
+const BRIDGE_TOKEN = 'test-remote-token-xyz';
+let loadCount = 0;
+let savePayload = null;
+let userStatusRefreshes = 0;
+let openByokSettingsCalls = 0;
+
+const desktopCfg = {
+  schemaVersion: 2,
+  enabled: true,
+  activeProfileId: 'prof_desk_1',
+  profiles: [{
+    id: 'prof_desk_1',
+    name: 'Desktop Gemini Key',
+    providerId: 'gemini',
+    apiKey: 'AIzaSySecretDesktopKey1234567890',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    wireProtocol: 'genai',
+    enabled: true,
+    models: [{ modelId: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', enabled: true }]
+  }]
+};
+let mockSupported = true;
+
+const windowObj = {
+  __APP_CONFIG__: { productName: 'Paragrav', isRemoteControl: true },
+  __AG_REMOTE_TARGET__: { uuid: 'pc-1', name: 'Office Windows PC' },
+  __AG_REMOTE_BRIDGE_TOKEN__: BRIDGE_TOKEN,
+  __agUserStatusRefresh: () => { userStatusRefreshes++; },
+  __agRemoteDesktop: { openByokSettings: () => { openByokSettingsCalls++; } },
+  AgyRemoteBridge: {
+    getCachedRemoteDesktopAiConfig: (tok) => {
+      assert.strictEqual(tok, BRIDGE_TOKEN);
+      return JSON.stringify({ ok: true, loaded: false, supported: true });
+    },
+    loadRemoteDesktopAiConfigAsync: (tok, reqId) => {
+      assert.strictEqual(tok, BRIDGE_TOKEN);
+      loadCount++;
+      setImmediate(() => {
+        if (mockSupported) {
+          windowObj.__onAgRemoteDesktopAiConfigResult(reqId, {
+            ok: true,
+            loaded: true,
+            supported: true,
+            source: 'paragrav_desktop',
+            desktopProduct: 'Paragrav Desktop',
+            desktopName: 'Office Windows PC',
+            gatewayPort: 45260,
+            hybridMode: true,
+            config: desktopCfg,
+            slotMap: { 'prof_desk_1::gemini-2.5-pro': 1502 }
+          }, false);
+        } else {
+          windowObj.__onAgRemoteDesktopAiConfigResult(reqId, {
+            ok: true,
+            loaded: true,
+            supported: false,
+            source: 'upstream_desktop',
+            error: 'Upstream Desktop does not expose Paragrav Desktop BYOK.'
+          }, false);
+        }
+      });
+    },
+    saveRemoteDesktopAiConfigAsync: (tok, reqId, cfgStr, slotsStr) => {
+      assert.strictEqual(tok, BRIDGE_TOKEN);
+      savePayload = { cfg: JSON.parse(cfgStr), slots: JSON.parse(slotsStr) };
+      setImmediate(() => {
+        windowObj.__onAgRemoteDesktopAiConfigResult(reqId, {
+          ok: true,
+          loaded: true,
+          saved: true,
+          supported: true,
+          cloudCodeSynced: true,
+          config: savePayload.cfg,
+          slotMap: savePayload.slots
+        }, true);
+      });
+    },
+    fetchRemoteDesktopAiModelsAsync: () => {},
+    testRemoteDesktopAiProfileAsync: () => {}
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: () => {},
+  localStorage
+};
+
+global.window = windowObj;
+global.localStorage = localStorage;
+global.MutationObserver = class { observe() {} disconnect() {} };
+global.document = {
+  readyState: 'complete',
+  head,
+  body,
+  getElementById: (id) => head.querySelector('#' + id) || body.querySelector('#' + id),
+  createElement: (tag) => new FakeEl(tag),
+  querySelectorAll: (sel) => body.querySelectorAll(sel),
+  querySelector: (sel) => body.querySelector(sel),
+  addEventListener: () => {},
+  removeEventListener: () => {}
+};
+
+// Execute real generated ai_models_menu.js bundle!
+eval(bundleCode);
+
+assert.strictEqual(windowObj.__agAiModels && windowObj.__agAiModels.__installed, true, 'ai_models_menu must install in isRemoteControl mode');
+assert.strictEqual(typeof windowObj.__agOpenAiModelsModal, 'function', '__agOpenAiModelsModal must be defined');
+assert.strictEqual(windowObj.__agMcpPluginsFallback, undefined, '__agMcpPluginsFallback must remain disabled in remote mode');
+
+// Verify Settings card injected, and "Without Account" login button NOT injected in remote mode
+const card = body.querySelector('[data-agy-ai-models-card]');
+assert.ok(card, 'Settings -> Account AI Models & API Keys card must be injected in remote mode');
+assert.strictEqual(body.querySelector('[data-agy-ai-login-btn]'), null, 'Without Account button must NOT be injected in remote mode');
+
+// Open modal, wait for async load from Desktop, verify profile renders & Save works without leaking secrets to localStorage
+windowObj.__agOpenAiModelsModal();
+setTimeout(() => {
+  assert.ok(loadCount >= 1, 'loadRemoteDesktopAiConfigAsync must be invoked');
+  assert.strictEqual(storageMap.size, 0, 'Desktop API keys must NEVER be written to localStorage');
+  const modal = body.querySelector('.agy-ai-modal');
+  assert.ok(modal, 'AI Models modal must be mounted');
+  assert.ok(modal.textContent.includes('Desktop Gemini Key'), 'Loaded Desktop profile must render in modal');
+  assert.ok(modal.textContent.includes('Office Windows PC'), 'Desktop target name must appear in modal subtitle');
+
+  // Click Save & Apply button in footer
+  const saveBtn = modal.querySelectorAll('button').find(b => b.textContent === 'Save & Apply');
+  assert.ok(saveBtn, 'Save & Apply button must exist');
+  saveBtn.click();
+
+  setTimeout(() => {
+    assert.ok(savePayload && savePayload.cfg && savePayload.cfg.activeProfileId === 'prof_desk_1', 'saveRemoteDesktopAiConfigAsync must receive edited Desktop config');
+    assert.strictEqual(savePayload.slots['prof_desk_1::gemini-2.5-pro'], 1502, 'existing slotMap must be preserved on save');
+    assert.ok(userStatusRefreshes >= 1, '__agUserStatusRefresh must be triggered after save');
+    assert.strictEqual(storageMap.size, 0, 'localStorage must remain empty after save');
+
+    // Now verify unsupported upstream Desktop fallback UI
+    mockSupported = false;
+    windowObj.__agOpenAiModelsModal();
+    setTimeout(() => {
+      const unsup = body.querySelector('[data-testid="agy-ai-remote-unsupported"]');
+      assert.ok(unsup, 'Unsupported upstream Desktop fallback panel must render');
+      const syncBtn = body.querySelector('[data-testid="agy-ai-remote-sync-android-btn"]');
+      assert.ok(syncBtn, 'Sync Android API Keys button must render for upstream Desktop');
+      syncBtn.click();
+      assert.strictEqual(openByokSettingsCalls, 1, 'Clicking Sync Android API Keys must invoke __agRemoteDesktop.openByokSettings');
+      console.log('REMOTE_AI_MODELS_MENU_OK');
+      process.exit(0);
+    }, 40);
+  }, 40);
+}, 40);
+`
+	cmd := exec.Command(nodeBin, "-e", script, bundlePath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node Remote Control ai_models_menu test failed: %v\noutput:\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "REMOTE_AI_MODELS_MENU_OK") {
+		t.Fatalf("unexpected node output: %s", string(out))
 	}
 }

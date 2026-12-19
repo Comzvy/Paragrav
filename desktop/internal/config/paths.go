@@ -39,6 +39,8 @@ type Paths struct {
 	OAuthUnifiedTokenFile   string
 	OAuthUnifiedSessionFile string
 	OAuthLegacyTokenFile    string
+	RemoteMetaFile          string
+	RemoteMetaGeminiFile    string
 
 	// Desktop host config, secrets, logs, and runtime dirs under DataDir
 	CoreDir             string
@@ -114,6 +116,8 @@ func ResolvePaths(overrideDataDir string) (*Paths, error) {
 		OAuthUnifiedTokenFile:   filepath.Join(geminiDir, "jetski-standalone-oauth-token-unified"),
 		OAuthUnifiedSessionFile: filepath.Join(geminiDir, "jetski-standalone-oauth-token-unified-session"),
 		OAuthLegacyTokenFile:    filepath.Join(geminiDir, "jetski-standalone-oauth-token"),
+		RemoteMetaFile:          filepath.Join(geminiDir, "antigravity-app", "paragrav-desktop-remote.json"),
+		RemoteMetaGeminiFile:    filepath.Join(geminiDir, "paragrav-desktop-remote.json"),
 		CoreDir:                 coreDir,
 		CoreBinaryFile:          filepath.Join(coreDir, "language_server.exe"),
 		ConfigDir:               configDir,

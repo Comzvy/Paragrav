@@ -71,6 +71,73 @@ function createPickerCheckSvg() {
   return fallback;
 }
 
+function isEditableFocusTarget(el) {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  var tag = (el.tagName || '').toLowerCase();
+  if (tag === 'textarea' || tag === 'select') return true;
+  if (tag === 'input') {
+    var type = String(el.type || 'text').toLowerCase();
+    return type !== 'checkbox' && type !== 'radio' && type !== 'button' &&
+      type !== 'submit' && type !== 'reset' && type !== 'range' && type !== 'color';
+  }
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === 'function') {
+    var ce = el.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    if (el.getAttribute('role') === 'textbox') return true;
+  }
+  return false;
+}
+
+function blurEditableActiveElement() {
+  try {
+    var ae = document.activeElement;
+    if (ae && typeof ae.blur === 'function' && isEditableFocusTarget(ae)) {
+      ae.blur();
+    }
+  } catch (_) {}
+}
+
+function blurBackgroundEditableElement(containerEl) {
+  try {
+    var ae = document.activeElement;
+    if (!ae || typeof ae.blur !== 'function' || !isEditableFocusTarget(ae)) return;
+    if (containerEl && typeof containerEl.contains === 'function' && containerEl.contains(ae)) return;
+    ae.blur();
+  } catch (_) {}
+}
+
+function blurActiveElementForNonTextAction() {
+  try {
+    var ae = document.activeElement;
+    if (!ae || ae === document.body || ae === document.documentElement || typeof ae.blur !== 'function') return;
+    var tag = (ae.tagName || '').toLowerCase();
+    if (isEditableFocusTarget(ae) || tag === 'input' || tag === 'button') {
+      ae.blur();
+    }
+  } catch (_) {}
+}
+
+function acquireModelSelectFocusSuppression(containerEl) {
+  if (typeof window !== 'undefined') {
+    window.__agSuppressModelSelectFocus = (Number(window.__agSuppressModelSelectFocus) || 0) + 1;
+  }
+  var released = false;
+  return function releaseModelSelectFocusSuppression() {
+    if (released) return;
+    released = true;
+    if (typeof window !== 'undefined') {
+      window.__agSuppressModelSelectFocus = Math.max(0, (Number(window.__agSuppressModelSelectFocus) || 1) - 1);
+    }
+    blurBackgroundEditableElement(containerEl);
+    if (typeof Promise === 'function') {
+      Promise.resolve().then(function () {
+        blurBackgroundEditableElement(containerEl);
+      });
+    }
+  };
+}
+
 function openOptionSheet(config) {
   ensureStyles();
   closeOptionPicker({ force: true });
@@ -78,18 +145,10 @@ function openOptionSheet(config) {
     try { window.__agCloseSelectPicker({ force: true }); } catch (_) {}
   }
 
-  try {
-    var ae = document.activeElement;
-    if (ae && ae !== document.body && typeof ae.blur === 'function') {
-      var tag = (ae.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        ae.blur();
-      }
-    }
-  } catch (_) {}
+  blurEditableActiveElement();
 
   var pBackdrop = document.createElement('div');
-  pBackdrop.className = 'agy-picker-backdrop';
+  pBackdrop.className = 'agy-picker-backdrop no-focus-agent-input';
 
   var pSheet = document.createElement('div');
   pSheet.className = 'agy-picker-sheet';
@@ -464,6 +523,7 @@ function closeAiModelsModal() {
 function openAiModelsModal(initialProvider, initialTab) {
   ensureStyles();
   closeAiModelsModal();
+  blurEditableActiveElement();
 
   var cfg = loadAiConfig();
   var health = getAiProfileHealthFromBridge();
@@ -545,7 +605,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var modalClosed = false;
 
   var backdrop = document.createElement('div');
-  backdrop.className = 'agy-ai-backdrop';
+  backdrop.className = 'agy-ai-backdrop no-focus-agent-input';
 
   var modal = document.createElement('div');
   modal.className = 'agy-ai-modal';
@@ -1109,6 +1169,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       btn.title = td.title || td.label;
       btn.addEventListener('click', function () {
         if (activeTab === td.id) return;
+        blurEditableActiveElement();
         closeOptionPicker({ force: true });
         activeTab = td.id;
         statusMsg = '';
@@ -1157,6 +1218,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       coexCheck.type = 'checkbox';
       coexCheck.checked = !!cfg.enabled;
       coexCheck.addEventListener('change', function (e) {
+        blurActiveElementForNonTextAction();
         cfg.enabled = e.target.checked;
         profilesDirty = true;
         if (cfg.enabled) {
@@ -1843,6 +1905,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     foCheck.type = 'checkbox';
     foCheck.checked = cfg.autoFailover !== false;
     foCheck.addEventListener('change', function (e) {
+      blurActiveElementForNonTextAction();
       cfg.autoFailover = e.target.checked;
       profilesDirty = true;
       render();
@@ -2030,6 +2093,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       enCb.title = isManagedLocal ? 'Enable Local models' : 'Include in auto-failover pool';
       enCb.addEventListener('click', function (ev) { ev.stopPropagation(); });
       enCb.addEventListener('change', function (ev) {
+        blurActiveElementForNonTextAction();
         p.enabled = ev.target.checked;
         profilesDirty = true;
         if (!p.enabled && cfg.activeProfileId === p.id) {
@@ -3032,6 +3096,7 @@ function openAiModelsModal(initialProvider, initialTab) {
         cb.type = 'checkbox';
         cb.checked = m.enabled !== false;
         cb.addEventListener('change', function (e) {
+          blurActiveElementForNonTextAction();
           m.enabled = e.target.checked;
           profilesDirty = true;
           render();
@@ -3502,11 +3567,22 @@ function openAiModelsModal(initialProvider, initialTab) {
 
     function toggleHybrid(enable) {
       if (isApplyingOrch || typeof bridge.setHybridEnabled !== 'function') return;
+      blurActiveElementForNonTextAction();
       isApplyingOrch = true;
       render();
       var pair = enable ? resolveEnablePair() : null;
-      var op = enable ? bridge.setHybridEnabled(true, pair.pv, pair.ev) : bridge.setHybridEnabled(false);
+      var releaseSuppress = acquireModelSelectFocusSuppression(modal);
+      var op;
+      try {
+        op = enable ? bridge.setHybridEnabled(true, pair.pv, pair.ev) : bridge.setHybridEnabled(false);
+      } catch (syncErr) {
+        releaseSuppress();
+        isApplyingOrch = false;
+        setStatus('err', String(syncErr && syncErr.message ? syncErr.message : syncErr));
+        return;
+      }
       Promise.resolve(op).then(function (ok) {
+        releaseSuppress();
         isApplyingOrch = false;
         if (!ok) {
           setStatus('err', 'Unable to update Hybrid Orchestrator preference. Try opening a chat first.');
@@ -3520,6 +3596,7 @@ function openAiModelsModal(initialProvider, initialTab) {
           setStatus('ok', 'Hybrid Orchestrator turned OFF. Standard Google Orchestrator is now used.');
         }
       }, function (err) {
+        releaseSuppress();
         isApplyingOrch = false;
         setStatus('err', String(err && err.message ? err.message : err));
       });
@@ -3623,7 +3700,15 @@ function openAiModelsModal(initialProvider, initialTab) {
       useChatBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
       useChatBtn.textContent = 'Use Hybrid in Chat';
       useChatBtn.addEventListener('click', function () {
-        if (typeof bridge.selectOrchestrator === 'function' && bridge.selectOrchestrator()) {
+        blurActiveElementForNonTextAction();
+        var releaseSuppress = acquireModelSelectFocusSuppression(modal);
+        var switched = false;
+        try {
+          switched = typeof bridge.selectOrchestrator === 'function' && !!bridge.selectOrchestrator();
+        } finally {
+          releaseSuppress();
+        }
+        if (switched) {
           setStatus('ok', 'Switched active chat model to Hybrid Orchestrator.');
         } else {
           setStatus('err', 'Unable to switch chat model.');
@@ -3828,26 +3913,42 @@ function openAiModelsModal(initialProvider, initialTab) {
     applyBtn.textContent = isApplyingOrch ? 'Applying...' : 'Apply & Use Orchestrator';
     applyBtn.addEventListener('click', function () {
       if (isApplyingOrch) return;
+      blurActiveElementForNonTextAction();
       isApplyingOrch = true;
       render();
       var pv = Number(orchDraft.plannerVal || 0);
       var ev = Number(orchDraft.executorVal || 0);
-      var op = (typeof bridge.setHybridEnabled === 'function')
-        ? bridge.setHybridEnabled(true, pv, ev)
-        : ((pv === 0 && ev === 0 && typeof bridge.setDefault === 'function')
-            ? bridge.setDefault()
-            : bridge.setModels(pv, ev));
+      var releaseSuppress = acquireModelSelectFocusSuppression(modal);
+      var op;
+      try {
+        op = (typeof bridge.setHybridEnabled === 'function')
+          ? bridge.setHybridEnabled(true, pv, ev)
+          : ((pv === 0 && ev === 0 && typeof bridge.setDefault === 'function')
+              ? bridge.setDefault()
+              : bridge.setModels(pv, ev));
+      } catch (syncErr) {
+        releaseSuppress();
+        isApplyingOrch = false;
+        setStatus('err', String(syncErr && syncErr.message ? syncErr.message : syncErr));
+        return;
+      }
       Promise.resolve(op).then(function (ok) {
         isApplyingOrch = false;
         if (!ok) {
+          releaseSuppress();
           setStatus('err', 'Unable to save Orchestrator preference. Try opening a chat first.');
           return;
         }
-        if (typeof bridge.setHybridEnabled !== 'function' && typeof bridge.selectOrchestrator === 'function') {
-          bridge.selectOrchestrator();
+        try {
+          if (typeof bridge.setHybridEnabled !== 'function' && typeof bridge.selectOrchestrator === 'function') {
+            bridge.selectOrchestrator();
+          }
+        } finally {
+          releaseSuppress();
         }
         setStatus('ok', 'Hybrid Orchestrator applied and selected as active chat model!');
       }, function (err) {
+        releaseSuppress();
         isApplyingOrch = false;
         setStatus('err', String(err && err.message ? err.message : err));
       });

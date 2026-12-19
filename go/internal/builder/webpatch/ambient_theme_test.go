@@ -399,6 +399,56 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		}
 	}
 
+	// Regression guard (#61): Inline work/thought disclosures & changed-files summary rows must
+	// NEVER receive glass card backgrounds/sheens/borders (must stay transparent & borderless).
+	noGlassBoxTargets := []string{
+		`.agy-thinking`,
+		`[data-testid="worked-for-collapsible"]`,
+		`[data-testid="thinking-collapsible-trigger"]`,
+		`[data-testid="progress-updates-collapsible"]`,
+		`[data-testid="changed-files-card"]`,
+		`[data-testid="changed-files-card-header"]`,
+		`.files-changed-header`,
+	}
+	foundBorderlessTarget := map[string]bool{}
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		for _, target := range noGlassBoxTargets {
+			if !strings.Contains(headerPart, target) {
+				continue
+			}
+			// Ignore child/review/hover selectors when checking the row container itself.
+			if strings.Contains(headerPart, ":hover") || strings.Contains(headerPart, "> div") || strings.Contains(headerPart, "changed-files-card-review") {
+				continue
+			}
+			if strings.Contains(bodyPart, "var(--agy-amb-glass-card)") ||
+				strings.Contains(bodyPart, "var(--agy-amb-sheen-card)") ||
+				strings.Contains(bodyPart, "var(--gem-code-header)") ||
+				strings.Contains(bodyPart, "border: 1px solid") {
+				t.Fatalf("inline disclosure/summary %q must NOT be wrapped in a glass box/border (block: %s)", target, strings.TrimSpace(headerPart))
+			}
+			if strings.Contains(bodyPart, "background-color: transparent !important") &&
+				strings.Contains(bodyPart, "background-image: none !important") &&
+				strings.Contains(bodyPart, "border: none !important") &&
+				strings.Contains(bodyPart, "box-shadow: none !important") {
+				foundBorderlessTarget[target] = true
+			}
+		}
+	}
+	for _, target := range noGlassBoxTargets {
+		if !foundBorderlessTarget[target] {
+			t.Fatalf("expected explicit transparent/borderless/shadowless rule for %q in styles.js", target)
+		}
+	}
+	if !strings.Contains(cssNoComments, `[data-testid="changed-files-card-review"]`) {
+		t.Fatalf(`expected clean tappable styling for [data-testid="changed-files-card-review"] in styles.js`)
+	}
+
 	// Regression guard (#59): Subagent & Side-Question outer composer docks wrap .surface-composer
 	// and must NEVER be styled with glass card fill/border/shadow (only transparent borderless dock).
 	hasSubagentDockTransparent := false

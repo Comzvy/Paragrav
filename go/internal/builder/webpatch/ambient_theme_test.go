@@ -129,8 +129,10 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	if strings.Contains(afterReduced, "backdrop-filter: blur(") {
 		t.Fatalf("found backdrop-filter: blur(...) after prefers-reduced-transparency block (preview card/orbs must stay zero-blur)")
 	}
-	if !strings.Contains(afterReduced, "--agy-amb-sticky-backdrop: none;") || !strings.Contains(afterReduced, "--agy-amb-sticky-scrim: var(--agy-amb-sticky, #03050C);") {
-		t.Fatalf("prefers-reduced-transparency block must disable sticky backdrop blur and force solid #03050C sticky scrim")
+	if !strings.Contains(afterReduced, "--agy-amb-sticky-backdrop: none;") ||
+		!strings.Contains(afterReduced, "--agy-amb-sticky-scrim: var(--agy-amb-sticky, #03050C);") ||
+		!strings.Contains(afterReduced, `html[data-agy-ambient="true"] body[data-agy-theme]`) {
+		t.Fatalf("prefers-reduced-transparency block must override body[data-agy-theme], disable sticky backdrop blur, and force solid #03050C sticky scrim")
 	}
 	desktopBlock := cssSection[desktopIdx:stickyFrostIdx]
 	for _, mustNotBlur := range []string{
@@ -173,10 +175,14 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"--agy-amb-sticky-backdrop-lg:",
 		"[data-agy-scrolled=\"true\"]",
 		"[data-agy-scrolled-x=\"true\"] [data-testid=\"code-gutter\"].sticky",
-		".sticky.top-0.bg-background",
+		".sticky.top-0.bg-background:not(.agy-pill)",
 		".sticky.top-0.bg-sidebar",
 		".sticky.top-0.bg-secondary",
-		"[data-testid=\"bottom-sticky-shelves\"]",
+		"[data-testid=\"conversation-list-sidebar\"] + [data-testid=\"bottom-sticky-shelves\"]",
+		`[data-testid="bottom-sticky-shelves"] .group\\/section-header`,
+		"[role=\"navigation\"] [data-agy-scrolled=\"true\"] [style*=\"position: sticky\"] [data-testid=\"section-header\"]",
+		".settings-modal-container div.surface-opaque.z-50 > div",
+		".agy-gem-settings-shell > div.surface-opaque.z-50 > div",
 		".pdf-sdk-root .comments-header-bar",
 		".agy-shell:not(.agy-gem-drawer-open):not(.agy-gem-drawer-pushing):not(.agy-gem-drawer-animating) [data-testid=\"sidebar-popover-backdrop\"] + div[role=\"dialog\"]",
 		".agy-gem-settings-shell:not(.agy-gem-settings-drawer-open):not(.agy-gem-settings-drawer-pushing):not(.agy-gem-settings-drawer-animating):not(.agy-gem-settings-drawer-closing) [data-testid=\"settings-menu-drawer\"]",
@@ -784,11 +790,15 @@ function pageHtml(mode) {
         '<div class="contents" style="--color-sidebar: var(--shell-canvas); --sidebar: var(--shell-canvas);">' +
           '<div id="desktop-sidebar-nav" role="navigation" class="h-full flex flex-col pb-2 bg-sidebar">' +
             '<div id="sidebar-top-nav" data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>' +
-            '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true" style="overflow-y:auto;height:120px">' +
-              '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
-              '<div style="position: sticky; top: 0px; z-index: 10"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
-              '<div style="height:600px">Rows</div>' +
-              '<div id="sidebar-bottom-shelves" data-testid="bottom-sticky-shelves" class="absolute bottom-0 left-0 right-0 bg-sidebar">Archived</div>' +
+            '<div class="relative h-full w-full">' +
+              '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true" style="overflow-y:auto;height:120px">' +
+                '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
+                '<div style="position: sticky; top: 0px; z-index: 10"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
+                '<div style="height:600px">Rows</div>' +
+              '</div>' +
+              '<div id="sidebar-bottom-shelves" data-testid="bottom-sticky-shelves" class="absolute bottom-0 left-0 right-0 bg-sidebar">' +
+                '<div id="sidebar-bottom-shelf-row" data-testid="section-header" class="group/section-header bg-sidebar">Archived</div>' +
+              '</div>' +
             '</div>' +
             '<div id="sidebar-footer-wrap" class="bg-sidebar"><button data-testid="settings-button">Settings</button></div>' +
           '</div>' +
@@ -1192,6 +1202,9 @@ function pageHtml(mode) {
           'desktopMidListBorderR: cs("#sidebar-mid-list").borderRightStyle,' +
           'desktopSecHdrBg: cs("#sidebar-sec-hdr").backgroundColor,' +
           'desktopFooterBg: cs("#sidebar-footer-wrap").backgroundColor,' +
+          'desktopBottomShelvesBg: cs("#sidebar-bottom-shelves").backgroundColor,' +
+          'desktopBottomShelvesBlur: bf("#sidebar-bottom-shelves"),' +
+          'desktopBottomShelfInnerBg: cs("#sidebar-bottom-shelf-row").backgroundColor,' +
           'statusBarBg: cs("#agy-desktop-statusbar").backgroundColor,' +
           'statusBarImg: cs("#agy-desktop-statusbar").backgroundImage,' +
           'composerFadeImg: cs("#composer-bottom-fade").backgroundImage,' +
@@ -1239,6 +1252,9 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.desktopMidListBorderR, 'none', 'Inner conversation-list-sidebar has no broken mid-height right border');
     assert.strictEqual(desktop.desktopSecHdrBg, 'rgba(0, 0, 0, 0)', 'Sidebar section-header is transparent');
     assert.strictEqual(desktop.desktopFooterBg, 'rgba(0, 0, 0, 0)', 'Sidebar bottom Settings wrapper is transparent');
+    assert.strictEqual(desktop.desktopBottomShelvesBg, 'rgba(3, 5, 12, 0.84)', 'Desktop real-DOM sibling bottom-sticky-shelves uses frosted #03050C obsidian scrim');
+    assert.ok(desktop.desktopBottomShelvesBlur.includes('blur(14px)'), 'Desktop bottom-sticky-shelves carries frosted blur: ' + desktop.desktopBottomShelvesBlur);
+    assert.strictEqual(desktop.desktopBottomShelfInnerBg, 'rgba(0, 0, 0, 0)', 'Inner G4 section-header inside bottom-sticky-shelves is transparent (zero double-stacking)');
     assert.strictEqual(desktop.statusBarBg, 'rgba(4, 7, 18, 0.42)', 'Desktop statusbar matches pane-title-bar translucent glass tint');
     assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched bright blue gradient strip');
     assert.strictEqual(desktop.composerFadeImg, 'none', 'Desktop composer bottom black stripe neutralized');
@@ -1754,7 +1770,7 @@ function buildPageHtml(view, themeMode) {
     assert.strictEqual(settingsAudit.idle.paneRadialCount, 1, 'sliding settings-pane uses lightweight single-bloom gradient (not 3-layer canvas-bg): ' + settingsAudit.idle.paneImg);
     assert.ok(settingsAudit.idle.paneContain === 'content' || (settingsAudit.idle.paneContain.includes('layout') && settingsAudit.idle.paneContain.includes('paint')), 'settings-pane isolates layout+paint: ' + settingsAudit.idle.paneContain);
     assert.strictEqual(settingsAudit.idle.paneTrans, 'transform', 'settings-pane ONLY transitions transform');
-    assert.strictEqual(settingsAudit.idle.headerBg, 'rgb(4, 7, 18)', 'settings-header opaque obsidian (zero close-button bleed)');
+    assert.strictEqual(settingsAudit.idle.headerBg, 'rgb(3, 5, 12)', 'settings-header opaque #03050C obsidian (zero close-button bleed)');
     assert.strictEqual(settingsAudit.idle.headerTrans, 'transform', 'settings-header ONLY transitions transform');
     assert.ok(settingsAudit.idle.cardShadow.includes('inset') && !settingsAudit.idle.cardShadow.includes('20px'), 'portrait Settings cards avoid heavy blurred drop-shadow spread: ' + settingsAudit.idle.cardShadow);
 

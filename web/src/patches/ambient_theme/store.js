@@ -12,6 +12,7 @@ var _ambientLastUpstreamPreset = null;
 var _ambientUpstreamPolarity = null;
 var _ambientPrevPolarity = null;
 var _ambientObserver = null;
+var _ambientSidecarLoadBound = false;
 
 function ambientReadStoredState() {
   var fromNative = null;
@@ -117,12 +118,13 @@ function ensureAmbientBackdropLayer(doc, active) {
   return existing;
 }
 
-function ambientApplyCssVariables(root, state) {
+function ambientApplyCssVariables(root, state, isFast) {
   if (!root || !root.style) return;
   var s = ambientNormalizeState(state);
   var pal = ambientDerivePalette(s.color);
   var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
   var glow = AMBIENT_GLOW_LEVELS[s.glow] || AMBIENT_GLOW_LEVELS.rich;
+  var fast = Boolean(isFast);
 
   var props = {
     '--agy-amb-color': pal.baseHex,
@@ -135,14 +137,14 @@ function ambientApplyCssVariables(root, state) {
     '--agy-amb-bloom-rgb': pal.bloomRgb,
     '--agy-amb-pill-rgb': pal.pillRgb,
     '--agy-amb-on-primary': pal.onPrimary,
-    '--agy-amb-card-a': String(glass.cardAlpha),
-    '--agy-amb-popover-a': String(glass.popoverAlpha),
-    '--agy-amb-modal-a': String(glass.modalAlpha),
-    '--agy-amb-sidebar-a': String(glass.sidebarAlpha),
-    '--agy-amb-composer-a': String(glass.composerAlpha),
+    '--agy-amb-card-a': String(fast ? glass.fastCardAlpha : glass.cardAlpha),
+    '--agy-amb-popover-a': String(fast ? glass.fastPopoverAlpha : glass.popoverAlpha),
+    '--agy-amb-modal-a': String(fast ? glass.fastModalAlpha : glass.modalAlpha),
+    '--agy-amb-sidebar-a': String(fast ? glass.fastSidebarAlpha : glass.sidebarAlpha),
+    '--agy-amb-composer-a': String(fast ? glass.fastComposerAlpha : glass.composerAlpha),
     '--agy-amb-pill-a': String(glass.pillAlpha),
-    '--agy-amb-blur': glass.blurPx + 'px',
-    '--agy-amb-popover-blur': glass.popoverBlurPx + 'px',
+    '--agy-amb-blur': fast ? '0px' : (glass.blurPx + 'px'),
+    '--agy-amb-popover-blur': fast ? '0px' : (glass.popoverBlurPx + 'px'),
     '--agy-amb-border-a': String(glass.borderAlpha),
     '--agy-amb-glow-1': String(glow.primaryAlpha),
     '--agy-amb-glow-2': String(glow.secondaryAlpha),
@@ -212,6 +214,131 @@ function ambientResolveFallbackPolarity() {
   return 'dark';
 }
 
+function ambientGetSidecarThemePayload(basePayload) {
+  if (!_ambientState.enabled) {
+    return basePayload || null;
+  }
+  var ambVars = ambientBuildSidecarCssVariables(_ambientState) || {};
+  var merged = {};
+  if (basePayload && basePayload.cssVariables && typeof basePayload.cssVariables === 'object') {
+    var baseKeys = Object.keys(basePayload.cssVariables);
+    for (var i = 0; i < baseKeys.length; i++) {
+      merged[baseKeys[i]] = basePayload.cssVariables[baseKeys[i]];
+    }
+  }
+  var ambKeys = Object.keys(ambVars);
+  for (var j = 0; j < ambKeys.length; j++) {
+    merged[ambKeys[j]] = ambVars[ambKeys[j]];
+  }
+  return {
+    theme: AMBIENT_UPSTREAM_PRESET_NAME,
+    themeType: 'dark',
+    cssVariables: merged
+  };
+}
+
+function ambientReadComputedSidecarVars(doc) {
+  var out = {};
+  try {
+    if (!doc || !doc.documentElement || typeof getComputedStyle !== 'function') return out;
+    var cs = getComputedStyle(doc.documentElement);
+    var tokens = [
+      '--background', '--foreground', '--primary', '--primary-foreground',
+      '--secondary', '--secondary-foreground', '--muted', '--muted-foreground',
+      '--placeholder', '--sidebar', '--sidebar-secondary', '--sidebar-muted',
+      '--content', '--card', '--card-border', '--border', '--accent',
+      '--code-foreground', '--error', '--editor-font-family'
+    ];
+    for (var i = 0; i < tokens.length; i++) {
+      var val = cs.getPropertyValue(tokens[i]);
+      if (val && val.trim()) out[tokens[i]] = val.trim();
+    }
+    if (!out['--accent'] && out['--primary']) out['--accent'] = out['--primary'];
+    if (out['--foreground']) {
+      out['--vscode-foreground'] = out['--foreground'];
+      out['--vscode-icon-foreground'] = out['--foreground'];
+      out['--vscode-input-foreground'] = out['--foreground'];
+    }
+    if (out['--background']) out['--vscode-editor-background'] = out['--background'];
+    if (out['--muted-foreground']) {
+      out['--vscode-descriptionForeground'] = out['--muted-foreground'];
+      out['--vscode-disabledForeground'] = out['--muted-foreground'];
+    }
+    if (out['--border']) {
+      out['--vscode-widget-border'] = out['--border'];
+      out['--vscode-input-border'] = out['--border'];
+    }
+    if (out['--primary']) {
+      out['--vscode-focusBorder'] = out['--primary'];
+      out['--vscode-textLink-foreground'] = out['--primary'];
+      out['--vscode-button-background'] = out['--primary'];
+    }
+    if (out['--primary-foreground']) out['--vscode-button-foreground'] = out['--primary-foreground'];
+    if (out['--secondary']) {
+      out['--vscode-button-secondaryBackground'] = out['--secondary'];
+      out['--vscode-input-background'] = out['--secondary'];
+    }
+    if (out['--card']) {
+      out['--vscode-editorWidget-background'] = out['--card'];
+      out['--vscode-textCodeBlock-background'] = out['--card'];
+    }
+    if (out['--sidebar']) out['--vscode-editorGroupHeader-tabsBackground'] = out['--sidebar'];
+  } catch (_) {}
+  return out;
+}
+
+function ambientBroadcastSidecarTheme(doc, state, shouldRestore) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  var s = ambientNormalizeState(state);
+  if (!s.enabled && !shouldRestore) return;
+  var frames = null;
+  try {
+    frames = doc.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
+  } catch (_) {}
+  if (!frames || !frames.length) return;
+
+  var payload = null;
+  if (s.enabled) {
+    payload = ambientGetSidecarThemePayload({
+      cssVariables: ambientReadComputedSidecarVars(doc)
+    });
+  } else {
+    var polarity = ambientDetectDomPolarity(doc);
+    payload = {
+      theme: polarity === 'light' ? 'Default Light' : (_ambientLastUpstreamPreset && _ambientLastUpstreamPreset !== AMBIENT_UPSTREAM_PRESET_NAME ? _ambientLastUpstreamPreset : 'Default Dark'),
+      themeType: polarity,
+      cssVariables: ambientReadComputedSidecarVars(doc)
+    };
+  }
+  if (!payload) return;
+
+  for (var i = 0; i < frames.length; i++) {
+    try {
+      var cw = frames[i] && frames[i].contentWindow;
+      if (cw && typeof cw.postMessage === 'function') {
+        cw.postMessage({ type: 'theme-change', payload: payload }, '*');
+      }
+    } catch (_) {}
+  }
+}
+
+function installAmbientSidecarBridge(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || _ambientSidecarLoadBound || typeof targetDoc.addEventListener !== 'function') return;
+  _ambientSidecarLoadBound = true;
+  try {
+    targetDoc.addEventListener('load', function (ev) {
+      if (!_ambientState.enabled || !ev || !ev.target) return;
+      var el = ev.target;
+      if (el.tagName === 'IFRAME' &&
+          typeof el.getAttribute === 'function' &&
+          el.getAttribute('data-testid') === 'sidecar-iframe') {
+        ambientBroadcastSidecarTheme(targetDoc, _ambientState, false);
+      }
+    }, true);
+  } catch (_) {}
+}
+
 function ambientApplyToDom(doc, state, wasEnabled) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return;
@@ -219,6 +346,8 @@ function ambientApplyToDom(doc, state, wasEnabled) {
   var s = ambientNormalizeState(state);
   var root = targetDoc.documentElement;
   var body = targetDoc.body;
+  var isFast = ambientIsFastGlassEnv(typeof window !== 'undefined' ? window : null, targetDoc);
+  var shouldRestoreSidecars = false;
 
   _ambientApplying = true;
   try {
@@ -226,12 +355,17 @@ function ambientApplyToDom(doc, state, wasEnabled) {
       if (!wasEnabled && root.getAttribute('data-agy-ambient') !== 'true') {
         _ambientPrevPolarity = ambientDetectDomPolarity(targetDoc);
       }
-      ambientApplyCssVariables(root, s);
+      ambientApplyCssVariables(root, s, isFast);
       if (root.getAttribute('data-agy-ambient') !== 'true') {
         root.setAttribute('data-agy-ambient', 'true');
       }
       root.setAttribute('data-agy-ambient-glass', s.glass);
       root.setAttribute('data-agy-ambient-glow', s.glow);
+      if (isFast) {
+        root.setAttribute('data-agy-ambient-fast', 'true');
+      } else {
+        root.removeAttribute('data-agy-ambient-fast');
+      }
       root.setAttribute('data-agy-custom-theme', 'true');
       root.style.colorScheme = 'dark';
       root.classList.add('dark');
@@ -243,6 +377,11 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         }
         body.setAttribute('data-agy-ambient-glass', s.glass);
         body.setAttribute('data-agy-ambient-glow', s.glow);
+        if (isFast) {
+          body.setAttribute('data-agy-ambient-fast', 'true');
+        } else {
+          body.removeAttribute('data-agy-ambient-fast');
+        }
         body.setAttribute('data-agy-custom-theme', 'true');
         body.classList.add('dark', 'theme-dark');
         body.classList.remove('light', 'theme-light');
@@ -250,15 +389,18 @@ function ambientApplyToDom(doc, state, wasEnabled) {
       ensureAmbientBackdropLayer(targetDoc, true);
     } else {
       var hadAmbientAttr = root.getAttribute('data-agy-ambient') === 'true';
+      shouldRestoreSidecars = Boolean(wasEnabled || hadAmbientAttr);
       root.removeAttribute('data-agy-ambient');
       root.removeAttribute('data-agy-ambient-glass');
       root.removeAttribute('data-agy-ambient-glow');
+      root.removeAttribute('data-agy-ambient-fast');
       ambientClearCssVariables(root);
 
       if (body) {
         body.removeAttribute('data-agy-ambient');
         body.removeAttribute('data-agy-ambient-glass');
         body.removeAttribute('data-agy-ambient-glow');
+        body.removeAttribute('data-agy-ambient-fast');
       }
       ensureAmbientBackdropLayer(targetDoc, false);
 
@@ -293,6 +435,9 @@ function ambientApplyToDom(doc, state, wasEnabled) {
   } finally {
     _ambientApplying = false;
   }
+
+  // Push live theme tokens into Swarm Board & MCP App sidecar iframes.
+  ambientBroadcastSidecarTheme(targetDoc, s, shouldRestoreSidecars);
 
   // Keep native status/nav bars & DWM titlebar synced with visual dark polarity.
   try {

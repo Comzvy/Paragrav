@@ -31,6 +31,7 @@ function initAmbientTheme() {
     installAmbientThemeStyles(doc);
     ambientApplyToDom(doc, _ambientState);
     installAmbientDomGuard(doc);
+    installAmbientSidecarBridge(doc);
     installAmbientSettingsObserver(doc);
   }
 
@@ -89,6 +90,13 @@ function initAmbientTheme() {
     derivePalette: ambientDerivePalette,
     serializeDirective: ambientSerializeDirective,
     parseDirective: ambientParseDirective,
+    isFastGlass: function () {
+      return ambientIsFastGlassEnv(global, doc);
+    },
+    getTerminalTheme: function () {
+      return ambientBuildTerminalTheme(_ambientState);
+    },
+    getSidecarThemePayload: ambientGetSidecarThemePayload,
     onUpstreamThemeApplied: ambientOnUpstreamThemeApplied,
     onUpstreamThemeModeSelected: ambientOnUpstreamThemeModeSelected,
     applyHostUpdate: function (raw) {
@@ -109,6 +117,7 @@ function initAmbientTheme() {
         color: s.color,
         glass: s.glass,
         glow: s.glow,
+        fastGlass: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-fast') === 'true'),
         domActive: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true'),
         backdropMounted: Boolean(doc && doc.getElementById(AMBIENT_BG_ID)),
         styleMounted: Boolean(doc && doc.getElementById(AMBIENT_STYLE_ID))

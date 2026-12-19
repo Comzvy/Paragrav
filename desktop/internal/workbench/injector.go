@@ -51,6 +51,8 @@ type BootInjectionData struct {
 	SystemTheme      string
 	BridgeToken      string
 	KeepScreenOn     bool
+	AmbientThemeJSON string
+	AmbientEnabled   bool
 	NativeTitlebar   bool
 	SidebarWidth     int
 	RightPanelWidth  int
@@ -114,6 +116,12 @@ func buildBootHeadSnippet(data BootInjectionData) string {
 	b.WriteString(jsStringLiteral(data.BridgeToken))
 	b.WriteString(`;window.__AG_TOUCH_HAPTICS_ENABLED__=false`)
 	b.WriteString(fmt.Sprintf(`;window.__AG_KEEP_SCREEN_ON__=%t`, data.KeepScreenOn))
+	ambientJSON := strings.TrimSpace(data.AmbientThemeJSON)
+	if ambientJSON == "" || !json.Valid([]byte(ambientJSON)) {
+		ambientJSON = `{"enabled":false,"color":"#264AD9","glass":"balanced","glow":"rich"}`
+	}
+	b.WriteString(`;window.__AG_AMBIENT_THEME__=`)
+	b.WriteString(escapeJSONForInlineScript(ambientJSON))
 	b.WriteString(`;window.__AG_DESKTOP_PLATFORM__="windows"`)
 	b.WriteString(fmt.Sprintf(`;window.__AG_NATIVE_TITLEBAR__=%t`, data.NativeTitlebar))
 	if data.SidebarWidth > 0 {
@@ -123,14 +131,18 @@ func buildBootHeadSnippet(data BootInjectionData) string {
 		b.WriteString(fmt.Sprintf(`;window.__AG_INITIAL_RIGHT_PANEL_WIDTH__=%d`, data.RightPanelWidth))
 	}
 	themeClass := "dark"
-	if strings.EqualFold(strings.TrimSpace(data.ResolvedTheme), "light") {
+	if !data.AmbientEnabled && strings.EqualFold(strings.TrimSpace(data.ResolvedTheme), "light") {
 		themeClass = "light"
 	}
 	b.WriteString(`;try{var _r=document.documentElement;if(_r){_r.setAttribute("data-agy-desktop-platform","windows");_r.setAttribute("data-agy-desktop-mode","true");_r.setAttribute("data-agy-native-titlebar",`)
 	b.WriteString(fmt.Sprintf(`%q`, fmt.Sprintf("%t", data.NativeTitlebar)))
 	b.WriteString(`);_r.setAttribute("data-theme",`)
 	b.WriteString(jsStringLiteral(themeClass))
-	b.WriteString(`);_r.style.colorScheme=`)
+	b.WriteString(`);`)
+	if data.AmbientEnabled {
+		b.WriteString(`_r.setAttribute("data-agy-ambient","true");_r.setAttribute("data-agy-custom-theme","true");`)
+	}
+	b.WriteString(`_r.style.colorScheme=`)
 	b.WriteString(jsStringLiteral(themeClass))
 	b.WriteString(`;_r.classList.remove("dark","light");_r.classList.add(`)
 	b.WriteString(jsStringLiteral(themeClass))
@@ -195,16 +207,23 @@ func (s *Server) buildBootInjectionData(r *http.Request, includeStartupJS bool) 
 	}
 
 	keepScreenOn := false
+	ambientPrefs := config.DefaultAmbientThemePrefs()
 	sidebarWidth := config.DefaultSidebarWidth
 	rightPanelWidth := config.DefaultRightPanelWidth
 	if s.opts.Prefs != nil {
 		p := s.opts.Prefs.Get()
 		keepScreenOn = p.KeepScreenOn
+		ambientPrefs = config.NormalizeAmbientThemePrefs(p.AmbientTheme)
 		sidebarWidth = config.ClampSidebarWidth(p.SidebarWidth)
 		rightPanelWidth = config.ClampRightPanelWidth(p.RightPanelWidth)
 	}
 	if s.opts.Bridge != nil {
 		keepScreenOn = s.opts.Bridge.IsKeepScreenOn()
+	}
+	ambientBytes, err := json.Marshal(ambientPrefs)
+	ambientJSON := `{"enabled":false,"color":"#264AD9","glass":"balanced","glow":"rich"}`
+	if err == nil && len(ambientBytes) > 0 {
+		ambientJSON = string(ambientBytes)
 	}
 
 	appCfgJSON := s.buildAppConfigJSON(baseURL, uiPort, csrf, resolvedTheme)
@@ -219,6 +238,8 @@ func (s *Server) buildBootInjectionData(r *http.Request, includeStartupJS bool) 
 		SystemTheme:      sysTheme,
 		BridgeToken:      s.bridgeToken(),
 		KeepScreenOn:     keepScreenOn,
+		AmbientThemeJSON: ambientJSON,
+		AmbientEnabled:   ambientPrefs.Enabled,
 		NativeTitlebar:   s.opts.NativeTitlebar,
 		SidebarWidth:     sidebarWidth,
 		RightPanelWidth:  rightPanelWidth,

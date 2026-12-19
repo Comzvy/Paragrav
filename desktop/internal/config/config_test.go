@@ -281,3 +281,73 @@ func TestPrefsStorePersistence(t *testing.T) {
 		t.Fatalf("clamping failed: %+v", clamped)
 	}
 }
+
+func TestAmbientThemePrefsNormalizationDirectiveAndPersistence(t *testing.T) {
+	// Hex normalization
+	if got := NormalizeAmbientHexColor("abc"); got != "#AABBCC" {
+		t.Fatalf("NormalizeAmbientHexColor(abc) = %q, want #AABBCC", got)
+	}
+	if got := NormalizeAmbientHexColor("  #1f4ad9 "); got != "#1F4AD9" {
+		t.Fatalf("NormalizeAmbientHexColor(#1f4ad9) = %q, want #1F4AD9", got)
+	}
+	if got := NormalizeAmbientHexColor("not-a-hex"); got != DefaultAmbientColor {
+		t.Fatalf("NormalizeAmbientHexColor(invalid) = %q, want %q", got, DefaultAmbientColor)
+	}
+
+	// Glass & glow normalization
+	if got := NormalizeAmbientGlass("CRYSTAL"); got != AmbientGlassCrystal {
+		t.Fatalf("NormalizeAmbientGlass(CRYSTAL) = %q", got)
+	}
+	if got := NormalizeAmbientGlass("invalid"); got != AmbientGlassBalanced {
+		t.Fatalf("NormalizeAmbientGlass(invalid) = %q", got)
+	}
+	if got := NormalizeAmbientGlow("vivid"); got != AmbientGlowVivid {
+		t.Fatalf("NormalizeAmbientGlow(vivid) = %q", got)
+	}
+	if got := NormalizeAmbientGlow("unknown"); got != AmbientGlowRich {
+		t.Fatalf("NormalizeAmbientGlow(unknown) = %q", got)
+	}
+
+	// Directive parsing
+	parsed, ok := ParseAmbientThemeDirective("__pref:ambient_theme=1|#0f8a78|crystal|vivid")
+	if !ok || !parsed.Enabled || parsed.Color != "#0F8A78" || parsed.Glass != AmbientGlassCrystal || parsed.Glow != AmbientGlowVivid {
+		t.Fatalf("ParseAmbientThemeDirective valid = (%+v, %v)", parsed, ok)
+	}
+	if _, ok := ParseAmbientThemeDirective("tap"); ok {
+		t.Fatal("unrelated haptic kind must not parse as ambient theme directive")
+	}
+	if _, ok := ParseAmbientThemeDirective("__pref:ambient_theme=maybe|#264AD9"); ok {
+		t.Fatal("invalid enabled flag must be rejected")
+	}
+	if _, ok := ParseAmbientThemeDirective("__pref:ambient_theme=1|" + strings.Repeat("A", MaxAmbientThemeDirectiveChars)); ok {
+		t.Fatal("oversized directive must be rejected")
+	}
+
+	// Disk persistence round-trip
+	prefsPath := filepath.Join(t.TempDir(), "config", "desktop-prefs.json")
+	store, err := LoadPrefsStore(prefsPath)
+	if err != nil {
+		t.Fatalf("LoadPrefsStore: %v", err)
+	}
+	if store.Get().AmbientTheme.Enabled || store.Get().AmbientTheme.Color != DefaultAmbientColor {
+		t.Fatalf("unexpected default AmbientTheme: %+v", store.Get().AmbientTheme)
+	}
+	if _, err := store.Update(func(p *DesktopPrefs) {
+		p.AmbientTheme = AmbientThemePrefs{
+			Enabled: true,
+			Color:   "#5b3ce6",
+			Glass:   "subtle",
+			Glow:    "soft",
+		}
+	}); err != nil {
+		t.Fatalf("Update AmbientTheme: %v", err)
+	}
+	reloaded, err := LoadPrefsStore(prefsPath)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := reloaded.Get().AmbientTheme
+	if !got.Enabled || got.Color != "#5B3CE6" || got.Glass != AmbientGlassSubtle || got.Glow != AmbientGlowSoft {
+		t.Fatalf("reloaded AmbientTheme mismatch: %+v", got)
+	}
+}

@@ -17,7 +17,9 @@ import android.widget.Toast
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.oauth.OAuthManager
 import com.paragrav.theme.ThemeColors
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeManager
+import com.paragrav.theme.WebViewPainter
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.lifecycle.BackNavigator
@@ -479,17 +481,27 @@ class RemoteSessionHost(
 
     fun applyTheme(theme: ThemeManager?) {
         if (theme == null) return
+        val ambientCfg = AmbientThemePrefs.load(activity)
+        val ambientJson = ambientCfg.toJson()
         relayServer.updateTheme(theme)
-        remoteContainer?.setBackgroundColor(theme.getBackgroundColor())
+        remoteContainer?.setBackgroundColor(
+            if (ambientCfg.enabled) AmbientThemePrefs.COLOR_OBSIDIAN else theme.getBackgroundColor(),
+        )
         val wv = remoteWebView
         if (wv != null) {
-            theme.applyToWebView(wv)
-            val resolved = theme.getTheme()
+            if (ambientCfg.enabled) {
+                WebViewPainter.apply(wv, AmbientThemePrefs.COLOR_OBSIDIAN)
+            } else {
+                theme.applyToWebView(wv)
+            }
+            val resolved = if (ambientCfg.enabled) "dark" else theme.getTheme()
             val system = theme.getSystemTheme()
             try {
                 wv.evaluateJavascript(
                     "window.__AG_RESOLVED_THEME__='$resolved';" +
                         "window.__AG_SYSTEM_THEME__='$system';" +
+                        "window.__AG_AMBIENT_THEME__=$ambientJson;" +
+                        "window.__agAmbientTheme&&window.__agAmbientTheme.applyHostUpdate&&window.__agAmbientTheme.applyHostUpdate($ambientJson);" +
                         "window.__agOnSystemThemeChanged&&window.__agOnSystemThemeChanged();",
                     null,
                 )

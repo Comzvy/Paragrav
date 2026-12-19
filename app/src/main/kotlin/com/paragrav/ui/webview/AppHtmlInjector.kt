@@ -101,6 +101,7 @@ object AppHtmlInjector {
                 "window.__AG_NATIVE_BRIDGE_TOKEN__=$safeToken;" +
                 "window.__AG_TOUCH_HAPTICS_ENABLED__=${bridge.isTouchHapticsEnabled()};" +
                 "window.__AG_KEEP_SCREEN_ON__=${bridge.isKeepScreenOnEnabled()};" +
+                "window.__AG_AMBIENT_THEME__=${AndroidBridge.escapeJsonForEvaluateJavascript(bridge.getAmbientThemeJson())};" +
                 "window.AndroidBridge=window.Android;" +
                 "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){window.__onDirectoryPicked=null;resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{window.__onDirectoryPicked=null;resolve(null);}});}};" +
                 "})();</script>" +

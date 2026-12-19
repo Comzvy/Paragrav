@@ -3,6 +3,8 @@ package com.paragrav.remote
 import android.content.Context
 import android.util.Log
 import com.paragrav.runtime.RuntimeConfig
+import com.paragrav.theme.AmbientThemeConfig
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
 import com.paragrav.util.AssetReader
@@ -88,6 +90,9 @@ class RemoteRelayServer {
     @Volatile
     private var systemTheme: String = "light"
 
+    @Volatile
+    private var ambientThemeJson: String = AmbientThemeConfig.DEFAULT.toJson()
+
     constructor(appContext: Context, relayClient: RemoteRelayClient?) {
         this.appContext = appContext.applicationContext
         this.webDirOverride = null
@@ -96,6 +101,7 @@ class RemoteRelayServer {
         this.relayToken = RelayCodec.randomHex(32)
         this.bootToken = RelayCodec.randomHex(32)
         this.sessionCookieToken = RelayCodec.randomHex(32)
+        this.ambientThemeJson = AmbientThemePrefs.load(this.appContext).toJson()
     }
 
     /** Internal constructor for unit testing without an Android Context. */
@@ -234,6 +240,7 @@ class RemoteRelayServer {
         }
         this.resolvedTheme = theme.getTheme()
         this.systemTheme = theme.getSystemTheme()
+        this.ambientThemeJson = AmbientThemePrefs.load(this.appContext).toJson()
     }
 
     fun cancelAllActiveStreams() {
@@ -582,6 +589,7 @@ class RemoteRelayServer {
             "window.__AG_HOST_THEME__=${quoteJsonString(hostThemeMode)};" +
             "window.__AG_RESOLVED_THEME__=${quoteJsonString(resolvedTheme)};" +
             "window.__AG_SYSTEM_THEME__=${quoteJsonString(systemTheme)};" +
+            "window.__AG_AMBIENT_THEME__=$ambientThemeJson;" +
             "})();</script>"
 
         val headIdx = html.indexOf("<head>")

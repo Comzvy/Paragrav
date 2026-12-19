@@ -1,0 +1,446 @@
+/**
+ * patches/ambient_theme/store.js - State persistence, native Desktop/Android
+ * bridge sync, DOM attribute/CSS-token application, ambient backdrop layer
+ * management, and bidirectional sync with upstream Dark Theme presets.
+ */
+'use strict';
+
+var _ambientState = ambientNormalizeState(null);
+var _ambientListeners = [];
+var _ambientApplying = false;
+var _ambientLastUpstreamPreset = null;
+var _ambientUpstreamPolarity = null;
+var _ambientPrevPolarity = null;
+var _ambientObserver = null;
+
+function ambientReadStoredState() {
+  var fromNative = null;
+  try {
+    if (typeof window !== 'undefined' && window.__AG_AMBIENT_THEME__) {
+      var rawNative = window.__AG_AMBIENT_THEME__;
+      if (typeof rawNative === 'string') {
+        fromNative = ambientParseDirective(rawNative) || JSON.parse(rawNative);
+      } else if (typeof rawNative === 'object') {
+        fromNative = rawNative;
+      }
+    }
+  } catch (_) {
+    fromNative = null;
+  }
+
+  var fromStorage = null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      var rawLs = window.localStorage.getItem(AMBIENT_STORAGE_KEY);
+      if (rawLs) {
+        fromStorage = JSON.parse(rawLs);
+      }
+    }
+  } catch (_) {
+    fromStorage = null;
+  }
+
+  // Prefer native host state on cold boot when present (it survives origin/port
+  // changes on Desktop & Android Remote sessions), falling back to localStorage.
+  if (fromNative && typeof fromNative === 'object') {
+    var normNative = ambientNormalizeState(fromNative);
+    // If localStorage explicitly exists on the same origin and native wasn't enabled
+    // yet (e.g. first load after an older native build), honor localStorage.
+    if (!normNative.enabled && fromStorage && typeof fromStorage === 'object' && fromStorage.enabled) {
+      return ambientNormalizeState(fromStorage);
+    }
+    return normNative;
+  }
+  if (fromStorage && typeof fromStorage === 'object') {
+    return ambientNormalizeState(fromStorage);
+  }
+  return ambientNormalizeState(null);
+}
+
+function ambientPersistState(state) {
+  var norm = ambientNormalizeState(state);
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_AMBIENT_THEME__ = norm;
+      if (window.localStorage) {
+        window.localStorage.setItem(AMBIENT_STORAGE_KEY, JSON.stringify(norm));
+      }
+    }
+  } catch (_) {}
+
+  try {
+    if (typeof window !== 'undefined' && window.Android) {
+      var tok = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+      var sentDesktop = false;
+      if (typeof window.Android.desktopSetPref === 'function') {
+        try {
+          window.Android.desktopSetPref(tok, 'ambientTheme', JSON.stringify(norm));
+          sentDesktop = true;
+        } catch (_) {}
+      }
+      if (!sentDesktop && typeof window.Android.performHapticFeedback === 'function') {
+        try {
+          window.Android.performHapticFeedback(tok, ambientSerializeDirective(norm));
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+function ensureAmbientBackdropLayer(doc, active) {
+  if (!doc) return null;
+  var existing = null;
+  try {
+    existing = doc.getElementById(AMBIENT_BG_ID);
+  } catch (_) {}
+  if (!active) {
+    if (existing && existing.parentNode) {
+      try { existing.parentNode.removeChild(existing); } catch (_) {}
+    }
+    return null;
+  }
+  if (!existing && doc.body && typeof doc.createElement === 'function') {
+    try {
+      existing = doc.createElement('div');
+      existing.id = AMBIENT_BG_ID;
+      existing.setAttribute('aria-hidden', 'true');
+      existing.setAttribute('data-agy-ambient-layer', '1');
+      if (doc.body.firstChild) {
+        doc.body.insertBefore(existing, doc.body.firstChild);
+      } else {
+        doc.body.appendChild(existing);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+  return existing;
+}
+
+function ambientApplyCssVariables(root, state) {
+  if (!root || !root.style) return;
+  var s = ambientNormalizeState(state);
+  var pal = ambientDerivePalette(s.color);
+  var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
+  var glow = AMBIENT_GLOW_LEVELS[s.glow] || AMBIENT_GLOW_LEVELS.rich;
+
+  var props = {
+    '--agy-amb-color': pal.baseHex,
+    '--agy-amb-rgb': pal.baseRgb,
+    '--agy-amb-accent': pal.accentHex,
+    '--agy-amb-accent-rgb': pal.accentRgb,
+    '--agy-amb-deep': pal.deepHex,
+    '--agy-amb-deep-rgb': pal.deepRgb,
+    '--agy-amb-bloom': pal.bloomHex,
+    '--agy-amb-bloom-rgb': pal.bloomRgb,
+    '--agy-amb-pill-rgb': pal.pillRgb,
+    '--agy-amb-on-primary': pal.onPrimary,
+    '--agy-amb-card-a': String(glass.cardAlpha),
+    '--agy-amb-popover-a': String(glass.popoverAlpha),
+    '--agy-amb-modal-a': String(glass.modalAlpha),
+    '--agy-amb-sidebar-a': String(glass.sidebarAlpha),
+    '--agy-amb-composer-a': String(glass.composerAlpha),
+    '--agy-amb-pill-a': String(glass.pillAlpha),
+    '--agy-amb-blur': glass.blurPx + 'px',
+    '--agy-amb-popover-blur': glass.popoverBlurPx + 'px',
+    '--agy-amb-border-a': String(glass.borderAlpha),
+    '--agy-amb-glow-1': String(glow.primaryAlpha),
+    '--agy-amb-glow-2': String(glow.secondaryAlpha),
+    '--agy-amb-glow-3': String(glow.tertiaryAlpha),
+    '--agy-amb-tint-pct': glow.tintMixPct + '%'
+  };
+
+  var keys = Object.keys(props);
+  for (var i = 0; i < keys.length; i++) {
+    try {
+      root.style.setProperty(keys[i], props[keys[i]]);
+    } catch (_) {}
+  }
+}
+
+function ambientClearCssVariables(root) {
+  if (!root || !root.style) return;
+  var keys = [
+    '--agy-amb-color', '--agy-amb-rgb', '--agy-amb-accent', '--agy-amb-accent-rgb',
+    '--agy-amb-deep', '--agy-amb-deep-rgb', '--agy-amb-bloom', '--agy-amb-bloom-rgb',
+    '--agy-amb-pill-rgb', '--agy-amb-on-primary',
+    '--agy-amb-card-a', '--agy-amb-popover-a', '--agy-amb-modal-a',
+    '--agy-amb-sidebar-a', '--agy-amb-composer-a', '--agy-amb-pill-a',
+    '--agy-amb-blur', '--agy-amb-popover-blur', '--agy-amb-border-a',
+    '--agy-amb-glow-1', '--agy-amb-glow-2', '--agy-amb-glow-3', '--agy-amb-tint-pct'
+  ];
+  for (var i = 0; i < keys.length; i++) {
+    try { root.style.removeProperty(keys[i]); } catch (_) {}
+  }
+}
+
+function ambientDetectDomPolarity(doc) {
+  if (!doc) return 'dark';
+  var body = doc.body;
+  if (body && body.classList) {
+    if (body.classList.contains('theme-light') || body.classList.contains('light')) return 'light';
+    if (body.classList.contains('theme-dark') || body.classList.contains('dark')) return 'dark';
+  }
+  var root = doc.documentElement;
+  if (root) {
+    if (root.classList) {
+      if (root.classList.contains('light')) return 'light';
+      if (root.classList.contains('dark')) return 'dark';
+    }
+    if (root.style && root.style.colorScheme === 'light') return 'light';
+  }
+  return 'dark';
+}
+
+function ambientResolveFallbackPolarity() {
+  if (_ambientUpstreamPolarity === 'light' || _ambientUpstreamPolarity === 'dark') {
+    return _ambientUpstreamPolarity;
+  }
+  if (_ambientPrevPolarity === 'light' || _ambientPrevPolarity === 'dark') {
+    return _ambientPrevPolarity;
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.__AG_HOST_THEME__ === 'light') return 'light';
+      if (window.__AG_HOST_THEME__ === 'dark') return 'dark';
+      if (window.__AG_SYSTEM_THEME__ === 'light') return 'light';
+      if (window.__AG_SYSTEM_THEME__ === 'dark') return 'dark';
+      if (window.__AG_RESOLVED_THEME__ === 'light') return 'light';
+      if (window.__AG_RESOLVED_THEME__ === 'dark') return 'dark';
+    }
+  } catch (_) {}
+  return 'dark';
+}
+
+function ambientApplyToDom(doc, state, wasEnabled) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.documentElement) return;
+
+  var s = ambientNormalizeState(state);
+  var root = targetDoc.documentElement;
+  var body = targetDoc.body;
+
+  _ambientApplying = true;
+  try {
+    if (s.enabled) {
+      if (!wasEnabled && root.getAttribute('data-agy-ambient') !== 'true') {
+        _ambientPrevPolarity = ambientDetectDomPolarity(targetDoc);
+      }
+      ambientApplyCssVariables(root, s);
+      if (root.getAttribute('data-agy-ambient') !== 'true') {
+        root.setAttribute('data-agy-ambient', 'true');
+      }
+      root.setAttribute('data-agy-ambient-glass', s.glass);
+      root.setAttribute('data-agy-ambient-glow', s.glow);
+      root.setAttribute('data-agy-custom-theme', 'true');
+      root.style.colorScheme = 'dark';
+      root.classList.add('dark');
+      root.classList.remove('light');
+
+      if (body) {
+        if (body.getAttribute('data-agy-ambient') !== 'true') {
+          body.setAttribute('data-agy-ambient', 'true');
+        }
+        body.setAttribute('data-agy-ambient-glass', s.glass);
+        body.setAttribute('data-agy-ambient-glow', s.glow);
+        body.setAttribute('data-agy-custom-theme', 'true');
+        body.classList.add('dark', 'theme-dark');
+        body.classList.remove('light', 'theme-light');
+      }
+      ensureAmbientBackdropLayer(targetDoc, true);
+    } else {
+      var hadAmbientAttr = root.getAttribute('data-agy-ambient') === 'true';
+      root.removeAttribute('data-agy-ambient');
+      root.removeAttribute('data-agy-ambient-glass');
+      root.removeAttribute('data-agy-ambient-glow');
+      ambientClearCssVariables(root);
+
+      if (body) {
+        body.removeAttribute('data-agy-ambient');
+        body.removeAttribute('data-agy-ambient-glass');
+        body.removeAttribute('data-agy-ambient-glow');
+      }
+      ensureAmbientBackdropLayer(targetDoc, false);
+
+      if (wasEnabled || hadAmbientAttr) {
+        var restorePolarity = ambientResolveFallbackPolarity();
+        if (restorePolarity === 'light') {
+          root.style.colorScheme = 'light';
+          root.classList.remove('dark');
+          root.classList.add('light');
+          if (body) {
+            body.classList.remove('dark', 'theme-dark');
+            body.classList.add('theme-light');
+          }
+        } else {
+          root.style.colorScheme = 'dark';
+          root.classList.remove('light');
+          root.classList.add('dark');
+          if (body) {
+            body.classList.remove('light', 'theme-light');
+            body.classList.add('dark', 'theme-dark');
+          }
+        }
+      }
+
+      // Re-sync gemini custom theme detector & host theme cleanly after disabling.
+      try {
+        if (typeof window !== 'undefined' && window.__agGeminiUi && typeof window.__agGeminiUi.syncCustomTheme === 'function') {
+          window.__agGeminiUi.syncCustomTheme(targetDoc);
+        }
+      } catch (_) {}
+    }
+  } finally {
+    _ambientApplying = false;
+  }
+
+  // Keep native status/nav bars & DWM titlebar synced with visual dark polarity.
+  try {
+    if (typeof window !== 'undefined' && window.__agThemeSync && typeof window.__agThemeSync.sync === 'function') {
+      window.__agThemeSync.sync();
+    }
+  } catch (_) {}
+}
+
+function ambientNotifyListeners(state) {
+  var snap = ambientNormalizeState(state);
+  var list = _ambientListeners.slice();
+  for (var i = 0; i < list.length; i++) {
+    try { list[i](snap); } catch (_) {}
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+      window.dispatchEvent(new window.CustomEvent('paragrav:ambient-theme-changed', {
+        detail: snap
+      }));
+    }
+  } catch (_) {}
+}
+
+function ambientSetState(patch, opts) {
+  var prev = _ambientState;
+  var merged = ambientNormalizeState({
+    enabled: patch && Object.prototype.hasOwnProperty.call(patch, 'enabled') ? patch.enabled : prev.enabled,
+    color: patch && Object.prototype.hasOwnProperty.call(patch, 'color') ? patch.color : prev.color,
+    glass: patch && Object.prototype.hasOwnProperty.call(patch, 'glass') ? patch.glass : prev.glass,
+    glow: patch && Object.prototype.hasOwnProperty.call(patch, 'glow') ? patch.glow : prev.glow
+  });
+
+  var changed = merged.enabled !== prev.enabled ||
+    merged.color !== prev.color ||
+    merged.glass !== prev.glass ||
+    merged.glow !== prev.glow;
+
+  _ambientState = merged;
+  if (!opts || opts.persist !== false) {
+    ambientPersistState(merged);
+  }
+  ambientApplyToDom(typeof document !== 'undefined' ? document : null, merged, prev.enabled);
+
+  if (changed || (opts && opts.forceNotify)) {
+    ambientNotifyListeners(merged);
+  }
+  return ambientNormalizeState(merged);
+}
+
+function ambientGetState() {
+  return ambientNormalizeState(_ambientState);
+}
+
+function ambientSubscribe(fn) {
+  if (typeof fn !== 'function') return function () {};
+  if (_ambientListeners.indexOf(fn) === -1) {
+    _ambientListeners.push(fn);
+  }
+  return function () {
+    var idx = _ambientListeners.indexOf(fn);
+    if (idx !== -1) _ambientListeners.splice(idx, 1);
+  };
+}
+
+/**
+ * Called by patched upstream `n0c(...)` whenever main.js applies a theme mode
+ * and preset. Keeps Dark Theme -> Preset: "Ambient Glass" tightly coupled with
+ * our Ambient Glass state without fighting user toggles from the Appearance card.
+ */
+function ambientOnUpstreamThemeApplied(modeKey, presetName, seeds) {
+  var name = typeof presetName === 'string' ? presetName.trim() : '';
+  var prevPreset = _ambientLastUpstreamPreset;
+  _ambientLastUpstreamPreset = name;
+  if (modeKey === 'light' || modeKey === 'dark') {
+    _ambientUpstreamPolarity = modeKey;
+  }
+
+  if (modeKey === 'dark') {
+    if (name === AMBIENT_UPSTREAM_PRESET_NAME) {
+      var nextPatch = { enabled: true };
+      if (seeds && typeof seeds.primary === 'string' && seeds.primary.trim()) {
+        // Only sync custom accent from Dark Theme Accent picker when user modified
+        // it away from the stock preset accent (#4F7CFF).
+        var normPrimary = ambientNormalizeHex(seeds.primary, '');
+        if (normPrimary && normPrimary !== '#4F7CFF' && prevPreset === AMBIENT_UPSTREAM_PRESET_NAME) {
+          nextPatch.color = normPrimary;
+        }
+      }
+      ambientSetState(nextPatch);
+      return;
+    }
+    // User explicitly switched away from "Ambient Glass" to another Dark preset
+    // (Default Dark, Dracula, Tokyo Night, Nord, etc.) -> disable Ambient Glass.
+    if (prevPreset === AMBIENT_UPSTREAM_PRESET_NAME && _ambientState.enabled) {
+      ambientSetState({ enabled: false });
+      return;
+    }
+  }
+
+  // If Ambient Glass is currently enabled, re-assert dark obsidian + attributes
+  // after main.js finishes mutating body classes/styles.
+  if (_ambientState.enabled) {
+    ambientApplyToDom(typeof document !== 'undefined' ? document : null, _ambientState);
+  }
+}
+
+/**
+ * Called when the user explicitly clicks Light (2), Dark (3), or System (1) in
+ * Settings -> Appearance -> Theme. Clicking Light cleanly turns off Ambient
+ * Glass so the user can return to Light mode with one tap.
+ */
+function ambientOnUpstreamThemeModeSelected(themeModeEnum) {
+  if (themeModeEnum === 2 && _ambientState.enabled) {
+    ambientSetState({ enabled: false });
+  }
+}
+
+function installAmbientDomGuard(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.documentElement || typeof MutationObserver !== 'function') return;
+  if (_ambientObserver) return;
+
+  _ambientObserver = new MutationObserver(function () {
+    if (_ambientApplying || !_ambientState.enabled) return;
+    var root = targetDoc.documentElement;
+    var body = targetDoc.body;
+    var needsReassert =
+      root.getAttribute('data-agy-ambient') !== 'true' ||
+      !root.classList.contains('dark') ||
+      root.classList.contains('light') ||
+      (body && (body.getAttribute('data-agy-ambient') !== 'true' || !body.classList.contains('dark') || body.classList.contains('theme-light'))) ||
+      (body && !targetDoc.getElementById(AMBIENT_BG_ID));
+    if (needsReassert) {
+      ambientApplyToDom(targetDoc, _ambientState);
+    }
+  });
+
+  try {
+    _ambientObserver.observe(targetDoc.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-agy-ambient', 'data-agy-custom-theme', 'style']
+    });
+    if (targetDoc.body) {
+      _ambientObserver.observe(targetDoc.body, {
+        attributes: true,
+        attributeFilter: ['class', 'data-agy-ambient']
+      });
+    }
+  } catch (_) {}
+}

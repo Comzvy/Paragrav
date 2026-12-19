@@ -1676,3 +1676,39 @@ func TestFirstPaintThemeInjectionAndSidecarEvictionConsistency(t *testing.T) {
 		t.Fatalf("expected http.ErrAbortHandler to be re-panicked, got %v", rePanicked)
 	}
 }
+
+func TestInjectWorkbenchHTMLAmbientThemeBootGlobals(t *testing.T) {
+	rawHTML := `<!doctype html><html><head><title>Paragrav</title></head><body></body></html>`
+
+	// Enabled Ambient Glass injects __AG_AMBIENT_THEME__, forces dark boot polarity & data-agy-ambient="true".
+	ambHTML := InjectWorkbenchHTML(rawHTML, BootInjectionData{
+		ResolvedTheme:    "light",
+		HostTheme:        "light",
+		SystemTheme:      "light",
+		AmbientEnabled:   true,
+		AmbientThemeJSON: `{"enabled":true,"color":"#264AD9","glass":"balanced","glow":"rich"}`,
+	})
+	if !strings.Contains(ambHTML, `window.__AG_AMBIENT_THEME__={"enabled":true,"color":"#264AD9","glass":"balanced","glow":"rich"};`) {
+		t.Fatalf("missing injected __AG_AMBIENT_THEME__ payload: %s", ambHTML)
+	}
+	if !strings.Contains(ambHTML, `_r.setAttribute("data-agy-ambient","true")`) {
+		t.Fatalf("expected data-agy-ambient pre-paint attribute when enabled: %s", ambHTML)
+	}
+	if !strings.Contains(ambHTML, `_r.style.colorScheme="dark"`) {
+		t.Fatalf("expected dark colorScheme override while Ambient Glass enabled: %s", ambHTML)
+	}
+
+	// Disabled Ambient Glass leaves Light theme completely untouched.
+	lightHTML := InjectWorkbenchHTML(rawHTML, BootInjectionData{
+		ResolvedTheme:  "light",
+		HostTheme:      "light",
+		SystemTheme:    "light",
+		AmbientEnabled: false,
+	})
+	if strings.Contains(lightHTML, `data-agy-ambient`) {
+		t.Fatalf("did not expect data-agy-ambient when disabled: %s", lightHTML)
+	}
+	if !strings.Contains(lightHTML, `_r.style.colorScheme="light"`) {
+		t.Fatalf("expected light colorScheme preserved when disabled: %s", lightHTML)
+	}
+}

@@ -88,6 +88,9 @@ function detectGeminiCustomTheme(doc) {
   if (!targetDoc || !targetDoc.documentElement || !targetDoc.documentElement.style) {
     return false;
   }
+  if (targetDoc.documentElement.getAttribute('data-agy-ambient') === 'true') {
+    return true;
+  }
   var htmlStyle = targetDoc.documentElement.style;
   var bg = normalizeGeminiThemeColor(htmlStyle.getPropertyValue('--background'));
   var fg = normalizeGeminiThemeColor(htmlStyle.getPropertyValue('--foreground'));
@@ -165,7 +168,7 @@ function installGeminiCustomThemeObserver(doc) {
     try {
       geminiCustomThemeObserver.observe(targetDoc.documentElement, {
         attributes: true,
-        attributeFilter: ['style', 'class']
+        attributeFilter: ['style', 'class', 'data-agy-ambient']
       });
       geminiCustomThemeHtmlObserved = true;
     } catch (_) {}

@@ -42,6 +42,14 @@
         --text-primary: #000000;
         --text-secondary: #706E6C;
       }
+      html[data-agy-ambient="true"] {
+        --bg-main: #03050C;
+        --bg-card: rgba(13, 19, 44, 0.56);
+        --accent-glow: var(--agy-amb-color, #264AD9);
+        --text-primary: #F5F7FF;
+        --text-secondary: rgba(214, 224, 248, 0.72);
+        background-color: #03050C;
+      }
       *, *::before, *::after {
         box-sizing: border-box;
       }
@@ -92,6 +100,7 @@
     <script src="./generated/patches/context_indicator.js"></script>
     <script src="./generated/patches/agent_notifications.js"></script>
     <script src="./generated/patches/gemini_ui.js"></script>
+    <script src="./generated/patches/ambient_theme.js"></script>
     <script src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>

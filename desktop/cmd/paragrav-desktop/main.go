@@ -138,7 +138,7 @@ func runGUIWithSplash(rootCtx context.Context, cancelRoot context.CancelFunc, cf
 		})
 	}
 	savedPrefs := prefs.Get()
-	resolvedDark := resolveDarkTheme(savedPrefs.Theme, win32.ReadSystemTheme())
+	resolvedDark := savedPrefs.AmbientTheme.Enabled || resolveDarkTheme(savedPrefs.Theme, win32.ReadSystemTheme())
 
 	var appRef atomic.Pointer[App]
 	var targetNavigated atomic.Bool
@@ -213,7 +213,9 @@ func runGUIWithSplash(rootCtx context.Context, cancelRoot context.CancelFunc, cf
 				return
 			}
 			cur := prefs.Get()
-			if cur.Theme == config.ThemeModeSystem {
+			if cur.AmbientTheme.Enabled {
+				host.SetTitleBarTheme(true)
+			} else if cur.Theme == config.ThemeModeSystem {
 				host.SetTitleBarTheme(strings.EqualFold(sysTheme, config.ThemeModeDark))
 			}
 		},
@@ -282,7 +284,7 @@ func runGUIWithSplash(rootCtx context.Context, cancelRoot context.CancelFunc, cf
 				appRef.Store(app)
 				viewingStandalone.Store(strings.Contains(app.StartURL, "/__paragrav_standalone"))
 				h.SetWorkbenchPort(app.Ports.WorkbenchPort)
-				h.SetTitleBarTheme(app.Bridge.GetResolvedTheme() == config.ThemeModeDark)
+				h.SetTitleBarTheme(app.Bridge.GetAmbientTheme().Enabled || app.Bridge.GetResolvedTheme() == config.ThemeModeDark)
 				app.Events.SetScriptSink(func(js string) {
 					_ = h.EvalJS(js)
 				})
@@ -392,7 +394,7 @@ func handleTrayAction(
 		_, _ = prefs.Update(func(p *config.DesktopPrefs) {
 			p.Theme = config.NormalizeThemeMode(mode)
 		})
-		host.SetTitleBarTheme(resolveDarkTheme(mode, win32.ReadSystemTheme()))
+		host.SetTitleBarTheme(prefs.Get().AmbientTheme.Enabled || resolveDarkTheme(mode, win32.ReadSystemTheme()))
 	}
 
 	switch action {

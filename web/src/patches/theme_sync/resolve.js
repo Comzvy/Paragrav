@@ -13,6 +13,11 @@ function fromClassList() {
 }
 
 function resolveTheme() {
+  try {
+    if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true') {
+      return 'dark';
+    }
+  } catch (e) { /* ignore */ }
   var cl = fromClassList();
   if (cl) return cl;
   if (hostTheme === 'light') return 'light';

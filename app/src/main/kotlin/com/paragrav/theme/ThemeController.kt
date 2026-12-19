@@ -85,18 +85,23 @@ class ThemeController(context: Context) {
             return
         }
         val dark = ThemeColors.THEME_DARK.equals(visual, ignoreCase = true)
-        val systemDark = isSystemDark()
-        val reconciled = reconcileVisualThemeMode(mode, isDark(), dark, systemDark)
-        if (reconciled != mode) {
-            setMode(reconciled)
+        val ambientEnabled = AmbientThemePrefs.load(appContext).enabled
+        if (!ambientEnabled) {
+            val systemDark = isSystemDark()
+            val reconciled = reconcileVisualThemeMode(mode, isDark(), dark, systemDark)
+            if (reconciled != mode) {
+                setMode(reconciled)
+            }
         }
-        LauncherIconSwitcher.scheduleSwitch(dark)
+        LauncherIconSwitcher.scheduleSwitch(if (ambientEnabled) true else dark)
         val activity = currentContext as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
             MainThreadPost.post {
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     if (activity is MainActivity) {
                         activity.applyNativeThemeColorsOnUiThread()
+                    } else if (ambientEnabled) {
+                        ActivityPainter.apply(activity, true, AmbientThemePrefs.COLOR_OBSIDIAN)
                     } else {
                         ActivityPainter.apply(activity, dark)
                     }

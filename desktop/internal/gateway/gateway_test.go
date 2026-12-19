@@ -1633,10 +1633,17 @@ func TestGatewayExternalBYOKConfigDiskHotReload(t *testing.T) {
 		t.Fatalf("expected /v1/models to expose hot-reloaded gpt-4.1-mini, got (%d): %s", resp.StatusCode, string(bodyBytes))
 	}
 
-	// 3. No-op when file has not changed.
+	// 3. Even though GetAIConfig() and /v1/models already reloaded byok-config.json,
+	//    MaybeReloadAIConfigFromDisk() MUST still report true once so Desktop's 2s
+	//    external-sync watcher does not miss SyncExternalBYOKChange() when boq blocks SetCloudCodeURL.
+	changedPending, err := srv.MaybeReloadAIConfigFromDisk()
+	if err != nil || !changedPending {
+		t.Fatalf("expected MaybeReloadAIConfigFromDisk() to return (true, nil) once after GetAIConfig() reload, got (%v, %v)", changedPending, err)
+	}
+	// Subsequent call with unchanged file is a no-op.
 	changedNoop, err := srv.MaybeReloadAIConfigFromDisk()
 	if err != nil || changedNoop {
-		t.Fatalf("expected (false, nil) on unchanged byok-config.json, got (%v, %v)", changedNoop, err)
+		t.Fatalf("expected (false, nil) on unchanged byok-config.json after pending sync consumed, got (%v, %v)", changedNoop, err)
 	}
 
 	// 4. Second external write with bumped mtime & updated model triggers MaybeReloadAIConfigFromDisk() == true.

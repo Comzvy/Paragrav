@@ -727,7 +727,7 @@ class RemoteDesktopAiConfigClient internal constructor(
             baseUrl: String?,
             apiKey: String?,
             wireProtocol: String?,
-        ): String = AiModelManager.fetchModelsFromProvider(providerId, baseUrl, apiKey, wireProtocol)
+        ): String = AiModelManager.fetchModelsFromProviderNoRedirects(providerId, baseUrl, apiKey, wireProtocol)
     }
 
     companion object {
@@ -869,6 +869,19 @@ class RemoteDesktopAiConfigClient internal constructor(
             if (path.isEmpty() || path.length > 1024) return false
             for (ch in path) {
                 if (ch.code < 0x20 || ch.code == 0x7f) return false
+            }
+            // Reject Windows UNC / device paths (\\host\share\..., //host/share/..., \\?\...)
+            // to prevent outbound SMB/NTLM credential leaks or device namespace abuse.
+            if (path.startsWith("\\\\") || path.startsWith("//") || path.startsWith("\\/") || path.startsWith("/\\")) {
+                return false
+            }
+            val isWindowsAbs = path.length >= 3 &&
+                ((path[0] in 'A'..'Z') || (path[0] in 'a'..'z')) &&
+                path[1] == ':' &&
+                (path[2] == '\\' || path[2] == '/')
+            val isPosixAbs = path.startsWith("/")
+            if (!isWindowsAbs && !isPosixAbs) {
+                return false
             }
             val normalized = path.replace('\\', '/')
             if (normalized.split('/').any { it == ".." }) return false

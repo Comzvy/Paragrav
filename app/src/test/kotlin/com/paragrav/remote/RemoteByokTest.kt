@@ -1,5 +1,6 @@
 package com.paragrav.remote
 
+import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,6 +8,7 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
@@ -1072,6 +1074,34 @@ class RemoteByokTest {
                     true,
                 ),
             )
+            assertFalse(
+                "Windows UNC backslash path rejected",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("\\\\evil-smb\\share\\byok-config.json"),
+            )
+            assertFalse(
+                "Windows UNC forward-slash path rejected",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("//evil-smb/share/byok-config.json"),
+            )
+            assertFalse(
+                "Windows device namespace path rejected",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("\\\\?\\C:\\Paragrav\\config\\byok-config.json"),
+            )
+            assertFalse(
+                "relative nested path rejected",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("config/byok-config.json"),
+            )
+            assertFalse(
+                "bare filename rejected",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("byok-config.json"),
+            )
+            assertTrue(
+                "local Windows absolute path accepted",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("C:\\Users\\Alice\\Paragrav\\config\\byok-config.json"),
+            )
+            assertTrue(
+                "local POSIX absolute path accepted",
+                RemoteDesktopAiConfigClient.isValidByokConfigPath("/home/alice/.local/share/Paragrav/config/byok-config.json"),
+            )
             assertEq(
                 "deriveParagravDataDir Windows",
                 "C:\\Users\\Alice\\AppData\\Local\\Paragrav",
@@ -1114,6 +1144,70 @@ class RemoteByokTest {
                 "cloud HTTPS endpoint allowed",
                 RemoteDesktopAiConfigClient.checkRemoteTestUrlBlocked("https://api.openai.com/v1"),
             )
+
+            // 3b. Live HTTP 302 redirect SSRF defense: fetchModelsFromProviderNoRedirects must NEVER follow 302 -> loopback trap
+            val trapHits = AtomicInteger(0)
+            val trapServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+            val redirServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+            val trapThread = Thread {
+                try {
+                    while (!trapServer.isClosed) {
+                        val s = trapServer.accept()
+                        trapHits.incrementAndGet()
+                        try {
+                            s.getOutputStream().write(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}"
+                                    .toByteArray(StandardCharsets.UTF_8),
+                            )
+                            s.getOutputStream().flush()
+                        } finally {
+                            try { s.close() } catch (_: Throwable) {}
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+            val redirThread = Thread {
+                try {
+                    while (!redirServer.isClosed) {
+                        val s = redirServer.accept()
+                        try {
+                            s.soTimeout = 1000
+                            val buf = ByteArray(1024)
+                            try { s.getInputStream().read(buf) } catch (_: Throwable) {}
+                            val loc = "http://127.0.0.1:${trapServer.localPort}/v1/models"
+                            val resp = "HTTP/1.1 302 Found\r\nLocation: $loc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            s.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                            s.getOutputStream().flush()
+                        } finally {
+                            try { s.close() } catch (_: Throwable) {}
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+            try {
+                val redirRes = JSONObject(
+                    AiModelManager.fetchModelsFromProviderNoRedirects(
+                        "openai",
+                        "http://127.0.0.1:${redirServer.localPort}/v1",
+                        "sk-test-key",
+                        "openai",
+                    ),
+                )
+                assertFalse("302 redirect rejected by fetchModelsFromProviderNoRedirects", redirRes.getBoolean("ok"))
+                assertEq("302 redirect status reported", 302, redirRes.optInt("status", -1))
+                assertTrue(
+                    "302 redirect error explains redirects disabled",
+                    redirRes.optString("error", "").contains("Redirects are disabled"),
+                )
+                assertEq("loopback trap server NEVER contacted via redirect", 0, trapHits.get())
+            } finally {
+                try { redirServer.close() } catch (_: Throwable) {}
+                try { trapServer.close() } catch (_: Throwable) {}
+                trapThread.interrupt()
+                redirThread.interrupt()
+            }
 
             // 4. End-to-end discovery, chunked ReadFile, save (WriteFile + SetCloudCodeURL), and disable reset
             val winStandalone = "C:\\Users\\Alice\\AppData\\Local\\Paragrav\\home\\.gemini\\antigravity-app"

@@ -112,6 +112,7 @@ func (s *Server) syncAIConfigFromDiskIfChanged(tryOnly bool) (reloaded bool, con
 	configChanged = !bytes.Equal(canonicalConfigBytes(prev), canonicalConfigBytes(next))
 	if configChanged {
 		s.clearHealthForChangedProfiles(prev, next)
+		s.aiExternalSyncPending = true
 	}
 	s.aiConfig = next
 	if loaded.SlotMap != nil {
@@ -133,17 +134,22 @@ func (s *Server) syncAIConfigFromDiskIfChanged(tryOnly bool) (reloaded bool, con
 }
 
 // MaybeReloadAIConfigFromDisk checks whether byok-config.json changed on disk,
-// reloads it into Gateway + HybridProxyServer, and reports whether the BYOK
-// configuration payload changed.
+// reloads it into Gateway + HybridProxyServer, and reports whether an external
+// BYOK configuration change still needs Desktop core synchronization (including
+// changes already picked up earlier by GetAIConfig / snapshotStateForHybrid).
 func (s *Server) MaybeReloadAIConfigFromDisk() (bool, error) {
 	reloaded, configChanged, err := s.syncAIConfigFromDiskIfChanged(false)
 	if err != nil {
 		return false, err
 	}
-	if reloaded && s.hybridProxy != nil {
+	s.aiMu.Lock()
+	pending := s.aiExternalSyncPending
+	s.aiExternalSyncPending = false
+	s.aiMu.Unlock()
+	if (reloaded || pending) && s.hybridProxy != nil {
 		_, _, _ = s.hybridProxy.GetState()
 	}
-	return configChanged, nil
+	return configChanged || pending, nil
 }
 
 // snapshotStateForHybrid is passed to byok.HybridProxyServer as ServerOptions.GetState.
@@ -412,6 +418,7 @@ func (s *Server) applyAndPersistAIConfigLocked(merged map[string]any, explicitSl
 	prev := s.aiConfig
 	s.clearHealthForChangedProfiles(prev, merged)
 	s.aiConfig = cloneMap(merged)
+	s.aiExternalSyncPending = false
 	if explicitSlotMap != nil {
 		smCopy := make(map[string]int, len(explicitSlotMap))
 		for k, v := range explicitSlotMap {

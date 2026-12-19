@@ -1797,7 +1797,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       profHdrBtns.appendChild(testAllBtn);
     }
 
-    if (hasAnyCooldownOrError()) {
+    if (!isRemote && hasAnyCooldownOrError()) {
       var resetHealthBtn = document.createElement('button');
       resetHealthBtn.type = 'button';
       resetHealthBtn.className = 'agy-ai-btn agy-ai-btn-sm';

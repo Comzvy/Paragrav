@@ -1253,7 +1253,20 @@ object AiModelManager {
         baseUrl: String?,
         apiKey: String?,
         wireProtocol: String?
-    ): String = fetchModelsFromProviderInternal(providerId, baseUrl, apiKey, wireProtocol, 10000, 15000)
+    ): String = fetchModelsFromProviderInternal(providerId, baseUrl, apiKey, wireProtocol, 10000, 15000, true)
+
+    /**
+     * Fetches models from a provider endpoint with HTTP redirects strictly disabled
+     * (`instanceFollowRedirects = false`) so a remote endpoint cannot redirect
+     * requests onto local loopback/link-local services (SSRF defense).
+     */
+    @JvmStatic
+    internal fun fetchModelsFromProviderNoRedirects(
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?
+    ): String = fetchModelsFromProviderInternal(providerId, baseUrl, apiKey, wireProtocol, 10000, 15000, false)
 
     private fun fetchModelsFromProviderInternal(
         providerId: String?,
@@ -1261,7 +1274,8 @@ object AiModelManager {
         apiKey: String?,
         wireProtocol: String?,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        followRedirects: Boolean = true
     ): String {
         val result = JSONObject()
         var conn: HttpURLConnection? = null
@@ -1285,6 +1299,7 @@ object AiModelManager {
 
             conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = followRedirects
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
@@ -1311,14 +1326,20 @@ object AiModelManager {
             val body = readStreamToString(streamIn)
 
             if (status !in 200..299) {
+                if (!followRedirects && status in 300..399) {
+                    result.put("ok", false)
+                    result.put("status", status)
+                    result.put("error", "Redirects are disabled for remote API endpoint tests (HTTP $status). Use the direct endpoint URL.")
+                    return result.toString()
+                }
                 if (status != 401 && status != 403) {
                     if (isAnthropic) {
-                        val probe = probeAnthropicEndpoint(cleanUrl, key)
+                        val probe = probeAnthropicEndpoint(cleanUrl, key, followRedirects)
                         if (probe.optBoolean("ok", false)) {
                             return probe.toString()
                         }
                     } else if (!isGenAi && ("custom".equals(providerId, ignoreCase = true) || status == 404 || status == 405)) {
-                        val probe = probeOpenAiEndpoint(cleanUrl, key, providerId, proto)
+                        val probe = probeOpenAiEndpoint(cleanUrl, key, providerId, proto, null, followRedirects)
                         if (probe.optBoolean("ok", false)) {
                             return probe.toString()
                         }
@@ -1679,7 +1700,11 @@ object AiModelManager {
             lower.contains("grok-3-mini")
     }
 
-    private fun probeAnthropicEndpoint(baseUrl: String, apiKey: String?): JSONObject {
+    private fun probeAnthropicEndpoint(
+        baseUrl: String,
+        apiKey: String?,
+        followRedirects: Boolean = true
+    ): JSONObject {
         val res = JSONObject()
         var conn: HttpURLConnection? = null
         try {
@@ -1694,6 +1719,7 @@ object AiModelManager {
             val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
             conn = (URL(messagesUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = followRedirects
                 connectTimeout = 10000
                 readTimeout = 15000
                 doOutput = true
@@ -1737,7 +1763,8 @@ object AiModelManager {
         apiKey: String?,
         providerId: String?,
         wireProtocol: String?,
-        preferredModelId: String? = null
+        preferredModelId: String? = null,
+        followRedirects: Boolean = true
     ): JSONObject {
         val res = JSONObject()
         val isLoopback = isLoopbackBaseUrl(baseUrl)
@@ -1749,6 +1776,7 @@ object AiModelManager {
                 try {
                     hConn = (URL(origin + path).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
+                        instanceFollowRedirects = followRedirects
                         connectTimeout = 5000
                         readTimeout = 5000
                         setRequestProperty("Accept", "application/json")
@@ -1787,6 +1815,7 @@ object AiModelManager {
             val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
             conn = (URL(chatUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = followRedirects
                 connectTimeout = 10000
                 readTimeout = if (isLoopback) 30000 else 15000
                 doOutput = true

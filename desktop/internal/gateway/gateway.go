@@ -103,14 +103,15 @@ type Server struct {
 	listener       net.Listener
 	httpServer     *http.Server
 
-	aiWriteMu        sync.Mutex
-	aiMu             sync.RWMutex
-	aiConfig         map[string]any
-	pendingSlotMap   map[string]int
-	aiConfigFilePath string
-	aiConfigExists   bool
-	aiConfigMtimeNs  int64
-	aiConfigSize     int64
+	aiWriteMu             sync.Mutex
+	aiMu                  sync.RWMutex
+	aiConfig              map[string]any
+	pendingSlotMap        map[string]int
+	aiConfigFilePath      string
+	aiConfigExists        bool
+	aiConfigMtimeNs       int64
+	aiConfigSize          int64
+	aiExternalSyncPending bool
 
 	health      *byok.AiProfileHealth
 	hybridProxy *byok.HybridProxyServer

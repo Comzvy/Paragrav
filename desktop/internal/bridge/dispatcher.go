@@ -123,6 +123,7 @@ type Dispatcher struct {
 	// In-memory mirrored preferences & notification tracking.
 	stateMu               sync.RWMutex
 	themeMode             string
+	ambientTheme          config.AmbientThemePrefs
 	keepScreenOn          bool
 	desktopMode           bool
 	touchHapticsEnabled   bool
@@ -193,6 +194,7 @@ func NewDispatcher(opts Options) *Dispatcher {
 			},
 		},
 		themeMode:           config.NormalizeThemeMode(initPrefs.Theme),
+		ambientTheme:        config.NormalizeAmbientThemePrefs(initPrefs.AmbientTheme),
 		keepScreenOn:        initPrefs.KeepScreenOn,
 		desktopMode:         initPrefs.DesktopMode,
 		touchHapticsEnabled: false, // desktop default
@@ -311,11 +313,38 @@ func (d *Dispatcher) IsDesktopMode() bool {
 	return v
 }
 
+// GetAmbientTheme returns the current normalized Ambient Glass theme config.
+func (d *Dispatcher) GetAmbientTheme() config.AmbientThemePrefs {
+	d.stateMu.RLock()
+	v := d.ambientTheme
+	d.stateMu.RUnlock()
+	return config.NormalizeAmbientThemePrefs(v)
+}
+
+// applyAmbientTheme persists Ambient Glass theme settings and syncs DWM titlebar polarity.
+func (d *Dispatcher) applyAmbientTheme(raw config.AmbientThemePrefs) bool {
+	next := config.NormalizeAmbientThemePrefs(raw)
+	d.stateMu.Lock()
+	d.ambientTheme = next
+	d.stateMu.Unlock()
+	if d.prefs != nil {
+		if _, err := d.prefs.Update(func(p *config.DesktopPrefs) {
+			p.AmbientTheme = next
+		}); err != nil {
+			return false
+		}
+	}
+	if d.host != nil {
+		d.host.SetTitleBarTheme(next.Enabled || d.GetResolvedTheme() == config.ThemeModeDark)
+	}
+	return true
+}
+
 // NotifySystemThemeChanged updates the native window titlebar when in "system"
 // theme mode and emits __agOnSystemThemeChanged() to the frontend.
 func (d *Dispatcher) NotifySystemThemeChanged() {
 	if d.host != nil {
-		d.host.SetTitleBarTheme(d.GetResolvedTheme() == config.ThemeModeDark)
+		d.host.SetTitleBarTheme(d.GetAmbientTheme().Enabled || d.GetResolvedTheme() == config.ThemeModeDark)
 	}
 	d.publishEvent(CallbackSystemThemeChanged)
 }
@@ -721,7 +750,7 @@ func (d *Dispatcher) applyExplicitTheme(rawMode string) bool {
 	}
 	d.syncThemeToCoreConfig(normalized)
 	if d.host != nil {
-		d.host.SetTitleBarTheme(d.GetResolvedTheme() == config.ThemeModeDark)
+		d.host.SetTitleBarTheme(d.GetAmbientTheme().Enabled || d.GetResolvedTheme() == config.ThemeModeDark)
 	}
 	return true
 }
@@ -785,6 +814,14 @@ func (d *Dispatcher) handleOnVisualThemeChanged(_ context.Context, args []json.R
 		return okVoid()
 	}
 	dark := low == config.ThemeModeDark
+	// When Ambient Glass is active, the UI renders in dark obsidian polarity —
+	// keep the DWM titlebar dark without overwriting the user's underlying themeMode.
+	if d.GetAmbientTheme().Enabled {
+		if d.host != nil {
+			d.host.SetTitleBarTheme(true)
+		}
+		return okVoid()
+	}
 	// Only reconcile persisted themeMode when the painted visual theme actually
 	// diverges from the current resolved mode — preserves explicit "dark"/"light"
 	// user pins when the OS happens to match.
@@ -1781,6 +1818,10 @@ func (d *Dispatcher) handlePerformHapticFeedback(_ context.Context, args []json.
 		d.stateMu.Unlock()
 		return okVoid()
 	}
+	if amb, matched := config.ParseAmbientThemeDirective(kind); matched {
+		_ = d.applyAmbientTheme(amb)
+		return okVoid()
+	}
 	return okVoid()
 }
 
@@ -2099,6 +2140,7 @@ func (d *Dispatcher) currentDesktopPrefs() config.DesktopPrefs {
 	defer d.stateMu.RUnlock()
 	p := config.DefaultDesktopPrefs()
 	p.Theme = config.NormalizeThemeMode(d.themeMode)
+	p.AmbientTheme = config.NormalizeAmbientThemePrefs(d.ambientTheme)
 	p.KeepScreenOn = d.keepScreenOn
 	p.DesktopMode = d.desktopMode
 	p.ZoomFactor = config.ClampZoomFactor(d.zoomFactor)
@@ -2327,6 +2369,29 @@ func (d *Dispatcher) handleDesktopSetPref(_ context.Context, args []json.RawMess
 		}
 		return okBool(d.applyExplicitTheme(mode))
 
+	case "ambientTheme":
+		if len(args) < 3 {
+			return okBool(false)
+		}
+		var parsed config.AmbientThemePrefs
+		if rawStr, ok := decodeStringArg(args, 2); ok {
+			trimmed := strings.TrimSpace(rawStr)
+			if trimmed == "" {
+				return okBool(false)
+			}
+			if dir, matched := config.ParseAmbientThemeDirective(trimmed); matched {
+				return okBool(d.applyAmbientTheme(dir))
+			}
+			if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+				return okBool(false)
+			}
+		} else {
+			if err := json.Unmarshal(args[2], &parsed); err != nil {
+				return okBool(false)
+			}
+		}
+		return okBool(d.applyAmbientTheme(parsed))
+
 	case "workspaceRoot":
 		root, valid := decodeStringArg(args, 2)
 		if !valid {
@@ -2369,6 +2434,7 @@ func (d *Dispatcher) handleDesktopGetPrefs(_ context.Context, _ []json.RawMessag
 		"zoomFactor":      config.ClampZoomFactor(prefs.ZoomFactor),
 		"theme":           config.NormalizeThemeMode(prefs.Theme),
 		"resolvedTheme":   d.GetResolvedTheme(),
+		"ambientTheme":    config.NormalizeAmbientThemePrefs(prefs.AmbientTheme),
 		"keepScreenOn":    prefs.KeepScreenOn,
 		"workspaceRoot":   workspaceRoot,
 	})

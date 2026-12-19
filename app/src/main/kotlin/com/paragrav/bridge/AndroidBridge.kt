@@ -31,6 +31,8 @@ import com.paragrav.plugins.CatalogueManager
 import com.paragrav.remote.RemoteDesktopManager
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.shell.ShizukuBridge
+import com.paragrav.theme.AmbientThemeConfig
+import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
@@ -99,6 +101,9 @@ class AndroidBridge {
     @Volatile
     private var keepScreenOnEnabled: Boolean = false
 
+    @Volatile
+    private var ambientTheme: AmbientThemeConfig = AmbientThemeConfig.DEFAULT
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -109,6 +114,7 @@ class AndroidBridge {
         this.appContext = appCtx
         this.touchHapticsEnabled = TouchHapticsPrefs.isEnabled(appCtx)
         this.keepScreenOnEnabled = KeepScreenOnPrefs.isEnabled(appCtx)
+        this.ambientTheme = AmbientThemePrefs.load(appCtx)
         val tb = ThemeBridge(theme)
         val eng = EngineBridge(runtime)
         this.themeBridge = tb
@@ -1237,6 +1243,22 @@ class AndroidBridge {
     /** Native-only (unannotated) reader for the persisted keep-screen-on toggle. */
     fun isKeepScreenOnEnabled(): Boolean = keepScreenOnEnabled
 
+    /** Native-only (unannotated) reader for the persisted Ambient Glass theme JSON. */
+    fun getAmbientThemeJson(): String = ambientTheme.toJson()
+
+    private fun applyAmbientTheme(next: AmbientThemeConfig) {
+        val saved = AmbientThemePrefs.save(appContext, next)
+        ambientTheme = saved
+        val act = currentActivity() ?: return
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            try {
+                act.applyNativeThemeColorsOnUiThread()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun applyKeepScreenOnEnabled(enabled: Boolean) {
         keepScreenOnEnabled = enabled
         KeepScreenOnPrefs.setEnabled(appContext, enabled)
@@ -1268,6 +1290,11 @@ class AndroidBridge {
         val keepScreenOnDirective = parseKeepScreenOnPrefDirective(type)
         if (keepScreenOnDirective != null) {
             applyKeepScreenOnEnabled(keepScreenOnDirective)
+            return
+        }
+        val ambientDirective = AmbientThemePrefs.parseDirective(type)
+        if (ambientDirective != null) {
+            applyAmbientTheme(ambientDirective)
             return
         }
         if (!touchHapticsEnabled) return

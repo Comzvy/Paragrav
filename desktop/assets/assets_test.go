@@ -229,6 +229,7 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		".agy-desktop-modal-close",
 		"backdrop-filter: blur(12px)",
 		"data-agy-plugin-icon-fix",
+		`html[data-agy-ambient="true"][data-agy-desktop-platform="windows"]`,
 	} {
 		if !strings.Contains(css, sel) {
 			t.Errorf("desktop-ergonomics.css missing %q", sel)

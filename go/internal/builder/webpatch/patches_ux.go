@@ -940,6 +940,7 @@ func VerifyPatchedContent(content string) []string {
 		}
 	}
 	failed = append(failed, VerifyGroupByPersistence(content)...)
+	failed = append(failed, VerifyAmbientGlassTheme(content)...)
 	return failed
 }
 
@@ -985,6 +986,7 @@ func PatchMainContent(content string) (string, bool, error) {
 		PatchParagravBranding,
 		PatchDisableOpenInNewTab,
 		PatchEmbeddedSettingsScreens,
+		PatchAmbientGlassTheme,
 	}
 
 	for _, fn := range patches {

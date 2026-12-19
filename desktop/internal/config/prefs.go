@@ -24,10 +24,38 @@ const (
 	DefaultSidebarWidth    = 260
 	MinSidebarWidth        = 180
 	MaxSidebarWidth        = 480
-	DefaultRightPanelWidth = 380
-	MinRightPanelWidth     = 260
-	MaxRightPanelWidth     = 720
+	DefaultRightPanelWidth        = 380
+	MinRightPanelWidth            = 260
+	MaxRightPanelWidth            = 720
+	DefaultAmbientColor           = "#264AD9"
+	AmbientGlassSubtle            = "subtle"
+	AmbientGlassBalanced          = "balanced"
+	AmbientGlassCrystal           = "crystal"
+	AmbientGlowSoft               = "soft"
+	AmbientGlowRich               = "rich"
+	AmbientGlowVivid              = "vivid"
+	AmbientThemeDirectivePrefix   = "__pref:ambient_theme="
+	MaxAmbientThemeDirectiveChars = 96
 )
+
+// AmbientThemePrefs stores the user's Ambient Glass custom theme configuration.
+type AmbientThemePrefs struct {
+	Enabled bool   `json:"enabled"`
+	Color   string `json:"color"`
+	Glass   string `json:"glass"`
+	Glow    string `json:"glow"`
+}
+
+// DefaultAmbientThemePrefs returns the default Ambient Glass theme configuration
+// (disabled by default; deep cobalt/indigo glow + balanced frosted glass when enabled).
+func DefaultAmbientThemePrefs() AmbientThemePrefs {
+	return AmbientThemePrefs{
+		Enabled: false,
+		Color:   DefaultAmbientColor,
+		Glass:   AmbientGlassBalanced,
+		Glow:    AmbientGlowRich,
+	}
+}
 
 // RemoteDesktopEntry mirrors Android RemoteDesktopManager's saved desktop record.
 type RemoteDesktopEntry struct {
@@ -50,6 +78,7 @@ type RemoteDesktopPrefs struct {
 type DesktopPrefs struct {
 	SchemaVersion   int                  `json:"schemaVersion"`
 	Theme           string               `json:"theme"`
+	AmbientTheme    AmbientThemePrefs    `json:"ambientTheme,omitempty"`
 	KeepScreenOn    bool                 `json:"keepScreenOn"`
 	DesktopMode     bool                 `json:"desktopMode"`
 	WindowX         int                  `json:"windowX"`
@@ -74,6 +103,7 @@ func DefaultDesktopPrefs() DesktopPrefs {
 	return DesktopPrefs{
 		SchemaVersion:   PrefsSchemaVersion,
 		Theme:           ThemeModeSystem,
+		AmbientTheme:    DefaultAmbientThemePrefs(),
 		KeepScreenOn:    false,
 		DesktopMode:     true,
 		WindowWidth:     DefaultWindowWidth,
@@ -145,9 +175,115 @@ func NormalizeThemeMode(raw string) string {
 	}
 }
 
+// NormalizeAmbientHexColor normalizes a #RGB or #RRGGBB hex string to uppercase
+// #RRGGBB, falling back to DefaultAmbientColor on malformed input.
+func NormalizeAmbientHexColor(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return DefaultAmbientColor
+	}
+	s = strings.TrimPrefix(s, "#")
+	if len(s) == 3 {
+		var expanded [6]byte
+		for i := 0; i < 3; i++ {
+			if !isHexDigit(s[i]) {
+				return DefaultAmbientColor
+			}
+			expanded[i*2] = s[i]
+			expanded[i*2+1] = s[i]
+		}
+		return "#" + strings.ToUpper(string(expanded[:]))
+	}
+	if len(s) != 6 {
+		return DefaultAmbientColor
+	}
+	for i := 0; i < 6; i++ {
+		if !isHexDigit(s[i]) {
+			return DefaultAmbientColor
+		}
+	}
+	return "#" + strings.ToUpper(s)
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+// NormalizeAmbientGlass maps any glass level string to subtle, balanced, or crystal.
+func NormalizeAmbientGlass(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AmbientGlassSubtle:
+		return AmbientGlassSubtle
+	case AmbientGlassCrystal:
+		return AmbientGlassCrystal
+	default:
+		return AmbientGlassBalanced
+	}
+}
+
+// NormalizeAmbientGlow maps any glow intensity string to soft, rich, or vivid.
+func NormalizeAmbientGlow(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AmbientGlowSoft:
+		return AmbientGlowSoft
+	case AmbientGlowVivid:
+		return AmbientGlowVivid
+	default:
+		return AmbientGlowRich
+	}
+}
+
+// NormalizeAmbientThemePrefs clamps all fields of an AmbientThemePrefs struct.
+func NormalizeAmbientThemePrefs(p AmbientThemePrefs) AmbientThemePrefs {
+	return AmbientThemePrefs{
+		Enabled: p.Enabled,
+		Color:   NormalizeAmbientHexColor(p.Color),
+		Glass:   NormalizeAmbientGlass(p.Glass),
+		Glow:    NormalizeAmbientGlow(p.Glow),
+	}
+}
+
+// ParseAmbientThemeDirective parses "__pref:ambient_theme=1|#264AD9|balanced|rich".
+func ParseAmbientThemeDirective(raw string) (AmbientThemePrefs, bool) {
+	if len(raw) > MaxAmbientThemeDirectiveChars {
+		return AmbientThemePrefs{}, false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, AmbientThemeDirectivePrefix) {
+		return AmbientThemePrefs{}, false
+	}
+	body := trimmed[len(AmbientThemeDirectivePrefix):]
+	parts := strings.Split(body, "|")
+	if len(parts) < 1 || len(parts) > 4 {
+		return AmbientThemePrefs{}, false
+	}
+	var enabled bool
+	switch strings.ToLower(strings.TrimSpace(parts[0])) {
+	case "1", "true":
+		enabled = true
+	case "0", "false":
+		enabled = false
+	default:
+		return AmbientThemePrefs{}, false
+	}
+	res := DefaultAmbientThemePrefs()
+	res.Enabled = enabled
+	if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+		res.Color = NormalizeAmbientHexColor(parts[1])
+	}
+	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
+		res.Glass = NormalizeAmbientGlass(parts[2])
+	}
+	if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
+		res.Glow = NormalizeAmbientGlow(parts[3])
+	}
+	return res, true
+}
+
 func normalizeDesktopPrefs(p DesktopPrefs) DesktopPrefs {
 	p.SchemaVersion = PrefsSchemaVersion
 	p.Theme = NormalizeThemeMode(p.Theme)
+	p.AmbientTheme = NormalizeAmbientThemePrefs(p.AmbientTheme)
 	if p.WindowWidth < MinWindowWidth {
 		p.WindowWidth = DefaultWindowWidth
 	}

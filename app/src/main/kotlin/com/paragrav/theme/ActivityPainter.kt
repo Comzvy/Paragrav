@@ -19,11 +19,16 @@ object ActivityPainter {
     private val APPLY_SEQ = AtomicInteger(0)
 
     @JvmStatic
-    fun apply(activity: Activity?, dark: Boolean) {
+    @JvmOverloads
+    fun apply(
+        activity: Activity?,
+        dark: Boolean,
+        backgroundColor: Int = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT,
+    ) {
         if (activity == null) {
             return
         }
-        val bg = if (dark) ThemeColors.COLOR_DARK else ThemeColors.COLOR_LIGHT
+        val bg = backgroundColor
         val window = activity.window ?: return
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         @Suppress("DEPRECATION")

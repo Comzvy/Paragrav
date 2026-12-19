@@ -2701,3 +2701,132 @@ html.dark .agy-agent-toast-close:hover {
   background: rgba(255, 255, 255, 0.10);
   color: #FFFFFF;
 }
+
+/* ============================================================================
+ * 19. Ambient Glass Custom Theme Overrides for Windows Desktop
+ * Strictly scoped to html[data-agy-ambient="true"] so Light, Dark, System,
+ * and all other themes remain 100% unaffected when Ambient Glass is disabled.
+ * ============================================================================ */
+
+/* Preserve Base UI nested flyout positioning: NEVER apply backdrop-filter directly
+   to .agy-overlay! Render the frosted ambient glass plate on ::before instead. */
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay {
+  position: relative !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  border: 1px solid rgba(255, 255, 255, var(--agy-amb-border-a, 0.14)) !important;
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.68),
+    0 0 36px rgba(var(--agy-amb-rgb, 38, 74, 217), 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-overlay::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: inherit !important;
+  background-color: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-popover-a, 0.58)) !important;
+  background-image: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.015) 45%,
+    rgba(var(--agy-amb-rgb, 38, 74, 217), 0.16) 100%
+  ) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  pointer-events: none !important;
+  z-index: -1 !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-quota-panel"] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"]:hover,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-highlighted],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][data-popup-open],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitem"][aria-expanded="true"],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"]:hover,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [role="menuitemradio"][data-highlighted],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"]:hover,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-highlighted],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitem"][data-popup-open],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"]:hover,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [role="menu"] [role="menuitemradio"][data-highlighted] {
+  background-color: rgba(var(--agy-amb-accent-rgb, 118, 152, 245), 0.18) !important;
+  color: #FFFFFF !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] .bg-secondary.rounded-full,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="model-selector-panel"] [data-testid="model-selector-row-label"] > div.rounded-full {
+  background-color: rgba(var(--agy-amb-pill-rgb, 72, 108, 224), 0.28) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  color: #F5F7FF !important;
+}
+
+/* Desktop Status Bar, App Menu & Submenu Glass */
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-statusbar {
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-sidebar-a, 0.56)) !important;
+  border-top-color: rgba(255, 255, 255, 0.10) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-blur, 20px)) saturate(160%) !important;
+  backdrop-filter: blur(var(--agy-amb-blur, 20px)) saturate(160%) !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-menu,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-app-submenu {
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-popover-a, 0.58)) !important;
+  background-image: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.015) 48%,
+    rgba(var(--agy-amb-rgb, 38, 74, 217), 0.14) 100%
+  ) !important;
+  border: 1px solid rgba(255, 255, 255, var(--agy-amb-border-a, 0.14)) !important;
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.68),
+    0 0 32px rgba(var(--agy-amb-rgb, 38, 74, 217), 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+}
+
+/* Desktop FastPick, Shortcuts Modal, Remote Host Card & Agent Toast Glass */
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="fastpick"],
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-shortcuts-modal,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-agent-toast {
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-modal-a, 0.72)) !important;
+  background-image: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(255, 255, 255, 0.01) 50%,
+    rgba(var(--agy-amb-rgb, 38, 74, 217), 0.14) 100%
+  ) !important;
+  border: 1px solid rgba(255, 255, 255, var(--agy-amb-border-a, 0.14)) !important;
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.68),
+    0 0 36px rgba(var(--agy-amb-rgb, 38, 74, 217), 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+  -webkit-backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+  backdrop-filter: blur(var(--agy-amb-popover-blur, 24px)) saturate(175%) !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] #agy-desktop-remote-host-panel {
+  background: rgba(var(--agy-amb-deep-rgb, 11, 17, 40), var(--agy-amb-card-a, 0.56)) !important;
+  border-color: rgba(255, 255, 255, var(--agy-amb-border-a, 0.14)) !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="conversation-list-sidebar"] {
+  border-right-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:hover,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] [data-testid="sidebar-sash"]:active,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-desktop-sash:hover::after,
+html[data-agy-ambient="true"][data-agy-desktop-platform="windows"] .agy-desktop-sash.dragging::after {
+  background-color: rgba(var(--agy-amb-accent-rgb, 118, 152, 245), 0.62) !important;
+}

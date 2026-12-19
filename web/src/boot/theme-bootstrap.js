@@ -166,6 +166,75 @@
     theme = theme === 'light' ? 'light' : 'dark';
   }
 
+  // Pre-paint Ambient Glass custom theme detection so cold start renders the
+  // deep obsidian canvas + radial ambient glow immediately with zero flash.
+  var ambientState = null;
+  try {
+    var parseHex = function (raw) {
+      if (typeof raw !== 'string') return '#264AD9';
+      var s = raw.trim();
+      if (s.charAt(0) === '#') s = s.slice(1);
+      if (/^[0-9a-fA-F]{3}$/.test(s)) {
+        s = s.charAt(0) + s.charAt(0) + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2);
+      }
+      return /^[0-9a-fA-F]{6}$/.test(s) ? ('#' + s.toUpperCase()) : '#264AD9';
+    };
+    var parseAmbient = function (raw) {
+      if (!raw) return null;
+      if (typeof raw === 'string') {
+        var t = raw.trim();
+        if (t.indexOf('__pref:ambient_theme=') === 0) {
+          var p = t.slice('__pref:ambient_theme='.length).split('|');
+          var f = (p[0] || '').trim().toLowerCase();
+          if (f !== '0' && f !== '1' && f !== 'true' && f !== 'false') return null;
+          return {
+            enabled: f === '1' || f === 'true',
+            color: parseHex(p[1]),
+            glass: (p[2] === 'subtle' || p[2] === 'crystal') ? p[2] : 'balanced',
+            glow: (p[3] === 'soft' || p[3] === 'vivid') ? p[3] : 'rich'
+          };
+        }
+        return JSON.parse(t);
+      }
+      if (typeof raw === 'object') return raw;
+      return null;
+    };
+    var nativeAmb = parseAmbient(window.__AG_AMBIENT_THEME__);
+    var storedAmb = null;
+    if (nativeAmb && typeof nativeAmb === 'object') {
+      // Native host state is strictly authoritative (prevents stale localStorage
+      // from resurrecting a disabled Ambient Glass theme after reload/Remote sync).
+      ambientState = nativeAmb;
+    } else {
+      try {
+        if (window.localStorage) {
+          storedAmb = parseAmbient(window.localStorage.getItem('paragrav.ambientTheme.v1'));
+        }
+      } catch (e) {}
+      if (storedAmb && typeof storedAmb === 'object') {
+        ambientState = storedAmb;
+      }
+    }
+    if (ambientState && ambientState.enabled) {
+      var hex = parseHex(ambientState.color);
+      var r = parseInt(hex.slice(1, 3), 16);
+      var g = parseInt(hex.slice(3, 5), 16);
+      var b = parseInt(hex.slice(5, 7), 16);
+      var glass = (ambientState.glass === 'subtle' || ambientState.glass === 'crystal') ? ambientState.glass : 'balanced';
+      var glow = (ambientState.glow === 'soft' || ambientState.glow === 'vivid') ? ambientState.glow : 'rich';
+      var root = document.documentElement;
+      root.setAttribute('data-agy-ambient', 'true');
+      root.setAttribute('data-agy-ambient-glass', glass);
+      root.setAttribute('data-agy-ambient-glow', glow);
+      root.setAttribute('data-agy-custom-theme', 'true');
+      root.style.setProperty('--agy-amb-color', hex);
+      root.style.setProperty('--agy-amb-rgb', r + ', ' + g + ', ' + b);
+      root.style.setProperty('--agy-amb-deep-rgb', Math.round(6 * 0.8 + r * 0.2) + ', ' + Math.round(9 * 0.8 + g * 0.2) + ', ' + Math.round(18 * 0.8 + b * 0.2));
+      root.style.setProperty('--agy-amb-bloom-rgb', Math.round(r * 0.72 + 12 * 0.28) + ', ' + Math.round(g * 0.72 + 18 * 0.28) + ', ' + Math.round(b * 0.72 + 40 * 0.28));
+      theme = 'dark';
+    }
+  } catch (e) {}
+
   document.documentElement.style.colorScheme = theme;
   document.documentElement.classList.remove('dark', 'light');
   document.documentElement.classList.add(theme);

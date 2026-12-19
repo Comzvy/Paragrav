@@ -1737,3 +1737,64 @@ func TestOnVisualThemeChangedPreservesExplicitThemePin(t *testing.T) {
 		t.Fatalf("expected reconciliation to light on visual divergence, got mode=%q pref=%q", d.GetThemeMode(), prefs.Get().Theme)
 	}
 }
+
+func TestAmbientThemePrefBridgeSyncAndTitlebar(t *testing.T) {
+	d, paths, prefs, tokens, _, host, _, _ := setupTestDispatcher(t)
+	tok := tokens.BridgeToken
+	host.systemTheme = config.ThemeModeLight
+
+	// Start in explicit light mode.
+	_ = d.Dispatch(context.Background(), "setThemeByUser", rawArgs(tok, "light"), tok)
+	if host.titleBarDark == nil || *host.titleBarDark {
+		t.Fatalf("expected light titlebar initially")
+	}
+
+	// Enable Ambient Glass via desktopSetPref JSON payload.
+	payload := `{"enabled":true,"color":"#0f8a78","glass":"crystal","glow":"vivid"}`
+	res := d.Dispatch(context.Background(), "desktopSetPref", rawArgs(tok, "ambientTheme", payload), tok)
+	if !res.OK || res.Value != true {
+		t.Fatalf("desktopSetPref(ambientTheme) failed: %+v", res)
+	}
+	amb := d.GetAmbientTheme()
+	if !amb.Enabled || amb.Color != "#0F8A78" || amb.Glass != config.AmbientGlassCrystal || amb.Glow != config.AmbientGlowVivid {
+		t.Fatalf("unexpected GetAmbientTheme: %+v", amb)
+	}
+	if host.titleBarDark == nil || !*host.titleBarDark {
+		t.Fatalf("expected dark DWM titlebar while Ambient Glass is enabled")
+	}
+
+	// onVisualThemeChanged("dark") while Ambient Glass is active must NOT clobber user's light Theme pin.
+	_ = d.Dispatch(context.Background(), "onVisualThemeChanged", rawArgs(tok, "dark"), tok)
+	if got := prefs.Get().Theme; got != config.ThemeModeLight {
+		t.Fatalf("expected underlying themeMode preserved as light while Ambient Glass active, got %q", got)
+	}
+
+	// desktopGetPrefs exposes normalized ambientTheme.
+	gpRes := d.Dispatch(context.Background(), "desktopGetPrefs", rawArgs(tok), tok)
+	var gp map[string]any
+	if err := json.Unmarshal([]byte(gpRes.Value.(string)), &gp); err != nil {
+		t.Fatalf("unmarshal desktopGetPrefs: %v", err)
+	}
+	ambMap, ok := gp["ambientTheme"].(map[string]any)
+	if !ok || ambMap["enabled"] != true || ambMap["color"] != "#0F8A78" || ambMap["glass"] != "crystal" || ambMap["glow"] != "vivid" {
+		t.Fatalf("desktopGetPrefs ambientTheme mismatch: %#v", gp["ambientTheme"])
+	}
+
+	// performHapticFeedback directive also updates and persists Ambient Glass (Android parity).
+	_ = d.Dispatch(context.Background(), "performHapticFeedback", rawArgs(tok, "__pref:ambient_theme=0|#264AD9|balanced|rich"), tok)
+	reloaded, err := config.LoadPrefsStore(paths.PrefsFile)
+	if err != nil {
+		t.Fatalf("reload prefs: %v", err)
+	}
+	if reloaded.Get().AmbientTheme.Enabled || reloaded.Get().AmbientTheme.Color != "#264AD9" {
+		t.Fatalf("expected directive disable persisted, got %+v", reloaded.Get().AmbientTheme)
+	}
+	if host.titleBarDark == nil || *host.titleBarDark {
+		t.Fatalf("expected titlebar to restore to light when Ambient Glass is disabled")
+	}
+
+	// Malformed desktopSetPref ambientTheme returns false.
+	if bad := d.Dispatch(context.Background(), "desktopSetPref", rawArgs(tok, "ambientTheme", "{broken"), tok); !bad.OK || bad.Value != false {
+		t.Fatalf("expected malformed ambientTheme JSON to return false, got %+v", bad)
+	}
+}

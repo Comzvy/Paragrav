@@ -1,0 +1,467 @@
+/**
+ * patches/ambient_theme/settings-ui.js - Native-styled "Ambient Glass" custom
+ * theme customizer card mounted inside Settings -> Appearance across Android,
+ * Windows Desktop, and Remote Desktop sessions.
+ */
+'use strict';
+
+var _ambientSettingsSyncTimer = 0;
+
+function ambientIsAppearanceScreenOpen(doc) {
+  if (!doc || typeof doc.querySelector !== 'function') return null;
+  var scroller = doc.querySelector('[data-testid="settings-main-scroller"]');
+  if (!scroller) return null;
+
+  var themeSection = scroller.querySelector('#theme, #appearance-contrast, #appearance-font, #theme-dark-preset, #theme-light-preset');
+  if (themeSection) {
+    return { scroller: scroller, anchor: scroller.querySelector('#theme') || themeSection };
+  }
+  return null;
+}
+
+function ambientUpdateCardUi(cardRoot, state) {
+  if (!cardRoot) return;
+  var s = ambientNormalizeState(state);
+  var pal = ambientDerivePalette(s.color);
+  var glass = AMBIENT_GLASS_LEVELS[s.glass] || AMBIENT_GLASS_LEVELS.balanced;
+  var glow = AMBIENT_GLOW_LEVELS[s.glow] || AMBIENT_GLOW_LEVELS.rich;
+
+  var sw = cardRoot.querySelector('[data-testid="ambient-glass-toggle"]');
+  if (sw) {
+    sw.setAttribute('aria-checked', s.enabled ? 'true' : 'false');
+  }
+
+  var preview = cardRoot.querySelector('[data-testid="ambient-glass-preview"]');
+  if (preview) {
+    preview.style.backgroundImage =
+      'radial-gradient(90% 85% at 88% 82%, rgba(' + pal.baseRgb + ', ' + glow.primaryAlpha + ') 0%, ' +
+      'rgba(' + pal.bloomRgb + ', ' + glow.secondaryAlpha + ') 40%, rgba(2, 3, 8, 0) 84%), ' +
+      'radial-gradient(64% 60% at 96% 18%, rgba(' + pal.baseRgb + ', ' + glow.tertiaryAlpha + ') 0%, rgba(2, 3, 8, 0) 76%), ' +
+      'linear-gradient(142deg, #010205 0%, #03050C 52%, #070D21 100%)';
+    var pCard = preview.querySelector('.agy-amb-preview-card');
+    if (pCard) {
+      pCard.style.backgroundColor = 'rgba(' + pal.deepRgb + ', ' + glass.popoverAlpha + ')';
+      pCard.style.backgroundImage =
+        'linear-gradient(155deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.02) 50%, rgba(' + pal.baseRgb + ', 0.18) 100%)';
+      pCard.style.borderColor = 'rgba(255, 255, 255, ' + glass.borderAlpha + ')';
+    }
+    var orbs = preview.querySelectorAll('.agy-amb-preview-orb');
+    for (var o = 0; o < orbs.length; o++) {
+      orbs[o].style.backgroundColor = 'rgba(' + pal.pillRgb + ', ' + glass.pillAlpha + ')';
+      orbs[o].style.borderColor = 'rgba(' + pal.accentRgb + ', 0.36)';
+    }
+  }
+
+  var swatches = cardRoot.querySelectorAll('[data-agy-amb-preset]');
+  for (var i = 0; i < swatches.length; i++) {
+    var presetHex = swatches[i].getAttribute('data-agy-amb-preset');
+    swatches[i].setAttribute('aria-pressed', presetHex === s.color ? 'true' : 'false');
+  }
+
+  var colorPicker = cardRoot.querySelector('[data-testid="ambient-glass-color-picker"]');
+  if (colorPicker && colorPicker.value.toUpperCase() !== s.color) {
+    colorPicker.value = s.color;
+  }
+
+  var hexInput = cardRoot.querySelector('[data-testid="ambient-glass-hex-input"]');
+  if (hexInput && docActiveEl(cardRoot.ownerDocument) !== hexInput) {
+    hexInput.value = s.color;
+  }
+
+  var glassBtns = cardRoot.querySelectorAll('[data-agy-amb-glass]');
+  for (var g = 0; g < glassBtns.length; g++) {
+    glassBtns[g].setAttribute(
+      'aria-pressed',
+      glassBtns[g].getAttribute('data-agy-amb-glass') === s.glass ? 'true' : 'false'
+    );
+  }
+
+  var glowBtns = cardRoot.querySelectorAll('[data-agy-amb-glow]');
+  for (var w = 0; w < glowBtns.length; w++) {
+    glowBtns[w].setAttribute(
+      'aria-pressed',
+      glowBtns[w].getAttribute('data-agy-amb-glow') === s.glow ? 'true' : 'false'
+    );
+  }
+
+  var resetBtn = cardRoot.querySelector('[data-testid="ambient-glass-reset"]');
+  if (resetBtn) {
+    var isCustom =
+      s.color !== AMBIENT_DEFAULT_STATE.color ||
+      s.glass !== AMBIENT_DEFAULT_STATE.glass ||
+      s.glow !== AMBIENT_DEFAULT_STATE.glow;
+    resetBtn.style.display = isCustom ? '' : 'none';
+  }
+}
+
+function docActiveEl(doc) {
+  try { return doc ? doc.activeElement : null; } catch (_) { return null; }
+}
+
+function ambientBuildSettingsCard(doc) {
+  var wrap = doc.createElement('section');
+  wrap.id = AMBIENT_CARD_ID;
+  wrap.setAttribute('data-testid', 'ambient-glass-settings-section');
+  wrap.setAttribute('data-agy-ambient-settings', '1');
+
+  var title = doc.createElement('h3');
+  title.className = 'agy-amb-section-title';
+  title.textContent = ambientText('Custom Ambient Theme', 'Tema Ambient Kustom');
+  wrap.appendChild(title);
+
+  var card = doc.createElement('div');
+  card.className = 'agy-amb-card';
+  wrap.appendChild(card);
+
+  // Row 1: Enable Ambient Glass toggle
+  var rowToggle = doc.createElement('div');
+  rowToggle.className = 'agy-amb-row';
+  rowToggle.setAttribute('data-testid', 'ambient-glass-enable-row');
+
+  var toggleCopy = doc.createElement('div');
+  toggleCopy.className = 'agy-amb-row-copy';
+  var toggleLbl = doc.createElement('div');
+  toggleLbl.className = 'agy-amb-row-label';
+  toggleLbl.textContent = ambientText('Ambient Glass', 'Ambient Glass');
+  var toggleDesc = doc.createElement('div');
+  toggleDesc.className = 'agy-amb-row-desc';
+  toggleDesc.textContent = ambientText(
+    'Deep obsidian canvas with luminous ambient color glow and frosted glassy surfaces',
+    'Latar gelap dengan cahaya warna ambient dan tampilan UI kaca transparan'
+  );
+  toggleCopy.appendChild(toggleLbl);
+  toggleCopy.appendChild(toggleDesc);
+
+  var sw = doc.createElement('button');
+  sw.type = 'button';
+  sw.className = 'agy-amb-switch';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('data-testid', 'ambient-glass-toggle');
+  sw.setAttribute('aria-label', ambientText('Enable Ambient Glass theme', 'Aktifkan tema Ambient Glass'));
+  var knob = doc.createElement('span');
+  knob.className = 'agy-amb-switch-knob';
+  sw.appendChild(knob);
+  sw.addEventListener('click', function () {
+    var cur = ambientGetState();
+    ambientSetState({ enabled: !cur.enabled });
+  });
+
+  rowToggle.appendChild(toggleCopy);
+  rowToggle.appendChild(sw);
+  card.appendChild(rowToggle);
+
+  // Mini live preview card (echoing the reference image)
+  var previewWrap = doc.createElement('div');
+  previewWrap.className = 'agy-amb-preview-wrap';
+  var preview = doc.createElement('div');
+  preview.className = 'agy-amb-preview';
+  preview.setAttribute('data-testid', 'ambient-glass-preview');
+  preview.setAttribute('aria-hidden', 'true');
+
+  var pCard = doc.createElement('div');
+  pCard.className = 'agy-amb-preview-card';
+  var l1 = doc.createElement('div');
+  l1.className = 'agy-amb-preview-line';
+  l1.style.width = '52%';
+  var l2 = doc.createElement('div');
+  l2.className = 'agy-amb-preview-line sub';
+  var l3 = doc.createElement('div');
+  l3.className = 'agy-amb-preview-line';
+  l3.style.width = '78%';
+  var div = doc.createElement('div');
+  div.className = 'agy-amb-preview-divider';
+  var l4 = doc.createElement('div');
+  l4.className = 'agy-amb-preview-line';
+  l4.style.width = '64%';
+  pCard.appendChild(l1);
+  pCard.appendChild(l2);
+  pCard.appendChild(l3);
+  pCard.appendChild(div);
+  pCard.appendChild(l4);
+
+  var orbsWrap = doc.createElement('div');
+  orbsWrap.className = 'agy-amb-preview-orbs';
+  for (var oi = 0; oi < 3; oi++) {
+    var orb = doc.createElement('div');
+    orb.className = 'agy-amb-preview-orb';
+    orbsWrap.appendChild(orb);
+  }
+  preview.appendChild(pCard);
+  preview.appendChild(orbsWrap);
+  previewWrap.appendChild(preview);
+  card.appendChild(previewWrap);
+
+  // Row 2: Ambient Color Swatches + Custom Color Picker
+  var rowColor = doc.createElement('div');
+  rowColor.className = 'agy-amb-row';
+  rowColor.setAttribute('data-testid', 'ambient-glass-color-row');
+
+  var colorCopy = doc.createElement('div');
+  colorCopy.className = 'agy-amb-row-copy';
+  var colorLbl = doc.createElement('div');
+  colorLbl.className = 'agy-amb-row-label';
+  colorLbl.textContent = ambientText('Ambient Color', 'Warna Ambient');
+  var colorDesc = doc.createElement('div');
+  colorDesc.className = 'agy-amb-row-desc';
+  colorDesc.textContent = ambientText(
+    'Choose the radial glow color radiating behind translucent UI surfaces',
+    'Pilih warna cahaya ambient yang berpendar di belakang UI kaca'
+  );
+  colorCopy.appendChild(colorLbl);
+  colorCopy.appendChild(colorDesc);
+
+  var swatches = doc.createElement('div');
+  swatches.className = 'agy-amb-swatches';
+  for (var pi = 0; pi < AMBIENT_PRESETS.length; pi++) {
+    (function (preset) {
+      var btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-amb-swatch';
+      btn.setAttribute('data-agy-amb-preset', preset.color);
+      btn.setAttribute('data-testid', 'ambient-preset-' + preset.id);
+      btn.setAttribute('title', ambientText(preset.labelEn, preset.labelId));
+      btn.setAttribute('aria-label', ambientText(preset.labelEn, preset.labelId));
+      btn.style.backgroundColor = preset.color;
+      btn.style.color = preset.color;
+      btn.addEventListener('click', function () {
+        ambientSetState({ enabled: true, color: preset.color });
+      });
+      swatches.appendChild(btn);
+    })(AMBIENT_PRESETS[pi]);
+  }
+
+  var hexGroup = doc.createElement('div');
+  hexGroup.className = 'agy-amb-hex-group';
+  var colorInput = doc.createElement('input');
+  colorInput.type = 'color';
+  colorInput.className = 'agy-amb-color-picker';
+  colorInput.setAttribute('data-testid', 'ambient-glass-color-picker');
+  colorInput.setAttribute('aria-label', ambientText('Pick custom ambient color', 'Pilih warna ambient kustom'));
+  colorInput.addEventListener('input', function () {
+    ambientSetState({ enabled: true, color: colorInput.value });
+  });
+
+  var hexInput = doc.createElement('input');
+  hexInput.type = 'text';
+  hexInput.maxLength = 7;
+  hexInput.className = 'agy-amb-hex-input';
+  hexInput.setAttribute('data-testid', 'ambient-glass-hex-input');
+  hexInput.setAttribute('aria-label', ambientText('Ambient hex color', 'Kode hex warna ambient'));
+  hexInput.addEventListener('change', function () {
+    var parsed = ambientNormalizeHex(hexInput.value, '');
+    if (parsed) {
+      ambientSetState({ enabled: true, color: parsed });
+    } else {
+      hexInput.value = ambientGetState().color;
+    }
+  });
+  hexInput.addEventListener('blur', function () {
+    var parsed = ambientNormalizeHex(hexInput.value, '');
+    if (parsed) {
+      ambientSetState({ enabled: true, color: parsed });
+    } else {
+      hexInput.value = ambientGetState().color;
+    }
+  });
+  hexGroup.appendChild(colorInput);
+  hexGroup.appendChild(hexInput);
+  swatches.appendChild(hexGroup);
+
+  var resetBtn = doc.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = 'agy-amb-reset-btn';
+  resetBtn.setAttribute('data-testid', 'ambient-glass-reset');
+  resetBtn.textContent = ambientText('Reset', 'Reset');
+  resetBtn.addEventListener('click', function () {
+    ambientSetState({
+      color: AMBIENT_DEFAULT_STATE.color,
+      glass: AMBIENT_DEFAULT_STATE.glass,
+      glow: AMBIENT_DEFAULT_STATE.glow
+    });
+  });
+  swatches.appendChild(resetBtn);
+
+  rowColor.appendChild(colorCopy);
+  rowColor.appendChild(swatches);
+  card.appendChild(rowColor);
+
+  // Row 3: Glass Translucency Level
+  var rowGlass = doc.createElement('div');
+  rowGlass.className = 'agy-amb-row';
+  rowGlass.setAttribute('data-testid', 'ambient-glass-translucency-row');
+
+  var glassCopy = doc.createElement('div');
+  glassCopy.className = 'agy-amb-row-copy';
+  var glassLbl = doc.createElement('div');
+  glassLbl.className = 'agy-amb-row-label';
+  glassLbl.textContent = ambientText('Glass Translucency', 'Transparansi Kaca');
+  var glassDesc = doc.createElement('div');
+  glassDesc.className = 'agy-amb-row-desc';
+  glassDesc.textContent = ambientText(
+    'Adjust frosted blur and surface transparency across menus and panels',
+    'Atur tingkat blur kaca dan transparansi pada menu serta panel'
+  );
+  glassCopy.appendChild(glassLbl);
+  glassCopy.appendChild(glassDesc);
+
+  var glassSeg = doc.createElement('div');
+  glassSeg.className = 'agy-amb-seg';
+  glassSeg.setAttribute('role', 'group');
+  glassSeg.setAttribute('aria-label', ambientText('Glass translucency', 'Transparansi kaca'));
+  var glassKeys = ['subtle', 'balanced', 'crystal'];
+  for (var gi = 0; gi < glassKeys.length; gi++) {
+    (function (gKey) {
+      var info = AMBIENT_GLASS_LEVELS[gKey];
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-amb-seg-btn';
+      b.setAttribute('data-agy-amb-glass', gKey);
+      b.setAttribute('data-testid', 'ambient-glass-level-' + gKey);
+      b.textContent = ambientText(info.labelEn, info.labelId);
+      b.addEventListener('click', function () {
+        ambientSetState({ enabled: true, glass: gKey });
+      });
+      glassSeg.appendChild(b);
+    })(glassKeys[gi]);
+  }
+  rowGlass.appendChild(glassCopy);
+  rowGlass.appendChild(glassSeg);
+  card.appendChild(rowGlass);
+
+  // Row 4: Ambient Glow Intensity
+  var rowGlow = doc.createElement('div');
+  rowGlow.className = 'agy-amb-row';
+  rowGlow.setAttribute('data-testid', 'ambient-glass-glow-row');
+
+  var glowCopy = doc.createElement('div');
+  glowCopy.className = 'agy-amb-row-copy';
+  var glowLbl = doc.createElement('div');
+  glowLbl.className = 'agy-amb-row-label';
+  glowLbl.textContent = ambientText('Ambient Glow', 'Intensitas Cahaya');
+  var glowDesc = doc.createElement('div');
+  glowDesc.className = 'agy-amb-row-desc';
+  glowDesc.textContent = ambientText(
+    'Control how strongly the ambient radial light blooms behind the workspace',
+    'Atur seberapa kuat pendaran warna ambient di latar belakang'
+  );
+  glowCopy.appendChild(glowLbl);
+  glowCopy.appendChild(glowDesc);
+
+  var glowSeg = doc.createElement('div');
+  glowSeg.className = 'agy-amb-seg';
+  glowSeg.setAttribute('role', 'group');
+  glowSeg.setAttribute('aria-label', ambientText('Ambient glow intensity', 'Intensitas cahaya ambient'));
+  var glowKeys = ['soft', 'rich', 'vivid'];
+  for (var wi = 0; wi < glowKeys.length; wi++) {
+    (function (wKey) {
+      var info = AMBIENT_GLOW_LEVELS[wKey];
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'agy-amb-seg-btn';
+      b.setAttribute('data-agy-amb-glow', wKey);
+      b.setAttribute('data-testid', 'ambient-glow-level-' + wKey);
+      b.textContent = ambientText(info.labelEn, info.labelId);
+      b.addEventListener('click', function () {
+        ambientSetState({ enabled: true, glow: wKey });
+      });
+      glowSeg.appendChild(b);
+    })(glowKeys[wi]);
+  }
+  rowGlow.appendChild(glowCopy);
+  rowGlow.appendChild(glowSeg);
+  card.appendChild(rowGlow);
+
+  ambientUpdateCardUi(wrap, ambientGetState());
+  return wrap;
+}
+
+function ambientMountSettingsCard(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc) return null;
+
+  var found = ambientIsAppearanceScreenOpen(targetDoc);
+  var existing = targetDoc.getElementById(AMBIENT_CARD_ID);
+  if (!found) {
+    if (existing && existing.parentNode) {
+      try { existing.parentNode.removeChild(existing); } catch (_) {}
+    }
+    return null;
+  }
+
+  if (existing) {
+    ambientUpdateCardUi(existing, ambientGetState());
+    return existing;
+  }
+
+  var cardEl = ambientBuildSettingsCard(targetDoc);
+  var anchor = found.anchor;
+  var parent = anchor && anchor.parentNode ? anchor.parentNode : null;
+
+  // Insert right after the top Appearance section (#theme) so Ambient Glass is
+  // visible regardless of whether Theme mode is System, Light, or Dark.
+  if (parent && anchor.id === 'theme') {
+    if (anchor.nextSibling) {
+      parent.insertBefore(cardEl, anchor.nextSibling);
+    } else {
+      parent.appendChild(cardEl);
+    }
+    return cardEl;
+  }
+
+  var container = found.scroller.querySelector('.max-w-2xl') || found.scroller;
+  container.appendChild(cardEl);
+  return cardEl;
+}
+
+function scheduleAmbientSettingsMount(doc) {
+  if (_ambientSettingsSyncTimer) return;
+  var run = function () {
+    _ambientSettingsSyncTimer = 0;
+    try {
+      ambientMountSettingsCard(doc || (typeof document !== 'undefined' ? document : null));
+    } catch (_) {}
+  };
+  if (typeof setTimeout === 'function') {
+    _ambientSettingsSyncTimer = setTimeout(run, 40);
+  } else {
+    run();
+  }
+}
+
+function installAmbientSettingsObserver(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc) return;
+
+  ambientSubscribe(function (nextState) {
+    var existing = targetDoc.getElementById(AMBIENT_CARD_ID);
+    if (existing) ambientUpdateCardUi(existing, nextState);
+  });
+
+  // Subscribe cleanly to Paragrav's shared DOM scheduler scoped strictly to
+  // Settings mutations so chat streaming never triggers DOM scans.
+  var subscribed = false;
+  try {
+    if (typeof window !== 'undefined' &&
+        window.__agDomScheduler &&
+        typeof window.__agDomScheduler.subscribe === 'function') {
+      window.__agDomScheduler.subscribe('ambient-theme-settings', function () {
+        ambientMountSettingsCard(targetDoc);
+      }, {
+        contexts: ['settings'],
+        debounceMs: 40,
+        maxWaitMs: 250,
+        runOnStart: true
+      });
+      subscribed = true;
+    } else if (typeof MutationObserver === 'function' && targetDoc.body) {
+      var obs = new MutationObserver(function () {
+        scheduleAmbientSettingsMount(targetDoc);
+      });
+      obs.observe(targetDoc.body, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+
+  if (!subscribed) {
+    scheduleAmbientSettingsMount(targetDoc);
+  }
+}

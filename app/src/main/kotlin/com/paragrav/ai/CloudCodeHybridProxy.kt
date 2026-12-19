@@ -1044,6 +1044,62 @@ object CloudCodeHybridProxy {
         }
     }
 
+    /**
+     * Triggers an asynchronous `GetUserStatus({forceRefresh:true})` on the local
+     * `language_server` so Pure BYOK (`AGY_LLM_GATEWAY_*`) mode re-fetches `/v1/models`
+     * or `/v1beta/models` in-place without restarting the core or reloading WebView.
+     */
+    @JvmStatic
+    fun invalidateGatewayModelCacheAsync(context: Context?) {
+        if (context == null) return
+        val serverUrl = CoreRuntimeState.serverUrl
+        val port = CoreRuntimeState.httpsPort
+        val csrf = CoreRuntimeState.csrfToken
+        if (serverUrl == null || CoreRuntimeState.restarting || port <= 0 || csrf.isNullOrEmpty()) {
+            return
+        }
+        BG_EXECUTOR.execute {
+            postForceRefreshUserStatusHttp(port, csrf)
+        }
+    }
+
+    @JvmStatic
+    internal fun postForceRefreshUserStatusHttp(
+        port: Int,
+        csrf: String?,
+    ): Boolean {
+        if (port <= 0 || csrf.isNullOrEmpty()) return false
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(
+                "http://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetUserStatus"
+            )
+            conn = (url.openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Connect-Protocol-Version", "1")
+                setRequestProperty("X-Codeium-Csrf-Token", csrf)
+            }
+            val bytes = """{"forceRefresh":true}""".toByteArray(StandardCharsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { os ->
+                os.write(bytes)
+                os.flush()
+            }
+            val code = conn.responseCode
+            logInfo("Gateway GetUserStatus(forceRefresh=true) -> HTTP $code")
+            code in 200..299
+        } catch (e: Exception) {
+            logWarn("Gateway GetUserStatus(forceRefresh=true) failed: ${e.message}")
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     @JvmStatic
     internal fun postSetCloudCodeUrl(
         port: Int,

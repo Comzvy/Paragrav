@@ -467,6 +467,83 @@ class GatewayAuthEnvTest {
         f.delete()
     }
 
+    private fun testPureByokLiveRefreshCompatibilityAndDecision() {
+        val openAiProfile = makeProfile(
+            "p1", "openai", "OpenAI Test", "sk-test",
+            "https://api.openai.com/v1", "openai", true, 0,
+            makeModel("gpt-4.1", true, 128000L, 16384L)
+        )
+        val genAiProfile = makeProfile(
+            "g1", "gemini", "Gemini One", "AIza-1",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            makeModel("gemini-2.5-pro", true, 1048576L, 65536L)
+        )
+        val genAiSecond = makeProfile(
+            "g2", "gemini", "Gemini Two", "AIza-2",
+            "https://generativelanguage.googleapis.com", "genai", true, 1,
+            makeModel("gemini-2.5-flash", true, 1048576L, 65536L)
+        )
+        val genAiEmptyModels = makeProfile(
+            "g-empty", "gemini", "Gemini Empty", "AIza-empty",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            makeModel("gemini-disabled", false, 1048576L, 65536L)
+        )
+
+        val setupCfg = makeConfig(false, false, true, "", openAiProfile)
+        val openAiCfg = makeConfig(true, false, true, "p1", openAiProfile)
+        val genAiCfg = makeConfig(true, false, true, "g1", genAiProfile)
+        val genAiMultiCfg = makeConfig(true, true, true, "g1", genAiProfile, genAiSecond)
+        val mixedMultiCfg = makeConfig(true, true, true, "g1", genAiProfile, openAiProfile)
+        val genAiNoModelsCfg = makeConfig(true, false, true, "g-empty", genAiEmptyModels)
+
+        // 1. resolvePureByokGatewayWireProtocol
+        assertEq("hybrid protocol empty", "", AiModelManager.resolvePureByokGatewayWireProtocol(true, openAiCfg))
+        assertEq("setup protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, setupCfg))
+        assertEq("openai protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, openAiCfg))
+        assertEq("genai-only protocol genai", "genai", AiModelManager.resolvePureByokGatewayWireProtocol(false, genAiCfg))
+        assertEq("mixed multi protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, mixedMultiCfg))
+
+        // 2. isPureByokConfigCompatibleWithRunningGateway
+        assertFalse("not in gateway mode -> incompatible", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(false, "openai", openAiCfg))
+        assertTrue("openai gateway accepts openai", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", openAiCfg))
+        assertTrue("openai gateway accepts gemini live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", genAiCfg))
+        assertTrue("openai gateway accepts mixed multi live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", mixedMultiCfg))
+        assertTrue("openai gateway accepts disabled setup live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", setupCfg))
+
+        assertTrue("genai gateway accepts genai edits live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiCfg))
+        assertTrue("genai gateway accepts multi-genai live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiMultiCfg))
+        assertFalse("genai gateway incompatible with openai", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", openAiCfg))
+        assertFalse("genai gateway incompatible with mixed multi", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", mixedMultiCfg))
+        assertFalse("genai gateway incompatible with disabled cfg", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", setupCfg))
+        assertFalse("genai gateway incompatible with zero enabled models", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiNoModelsCfg))
+
+        // 3. shouldLiveRefreshPureByokSave decision matrix
+        assertTrue(
+            "pure BYOK inside workbench live refreshes with zero restart",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "openai", openAiCfg)
+        )
+        assertTrue(
+            "pure BYOK genai edits live refresh with zero restart",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "genai", genAiCfg)
+        )
+        assertFalse(
+            "exiting login screen (pendingAddAccount=true) restarts core into BYOK mode",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, true, true, false, false, "", openAiCfg)
+        )
+        assertFalse(
+            "core not ready falls back to restart",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, false, false, true, "openai", openAiCfg)
+        )
+        assertFalse(
+            "core restarting does not claim live refresh",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, true, true, "openai", openAiCfg)
+        )
+        assertFalse(
+            "hybrid OAuth mode handled separately",
+            AiModelManager.shouldLiveRefreshPureByokSave(true, false, true, false, false, "", openAiCfg)
+        )
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -476,6 +553,7 @@ class GatewayAuthEnvTest {
         testPureByokEnvironmentBranches()
         testLocalModelListResponses()
         testEnterpriseOrchestratorModelIds()
+        testPureByokLiveRefreshCompatibilityAndDecision()
         println("GatewayAuthEnvTest: ALL $passed ASSERTIONS PASSED")
     }
 

@@ -329,8 +329,11 @@ class AndroidBridge {
     }
 
     /**
-     * Saves the user's AI configuration, writes Paragrav AI settings, and either
-     * refreshes the hybrid CloudCode catalog in place or restarts the core engine in pure BYOK mode.
+     * Saves the user's AI configuration, writes Paragrav AI settings, and refreshes
+     * the running core's model catalog in-place (CloudCode `SetCloudCodeURL` in Hybrid
+     * mode, or `GetUserStatus(forceRefresh=true)` in Pure BYOK mode), falling back to a
+     * core restart only when transitioning out of the Google login gate or switching
+     * incompatible Pure BYOK gateway wire protocols.
      */
     @JavascriptInterface
     fun saveAiConfig(token: String?, jsonConfig: String?): Boolean {
@@ -338,7 +341,9 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
         val saved = AiModelManager.saveConfigJson(ctx, jsonConfig)
         if (saved) {
-            if (!OAuthTokenStore.hasToken(ctx) && GoogleAccountManager.isPendingAddAccount(ctx)) {
+            val hasOAuth = OAuthTokenStore.hasToken(ctx)
+            val wasPendingAddAccount = !hasOAuth && GoogleAccountManager.isPendingAddAccount(ctx)
+            if (wasPendingAddAccount) {
                 GoogleAccountManager.clearPendingAddAccount(ctx)
             }
             if (AiModelManager.isHybridModeActive(ctx) && CoreRuntimeState.serverUrl != null) {
@@ -346,6 +351,17 @@ class AndroidBridge {
                 if (CloudCodeHybridProxy.shouldRestartCoreAfterFailedTransition(ctx, res)) {
                     CoreServerService.restartCore(ctx)
                 }
+            } else if (AiModelManager.shouldLiveRefreshPureByokSave(
+                    hasOAuth,
+                    wasPendingAddAccount,
+                    CoreRuntimeState.serverUrl != null,
+                    CoreRuntimeState.restarting,
+                    AiModelManager.isCoreRunningInGatewayMode(),
+                    AiModelManager.getCoreGatewayWireProtocol(),
+                    AiModelManager.getConfig(ctx),
+                )
+            ) {
+                CloudCodeHybridProxy.invalidateGatewayModelCacheAsync(ctx)
             } else {
                 CoreServerService.restartCore(ctx)
             }

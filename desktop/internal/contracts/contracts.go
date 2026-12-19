@@ -27,9 +27,11 @@ type CoreStatus struct {
 	BinaryVersion  string   `json:"binaryVersion,omitempty"`
 	HTTPSPort      int      `json:"httpsPort"`
 	HTTPPort       int      `json:"httpPort,omitempty"`
-	BackendBaseURL string   `json:"backendBaseUrl,omitempty"`
-	PID            int      `json:"pid,omitempty"`
-	LastError      string   `json:"lastError,omitempty"`
+	BackendBaseURL      string   `json:"backendBaseUrl,omitempty"`
+	PID                 int      `json:"pid,omitempty"`
+	LastError           string   `json:"lastError,omitempty"`
+	GatewayMode         bool     `json:"gatewayMode,omitempty"`
+	GatewayWireProtocol string   `json:"gatewayWireProtocol,omitempty"`
 }
 
 // LogEntry represents a structured log line exposed via /gateway/logs.

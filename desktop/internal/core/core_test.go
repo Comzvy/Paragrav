@@ -1047,3 +1047,48 @@ func TestLogRingPersistentHandleAndClose(t *testing.T) {
 		t.Fatalf("expected reopened log write, got err=%v text=%s", err, string(data2))
 	}
 }
+
+func TestResolveGatewayWireProtocol(t *testing.T) {
+	openAICfg := map[string]any{
+		"enabled":         true,
+		"activeProfileId": "p1",
+		"profiles": []any{
+			map[string]any{
+				"id":           "p1",
+				"providerId":   "openai",
+				"baseUrl":      "https://api.openai.com/v1",
+				"apiKey":       "sk-test",
+				"wireProtocol": "openai",
+				"enabled":      true,
+			},
+		},
+	}
+	genAICfg := map[string]any{
+		"enabled":         true,
+		"activeProfileId": "g1",
+		"profiles": []any{
+			map[string]any{
+				"id":           "g1",
+				"providerId":   "gemini",
+				"baseUrl":      "https://generativelanguage.googleapis.com",
+				"apiKey":       "AIza-test",
+				"wireProtocol": "genai",
+				"enabled":      true,
+			},
+		},
+	}
+	disabledCfg := map[string]any{"enabled": false, "profiles": []any{}}
+
+	if got := ResolveGatewayWireProtocol(true, openAICfg); got != "" {
+		t.Fatalf("hybrid mode wire protocol = %q, want empty", got)
+	}
+	if got := ResolveGatewayWireProtocol(false, disabledCfg); got != "openai" {
+		t.Fatalf("pure BYOK disabled wire protocol = %q, want openai", got)
+	}
+	if got := ResolveGatewayWireProtocol(false, openAICfg); got != "openai" {
+		t.Fatalf("pure BYOK openai wire protocol = %q, want openai", got)
+	}
+	if got := ResolveGatewayWireProtocol(false, genAICfg); got != "genai" {
+		t.Fatalf("pure BYOK genai-only wire protocol = %q, want genai", got)
+	}
+}

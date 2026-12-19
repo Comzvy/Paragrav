@@ -622,7 +622,10 @@ function refreshCatalog() {
       latestHelpers.resetCaches();
     }
     if (typeof latestRefreshUserStatus === 'function') {
-      Promise.resolve(latestRefreshUserStatus()).catch(function () {});
+      return Promise.resolve(latestRefreshUserStatus()).catch(function () {});
+    }
+    if (typeof window !== 'undefined' && typeof window.__agUserStatusRefresh === 'function') {
+      return Promise.resolve(window.__agUserStatusRefresh()).catch(function () {});
     }
   } catch (_) {}
 }

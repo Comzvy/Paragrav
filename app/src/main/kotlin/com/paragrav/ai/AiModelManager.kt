@@ -76,6 +76,7 @@ object AiModelManager {
     private val SSE_DONE_BYTES = "data: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8)
 
     @Volatile private var coreRunningInGatewayMode: Boolean = false
+    @Volatile private var coreGatewayWireProtocol: String = ""
     private val LAUNCH_USE_LOCAL_PROXY_OVERRIDE = ThreadLocal<Boolean?>()
     private val CONFIG_LOCK = Any()
     private val HEALTH_PREFS_LOCK = Any()
@@ -660,6 +661,115 @@ object AiModelManager {
     fun isCoreRunningInGatewayMode(): Boolean = coreRunningInGatewayMode
 
     @JvmStatic
+    fun getCoreGatewayWireProtocol(): String = coreGatewayWireProtocol
+
+    /**
+     * Resolves the gateway wire protocol (`"openai"` or `"genai"`) that `language_server`
+     * will boot with in Pure BYOK mode (`hybridMode == false`), or `""` in Hybrid mode.
+     */
+    @JvmStatic
+    internal fun resolvePureByokGatewayWireProtocol(hybridMode: Boolean, cfg: JSONObject?): String {
+        if (hybridMode) return ""
+        val enabled = cfg != null && cfg.optBoolean("enabled", false)
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = filterUsableSpecs(allSpecs)
+        if (!enabled || usable.isEmpty()) {
+            return "openai"
+        }
+        val activeSpec = resolveActiveSpec(usable, allSpecs, cfg!!.optString("activeProfileId", ""))
+        val autoFailover = cfg.optBoolean("autoFailover", true)
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+        return if (AiProfileStore.shouldUseNativeGenAiGateway(usable, activeSpec, autoFailover, multiMode)) {
+            "genai"
+        } else {
+            "openai"
+        }
+    }
+
+    /**
+     * Returns `true` when the saved Pure BYOK configuration can be served live by the
+     * currently running `language_server` gateway process without restarting it.
+     *
+     * - When `language_server` is running in `"openai"` gateway mode (`/v1/models` +
+     *   `/v1/chat/completions`), EVERY Pure BYOK configuration is compatible live:
+     *   OpenAI, Anthropic, Gemini (via `/v1beta/openai/chat/completions`), Custom,
+     *   Local AI, Multi-Provider, and Setup/Disabled (`byok-setup-required`).
+     * - When `language_server` was booted in `"genai"` gateway mode (`/v1beta/models`),
+     *   any enabled GenAI-only configuration (single, failover, or multi-Gemini) with
+     *   at least one enabled model is compatible live; switching to non-GenAI providers
+     *   or disabling all GenAI models requires switching the core back to `"openai"` mode.
+     */
+    @JvmStatic
+    internal fun isPureByokConfigCompatibleWithRunningGateway(
+        runningInGatewayMode: Boolean,
+        runningWireProtocol: String?,
+        cfg: JSONObject?,
+    ): Boolean {
+        if (!runningInGatewayMode) return false
+        val proto = runningWireProtocol?.trim()?.lowercase(Locale.US) ?: ""
+        if (proto.isEmpty() || proto == "openai") {
+            return true
+        }
+        if (proto != "genai") {
+            return false
+        }
+        if (cfg == null || !cfg.optBoolean("enabled", false)) {
+            return false
+        }
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = filterUsableSpecs(allSpecs)
+        if (usable.isEmpty()) {
+            return false
+        }
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "")
+        val autoFailover = cfg.optBoolean("autoFailover", true)
+        val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
+        if (multiMode) {
+            var hasEnabledModel = false
+            for (s in usable) {
+                if ("genai" != s.wireProtocol) return false
+                if (s.enabledModelIds.isNotEmpty()) hasEnabledModel = true
+            }
+            return hasEnabledModel
+        }
+        if (activeSpec == null || "genai" != activeSpec.wireProtocol || activeSpec.enabledModelIds.isEmpty()) {
+            return false
+        }
+        if (autoFailover) {
+            for (s in usable) {
+                if ("genai" != s.wireProtocol) return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Pure JVM-testable decision for `AndroidBridge.saveAiConfig` in Pure BYOK mode:
+     * returns `true` when saving should refresh `language_server`'s gateway model cache
+     * in-place without restarting the core or reloading the WebView.
+     */
+    @JvmStatic
+    internal fun shouldLiveRefreshPureByokSave(
+        hasOAuthToken: Boolean,
+        wasPendingAddAccount: Boolean,
+        coreServerUrlPresent: Boolean,
+        coreRestarting: Boolean,
+        coreRunningInGatewayMode: Boolean,
+        runningGatewayWireProtocol: String?,
+        cfg: JSONObject?,
+    ): Boolean = !hasOAuthToken &&
+        !wasPendingAddAccount &&
+        coreServerUrlPresent &&
+        !coreRestarting &&
+        isPureByokConfigCompatibleWithRunningGateway(
+            coreRunningInGatewayMode,
+            runningGatewayWireProtocol,
+            cfg,
+        )
+
+    @JvmStatic
     internal fun shouldAdvertiseByokOrchestrator(byokEnabled: Boolean, usableProfileCount: Int): Boolean =
         byokEnabled && usableProfileCount > 0
 
@@ -921,6 +1031,7 @@ object AiModelManager {
             val resolvedUseLocalProxy: Boolean
             synchronized(CONFIG_LOCK) {
                 val cfg = getConfig(appContext)
+                coreGatewayWireProtocol = resolvePureByokGatewayWireProtocol(hybridMode, cfg)
                 val gwPort = resolveGatewayPort(appContext)
                 val enabled = cfg.optBoolean("enabled", false)
                 val allSpecs = AiProfileStore.extractSpecs(cfg)

@@ -84,9 +84,11 @@ type Supervisor struct {
 	binaryVersion  string
 	httpsPort      int
 	httpPort       int
-	backendBaseURL string
-	upstreamHTTPS  bool
-	pid            int
+	backendBaseURL      string
+	upstreamHTTPS       bool
+	gatewayMode         bool
+	gatewayWireProtocol string
+	pid                 int
 	lastError      string
 	caps           *FlagCapabilities
 	probeCache     *cachedProbe
@@ -218,6 +220,8 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		hybridMode = *s.opts.HybridModeOverride
 	}
 	useLocalCloudCodeProxy := ShouldUseLocalCloudCodeProxy(hybridMode, byokCfg)
+	launchGatewayMode := !hybridMode
+	launchGatewayWireProtocol := ResolveGatewayWireProtocol(hybridMode, byokCfg)
 
 	args := BuildLaunchArgs(caps, LaunchOptions{
 		CorePort:               corePort,
@@ -344,6 +348,8 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	s.backendBaseURL = ""
 	s.upstreamHTTPS = false
+	s.gatewayMode = launchGatewayMode
+	s.gatewayWireProtocol = launchGatewayWireProtocol
 	if cmd.Process != nil {
 		s.pid = cmd.Process.Pid
 	}
@@ -414,6 +420,8 @@ func (s *Supervisor) stopLocked() {
 	s.pid = 0
 	s.backendBaseURL = ""
 	s.upstreamHTTPS = false
+	s.gatewayMode = false
+	s.gatewayWireProtocol = ""
 	s.stateMu.Unlock()
 
 	if mp != nil {
@@ -473,6 +481,8 @@ func (s *Supervisor) enterStandaloneLocked(reason, binPath, binVersion string) {
 	s.pid = 0
 	s.backendBaseURL = ""
 	s.upstreamHTTPS = false
+	s.gatewayMode = false
+	s.gatewayWireProtocol = ""
 	s.binaryPath = binPath
 	s.binaryVersion = binVersion
 	s.lastError = reason
@@ -645,9 +655,11 @@ func (s *Supervisor) Status() contracts.CoreStatus {
 		BinaryVersion:  s.binaryVersion,
 		HTTPSPort:      s.httpsPort,
 		HTTPPort:       s.httpPort,
-		BackendBaseURL: s.backendBaseURL,
-		PID:            s.pid,
-		LastError:      s.lastError,
+		BackendBaseURL:      s.backendBaseURL,
+		PID:                 s.pid,
+		LastError:           s.lastError,
+		GatewayMode:         s.gatewayMode,
+		GatewayWireProtocol: s.gatewayWireProtocol,
 	}
 }
 

@@ -72,6 +72,34 @@ function refreshInlineAiSummaries() {
   } catch (_) {}
 }
 
+function triggerLiveAiCatalogRefresh() {
+  invalidateModelDisplayCache();
+  refreshInlineAiSummaries();
+  var invoked = false;
+  try {
+    if (typeof window !== 'undefined' &&
+        window.__agGoogleAccounts &&
+        typeof window.__agGoogleAccounts.refreshCatalog === 'function') {
+      var r = window.__agGoogleAccounts.refreshCatalog();
+      if (r && typeof r.catch === 'function') r.catch(function () {});
+      invoked = true;
+    }
+  } catch (_) {}
+  try {
+    if (!invoked && typeof window !== 'undefined' && typeof window.__agUserStatusRefresh === 'function') {
+      var r2 = window.__agUserStatusRefresh();
+      if (r2 && typeof r2.catch === 'function') r2.catch(function () {});
+      invoked = true;
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('agy:hybrid-orch-changed'));
+    }
+  } catch (_) {}
+  return invoked;
+}
+
 function triggerRemoteDesktopUserStatusRefresh(delayedRetry) {
   try {
     if (typeof window !== 'undefined' && typeof window.__agUserStatusRefresh === 'function') {
@@ -883,6 +911,7 @@ function saveAiConfigToBridge(cfg) {
     try {
       var jsonStr = JSON.stringify(cfg);
       var ok = Boolean(window.Android.saveAiConfig(getBridgeToken(), jsonStr));
+      invalidateModelDisplayCache();
       if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.invalidateCache === 'function') {
         window.__agGoogleAccounts.invalidateCache();
       }
@@ -1109,6 +1138,24 @@ function isHybridModeViaBridge() {
   try {
     if (window.Android && typeof window.Android.isHybridAiMode === 'function') {
       return Boolean(window.Android.isHybridAiMode(getBridgeToken()));
+    }
+  } catch (_) {}
+  return false;
+}
+
+function isPendingAddAccountViaBridge() {
+  if (isRemoteControlMode()) {
+    return false;
+  }
+  try {
+    if (window.Android && typeof window.Android.getGoogleAccounts === 'function') {
+      var raw = window.Android.getGoogleAccounts(getBridgeToken());
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.ok !== false && parsed.pendingAddAccount === true) {
+          return true;
+        }
+      }
     }
   } catch (_) {}
   return false;

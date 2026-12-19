@@ -57,6 +57,7 @@ class RemoteSessionHost(
     private val relayClient: RemoteRelayClient
     private val relayServer: RemoteRelayServer
     private val byokCoordinator: RemoteByokCoordinator
+    private val desktopAiConfigClient: RemoteDesktopAiConfigClient
     private val remoteBridgeToken: String
     private val workspaceBridge: RemoteWorkspaceBridge
     private val bgExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
@@ -116,6 +117,30 @@ class RemoteSessionHost(
                     triggerUserStatusRefresh: Boolean,
                 ) {
                     dispatchRemoteByokResult(requestId, stateJson)
+                }
+            },
+        )
+        this.desktopAiConfigClient = RemoteDesktopAiConfigClient(
+            this.relayClient,
+            object : RemoteDesktopAiConfigClient.Callback {
+                override fun getConnectedDesktopUuid(): String = connectedUuid
+
+                override fun getConnectedDesktopName(): String = connectedName
+
+                override fun onDesktopAiConfigChanged(snapshotJson: String, triggerUserStatusRefresh: Boolean) {
+                    dispatchRemoteDesktopAiConfigChanged(snapshotJson, triggerUserStatusRefresh)
+                }
+
+                override fun onDesktopAiConfigResult(
+                    requestId: String,
+                    resultJson: String,
+                    triggerUserStatusRefresh: Boolean,
+                ) {
+                    dispatchRemoteDesktopAiConfigResult(requestId, resultJson, triggerUserStatusRefresh)
+                }
+
+                override fun onDesktopAiProfileTestResult(requestId: String, resultJson: String) {
+                    dispatchRemoteDesktopAiProfileTestResult(requestId, resultJson)
                 }
             },
         )
@@ -227,6 +252,7 @@ class RemoteSessionHost(
                 showDesktopWebView()
                 broadcastWorkspaceState()
                 byokCoordinator.broadcastCurrentState()
+                desktopAiConfigClient.preloadForDesktop(uuid)
                 broadcastConnectResult(true, uuid, connectedName, false, false, "")
             }
             return
@@ -273,6 +299,7 @@ class RemoteSessionHost(
                     if (switchingDifferentPc) {
                         // Reset previous Desktop's CloudCodeURL & stop LAN bridge BEFORE switching target
                         byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
+                        desktopAiConfigClient.clearSession()
                     }
                     if (destroyed || connectGeneration.get() != gen) {
                         return@submit
@@ -325,6 +352,7 @@ class RemoteSessionHost(
                         broadcastWorkspaceState()
                         broadcastConnectResult(true, uuid, displayName, false, false, "")
                         byokCoordinator.onDesktopConnected(uuid)
+                        desktopAiConfigClient.preloadForDesktop(uuid)
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed to start native Remote Desktop session", t)
@@ -394,6 +422,7 @@ class RemoteSessionHost(
         connectGeneration.incrementAndGet()
         val prevUuid = connectedUuid
         byokCoordinator.resetOnDisconnectOrSwitch(prevUuid)
+        desktopAiConfigClient.clearSession()
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
@@ -503,6 +532,7 @@ class RemoteSessionHost(
         connectGeneration.incrementAndGet()
         val prevUuid = connectedUuid
         byokCoordinator.destroy(prevUuid)
+        desktopAiConfigClient.destroy()
         relayServer.stop()
         bgExecutor.shutdownNow()
         destroyRemoteWebViewOnly()
@@ -520,6 +550,85 @@ class RemoteSessionHost(
 
     fun disableRemoteByokAsync(requestId: String?) {
         byokCoordinator.disableAsync(requestId)
+    }
+
+    fun getCachedRemoteDesktopAiConfigJson(): String = desktopAiConfigClient.getCachedStateJson()
+
+    fun loadRemoteDesktopAiConfigAsync(requestId: String?) {
+        desktopAiConfigClient.loadAsync(requestId)
+    }
+
+    fun saveRemoteDesktopAiConfigAsync(requestId: String?, configJson: String?, slotMapJson: String?) {
+        desktopAiConfigClient.saveAsync(requestId, configJson, slotMapJson)
+    }
+
+    fun fetchRemoteDesktopAiModelsAsync(
+        requestId: String?,
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?,
+    ) {
+        desktopAiConfigClient.testOrFetchModelsAsync(requestId, providerId, baseUrl, apiKey, wireProtocol)
+    }
+
+    fun testRemoteDesktopAiProfileAsync(
+        requestId: String?,
+        @Suppress("UNUSED_PARAMETER") profileId: String?,
+        providerId: String?,
+        baseUrl: String?,
+        apiKey: String?,
+        wireProtocol: String?,
+    ) {
+        desktopAiConfigClient.testOrFetchModelsAsync(requestId, providerId, baseUrl, apiKey, wireProtocol)
+    }
+
+    private fun dispatchRemoteDesktopAiConfigChanged(snapshotJson: String, triggerUserStatusRefresh: Boolean) {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val safeSnap = AndroidBridge.escapeJsonForEvaluateJavascript(snapshotJson)
+                val js = "window.__onAgRemoteDesktopAiConfigChanged&&window.__onAgRemoteDesktopAiConfigChanged(" +
+                    "$safeSnap,${if (triggerUserStatusRefresh) "true" else "false"});"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun dispatchRemoteDesktopAiConfigResult(
+        requestId: String?,
+        resultJson: String,
+        triggerUserStatusRefresh: Boolean,
+    ) {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val safeReqId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: ""))
+                val safeRes = AndroidBridge.escapeJsonForEvaluateJavascript(resultJson)
+                val js = "window.__onAgRemoteDesktopAiConfigResult&&window.__onAgRemoteDesktopAiConfigResult(" +
+                    "$safeReqId,$safeRes,${if (triggerUserStatusRefresh) "true" else "false"});"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun dispatchRemoteDesktopAiProfileTestResult(requestId: String?, resultJson: String) {
+        activity.runOnUiThread {
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val target = remoteWebView ?: return@runOnUiThread
+            try {
+                val safeReqId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: ""))
+                val safeRes = AndroidBridge.escapeJsonForEvaluateJavascript(resultJson)
+                val js = "window.__onAgAiProfileTestResult&&window.__onAgAiProfileTestResult(" +
+                    "$safeReqId,$safeRes);"
+                target.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun dispatchRemoteByokStateChanged(stateJson: String, triggerUserStatusRefresh: Boolean) {
@@ -657,6 +766,7 @@ class RemoteSessionHost(
             override fun onPageFinished(view: WebView?, url: String?) {
                 broadcastWorkspaceState()
                 byokCoordinator.broadcastCurrentState()
+                dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {

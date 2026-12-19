@@ -1560,3 +1560,115 @@ func TestGatewayPanicRecoveryNilHybridGuardAndExecTimeout(t *testing.T) {
 		t.Fatalf("expected TIMEOUT status, got %+v", res)
 	}
 }
+
+func TestGatewayExternalBYOKConfigDiskHotReload(t *testing.T) {
+	srv, paths := newTestGateway(t, nil)
+	base := fmt.Sprintf("http://127.0.0.1:%d", srv.Port())
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Initially BYOK is disabled.
+	if enabled, _ := srv.GetAIConfig()["enabled"].(bool); enabled {
+		t.Fatal("expected initial BYOK config disabled")
+	}
+
+	// Simulate an authenticated Remote Control session writing <DataDir>/config/byok-config.json directly.
+	remoteEnvelope := map[string]any{
+		"format":    byok.LocalStateFormat,
+		"version":   1,
+		"updatedAt": time.Now().UTC().Format(time.RFC3339),
+		"config": map[string]any{
+			"schemaVersion":   2,
+			"enabled":         true,
+			"activeProfileId": "prof_remote_1",
+			"profiles": []any{
+				map[string]any{
+					"id":           "prof_remote_1",
+					"name":         "Remote OpenAI Key",
+					"providerId":   "openai",
+					"apiKey":       "sk-remote-hotreload-123456",
+					"baseUrl":      "https://api.openai.com/v1",
+					"wireProtocol": "openai",
+					"enabled":      true,
+					"models": []any{
+						map[string]any{
+							"modelId":     "gpt-4.1-mini",
+							"displayName": "GPT-4.1 Mini (Remote)",
+							"enabled":     true,
+						},
+					},
+				},
+			},
+		},
+		"slotMap": map[string]int{
+			"prof_remote_1::gpt-4.1-mini": 1501,
+		},
+	}
+	raw1, err := json.MarshalIndent(remoteEnvelope, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	if err := os.WriteFile(paths.BYOKConfigFile, raw1, 0o600); err != nil {
+		t.Fatalf("write external byok-config.json: %v", err)
+	}
+
+	// 1. GetAIConfig() automatically detects the external disk write and reloads.
+	cfg1 := srv.GetAIConfig()
+	if enabled, _ := cfg1["enabled"].(bool); !enabled {
+		t.Fatalf("expected GetAIConfig() to hot-reload enabled=true, got %+v", cfg1)
+	}
+	if activeID, _ := cfg1["activeProfileId"].(string); activeID != "prof_remote_1" {
+		t.Fatalf("expected activeProfileId=prof_remote_1, got %q", activeID)
+	}
+
+	// 2. /v1/models serves the newly hot-reloaded model immediately without restart.
+	req, _ := http.NewRequest(http.MethodGet, base+"/v1/models", nil)
+	req.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(bodyBytes), "gpt-4.1-mini") {
+		t.Fatalf("expected /v1/models to expose hot-reloaded gpt-4.1-mini, got (%d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	// 3. No-op when file has not changed.
+	changedNoop, err := srv.MaybeReloadAIConfigFromDisk()
+	if err != nil || changedNoop {
+		t.Fatalf("expected (false, nil) on unchanged byok-config.json, got (%v, %v)", changedNoop, err)
+	}
+
+	// 4. Second external write with bumped mtime & updated model triggers MaybeReloadAIConfigFromDisk() == true.
+	remoteEnvelope["config"].(map[string]any)["profiles"].([]any)[0].(map[string]any)["models"] = []any{
+		map[string]any{
+			"modelId":     "gpt-4.1",
+			"displayName": "GPT-4.1 Updated",
+			"enabled":     true,
+		},
+	}
+	raw2, _ := json.MarshalIndent(remoteEnvelope, "", "  ")
+	if err := os.WriteFile(paths.BYOKConfigFile, raw2, 0o600); err != nil {
+		t.Fatalf("write second byok-config.json: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(paths.BYOKConfigFile, future, future)
+
+	changed2, err := srv.MaybeReloadAIConfigFromDisk()
+	if err != nil || !changed2 {
+		t.Fatalf("expected (true, nil) after second external write, got (%v, %v)", changed2, err)
+	}
+
+	// 5. Corrupt/partial write on disk returns error without wiping valid in-memory config.
+	if err := os.WriteFile(paths.BYOKConfigFile, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatalf("write corrupt byok-config.json: %v", err)
+	}
+	future2 := time.Now().Add(4 * time.Second)
+	_ = os.Chtimes(paths.BYOKConfigFile, future2, future2)
+	if changedBad, badErr := srv.MaybeReloadAIConfigFromDisk(); badErr == nil || changedBad {
+		t.Fatalf("expected reload error on corrupt JSON, got changed=%v err=%v", changedBad, badErr)
+	}
+	if activeID, _ := srv.GetAIConfig()["activeProfileId"].(string); activeID != "prof_remote_1" {
+		t.Fatalf("expected previous valid in-memory config preserved after corrupt write, got %q", activeID)
+	}
+}

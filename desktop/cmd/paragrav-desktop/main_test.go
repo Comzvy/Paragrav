@@ -452,6 +452,35 @@ func TestFullStackHeadlessStandaloneIntegration(t *testing.T) {
 		}
 	})
 
+	// 6b. Verify paragrav-desktop-remote.json is written to both AppDataDir and GeminiDir,
+	//     accurate, and strictly secret-free so authenticated Remote clients can discover Desktop BYOK.
+	t.Run("RemoteMetadataFilesAreSecretFreeAndAccurate", func(t *testing.T) {
+		for _, metaPath := range []string{app.Paths.RemoteMetaFile, app.Paths.RemoteMetaGeminiFile} {
+			raw, err := os.ReadFile(metaPath)
+			if err != nil {
+				t.Fatalf("read %s: %v", metaPath, err)
+			}
+			rawStr := string(raw)
+			for name, secret := range map[string]string{
+				"BridgeToken":   app.Tokens.BridgeToken,
+				"GatewayToken":  app.Tokens.GatewayToken,
+				"CSRFToken":     app.Tokens.CSRFToken,
+				"HubAuthSecret": app.Tokens.HubAuthSecret,
+			} {
+				if secret != "" && strings.Contains(rawStr, secret) {
+					t.Fatalf("SECURITY VIOLATION: %s contains %s!", metaPath, name)
+				}
+			}
+			var meta DesktopRemoteMetadata
+			if err := json.Unmarshal(raw, &meta); err != nil {
+				t.Fatalf("unmarshal %s: %v", metaPath, err)
+			}
+			if meta.Format != "paragrav-desktop-remote-v1" || meta.BYOKConfigPath != app.Paths.BYOKConfigFile || meta.GatewayPort != app.Ports.GatewayPort {
+				t.Fatalf("unexpected DesktopRemoteMetadata in %s: %+v", metaPath, meta)
+			}
+		}
+	})
+
 	// 7. Verify clean teardown updates desktop-runtime.json running=false
 	app.Stop(context.Background())
 	stopped = true

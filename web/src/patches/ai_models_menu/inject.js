@@ -6,11 +6,27 @@ var CARD_MARKER = 'data-agy-ai-models-card';
 var LOGIN_BTN_MARKER = 'data-agy-ai-login-btn';
 
 function getActiveSummaryText() {
+  if (typeof isRemoteControlMode === 'function' && isRemoteControlMode()) {
+    if (typeof hydrateRemoteDesktopAiCacheSync === 'function') {
+      hydrateRemoteDesktopAiCacheSync();
+    }
+    if (!remoteDesktopAiState.loaded) {
+      if (!remoteDesktopAutoLoadTriggered && typeof hasRemoteDesktopAiBridge === 'function' && hasRemoteDesktopAiBridge()) {
+        remoteDesktopAutoLoadTriggered = true;
+        loadRemoteDesktopAiConfigAsync();
+      }
+      return 'Desktop (' + getRemoteTargetName() + ') — Manage API Keys & BYOK models on Desktop';
+    }
+    if (!remoteDesktopAiState.supported) {
+      return 'Desktop (' + getRemoteTargetName() + ') — Tap Manage Keys to sync Android API keys';
+    }
+  }
   var cfg = loadAiConfig();
   var hybrid = typeof isHybridModeViaBridge === 'function' && isHybridModeViaBridge();
+  var remotePrefix = (typeof isRemoteControlMode === 'function' && isRemoteControlMode()) ? 'Desktop ' : '';
   if (!cfg.enabled) {
     if (hybrid) {
-      return 'Google Account active — Enable Custom API Key models to use both side-by-side';
+      return remotePrefix + 'Google Account active — Enable Custom API Key models to use both side-by-side';
     }
     return 'No-Login BYOK Mode — Tap Manage Keys to add your API key (no Google login required)';
   }
@@ -25,7 +41,9 @@ function getActiveSummaryText() {
   }
   if (!activeProf && profiles.length > 0) activeProf = profiles[0];
   var activeName = activeProf ? activeProf.name : (cfg.activeProvider || 'BYOK');
-  var prefix = hybrid ? 'Hybrid (Google + API Key): ' : 'Active: ';
+  var prefix = remotePrefix
+    ? 'Desktop (Google + API Key): '
+    : (hybrid ? 'Hybrid (Google + API Key): ' : 'Active: ');
   return prefix + activeName + ' (' + enabledCount + ' profile(s))';
 }
 
@@ -264,6 +282,10 @@ function scanAndInjectAiMenu() {
     }
 
     // 2. Inject "Without Account" next to the Welcome "Continue with Google" button and "Use API Key" next to inline "Sign In" links
+    //    Skip in Remote Control mode (remote sessions always authenticate via Google Relay and cannot enter local No-Login mode).
+    if (typeof isRemoteControlMode === 'function' && isRemoteControlMode()) {
+      return;
+    }
     var buttons = document.querySelectorAll('button, a');
     for (var j = 0; j < buttons.length; j++) {
       var btn = buttons[j];

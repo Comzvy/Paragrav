@@ -595,6 +595,9 @@ class RemoteRelayServer {
         injected = injected.replace(
             "./generated/patches/remote_desktop.js",
             "./generated/patches/remote_desktop.js?v=$nonce",
+        ).replace(
+            "./generated/patches/ai_models_menu.js",
+            "./generated/patches/ai_models_menu.js?v=$nonce",
         )
 
         val bytes = injected.toByteArray(StandardCharsets.UTF_8)

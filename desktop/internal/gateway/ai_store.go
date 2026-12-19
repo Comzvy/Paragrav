@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -12,11 +14,145 @@ import (
 	"paragrav-desktop/internal/contracts"
 )
 
+func (s *Server) recordAIConfigFileStat() {
+	s.aiMu.Lock()
+	cfgPath := s.aiConfigFilePath
+	s.aiMu.Unlock()
+	if cfgPath == "" {
+		return
+	}
+	exists, mtimeNs, size := statAIConfigFile(cfgPath)
+	s.aiMu.Lock()
+	s.aiConfigExists = exists
+	s.aiConfigMtimeNs = mtimeNs
+	s.aiConfigSize = size
+	s.aiMu.Unlock()
+}
+
+func statAIConfigFile(path string) (exists bool, mtimeNs int64, size int64) {
+	if strings.TrimSpace(path) == "" {
+		return false, 0, 0
+	}
+	info, err := os.Stat(path)
+	if err != nil || info == nil || info.IsDir() {
+		return false, 0, 0
+	}
+	return true, info.ModTime().UnixNano(), info.Size()
+}
+
+func canonicalConfigBytes(cfg map[string]any) []byte {
+	if cfg == nil {
+		return nil
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// syncAIConfigFromDiskIfChanged reloads byok-config.json when it was updated
+// externally on disk (for example via an authenticated Remote Control session
+// writing <DataDir>/config/byok-config.json). When tryOnly is true, it skips
+// reloading if an in-process write already holds aiWriteMu (preventing
+// re-entrant deadlock inside HybridProxyServer.GetState).
+func (s *Server) syncAIConfigFromDiskIfChanged(tryOnly bool) (reloaded bool, configChanged bool, err error) {
+	s.aiMu.RLock()
+	cfgPath := s.aiConfigFilePath
+	lastExists := s.aiConfigExists
+	lastMtimeNs := s.aiConfigMtimeNs
+	lastSize := s.aiConfigSize
+	s.aiMu.RUnlock()
+
+	if cfgPath == "" {
+		return false, false, nil
+	}
+	curExists, curMtimeNs, curSize := statAIConfigFile(cfgPath)
+	if curExists == lastExists && curMtimeNs == lastMtimeNs && curSize == lastSize {
+		return false, false, nil
+	}
+
+	if tryOnly {
+		if !s.aiWriteMu.TryLock() {
+			return false, false, nil
+		}
+	} else {
+		s.aiWriteMu.Lock()
+	}
+	defer s.aiWriteMu.Unlock()
+
+	// Re-check under aiWriteMu to avoid duplicate reloads across concurrent callers.
+	s.aiMu.RLock()
+	lastExists = s.aiConfigExists
+	lastMtimeNs = s.aiConfigMtimeNs
+	lastSize = s.aiConfigSize
+	s.aiMu.RUnlock()
+	curExists, curMtimeNs, curSize = statAIConfigFile(cfgPath)
+	if curExists == lastExists && curMtimeNs == lastMtimeNs && curSize == lastSize {
+		return false, false, nil
+	}
+
+	loaded, loadErr := byok.LoadStoredState(cfgPath)
+	if loadErr != nil {
+		return false, false, fmt.Errorf("auto-reload BYOK config: %w", loadErr)
+	}
+	if loaded == nil || loaded.Config == nil {
+		return false, false, nil
+	}
+
+	if curExists {
+		_ = os.Chmod(cfgPath, 0o600)
+		byok.EnforceWindowsUserOnlyACL(cfgPath, false)
+		curExists, curMtimeNs, curSize = statAIConfigFile(cfgPath)
+	}
+
+	next := byok.MigrateAndNormalizeConfig(loaded.Config)
+	s.aiMu.Lock()
+	prev := s.aiConfig
+	configChanged = !bytes.Equal(canonicalConfigBytes(prev), canonicalConfigBytes(next))
+	if configChanged {
+		s.clearHealthForChangedProfiles(prev, next)
+	}
+	s.aiConfig = next
+	if loaded.SlotMap != nil {
+		smCopy := make(map[string]int, len(loaded.SlotMap))
+		for k, v := range loaded.SlotMap {
+			smCopy[k] = v
+		}
+		s.pendingSlotMap = smCopy
+	}
+	s.aiConfigExists = curExists
+	s.aiConfigMtimeNs = curMtimeNs
+	s.aiConfigSize = curSize
+	s.aiMu.Unlock()
+
+	if configChanged && s.logs != nil {
+		s.logs.Append("byok", "INFO", "Hot-reloaded BYOK configuration updated on disk")
+	}
+	return true, configChanged, nil
+}
+
+// MaybeReloadAIConfigFromDisk checks whether byok-config.json changed on disk,
+// reloads it into Gateway + HybridProxyServer, and reports whether the BYOK
+// configuration payload changed.
+func (s *Server) MaybeReloadAIConfigFromDisk() (bool, error) {
+	reloaded, configChanged, err := s.syncAIConfigFromDiskIfChanged(false)
+	if err != nil {
+		return false, err
+	}
+	if reloaded && s.hybridProxy != nil {
+		_, _, _ = s.hybridProxy.GetState()
+	}
+	return configChanged, nil
+}
+
 // snapshotStateForHybrid is passed to byok.HybridProxyServer as ServerOptions.GetState.
-// It returns a fresh clone of the live AI config and, when ReloadConfig loaded a new
-// slotMap from disk, returns that slotMap once (otherwise nil so HybridProxyServer keeps
-// its own dynamically allocated placeholder slots).
+// It returns a fresh clone of the live AI config (auto-reloading if byok-config.json
+// changed externally on disk) and, when a reload loaded a new slotMap from disk,
+// returns that slotMap once (otherwise nil so HybridProxyServer keeps its own
+// dynamically allocated placeholder slots).
 func (s *Server) snapshotStateForHybrid() (map[string]any, map[string]int) {
+	_, _, _ = s.syncAIConfigFromDiskIfChanged(true)
 	s.aiMu.Lock()
 	defer s.aiMu.Unlock()
 	cfgCopy := cloneMap(s.aiConfig)
@@ -31,8 +167,10 @@ func (s *Server) snapshotStateForHybrid() (map[string]any, map[string]int) {
 	return cfgCopy, sm
 }
 
-// GetAIConfig returns a defensive clone of the active normalized v2 AI config.
+// GetAIConfig returns a defensive clone of the active normalized v2 AI config,
+// automatically reloading if byok-config.json was modified externally on disk.
 func (s *Server) GetAIConfig() map[string]any {
+	_, _, _ = s.syncAIConfigFromDiskIfChanged(true)
 	s.aiMu.RLock()
 	defer s.aiMu.RUnlock()
 	return cloneMap(s.aiConfig)
@@ -69,11 +207,14 @@ func (s *Server) SaveAIConfigJSON(rawJSON string) (bool, error) {
 	}
 
 	s.aiWriteMu.Lock()
-	defer s.aiWriteMu.Unlock()
-
 	merged := byok.MigrateAndNormalizeConfig(incoming)
-	if err := s.applyAndPersistAIConfigLocked(merged, nil); err != nil {
-		return false, err
+	persistErr := s.applyAndPersistAIConfigLocked(merged, nil)
+	s.aiWriteMu.Unlock()
+	if persistErr != nil {
+		return false, persistErr
+	}
+	if s.hybridProxy != nil {
+		_, _, _ = s.hybridProxy.GetState()
 	}
 	return true, nil
 }
@@ -82,13 +223,13 @@ func (s *Server) SaveAIConfigJSON(rawJSON string) (bool, error) {
 // refreshes the embedded HybridProxyServer immediately.
 func (s *Server) ReloadConfig() error {
 	s.aiWriteMu.Lock()
-	defer s.aiWriteMu.Unlock()
-
 	if s.aiConfigFilePath != "" {
 		loaded, err := byok.LoadStoredState(s.aiConfigFilePath)
 		if err != nil {
+			s.aiWriteMu.Unlock()
 			return fmt.Errorf("reload BYOK config: %w", err)
 		}
+		curExists, curMtimeNs, curSize := statAIConfigFile(s.aiConfigFilePath)
 		if loaded != nil && loaded.Config != nil {
 			s.aiMu.Lock()
 			prev := s.aiConfig
@@ -102,9 +243,13 @@ func (s *Server) ReloadConfig() error {
 				}
 				s.pendingSlotMap = smCopy
 			}
+			s.aiConfigExists = curExists
+			s.aiConfigMtimeNs = curMtimeNs
+			s.aiConfigSize = curSize
 			s.aiMu.Unlock()
 		}
 	}
+	s.aiWriteMu.Unlock()
 	if s.hybridProxy != nil {
 		_, _, _ = s.hybridProxy.GetState()
 	}
@@ -248,7 +393,8 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 
 	merged := byok.MigrateAndNormalizeConfig(cfg)
 	s.health.ClearProfile(LocalHFProfileID)
-	return s.applyAndPersistAIConfigLocked(merged, nil)
+	err := s.applyAndPersistAIConfigLocked(merged, nil)
+	return err
 }
 
 func (s *Server) applyAndPersistAIConfigLocked(merged map[string]any, explicitSlotMap map[string]int) error {
@@ -280,6 +426,7 @@ func (s *Server) applyAndPersistAIConfigLocked(merged map[string]any, explicitSl
 		if _, err := byok.SaveStoredState(cfgPath, merged, slotMap); err != nil {
 			return fmt.Errorf("persist BYOK config: %w", err)
 		}
+		s.recordAIConfigFileStat()
 	}
 
 	// Trigger immediate hot-reload inside the embedded HybridProxyServer.

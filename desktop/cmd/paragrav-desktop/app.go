@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,10 +154,26 @@ type App struct {
 	StartURL  string
 	StartedAt time.Time
 
-	logger    *log.Logger
-	logFile   *os.File
-	stopOnce  sync.Once
-	runtimeFn string
+	logger        *log.Logger
+	logFile       *os.File
+	stopOnce      sync.Once
+	runtimeFn     string
+	byokWatchStop chan struct{}
+}
+
+// DesktopRemoteMetadata is written (strictly secret-free) into <AppDataDir> and
+// <GeminiDir> as paragrav-desktop-remote.json so authenticated Paragrav Android
+// Remote clients can detect Paragrav Desktop and locate its BYOK config & local
+// Gateway port without guessing paths or exposing any credentials.
+type DesktopRemoteMetadata struct {
+	Format         string `json:"format"`
+	Product        string `json:"product"`
+	Version        string `json:"version"`
+	DataDir        string `json:"dataDir"`
+	BYOKConfigPath string `json:"byokConfigPath"`
+	GatewayPort    int    `json:"gatewayPort"`
+	Platform       string `json:"platform"`
+	UpdatedAt      string `json:"updatedAt"`
 }
 
 // StartApp resolves configuration, creates isolated directories, and starts
@@ -290,9 +307,10 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		Events:    events,
 		HostProxy: proxy,
 		StartedAt: time.Now().UTC(),
-		logger:    logger,
-		logFile:   logFile,
-		runtimeFn: filepath.Join(paths.LogsDir, "desktop-runtime.json"),
+		logger:        logger,
+		logFile:       logFile,
+		runtimeFn:     filepath.Join(paths.LogsDir, "desktop-runtime.json"),
+		byokWatchStop: make(chan struct{}),
 	}
 	headlessAppRef.Store(app)
 
@@ -458,6 +476,10 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	if err := app.WriteRuntimeStatus(true); err != nil {
 		logger.Printf("write desktop-runtime.json warning: %v", err)
 	}
+	if err := app.WriteRemoteMetadata(); err != nil {
+		logger.Printf("write paragrav-desktop-remote.json warning: %v", err)
+	}
+	app.startBYOKExternalSyncWatcher()
 
 	return app, nil
 }
@@ -517,6 +539,75 @@ func (a *App) WriteRuntimeStatus(running bool) error {
 	return config.WriteTextFileAtomic(a.runtimeFn, data)
 }
 
+// WriteRemoteMetadata atomically writes strictly secret-free remote discovery
+// metadata to <AppDataDir>/paragrav-desktop-remote.json and
+// <GeminiDir>/paragrav-desktop-remote.json.
+func (a *App) WriteRemoteMetadata() error {
+	if a.Paths == nil {
+		return nil
+	}
+	gwPort := a.Ports.GatewayPort
+	if a.Gateway != nil && a.Gateway.Port() > 0 {
+		gwPort = a.Gateway.Port()
+	}
+	meta := DesktopRemoteMetadata{
+		Format:         "paragrav-desktop-remote-v1",
+		Product:        "Paragrav Desktop",
+		Version:        config.AppVersionName,
+		DataDir:        a.Paths.DataDir,
+		BYOKConfigPath: a.Paths.BYOKConfigFile,
+		GatewayPort:    gwPort,
+		Platform:       runtime.GOOS,
+		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+	}
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	var firstErr error
+	for _, dst := range []string{a.Paths.RemoteMetaFile, a.Paths.RemoteMetaGeminiFile} {
+		if strings.TrimSpace(dst) == "" {
+			continue
+		}
+		if wErr := config.WriteTextFileAtomic(dst, data); wErr != nil && firstErr == nil {
+			firstErr = wErr
+		}
+	}
+	return firstErr
+}
+
+func (a *App) startBYOKExternalSyncWatcher() {
+	if a.Gateway == nil || a.byokWatchStop == nil {
+		return
+	}
+	stopCh := a.byokWatchStop
+	gw := a.Gateway
+	br := a.Bridge
+	logger := a.logger
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				changed, err := gw.MaybeReloadAIConfigFromDisk()
+				if err != nil {
+					if logger != nil {
+						logger.Printf("[byok-watch] reload warning: %v", err)
+					}
+					continue
+				}
+				if changed && br != nil {
+					br.SyncExternalBYOKChange()
+				}
+			}
+		}
+	}()
+}
+
 // HandleNotificationClick routes a Windows notification click (NIN_BALLOONUSERCLICK
 // or headless test trigger) back into Bridge/Events so the workbench focuses the
 // associated conversation (tag -> cascadeId).
@@ -549,6 +640,9 @@ func (a *App) Stop(ctx context.Context) {
 
 		a.logger.Printf("shutting down Paragrav Desktop...")
 
+		if a.byokWatchStop != nil {
+			close(a.byokWatchStop)
+		}
 		if a.Events != nil {
 			a.Events.SetScriptSink(nil)
 		}

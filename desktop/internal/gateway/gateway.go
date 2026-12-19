@@ -108,6 +108,9 @@ type Server struct {
 	aiConfig         map[string]any
 	pendingSlotMap   map[string]int
 	aiConfigFilePath string
+	aiConfigExists   bool
+	aiConfigMtimeNs  int64
+	aiConfigSize     int64
 
 	health      *byok.AiProfileHealth
 	hybridProxy *byok.HybridProxyServer
@@ -222,6 +225,7 @@ func New(opts Options) (*Server, error) {
 		cmdHistory:       newCommandHistory(defaultCmdRingCap),
 		wakelocks:        newWakeLockManager(opts.Win32),
 	}
+	s.recordAIConfigFileStat()
 
 	// Pure in-memory mode (no Paths) publishes the token immediately so Handler()
 	// can be exercised directly with httptest without disk files. When Paths is

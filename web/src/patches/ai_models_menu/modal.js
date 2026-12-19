@@ -469,6 +469,9 @@ function openAiModelsModal(initialProvider, initialTab) {
   var health = getAiProfileHealthFromBridge();
   var defaults = getDefaultConfig();
   var hybridMode = isHybridModeViaBridge();
+  var isRemote = typeof isRemoteControlMode === 'function' && isRemoteControlMode();
+  var remoteLoading = false;
+  var remoteLoadError = '';
 
   if (!Array.isArray(cfg.profiles)) {
     cfg.profiles = [];
@@ -626,6 +629,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     exportPassphrase = '';
     importPassphrase = '';
     importRawText = '';
+    activeModalRemoteStateListener = null;
     if (typeof activeProfileDragCleanup === 'function') {
       activeProfileDragCleanup();
       activeProfileDragCleanup = null;
@@ -639,6 +643,42 @@ function openAiModelsModal(initialProvider, initialTab) {
     if (swipeCtrl && typeof swipeCtrl.destroy === 'function') {
       swipeCtrl.destroy();
     }
+  };
+
+  function refreshRemoteDesktopConfig(forceFull) {
+    if (!isRemote || typeof loadRemoteDesktopAiConfigAsync !== 'function') return;
+    remoteLoading = true;
+    remoteLoadError = '';
+    render();
+    loadRemoteDesktopAiConfigAsync().then(function (res) {
+      if (modalClosed || activeModalEl !== backdrop) return;
+      remoteLoading = false;
+      if (res && res.ok === false && res.error) {
+        remoteLoadError = String(res.error);
+      } else {
+        remoteLoadError = '';
+      }
+      if (res && res.ok !== false && res.supported !== false && (forceFull || !profilesDirty)) {
+        reloadFreshConfigFromBridge(true);
+        if (forceFull) {
+          profilesDirty = false;
+        }
+      }
+      render();
+    }, function (err) {
+      if (modalClosed || activeModalEl !== backdrop) return;
+      remoteLoading = false;
+      remoteLoadError = String(err && err.message ? err.message : err);
+      render();
+    });
+  }
+
+  activeModalRemoteStateListener = function () {
+    if (modalClosed || activeModalEl !== backdrop || !isRemote) return;
+    if (!profilesDirty && remoteDesktopAiState.supported) {
+      reloadFreshConfigFromBridge(true);
+    }
+    render();
   };
 
   activeModalSwitchListener = function (ev) {
@@ -712,7 +752,7 @@ function openAiModelsModal(initialProvider, initialTab) {
       if (!hybridMode && !cfg.enabled) {
         cfg.enabled = true;
       }
-      if (editingProfileId && !cfg.profiles.some(function (p) { return p && p.id === editingProfileId; })) {
+      if (!editingProfileId || !cfg.profiles.some(function (p) { return p && p.id === editingProfileId; })) {
         editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
       }
     } else {
@@ -946,6 +986,30 @@ function openAiModelsModal(initialProvider, initialTab) {
     syncLegacyProvidersFromProfiles(cfg);
 
     isSaving = true;
+    if (isRemote) {
+      setStatus('ok', 'Saving API keys to Desktop & refreshing models...');
+      saveRemoteDesktopAiConfigAsync(cfg, loadAiSlotMapFromBridge()).then(function (res) {
+        if (modalClosed || activeModalEl !== backdrop) return;
+        isSaving = false;
+        if (!res || !res.ok) {
+          setStatus('err', (res && res.error) ? String(res.error) : 'Failed to save configuration to Desktop.');
+          return;
+        }
+        profilesDirty = false;
+        refreshInlineAiSummaries();
+        if (res.cloudCodeSynced === false && res.syncNote) {
+          setStatus('ok', String(res.syncNote));
+          return;
+        }
+        dismissSheet();
+      }, function (err) {
+        if (modalClosed || activeModalEl !== backdrop) return;
+        isSaving = false;
+        setStatus('err', String(err && err.message ? err.message : err));
+      });
+      return;
+    }
+
     setStatus('ok', hybridMode ? 'Saving & refreshing models seamlessly...' : 'Saving API Profiles & reloading AI models...');
     var ok = saveAiConfigToBridge(cfg);
     if (!ok) {
@@ -993,7 +1057,9 @@ function openAiModelsModal(initialProvider, initialTab) {
     h2.textContent = 'AI Models & API Keys';
     var sub = document.createElement('div');
     sub.className = 'agy-ai-subtitle';
-    sub.textContent = 'Multi-profile BYOK, auto-failover & Hybrid Orchestrator';
+    sub.textContent = isRemote
+      ? ('Desktop (' + getRemoteTargetName() + ') — Multi-profile BYOK & Hybrid Orchestrator')
+      : 'Multi-profile BYOK, auto-failover & Hybrid Orchestrator';
     titleWrap.appendChild(h2);
     titleWrap.appendChild(sub);
 
@@ -1001,14 +1067,27 @@ function openAiModelsModal(initialProvider, initialTab) {
       return p && p.enabled !== false && isProfileUsable(p);
     });
     var coexPill = document.createElement('span');
-    coexPill.className = 'agy-ai-pill ' + ((hybridMode ? cfg.enabled : byokReady) ? 'active' : 'off');
-    coexPill.textContent = hybridMode
-      ? (cfg.enabled ? 'BYOK ON' : 'GOOGLE ONLY')
-      : (byokReady ? 'BYOK READY' : 'BYOK SETUP');
+    if (isRemote && !remoteDesktopAiState.loaded) {
+      coexPill.className = 'agy-ai-pill off';
+      coexPill.textContent = remoteLoading ? 'LOADING' : 'DESKTOP';
+    } else if (isRemote && !remoteDesktopAiState.supported) {
+      coexPill.className = 'agy-ai-pill off';
+      coexPill.textContent = 'SYNC MODE';
+    } else {
+      coexPill.className = 'agy-ai-pill ' + ((hybridMode ? cfg.enabled : byokReady) ? 'active' : 'off');
+      coexPill.textContent = hybridMode
+        ? (cfg.enabled ? 'BYOK ON' : 'GOOGLE ONLY')
+        : (byokReady ? 'BYOK READY' : 'BYOK SETUP');
+    }
 
     titleRow.appendChild(titleWrap);
     titleRow.appendChild(coexPill);
     header.appendChild(titleRow);
+
+    if (isRemote && remoteDesktopAiState.loaded && !remoteDesktopAiState.supported) {
+      shell.appendChild(header);
+      return;
+    }
 
     var tabs = document.createElement('div');
     tabs.className = 'agy-ai-tabs';
@@ -1064,7 +1143,9 @@ function openAiModelsModal(initialProvider, initialTab) {
       coexTitle.textContent = 'Coexist with Google Account';
       var coexHint = document.createElement('div');
       coexHint.className = 'agy-ai-hint';
-      coexHint.textContent = 'Custom API Key models appear in their own Model Picker section while Google Account stays active.';
+      coexHint.textContent = isRemote
+        ? 'Custom API Key profiles edited here are saved directly to Desktop and coexist with Desktop Google Account models.'
+        : 'Custom API Key models appear in their own Model Picker section while Google Account stays active.';
       coexInfo.appendChild(coexTitle);
       coexInfo.appendChild(coexHint);
 
@@ -1091,6 +1172,37 @@ function openAiModelsModal(initialProvider, initialTab) {
       coexRow.appendChild(coexInfo);
       coexRow.appendChild(coexCheckLabel);
       coexSec.appendChild(coexRow);
+
+      if (isRemote) {
+        var remoteActions = document.createElement('div');
+        remoteActions.className = 'agy-ai-row';
+        remoteActions.style.marginTop = '8px';
+
+        var reloadDeskBtn = document.createElement('button');
+        reloadDeskBtn.type = 'button';
+        reloadDeskBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        reloadDeskBtn.setAttribute('data-testid', 'byok-remote-reload-desktop-btn');
+        reloadDeskBtn.disabled = remoteLoading || isSaving;
+        reloadDeskBtn.textContent = remoteLoading ? 'Reloading...' : 'Reload from Desktop';
+        reloadDeskBtn.addEventListener('click', function () {
+          refreshRemoteDesktopConfig(true);
+        });
+        remoteActions.appendChild(reloadDeskBtn);
+
+        if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
+          var syncAndroidBtn = document.createElement('button');
+          syncAndroidBtn.type = 'button';
+          syncAndroidBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+          syncAndroidBtn.setAttribute('data-testid', 'byok-remote-open-android-sync-btn');
+          syncAndroidBtn.textContent = 'Sync Android Keys';
+          syncAndroidBtn.addEventListener('click', function () {
+            dismissSheet();
+            try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
+          });
+          remoteActions.appendChild(syncAndroidBtn);
+        }
+        coexSec.appendChild(remoteActions);
+      }
       body.appendChild(coexSec);
       return;
     }
@@ -1469,6 +1581,30 @@ function openAiModelsModal(initialProvider, initialTab) {
           return;
         }
         var nextCfg = mergeImportedProfilesIntoConfig(cfg, res.config, importStrategy);
+        if (isRemote) {
+          isImporting = true;
+          render();
+          var mergedSlots = Object.assign({}, loadAiSlotMapFromBridge(), (res.slotMap && typeof res.slotMap === 'object') ? res.slotMap : {});
+          saveRemoteDesktopAiConfigAsync(nextCfg, mergedSlots).then(function (saveRes) {
+            if (modalClosed || activeModalEl !== backdrop) return;
+            isImporting = false;
+            if (!saveRes || !saveRes.ok) {
+              setStatus('err', (saveRes && saveRes.error) ? String(saveRes.error) : 'Validated bundle, but failed to save to Desktop.');
+              return;
+            }
+            cfg = nextCfg;
+            editingProfileId = cfg.activeProfileId || (cfg.profiles[0] ? cfg.profiles[0].id : '');
+            profilesDirty = false;
+            resetTransferState();
+            refreshInlineAiSummaries();
+            setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) (' + (res.encrypted ? 'decrypted AES-256-GCM' : 'plaintext') + ') and saved to Desktop.');
+          }, function (err) {
+            if (modalClosed || activeModalEl !== backdrop) return;
+            isImporting = false;
+            setStatus('err', 'Import save error: ' + String(err && err.message ? err.message : err));
+          });
+          return;
+        }
         var saved = saveAiConfigToBridge(nextCfg);
         if (!saved) {
           setStatus('err', 'Validated bundle, but failed to save to Android Bridge.');
@@ -3735,16 +3871,112 @@ function openAiModelsModal(initialProvider, initialTab) {
     body.appendChild(card);
   }
 
+  function renderRemoteDesktopLocalTab(body) {
+    var sec = document.createElement('div');
+    sec.className = 'agy-ai-section';
+    sec.setAttribute('data-testid', 'agy-ai-remote-local-panel');
+
+    var lbl = document.createElement('div');
+    lbl.className = 'agy-ai-label';
+    lbl.textContent = 'Desktop Local AI Models (llama.cpp)';
+    sec.appendChild(lbl);
+
+    var hint = document.createElement('div');
+    hint.className = 'agy-ai-hint';
+    hint.textContent = 'Local GGUF models run on your Desktop PC via Paragrav Desktop. Download models, configure GPU/CPU acceleration, or start/stop llama.cpp directly from Paragrav Desktop.';
+    sec.appendChild(hint);
+
+    var localProfiles = (cfg.profiles || []).filter(isManagedLocalProfile);
+    var localModels = [];
+    localProfiles.forEach(function (lp) {
+      if (lp && Array.isArray(lp.models)) {
+        lp.models.forEach(function (m) {
+          if (m && m.modelId) {
+            localModels.push({
+              modelId: m.modelId,
+              displayName: m.displayName || m.modelId,
+              enabled: lp.enabled !== false && m.enabled !== false,
+              maxTokens: m.maxTokens || 0
+            });
+          }
+        });
+      }
+    });
+
+    if (localModels.length === 0) {
+      var emptyNote = document.createElement('div');
+      emptyNote.className = 'agy-ai-hint';
+      emptyNote.style.marginTop = '8px';
+      emptyNote.textContent = 'No local GGUF models are currently synced in Desktop\'s BYOK configuration.';
+      sec.appendChild(emptyNote);
+    } else {
+      var list = document.createElement('div');
+      list.className = 'agy-ai-profiles-list';
+      list.style.marginTop = '8px';
+      localModels.forEach(function (lm) {
+        var row = document.createElement('div');
+        row.className = 'agy-ai-profile-card';
+        var left = document.createElement('div');
+        left.style.flex = '1 1 160px';
+        left.style.minWidth = '0';
+        var nameEl = document.createElement('div');
+        nameEl.style.fontSize = 'var(--text-sm, 12px)';
+        nameEl.style.fontWeight = '600';
+        nameEl.textContent = lm.displayName;
+        var subEl = document.createElement('div');
+        subEl.className = 'agy-ai-hint';
+        var ctxTxt = formatTokenCount(lm.maxTokens);
+        subEl.textContent = lm.modelId + (ctxTxt ? (' • ' + ctxTxt) : '');
+        left.appendChild(nameEl);
+        left.appendChild(subEl);
+
+        var pill = document.createElement('span');
+        pill.className = 'agy-ai-pill ' + (lm.enabled ? 'ok' : 'off');
+        pill.textContent = lm.enabled ? 'SYNCED' : 'DISABLED';
+
+        row.appendChild(left);
+        row.appendChild(pill);
+        list.appendChild(row);
+      });
+      sec.appendChild(list);
+    }
+    body.appendChild(sec);
+  }
+
   function renderFooter() {
     var footer = document.createElement('div');
     footer.className = 'agy-ai-footer';
+
+    if (isRemote && (!remoteDesktopAiState.loaded || !remoteDesktopAiState.supported)) {
+      var remoteFootHint = document.createElement('div');
+      remoteFootHint.className = 'agy-ai-hint';
+      remoteFootHint.textContent = remoteLoading
+        ? 'Connecting to Desktop...'
+        : (!remoteDesktopAiState.supported
+            ? 'Upstream Desktop — use Android Keys sync'
+            : ('Desktop (' + getRemoteTargetName() + ')'));
+      footer.appendChild(remoteFootHint);
+
+      var remoteFootBtns = document.createElement('div');
+      remoteFootBtns.className = 'agy-ai-row';
+      remoteFootBtns.style.width = 'auto';
+      var closeOnlyBtn = document.createElement('button');
+      closeOnlyBtn.type = 'button';
+      closeOnlyBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      closeOnlyBtn.textContent = 'Close';
+      closeOnlyBtn.addEventListener('click', dismissSheet);
+      remoteFootBtns.appendChild(closeOnlyBtn);
+      footer.appendChild(remoteFootBtns);
+      shell.appendChild(footer);
+      return;
+    }
 
     var activeProfFooter = cfg.profiles.find(function (p) { return p && p.id === cfg.activeProfileId; }) || cfg.profiles[0];
     var footerHint = document.createElement('div');
     footerHint.className = 'agy-ai-hint';
 
     if (activeTab === 'local') {
-      footerHint.textContent = 'On-device GGUF via llama.cpp';
+      footerHint.textContent = isRemote ? 'Desktop GGUF via llama.cpp' : 'On-device GGUF via llama.cpp';
       footer.appendChild(footerHint);
 
       var localFooterBtns = document.createElement('div');
@@ -3757,7 +3989,9 @@ function openAiModelsModal(initialProvider, initialTab) {
       refreshBtn.setAttribute('data-agy-hf-refresh', '1');
       refreshBtn.textContent = 'Refresh';
       refreshBtn.addEventListener('click', function () {
-        if (typeof refreshLocalHfTab === 'function') {
+        if (isRemote) {
+          refreshRemoteDesktopConfig(true);
+        } else if (typeof refreshLocalHfTab === 'function') {
           refreshLocalHfTab();
         }
       });
@@ -3790,13 +4024,13 @@ function openAiModelsModal(initialProvider, initialTab) {
       }
     } else {
       footerHint.textContent = isSaving
-        ? 'Saving & restarting Core Engine...'
+        ? (isRemote ? 'Saving API keys to Desktop...' : 'Saving & restarting Core Engine...')
         : (!hybridMode && !(activeProfFooter && isProfileUsable(activeProfFooter))
             ? 'No-Login BYOK Mode — Add an API key and tap Save & Apply'
             : (cfg.enabled
-                ? 'Active: ' + (activeProfFooter ? activeProfFooter.name : 'BYOK')
+                ? (isRemote ? 'Desktop Active: ' : 'Active: ') + (activeProfFooter ? activeProfFooter.name : 'BYOK')
                   + (cfg.autoFailover !== false ? ' (Auto-Failover ON)' : '')
-                : 'Mode: Default Google Account'));
+                : (isRemote ? 'Desktop Mode: Default Google Account' : 'Mode: Default Google Account')));
     }
 
     footer.appendChild(footerHint);
@@ -3839,17 +4073,105 @@ function openAiModelsModal(initialProvider, initialTab) {
     var body = document.createElement('div');
     body.className = 'agy-ai-body';
 
-    if (activeTab === 'profiles') {
+    if (isRemote && !remoteDesktopAiState.loaded) {
+      var loadSec = document.createElement('div');
+      loadSec.className = 'agy-ai-section';
+      loadSec.setAttribute('data-testid', remoteLoadError ? 'agy-ai-remote-error' : 'agy-ai-remote-loading');
+      var loadTitle = document.createElement('div');
+      loadTitle.style.fontWeight = '600';
+      loadTitle.style.fontSize = 'var(--text-sm, 12px)';
+      loadTitle.textContent = remoteLoadError
+        ? 'Could not load Desktop API Keys'
+        : ('Loading API Keys from ' + getRemoteTargetName() + '...');
+      var loadHint = document.createElement('div');
+      loadHint.className = 'agy-ai-hint';
+      loadHint.style.marginTop = '4px';
+      loadHint.textContent = remoteLoadError
+        ? remoteLoadError
+        : 'Fetching your Desktop BYOK profile configuration securely over Remote Control.';
+      loadSec.appendChild(loadTitle);
+      loadSec.appendChild(loadHint);
+      if (remoteLoadError) {
+        var retryRow = document.createElement('div');
+        retryRow.className = 'agy-ai-row';
+        retryRow.style.marginTop = '10px';
+        var retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+        retryBtn.textContent = 'Retry';
+        retryBtn.addEventListener('click', function () {
+          refreshRemoteDesktopConfig(true);
+        });
+        retryRow.appendChild(retryBtn);
+        if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
+          var syncFallbackBtn = document.createElement('button');
+          syncFallbackBtn.type = 'button';
+          syncFallbackBtn.className = 'agy-ai-btn';
+          syncFallbackBtn.textContent = 'Sync Android API Keys';
+          syncFallbackBtn.addEventListener('click', function () {
+            dismissSheet();
+            try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
+          });
+          retryRow.appendChild(syncFallbackBtn);
+        }
+        loadSec.appendChild(retryRow);
+      }
+      body.appendChild(loadSec);
+    } else if (isRemote && !remoteDesktopAiState.supported) {
+      var unsupSec = document.createElement('div');
+      unsupSec.className = 'agy-ai-section';
+      unsupSec.setAttribute('data-testid', 'agy-ai-remote-unsupported');
+      var uTitle = document.createElement('div');
+      uTitle.style.fontWeight = '600';
+      uTitle.style.fontSize = 'var(--text-sm, 12px)';
+      uTitle.textContent = 'Desktop Built-in BYOK Config Not Detected';
+      var uHint = document.createElement('div');
+      uHint.className = 'agy-ai-hint';
+      uHint.style.marginTop = '4px';
+      uHint.textContent = remoteDesktopAiState.error
+        || 'This Desktop does not expose Paragrav Desktop\'s built-in BYOK config. You can still sync your Android API Keys to this Desktop.';
+      var uRow = document.createElement('div');
+      uRow.className = 'agy-ai-row';
+      uRow.style.marginTop = '10px';
+      if (window.__agRemoteDesktop && typeof window.__agRemoteDesktop.openByokSettings === 'function') {
+        var openSyncBtn = document.createElement('button');
+        openSyncBtn.type = 'button';
+        openSyncBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+        openSyncBtn.setAttribute('data-testid', 'agy-ai-remote-sync-android-btn');
+        openSyncBtn.textContent = 'Sync Android API Keys to Desktop';
+        openSyncBtn.addEventListener('click', function () {
+          dismissSheet();
+          try { window.__agRemoteDesktop.openByokSettings(); } catch (_) {}
+        });
+        uRow.appendChild(openSyncBtn);
+      }
+      var recheckBtn = document.createElement('button');
+      recheckBtn.type = 'button';
+      recheckBtn.className = 'agy-ai-btn';
+      recheckBtn.textContent = 'Retry';
+      recheckBtn.addEventListener('click', function () {
+        refreshRemoteDesktopConfig(true);
+      });
+      uRow.appendChild(recheckBtn);
+      unsupSec.appendChild(uTitle);
+      unsupSec.appendChild(uHint);
+      unsupSec.appendChild(uRow);
+      body.appendChild(unsupSec);
+    } else if (activeTab === 'profiles') {
       renderProfilesTab(body);
     } else if (activeTab === 'edit') {
       renderEditProfileTab(body);
     } else if (activeTab === 'local') {
-      renderLocalHfTab(body, {
-        isOpen: function () { return Boolean(activeModalEl && document.body.contains(backdrop)); },
-        isActiveTab: function () { return activeTab === 'local'; },
-        render: render,
-        close: dismissSheet
-      });
+      if (isRemote) {
+        renderRemoteDesktopLocalTab(body);
+      } else {
+        renderLocalHfTab(body, {
+          isOpen: function () { return Boolean(activeModalEl && document.body.contains(backdrop)); },
+          isActiveTab: function () { return activeTab === 'local'; },
+          render: render,
+          close: dismissSheet
+        });
+      }
     } else {
       renderOrchestratorTab(body);
     }
@@ -3878,6 +4200,9 @@ function openAiModelsModal(initialProvider, initialTab) {
 
   render();
   document.body.appendChild(backdrop);
+  if (isRemote) {
+    refreshRemoteDesktopConfig(false);
+  }
 }
 
 function escapeHtml(str) {

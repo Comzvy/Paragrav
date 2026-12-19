@@ -1026,6 +1026,32 @@ func (d *Dispatcher) handleSaveAIConfig(_ context.Context, args []json.RawMessag
 	return okBool(saved)
 }
 
+// SyncExternalBYOKChange refreshes language_server's CloudCode routing and
+// notifies the local workbench UI after byok-config.json is modified externally
+// (e.g., saved from an authenticated Paragrav Android Remote session).
+func (d *Dispatcher) SyncExternalBYOKChange() {
+	cfg := d.currentAIConfig()
+	wantProxy := shouldUseLocalCloudCodeProxy(cfg)
+	hasGoogleToken := d.googleVault != nil && d.googleVault.HasDiskToken()
+	if hasGoogleToken {
+		d.runAsync(func() {
+			_ = d.invalidateCoreCloudCodeCache(wantProxy)
+		})
+	}
+	if d.events != nil {
+		activeID, _ := cfg["activeProfileId"].(string)
+		d.events.Publish(contracts.BridgeEvent{
+			Callback: "__onAgAiProfileSwitched",
+			Args: []any{
+				map[string]any{
+					"toId":   activeID,
+					"reason": "remote_sync",
+				},
+			},
+		})
+	}
+}
+
 func (d *Dispatcher) handleGetAISlotMap(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
 	slots := map[string]int{}
 	if d.paths != nil && d.paths.BYOKConfigFile != "" {

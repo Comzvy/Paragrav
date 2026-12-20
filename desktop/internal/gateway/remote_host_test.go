@@ -527,3 +527,118 @@ func TestGatewayRemoteHostCommands(t *testing.T) {
 		t.Fatalf("expected enabled=false after stop: %+v", st3)
 	}
 }
+
+func TestRemoteHostDirectAndroidInfoAndClientTracking(t *testing.T) {
+	var wbPort int
+	wbMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><head><script>window.__AG_DESKTOP_PLATFORM__="windows";window.__APP_CONFIG__={"engineBaseUrl":"http://127.0.0.1:%d","enginePort":%d};</script></head><body>BYOK Workbench</body></html>`, wbPort, wbPort)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer wbMock.Close()
+	wbPort = wbMock.Listener.Addr().(*net.TCPAddr).Port
+
+	rh := NewRemoteHost(RemoteHostOptions{
+		BindHost:         "127.0.0.1",
+		EphemeralPort:    true,
+		WorkbenchBaseURL: wbMock.URL,
+		DeviceName:       "Workstation-BYOK",
+		AuthModeProvider: func() string { return "byok_only" },
+	})
+	if err := rh.Start(context.Background()); err != nil {
+		t.Fatalf("RemoteHost.Start: %v", err)
+	}
+	defer func() { _ = rh.Stop(context.Background()) }()
+
+	st := rh.State()
+	base := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. /__paragrav_remote_info must reject unauthenticated and wrong-token calls with 401.
+	for _, tok := range []string{"", "wrong-token-value"} {
+		req, _ := http.NewRequest(http.MethodGet, base+remoteInfoPath, nil)
+		if tok != "" {
+			req.Header.Set(remoteTokenHeaderName, tok)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", remoteInfoPath, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for tok=%q, got %d", tok, resp.StatusCode)
+		}
+	}
+
+	// 2. Authenticated /__paragrav_remote_info returns BYOK-only metadata and does NOT inflate ConnectedClients.
+	infoReq, _ := http.NewRequest(http.MethodGet, base+remoteInfoPath, nil)
+	infoReq.Header.Set(remoteTokenHeaderName, st.Token)
+	infoReq.Header.Set(remoteClientHeaderName, "android-direct")
+	infoResp, err := client.Do(infoReq)
+	if err != nil {
+		t.Fatalf("GET %s authed: %v", remoteInfoPath, err)
+	}
+	infoBytes, _ := io.ReadAll(infoResp.Body)
+	_ = infoResp.Body.Close()
+	if infoResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on %s, got %d (%s)", remoteInfoPath, infoResp.StatusCode, string(infoBytes))
+	}
+	var info map[string]any
+	if err := json.Unmarshal(infoBytes, &info); err != nil {
+		t.Fatalf("invalid JSON from %s: %v", remoteInfoPath, err)
+	}
+	if info["ok"] != true || info["name"] != "Workstation-BYOK" || info["authMode"] != "byok_only" || info["mode"] != "direct" {
+		t.Fatalf("unexpected remote info payload: %+v", info)
+	}
+	if got := rh.State().ConnectedClients; got != 0 {
+		t.Fatalf("passive /__paragrav_remote_info probe must not inflate ConnectedClients, got %d", got)
+	}
+
+	// 3. Interactive GET / with X-Paragrav-Client: android-direct strips Windows desktop platform and tracks client.
+	htmlReq, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+	htmlReq.Header.Set(remoteTokenHeaderName, st.Token)
+	htmlReq.Header.Set(remoteClientHeaderName, "android-direct")
+	htmlReq.Header.Set(remoteClientIDHeader, "agy-direct-test-client-1")
+	htmlResp, err := client.Do(htmlReq)
+	if err != nil {
+		t.Fatalf("GET / android-direct: %v", err)
+	}
+	htmlBytes, _ := io.ReadAll(htmlResp.Body)
+	_ = htmlResp.Body.Close()
+	if htmlResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on android-direct GET /, got %d", htmlResp.StatusCode)
+	}
+	htmlStr := string(htmlBytes)
+	if !strings.Contains(htmlStr, `window.__AG_LAN_REMOTE_CLIENT__=true;window.__AG_DIRECT_REMOTE__=true;`) {
+		t.Fatalf("expected __AG_DIRECT_REMOTE__ injection in android-direct HTML, got:\n%s", htmlStr)
+	}
+	if strings.Contains(htmlStr, `window.__AG_DESKTOP_PLATFORM__="windows"`) {
+		t.Fatalf("android-direct HTML must not set __AG_DESKTOP_PLATFORM__=\"windows\", got:\n%s", htmlStr)
+	}
+	if got := rh.State().ConnectedClients; got != 1 {
+		t.Fatalf("expected ConnectedClients=1 after android-direct session, got %d", got)
+	}
+
+	// 4. RotateToken clears direct-header client session and invalidates old token.
+	rotated, err := rh.RotateToken()
+	if err != nil {
+		t.Fatalf("RotateToken: %v", err)
+	}
+	if rotated.ConnectedClients != 0 {
+		t.Fatalf("expected ConnectedClients=0 after RotateToken, got %d", rotated.ConnectedClients)
+	}
+	oldInfoReq, _ := http.NewRequest(http.MethodGet, base+remoteInfoPath, nil)
+	oldInfoReq.Header.Set(remoteTokenHeaderName, st.Token)
+	oldInfoResp, err := client.Do(oldInfoReq)
+	if err != nil {
+		t.Fatalf("old token info req: %v", err)
+	}
+	_ = oldInfoResp.Body.Close()
+	if oldInfoResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for rotated old token, got %d", oldInfoResp.StatusCode)
+	}
+}

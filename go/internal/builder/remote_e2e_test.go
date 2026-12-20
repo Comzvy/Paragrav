@@ -770,3 +770,198 @@ try {
 		t.Fatalf("unexpected output:\n%s", string(out))
 	}
 }
+
+// TestDirectRemoteByokOnlyWebBehavior verifies account-free BYOK-only Direct Remote
+// behavior in web/generated/patches/remote_desktop.js:
+//  1. parseQrPayload accepts Direct LAN/HTTPS/paragrav:// pairing URLs, rejects unsafe/short tokens,
+//     and preserves Cloud Relay URL/UUID parsing.
+//  2. In Direct Remote mode (window.__AG_DIRECT_REMOTE__ = true without isRemoteControl: true),
+//     remote_desktop.js routes workspace actions through window.AgyRemoteBridge, does NOT install
+//     the Cloud MessagePort transport or blocking boot overlay, and never writes remote_token to localStorage.
+func TestDirectRemoteByokOnlyWebBehavior(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+	webDir := ensureBuiltWebDirForRemoteTests(t)
+
+	script := `
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const webDir = process.argv[1];
+const remoteSrc = fs.readFileSync(path.join(webDir, 'generated', 'patches', 'remote_desktop.js'), 'utf8');
+
+class FakeEl {
+  constructor(tag) {
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.nodeType = 1;
+    this.children = [];
+    this.childNodes = this.children;
+    this.parentNode = null;
+    this.parentElement = null;
+    this.attrs = Object.create(null);
+    this.style = { setProperty(k, v) { this[k] = v; }, getPropertyValue(k) { return this[k] || ''; }, removeProperty(k) { delete this[k]; } };
+    this.className = '';
+    this.id = '';
+    this._text = '';
+    this.listeners = Object.create(null);
+  }
+  get childElementCount() { return this.children.length; }
+  get firstElementChild() { return this.children[0] || null; }
+  get firstChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { this._text = String(v == null ? '' : v); this.children.length = 0; }
+  get innerHTML() { return this._text; }
+  set innerHTML(v) { this._text = String(v == null ? '' : v); this.children.length = 0; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); if (k === 'class') this.className = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; c.parentElement = this; this.children.push(c); return c; }
+  insertBefore(c, ref) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; c.parentElement = this; const i = ref ? this.children.indexOf(ref) : -1; if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; c.parentElement = null; } return c; }
+  contains(n) { let cur = n; while (cur) { if (cur === this) return true; cur = cur.parentNode; } return false; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  removeEventListener(ev, fn) { const a = this.listeners[ev]; if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (sel.startsWith('#') && ch.id === sel.slice(1)) out.push(ch);
+        else if (sel === '[data-testid="mobile-title-bar"]' && ch.getAttribute('data-testid') === 'mobile-title-bar') out.push(ch);
+        else if (sel === '.agy-remote-topbar-name' && ch.className.split(/\s+/).includes('agy-remote-topbar-name')) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const headEl = new FakeEl('head');
+const bodyEl = new FakeEl('body');
+const titleBar = new FakeEl('div');
+titleBar.setAttribute('data-testid', 'mobile-title-bar');
+bodyEl.appendChild(titleBar);
+
+const storage = new Map();
+const localStorage = {
+  getItem: (k) => storage.has(k) ? storage.get(k) : null,
+  setItem: (k, v) => storage.set(k, String(v)),
+  removeItem: (k) => storage.delete(k)
+};
+
+let switchedToLocal = false;
+const BRIDGE_TOK = 'direct-bridge-tok-123';
+const win = {
+  __APP_CONFIG__: { productName: 'Paragrav', isRemoteControl: false },
+  __AG_DIRECT_REMOTE__: true,
+  __AG_LAN_REMOTE_CLIENT__: true,
+  __AG_REMOTE_BRIDGE_TOKEN__: BRIDGE_TOK,
+  __AG_REMOTE_TARGET__: {
+    uuid: 'direct-1234567890ab',
+    name: 'Workstation-BYOK',
+    sessionId: 'agy-direct-1',
+    mode: 'direct',
+    relayOrigin: 'http://127.0.0.1:45262',
+    directOrigin: 'http://192.168.1.42:45263'
+  },
+  AgyRemoteBridge: {
+    getWorkspaceState(tok) {
+      assert.strictEqual(tok, BRIDGE_TOK);
+      return JSON.stringify({ ok: true, activeWorkspace: 'desktop', connected: true, uuid: 'direct-1234567890ab', name: 'Workstation-BYOK', mode: 'direct' });
+    },
+    switchToLocal(tok) {
+      assert.strictEqual(tok, BRIDGE_TOK);
+      switchedToLocal = true;
+    },
+    connectDesktop() { return true; },
+    disconnectDesktop() {},
+    fetchRemoteInstancesAsync() {},
+    getRemoteConfig() { return JSON.stringify({ ok: true, desktops: [] }); },
+    saveRemoteDesktop() { return JSON.stringify({ ok: false }); },
+    deleteRemoteDesktop() { return JSON.stringify({ ok: true, desktops: [] }); }
+  },
+  Android: {
+    // Desktop's own desktop-bridge.js is ALSO present as window.Android in Direct mode!
+    getRemoteWorkspaceState() { throw new Error('Direct Remote must use AgyRemoteBridge, NOT Desktop window.Android!'); }
+  },
+  document: {
+    readyState: 'complete',
+    documentElement: new FakeEl('html'),
+    head: headEl,
+    body: bodyEl,
+    createElement: (tag) => new FakeEl(tag),
+    getElementById: (id) => bodyEl.querySelector('#' + id) || headEl.querySelector('#' + id),
+    querySelector: (sel) => bodyEl.querySelector(sel) || headEl.querySelector(sel),
+    querySelectorAll: (sel) => bodyEl.querySelectorAll(sel),
+    addEventListener() {}
+  },
+  location: { origin: 'http://127.0.0.1:45262', href: 'http://127.0.0.1:45262/' },
+  localStorage,
+  URL,
+  URLSearchParams,
+  MutationObserver: class { observe() {} disconnect() {} },
+  addEventListener() {},
+  removeEventListener() {},
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  console
+};
+win.window = win;
+win.globalThis = win;
+win.self = win;
+
+vm.runInNewContext(remoteSrc, win, { filename: 'remote_desktop.js' });
+
+// 1. Direct mode must NOT install Cloud MessagePort transport or blocking boot overlay
+assert.strictEqual(Boolean(win.__AG_REMOTE_TRANSPORT_INSTALLED__), false, 'Direct Remote must not install Cloud MessagePort transport');
+assert.strictEqual(win.document.getElementById('agy-remote-status-overlay'), null, 'Direct Remote must not show Cloud boot overlay');
+
+// 2. Direct mode routes workspace state & switchToLocal through window.AgyRemoteBridge (NOT window.Android)
+const st = win.__agRemoteDesktop.getWorkspaceState();
+assert.strictEqual(st.activeWorkspace, 'desktop');
+assert.strictEqual(st.mode, 'direct');
+assert.strictEqual(st.name, 'Workstation-BYOK');
+assert.strictEqual(win.__agRemoteDesktop.switchToLocal(), true);
+assert.strictEqual(switchedToLocal, true);
+
+// 3. Direct workspace switcher pill mounted in mobile-title-bar
+const pill = win.document.getElementById('agy-direct-ws-pill');
+assert.ok(pill, 'Expected Direct workspace pill mounted in mobile-title-bar');
+assert.ok(pill.textContent.includes('Workstation-BYOK'), 'Pill should show Desktop name, got: ' + pill.textContent);
+
+// 4. parseQrPayload covers LAN HTTP, HTTPS tunnel, paragrav:// wrapper, rejections, and Cloud Relay
+const tok = 'abcdef0123456789abcdef0123456789';
+const lanParsed = win.__agRemoteDesktop.parseQrPayload('http://192.168.1.42:45263/?remote_token=' + tok);
+assert.ok(lanParsed && lanParsed.mode === 'direct' && lanParsed.origin === 'http://192.168.1.42:45263');
+const tlsParsed = win.__agRemoteDesktop.parseQrPayload('https://my-pc.ts.net/?remote_token=' + tok);
+assert.ok(tlsParsed && tlsParsed.mode === 'direct' && tlsParsed.origin === 'https://my-pc.ts.net');
+const wrapParsed = win.__agRemoteDesktop.parseQrPayload('paragrav://?url=' + encodeURIComponent('http://192.168.1.42:45263/?remote_token=' + tok));
+assert.ok(wrapParsed && wrapParsed.mode === 'direct' && wrapParsed.origin === 'http://192.168.1.42:45263');
+
+assert.strictEqual(win.__agRemoteDesktop.parseQrPayload('http://192.168.1.42:45263/?remote_token=short'), null);
+assert.strictEqual(win.__agRemoteDesktop.parseQrPayload('http://user:pass@192.168.1.42:45263/?remote_token=' + tok), null);
+assert.strictEqual(win.__agRemoteDesktop.parseQrPayload('http://192.168.1.42:45263/../etc/?remote_token=' + tok), null);
+
+const cloudParsed = win.__agRemoteDesktop.parseQrPayload('https://antigravity.google/remote/r/51b06cc8-fc33-4275-8abc-1234567890ab');
+assert.ok(cloudParsed && cloudParsed.mode === 'cloud' && cloudParsed.instanceId === '51b06cc8-fc33-4275-8abc-1234567890ab');
+
+console.log('DIRECT_REMOTE_WEB_OK');
+`
+	cmd := exec.Command(nodeBin, "-e", script, webDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Direct Remote web simulation failed: %v\noutput:\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "DIRECT_REMOTE_WEB_OK") {
+		t.Fatalf("unexpected output:\n%s", string(out))
+	}
+}

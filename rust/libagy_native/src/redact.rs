@@ -19,6 +19,9 @@ const SECRET_KEYS: &[&[u8]] = &[
     b"oauth_token",
     b"oauth-token",
     b"oauthtoken",
+    b"remote_token",
+    b"remote-token",
+    b"remotetoken",
     b"client_secret",
     b"client-secret",
     b"clientsecret",
@@ -324,6 +327,8 @@ mod tests {
         let cases = [
             ("X-API-Key: sk-live-98765", "sk-live-98765"),
             ("X-Auth-Token: auth_tok_abc123", "auth_tok_abc123"),
+            ("X-Paragrav-Remote-Token: rem_tok_secret987654", "rem_tok_secret987654"),
+            ("remote_token=rem_query_secret123456", "rem_query_secret123456"),
             ("X-CSRF-Token: csrf_val_456", "csrf_val_456"),
             ("Set-Cookie: sid=deadbeef; HttpOnly; Path=/", "deadbeef"),
             ("Proxy-Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),

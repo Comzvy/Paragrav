@@ -331,7 +331,13 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	remoteHost := gateway.NewRemoteHost(gateway.RemoteHostOptions{
 		BindHost:      hooks.RemoteHostBindHost,
 		EphemeralPort: hooks.RemoteHostEphemeral,
-		Events:        events,
+		AuthModeProvider: func() string {
+			if core.IsHybridModeActive(paths) {
+				return "hybrid"
+			}
+			return "byok_only"
+		},
+		Events: events,
 		Logger: func(src, lvl, msg string) {
 			logger.Printf("[%s/%s] %s", src, lvl, msg)
 		},

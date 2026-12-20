@@ -31,6 +31,7 @@ import com.paragrav.ui.webview.AgyWebChromeClient
 import com.paragrav.ui.webview.PopupWindowHandler
 import com.paragrav.ui.webview.WebSettingsFactory
 import com.paragrav.util.ViewParams
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
@@ -86,6 +87,9 @@ class RemoteSessionHost(
 
     @Volatile
     private var connectedName: String = ""
+
+    @Volatile
+    private var connectedMode: String = "" // "direct" | "cloud" | ""
 
     @Volatile
     private var activeSessionId: String = ""
@@ -208,10 +212,11 @@ class RemoteSessionHost(
             obj.put("connected", connectedUuid.isNotEmpty())
             obj.put("uuid", connectedUuid)
             obj.put("name", connectedName)
+            obj.put("mode", connectedMode)
             obj.put("sessionId", activeSessionId)
             obj.toString()
         } catch (_: Exception) {
-            "{\"ok\":true,\"activeWorkspace\":\"local\",\"connected\":false,\"uuid\":\"\",\"name\":\"\"}"
+            "{\"ok\":true,\"activeWorkspace\":\"local\",\"connected\":false,\"uuid\":\"\",\"name\":\"\",\"mode\":\"\"}"
         }
     }
 
@@ -219,11 +224,15 @@ class RemoteSessionHost(
      * Fetches discovered Desktop instances asynchronously and delivers the JSON
      * payload to `window.__onAgRemoteInstancesResult(requestId, data)` on
      * the requesting WebView.
+     *
+     * Supports BYOK-only / Without Account mode seamlessly by probing saved Direct / LAN / Tunnel
+     * Desktops directly without Google OAuth, and merging Cloud Relay Desktops whenever a Google
+     * account session is signed in.
      */
     fun fetchInstancesAsync(requestId: String?, fromRemoteWebView: Boolean) {
         try {
             bgExecutor.submit {
-                val res = relayClient.listInstances()
+                val res = buildMergedInstancesResponse()
                 val reqId = requestId ?: ""
                 activity.runOnUiThread {
                     if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
@@ -243,18 +252,82 @@ class RemoteSessionHost(
         }
     }
 
+    private fun buildMergedInstancesResponse(): JSONObject {
+        val savedDirect = RemoteDesktopManager.getSavedDirectTargets(activity)
+        val directItems = if (savedDirect.isNotEmpty()) {
+            DirectRemoteClient.probeAll(savedDirect)
+        } else {
+            emptyList()
+        }
+
+        val hasCloudAuth = authClient.hasLocalAuthSession()
+        if (!hasCloudAuth) {
+            val arr = JSONArray()
+            for (item in directItems) arr.put(item)
+            return JSONObject().apply {
+                put("ok", true)
+                put("byokOnly", true)
+                put("cloudAuthRequired", true)
+                put("instances", arr)
+            }
+        }
+
+        val cloudRes = relayClient.listInstances()
+        val merged = JSONArray()
+        val seen = HashSet<String>()
+        for (item in directItems) {
+            val u = item.optString("uuid", "")
+            if (u.isNotEmpty() && seen.add(u)) {
+                merged.put(item)
+            }
+        }
+        val cloudArr = cloudRes.optJSONArray("instances")
+        if (cloudArr != null) {
+            for (i in 0 until cloudArr.length()) {
+                val item = cloudArr.optJSONObject(i) ?: continue
+                val u = item.optString("uuid", "")
+                if (u.isNotEmpty() && seen.add(u)) {
+                    if (!item.has("mode")) {
+                        item.put("mode", "cloud")
+                    }
+                    merged.put(item)
+                }
+            }
+        }
+
+        val cloudOk = cloudRes.optBoolean("ok", false)
+        val cloudAuthReq = cloudRes.optBoolean("authRequired", false)
+        return JSONObject().apply {
+            put("ok", cloudOk || directItems.isNotEmpty() || cloudAuthReq)
+            put("byokOnly", cloudAuthReq)
+            put("cloudAuthRequired", cloudAuthReq)
+            if (!cloudOk && !cloudAuthReq) {
+                val err = cloudRes.optString("error", "")
+                if (err.isNotEmpty()) {
+                    put("error", err)
+                    put("cloudError", err)
+                }
+            }
+            put("instances", merged)
+        }
+    }
+
     /**
      * Connects to (or instantaneously switches to) a Desktop Paragrav (or upstream Antigravity) instance
      * directly inside the native app workspace after verifying it is online.
+     * Supports both account-free Direct / LAN / Tunnel pairing (BYOK-only) and Cloud Relay WebRTC/HTTP.
      */
     fun connectDesktop(uuidOrUrl: String?, name: String?) {
         val uuid = RemoteDesktopManager.extractInstanceId(uuidOrUrl)
         if (uuid.isEmpty()) {
-            broadcastConnectResult(false, "", "", true, false, "Invalid Desktop Remote Control ID.")
+            broadcastConnectResult(false, "", "", true, false, "Invalid Desktop Remote Control ID or Direct Pairing Link.")
             return
         }
+        val incomingDirect = RemoteDesktopManager.parseDirectRemoteUrl(uuidOrUrl)
         val fallbackName = if (!name.isNullOrBlank()) {
             name.trim()
+        } else if (incomingDirect != null) {
+            incomingDirect.defaultName
         } else {
             val shortId = if (uuid.length > 8) uuid.substring(0, 8) else uuid
             "Desktop ($shortId)"
@@ -265,8 +338,15 @@ class RemoteSessionHost(
         }
         val gen = connectGeneration.incrementAndGet()
 
-        // Instant 0ms switch when already connected to the exact same Desktop PC
-        if (uuid == connectedUuid && remoteWebView != null && relayServer.isRunning()) {
+        // Instant 0ms switch when already connected to the exact same Desktop PC & credentials
+        val activeDirect = relayServer.getActiveDirectTarget()
+        val sameDirectCreds = incomingDirect == null || (
+            connectedMode == "direct" &&
+                activeDirect != null &&
+                activeDirect.origin == incomingDirect.origin &&
+                activeDirect.token == incomingDirect.token
+            )
+        if (uuid == connectedUuid && remoteWebView != null && relayServer.isRunning() && sameDirectCreds) {
             activity.runOnUiThread {
                 if (destroyed || connectGeneration.get() != gen || activity.isFinishing || activity.isDestroyed) {
                     return@runOnUiThread
@@ -274,8 +354,10 @@ class RemoteSessionHost(
                 connectedName = fallbackName
                 showDesktopWebView()
                 broadcastWorkspaceState()
-                desktopAiConfigClient.preloadForDesktop(uuid)
-                desktopLocalAiClient.preloadForDesktop(uuid)
+                if (connectedMode != "direct") {
+                    desktopAiConfigClient.preloadForDesktop(uuid)
+                    desktopLocalAiClient.preloadForDesktop(uuid)
+                }
                 broadcastConnectResult(true, uuid, connectedName, false, false, "")
             }
             return
@@ -288,6 +370,38 @@ class RemoteSessionHost(
                     if (destroyed || connectGeneration.get() != gen) {
                         return@submit
                     }
+
+                    // 1. Account-free Direct / LAN / Tunnel Desktop connection path (works in BYOK-only mode!)
+                    val directTarget = RemoteDesktopManager.resolveDirectTarget(activity, uuidOrUrl)
+                    if (directTarget != null) {
+                        connectDirectDesktopBg(gen, directTarget, fallbackName)
+                        return@submit
+                    }
+                    if (RemoteDesktopManager.isDirectInstanceId(uuid)) {
+                        broadcastConnectResult(
+                            false,
+                            uuid,
+                            fallbackName,
+                            true,
+                            false,
+                            "Direct pairing token not found. Re-scan the Direct / LAN QR code on Desktop.",
+                        )
+                        return@submit
+                    }
+
+                    // 2. Google Cloud Relay connection path (requires signed-in Google account)
+                    if (!authClient.hasLocalAuthSession()) {
+                        broadcastConnectResult(
+                            false,
+                            uuid,
+                            fallbackName,
+                            false,
+                            true,
+                            "Google account sign-in is required for Cloud Relay desktops. To connect without an account (BYOK-only), scan or paste a Direct / LAN Pairing Link from Desktop -> Settings -> Remote.",
+                        )
+                        return@submit
+                    }
+
                     val probe = relayClient.checkInstanceReachable(uuid)
                     if (destroyed || connectGeneration.get() != gen) {
                         return@submit
@@ -318,7 +432,8 @@ class RemoteSessionHost(
                         return@submit
                     }
                     val prevUuid = connectedUuid
-                    val switchingDifferentPc = prevUuid.isNotEmpty() && prevUuid != uuid
+                    val switchingDifferentPc = (prevUuid.isNotEmpty() && prevUuid != uuid) ||
+                        (connectedMode.isNotEmpty() && connectedMode != "cloud")
                     if (switchingDifferentPc) {
                         desktopAiConfigClient.clearSession()
                         desktopLocalAiClient.clearSession()
@@ -357,6 +472,7 @@ class RemoteSessionHost(
 
                         connectedUuid = uuid
                         connectedName = displayName
+                        connectedMode = "cloud"
                         activeSessionId = sessionId
 
                         var wv = remoteWebView
@@ -393,6 +509,100 @@ class RemoteSessionHost(
             }
         } catch (_: RejectedExecutionException) {
             broadcastConnectResult(false, uuid, fallbackName, true, false, "Remote session is closed.")
+        }
+    }
+
+    private fun connectDirectDesktopBg(
+        gen: Long,
+        directTarget: RemoteDesktopManager.DirectRemoteTarget,
+        fallbackName: String,
+    ) {
+        val probe = DirectRemoteClient.probe(directTarget)
+        if (destroyed || connectGeneration.get() != gen) {
+            return
+        }
+        if (!probe.online) {
+            Log.w(TAG, "Direct Desktop ${directTarget.id} unreachable: ${probe.error}")
+            broadcastConnectResult(
+                false,
+                directTarget.id,
+                probe.name.ifEmpty { fallbackName },
+                true,
+                false,
+                probe.error,
+            )
+            return
+        }
+
+        val displayName = probe.name.ifEmpty { fallbackName }
+        // Persist token privately in SharedPreferences while storing only redacted origin in desktops_json
+        RemoteDesktopManager.saveOrTouchDesktop(
+            activity,
+            directTarget.id,
+            displayName,
+            "${directTarget.origin}/?remote_token=${directTarget.token}",
+        )
+        RemoteDesktopManager.setLastRemoteUuid(activity, directTarget.id)
+
+        if (destroyed || connectGeneration.get() != gen) {
+            return
+        }
+        val prevUuid = connectedUuid
+        val switchingDifferentPc = (prevUuid.isNotEmpty() && prevUuid != directTarget.id) ||
+            (connectedMode.isNotEmpty() && connectedMode != "direct")
+        desktopAiConfigClient.clearSession()
+        desktopLocalAiClient.clearSession()
+        desktopAmbientTheme = null
+        relayServer.clearDesktopAmbientTheme()
+
+        relayServer.cancelAllActiveStreams()
+        val port = relayServer.start()
+        if (destroyed || connectGeneration.get() != gen) {
+            if (destroyed) {
+                relayServer.stop()
+            }
+            return
+        }
+        val origin = "http://127.0.0.1:$port"
+        val sessionId = "agy-direct-${UUID.randomUUID()}"
+
+        relayServer.setActiveDirectTarget(directTarget, displayName, sessionId, remoteBridgeToken, themeManager)
+
+        activity.runOnUiThread {
+            if (destroyed || connectGeneration.get() != gen || activity.isFinishing || activity.isDestroyed) {
+                return@runOnUiThread
+            }
+            val container = remoteContainer ?: return@runOnUiThread
+            if (switchingDifferentPc) {
+                try {
+                    WebStorage.getInstance().deleteOrigin(origin)
+                } catch (_: Throwable) {
+                }
+                destroyRemoteWebViewOnly()
+            }
+
+            connectedUuid = directTarget.id
+            connectedName = displayName
+            connectedMode = "direct"
+            activeSessionId = sessionId
+
+            var wv = remoteWebView
+            if (wv == null) {
+                wv = createNativeRemoteWebView(port)
+                remoteWebView = wv
+                container.removeAllViews()
+                container.addView(wv, ViewParams.full())
+                TouchMotionHelper.registerEdgeToEdgeWebView(rootLayout, wv)
+            }
+            applyRemoteWebViewSurface(wv)
+
+            showDesktopWebView()
+            val hostTheme = resolveHostThemeParam()
+            val url = "$origin/?boot=${Uri.encode(relayServer.getBootToken())}" +
+                "&hostTheme=$hostTheme&target=${Uri.encode(directTarget.id)}"
+            wv.loadUrl(url)
+            broadcastWorkspaceState()
+            broadcastConnectResult(true, directTarget.id, displayName, false, false, "")
         }
     }
 
@@ -451,11 +661,13 @@ class RemoteSessionHost(
         desktopLocalAiClient.clearSession()
         desktopAmbientTheme = null
         relayServer.clearDesktopAmbientTheme()
+        relayServer.clearActiveDirectTarget()
         relayServer.cancelAllActiveStreams()
         activity.runOnUiThread {
             if (destroyed || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             connectedUuid = ""
             connectedName = ""
+            connectedMode = ""
             activeSessionId = ""
             activeWorkspace = "local"
             remoteContainer?.visibility = View.GONE
@@ -921,9 +1133,11 @@ class RemoteSessionHost(
             override fun onPageFinished(view: WebView?, url: String?) {
                 TouchMotionHelper.syncWebViewSafeInsets(rootLayout, view)
                 broadcastWorkspaceState()
-                dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
-                dispatchRemoteDesktopLocalAiStateChanged(desktopLocalAiClient.getCachedStateJson())
-                desktopAmbientTheme?.let { applyAuthoritativeDesktopAmbientTheme(it.toJson()) }
+                if (connectedMode != "direct") {
+                    dispatchRemoteDesktopAiConfigChanged(desktopAiConfigClient.getCachedStateJson(), false)
+                    dispatchRemoteDesktopLocalAiStateChanged(desktopLocalAiClient.getCachedStateJson())
+                    desktopAmbientTheme?.let { applyAuthoritativeDesktopAmbientTheme(it.toJson()) }
+                }
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {

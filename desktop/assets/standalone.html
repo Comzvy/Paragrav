@@ -1054,6 +1054,34 @@
             <div class="mono-box" id="settings-health-json">Loading...</div>
           </div>
         </div>
+        <div class="card" id="standalone-direct-remote-card" style="margin-top:16px;">
+          <div class="panel-header" style="margin-bottom:8px;">
+            <div>
+              <h2 style="margin:0;">Direct / LAN Remote Control (No Account Required)</h2>
+              <div class="list-item-sub">Control this Standalone BYOK Desktop from Paragrav Android (Settings -&gt; Remote) or a mobile browser without a Google account</div>
+            </div>
+            <span class="chip" id="remote-host-pill">Off</span>
+          </div>
+          <div class="banner" id="remote-host-banner" style="margin-bottom:10px;"></div>
+          <div class="btn-row" style="margin-bottom:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-remote-host-toggle">Enable Direct Remote</button>
+            <button type="button" class="btn" id="btn-remote-host-copy" style="display:none;">Copy Pairing Link</button>
+            <button type="button" class="btn" id="btn-remote-host-rotate" style="display:none;">Rotate Token</button>
+            <button type="button" class="btn" id="btn-remote-host-refresh">Refresh</button>
+          </div>
+          <div id="remote-host-active-body" style="display:none;gap:14px;align-items:flex-start;flex-wrap:wrap;">
+            <div id="remote-host-qr" style="background:#FFFFFF;padding:8px;border-radius:10px;border:1px solid var(--border);display:inline-flex;flex-direction:column;align-items:center;gap:4px;"></div>
+            <div style="flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:8px;">
+              <div class="mono-box" id="remote-host-url" style="max-height:72px;padding:8px 10px;user-select:all;"></div>
+              <div class="btn-row" id="remote-host-ips"></div>
+              <div class="btn-row">
+                <input type="text" id="remote-host-custom-url" placeholder="Optional: https://my-pc.ts.net or Cloudflare Tunnel URL" style="flex:1;" />
+                <button type="button" class="btn btn-sm" id="btn-remote-host-apply-url">Apply URL</button>
+                <button type="button" class="btn btn-sm" id="btn-remote-host-clear-url" style="display:none;">Use LAN IP</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="card" id="standalone-updates-card" style="margin-top:16px;">
           <div class="panel-header" style="margin-bottom:8px;">
             <div>
@@ -1299,6 +1327,190 @@
         if (cbPre) cbPre.addEventListener('change', function () { updReq('prefs', 'POST', { includePrereleases: cbPre.checked }).then(renderUpdState); });
 
         updReq('status', 'GET').then(renderUpdState);
+      })();
+
+      // --- Direct / LAN Remote Control (BYOK-Only / Standalone) ---
+      (function initStandaloneDirectRemote() {
+        var pillEl = document.getElementById('remote-host-pill');
+        var btnToggle = document.getElementById('btn-remote-host-toggle');
+        var btnCopy = document.getElementById('btn-remote-host-copy');
+        var btnRotate = document.getElementById('btn-remote-host-rotate');
+        var btnRefresh = document.getElementById('btn-remote-host-refresh');
+        var bodyEl = document.getElementById('remote-host-active-body');
+        var qrEl = document.getElementById('remote-host-qr');
+        var urlEl = document.getElementById('remote-host-url');
+        var ipsEl = document.getElementById('remote-host-ips');
+        var customInput = document.getElementById('remote-host-custom-url');
+        var btnApplyUrl = document.getElementById('btn-remote-host-apply-url');
+        var btnClearUrl = document.getElementById('btn-remote-host-clear-url');
+        if (!btnToggle || !bodyEl) return;
+
+        var CUSTOM_KEY = 'paragrav.directRemote.customBaseUrl';
+        var rhState = null;
+        var selectedIp = '';
+        var customBase = '';
+        try { customBase = String(localStorage.getItem(CUSTOM_KEY) || '').trim(); } catch (_) {}
+        if (customInput) customInput.value = customBase;
+
+        function buildDirectUrl(st) {
+          if (!st || !st.enabled) return '';
+          if (customBase && st.token) {
+            return customBase + '/?remote_token=' + encodeURIComponent(st.token);
+          }
+          if (selectedIp && st.port && st.token) {
+            return 'http://' + selectedIp + ':' + st.port + '/?remote_token=' + encodeURIComponent(st.token);
+          }
+          return String(st.primaryUrl || '');
+        }
+
+        function renderRemoteHost(st) {
+          rhState = st && typeof st === 'object' ? st : null;
+          var enabled = Boolean(rhState && rhState.enabled);
+          var port = (rhState && rhState.port) ? Number(rhState.port) : 45263;
+          var clients = (rhState && typeof rhState.connectedClients === 'number') ? rhState.connectedClients : 0;
+          var ips = (rhState && Array.isArray(rhState.lanIps)) ? rhState.lanIps.filter(Boolean) : [];
+          if (ips.length > 0 && ips.indexOf(selectedIp) === -1) selectedIp = ips[0];
+          var pairingUrl = buildDirectUrl(rhState);
+
+          if (pillEl) {
+            pillEl.className = 'chip' + (enabled ? ' ok' : '');
+            pillEl.textContent = enabled ? ('Active · :' + port + ' · ' + clients + (clients === 1 ? ' client' : ' clients')) : 'Off';
+          }
+          btnToggle.textContent = enabled ? 'Disable Direct Remote' : 'Enable Direct Remote';
+          btnToggle.className = enabled ? 'btn btn-danger' : 'btn btn-primary';
+          if (btnCopy) btnCopy.style.display = (enabled && pairingUrl) ? '' : 'none';
+          if (btnRotate) btnRotate.style.display = enabled ? '' : 'none';
+          if (btnClearUrl) btnClearUrl.style.display = customBase ? '' : 'none';
+
+          if (rhState && rhState.error) {
+            setBanner('remote-host-banner', 'err', String(rhState.error));
+          }
+
+          if (enabled && pairingUrl) {
+            bodyEl.style.display = 'flex';
+            if (urlEl) urlEl.textContent = pairingUrl;
+            if (qrEl) {
+              var svg = (window.__agDesktopErgonomics && typeof window.__agDesktopErgonomics.generateQrSvg === 'function')
+                ? window.__agDesktopErgonomics.generateQrSvg(pairingUrl, 136)
+                : '';
+              if (svg) {
+                qrEl.style.display = 'inline-flex';
+                qrEl.innerHTML = svg + '<span style="font-size:11px;color:#52525B;font-weight:500;">Scan with Paragrav Android</span>';
+              } else {
+                qrEl.style.display = 'none';
+              }
+            }
+            if (ipsEl) {
+              ipsEl.innerHTML = '';
+              for (var i = 0; i < ips.length; i++) {
+                (function (ip) {
+                  var c = document.createElement('button');
+                  c.type = 'button';
+                  c.className = 'chip' + (!customBase && ip === selectedIp ? ' ok' : '');
+                  c.textContent = ip;
+                  c.addEventListener('click', function () {
+                    selectedIp = ip;
+                    customBase = '';
+                    if (customInput) customInput.value = '';
+                    try { localStorage.removeItem(CUSTOM_KEY); } catch (_) {}
+                    renderRemoteHost(rhState);
+                  });
+                  ipsEl.appendChild(c);
+                })(ips[i]);
+              }
+            }
+          } else {
+            bodyEl.style.display = 'none';
+          }
+        }
+
+        function refreshRemoteHost() {
+          var b = bridge();
+          if (!b || typeof b.desktopGetRemoteHostState !== 'function') return;
+          try {
+            var raw = b.desktopGetRemoteHostState(tok());
+            renderRemoteHost(raw ? JSON.parse(raw) : null);
+          } catch (_) {}
+        }
+
+        btnToggle.addEventListener('click', function () {
+          var b = bridge();
+          if (!b || typeof b.desktopSetRemoteHostEnabled !== 'function') return;
+          setBanner('remote-host-banner', '', '');
+          try {
+            var nextOn = !(rhState && rhState.enabled);
+            var raw = b.desktopSetRemoteHostEnabled(tok(), nextOn);
+            renderRemoteHost(raw ? JSON.parse(raw) : null);
+          } catch (e) {
+            setBanner('remote-host-banner', 'err', String((e && e.message) || e || 'Failed to toggle Direct Remote'));
+          }
+        });
+
+        if (btnRotate) {
+          btnRotate.addEventListener('click', function () {
+            var b = bridge();
+            if (!b || typeof b.desktopRotateRemoteHostToken !== 'function') return;
+            try {
+              var raw = b.desktopRotateRemoteHostToken(tok());
+              renderRemoteHost(raw ? JSON.parse(raw) : null);
+              setBanner('remote-host-banner', 'ok', 'Pairing token rotated. Existing clients were disconnected.');
+            } catch (_) {}
+          });
+        }
+
+        if (btnCopy) {
+          btnCopy.addEventListener('click', function () {
+            var link = buildDirectUrl(rhState);
+            if (!link) return;
+            var b = bridge();
+            if (b && typeof b.copyToClipboard === 'function') {
+              try { b.copyToClipboard(tok(), link); } catch (_) {}
+            } else if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(link).catch(function () {});
+            }
+            setBanner('remote-host-banner', 'ok', 'Direct pairing link copied to clipboard.');
+          });
+        }
+
+        if (btnRefresh) btnRefresh.addEventListener('click', refreshRemoteHost);
+
+        if (btnApplyUrl && customInput) {
+          btnApplyUrl.addEventListener('click', function () {
+            var val = String(customInput.value || '').trim();
+            if (!val) {
+              customBase = '';
+              try { localStorage.removeItem(CUSTOM_KEY); } catch (_) {}
+              setBanner('remote-host-banner', '', '');
+              renderRemoteHost(rhState);
+              return;
+            }
+            try {
+              var u = new URL(val);
+              if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) {
+                throw new Error('Invalid');
+              }
+              customBase = u.origin;
+              customInput.value = customBase;
+              try { localStorage.setItem(CUSTOM_KEY, customBase); } catch (_) {}
+              setBanner('remote-host-banner', 'ok', 'Custom tunnel URL applied to QR & pairing link.');
+              renderRemoteHost(rhState);
+            } catch (_) {
+              setBanner('remote-host-banner', 'err', 'Enter a valid http:// or https:// base URL (e.g. https://my-pc.ts.net).');
+            }
+          });
+        }
+
+        if (btnClearUrl) {
+          btnClearUrl.addEventListener('click', function () {
+            customBase = '';
+            if (customInput) customInput.value = '';
+            try { localStorage.removeItem(CUSTOM_KEY); } catch (_) {}
+            setBanner('remote-host-banner', '', '');
+            renderRemoteHost(rhState);
+          });
+        }
+
+        refreshRemoteHost();
       })();
 
       // Sync persisted desktop prefs (sidebar width, minimizeToTray, zoom)

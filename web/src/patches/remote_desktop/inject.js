@@ -138,7 +138,7 @@ function installRemoteDesktopInjector() {
       scheduler.subscribe('remote_desktop', scanAndInjectRemote, {
         debounceMs: 100,
         maxWaitMs: 500,
-        contexts: ['settings', 'remote'],
+        contexts: isDirectRemoteWorkspace() ? ['settings', 'remote', 'gemini-ui'] : ['settings', 'remote'],
         runOnStart: true
       });
       return;

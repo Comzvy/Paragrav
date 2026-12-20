@@ -8,8 +8,18 @@ var REMOTE_LOCAL_KEY = 'ag_remote_desktop_config';
 var remoteInstancePending = {};
 var remoteInstanceReqSeq = 0;
 
+function isDirectRemoteWorkspace() {
+  return !!(
+    window.__AG_DIRECT_REMOTE__ === true ||
+    (window.__AG_REMOTE_TARGET__ && window.__AG_REMOTE_TARGET__.mode === 'direct')
+  );
+}
+
 function isRemoteWorkspace() {
-  return !!(window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl);
+  return !!(
+    (window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl) ||
+    isDirectRemoteWorkspace()
+  );
 }
 
 function getActiveBridge() {
@@ -54,7 +64,8 @@ function getWorkspaceState() {
             activeWorkspace: parsed.activeWorkspace || (isRemoteWorkspace() ? 'desktop' : 'local'),
             connected: !!parsed.connected,
             uuid: parsed.uuid || '',
-            name: parsed.name || ''
+            name: parsed.name || '',
+            mode: parsed.mode || (isDirectRemoteWorkspace() ? 'direct' : (isRemoteWorkspace() ? 'cloud' : ''))
           };
         }
       }
@@ -66,14 +77,16 @@ function getWorkspaceState() {
       activeWorkspace: 'desktop',
       connected: true,
       uuid: target.uuid || '',
-      name: target.name || 'Desktop'
+      name: target.name || 'Desktop',
+      mode: target.mode || (isDirectRemoteWorkspace() ? 'direct' : 'cloud')
     };
   }
   return {
     activeWorkspace: 'local',
     connected: false,
     uuid: '',
-    name: ''
+    name: '',
+    mode: ''
   };
 }
 
@@ -114,7 +127,16 @@ function saveRemoteDesktop(entry) {
     }
   } catch (_) {}
   var cfg = loadRemoteConfig();
-  cfg.desktops.unshift(entry);
+  var safeEntry = {};
+  if (entry && typeof entry === 'object') {
+    for (var k in entry) {
+      if (Object.prototype.hasOwnProperty.call(entry, k)) safeEntry[k] = entry[k];
+    }
+    if (typeof safeEntry.url === 'string' && safeEntry.url.indexOf('remote_token=') !== -1) {
+      safeEntry.url = safeEntry.origin || safeEntry.url.split('?')[0].replace(/\/+$/, '');
+    }
+  }
+  cfg.desktops.unshift(safeEntry);
   try { localStorage.setItem(REMOTE_LOCAL_KEY, JSON.stringify(cfg)); } catch (_) {}
   return cfg;
 }
@@ -239,6 +261,32 @@ function hasUnsafeUrlPath(rawUrl) {
   return false;
 }
 
+function isValidDirectHost(hostname) {
+  if (!hostname) return false;
+  var h = String(hostname).toLowerCase();
+  if (h.length > 253 || h.indexOf('..') !== -1 || hasControlChars(h) || /\s/.test(h)) return false;
+  if (h.charAt(0) === '[' && h.charAt(h.length - 1) === ']') {
+    var inner = h.slice(1, -1);
+    return inner.indexOf(':') !== -1 && /^[0-9a-f:.]+$/.test(inner);
+  }
+  if (/^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$/.test(h)) {
+    var octets = h.split('.');
+    for (var oi = 0; oi < 4; oi++) {
+      var n = Number(octets[oi]);
+      if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    }
+    return true;
+  }
+  if (isValidRemoteHost(h)) return true;
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(h);
+}
+
+function isValidDirectToken(tok) {
+  if (typeof tok !== 'string') return false;
+  var t = tok.trim();
+  return t.length >= 16 && t.length <= 256 && /^[A-Za-z0-9._~-]+$/.test(t);
+}
+
 function parseRemoteQrPayload(rawText) {
   if (typeof rawText !== 'string' && typeof rawText !== 'number') return null;
   var text = String(rawText).trim();
@@ -266,7 +314,7 @@ function parseRemoteQrPayload(rawText) {
         if (inner && inner.trim()) {
           var candInner = inner.trim();
           if (hasControlChars(candInner)) return null;
-          if (/^https:\/\//i.test(candInner) || /^[a-zA-Z0-9_-]{8,128}$/.test(candInner)) {
+          if (/^https?:\/\//i.test(candInner) || /^[a-zA-Z0-9_-]{8,128}$/.test(candInner)) {
             text = candInner;
             continue;
           }
@@ -302,9 +350,19 @@ function parseRemoteQrPayload(rawText) {
 
   if (!text || text.length > 4096 || hasControlChars(text)) return null;
 
-  // Accept bare instance UUID directly
+  // Accept bare instance UUID or Direct Desktop ID directly
   if (/^[a-zA-Z0-9_-]{8,128}$/.test(text)) {
+    if (/^direct-[0-9a-f]{12}$/.test(text)) {
+      return {
+        mode: 'direct',
+        url: '',
+        instanceId: text,
+        uuid: text,
+        name: 'Desktop (' + text.slice(0, 12) + ')'
+      };
+    }
     return {
+      mode: 'cloud',
       url: 'https://antigravity.google/remote/r/' + encodeURIComponent(text),
       instanceId: text,
       uuid: text,
@@ -315,11 +373,29 @@ function parseRemoteQrPayload(rawText) {
   try {
     if (hasUnsafeUrlPath(text)) return null;
     var u = new URL(text);
-    if (u.protocol !== 'https:') return null;
     if (u.username || u.password) return null;
-    if (!isValidRemoteHost(u.hostname)) return null;
     if (!isValidRemotePort(u.port)) return null;
     if (u.pathname.indexOf('..') !== -1 || u.pathname.indexOf('\\') !== -1) return null;
+
+    // 1. Account-free Direct / LAN / Tunnel pairing URL: http(s)://<host>[:port]/?remote_token=<token>
+    var remoteTok = u.searchParams.get('remote_token');
+    if (remoteTok && (u.protocol === 'http:' || u.protocol === 'https:')) {
+      if (!isValidDirectHost(u.hostname)) return null;
+      if (!isValidDirectToken(remoteTok)) return null;
+      var hostDisplay = String(u.hostname || '').replace(/^\[|\]$/g, '');
+      return {
+        mode: 'direct',
+        url: u.toString(),
+        origin: u.origin,
+        instanceId: '',
+        uuid: '',
+        name: 'Desktop (' + hostDisplay + ')'
+      };
+    }
+
+    // 2. Official Google Cloud Relay URL: https://<host>/.../r/<instanceId>
+    if (u.protocol !== 'https:') return null;
+    if (!isValidRemoteHost(u.hostname)) return null;
 
     var instanceId = '';
     var m = u.pathname.match(/\/r\/([^/?#]+)/);
@@ -331,6 +407,7 @@ function parseRemoteQrPayload(rawText) {
 
     var shortId = instanceId.slice(0, 8);
     return {
+      mode: 'cloud',
       url: u.toString(),
       instanceId: instanceId,
       uuid: instanceId,

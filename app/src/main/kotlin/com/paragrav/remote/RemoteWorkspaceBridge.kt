@@ -170,7 +170,7 @@ class RemoteWorkspaceBridge {
         val uuid = RemoteDesktopManager.extractInstanceId(uuidOrUrl)
         if (uuid.isEmpty()) return false
         val host = sessionHost ?: return false
-        host.connectDesktop(uuid, name)
+        host.connectDesktop(uuidOrUrl ?: uuid, name)
         return true
     }
 

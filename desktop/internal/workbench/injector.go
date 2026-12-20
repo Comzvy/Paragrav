@@ -134,9 +134,9 @@ func buildBootHeadSnippet(data BootInjectionData) string {
 	if !data.AmbientEnabled && strings.EqualFold(strings.TrimSpace(data.ResolvedTheme), "light") {
 		themeClass = "light"
 	}
-	b.WriteString(`;try{var _r=document.documentElement;if(_r){_r.setAttribute("data-agy-desktop-platform","windows");_r.setAttribute("data-agy-desktop-mode","true");_r.setAttribute("data-agy-native-titlebar",`)
+	b.WriteString(`;try{var _r=document.documentElement;if(_r){if(window.__AG_DESKTOP_PLATFORM__==="windows"){_r.setAttribute("data-agy-desktop-platform","windows");_r.setAttribute("data-agy-desktop-mode","true");_r.setAttribute("data-agy-native-titlebar",`)
 	b.WriteString(fmt.Sprintf(`%q`, fmt.Sprintf("%t", data.NativeTitlebar)))
-	b.WriteString(`);_r.setAttribute("data-theme",`)
+	b.WriteString(`);}_r.setAttribute("data-theme",`)
 	b.WriteString(jsStringLiteral(themeClass))
 	b.WriteString(`);`)
 	if data.AmbientEnabled {

@@ -1,10 +1,14 @@
 package bridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,11 +62,69 @@ func NormalizeRemoteURL(raw string) string {
 	return u.String()
 }
 
-// ExtractInstanceID extracts a remote desktop instance UUID from a raw UUID or remote URL.
+// DirectInstanceIDFromURL returns a deterministic, secret-free `direct-<12hex>` ID
+// when raw is an http(s) Direct / LAN Remote pairing URL containing a valid
+// `remote_token` query parameter, or "" otherwise.
+func DirectInstanceIDFromURL(raw string) string {
+	norm := NormalizeRemoteURL(raw)
+	if norm == "" {
+		return ""
+	}
+	u, err := url.Parse(norm)
+	if err != nil || u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if u.User != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(u.Query().Get("remote_token"))
+	if len(tok) < 16 || len(tok) > 256 {
+		return ""
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		valid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+		if !valid {
+			return ""
+		}
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return ""
+	}
+	port := 80
+	if scheme == "https" {
+		port = 443
+	}
+	if ps := u.Port(); ps != "" {
+		p, pErr := strconv.Atoi(ps)
+		if pErr != nil || p < 1 || p > 65535 {
+			return ""
+		}
+		port = p
+	}
+	canonicalHost := host
+	if strings.Contains(host, ":") {
+		canonicalHost = "[" + host + "]"
+	}
+	canonicalOrigin := fmt.Sprintf("%s://%s:%d", scheme, canonicalHost, port)
+	sum := sha256.Sum256([]byte(canonicalOrigin))
+	return "direct-" + hex.EncodeToString(sum[:6])
+}
+
+// ExtractInstanceID extracts a remote desktop instance UUID from a raw UUID,
+// Cloud Relay URL, or Direct / LAN Remote pairing URL (`?remote_token=...`).
 func ExtractInstanceID(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
+	}
+	if directID := DirectInstanceIDFromURL(trimmed); directID != "" {
+		return directID
 	}
 	if !strings.Contains(trimmed, "://") && !strings.Contains(trimmed, "/") && !strings.Contains(trimmed, " ") && len(trimmed) >= 8 {
 		return trimmed

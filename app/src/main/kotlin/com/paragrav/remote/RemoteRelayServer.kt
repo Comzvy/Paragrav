@@ -57,6 +57,8 @@ class RemoteRelayServer {
         Collections.newSetFromMap(ConcurrentHashMap())
     private val activeSockets: MutableSet<Socket> =
         Collections.newSetFromMap(ConcurrentHashMap())
+    private val activeDirectUpstreamSockets: MutableSet<Socket> =
+        Collections.newSetFromMap(ConcurrentHashMap())
 
     private var connExecutor: ExecutorService? = null
     private var rpcExecutor: ExecutorService? = null
@@ -80,6 +82,9 @@ class RemoteRelayServer {
 
     @Volatile
     private var activeSessionId: String = ""
+
+    @Volatile
+    private var activeDirectTarget: RemoteDesktopManager.DirectRemoteTarget? = null
 
     @Volatile
     private var remoteBridgeToken: String = ""
@@ -141,7 +146,7 @@ class RemoteRelayServer {
             MAX_CONN_THREADS,
             30L,
             TimeUnit.SECONDS,
-            LinkedBlockingQueue(64),
+            LinkedBlockingQueue(96),
             RelayCodec.namedDaemonFactory("AgyRelayConn"),
         ).apply { allowCoreThreadTimeOut(true) }
 
@@ -233,11 +238,40 @@ class RemoteRelayServer {
         if (nextUuid != this.activeTargetUuid) {
             this.desktopAmbientThemeJson = null
         }
+        this.activeDirectTarget = null
         this.activeTargetUuid = nextUuid
         this.activeTargetName = if (!name.isNullOrBlank()) name.trim() else "Desktop"
         this.activeSessionId = sessionId ?: ""
         this.remoteBridgeToken = bridgeToken ?: ""
         updateTheme(theme)
+    }
+
+    /**
+     * Activates account-free Direct / LAN / Tunnel reverse-proxy mode against a paired
+     * Paragrav Desktop `RemoteHost` without requiring Google OAuth or Cloud Relay.
+     */
+    fun setActiveDirectTarget(
+        target: RemoteDesktopManager.DirectRemoteTarget,
+        name: String?,
+        sessionId: String?,
+        bridgeToken: String?,
+        theme: ThemeManager?,
+    ) {
+        if (target.id != this.activeTargetUuid) {
+            this.desktopAmbientThemeJson = null
+        }
+        this.activeDirectTarget = target
+        this.activeTargetUuid = target.id
+        this.activeTargetName = if (!name.isNullOrBlank()) name.trim() else target.defaultName
+        this.activeSessionId = sessionId ?: ""
+        this.remoteBridgeToken = bridgeToken ?: ""
+        updateTheme(theme)
+    }
+
+    fun getActiveDirectTarget(): RemoteDesktopManager.DirectRemoteTarget? = activeDirectTarget
+
+    fun clearActiveDirectTarget() {
+        this.activeDirectTarget = null
     }
 
     fun setDesktopAmbientThemeJson(rawJson: String?) {
@@ -281,6 +315,10 @@ class RemoteRelayServer {
             }
         }
         allActiveStreams.clear()
+        for (s in activeDirectUpstreamSockets) {
+            closeQuietly(s)
+        }
+        activeDirectUpstreamSockets.clear()
     }
 
     @Throws(IOException::class)
@@ -336,7 +374,11 @@ class RemoteRelayServer {
                 if (colon > 0) {
                     val k = cur.substring(0, colon).trim().lowercase(Locale.US)
                     val v = cur.substring(colon + 1).trim()
-                    headers[k] = v
+                    if (k == "cookie" && headers.containsKey("cookie")) {
+                        headers["cookie"] = headers["cookie"] + "; " + v
+                    } else {
+                        headers[k] = v
+                    }
                     if (k == "host") {
                         hostHeaderCount++
                     } else if (k == "origin" && !isAllowedRelayOrigin(v, boundPort)) {
@@ -358,12 +400,30 @@ class RemoteRelayServer {
                 query = rawTarget.substring(qIdx + 1)
             }
 
-            if ("/_agy_relay/ws" == path) {
-                handleWebSocketUpgrade(sock, input, out, headers, query, hasDisallowedOrigin)
-                return
-            }
             if ("/_agy_relay/health" == path) {
                 writeSimpleHttp(out, 200, "OK", "application/json", "{\"ok\":true}")
+                return
+            }
+
+            val directTarget = activeDirectTarget
+            if (directTarget != null) {
+                handleDirectProxyConnection(
+                    sock = sock,
+                    input = input,
+                    out = out,
+                    method = method,
+                    rawTarget = rawTarget,
+                    path = path,
+                    query = query,
+                    headers = headers,
+                    hasDisallowedOrigin = hasDisallowedOrigin,
+                    directTarget = directTarget,
+                )
+                return
+            }
+
+            if ("/_agy_relay/ws" == path) {
+                handleWebSocketUpgrade(sock, input, out, headers, query, hasDisallowedOrigin)
                 return
             }
             if (!"GET".equals(method, ignoreCase = true) && !"HEAD".equals(method, ignoreCase = true)) {
@@ -382,6 +442,111 @@ class RemoteRelayServer {
             activeSockets.remove(sock)
             closeQuietly(sock)
         }
+    }
+
+    @Throws(IOException::class)
+    private fun handleDirectProxyConnection(
+        sock: Socket,
+        input: BufferedInputStream,
+        out: OutputStream,
+        method: String,
+        rawTarget: String,
+        path: String,
+        query: String,
+        headers: Map<String, String>,
+        hasDisallowedOrigin: Boolean,
+        directTarget: RemoteDesktopManager.DirectRemoteTarget,
+    ) {
+        if (hasDisallowedOrigin || !isAllowedRelayOrigin(headers["origin"], boundPort)) {
+            writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden: invalid Origin")
+            return
+        }
+        if (headers.containsKey("content-length") && headers.containsKey("transfer-encoding")) {
+            writeSimpleHttp(out, 400, "Bad Request", "text/plain", "Bad Request: conflicting framing headers")
+            return
+        }
+
+        val validCookie = hasValidSessionCookie(headers["cookie"], sessionCookieToken)
+        val isWsUpgrade = "websocket".equals(headers["upgrade"]?.trim(), ignoreCase = true)
+        if (isWsUpgrade) {
+            if (!validCookie) {
+                writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden: session cookie required")
+                return
+            }
+            DirectRemoteClient.proxyWebSocket(
+                target = directTarget,
+                rawTarget = rawTarget,
+                clientHeaders = headers,
+                clientSock = sock,
+                clientInput = input,
+                clientOut = out,
+                sessionId = activeSessionId,
+                activeSockets = activeDirectUpstreamSockets,
+            )
+            return
+        }
+
+        val isMainDoc = ("GET".equals(method, ignoreCase = true) || "HEAD".equals(method, ignoreCase = true)) &&
+            (path == "/" || path == "/index.html" || path == "/__paragrav_standalone")
+        val providedBoot = if (isMainDoc) extractQueryParam(query, "boot") else ""
+        val validBoot = isMainDoc && constantTimeEquals(bootToken, providedBoot)
+
+        if (!validCookie && !validBoot) {
+            writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden")
+            return
+        }
+
+        val relayOrigin = "http://127.0.0.1:$boundPort"
+        val relayWsOrigin = "ws://127.0.0.1:$boundPort"
+        val bootSnippet = if (isMainDoc) buildDirectBootInjectSnippet(directTarget) else ""
+        val cookieToSet = if (validBoot) sessionCookieToken else null
+
+        DirectRemoteClient.proxyHttp(
+            target = directTarget,
+            method = method,
+            rawTarget = rawTarget,
+            clientHeaders = headers,
+            clientInput = input,
+            clientOut = out,
+            relayOrigin = relayOrigin,
+            relayWsOrigin = relayWsOrigin,
+            rewriteHtml = isMainDoc,
+            bootInjectSnippet = bootSnippet,
+            setSessionCookieValue = cookieToSet,
+            sessionId = activeSessionId,
+            activeSockets = activeDirectUpstreamSockets,
+        )
+    }
+
+    private fun buildDirectBootInjectSnippet(target: RemoteDesktopManager.DirectRemoteTarget): String {
+        val origin = "http://127.0.0.1:$boundPort"
+        val targetJson = "{\"uuid\":" + quoteJsonString(target.id) +
+            ",\"name\":" + quoteJsonString(activeTargetName) +
+            ",\"sessionId\":" + quoteJsonString(activeSessionId) +
+            ",\"mode\":\"direct\"" +
+            ",\"relayOrigin\":" + quoteJsonString(origin) +
+            ",\"directOrigin\":" + quoteJsonString(target.origin) +
+            "}"
+        val safeInsetsBoot = try {
+            if (TouchMotionHelper.isEdgeToEdgeActive()) {
+                TouchMotionHelper.buildSafeInsetsJs(TouchMotionHelper.getLastSafeBottomCssPx())
+            } else {
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+        return "<style id=\"agy-direct-remote-guard\">html[data-agy-direct-remote=\"true\"] #agy-desktop-remote-host-panel{display:none!important}</style>" +
+            "<script>(function(){" +
+            "window.__AG_DIRECT_REMOTE__=true;" +
+            "window.__AG_LAN_REMOTE_CLIENT__=true;" +
+            "window.__AG_REMOTE_TARGET__=$targetJson;" +
+            "window.__AG_REMOTE_BRIDGE_TOKEN__=${quoteJsonString(remoteBridgeToken)};" +
+            "window.__AG_HOST_THEME__=${quoteJsonString(hostThemeMode)};" +
+            "window.__AG_RESOLVED_THEME__=${quoteJsonString(resolvedTheme)};" +
+            "window.__AG_SYSTEM_THEME__=${quoteJsonString(systemTheme)};" +
+            safeInsetsBoot +
+            "})();</script>"
     }
 
     @Throws(IOException::class)
@@ -784,7 +949,7 @@ class RemoteRelayServer {
         const val FALLBACK_PORT: Int = 45264
         internal const val SESSION_COOKIE_NAME: String = "agy_remote_session"
 
-        private const val MAX_CONN_THREADS = 32
+        private const val MAX_CONN_THREADS = 48
         private const val MAX_RPC_THREADS = 32
 
         private fun sendWsData(

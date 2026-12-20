@@ -24,12 +24,57 @@ function patchDesktopInstanceTrigger() {
   removeLegacyFloatingBadge();
   if (!isRemoteWorkspace()) return;
 
-  var triggers = document.querySelectorAll('[data-testid="instance-selector-trigger"]');
-  if (!triggers || triggers.length === 0) return;
-
   var st = currentWorkspaceState || getWorkspaceState();
   var target = window.__AG_REMOTE_TARGET__;
   var label = (st && st.name) || (target && target.name) || 'Desktop';
+
+  var triggers = document.querySelectorAll('[data-testid="instance-selector-trigger"]');
+  if (!triggers || triggers.length === 0) {
+    // In Direct Remote mode, Desktop's native workbench has no Cloud instance-selector-trigger.
+    // Mount a subtle inline workspace switcher pill inside the mobile title bar so users can
+    // switch back to Android or disconnect with one tap.
+    if (isDirectRemoteWorkspace()) {
+      var titleBar = document.querySelector('[data-testid="mobile-title-bar"]') ||
+        document.querySelector('[data-main-content-header]');
+      if (titleBar) {
+        var pill = document.getElementById('agy-direct-ws-pill');
+        if (!pill) {
+          ensureRemoteStyles();
+          pill = document.createElement('button');
+          pill.type = 'button';
+          pill.id = 'agy-direct-ws-pill';
+          pill.className = 'agy-direct-ws-pill';
+          pill.setAttribute('data-agy-remote-nav', '1');
+          pill.setAttribute('data-testid', 'agy-direct-workspace-pill');
+          pill.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openRemoteModal(false);
+          });
+        }
+        if (pill.getAttribute('data-agy-instance-name') !== label || !pill.querySelector('.agy-remote-topbar-name')) {
+          pill.setAttribute('data-agy-instance-name', label);
+          pill.setAttribute('title', 'Direct Remote Desktop: ' + label + ' (tap to switch workspace)');
+          pill.textContent = '';
+          var dDot = document.createElement('span');
+          dDot.className = 'agy-remote-dot agy-remote-dot-online';
+          var dTxt = document.createElement('span');
+          dTxt.className = 'agy-remote-topbar-name';
+          dTxt.textContent = label;
+          var dChev = document.createElement('span');
+          dChev.className = 'agy-remote-topbar-chev';
+          dChev.textContent = '▾';
+          pill.appendChild(dDot);
+          pill.appendChild(dTxt);
+          pill.appendChild(dChev);
+        }
+        if (pill.parentElement !== titleBar) {
+          titleBar.appendChild(pill);
+        }
+      }
+    }
+    return;
+  }
 
   for (var i = 0; i < triggers.length; i++) {
     var trigger = triggers[i];
@@ -276,7 +321,7 @@ function renderRemoteStatusOverlay(mode, detailText) {
 }
 
 function initRemoteBootOverlay() {
-  if (!isRemoteWorkspace()) return;
+  if (!isRemoteWorkspace() || isDirectRemoteWorkspace()) return;
   if (remoteBootResolved) return;
   if (hasRemoteUiMounted()) {
     hideRemoteStatusOverlay();
@@ -318,7 +363,8 @@ window.__onAgWorkspaceState = function (state) {
       activeWorkspace: state.activeWorkspace || (isRemoteWorkspace() ? 'desktop' : 'local'),
       connected: !!state.connected,
       uuid: state.uuid || '',
-      name: state.name || ''
+      name: state.name || '',
+      mode: state.mode || (isDirectRemoteWorkspace() ? 'direct' : (isRemoteWorkspace() ? 'cloud' : ''))
     };
   } else {
     currentWorkspaceState = getWorkspaceState();

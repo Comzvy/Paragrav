@@ -106,6 +106,8 @@ function mountRemoteUi(autoStartScanner, opts) {
   var discoveryState = {
     loading: true,
     authRequired: false,
+    byokOnly: false,
+    cloudAuthRequired: false,
     error: '',
     instances: []
   };
@@ -213,12 +215,16 @@ function mountRemoteUi(autoStartScanner, opts) {
     discoveryState.loading = true;
     discoveryState.error = '';
     discoveryState.authRequired = false;
+    discoveryState.byokOnly = false;
+    discoveryState.cloudAuthRequired = false;
     render();
     fetchOnlineDesktopInstances().then(function (res) {
       if (!isSessionAlive()) return;
       discoveryState.loading = false;
-      discoveryState.authRequired = !!(res && res.authRequired);
-      discoveryState.error = (res && !res.ok && !res.authRequired) ? (res.error || 'Failed to load Desktops') : '';
+      discoveryState.byokOnly = !!(res && res.byokOnly);
+      discoveryState.cloudAuthRequired = !!(res && (res.cloudAuthRequired || res.authRequired));
+      discoveryState.authRequired = !!(res && res.authRequired && !res.byokOnly);
+      discoveryState.error = (res && !res.ok && !res.authRequired && !res.byokOnly) ? (res.error || 'Failed to load Desktops') : '';
       discoveryState.instances = sortInstancesByStatus((res && Array.isArray(res.instances)) ? res.instances : []);
       render();
     });
@@ -285,7 +291,9 @@ function mountRemoteUi(autoStartScanner, opts) {
     if (!isSessionAlive()) return;
     connectingUuid = '';
     if (res && res.ok) {
+      cfg = loadRemoteConfig();
       dismissIfModal();
+      if (isEmbedded && isSessionAlive()) render();
       return;
     }
     connectError = (res && res.error) ? res.error : 'Desktop is offline or unreachable.';
@@ -411,76 +419,107 @@ function mountRemoteUi(autoStartScanner, opts) {
     if (discoveryState.loading) {
       var loadHint = document.createElement('div');
       loadHint.className = 'agy-remote-hint';
-      loadHint.textContent = 'Checking Desktop Paragrav instances on your Google account...';
+      loadHint.textContent = 'Checking available Desktop Paragrav hosts...';
       body.appendChild(loadHint);
-    } else if (discoveryState.authRequired) {
-      var authBox = document.createElement('div');
-      authBox.className = 'agy-remote-auth-notice';
-      authBox.textContent = 'Sign in with your Google account in Paragrav Android first to auto-discover and connect to your Desktop Paragrav instances.';
-      body.appendChild(authBox);
-    } else if (discoveryState.error) {
-      var errEl = document.createElement('div');
-      errEl.className = 'agy-remote-error-box';
-      errEl.textContent = discoveryState.error;
-      body.appendChild(errEl);
-    } else if (discoveryState.instances.length === 0) {
-      var emptyOnline = document.createElement('div');
-      emptyOnline.className = 'agy-remote-hint';
-      emptyOnline.textContent = 'No Desktop instances online. Enable Settings -> Application -> Enable Remote Control on Desktop Paragrav, then tap Refresh.';
-      body.appendChild(emptyOnline);
     } else {
-      discoveryState.instances.forEach(function (inst) {
-        var isOffline = inst.status === 'offline';
-        var isActive = hasConnectedDesktop && wsState.uuid === inst.uuid;
-        var isConnecting = connectingUuid === inst.uuid;
+      if (discoveryState.byokOnly || discoveryState.cloudAuthRequired) {
+        var byokBox = document.createElement('div');
+        byokBox.className = 'agy-remote-info-notice';
+        byokBox.textContent = 'BYOK-Only / Without Account mode: Pair any Desktop without a Google account by scanning or pasting its Direct / LAN Pairing Link below (Desktop -> Settings -> Remote -> Direct / LAN Remote Control).';
+        body.appendChild(byokBox);
+      } else if (discoveryState.authRequired) {
+        var authBox = document.createElement('div');
+        authBox.className = 'agy-remote-auth-notice';
+        authBox.textContent = 'Sign in with a Google account for Cloud Relay auto-discovery, or pair directly without an account using a Direct / LAN Pairing Link below.';
+        body.appendChild(authBox);
+      }
+      if (discoveryState.error) {
+        var errEl = document.createElement('div');
+        errEl.className = 'agy-remote-error-box';
+        errEl.textContent = discoveryState.error;
+        body.appendChild(errEl);
+      }
+      if (discoveryState.instances.length === 0 && !discoveryState.error) {
+        var emptyOnline = document.createElement('div');
+        emptyOnline.className = 'agy-remote-hint';
+        emptyOnline.textContent = (discoveryState.byokOnly || discoveryState.cloudAuthRequired)
+          ? 'No saved Direct Desktops online yet. Enable Direct / LAN Remote Control on Desktop Paragrav and scan its QR code or paste the link below.'
+          : 'No Desktop instances online. Enable Remote Control (Cloud WebRTC or Direct / LAN) on Desktop Paragrav, then tap Refresh.';
+        body.appendChild(emptyOnline);
+      } else if (discoveryState.instances.length > 0) {
+        discoveryState.instances.forEach(function (inst) {
+          var isOffline = inst.status === 'offline';
+          var isDirectInst = inst.mode === 'direct' || /^direct-[0-9a-f]{12}$/.test(inst.uuid || '');
+          var isActive = hasConnectedDesktop && wsState.uuid === inst.uuid;
+          var isConnecting = connectingUuid === inst.uuid;
 
-        var card = document.createElement('div');
-        card.className = 'agy-remote-card'
-          + (isActive ? ' agy-remote-card-active' : '')
-          + (isOffline ? ' agy-remote-card-offline' : '');
+          var card = document.createElement('div');
+          card.className = 'agy-remote-card'
+            + (isActive ? ' agy-remote-card-active' : '')
+            + (isOffline ? ' agy-remote-card-offline' : '');
 
-        var topLine = document.createElement('div');
-        topLine.className = 'agy-remote-card-top';
-        var nm = document.createElement('span');
-        nm.className = 'agy-remote-card-name';
-        nm.textContent = inst.name || 'Desktop';
-        topLine.appendChild(nm);
-        topLine.appendChild(buildStatusPill(inst.status));
+          var topLine = document.createElement('div');
+          topLine.className = 'agy-remote-card-top';
+          var nm = document.createElement('span');
+          nm.className = 'agy-remote-card-name';
+          nm.textContent = inst.name || 'Desktop';
+          topLine.appendChild(nm);
 
-        var bottomLine = document.createElement('div');
-        bottomLine.className = 'agy-remote-card-bottom';
-        var sub = document.createElement('span');
-        sub.className = 'agy-remote-card-id';
-        sub.textContent = inst.version ? ('Paragrav v' + inst.version) : inst.uuid.slice(0, 12);
-        sub.title = sub.textContent;
+          var pills = document.createElement('div');
+          pills.className = 'agy-remote-row';
+          pills.style.flexWrap = 'nowrap';
+          pills.style.flexShrink = '0';
+          if (isDirectInst) {
+            var modePill = document.createElement('span');
+            modePill.className = 'agy-remote-pill agy-remote-pill-syncing';
+            modePill.textContent = 'Direct';
+            pills.appendChild(modePill);
+          }
+          pills.appendChild(buildStatusPill(inst.status));
+          topLine.appendChild(pills);
 
-        var goBtn = document.createElement('button');
-        goBtn.type = 'button';
-        goBtn.className = 'agy-remote-btn' + (isOffline || isActive ? '' : ' agy-remote-btn-primary');
-        if (isConnecting) {
-          goBtn.textContent = 'Connecting...';
-          goBtn.disabled = true;
-        } else if (isOffline) {
-          goBtn.textContent = 'Offline';
-          goBtn.disabled = true;
-        } else if (isActive) {
-          goBtn.textContent = inDesktop ? 'Active' : 'Switch';
-          goBtn.disabled = inDesktop;
-        } else {
-          goBtn.textContent = 'Connect';
-          goBtn.disabled = !!connectingUuid;
-        }
-        goBtn.addEventListener('click', function () {
-          if (isOffline || goBtn.disabled) return;
-          startConnect(inst.uuid, inst.name || 'Desktop', inst.uuid);
+          var bottomLine = document.createElement('div');
+          bottomLine.className = 'agy-remote-card-bottom';
+          var sub = document.createElement('span');
+          sub.className = 'agy-remote-card-id';
+          if (isDirectInst) {
+            var directSub = inst.url || inst.uuid.slice(0, 14);
+            if (inst.tokenExpired) directSub += ' · Token rotated (re-scan QR)';
+            else if (inst.authMode === 'byok_only') directSub += ' · BYOK-Only';
+            sub.textContent = directSub;
+          } else {
+            sub.textContent = inst.version ? ('Paragrav v' + inst.version) : inst.uuid.slice(0, 12);
+          }
+          sub.title = sub.textContent;
+
+          var goBtn = document.createElement('button');
+          goBtn.type = 'button';
+          goBtn.className = 'agy-remote-btn' + (isOffline || isActive ? '' : ' agy-remote-btn-primary');
+          if (isConnecting) {
+            goBtn.textContent = 'Connecting...';
+            goBtn.disabled = true;
+          } else if (isOffline) {
+            goBtn.textContent = inst.tokenExpired ? 'Re-pair' : 'Offline';
+            goBtn.disabled = true;
+          } else if (isActive) {
+            goBtn.textContent = inDesktop ? 'Active' : 'Switch';
+            goBtn.disabled = inDesktop;
+          } else {
+            goBtn.textContent = 'Connect';
+            goBtn.disabled = !!connectingUuid;
+          }
+          goBtn.addEventListener('click', function () {
+            if (isOffline || goBtn.disabled) return;
+            startConnect(inst.uuid, inst.name || 'Desktop', inst.uuid);
+          });
+
+          bottomLine.appendChild(sub);
+          bottomLine.appendChild(goBtn);
+          card.appendChild(topLine);
+          card.appendChild(bottomLine);
+          body.appendChild(card);
         });
-
-        bottomLine.appendChild(sub);
-        bottomLine.appendChild(goBtn);
-        card.appendChild(topLine);
-        card.appendChild(bottomLine);
-        body.appendChild(card);
-      });
+      }
     }
 
     // 3. Pair via QR / Link
@@ -502,13 +541,21 @@ function mountRemoteUi(autoStartScanner, opts) {
 
     function handleScannedText(raw) {
       var parsed = parseRemoteQrPayload(raw);
-      if (!parsed || !parsed.instanceId) {
-        showStatus('QR / input does not contain a valid Desktop Remote Control link or ID: ' + String(raw).slice(0, 80), true);
+      if (!parsed || (!parsed.instanceId && !(parsed.mode === 'direct' && parsed.url))) {
+        showStatus('QR / input does not contain a valid Direct Pairing Link, Remote Control URL, or Desktop ID: ' + String(raw).slice(0, 80), true);
         return false;
       }
       scannerOpen = false;
       cfg = saveRemoteDesktop(parsed);
-      startConnect(parsed.instanceId, parsed.name, parsed.instanceId);
+      if (parsed.mode === 'direct' && parsed.url) {
+        var savedDirectId = '';
+        if (cfg && Array.isArray(cfg.desktops) && cfg.desktops.length > 0) {
+          savedDirectId = cfg.desktops[0].instanceId || cfg.desktops[0].uuid || '';
+        }
+        startConnect(parsed.url, parsed.name, savedDirectId || parsed.url);
+      } else {
+        startConnect(parsed.instanceId, parsed.name, parsed.instanceId);
+      }
       return true;
     }
 
@@ -621,7 +668,7 @@ function mountRemoteUi(autoStartScanner, opts) {
     var urlInput = document.createElement('input');
     urlInput.type = 'text';
     urlInput.className = 'agy-remote-input';
-    urlInput.placeholder = 'Remote URL or Desktop ID';
+    urlInput.placeholder = 'Direct Pairing Link, Remote URL, or Desktop ID';
     urlInput.value = manualUrlDraft;
     urlInput.addEventListener('input', function () {
       manualUrlDraft = urlInput.value || '';
@@ -640,6 +687,11 @@ function mountRemoteUi(autoStartScanner, opts) {
     manualRow.appendChild(connectManualBtn);
     body.appendChild(manualRow);
 
+    var pairHint = document.createElement('div');
+    pairHint.className = 'agy-remote-hint';
+    pairHint.textContent = 'Works without a Google account using Direct / LAN / Tunnel links (?remote_token=...) or with a Google account via Cloud Relay links.';
+    body.appendChild(pairHint);
+
     // 4. Saved Desktops (cross-referenced with live status to block offline connections)
     var listTitle = document.createElement('div');
     listTitle.className = 'agy-remote-section-hdr';
@@ -654,8 +706,11 @@ function mountRemoteUi(autoStartScanner, opts) {
     } else {
       cfg.desktops.forEach(function (item) {
         var itemUuid = item.instanceId || item.uuid || '';
+        var isDirectSaved = item.mode === 'direct' || /^direct-[0-9a-f]{12}$/.test(itemUuid);
         var live = itemUuid ? liveByUuid[itemUuid] : null;
-        var discoveryDone = !discoveryState.loading && !discoveryState.authRequired && !discoveryState.error;
+        var discoveryDone = isDirectSaved
+          ? (!discoveryState.loading && !discoveryState.error)
+          : (!discoveryState.loading && !discoveryState.authRequired && !discoveryState.cloudAuthRequired && !discoveryState.error);
         var resolvedStatus = live ? live.status : (discoveryDone ? 'offline' : 'unknown');
         var isOffline = resolvedStatus === 'offline';
         var isActive = hasConnectedDesktop && itemUuid && wsState.uuid === itemUuid;
@@ -672,15 +727,36 @@ function mountRemoteUi(autoStartScanner, opts) {
         nm.className = 'agy-remote-card-name';
         nm.textContent = (live && live.name) ? live.name : (item.name || 'Desktop');
         topLine.appendChild(nm);
+
+        var savedPills = document.createElement('div');
+        savedPills.className = 'agy-remote-row';
+        savedPills.style.flexWrap = 'nowrap';
+        savedPills.style.flexShrink = '0';
+        if (isDirectSaved) {
+          var directPill = document.createElement('span');
+          directPill.className = 'agy-remote-pill agy-remote-pill-syncing';
+          directPill.textContent = 'Direct';
+          savedPills.appendChild(directPill);
+        }
         if (resolvedStatus !== 'unknown') {
-          topLine.appendChild(buildStatusPill(resolvedStatus));
+          savedPills.appendChild(buildStatusPill(resolvedStatus));
+        }
+        if (savedPills.childNodes.length > 0) {
+          topLine.appendChild(savedPills);
         }
 
         var bottomLine = document.createElement('div');
         bottomLine.className = 'agy-remote-card-bottom';
         var uTxt = document.createElement('span');
         uTxt.className = 'agy-remote-card-id';
-        uTxt.textContent = itemUuid || item.url || '';
+        if (isDirectSaved) {
+          var displayUrl = item.url || itemUuid || '';
+          if (live && live.tokenExpired) displayUrl += ' · Re-scan QR';
+          else if (item.hasToken === false) displayUrl += ' · Token missing';
+          uTxt.textContent = displayUrl;
+        } else {
+          uTxt.textContent = itemUuid || item.url || '';
+        }
         uTxt.title = uTxt.textContent;
 
         var btns = document.createElement('div');

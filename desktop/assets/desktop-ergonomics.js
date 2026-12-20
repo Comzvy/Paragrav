@@ -21,8 +21,9 @@
   }
 
   var rootEl = doc && doc.documentElement;
-  var isLanRemoteClient = Boolean(global.__AG_LAN_REMOTE_CLIENT__ === true);
-  var isLanMobileTouch = Boolean(isLanRemoteClient && !global.__AG_DESKTOP_PLATFORM__);
+  var isDirectRemoteClient = Boolean(global.__AG_DIRECT_REMOTE__ === true);
+  var isLanRemoteClient = Boolean(global.__AG_LAN_REMOTE_CLIENT__ === true || isDirectRemoteClient);
+  var isLanMobileTouch = Boolean((isLanRemoteClient && !global.__AG_DESKTOP_PLATFORM__) || isDirectRemoteClient);
   function isNativeTitlebar() {
     return Boolean(global.__AG_NATIVE_TITLEBAR__ === true);
   }
@@ -44,7 +45,13 @@
       rootEl.setAttribute('data-agy-desktop-mode', 'true');
       rootEl.setAttribute('data-agy-native-titlebar', isNativeTitlebar() ? 'true' : 'false');
     } else {
+      rootEl.removeAttribute('data-agy-desktop-platform');
+      rootEl.removeAttribute('data-agy-desktop-mode');
+      rootEl.removeAttribute('data-agy-native-titlebar');
       rootEl.setAttribute('data-agy-lan-remote-mobile', 'true');
+      if (isDirectRemoteClient) {
+        rootEl.setAttribute('data-agy-direct-remote', 'true');
+      }
     }
     try {
       var b0 = bridge();
@@ -125,7 +132,7 @@
   }
   clearKeyboardState();
 
-  if (rootEl && typeof global.MutationObserver === 'function') {
+  if (rootEl && !isLanMobileTouch && typeof global.MutationObserver === 'function') {
     try {
       var attrObserver = new global.MutationObserver(function () {
         if (clearingKb) return;
@@ -736,7 +743,7 @@
   }
 
   function wireAppMenuTriggers() {
-    if (!doc || !doc.body) return;
+    if (!doc || !doc.body || isLanMobileTouch) return;
     if (isStandalonePage()) {
       var stBtn = doc.getElementById('btn-app-menu');
       if (stBtn) enhanceAppMenuTrigger(stBtn);
@@ -856,7 +863,7 @@
   }
 
   function bindTitlebarDrag() {
-    if (!doc) return;
+    if (!doc || isLanMobileTouch) return;
     doc.addEventListener('mousedown', function (ev) {
       if (appMenuState.open) {
         var t = ev.target;
@@ -907,7 +914,7 @@
   }
 
   function enforceTopbarClearance() {
-    if (!doc || !doc.body || isNativeTitlebar() || isStandalonePage()) return;
+    if (!doc || !doc.body || isNativeTitlebar() || isStandalonePage() || isLanMobileTouch) return;
     var vw = global.innerWidth || (rootEl && rootEl.clientWidth) || 0;
     if (vw <= 0) return;
 
@@ -1348,7 +1355,7 @@
   }
 
   function bindDesktopKeyboardHandlers() {
-    if (!doc) return;
+    if (!doc || isLanMobileTouch) return;
     doc.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         if (dismissTopmostParagravModal()) {
@@ -1823,7 +1830,7 @@
   }
 
   function mountStatusBar() {
-    if (!doc || !doc.body || isStandalonePage()) return;
+    if (!doc || !doc.body || isStandalonePage() || isLanMobileTouch) return;
     if (doc.getElementById('agy-desktop-statusbar')) return;
 
     var bar = doc.createElement('footer');
@@ -2506,11 +2513,68 @@
   }
 
   // --------------------------------------------------------------------------
-  // 7c. Desktop Remote Control Host Panel — Native Antigravity WebRTC + Optional LAN Browser
+  // 7c. Desktop Remote Control Host Panel — Native Antigravity WebRTC + Direct/LAN Remote (BYOK-Only Ready)
   // --------------------------------------------------------------------------
+  var DIRECT_REMOTE_CUSTOM_URL_KEY = 'paragrav.directRemote.customBaseUrl';
+
+  function loadSavedCustomBaseUrl() {
+    try {
+      var raw = global.localStorage && global.localStorage.getItem(DIRECT_REMOTE_CUSTOM_URL_KEY);
+      return raw ? String(raw).trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveCustomBaseUrl(val) {
+    try {
+      if (global.localStorage) {
+        if (val) global.localStorage.setItem(DIRECT_REMOTE_CUSTOM_URL_KEY, val);
+        else global.localStorage.removeItem(DIRECT_REMOTE_CUSTOM_URL_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function normalizeCustomBaseUrl(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed) return { ok: true, value: '' };
+    if (!/^https?:\/\//i.test(trimmed)) {
+      return { ok: false, error: 'Custom URL must start with http:// or https:// (e.g. https://my-pc.ts.net).' };
+    }
+    try {
+      var u = new global.URL(trimmed);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) {
+        return { ok: false, error: 'Enter a valid http:// or https:// host URL.' };
+      }
+      if (u.username || u.password) {
+        return { ok: false, error: 'Credentials inside the URL are not allowed.' };
+      }
+      return { ok: true, value: u.origin };
+    } catch (_) {
+      return { ok: false, error: 'Invalid URL format. Example: https://my-pc.ts.net or http://100.64.0.5:45263' };
+    }
+  }
+
+  function isDesktopByokOnlyMode() {
+    try {
+      var b = bridge();
+      if (b && typeof b.isHybridAiMode === 'function') {
+        return !Boolean(b.isHybridAiMode(tok()));
+      }
+    } catch (_) {}
+    if (remoteHostState.data && remoteHostState.data.authMode) {
+      return String(remoteHostState.data.authMode).toLowerCase() !== 'hybrid';
+    }
+    return false;
+  }
+
+  var initialCustomBaseUrl = loadSavedCustomBaseUrl();
   var remoteHostState = {
     data: null,
     selectedIp: '',
+    customBaseUrl: initialCustomBaseUrl,
+    customBaseDraft: initialCustomBaseUrl,
+    customUrlError: '',
     busy: false,
     copied: false,
     copyTimer: 0,
@@ -2883,6 +2947,9 @@
 
   function buildPairingUrlForIp(st, ip) {
     if (!st) return '';
+    if (remoteHostState.customBaseUrl && st.token) {
+      return remoteHostState.customBaseUrl + '/?remote_token=' + encodeURIComponent(st.token);
+    }
     if (ip && st.port && st.token) {
       return 'http://' + ip + ':' + st.port + '/?remote_token=' + encodeURIComponent(st.token);
     }
@@ -2906,7 +2973,28 @@
     return false;
   }
 
-  function buildLanBrowserSection(panel) {
+  function toggleDirectRemoteHost(panel, nextEnabled) {
+    if (remoteHostState.busy) return;
+    var b = bridge();
+    if (!b || typeof b.desktopSetRemoteHostEnabled !== 'function') return;
+    remoteHostState.busy = true;
+    remoteHostState.lanExpanded = true;
+    try {
+      var raw = b.desktopSetRemoteHostEnabled(tok(), Boolean(nextEnabled));
+      var next = raw ? JSON.parse(raw) : null;
+      if (next && typeof next === 'object') {
+        remoteHostState.data = next;
+        remoteHostState.lastError = next.error ? String(next.error) : '';
+      }
+    } catch (e) {
+      remoteHostState.lastError = String((e && e.message) || e || 'Failed to toggle Direct Remote Control');
+    } finally {
+      remoteHostState.busy = false;
+    }
+    renderRemoteHostPanel(panel);
+  }
+
+  function buildLanBrowserSection(panel, isByokOnly) {
     var st = remoteHostState.data || fetchRemoteHostStateSync();
     var enabled = Boolean(st && st.enabled);
     var port = st && st.port ? Number(st.port) : 45263;
@@ -2915,12 +3003,12 @@
     if (lanIps.length > 0 && lanIps.indexOf(remoteHostState.selectedIp) === -1) {
       remoteHostState.selectedIp = lanIps[0];
     }
-    var browserUrl = buildPairingUrlForIp(st, remoteHostState.selectedIp);
+    var pairingUrl = buildPairingUrlForIp(st, remoteHostState.selectedIp);
 
     var details = doc.createElement('details');
-    details.className = 'agy-rh-lan-details';
+    details.className = 'agy-rh-lan-details' + (isByokOnly ? ' agy-rh-lan-primary' : '');
     details.setAttribute('data-testid', 'desktop-remote-lan-panel');
-    if (remoteHostState.lanExpanded || enabled) {
+    if (isByokOnly || remoteHostState.lanExpanded || enabled) {
       details.open = true;
     }
     details.addEventListener('toggle', function () {
@@ -2930,21 +3018,31 @@
     var summary = doc.createElement('summary');
     summary.className = 'agy-rh-lan-summary';
     var sumLeft = doc.createElement('span');
-    sumLeft.textContent = 'LAN Web Browser Access (Optional \u00b7 Browser Only)';
+    sumLeft.className = isByokOnly ? 'agy-rh-title' : '';
+    sumLeft.textContent = 'Direct / LAN Remote Control (No Account Required)';
+    var sumBadges = doc.createElement('span');
+    sumBadges.className = 'agy-rh-title-wrap';
+    if (isByokOnly) {
+      var byokBadge = doc.createElement('span');
+      byokBadge.className = 'agy-rh-badge clients';
+      byokBadge.textContent = 'BYOK-Only Ready';
+      sumBadges.appendChild(byokBadge);
+    }
     var sumBadge = doc.createElement('span');
     sumBadge.className = 'agy-rh-badge' + (enabled ? ' active' : '');
     sumBadge.textContent = enabled ? ('Active \u00b7 :' + port) : 'Off';
+    sumBadges.appendChild(sumBadge);
     summary.appendChild(sumLeft);
-    summary.appendChild(sumBadge);
+    summary.appendChild(sumBadges);
     details.appendChild(summary);
 
     var wrap = doc.createElement('div');
     wrap.className = 'agy-rh-lan-body';
 
-    var warn = doc.createElement('div');
-    warn.className = 'agy-rh-warn-note';
-    warn.textContent = 'For phone or tablet web browsers (Chrome/Safari) on the same Wi-Fi only. Do not scan this LAN HTTP link with Paragrav Mobile\'s Remote Control QR scanner \u2014 use Antigravity Remote Control above for the Paragrav app.';
-    wrap.appendChild(warn);
+    var infoNote = doc.createElement('div');
+    infoNote.className = 'agy-rh-info-note';
+    infoNote.textContent = 'Works without a Google account (BYOK-only & Local AI). Scan the QR code or paste the link in Paragrav Android (Settings -> Remote) on the same Wi-Fi/Tailscale, or set a custom HTTPS tunnel URL below for 5G/Internet access. Also works in any phone/tablet browser.';
+    wrap.appendChild(infoNote);
 
     var lanHead = doc.createElement('div');
     lanHead.className = 'agy-rh-head';
@@ -2955,12 +3053,12 @@
       var cBadge = doc.createElement('span');
       cBadge.className = 'agy-rh-badge clients';
       cBadge.setAttribute('data-testid', 'agy-rh-connected-count');
-      cBadge.textContent = clients + (clients === 1 ? ' browser connected' : ' browsers connected');
+      cBadge.textContent = clients + (clients === 1 ? ' client connected' : ' clients connected');
       lanMeta.appendChild(cBadge);
     } else {
       var offLbl = doc.createElement('span');
       offLbl.className = 'agy-rh-hint';
-      offLbl.textContent = 'Serves this workspace over local Wi-Fi with a session token.';
+      offLbl.textContent = 'Serves this Desktop workspace directly with a private pairing token (port ' + port + ').';
       lanMeta.appendChild(offLbl);
     }
     lanHead.appendChild(lanMeta);
@@ -2986,24 +3084,7 @@
     lanToggle.appendChild(trk);
     lanToggle.appendChild(lbl);
     lanToggle.addEventListener('click', function () {
-      if (remoteHostState.busy) return;
-      var b = bridge();
-      if (!b || typeof b.desktopSetRemoteHostEnabled !== 'function') return;
-      remoteHostState.busy = true;
-      remoteHostState.lanExpanded = true;
-      try {
-        var raw = b.desktopSetRemoteHostEnabled(tok(), !enabled);
-        var next = raw ? JSON.parse(raw) : null;
-        if (next && typeof next === 'object') {
-          remoteHostState.data = next;
-          remoteHostState.lastError = next.error ? String(next.error) : '';
-        }
-      } catch (e) {
-        remoteHostState.lastError = String((e && e.message) || e || 'Failed to toggle LAN access');
-      } finally {
-        remoteHostState.busy = false;
-      }
-      renderRemoteHostPanel(panel);
+      toggleDirectRemoteHost(panel, !enabled);
     });
     lanHead.appendChild(lanToggle);
     wrap.appendChild(lanHead);
@@ -3015,13 +3096,27 @@
       wrap.appendChild(errEl);
     }
 
-    if (enabled && browserUrl) {
+    if (!enabled) {
+      var enableAct = doc.createElement('div');
+      enableAct.className = 'agy-rh-actions';
+      var quickEnableBtn = doc.createElement('button');
+      quickEnableBtn.type = 'button';
+      quickEnableBtn.className = 'agy-remote-btn' + (isByokOnly ? ' agy-remote-btn-primary' : '');
+      quickEnableBtn.setAttribute('data-testid', 'agy-rh-lan-enable-btn');
+      quickEnableBtn.disabled = remoteHostState.busy;
+      quickEnableBtn.textContent = 'Enable Direct Remote & Show QR';
+      quickEnableBtn.addEventListener('click', function () {
+        toggleDirectRemoteHost(panel, true);
+      });
+      enableAct.appendChild(quickEnableBtn);
+      wrap.appendChild(enableAct);
+    } else if (pairingUrl) {
       var body = doc.createElement('div');
       body.className = 'agy-rh-body';
 
       var qrBox = doc.createElement('div');
       qrBox.className = 'agy-rh-qr-box';
-      var qrSvg = generateQrSvg(browserUrl, 132);
+      var qrSvg = generateQrSvg(pairingUrl, 148);
       if (qrSvg) {
         var qrSlot = doc.createElement('div');
         qrSlot.innerHTML = qrSvg;
@@ -3029,28 +3124,33 @@
       }
       var qrCap = doc.createElement('span');
       qrCap.className = 'agy-rh-qr-cap';
-      qrCap.textContent = 'Phone Browser Only';
+      qrCap.textContent = 'Scan with Paragrav Android';
       qrBox.appendChild(qrCap);
       body.appendChild(qrBox);
 
       var info = doc.createElement('div');
       info.className = 'agy-rh-info';
 
+      var linkLabel = doc.createElement('div');
+      linkLabel.className = 'agy-rh-field-label';
+      linkLabel.textContent = remoteHostState.customBaseUrl ? 'Direct Tunnel Pairing Link' : 'Direct / LAN Pairing Link';
+      info.appendChild(linkLabel);
+
       var urlBox = doc.createElement('div');
       urlBox.className = 'agy-rh-url-box';
       var urlCode = doc.createElement('code');
       urlCode.className = 'agy-rh-url-code';
       urlCode.setAttribute('data-testid', 'agy-rh-lan-url');
-      urlCode.textContent = browserUrl;
-      urlCode.title = browserUrl;
+      urlCode.textContent = pairingUrl;
+      urlCode.title = pairingUrl;
       urlBox.appendChild(urlCode);
 
       var copyBtn = doc.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'agy-remote-btn';
-      copyBtn.textContent = remoteHostState.copied ? 'Copied!' : 'Copy Browser URL';
+      copyBtn.className = 'agy-remote-btn agy-remote-btn-primary';
+      copyBtn.textContent = remoteHostState.copied ? 'Copied!' : 'Copy Pairing Link';
       copyBtn.addEventListener('click', function () {
-        copyDesktopText(browserUrl);
+        copyDesktopText(pairingUrl);
         remoteHostState.copied = true;
         if (remoteHostState.copyTimer) global.clearTimeout(remoteHostState.copyTimer);
         renderRemoteHostPanel(panel);
@@ -3063,17 +3163,22 @@
       urlBox.appendChild(copyBtn);
       info.appendChild(urlBox);
 
-      if (lanIps.length > 1) {
+      if (lanIps.length > 0) {
         var chips = doc.createElement('div');
         chips.className = 'agy-rh-chips';
         for (var i = 0; i < lanIps.length; i++) {
           (function (ip) {
+            var isChipActive = !remoteHostState.customBaseUrl && ip === remoteHostState.selectedIp;
             var chip = doc.createElement('button');
             chip.type = 'button';
-            chip.className = 'agy-rh-chip' + (ip === remoteHostState.selectedIp ? ' active' : '');
+            chip.className = 'agy-rh-chip' + (isChipActive ? ' active' : '');
             chip.textContent = ip;
             chip.addEventListener('click', function () {
               remoteHostState.selectedIp = ip;
+              remoteHostState.customBaseUrl = '';
+              remoteHostState.customBaseDraft = '';
+              remoteHostState.customUrlError = '';
+              saveCustomBaseUrl('');
               renderRemoteHostPanel(panel);
             });
             chips.appendChild(chip);
@@ -3082,13 +3187,83 @@
         info.appendChild(chips);
       }
 
+      // Optional Custom / Tunnel URL (Tailscale / Cloudflare Tunnel / Reverse Proxy)
+      var customLbl = doc.createElement('div');
+      customLbl.className = 'agy-rh-field-label';
+      customLbl.textContent = 'Custom / Tunnel Base URL (Optional)';
+      info.appendChild(customLbl);
+
+      var customRow = doc.createElement('div');
+      customRow.className = 'agy-rh-device-row agy-rh-custom-url-row';
+
+      var customInput = doc.createElement('input');
+      customInput.type = 'text';
+      customInput.className = 'agy-rh-device-input';
+      customInput.setAttribute('data-testid', 'agy-rh-custom-url-input');
+      customInput.placeholder = 'https://my-pc.ts.net or Cloudflare Tunnel URL';
+      customInput.value = remoteHostState.customBaseDraft;
+      customInput.addEventListener('input', function () {
+        remoteHostState.customBaseDraft = customInput.value;
+      });
+      function applyCustomUrl() {
+        var res = normalizeCustomBaseUrl(customInput.value);
+        if (!res.ok) {
+          remoteHostState.customUrlError = res.error;
+          renderRemoteHostPanel(panel);
+          return;
+        }
+        remoteHostState.customUrlError = '';
+        remoteHostState.customBaseUrl = res.value;
+        remoteHostState.customBaseDraft = res.value;
+        saveCustomBaseUrl(res.value);
+        renderRemoteHostPanel(panel);
+      }
+      customInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          applyCustomUrl();
+        }
+      });
+
+      var applyUrlBtn = doc.createElement('button');
+      applyUrlBtn.type = 'button';
+      applyUrlBtn.className = 'agy-remote-btn';
+      applyUrlBtn.textContent = 'Apply';
+      applyUrlBtn.addEventListener('click', applyCustomUrl);
+
+      customRow.appendChild(customInput);
+      customRow.appendChild(applyUrlBtn);
+
+      if (remoteHostState.customBaseUrl) {
+        var clearUrlBtn = doc.createElement('button');
+        clearUrlBtn.type = 'button';
+        clearUrlBtn.className = 'agy-remote-btn';
+        clearUrlBtn.textContent = 'Use LAN IP';
+        clearUrlBtn.addEventListener('click', function () {
+          remoteHostState.customBaseUrl = '';
+          remoteHostState.customBaseDraft = '';
+          remoteHostState.customUrlError = '';
+          saveCustomBaseUrl('');
+          renderRemoteHostPanel(panel);
+        });
+        customRow.appendChild(clearUrlBtn);
+      }
+      info.appendChild(customRow);
+
+      if (remoteHostState.customUrlError) {
+        var cErr = doc.createElement('div');
+        cErr.className = 'agy-rh-err';
+        cErr.textContent = remoteHostState.customUrlError;
+        info.appendChild(cErr);
+      }
+
       var actRow = doc.createElement('div');
       actRow.className = 'agy-rh-actions';
       var rotBtn = doc.createElement('button');
       rotBtn.type = 'button';
       rotBtn.className = 'agy-remote-btn';
       rotBtn.setAttribute('data-testid', 'agy-rh-rotate-btn');
-      rotBtn.textContent = 'Rotate LAN Token';
+      rotBtn.textContent = 'Rotate Pairing Token';
       rotBtn.addEventListener('click', function () {
         var b = bridge();
         if (!b || typeof b.desktopRotateRemoteHostToken !== 'function') return;
@@ -3103,6 +3278,17 @@
         renderRemoteHostPanel(panel);
       });
       actRow.appendChild(rotBtn);
+
+      var refreshLanBtn = doc.createElement('button');
+      refreshLanBtn.type = 'button';
+      refreshLanBtn.className = 'agy-remote-btn';
+      refreshLanBtn.textContent = 'Refresh Status';
+      refreshLanBtn.addEventListener('click', function () {
+        fetchRemoteHostStateSync();
+        renderRemoteHostPanel(panel);
+      });
+      actRow.appendChild(refreshLanBtn);
+
       info.appendChild(actRow);
       body.appendChild(info);
       wrap.appendChild(body);
@@ -3118,12 +3304,17 @@
     ensureNativeRemotePrefSubscription();
     while (panel.firstChild) panel.removeChild(panel.firstChild);
 
+    var byokOnly = isDesktopByokOnlyMode();
     var nst = nativeRemoteState;
     var isOn = Boolean(nst.prefEnabled || nst.enabled);
     var isOnline = Boolean(nst.enabled && nst.instanceId);
     var isConnecting = Boolean(isOn && !isOnline && (nst.loading || nst.polling || nst.toggling));
     var pairing = nst.pairingData;
     var canonicalUrl = isOnline ? buildNativeRemotePairingUrl(nst, pairing) : '';
+
+    var directSection = buildLanBrowserSection(panel, byokOnly);
+    var cloudSection = doc.createElement('div');
+    cloudSection.className = 'agy-rh-cloud-section' + (byokOnly ? ' agy-rh-cloud-secondary' : '');
 
     // 1. Header Row: Antigravity Remote Control (This PC)
     var head = doc.createElement('div');
@@ -3144,6 +3335,9 @@
     } else if (isConnecting) {
       statusBadge.className = 'agy-rh-badge starting';
       statusBadge.textContent = 'Starting Desktop RTC...';
+    } else if (byokOnly && !isOn) {
+      statusBadge.className = 'agy-rh-badge';
+      statusBadge.textContent = 'Requires Google Account';
     } else if (isOn) {
       statusBadge.className = 'agy-rh-badge warn';
       statusBadge.textContent = 'Waiting for Relay';
@@ -3179,13 +3373,13 @@
       setNativeRemoteEnabled(!isOn);
     });
     head.appendChild(toggleBtn);
-    panel.appendChild(head);
+    cloudSection.appendChild(head);
 
-    if (nst.error) {
+    if (nst.error && !(byokOnly && !isOn)) {
       var errEl = doc.createElement('div');
       errEl.className = 'agy-rh-err';
       errEl.textContent = nst.error;
-      panel.appendChild(errEl);
+      cloudSection.appendChild(errEl);
     }
 
     // 2. Device Name row when Remote Control is turned on
@@ -3228,7 +3422,7 @@
       devRow.appendChild(devLbl);
       devRow.appendChild(devInput);
       devRow.appendChild(saveHostBtn);
-      panel.appendChild(devRow);
+      cloudSection.appendChild(devRow);
     }
 
     // 3. Body: Official Antigravity QR & Desktop ID when online, or status/CTA
@@ -3370,17 +3564,17 @@
 
       info.appendChild(actRow);
       body.appendChild(info);
-      panel.appendChild(body);
+      cloudSection.appendChild(body);
     } else if (isConnecting) {
       var connHint = doc.createElement('div');
       connHint.className = 'agy-rh-hint';
       connHint.textContent = 'Starting Antigravity Desktop RTC sidecar and registering this PC with the WebRTC relay... Your official QR code and Desktop ID will appear automatically.';
-      panel.appendChild(connHint);
+      cloudSection.appendChild(connHint);
     } else if (isOn) {
       var waitHint = doc.createElement('div');
       waitHint.className = 'agy-rh-hint';
-      waitHint.textContent = 'Remote Control is enabled, but this PC has not received an online Desktop ID yet. Make sure you are signed into your Google account (Settings -> Account) and Antigravity Desktop RTC (agy-desktop-rtc.exe) is installed, then click Retry.';
-      panel.appendChild(waitHint);
+      waitHint.textContent = 'Cloud WebRTC Remote Control is enabled, but this PC has not received an online Desktop ID yet. Sign into a Google account (Settings -> Account) to use Cloud WebRTC Relay, or use Direct / LAN Remote Control without an account.';
+      cloudSection.appendChild(waitHint);
 
       var waitAct = doc.createElement('div');
       waitAct.className = 'agy-rh-actions';
@@ -3401,33 +3595,40 @@
         envBtn2.addEventListener('click', openNativeEnvironmentsSettings);
         waitAct.appendChild(envBtn2);
       }
-      panel.appendChild(waitAct);
+      cloudSection.appendChild(waitAct);
     } else {
       var offHint = doc.createElement('div');
       offHint.className = 'agy-rh-hint';
-      offHint.textContent = 'Enable Antigravity Remote Control to control this Windows PC from Paragrav Mobile via native WebRTC. Once enabled, this PC displays an official scannable QR code and appears automatically under Online Desktops on your phone.';
-      panel.appendChild(offHint);
+      offHint.textContent = byokOnly
+        ? 'Cloud WebRTC Relay requires signing into a Google account. Use Direct / LAN Remote Control above for account-free BYOK & Local AI remote access, or sign in under Settings -> Account to enable Cloud WebRTC.'
+        : 'Enable Antigravity Remote Control to control this Windows PC from Paragrav Mobile via native WebRTC. Once enabled, this PC displays an official scannable QR code and appears automatically under Online Desktops on your phone.';
+      cloudSection.appendChild(offHint);
 
       var offAct = doc.createElement('div');
       offAct.className = 'agy-rh-actions';
       var enableBtn = doc.createElement('button');
       enableBtn.type = 'button';
-      enableBtn.className = 'agy-remote-btn agy-remote-btn-primary';
+      enableBtn.className = 'agy-remote-btn' + (byokOnly ? '' : ' agy-remote-btn-primary');
       enableBtn.setAttribute('data-testid', 'agy-rh-enable-btn');
       enableBtn.textContent = 'Enable Remote Control & Show QR';
       enableBtn.addEventListener('click', function () {
         setNativeRemoteEnabled(true);
       });
       offAct.appendChild(enableBtn);
-      panel.appendChild(offAct);
+      cloudSection.appendChild(offAct);
     }
 
-    // 4. Optional Collapsible LAN Web Browser Access (Browser Only)
-    panel.appendChild(buildLanBrowserSection(panel));
+    if (byokOnly) {
+      panel.appendChild(directSection);
+      panel.appendChild(cloudSection);
+    } else {
+      panel.appendChild(cloudSection);
+      panel.appendChild(directSection);
+    }
   }
 
   function mountRemoteHostPanel(remoteModal) {
-    if (!remoteModal || !doc) return;
+    if (!remoteModal || !doc || isLanMobileTouch) return;
     // Item #2 (#123): Mount directly inside .agy-remote-modal (sibling of hidden legacy
     // .agy-remote-body) so async Android client re-renders (body.innerHTML='') can never
     // wipe or flicker the host panel, and zero legacy Android client sections are shown.
@@ -3460,7 +3661,9 @@
     readNativeRemotePrefs();
     ensureNativeRemotePrefSubscription();
     renderRemoteHostPanel(panel);
-    refreshNativeRemoteInfo(Boolean(nativeRemoteState.prefEnabled));
+    if (!isDesktopByokOnlyMode() || nativeRemoteState.prefEnabled) {
+      refreshNativeRemoteInfo(Boolean(nativeRemoteState.prefEnabled));
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -4248,7 +4451,7 @@
   }
 
   function attachPanelResizers() {
-    if (!doc || isStandalonePage()) return;
+    if (!doc || isStandalonePage() || isLanMobileTouch) return;
 
     // 1. If upstream sidebar-sash exists, add double-click reset + persist on pointerup
     var upSash = doc.querySelector('[data-testid="sidebar-sash"]');
@@ -4577,7 +4780,7 @@
   // applying translate on the parent .agy-overlay turns it into a fixed containing block
   // that traps and clips View Usage inside the 296px Model Picker in Active Conversations!
   function clampModelFlyoutsIntoViewport() {
-    if (!doc || isStandalonePage()) return 0;
+    if (!doc || isStandalonePage() || isLanMobileTouch) return 0;
     var vw = global.innerWidth || (rootEl && rootEl.clientWidth) || 0;
     var vh = global.innerHeight || (rootEl && rootEl.clientHeight) || 0;
     if (vw <= 0 || vh <= 0) return 0;
@@ -4653,6 +4856,14 @@
   var polishTimer = 0;
   function runDesktopDomPolish() {
     if (!doc || !doc.body) return;
+    if (isLanMobileTouch) {
+      var aiModalMobile = doc.querySelector('.agy-ai-modal');
+      if (aiModalMobile) {
+        scrubLocalAiModal(aiModalMobile);
+        enhanceLocalAiModal(aiModalMobile);
+      }
+      return;
+    }
     mountWindowControls();
     wireAppMenuTriggers();
     if (!isStandalonePage()) {

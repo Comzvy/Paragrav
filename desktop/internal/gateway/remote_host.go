@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +36,9 @@ const (
 	remoteSessionCookieName = "paragrav_remote_session"
 	remoteTokenQueryParam   = "remote_token"
 	remoteTokenHeaderName   = "X-Paragrav-Remote-Token"
+	remoteClientHeaderName  = "X-Paragrav-Client"
+	remoteClientIDHeader    = "X-Paragrav-Client-Id"
+	remoteInfoPath          = "/__paragrav_remote_info"
 
 	remoteSessionIdleTTL   = 5 * time.Minute
 	maxRemoteSessions      = 64
@@ -59,6 +64,14 @@ type RemoteHostOptions struct {
 	// WorkbenchBaseURL is the local loopback Workbench URL (e.g. "http://127.0.0.1:45259").
 	WorkbenchBaseURL string
 
+	// DeviceName optionally sets the human-readable PC name returned by
+	// /__paragrav_remote_info (defaults to os.Hostname() or "Paragrav Desktop").
+	DeviceName string
+
+	// AuthModeProvider optionally reports the Desktop's current auth mode
+	// ("byok_only" or "hybrid") for /__paragrav_remote_info.
+	AuthModeProvider func() string
+
 	// Events optionally publishes native-to-JS notifications if desired.
 	Events contracts.EventPublisher
 
@@ -79,17 +92,19 @@ type remoteSession struct {
 // WebSocket reverse proxy exposing the local Workbench behind a 256-bit
 // pairing token + HttpOnly SameSite=Strict session cookie.
 type RemoteHost struct {
-	requestedPort int
-	ephemeralPort bool
-	bindHost      string
-	events        contracts.EventPublisher
-	logFn         func(source, level, msg string)
+	requestedPort    int
+	ephemeralPort    bool
+	bindHost         string
+	events           contracts.EventPublisher
+	logFn            func(source, level, msg string)
+	authModeProvider func() string
 
 	mu               sync.RWMutex
 	enabled          bool
 	boundPort        int
 	pairingToken     string
 	workbenchBaseURL string
+	deviceName       string
 	lastError        string
 	listener         net.Listener
 	httpServer       *http.Server
@@ -120,6 +135,8 @@ func NewRemoteHost(opts RemoteHostOptions) *RemoteHost {
 		ephemeralPort:    opts.EphemeralPort,
 		bindHost:         bindHost,
 		workbenchBaseURL: strings.TrimSpace(opts.WorkbenchBaseURL),
+		deviceName:       strings.TrimSpace(opts.DeviceName),
+		authModeProvider: opts.AuthModeProvider,
 		events:           opts.Events,
 		logFn:            opts.Logger,
 		sessions:         make(map[string]*remoteSession),
@@ -149,6 +166,37 @@ func (rh *RemoteHost) SetWorkbenchBaseURL(rawURL string) {
 	rh.mu.Lock()
 	rh.workbenchBaseURL = strings.TrimSpace(rawURL)
 	rh.mu.Unlock()
+}
+
+// SetDeviceName updates the friendly PC name advertised on /__paragrav_remote_info.
+func (rh *RemoteHost) SetDeviceName(name string) {
+	rh.mu.Lock()
+	rh.deviceName = strings.TrimSpace(name)
+	rh.mu.Unlock()
+}
+
+func (rh *RemoteHost) resolveDeviceName() string {
+	rh.mu.RLock()
+	custom := rh.deviceName
+	rh.mu.RUnlock()
+	if custom != "" {
+		return custom
+	}
+	if host, err := os.Hostname(); err == nil {
+		if trimmed := strings.TrimSpace(host); trimmed != "" {
+			return trimmed
+		}
+	}
+	return "Paragrav Desktop"
+}
+
+func (rh *RemoteHost) resolveAuthMode() string {
+	if rh.authModeProvider != nil {
+		if m := strings.TrimSpace(rh.authModeProvider()); m != "" {
+			return m
+		}
+	}
+	return "byok_only"
 }
 
 // Start enables the LAN Remote Control Host, binds 0.0.0.0:<port>, generates a
@@ -460,6 +508,92 @@ func (rh *RemoteHost) validateSessionCookie(r *http.Request) (string, bool) {
 	return "", false
 }
 
+func (rh *RemoteHost) touchDirectHeaderSession(r *http.Request) string {
+	clientKey := strings.TrimSpace(r.Header.Get(remoteClientIDHeader))
+	if clientKey == "" {
+		host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+		if err != nil || host == "" {
+			host = strings.TrimSpace(r.RemoteAddr)
+		}
+		if host == "" {
+			host = "direct"
+		}
+		clientKey = host
+	}
+	if len(clientKey) > 64 {
+		clientKey = clientKey[:64]
+	}
+	sid := "direct:" + clientKey
+	now := time.Now()
+	rh.sessionsMu.Lock()
+	defer rh.sessionsMu.Unlock()
+
+	if existing, ok := rh.sessions[sid]; ok {
+		existing.lastSeen = now
+		return sid
+	}
+	for id, sess := range rh.sessions {
+		if sess.activeConns <= 0 && now.Sub(sess.lastSeen) > remoteSessionIdleTTL {
+			delete(rh.sessions, id)
+		}
+	}
+	if len(rh.sessions) >= maxRemoteSessions {
+		var oldestID string
+		var oldestTime time.Time
+		for id, sess := range rh.sessions {
+			if oldestID == "" || sess.lastSeen.Before(oldestTime) {
+				oldestID = id
+				oldestTime = sess.lastSeen
+			}
+		}
+		if oldestID != "" {
+			delete(rh.sessions, oldestID)
+		}
+	}
+	rh.sessions[sid] = &remoteSession{
+		id:         sid,
+		remoteAddr: r.RemoteAddr,
+		userAgent:  r.UserAgent(),
+		createdAt:  now,
+		lastSeen:   now,
+	}
+	return sid
+}
+
+func (rh *RemoteHost) handleRemoteInfo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeGatewayJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"ok":    false,
+			"error": "method not allowed",
+		})
+		return
+	}
+	rh.mu.RLock()
+	port := rh.boundPort
+	rh.mu.RUnlock()
+
+	payload := map[string]any{
+		"ok":               true,
+		"format":           "paragrav-direct-remote-v1",
+		"product":          "Paragrav Desktop",
+		"name":             rh.resolveDeviceName(),
+		"version":          config.AppVersionName,
+		"coreVersion":      config.CoreVersion,
+		"platform":         runtime.GOOS,
+		"mode":             "direct",
+		"port":             port,
+		"connectedClients": rh.connectedClientCount(),
+		"authMode":         rh.resolveAuthMode(),
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeGatewayJSON(w, http.StatusOK, payload)
+}
+
 func (rh *RemoteHost) trackConn(sessionID string, c net.Conn) {
 	rh.sessionsMu.Lock()
 	rh.activeConns[c] = struct{}{}
@@ -566,6 +700,7 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Authenticate via session cookie OR direct header token (X-Paragrav-Remote-Token / Bearer).
 	sessionID, authed := rh.validateSessionCookie(r)
+	authedByHeader := false
 	if !authed {
 		hdrTok := strings.TrimSpace(r.Header.Get(remoteTokenHeaderName))
 		if hdrTok == "" {
@@ -575,6 +710,7 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if config.ConstantTimeEqual(expectedToken, hdrTok) {
 			authed = true
+			authedByHeader = true
 		}
 	}
 	if !authed {
@@ -584,6 +720,19 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"error": "unauthorized: pairing required",
 		})
 		return
+	}
+
+	// 2b. Authenticated lightweight metadata/reachability endpoint for Paragrav Direct Remote clients.
+	if r.URL.Path == remoteInfoPath {
+		rh.handleRemoteInfo(w, r)
+		return
+	}
+
+	// Track active direct-header clients (e.g. Paragrav Android Direct Remote) on real workspace requests.
+	if authedByHeader && sessionID == "" {
+		if isWSUpgradeRequest(r) || r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/__paragrav_standalone" || r.URL.Path == "/__paragrav_events" {
+			sessionID = rh.touchDirectHeaderSession(r)
+		}
 	}
 
 	target, err := parseLoopbackWorkbenchURL(wbRawURL)
@@ -621,6 +770,7 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 
 	wantsHTML := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") ||
 		r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/__paragrav_standalone"
+	forceMobileClient := strings.EqualFold(strings.TrimSpace(r.Header.Get(remoteClientHeaderName)), "android-direct")
 
 	proxy := &httputil.ReverseProxy{
 		Transport:     rh.transport,
@@ -664,7 +814,7 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 					return readErr
 				}
 				if len(raw) <= maxRemoteHTMLRewriteSz {
-					rewritten := rewriteBootHTMLForLAN(string(raw), target.Host, targetPort, incomingHost, incomingPort)
+					rewritten := rewriteBootHTMLForLANWithMode(string(raw), target.Host, targetPort, incomingHost, incomingPort, forceMobileClient)
 					raw = []byte(rewritten)
 				}
 				resp.Body = io.NopCloser(bytes.NewReader(raw))
@@ -1157,15 +1307,27 @@ func rewriteLoopbackOriginString(s, targetHost, incomingHost string) string {
 }
 
 func rewriteBootHTMLForLAN(html, targetHost string, targetPort int, incomingHost string, incomingPort int) string {
+	return rewriteBootHTMLForLANWithMode(html, targetHost, targetPort, incomingHost, incomingPort, false)
+}
+
+func rewriteBootHTMLForLANWithMode(html, targetHost string, targetPort int, incomingHost string, incomingPort int, forceMobileClient bool) string {
 	out := rewriteLoopbackOriginString(html, targetHost, incomingHost)
 	if targetPort > 0 && incomingPort > 0 && targetPort != incomingPort {
 		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":%d`, targetPort), fmt.Sprintf(`"enginePort":%d`, incomingPort))
 		out = strings.ReplaceAll(out, fmt.Sprintf(`"enginePort":"%d"`, targetPort), fmt.Sprintf(`"enginePort":"%d"`, incomingPort))
 	}
 	const desktopPlatformInit = `window.__AG_DESKTOP_PLATFORM__="windows";`
-	const lanRemotePlatformInit = `window.__AG_LAN_REMOTE_CLIENT__=true;if(!(navigator.maxTouchPoints>0&&/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||""))){window.__AG_DESKTOP_PLATFORM__="windows";}`
-	if strings.Contains(out, desktopPlatformInit) && !strings.Contains(out, `__AG_LAN_REMOTE_CLIENT__`) {
-		out = strings.Replace(out, desktopPlatformInit, lanRemotePlatformInit, 1)
+	const desktopPlatformInitNoSemi = `;window.__AG_DESKTOP_PLATFORM__="windows"`
+	lanRemotePlatformInit := `window.__AG_LAN_REMOTE_CLIENT__=true;if(!(navigator.maxTouchPoints>0&&/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||""))){window.__AG_DESKTOP_PLATFORM__="windows";}`
+	if forceMobileClient {
+		lanRemotePlatformInit = `window.__AG_LAN_REMOTE_CLIENT__=true;window.__AG_DIRECT_REMOTE__=true;`
+	}
+	if !strings.Contains(out, `__AG_LAN_REMOTE_CLIENT__`) {
+		if strings.Contains(out, desktopPlatformInit) {
+			out = strings.Replace(out, desktopPlatformInit, lanRemotePlatformInit, 1)
+		} else if strings.Contains(out, desktopPlatformInitNoSemi) {
+			out = strings.Replace(out, desktopPlatformInitNoSemi, `;`+strings.TrimSuffix(lanRemotePlatformInit, `;`), 1)
+		}
 	}
 	return out
 }

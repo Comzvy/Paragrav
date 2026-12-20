@@ -51,6 +51,8 @@ class RemoteProtocolTest {
             testLoopbackWebSocketHandshakeAndEcho()
             testRemoteRelayServerBootAuthAndHostOrigin()
             testRemoteRelayServerFullWebIndexAssetsAndStreamUpstreamError()
+            testDirectRemoteUrlParsingAndRedaction()
+            testDirectRemoteClientAndRelayServerE2E()
             if (!pureJvmOnly) {
                 testRelayFallbackOn401AndExpiryParsing()
                 testStreamTimeoutKeepAliveAndCommittedResponseGuard()
@@ -1167,6 +1169,374 @@ class RemoteProtocolTest {
                 assertEq("upstream error stream reports HTTP 501", 501, gotStatus.get())
                 assertEq("upstream error stream maps canonical UNIMPLEMENTED (12)", 12, gotCanonical.get())
             }
+        }
+
+        private fun testDirectRemoteUrlParsingAndRedaction() {
+            // 1. Deterministic secret-free direct-<12-hex> ID across LAN, HTTPS tunnel, IPv6, and wrappers
+            val tok1 = "abcdef0123456789abcdef0123456789"
+            val tok2 = "zzzzzz9999999999zzzzzz9999999999"
+            val t1 = RemoteDesktopManager.parseDirectRemoteUrl("http://192.168.1.42:45263/?remote_token=$tok1")
+            val t2 = RemoteDesktopManager.parseDirectRemoteUrl("http://192.168.1.42:45263/?remote_token=$tok2")
+            assertTrue("LAN direct URL parsed", t1 != null)
+            assertEq("LAN direct scheme", "http", t1!!.scheme)
+            assertEq("LAN direct host", "192.168.1.42", t1.host)
+            assertEq("LAN direct port", 45263, t1.port)
+            assertEq("LAN direct origin", "http://192.168.1.42:45263", t1.origin)
+            assertEq("LAN direct token", tok1, t1.token)
+            assertTrue("LAN direct ID format", RemoteDesktopManager.isDirectInstanceId(t1.id))
+            assertTrue("Direct ID never contains secret token", !t1.id.contains("abcdef012345"))
+            assertEq("Deterministic ID across token rotation", t1.id, t2!!.id)
+            assertEq(
+                "extractInstanceId recognizes direct LAN URL",
+                t1.id,
+                RemoteDesktopManager.extractInstanceId("http://192.168.1.42:45263/?remote_token=$tok1"),
+            )
+
+            // Wrapped paragrav:// and JSON QR payloads
+            val wrapped = RemoteDesktopManager.parseDirectRemoteUrl(
+                "paragrav://?url=http%3A%2F%2F192.168.1.42%3A45263%2F%3Fremote_token%3D$tok1",
+            )
+            assertEq("paragrav:// wrapper yields same direct ID", t1.id, wrapped?.id)
+            val fromJson = RemoteDesktopManager.parseDirectRemoteUrl(
+                "{\"url\":\"http://192.168.1.42:45263/?remote_token=$tok1\"}",
+            )
+            assertEq("JSON payload yields same direct ID", t1.id, fromJson?.id)
+
+            // HTTPS default-port normalization & IPv6 support
+            val httpsA = RemoteDesktopManager.parseDirectRemoteUrl("https://my-pc.ts.net/?remote_token=$tok1")
+            val httpsB = RemoteDesktopManager.parseDirectRemoteUrl("https://MY-PC.TS.NET:443/?remote_token=$tok1")
+            assertTrue("HTTPS tunnel parsed", httpsA != null)
+            assertEq("HTTPS canonical origin omits :443", "https://my-pc.ts.net", httpsA!!.origin)
+            assertEq("HTTPS canonical port", 443, httpsA.port)
+            assertEq("HTTPS default-port parity", httpsA.id, httpsB?.id)
+
+            val ipv6 = RemoteDesktopManager.parseDirectRemoteUrl("http://[fd7a:115c:a1e0::1]:45263/?remote_token=$tok1")
+            assertTrue("IPv6 direct URL parsed", ipv6 != null)
+            assertEq("IPv6 socketHost unbracketed", "fd7a:115c:a1e0::1", ipv6!!.socketHost())
+            assertEq("IPv6 hostHeader bracketed", "[fd7a:115c:a1e0::1]:45263", ipv6.hostHeader())
+
+            // Reject unsafe / malformed direct URLs
+            for (bad in listOf(
+                "",
+                "http://192.168.1.42:45263/",
+                "http://192.168.1.42:45263/?remote_token=short",
+                "http://user:pass@192.168.1.42:45263/?remote_token=$tok1",
+                "ftp://192.168.1.42:45263/?remote_token=$tok1",
+                "http://192.168.1.42:0/?remote_token=$tok1",
+                "http://192.168.1.42:99999/?remote_token=$tok1",
+                "http://192.168.1.42:45263/../etc/?remote_token=$tok1",
+                "https://antigravity.google/remote/r/51b06cc8-fc33-4275-8abc-1234567890ab",
+            )) {
+                assertEq("reject non-direct/unsafe input: $bad", null, RemoteDesktopManager.parseDirectRemoteUrl(bad))
+            }
+
+            // Bare UUIDs remain Cloud Relay IDs (not direct)
+            assertTrue(
+                "bare cloud UUID is not direct ID",
+                !RemoteDesktopManager.isDirectInstanceId("51b06cc8-fc33-4275-8abc-1234567890ab"),
+            )
+
+            // 2. Redaction of remote_token in both SensitiveDataRedactor and LogRedactor
+            val rawLog = "X-Paragrav-Remote-Token: $tok1 remote_token=$tok2"
+            val redLog = com.paragrav.log.LogRedactor.redactJava(rawLog) ?: ""
+            assertTrue("LogRedactor redacts X-Paragrav-Remote-Token", !redLog.contains(tok1))
+            assertTrue("LogRedactor redacts remote_token=", !redLog.contains(tok2))
+            val redLine = com.paragrav.util.SensitiveDataRedactor.redactLine(rawLog)
+            assertTrue("SensitiveDataRedactor redacts X-Paragrav-Remote-Token", !redLine.contains(tok1))
+            assertTrue("SensitiveDataRedactor redacts remote_token=", !redLine.contains(tok2))
+        }
+
+        @Throws(Exception::class)
+        private fun testDirectRemoteClientAndRelayServerE2E() {
+            val desktopSecret = "desktop-byok-direct-secret-0123456789abcdef"
+            val sawAndroidClientHdr = AtomicBoolean(false)
+            val sawBridgeCookieLeak = AtomicBoolean(false)
+            val desktopSs = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val desktopPort = desktopSs.localPort
+            val desktopRunning = AtomicBoolean(true)
+
+            val desktopServer = Thread {
+                while (desktopRunning.get() && !desktopSs.isClosed) {
+                    val sock = try {
+                        desktopSs.accept()
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    Thread {
+                        sock.use { s ->
+                            try {
+                                s.soTimeout = 5000
+                                val input = java.io.BufferedInputStream(s.getInputStream())
+                                val out = s.getOutputStream()
+                                val reqLines = ArrayList<String>()
+                                while (true) {
+                                    val line = readAsciiLineSimple(input) ?: break
+                                    if (line.isEmpty()) break
+                                    reqLines.add(line)
+                                }
+                                if (reqLines.isEmpty()) return@use
+                                val reqParts = reqLines[0].split(" ")
+                                val method = reqParts[0]
+                                val rawPath = if (reqParts.size >= 2) reqParts[1] else "/"
+                                val path = rawPath.substringBefore('?')
+                                val hdrs = HashMap<String, String>()
+                                for (i in 1 until reqLines.size) {
+                                    val c = reqLines[i].indexOf(':')
+                                    if (c > 0) {
+                                        hdrs[reqLines[i].substring(0, c).trim().lowercase(Locale.US)] =
+                                            reqLines[i].substring(c + 1).trim()
+                                    }
+                                }
+
+                                // Require X-Paragrav-Remote-Token on EVERY upstream request
+                                if (hdrs["x-paragrav-remote-token"] != desktopSecret) {
+                                    val b = "{\"ok\":false,\"error\":\"unauthorized\"}"
+                                    out.write(
+                                        ("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n" +
+                                            "Content-Length: ${b.length}\r\nConnection: close\r\n\r\n$b")
+                                            .toByteArray(StandardCharsets.UTF_8),
+                                    )
+                                    out.flush()
+                                    return@use
+                                }
+                                if (hdrs["x-paragrav-client"] == DirectRemoteClient.CLIENT_TYPE_ANDROID_DIRECT) {
+                                    sawAndroidClientHdr.set(true)
+                                }
+                                if ((hdrs["cookie"] ?: "").contains("agy_remote_session")) {
+                                    sawBridgeCookieLeak.set(true)
+                                }
+
+                                when {
+                                    path == "/__paragrav_remote_info" -> {
+                                        val b = "{\"ok\":true,\"format\":\"paragrav-direct-remote-v1\"," +
+                                            "\"name\":\"Workstation-BYOK\",\"version\":\"1.0.0\"," +
+                                            "\"mode\":\"direct\",\"authMode\":\"byok_only\"}"
+                                        out.write(
+                                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                                "Content-Length: ${b.length}\r\nConnection: close\r\n\r\n$b")
+                                                .toByteArray(StandardCharsets.UTF_8),
+                                        )
+                                        out.flush()
+                                    }
+                                    path == "/" -> {
+                                        val html = "<!doctype html><html><head>" +
+                                            "<script>window.__APP_CONFIG__={\"engineBaseUrl\":\"http://127.0.0.1:$desktopPort\"," +
+                                            "\"wsUrl\":\"ws://127.0.0.1:$desktopPort/connect-websocket\"};</script>" +
+                                            "</head><body>Paragrav Desktop BYOK Workbench</body></html>"
+                                        out.write(
+                                            ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                                "Content-Length: ${html.toByteArray(StandardCharsets.UTF_8).size}\r\n" +
+                                                "Connection: close\r\n\r\n$html")
+                                                .toByteArray(StandardCharsets.UTF_8),
+                                        )
+                                        out.flush()
+                                    }
+                                    path == "/__paragrav_bridge/getAiConfig" && method == "POST" -> {
+                                        val cl = hdrs["content-length"]?.toIntOrNull() ?: 0
+                                        val body = ByteArray(cl)
+                                        var off = 0
+                                        while (off < cl) {
+                                            val n = input.read(body, off, cl - off)
+                                            if (n <= 0) break
+                                            off += n
+                                        }
+                                        val echo = "{\"ok\":true,\"mode\":\"byok_only\",\"echo\":${String(body, StandardCharsets.UTF_8)}}"
+                                        val eb = echo.toByteArray(StandardCharsets.UTF_8)
+                                        out.write(
+                                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                                "Content-Length: ${eb.size}\r\nConnection: close\r\n\r\n")
+                                                .toByteArray(StandardCharsets.US_ASCII),
+                                        )
+                                        out.write(eb)
+                                        out.flush()
+                                    }
+                                    path == "/__paragrav_events" -> {
+                                        val sse = "data: {\"event\":\"ready\",\"mode\":\"byok_only\"}\n\n"
+                                        val sb = sse.toByteArray(StandardCharsets.UTF_8)
+                                        out.write(
+                                            ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                                                "Content-Length: ${sb.size}\r\nConnection: close\r\n\r\n")
+                                                .toByteArray(StandardCharsets.US_ASCII),
+                                        )
+                                        out.write(sb)
+                                        out.flush()
+                                    }
+                                    path == "/connect-websocket" && "websocket".equals(hdrs["upgrade"], ignoreCase = true) -> {
+                                        out.write(
+                                            ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" +
+                                                "Connection: Upgrade\r\nSec-WebSocket-Accept: mock-direct-accept\r\n\r\n")
+                                                .toByteArray(StandardCharsets.US_ASCII),
+                                        )
+                                        out.flush()
+                                        val line = readAsciiLineSimple(input) ?: ""
+                                        out.write(("echo:$line\n").toByteArray(StandardCharsets.UTF_8))
+                                        out.flush()
+                                    }
+                                    else -> {
+                                        out.write(
+                                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                                .toByteArray(StandardCharsets.US_ASCII),
+                                        )
+                                        out.flush()
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }.start()
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val directUrl = "http://127.0.0.1:$desktopPort/?remote_token=$desktopSecret"
+            val target = RemoteDesktopManager.parseDirectRemoteUrl(directUrl)!!
+            val badTarget = target.copy(token = "wrong-secret-0123456789abcdef")
+
+            // Zero Google OAuth / Zero Cloud Relay (relayClient = null)
+            val relayServer = RemoteRelayServer(null, null, 0)
+            try {
+                // 1. Live probe without Google OAuth
+                val okProbe = DirectRemoteClient.probe(target)
+                assertTrue("Direct probe succeeds without Google account", okProbe.online)
+                assertEq("Direct probe resolves Desktop name", "Workstation-BYOK", okProbe.name)
+                assertEq("Direct probe reports byok_only authMode", "byok_only", okProbe.authMode)
+                assertTrue("Direct probe not expired", !okProbe.tokenExpired)
+
+                val badProbe = DirectRemoteClient.probe(badTarget)
+                assertTrue("Wrong token probe is offline", !badProbe.online)
+                assertTrue("Wrong token probe flags tokenExpired", badProbe.tokenExpired)
+
+                val batch = DirectRemoteClient.probeAll(listOf(target))
+                assertEq("probeAll returns 1 item", 1, batch.size)
+                assertEq("probeAll item status online", "online", batch[0].optString("status"))
+                assertEq("probeAll item mode direct", "direct", batch[0].optString("mode"))
+
+                // 2. Activate Direct proxy mode in RemoteRelayServer
+                relayServer.setActiveDirectTarget(
+                    target,
+                    okProbe.name,
+                    "sess-direct-e2e",
+                    "direct-bridge-secret-xyz",
+                    null,
+                )
+                val relayPort = relayServer.start()
+                val bootToken = relayServer.getBootToken()
+                val cookieVal = relayServer.getSessionCookieToken()
+
+                // Unauthenticated request blocked with 403
+                val unauth = sendRawHttp(
+                    relayPort,
+                    "GET / HTTP/1.1\r\nHost: 127.0.0.1:$relayPort\r\nConnection: close\r\n\r\n",
+                )
+                assertTrue("Direct relay rejects unauth GET / with 403", unauth.contains("HTTP/1.1 403 Forbidden"))
+                assertTrue("Direct relay never leaks desktop token on 403", !unauth.contains(desktopSecret))
+
+                // Boot GET /?boot=... proxies Desktop HTML, rewrites origin -> loopback relay, injects Direct globals
+                val htmlResp = sendRawHttp(
+                    relayPort,
+                    "GET /?boot=$bootToken HTTP/1.1\r\nHost: 127.0.0.1:$relayPort\r\nConnection: close\r\n\r\n",
+                )
+                assertTrue("Direct boot GET / returns 200 OK", htmlResp.startsWith("HTTP/1.1 200 OK"))
+                assertTrue(
+                    "Direct boot sets HttpOnly SameSite=Strict cookie",
+                    htmlResp.contains("Set-Cookie: agy_remote_session=$cookieVal; HttpOnly; SameSite=Strict; Path=/"),
+                )
+                assertTrue("Direct HTML contains Desktop body", htmlResp.contains("Paragrav Desktop BYOK Workbench"))
+                assertTrue(
+                    "Direct HTML rewrites Desktop HTTP origin to loopback relay",
+                    htmlResp.contains("http://127.0.0.1:$relayPort"),
+                )
+                assertTrue(
+                    "Direct HTML rewrites Desktop WS origin to loopback relay",
+                    htmlResp.contains("ws://127.0.0.1:$relayPort/connect-websocket"),
+                )
+                assertTrue("Direct HTML injects __AG_DIRECT_REMOTE__=true", htmlResp.contains("window.__AG_DIRECT_REMOTE__=true;"))
+                assertTrue("Direct HTML injects __AG_REMOTE_BRIDGE_TOKEN__", htmlResp.contains("direct-bridge-secret-xyz"))
+                assertTrue("Direct HTML never leaks desktop remote_token", !htmlResp.contains(desktopSecret))
+                assertTrue("Direct HTML does not force Cloud Relay isRemoteControl", !htmlResp.contains("\"isRemoteControl\":true"))
+
+                // 3. Proxied Desktop bridge POST with session cookie
+                val postBody = "{\"action\":\"read\"}"
+                val postResp = sendRawHttp(
+                    relayPort,
+                    "POST /__paragrav_bridge/getAiConfig HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$relayPort\r\n" +
+                        "Origin: http://127.0.0.1:$relayPort\r\n" +
+                        "Cookie: agy_remote_session=$cookieVal\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: ${postBody.length}\r\n" +
+                        "Connection: close\r\n\r\n$postBody",
+                )
+                assertTrue("Direct bridge POST returns 200 OK", postResp.startsWith("HTTP/1.1 200 OK"))
+                assertTrue("Direct bridge POST echoes body", postResp.contains("\"action\":\"read\""))
+                assertTrue("Upstream saw X-Paragrav-Client: android-direct", sawAndroidClientHdr.get())
+                assertTrue("Upstream never saw Android agy_remote_session cookie", !sawBridgeCookieLeak.get())
+
+                // 4. Proxied SSE stream
+                val sseResp = sendRawHttp(
+                    relayPort,
+                    "GET /__paragrav_events HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$relayPort\r\n" +
+                        "Cookie: agy_remote_session=$cookieVal\r\n" +
+                        "Connection: close\r\n\r\n",
+                )
+                assertTrue("Direct SSE returns 200 OK", sseResp.startsWith("HTTP/1.1 200 OK"))
+                assertTrue("Direct SSE streams event payload", sseResp.contains("\"event\":\"ready\""))
+
+                // 5. Proxied WebSocket tunnel
+                Socket("127.0.0.1", relayPort).use { ws ->
+                    ws.soTimeout = 3000
+                    val cout = ws.getOutputStream()
+                    val cin = ws.getInputStream()
+                    val wsReq = "GET /connect-websocket HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$relayPort\r\n" +
+                        "Origin: http://127.0.0.1:$relayPort\r\n" +
+                        "Cookie: agy_remote_session=$cookieVal\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    cout.write(wsReq.toByteArray(StandardCharsets.US_ASCII))
+                    cout.flush()
+                    val respHdr = ByteArrayOutputStream()
+                    var p3 = 0
+                    var p2 = 0
+                    var p1 = 0
+                    var cur: Int
+                    while (cin.read().also { cur = it } != -1) {
+                        respHdr.write(cur)
+                        if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && cur == '\n'.code) break
+                        p3 = p2; p2 = p1; p1 = cur
+                    }
+                    assertTrue(
+                        "Direct WS tunnel returns 101 Switching Protocols",
+                        String(respHdr.toByteArray(), StandardCharsets.US_ASCII).contains("101 Switching Protocols"),
+                    )
+                    cout.write("hello-direct-ws\n".toByteArray(StandardCharsets.UTF_8))
+                    cout.flush()
+                    val echoed = readAsciiLineSimple(cin)
+                    assertEq("Direct WS tunnel bidirectional echo", "echo:hello-direct-ws", echoed)
+                }
+            } finally {
+                relayServer.stop()
+                desktopRunning.set(false)
+                try { desktopSs.close() } catch (_: Throwable) {}
+                desktopServer.join(2000)
+            }
+        }
+
+        @Throws(IOException::class)
+        private fun readAsciiLineSimple(input: java.io.InputStream): String? {
+            val bos = ByteArrayOutputStream(128)
+            var b: Int
+            while (input.read().also { b = it } != -1) {
+                if (b == '\n'.code) break
+                if (b != '\r'.code) bos.write(b)
+            }
+            if (b == -1 && bos.size() == 0) return null
+            return String(bos.toByteArray(), StandardCharsets.US_ASCII)
         }
     }
 }

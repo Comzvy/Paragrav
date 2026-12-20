@@ -149,7 +149,7 @@ All services bind strictly to `127.0.0.1` by default (except opt-in LAN endpoint
 <a id="build--test"></a>
 ## Build from Source
 
-**Windows 11 Desktop** requires Go 1.26+ and Edge WebView2 Runtime; **Android** requires JDK 17, Gradle 8.10+, Rust (`aarch64-linux-android` + NDK `r26d`), Go 1.22+, and Node.js 18+ — see [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml) and [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md).
+**Windows 11 Desktop** requires Go 1.26+ and Edge WebView2 Runtime; **Android** requires JDK 17, Gradle 8.14+, Rust (`aarch64-linux-android` + NDK `r26d`), Go 1.22+, and Node.js 18+ — see [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml) and [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md).
 
 ```bash
 # Windows 11 Desktop — verify, test & build GUI executable

@@ -10,7 +10,7 @@ Before making changes, preserve these core invariants (see [`docs/ARCHITECTURE.m
 2. **Windows 11 Desktop Isolation & Process Lifecycle (`desktop/`):** Keep all Desktop state isolated inside `%LOCALAPPDATA%\Paragrav` (or `--data-dir`) with owner-only Windows ACLs (never read/write the host Windows user profile), assign child processes (`language_server.exe`, `llama-server.exe`) to Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and preserve WebView2 navigation/popup guards and Per-Monitor V2 DPI scaling.
 3. **JNI & JS Bridge Safety:**
    - `com.paragrav.nativebridge.AgyNative` MUST remain a top-level Kotlin `object` with `@JvmStatic external fun` declarations (never inside a `companion object`).
-   - All mutating methods on Android `window.Android` (86) / `window.AgyRemoteBridge` (12) and Windows Desktop's HTTP bridge dispatcher (103) MUST validate the per-session 64-hex token in constant time and NEVER overload JS method names.
+   - All mutating methods on Android `window.Android` / `window.AgyRemoteBridge` and Windows Desktop's HTTP bridge dispatcher MUST validate the per-session 64-hex token in constant time and NEVER overload JS method names.
 4. **ARMv8.0-A Baseline (`-lse`) & Zero-Dependency Native Tooling:**
    - `rust/`: 9 workspace crates with **0 external crates.io dependencies**, compiled with `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, and `-C target-feature=-lse` (`0x4000` PT_LOAD for Bionic / `0x10000` for glibc `liblse-compat`, `BIND_NOW`, 0 `RUNPATH`, 0 LSE atomics).
    - `go/`: `module agy`, `go 1.22`, **0 external dependencies**; Android binaries compiled with `GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 -trimpath -ldflags="-s -w"`.
@@ -31,7 +31,7 @@ cargo test --manifest-path rust/Cargo.toml --workspace
 # Platform CLI & shared BYOK package tests
 (cd go && go vet ./... && go test -count=1 ./...)
 
-# Android host unit tests (all 42 dual-path suites)
+# Android host unit tests (46 JVM test suites)
 gradle :app:testStandardDebugUnitTest
 
 # Unified verification suite (cert expiry, native engine, platform tools, Android host, WebView, BYOK proxy)

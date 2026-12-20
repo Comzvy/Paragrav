@@ -177,14 +177,15 @@ if [ -z "$NOTES" ]; then
   NOTES="See [RELEASE_NOTES.md](${REPO_URL}/blob/main/RELEASE_NOTES.md)."
 fi
 
-HEADER="**Paragrav for Android v${V}**"
+HEADER="**Paragrav v${V}**"
 if [ -n "$CORE_VER" ]; then
   HEADER="${HEADER} · Upstream \`language_server\` v${CORE_VER}"
 fi
-HEADER="${HEADER} · Android 7.0+ ARM64 · \`${APK}\`"
+HEADER="${HEADER} · Android 7.0+ ARM64 (\`${APK}\`"
 if [ -n "$SIZE_LABEL" ]; then
-  HEADER="${HEADER} (${SIZE_LABEL})"
+  HEADER="${HEADER}, ${SIZE_LABEL}"
 fi
+HEADER="${HEADER}) & Windows 11 x64 (\`${DESKTOP_ZIP}\`)"
 
 cat <<EOF
 ${HEADER}
@@ -240,7 +241,7 @@ gh attestation verify ${APK} --repo Comzvy/Paragrav
 apksigner verify --print-certs ${APK}
 \`\`\`
 
-**Requirements & License:** Android 7.0+ (API 24) ARM64 (\`aarch64\` / ARMv8.0-A+ via \`liblse_compat.so\`); **All Files Access** required. Port code licensed under [Apache-2.0](${REPO_URL}/blob/main/LICENSE) — see [NOTICE](${REPO_URL}/blob/main/NOTICE) (upstream Google \`language_server\` and web assets are proprietary; unofficial community port).
+**Requirements & License:** Android 7.0+ (API 24) ARM64 (\`aarch64\` / ARMv8.0-A+ via \`liblse_compat.so\`, **All Files Access** required) or Windows 11 x64 (Edge WebView2 Runtime). Paragrav code licensed under [Apache-2.0](${REPO_URL}/blob/main/LICENSE) — see [NOTICE](${REPO_URL}/blob/main/NOTICE) (upstream Google \`language_server\` and web assets are proprietary; unofficial community project).
 
 </details>
 

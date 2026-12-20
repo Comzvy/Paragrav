@@ -160,5 +160,6 @@ src/patches/ambient_theme/public-api.js
 bundle iife patches/app_updates.js
 src/patches/app_updates/config.js
 src/patches/app_updates/styles.js
+src/patches/app_updates/modal.js
 src/patches/app_updates/inject.js
 src/patches/app_updates/public-api.js

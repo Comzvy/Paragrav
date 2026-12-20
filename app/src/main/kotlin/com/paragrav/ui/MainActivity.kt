@@ -58,6 +58,7 @@ import com.paragrav.ui.webview.AppLoader
 import com.paragrav.ui.webview.DesktopModePrefs
 import com.paragrav.ui.webview.WebViewHost
 import com.paragrav.ui.webview.WebViewLifecycle
+import com.paragrav.update.AppUpdateManager
 import com.paragrav.util.DocumentsContractHelper
 import com.paragrav.util.SensitiveDataRedactor
 import com.paragrav.util.ViewParams
@@ -558,6 +559,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
             }, 500L)
         }
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                AppUpdateManager.onAppStartup(applicationContext)
+            }
+        }, 1500L)
     }
 
     fun getWebView(): WebView? = webViewHost?.getWebView()
@@ -1231,6 +1237,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         CoreServerService.ensureNotificationVisible()
         applyKeepScreenOnWindowFlag()
         GoogleAccountManager.syncActiveTokenFromDiskAsync(this)
+        AppUpdateManager.onHostResumed(applicationContext)
         syncRemoteDesktopShowingOnUiThread()
         webViewHost?.let { host ->
             if (!remoteDesktopShowing) {

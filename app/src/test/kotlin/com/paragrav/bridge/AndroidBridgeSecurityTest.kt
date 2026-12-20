@@ -148,6 +148,20 @@ class AndroidBridgeSecurityTest {
             Int::class.javaPrimitiveType!!,
         )
 
+        // In-App GitHub Releases Updater bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("getAppUpdateState", String::class.java, String::class.java)
+        assertMethodContract("checkForAppUpdates", String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!)
+        assertMethodContract("downloadAppUpdate", String::class.java, String::class.java)
+        assertMethodContract("cancelAppUpdateDownload", String::class.java, String::class.java)
+        assertMethodContract("installAppUpdate", String::class.java, String::class.java)
+        assertMethodContract("setAppUpdatePrefs", String::class.java, String::class.java, String::class.java)
+        assertMethodAbsent("getAppUpdateState")
+        assertMethodAbsent("checkForAppUpdates", Boolean::class.javaPrimitiveType!!)
+        assertMethodAbsent("downloadAppUpdate")
+        assertMethodAbsent("cancelAppUpdateDownload")
+        assertMethodAbsent("installAppUpdate")
+        assertMethodAbsent("setAppUpdatePrefs", String::class.java)
+
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
         for (m in AndroidBridge::class.java.methods) {
@@ -156,8 +170,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 86 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI)",
-            seenJsMethodNames.size == 86,
+            "exact 92 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI + 6 In-App Updater)",
+            seenJsMethodNames.size == 92,
         )
     }
 
@@ -351,6 +365,30 @@ class AndroidBridgeSecurityTest {
             assertTrue(
                 "importLocalModelPath rejected for bad token",
                 bridge.importLocalModelPath(bad, "/storage/emulated/0/Download/m.litertlm").contains("Unauthorized"),
+            )
+            assertTrue(
+                "getAppUpdateState rejected for bad token",
+                bridge.getAppUpdateState(bad).contains("Unauthorized"),
+            )
+            assertTrue(
+                "checkForAppUpdates rejected for bad token",
+                bridge.checkForAppUpdates(bad, true).contains("Unauthorized"),
+            )
+            assertTrue(
+                "downloadAppUpdate rejected for bad token",
+                bridge.downloadAppUpdate(bad).contains("Unauthorized"),
+            )
+            assertTrue(
+                "cancelAppUpdateDownload rejected for bad token",
+                bridge.cancelAppUpdateDownload(bad).contains("Unauthorized"),
+            )
+            assertTrue(
+                "installAppUpdate rejected for bad token",
+                bridge.installAppUpdate(bad).contains("Unauthorized"),
+            )
+            assertTrue(
+                "setAppUpdatePrefs rejected for bad token",
+                bridge.setAppUpdatePrefs(bad, "{\"autoCheck\":false}").contains("Unauthorized"),
             )
             passed += 10
         }

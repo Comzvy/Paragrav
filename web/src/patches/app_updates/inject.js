@@ -1,13 +1,14 @@
 /**
  * patches/app_updates/inject.js - Injects Settings -> General -> Updates card
- * for both Android (Obtainium one-click import + obtainium.json copy) and
- * Windows 11 Desktop (built-in Obtainium-style GitHub Releases auto-updater
- * backed by /__paragrav_updates/*).
+ * for both Android (built-in GitHub Releases in-app updater + Obtainium links)
+ * and Windows 11 Desktop (built-in Obtainium-style GitHub Releases auto-updater
+ * backed by /__paragrav_updates/*), plus once-per-launch native state hydration.
  */
 'use strict';
 
 var desktopUpdaterState = null;
 var desktopUpdaterBusy = false;
+var androidUpdaterInitialized = false;
 
 function updaterApiHeaders() {
   var h = { 'Content-Type': 'application/json' };
@@ -43,6 +44,37 @@ function callDesktopUpdaterApi(path, method, bodyObj) {
     });
 }
 
+function callAndroidUpdaterBridge(action, arg) {
+  var bridge = getAndroidUpdaterBridge();
+  var tok = getAppUpdatesBridgeToken();
+  if (!bridge || !tok) {
+    return null;
+  }
+  try {
+    var raw = '';
+    if (action === 'status' && typeof bridge.getAppUpdateState === 'function') {
+      raw = bridge.getAppUpdateState(tok);
+    } else if (action === 'check' && typeof bridge.checkForAppUpdates === 'function') {
+      raw = bridge.checkForAppUpdates(tok, Boolean(arg));
+    } else if (action === 'download' && typeof bridge.downloadAppUpdate === 'function') {
+      raw = bridge.downloadAppUpdate(tok);
+    } else if (action === 'cancel' && typeof bridge.cancelAppUpdateDownload === 'function') {
+      raw = bridge.cancelAppUpdateDownload(tok);
+    } else if (action === 'install' && typeof bridge.installAppUpdate === 'function') {
+      raw = bridge.installAppUpdate(tok);
+    } else if (action === 'prefs' && typeof bridge.setAppUpdatePrefs === 'function') {
+      raw = bridge.setAppUpdatePrefs(tok, JSON.stringify(arg || {}));
+    }
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function formatCheckTime(iso) {
   if (!iso || typeof iso !== 'string') return '';
   try {
@@ -64,7 +96,253 @@ function flashButtonLabel(btn, tempText, restoreText) {
   }, 1800);
 }
 
-function renderAndroidUpdatesCard(card) {
+function makeUpdaterToggleRow(label, sub, checked, testId, onChange) {
+  var row = document.createElement('label');
+  row.className = 'agy-upd-toggle-row';
+  var txt = document.createElement('div');
+  txt.className = 'agy-upd-toggle-text';
+  var l = document.createElement('div');
+  l.className = 'agy-upd-toggle-label';
+  l.textContent = label;
+  var s = document.createElement('div');
+  s.className = 'agy-upd-toggle-sub';
+  s.textContent = sub;
+  txt.appendChild(l);
+  txt.appendChild(s);
+  var cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'agy-upd-checkbox';
+  cb.checked = Boolean(checked);
+  cb.setAttribute('data-testid', testId);
+  cb.addEventListener('change', function () {
+    onChange(Boolean(cb.checked));
+  });
+  row.appendChild(txt);
+  row.appendChild(cb);
+  return row;
+}
+
+function renderAndroidUpdatesCard(card, stateOverride) {
+  card.innerHTML = '';
+  var st = stateOverride || getEffectiveUpdateState();
+  var hasNativeUpdater = isAndroidNativeUpdaterAvailable();
+
+  if (!hasNativeUpdater) {
+    renderAndroidObtainiumFallbackCard(card);
+    return;
+  }
+
+  var curVer = (st && st.currentVersion) ? st.currentVersion : getCurrentAppVersion();
+  var latest = (st && st.latestRelease) ? st.latestRelease : null;
+  var hasUpdate = Boolean(st && st.updateAvailable && latest);
+  var phase = (st && st.state) ? String(st.state) : 'idle';
+
+  var head = document.createElement('div');
+  head.className = 'agy-upd-head';
+
+  var titleWrap = document.createElement('div');
+  titleWrap.className = 'agy-upd-title-wrap';
+
+  var title = document.createElement('div');
+  title.className = 'agy-upd-title';
+  title.textContent = 'In-App Updates (GitHub Releases)';
+
+  var desc = document.createElement('div');
+  desc.className = 'agy-upd-desc';
+  desc.textContent = 'Check, download, verify SHA-256, and install signed Android ARM64 updates directly from Comzvy/Paragrav.';
+
+  titleWrap.appendChild(title);
+  titleWrap.appendChild(desc);
+
+  var pill = document.createElement('span');
+  pill.className = 'agy-upd-pill' + (hasUpdate ? ' agy-upd-pill-new' : '');
+  pill.textContent = hasUpdate
+    ? ('v' + curVer + ' -> v' + latest.version)
+    : ('v' + curVer + ' · Android ARM64');
+
+  head.appendChild(titleWrap);
+  head.appendChild(pill);
+
+  var statusBox = document.createElement('div');
+  statusBox.className = 'agy-upd-status';
+  statusBox.setAttribute('data-testid', 'android-updater-status');
+  if (st && st.lastError) {
+    statusBox.className += ' agy-upd-status-err';
+    statusBox.textContent = st.lastError;
+  } else if (st && st.needsInstallPermission) {
+    statusBox.className += ' agy-upd-status-warn';
+    statusBox.textContent = st.message || 'Enable "Install unknown apps" for Paragrav, then tap Install Update again.';
+  } else if (st && st.message) {
+    if (phase === 'up-to-date' || phase === 'ready' || st.checksumVerified) {
+      statusBox.className += ' agy-upd-status-ok';
+    }
+    var checkedLabel = formatCheckTime(st.lastCheckAt);
+    statusBox.textContent = (checkedLabel && phase !== 'downloading' && phase !== 'verifying')
+      ? (st.message + ' · Checked ' + checkedLabel)
+      : st.message;
+  } else {
+    var lastChk = st ? formatCheckTime(st.lastCheckAt) : '';
+    statusBox.textContent = lastChk
+      ? ('Ready · Last checked ' + lastChk)
+      : 'Tap Check for Updates to query official Paragrav GitHub Releases.';
+  }
+
+  var actions = document.createElement('div');
+  actions.className = 'agy-upd-actions';
+
+  var checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'agy-upd-btn' + (!hasUpdate ? ' agy-upd-btn-primary' : '');
+  checkBtn.setAttribute('data-testid', 'android-check-updates-btn');
+  checkBtn.disabled = Boolean(st && (st.checking || phase === 'downloading' || phase === 'verifying'));
+  checkBtn.textContent = (st && st.checking) ? 'Checking...' : 'Check for Updates';
+  checkBtn.addEventListener('click', function () {
+    var next = callAndroidUpdaterBridge('check', true);
+    if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+  });
+  actions.appendChild(checkBtn);
+
+  if (hasUpdate && phase !== 'ready') {
+    if (phase === 'downloading') {
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'agy-upd-btn agy-upd-btn-danger';
+      cancelBtn.setAttribute('data-testid', 'android-cancel-update-btn');
+      cancelBtn.textContent = 'Cancel (' + Math.max(0, Math.min(100, Number(st.progressPercent || 0))) + '%)';
+      cancelBtn.addEventListener('click', function () {
+        var next = callAndroidUpdaterBridge('cancel');
+        if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+      });
+      actions.appendChild(cancelBtn);
+    } else if (latest.assetUrl) {
+      var dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'agy-upd-btn agy-upd-btn-primary';
+      dlBtn.setAttribute('data-testid', 'android-download-update-btn');
+      dlBtn.disabled = phase === 'verifying';
+      dlBtn.textContent = phase === 'verifying' ? 'Verifying...' : ('Download v' + latest.version);
+      dlBtn.addEventListener('click', function () {
+        var next = callAndroidUpdaterBridge('download');
+        if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+      });
+      actions.appendChild(dlBtn);
+    }
+  }
+
+  if (phase === 'ready' && st && st.downloadedPath) {
+    var installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className = 'agy-upd-btn agy-upd-btn-primary';
+    installBtn.setAttribute('data-testid', 'android-install-update-btn');
+    installBtn.textContent = 'Install Update';
+    installBtn.addEventListener('click', function () {
+      var next = callAndroidUpdaterBridge('install');
+      if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+    });
+    actions.appendChild(installBtn);
+  }
+
+  if (hasUpdate) {
+    var notesBtn = document.createElement('button');
+    notesBtn.type = 'button';
+    notesBtn.className = 'agy-upd-btn';
+    notesBtn.setAttribute('data-testid', 'android-view-update-btn');
+    notesBtn.textContent = "What's New";
+    notesBtn.addEventListener('click', function () {
+      openAppUpdateModal(getEffectiveUpdateState());
+    });
+    actions.appendChild(notesBtn);
+  }
+
+  var relBtn = document.createElement('button');
+  relBtn.type = 'button';
+  relBtn.className = 'agy-upd-btn';
+  relBtn.setAttribute('data-testid', 'obtainium-releases-btn');
+  relBtn.textContent = 'GitHub Releases';
+  relBtn.addEventListener('click', function () {
+    openExternalSafely((latest && latest.releaseUrl) || APP_UPDATES_RELEASES_URL);
+  });
+  actions.appendChild(relBtn);
+
+  var toggles = document.createElement('div');
+  toggles.className = 'agy-upd-toggles';
+  toggles.appendChild(makeUpdaterToggleRow(
+    'Automatic update checks',
+    'Check GitHub Releases once when Paragrav opens',
+    st ? st.autoCheck !== false : true,
+    'android-updater-autocheck-toggle',
+    function (val) {
+      var next = callAndroidUpdaterBridge('prefs', { autoCheck: val });
+      if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+    }
+  ));
+  toggles.appendChild(makeUpdaterToggleRow(
+    'Include pre-releases',
+    'Also offer beta / release-candidate builds when available',
+    st ? Boolean(st.includePrereleases) : false,
+    'android-updater-prerelease-toggle',
+    function (val) {
+      var next = callAndroidUpdaterBridge('prefs', { includePrereleases: val });
+      if (next) applyLiveUpdateState(next, { allowAutoPopup: false });
+    }
+  ));
+
+  var foot = document.createElement('div');
+  foot.className = 'agy-upd-foot';
+  var footText = document.createElement('span');
+  footText.textContent = 'Prefer background updates via Obtainium?';
+  var footLinks = document.createElement('span');
+  footLinks.style.display = 'inline-flex';
+  footLinks.style.gap = '10px';
+
+  var addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'agy-upd-link-btn';
+  addBtn.setAttribute('data-testid', 'obtainium-add-btn');
+  addBtn.textContent = 'Add to Obtainium';
+  addBtn.addEventListener('click', function () {
+    openExternalSafely(getObtainiumRedirectUrl());
+  });
+
+  var copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'agy-upd-link-btn';
+  copyBtn.setAttribute('data-testid', 'obtainium-copy-config-btn');
+  copyBtn.textContent = 'Copy obtainium.json';
+  copyBtn.addEventListener('click', function () {
+    copyTextSafely(getObtainiumExportJson()).then(function (ok) {
+      flashButtonLabel(copyBtn, ok ? 'Copied!' : 'Copy failed', 'Copy obtainium.json');
+    });
+  });
+
+  footLinks.appendChild(addBtn);
+  footLinks.appendChild(copyBtn);
+  foot.appendChild(footText);
+  foot.appendChild(footLinks);
+
+  card.appendChild(head);
+  card.appendChild(statusBox);
+
+  if (phase === 'downloading' || phase === 'verifying') {
+    var progWrap = document.createElement('div');
+    progWrap.className = 'agy-upd-progress-wrap';
+    var track = document.createElement('div');
+    track.className = 'agy-upd-progress-track';
+    var fill = document.createElement('div');
+    fill.className = 'agy-upd-progress-fill' + (phase === 'verifying' ? ' agy-upd-progress-indeterminate' : '');
+    var pct = Math.max(0, Math.min(100, Number(st.progressPercent || 0)));
+    fill.style.width = (phase === 'verifying' ? 45 : pct) + '%';
+    track.appendChild(fill);
+    progWrap.appendChild(track);
+    card.appendChild(progWrap);
+  }
+
+  card.appendChild(actions);
+  card.appendChild(toggles);
+  card.appendChild(foot);
+}
+
+function renderAndroidObtainiumFallbackCard(card) {
   card.innerHTML = '';
 
   var head = document.createElement('div');
@@ -254,34 +532,7 @@ function renderDesktopUpdatesCard(card, st) {
 
   var toggles = document.createElement('div');
   toggles.className = 'agy-upd-toggles';
-
-  function makeToggle(label, sub, checked, testId, onChange) {
-    var row = document.createElement('label');
-    row.className = 'agy-upd-toggle-row';
-    var txt = document.createElement('div');
-    txt.className = 'agy-upd-toggle-text';
-    var l = document.createElement('div');
-    l.className = 'agy-upd-toggle-label';
-    l.textContent = label;
-    var s = document.createElement('div');
-    s.className = 'agy-upd-toggle-sub';
-    s.textContent = sub;
-    txt.appendChild(l);
-    txt.appendChild(s);
-    var cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.className = 'agy-upd-checkbox';
-    cb.checked = Boolean(checked);
-    cb.setAttribute('data-testid', testId);
-    cb.addEventListener('change', function () {
-      onChange(Boolean(cb.checked));
-    });
-    row.appendChild(txt);
-    row.appendChild(cb);
-    return row;
-  }
-
-  toggles.appendChild(makeToggle(
+  toggles.appendChild(makeUpdaterToggleRow(
     'Automatic update checks',
     'Check GitHub Releases periodically in the background',
     st ? st.autoCheck !== false : true,
@@ -290,7 +541,7 @@ function renderDesktopUpdatesCard(card, st) {
       runDesktopUpdaterAction(card, 'prefs', 'POST', { autoCheck: val });
     }
   ));
-  toggles.appendChild(makeToggle(
+  toggles.appendChild(makeUpdaterToggleRow(
     'Include pre-releases',
     'Also offer beta / release-candidate builds when available',
     st ? Boolean(st.includePrereleases) : false,
@@ -377,6 +628,8 @@ function findGeneralSettingsAnchorSection() {
 
 function injectAppUpdatesSection() {
   if (typeof document === 'undefined' || !document.body) return false;
+  syncUpdateNavDots(getEffectiveUpdateState());
+
   var existing = document.getElementById(APP_UPDATES_SECTION_ID);
   if (existing && existing.isConnected) return true;
 
@@ -421,7 +674,11 @@ function injectAppUpdatesSection() {
       }
     });
   } else {
-    renderAndroidUpdatesCard(card);
+    var curSt = getEffectiveUpdateState() || callAndroidUpdaterBridge('status');
+    if (curSt) {
+      applyLiveUpdateState(curSt, { allowAutoPopup: false });
+    }
+    renderAndroidUpdatesCard(card, curSt);
   }
   return true;
 }
@@ -440,13 +697,27 @@ function refreshAppUpdatesCard() {
       return st;
     });
   }
-  renderAndroidUpdatesCard(card);
+  var st = callAndroidUpdaterBridge('status') || getEffectiveUpdateState();
+  if (st) applyLiveUpdateState(st, { allowAutoPopup: false });
+  renderAndroidUpdatesCard(card, st);
   return true;
+}
+
+function initAndroidInAppUpdater() {
+  if (androidUpdaterInitialized) return;
+  androidUpdaterInitialized = true;
+  if (!isAndroidNativeUpdaterAvailable()) return;
+  // Hydrate any update state already discovered by native startup check before this script loaded.
+  var initial = callAndroidUpdaterBridge('status');
+  if (initial) {
+    applyLiveUpdateState(initial, { allowAutoPopup: true });
+  }
 }
 
 function installAppUpdatesInjector() {
   function start() {
     if (!document.body) return;
+    initAndroidInAppUpdater();
     var scheduler = window.__agDomScheduler;
     if (scheduler && typeof scheduler.subscribe === 'function') {
       scheduler.subscribe('app_updates', injectAppUpdatesSection, {

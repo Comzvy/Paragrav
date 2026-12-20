@@ -40,6 +40,7 @@ import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.touch.TouchHapticsPrefs
+import com.paragrav.update.AppUpdateManager
 import com.paragrav.util.AppFileProvider
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.PathSafety
@@ -70,7 +71,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Native-only getters below are intentionally unannotated.
  *
  * Exposes all 80 stock `@JavascriptInterface` methods + `performTouchHaptic`
- * + 5 Local AI (LiteRT-LM NPU & local-storage) methods (86 total, 0 overloads).
+ * + 5 Local AI (LiteRT-LM NPU & local-storage) methods
+ * + 6 In-App Updater methods (92 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -106,6 +108,11 @@ class AndroidBridge {
     @Volatile
     private var ambientTheme: AmbientThemeConfig = AmbientThemeConfig.DEFAULT
 
+    private val appUpdateListener = AppUpdateManager.StateListener { stateJson ->
+        val safeState = escapeJsonForEvaluateJavascript(stateJson)
+        dispatchWebJs("window.__onAgAppUpdateState && window.__onAgAppUpdateState($safeState);")
+    }
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -123,6 +130,7 @@ class AndroidBridge {
         this.engine = eng
         this.config = EngineConfigJson(appCtx, runtime, eng, shizuku, tb)
         this.clipboardOps = null
+        AppUpdateManager.addStateListener(appCtx, appUpdateListener)
     }
 
     /** Internal constructor for pure-JVM token-gate unit tests without Android stubs. */
@@ -155,6 +163,14 @@ class AndroidBridge {
     fun setActivity(activity: MainActivity?) {
         activityRef = if (activity != null) WeakReference(activity) else null
         ui.setActivity(activity)
+        val ctx = appContext
+        if (ctx != null) {
+            if (activity != null) {
+                AppUpdateManager.addStateListener(ctx, appUpdateListener)
+            } else {
+                AppUpdateManager.removeStateListener(ctx, appUpdateListener)
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1591,6 +1607,52 @@ class AndroidBridge {
                 FileDownloader.handleBlobData(act, base64Data, filename, mimeType)
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // In-App GitHub Releases Updater (6 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getAppUpdateState(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.getStateJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun checkForAppUpdates(token: String?, force: Boolean): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.checkForUpdatesAsync(ctx, force)
+    }
+
+    @JavascriptInterface
+    fun downloadAppUpdate(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.startDownloadAsync(ctx)
+    }
+
+    @JavascriptInterface
+    fun cancelAppUpdateDownload(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.cancelDownload(ctx)
+    }
+
+    @JavascriptInterface
+    fun installAppUpdate(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.installReadyUpdate(ctx)
+    }
+
+    @JavascriptInterface
+    fun setAppUpdatePrefs(token: String?, prefsJson: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return AppUpdateManager.updatePreferences(ctx, prefsJson)
     }
 
     // -------------------------------------------------------------------------

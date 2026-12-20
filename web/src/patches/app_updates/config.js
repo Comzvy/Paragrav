@@ -11,6 +11,8 @@ var APP_UPDATES_REPO_URL = 'https://github.com/Comzvy/Paragrav';
 var APP_UPDATES_RELEASES_URL = 'https://github.com/Comzvy/Paragrav/releases';
 var APP_UPDATES_SECTION_ID = 'agy-app-updates-section';
 var APP_UPDATES_STYLE_ID = 'agy-app-updates-styles';
+var APP_UPDATES_MODAL_BACKDROP_ID = 'agy-app-updates-modal-backdrop';
+var APP_UPDATES_PILL_ID = 'agy-app-updates-floating-pill';
 var APP_UPDATES_DEFAULT_VERSION = '1.0.0';
 
 var OBTAINIUM_ADDITIONAL_SETTINGS = {
@@ -101,6 +103,37 @@ function openExternalSafely(url) {
     }
   } catch (_) {}
   return false;
+}
+
+function isRemoteControlWebHost() {
+  try {
+    return Boolean(typeof window !== 'undefined' && window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl);
+  } catch (_) {
+    return false;
+  }
+}
+
+function getAndroidUpdaterBridge() {
+  try {
+    if (typeof window === 'undefined' || isWindowsDesktopHost() || isRemoteControlWebHost()) return null;
+    var b = window.Android || window.AndroidBridge;
+    if (b && typeof b.getAppUpdateState === 'function' && typeof b.checkForAppUpdates === 'function') {
+      return b;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function isAndroidNativeUpdaterAvailable() {
+  return Boolean(getAndroidUpdaterBridge() && getAppUpdatesBridgeToken());
+}
+
+function formatUpdateBytes(bytes) {
+  var n = Number(bytes);
+  if (!isFinite(n) || n <= 0) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
 function copyTextSafely(text) {

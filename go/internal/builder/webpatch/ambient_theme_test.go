@@ -2235,8 +2235,10 @@ function pageHtml(mode) {
     const android = await evalJs('(() => {' +
         'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
         'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
-        'for (const sel of ["#plugins-sticky-header", "#sheet-sticky-hdr", "[data-testid=\\"settings-sidebar\\"] .sticky.top-0", "#sidebar-pinned-sec-hdr"]) {' +
-          'const el = document.querySelector(sel); if (el) el.style.setProperty("transition", "none", "important");' +
+        'if (!document.getElementById("__test-no-transitions")) {' +
+          'const st = document.createElement("style"); st.id = "__test-no-transitions";' +
+          'st.textContent = "*:not(#agy-ambient-glass-bg), *:not(#agy-ambient-glass-bg)::before, *:not(#agy-ambient-glass-bg)::after { transition: none !important; }";' +
+          'document.head.appendChild(st);' +
         '}' +
         'let inFlowBlurredCount = 0;' +
         'for (const sel of [".surface-composer", ".agy-teammate-bubble", "#plugins-sticky-header", "#sheet-sticky-hdr", "#desktop-sidebar-nav", "#code-gutter-sticky"]) {' +
@@ -2579,10 +2581,11 @@ function pageHtml(mode) {
     const desktop = await evalJs('(() => {' +
         'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
         'const bf = (s, p) => { const c = cs(s, p); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
-        'const compEl = document.querySelector(".surface-composer");' +
-        'compEl.style.setProperty("transition", "none", "important");' +
-        'const setStInit = document.querySelector("[data-testid=\\"settings-sidebar\\"] .sticky.top-0");' +
-        'if (setStInit) setStInit.style.setProperty("transition", "none", "important");' +
+        'if (!document.getElementById("__test-no-transitions")) {' +
+          'const st = document.createElement("style"); st.id = "__test-no-transitions";' +
+          'st.textContent = "*:not(#agy-ambient-glass-bg), *:not(#agy-ambient-glass-bg)::before, *:not(#agy-ambient-glass-bg)::after { transition: none !important; }";' +
+          'document.head.appendChild(st);' +
+        '}' +
         'const restingBorder = cs(".surface-composer").borderColor;' +
         'document.getElementById("comp-in").focus();' +
         'const focusedBorder = cs(".surface-composer").borderColor;' +

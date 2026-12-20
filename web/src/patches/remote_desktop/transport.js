@@ -53,6 +53,8 @@ function installNativeRemoteTransport() {
   var hostPort = channel.port1;
   var clientPort = channel.port2;
   var handshakeSent = false;
+  var listenerMatched = false;
+  var portTransferred = false;
 
   var MAX_PENDING_QUEUE = 256;
   var RECONNECT_BASE_MS = 1000;
@@ -357,8 +359,19 @@ function installNativeRemoteTransport() {
   }
 
   function dispatchInitialConfig() {
-    if (handshakeSent) return;
+    if (tornDown || window.__initialConfigReceived) return;
+    if (portTransferred) {
+      // An earlier fallback fired before main.js registered its INITIAL_CONFIG listener;
+      // mint a fresh transferable MessageChannel so main.js receives a live port.
+      var freshChannel = new MessageChannel();
+      var prevHost = hostPort;
+      hostPort = freshChannel.port1;
+      clientPort = freshChannel.port2;
+      bindHostPort(hostPort);
+      try { if (prevHost && typeof prevHost.close === 'function') prevHost.close(); } catch (_) {}
+    }
     handshakeSent = true;
+    portTransferred = true;
     ensureWebSocket();
     try {
       var origin = window.location && window.location.origin;
@@ -385,10 +398,11 @@ function installNativeRemoteTransport() {
   var origAddEventListener = window.addEventListener.bind(window);
   window.addEventListener = function (type, listener, options) {
     var res = origAddEventListener(type, listener, options);
-    if (!handshakeSent && type === 'message' && typeof listener === 'function') {
+    if (!listenerMatched && !window.__initialConfigReceived && type === 'message' && typeof listener === 'function') {
       try {
         var src = Function.prototype.toString.call(listener);
         if (src.indexOf('INITIAL_CONFIG') !== -1) {
+          listenerMatched = true;
           Promise.resolve().then(dispatchInitialConfig);
         }
       } catch (_) {}
@@ -435,12 +449,21 @@ function installNativeRemoteTransport() {
   // Start loopback WebSocket immediately so it is warm by the time main.js sends its first RPC.
   ensureWebSocket();
 
-  // Safety fallback in case c0d listener was wrapped/bound indirectly
-  setTimeout(function () {
-    if (!handshakeSent) {
-      dispatchInitialConfig();
-    }
-  }, 1500);
+  // Safety fallback in case c0d listener was wrapped/bound indirectly.
+  // Wait until DOMContentLoaded when still parsing so <script defer src="./generated/main.js">
+  // has executed before firing a blind fallback.
+  function scheduleFallbackHandshake() {
+    setTimeout(function () {
+      if (!listenerMatched && !handshakeSent && !window.__initialConfigReceived) {
+        dispatchInitialConfig();
+      }
+    }, 1500);
+  }
+  if (typeof document !== 'undefined' && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', scheduleFallbackHandshake, { once: true });
+  } else {
+    scheduleFallbackHandshake();
+  }
 }
 
 installNativeRemoteTransport();

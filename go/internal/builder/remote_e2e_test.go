@@ -474,6 +474,84 @@ await (async () => {
   try { clientPort.close(); } catch (_) {}
   try { refreshedConfig.port.close(); } catch (_) {}
 
+  // 5. Slow-load regression guard: even if the 1500ms fallback fires before main.js registers its
+  // INITIAL_CONFIG listener, registering the listener later MUST still receive a fresh live MessagePort.
+  await (async () => {
+    const delayedListeners = Object.create(null);
+    const scheduledTimeouts = [];
+    const docListeners = Object.create(null);
+    const lateWin = {
+      __APP_CONFIG__: { productName: 'Paragrav', isRemoteControl: true, appVersion: '1.0.0', coreVersion: '2.42.0', theme: 'dark' },
+      __AG_REMOTE_TARGET__: {
+        uuid: '11111111-2222-3333-4444-555555555555',
+        name: 'Studio-PC',
+        sessionId: 'sess-rc-late',
+        wsUrl: 'ws://127.0.0.1:45262/_agy_relay/ws?token=abcdef123456',
+        relayOrigin: 'http://127.0.0.1:45262'
+      },
+      location: { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:45262', port: '45262', origin: 'http://127.0.0.1:45262', pathname: '/', search: '', hash: '', href: 'http://127.0.0.1:45262/' },
+      addEventListener(ev, fn) { (delayedListeners[ev] = delayedListeners[ev] || []).push(fn); },
+      removeEventListener(ev, fn) { const a = delayedListeners[ev]; if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } },
+      MessageChannel,
+      WebSocket: FakeWebSocket,
+      URL,
+      Uint8Array,
+      btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+      atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+      setTimeout: (fn, ms) => { scheduledTimeouts.push({ fn, ms }); return scheduledTimeouts.length; },
+      clearTimeout: () => {},
+      console
+    };
+    lateWin.document = {
+      readyState: 'loading',
+      addEventListener(ev, fn) { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+      removeEventListener() {}
+    };
+    const lateCtx = vm.createContext(lateWin);
+    const lateGlobal = vm.runInContext('this', lateCtx);
+    lateCtx.window = lateGlobal;
+    lateCtx.globalThis = lateGlobal;
+    lateCtx.self = lateGlobal;
+    lateCtx.parent = lateGlobal;
+    lateWin.postMessage = function (data, _origin, transfer) {
+      const ev = { source: lateGlobal, origin: lateWin.location.origin, data, ports: transfer || [] };
+      setImmediate(() => {
+        for (const fn of (delayedListeners.message || []).slice()) fn(ev);
+      });
+    };
+    const remoteSrc = fs.readFileSync(path.join(webDir, 'generated', 'patches', 'remote_desktop.js'), 'utf8');
+    vm.runInContext(remoteSrc, lateCtx, { filename: 'generated/patches/remote_desktop.js' });
+
+    // While readyState === 'loading', fallback timer must wait for DOMContentLoaded (never fire prematurely).
+    assert.strictEqual(scheduledTimeouts.filter(t => t.ms === 1500).length, 0,
+      '1500ms fallback must wait until DOMContentLoaded while document is still loading');
+    for (const fn of (docListeners.DOMContentLoaded || [])) fn();
+    const fallbacks = scheduledTimeouts.filter(t => t.ms === 1500);
+    assert.strictEqual(fallbacks.length, 1, 'Expected 1500ms fallback scheduled after DOMContentLoaded');
+
+    // Simulate fallback firing BEFORE main.js registers its INITIAL_CONFIG listener.
+    fallbacks[0].fn();
+    await new Promise(r => setTimeout(r, 15));
+
+    // Now main.js registers its listener late — it MUST still receive INITIAL_CONFIG and a working port!
+    let lateCfg = null;
+    let latePort = null;
+    lateWin.addEventListener('message', function lateMainListener(e) {
+      if (e.data && e.data.type === 'INITIAL_CONFIG') {
+        lateCfg = e.data;
+        latePort = e.ports[0];
+      }
+    });
+    await new Promise(r => setTimeout(r, 25));
+    assert.ok(lateCfg && latePort, 'Late INITIAL_CONFIG listener must still receive config + fresh MessagePort after premature fallback');
+    const lateReplies = [];
+    latePort.onmessage = (ev) => lateReplies.push(ev.data);
+    latePort.postMessage({ sessionId: lateCfg.portSessionId, id: 99, kind: 'ping' });
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(lateReplies.some(m => m.kind === 'pong' && m.id === 99), 'Fresh MessagePort after premature fallback must answer ping');
+    try { latePort.close(); } catch (_) {}
+  })();
+
   console.log('REMOTE_NODE_SIM_OK');
   process.exit(0);
 })();

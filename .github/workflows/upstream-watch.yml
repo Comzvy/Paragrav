@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go (1.26)
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.x'
           cache-dependency-path: |
@@ -167,7 +167,7 @@ jobs:
           java-version: '17'
 
       - name: Setup Go (1.26)
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.x'
           cache-dependency-path: |
@@ -178,7 +178,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f96741894 # v4.3.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '8.10.2'
 

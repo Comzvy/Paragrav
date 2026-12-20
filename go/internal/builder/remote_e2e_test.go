@@ -688,6 +688,7 @@ try {
   let nextId = 1;
   const pending = new Map();
   const exceptions = [];
+  const consoleLogs = [];
   ws.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id && pending.has(msg.id)) {
@@ -696,6 +697,11 @@ try {
     } else if (msg.method === 'Runtime.exceptionThrown') {
       const d = msg.params.exceptionDetails;
       exceptions.push((d.exception && d.exception.description) || d.text);
+    } else if (msg.method === 'Runtime.consoleAPICalled') {
+      if (consoleLogs.length < 40) {
+        const text = (msg.params.args || []).map(a => a.value !== undefined ? String(a.value) : (a.description || a.type)).join(' ');
+        consoleLogs.push(msg.params.type + ': ' + text);
+      }
     }
   });
   const cdp = (method, params = {}) => new Promise((resolve, reject) => {
@@ -725,14 +731,14 @@ try {
   for (let i = 0; i < 120; i++) {
     await new Promise(r => setTimeout(r, 250));
     const ev = await cdp('Runtime.evaluate', {
-      expression: 'JSON.stringify({ rootChildren: document.getElementById("root")?.children.length ?? 0, rootHtmlLen: document.getElementById("root")?.innerHTML.length ?? 0, overlay: !!document.getElementById("agy-remote-status-overlay") })',
+      expression: 'JSON.stringify({ rootChildren: document.getElementById("root")?.children.length ?? 0, rootHtmlLen: document.getElementById("root")?.innerHTML.length ?? 0, overlay: !!document.getElementById("agy-remote-status-overlay"), transportInstalled: !!window.__AG_REMOTE_TRANSPORT_INSTALLED__, initialConfigReceived: !!window.__initialConfigReceived, remotePatchStatus: window.__AG_PATCH_STATUS__?.["patches/remote_desktop.js"] || null })',
       returnByValue: true
     });
     domState = JSON.parse(ev.result.value);
     if (domState.rootChildren > 0 && domState.rootHtmlLen > 1000 && !domState.overlay) break;
   }
 
-  assert.strictEqual(exceptions.length, 0, 'Uncaught exceptions in Relay Remote E2E: ' + JSON.stringify(exceptions));
+  assert.strictEqual(exceptions.length, 0, 'Uncaught exceptions in Relay Remote E2E: ' + JSON.stringify(exceptions) + ' | domState=' + JSON.stringify(domState) + ' | scripts=' + JSON.stringify(Object.fromEntries(scriptStatuses)) + ' | console=' + JSON.stringify(consoleLogs));
   for (const reqScript of [
     'generated/bridge.core.js',
     'generated/boot/theme-bootstrap.js',

@@ -990,12 +990,17 @@ func TestByokOnlySaveAndApplyNoReloadAndLoginGateTransition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve web dir: %v", err)
 	}
-	if _, bErr := BuildWebBundles(WebBuildOptions{WebDir: webDir, SkipMainPatch: true}); bErr != nil {
-		t.Fatalf("BuildWebBundles: %v", bErr)
-	}
-
 	aiBundlePath := filepath.Join(webDir, "generated", "patches", "ai_models_menu.js")
 	gaBundlePath := filepath.Join(webDir, "generated", "patches", "google_accounts.js")
+	if _, err1 := os.Stat(aiBundlePath); err1 != nil {
+		if _, bErr := BuildWebBundles(WebBuildOptions{WebDir: webDir, SkipMainPatch: true}); bErr != nil {
+			t.Fatalf("BuildWebBundles: %v", bErr)
+		}
+	} else if _, err2 := os.Stat(gaBundlePath); err2 != nil {
+		if _, bErr := BuildWebBundles(WebBuildOptions{WebDir: webDir, SkipMainPatch: true}); bErr != nil {
+			t.Fatalf("BuildWebBundles: %v", bErr)
+		}
+	}
 
 	script := `
 const fs = require('fs');

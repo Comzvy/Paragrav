@@ -219,10 +219,10 @@ android {
 
 dependencies {
     // Zero-bloat dependency policy: pure Android Framework API 34 + Kotlin stdlib only.
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
 
     // Pure-JVM unit testing (identical org.json runtime as Android framework)
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.1.0")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
     testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
 }

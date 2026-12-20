@@ -58,19 +58,25 @@ var AMBIENT_AI_SHIMMER_SCOPES = {
   'conversation-view': 1,
   'subagent-tab-conversation': 1,
   'side-question-tab-conversation': 1,
+  'side-question-panel': 1,
   'ephemeral-tool-status': 1,
   'transcript-work-line': 1,
   'agent-loading': 1,
-  'idle-status-text': 1,
   'browser-subagent-thinking': 1,
   'computer-subagent-thinking': 1
 };
 
-var AMBIENT_AI_TAKEOVER_SCOPES = {
-  'conversation-view': 1,
+var AMBIENT_AI_PRIMARY_TAKEOVER_SCOPES = {
+  'side-question-panel': 1,
+  'side-question-tab-content': 1,
+  'subagent-tab-content': 1,
+  'conversation-view': 1
+};
+
+var AMBIENT_AI_SECONDARY_TAKEOVER_SCOPES = {
   'subagent-tab-composer': 1,
   'side-question-tab-composer': 1,
-  'subagent-tab-content': 1,
+  'subagent-tab-conversation': 1,
   'side-question-tab-conversation': 1
 };
 
@@ -154,48 +160,76 @@ function ambientIsAiElementVisible(el, doc) {
   return true;
 }
 
-/**
- * Returns true if a composer Stop button belongs to a pane currently paused on
- * a visible permission approval or AskQuestion takeover card (waiting for user
- * input rather than actively executing).
- */
-function ambientIsStopPausedByTakeover(el, doc) {
-  if (!ambientAiIsElement(el)) return false;
-  var tid = ambientAiGetAttr(el, 'data-testid');
-  if (tid === 'coordinator-worker-stop') return false;
-
+function ambientFindTakeoverScope(el, doc) {
+  if (!ambientAiIsElement(el)) return null;
   var body = doc && doc.body;
   var root = doc && doc.documentElement;
-  var scope = null;
+  var secondaryScope = null;
   var fallbackScope = null;
-  var cur = el.parentNode || el.parentElement || null;
+  var cur = el;
   var hops = 0;
-  while (cur && cur !== body && cur !== root && hops < 48) {
-    hops++;
+  while (cur && cur !== body && cur !== root && hops < 64) {
     var cTid = ambientAiGetAttr(cur, 'data-testid');
-    if (cTid && AMBIENT_AI_TAKEOVER_SCOPES[cTid]) {
-      scope = cur;
-      break;
+    if (cTid && AMBIENT_AI_PRIMARY_TAKEOVER_SCOPES[cTid]) {
+      return { node: cur, tid: cTid };
     }
-    if (hops <= 6) {
+    if (!secondaryScope && cTid && AMBIENT_AI_SECONDARY_TAKEOVER_SCOPES[cTid]) {
+      secondaryScope = { node: cur, tid: cTid };
+    }
+    if (hops > 0 && hops <= 6) {
       fallbackScope = cur;
     }
+    hops++;
     cur = cur.parentNode || cur.parentElement || null;
   }
+  if (secondaryScope) return secondaryScope;
+  return fallbackScope ? { node: fallbackScope, tid: ambientAiGetAttr(fallbackScope, 'data-testid') || '' } : null;
+}
 
-  var target = scope || fallbackScope;
-  if (!target || typeof target.querySelectorAll !== 'function') return false;
+/**
+ * Returns true if an active-work marker belongs to a pane currently paused on
+ * a visible permission approval or AskQuestion takeover card (waiting for user
+ * input rather than actively executing). Scopes inline `side-question-panel`
+ * independently from its enclosing `conversation-view`, and resolves sibling
+ * composer takeover cards inside `side-question-tab-content` / `subagent-tab-content`.
+ */
+function ambientIsPanePausedByTakeover(el, doc) {
+  if (!ambientAiIsElement(el)) return false;
+  var tid = ambientAiGetAttr(el, 'data-testid');
+  if (tid === 'coordinator-worker-stop' || tid === 'aux-pane-floating-composer-status') {
+    return false;
+  }
 
-  var takeoverSel = tid === 'side-question-stop-button'
-    ? '[data-testid="side-question-waiting-status"], [data-testid="interaction-takeover-card"]'
-    : '[data-testid="interaction-takeover-card"]';
+  var scopeInfo = ambientFindTakeoverScope(el, doc);
+  if (!scopeInfo || !scopeInfo.node || typeof scopeInfo.node.querySelectorAll !== 'function') {
+    return false;
+  }
+
+  var isInlineSideQuestion = scopeInfo.tid === 'side-question-panel';
+  var isSideQuestionScoped = isInlineSideQuestion ||
+    scopeInfo.tid === 'side-question-tab-content' ||
+    scopeInfo.tid === 'side-question-tab-composer' ||
+    scopeInfo.tid === 'side-question-tab-conversation' ||
+    tid === 'side-question-stop-button' ||
+    tid === 'side-question-followup-thinking' ||
+    tid === 'side-question-tool-status';
+
+  var takeoverSel = isInlineSideQuestion
+    ? '[data-testid="side-question-waiting-status"]'
+    : (isSideQuestionScoped
+      ? '[data-testid="interaction-takeover-card"], [data-testid="side-question-waiting-status"]'
+      : '[data-testid="interaction-takeover-card"]');
 
   try {
-    var cards = target.querySelectorAll(takeoverSel);
+    var cards = scopeInfo.node.querySelectorAll(takeoverSel);
     for (var i = 0; i < cards.length; i++) {
-      if (ambientIsAiElementVisible(cards[i], doc)) {
-        return true;
-      }
+      var card = cards[i];
+      if (!ambientIsAiElementVisible(card, doc)) continue;
+      // Ensure a takeover card nested inside a distinct inner scope (e.g. an inline
+      // side-question-panel inside conversation-view) never pauses the enclosing pane.
+      var cardScope = ambientFindTakeoverScope(card, doc);
+      if (cardScope && cardScope.node !== scopeInfo.node) continue;
+      return true;
     }
   } catch (_) {}
   return false;
@@ -204,7 +238,8 @@ function ambientIsStopPausedByTakeover(el, doc) {
 /**
  * Single-pass upward walk verifying an `.animate-shimmer-text` node is both
  * visible AND belongs to an active conversation / subagent / tool / voice work
- * container (never background sidebar rows or MCP pane loading placeholders).
+ * container (never idle-status-text background task/timer/blocked summaries,
+ * running-items-card popovers, background sidebar rows, or MCP pane loading).
  */
 function ambientIsAllowedActiveShimmer(el, doc) {
   if (!ambientAiIsElement(el)) return false;
@@ -222,7 +257,9 @@ function ambientIsAllowedActiveShimmer(el, doc) {
     var tid = ambientAiGetAttr(cur, 'data-testid');
     if (tid === 'conversation-list-sidebar' ||
         tid === 'settings-main-scroller' ||
-        tid === 'mcp-app-pane-loading') {
+        tid === 'mcp-app-pane-loading' ||
+        tid === 'idle-status-text' ||
+        tid === 'running-items-card') {
       return false;
     }
     if (ambientAiGetAttr(cur, 'role') === 'navigation') return false;
@@ -244,7 +281,7 @@ function ambientIsAllowedActiveShimmer(el, doc) {
     }
     cur = cur.parentNode || cur.parentElement || null;
   }
-  return inScope;
+  return inScope && !ambientIsPanePausedByTakeover(el, doc);
 }
 
 /**
@@ -257,7 +294,7 @@ function ambientDetectAiWorkingInDom(doc) {
   try {
     var stops = doc.querySelectorAll(AMBIENT_AI_STOP_SELECTOR);
     for (var i = 0; i < stops.length; i++) {
-      if (ambientIsAiElementVisible(stops[i], doc) && !ambientIsStopPausedByTakeover(stops[i], doc)) {
+      if (ambientIsAiElementVisible(stops[i], doc) && !ambientIsPanePausedByTakeover(stops[i], doc)) {
         return true;
       }
     }
@@ -272,7 +309,9 @@ function ambientDetectAiWorkingInDom(doc) {
       if (ambientAiGetAttr(ind, 'data-testid') === 'aux-pane-floating-composer-status') {
         var statusKind = ambientAiGetAttr(ind, 'data-status-kind');
         if (statusKind !== 'working' && statusKind !== 'canceling') continue;
+        return true;
       }
+      if (ambientIsPanePausedByTakeover(ind, doc)) continue;
       return true;
     }
   } catch (_) {}
@@ -328,7 +367,7 @@ function ambientApplyAiWorkingAttr(doc, working) {
   return next;
 }
 
-function ambientEvaluateAiWorking(doc) {
+function ambientEvaluateAiWorking(doc, immediateIdle) {
   var targetDoc = doc || _ambientAiObservedDoc || (typeof document !== 'undefined' ? document : null);
   if (!_ambientState.enabled || !_ambientState.breathe) {
     ambientStopAiActivityTracker(targetDoc);
@@ -359,8 +398,8 @@ function ambientEvaluateAiWorking(doc) {
     return ambientApplyAiWorkingAttr(targetDoc, false);
   }
 
-  // Switched to an idle conversation or Home screen -> settle immediately (no debounce lag).
-  if (convSwitched) {
+  // Switched to an idle conversation / Home screen, or resuming from background -> settle immediately (0ms).
+  if (convSwitched || immediateIdle === true) {
     if (_ambientAiIdleTimer) {
       ambientAiClearTimer(_ambientAiIdleTimer);
       _ambientAiIdleTimer = 0;

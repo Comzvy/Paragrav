@@ -140,8 +140,8 @@ function initAmbientTheme() {
     isAiWorking: function () {
       return typeof ambientIsAiWorking === 'function' ? ambientIsAiWorking() : false;
     },
-    refreshAiActivity: function () {
-      return typeof ambientEvaluateAiWorking === 'function' ? ambientEvaluateAiWorking(doc) : false;
+    refreshAiActivity: function (immediateIdle) {
+      return typeof ambientEvaluateAiWorking === 'function' ? ambientEvaluateAiWorking(doc, immediateIdle === true) : false;
     },
     probe: function () {
       var s = ambientGetState();

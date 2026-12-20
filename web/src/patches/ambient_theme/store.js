@@ -582,10 +582,10 @@ function ambientSyncVisibilityPaused(doc, fromVisibilityEvent) {
     if (paused) {
       root.setAttribute('data-agy-ambient-paused', 'true');
     } else {
-      root.removeAttribute('data-agy-ambient-paused');
       if (fromVisibilityEvent && _ambientState.enabled && _ambientState.breathe && typeof ambientEvaluateAiWorking === 'function') {
-        ambientEvaluateAiWorking(targetDoc);
+        ambientEvaluateAiWorking(targetDoc, true);
       }
+      root.removeAttribute('data-agy-ambient-paused');
     }
   } catch (_) {}
 }

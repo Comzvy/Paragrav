@@ -1618,13 +1618,14 @@ function run(env) {
     assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), 'true', 'hidden pauses breathing');
     assert.strictEqual(api.probe().breathingAnimating, false, 'breathingAnimating false while hidden');
 
-    // Subagent finishes while app is backgrounded; returning to foreground clears pause & detects idle cleanly!
+    // Subagent finishes while app is backgrounded; returning to foreground clears data-agy-ai-working synchronously (0ms, zero phantom pulse)!
     subConv.removeChild(subShimmer);
     env.doc.hidden = false;
     env.doc.dispatchEvent({ type: 'visibilitychange' });
     assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null, 'foreground clears paused attr');
-    advance(550);
-    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'foreground re-sync clears finished AI work');
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'foreground re-sync clears finished AI work synchronously at 0ms (no phantom pulse)');
+    assert.strictEqual(api.probe().aiWorking, false);
+    assert.strictEqual(api.probe().breathingAnimating, false);
 
     // Active work in conv -> navigate to Home screen (unmount conv-view) -> clears immediately!
     conv.appendChild(stopBtn);
@@ -1675,6 +1676,137 @@ function run(env) {
       advance(700);
       assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, el.getAttribute('data-testid') + ' removal settles idle');
     }
+  }
+
+  // 12e. Regression guards for idle-status-text, Step 2/3 takeover pausing, side-question-panel /
+  //      side-question-tab-content / subagent-tab-content scope isolation, and foreground resume.
+  {
+    const { env, advance, triggerAiMutations } = makeClockEnv({ hostTheme: 'dark', resolvedTheme: 'dark' });
+    run(env);
+    const api = env.win.__agAmbientTheme;
+    const root = env.doc.documentElement;
+    api.setState({ enabled: true, breathe: true });
+
+    const conv = env.doc.createElement('div');
+    conv.setAttribute('data-testid', 'conversation-view');
+    conv.setAttribute('data-cascade-id', 'conv-idle-guard');
+    env.doc.body.appendChild(conv);
+
+    // 1. idle-status-text (background task / timer / blocked subagent) & running-items-card MUST NOT trigger breathing!
+    const idleStatus = env.doc.createElement('button');
+    idleStatus.setAttribute('data-testid', 'idle-status-text');
+    const idleShimmer = env.doc.createElement('span');
+    idleShimmer.className = 'animate-shimmer-text';
+    idleStatus.appendChild(idleShimmer);
+    conv.appendChild(idleStatus);
+
+    const runningCard = env.doc.createElement('div');
+    runningCard.setAttribute('data-testid', 'running-items-card');
+    const runningCardShimmer = env.doc.createElement('span');
+    runningCardShimmer.className = 'animate-shimmer-text';
+    runningCard.appendChild(runningCardShimmer);
+    conv.appendChild(runningCard);
+
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [idleStatus, runningCard], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'idle-status-text & running-items-card shimmer must NOT trigger breathing');
+
+    // 2. Step 2 (agent-loading) & Step 3 (.animate-shimmer-text) are paused when their conversation has interaction-takeover-card.
+    const loading = env.doc.createElement('div');
+    loading.setAttribute('data-testid', 'agent-loading');
+    const loadingShimmer = env.doc.createElement('span');
+    loadingShimmer.className = 'animate-shimmer-text';
+    loading.appendChild(loadingShimmer);
+    conv.appendChild(loading);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [loading], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'agent-loading activates breathing');
+
+    const mainTakeover = env.doc.createElement('div');
+    mainTakeover.setAttribute('data-testid', 'interaction-takeover-card');
+    conv.appendChild(mainTakeover);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [mainTakeover], removedNodes: [] }]);
+    advance(650);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'interaction-takeover-card pauses Step 2 agent-loading and Step 3 shimmer');
+
+    // 3. Inline side-question-panel inside paused conversation-view stays active when side-question itself is working!
+    const sqPanel = env.doc.createElement('div');
+    sqPanel.setAttribute('data-testid', 'side-question-panel');
+    const sqStop = env.doc.createElement('button');
+    sqStop.setAttribute('data-testid', 'side-question-stop-button');
+    const sqThink = env.doc.createElement('span');
+    sqThink.setAttribute('data-testid', 'side-question-followup-thinking');
+    sqPanel.appendChild(sqStop);
+    sqPanel.appendChild(sqThink);
+    conv.appendChild(sqPanel);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [sqPanel], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'active inline side-question-panel is not suppressed by main conversation takeover card');
+
+    // Adding side-question-waiting-status inside side-question-panel DOES pause that inline side question.
+    const sqWait = env.doc.createElement('div');
+    sqWait.setAttribute('data-testid', 'side-question-waiting-status');
+    sqPanel.appendChild(sqWait);
+    triggerAiMutations([{ type: 'childList', target: sqPanel, addedNodes: [sqWait], removedNodes: [] }]);
+    advance(650);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'side-question-waiting-status pauses its own inline side-question-panel');
+
+    // Conversely, nested side-question-waiting-status does NOT pause an unblocked main conversation Stop button!
+    conv.removeChild(mainTakeover);
+    conv.removeChild(loading);
+    const mainStop = env.doc.createElement('button');
+    mainStop.setAttribute('data-testid', 'input-cancel-button');
+    conv.appendChild(mainStop);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [mainStop], removedNodes: [mainTakeover, loading] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'nested side-question waiting status must not suppress unblocked main conversation');
+
+    // Clean up main conv before testing side-question-tab-content & subagent-tab-content sibling takeover scopes.
+    conv.removeChild(mainStop);
+    conv.removeChild(sqPanel);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [], removedNodes: [mainStop, sqPanel] }]);
+    advance(650);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null);
+
+    // 4. Sibling composer takeover inside side-question-tab-content & subagent-tab-content pauses conversation shimmer!
+    for (const [wrapTid, convTid, compTid] of [
+      ['side-question-tab-content', 'side-question-tab-conversation', 'side-question-tab-composer'],
+      ['subagent-tab-content', 'subagent-tab-conversation', 'subagent-tab-composer']
+    ]) {
+      const tabWrap = env.doc.createElement('div');
+      tabWrap.setAttribute('data-testid', wrapTid);
+      const tabConv = env.doc.createElement('div');
+      tabConv.setAttribute('data-testid', convTid);
+      const tabShimmer = env.doc.createElement('span');
+      tabShimmer.className = 'animate-shimmer-text';
+      tabConv.appendChild(tabShimmer);
+      const tabComp = env.doc.createElement('div');
+      tabComp.setAttribute('data-testid', compTid);
+      tabWrap.appendChild(tabConv);
+      tabWrap.appendChild(tabComp);
+      env.doc.body.appendChild(tabWrap);
+
+      triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [tabWrap], removedNodes: [] }]);
+      assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', wrapTid + ' shimmer starts breathing');
+
+      const tabTakeover = env.doc.createElement('div');
+      tabTakeover.setAttribute('data-testid', 'interaction-takeover-card');
+      tabComp.appendChild(tabTakeover);
+      triggerAiMutations([{ type: 'childList', target: tabComp, addedNodes: [tabTakeover], removedNodes: [] }]);
+      advance(650);
+      assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, wrapTid + ' sibling composer takeover card pauses conversation shimmer');
+
+      env.doc.body.removeChild(tabWrap);
+    }
+
+    // 5. Foreground resume while AI is STILL working preserves active breathing immediately!
+    conv.appendChild(mainStop);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [mainStop], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true');
+    env.doc.hidden = true;
+    env.doc.dispatchEvent({ type: 'visibilitychange' });
+    assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), 'true');
+    env.doc.hidden = false;
+    env.doc.dispatchEvent({ type: 'visibilitychange' });
+    assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'foreground resume while still working stays ON immediately');
+    assert.strictEqual(api.probe().breathingAnimating, true);
   }
 }
 `

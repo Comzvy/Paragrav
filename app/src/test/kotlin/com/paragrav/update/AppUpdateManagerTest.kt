@@ -1,13 +1,17 @@
 package com.paragrav.update
 
 import com.paragrav.util.Sha256
-import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
 import org.junit.Test
+import java.io.BufferedReader
 import java.io.File
-import java.net.InetSocketAddress
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -232,6 +236,88 @@ class AppUpdateManagerTest {
         }
     }
 
+    private class MockHttpResponse(
+        val status: Int,
+        val reason: String,
+        val headers: Map<String, String> = emptyMap(),
+        val body: ByteArray? = null,
+    )
+
+    private class LoopbackHttpTestServer(
+        private val handler: (path: String, headers: Map<String, String>) -> MockHttpResponse,
+    ) {
+        private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        private val running = AtomicBoolean(false)
+        private var acceptThread: Thread? = null
+
+        val port: Int get() = serverSocket.localPort
+
+        fun start() {
+            running.set(true)
+            acceptThread = Thread {
+                while (running.get()) {
+                    val client = try {
+                        serverSocket.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    try {
+                        client.use { sock ->
+                            sock.soTimeout = 5000
+                            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.ISO_8859_1))
+                            val requestLine = reader.readLine() ?: return@use
+                            val parts = requestLine.split(" ")
+                            val rawPath = if (parts.size >= 2) parts[1] else "/"
+                            val path = rawPath.substringBefore("?")
+                            val reqHeaders = LinkedHashMap<String, String>()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                val colon = line.indexOf(':')
+                                if (colon > 0) {
+                                    val k = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                                    val v = line.substring(colon + 1).trim()
+                                    reqHeaders[k] = v
+                                }
+                            }
+                            val resp = handler(path, reqHeaders)
+                            val out = sock.getOutputStream()
+                            val sb = StringBuilder()
+                            sb.append("HTTP/1.1 ").append(resp.status).append(' ').append(resp.reason).append("\r\n")
+                            for ((k, v) in resp.headers) {
+                                sb.append(k).append(": ").append(v).append("\r\n")
+                            }
+                            if (resp.body != null && resp.headers.keys.none { it.equals("Content-Length", ignoreCase = true) }) {
+                                sb.append("Content-Length: ").append(resp.body.size).append("\r\n")
+                            }
+                            sb.append("Connection: close\r\n\r\n")
+                            out.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+                            if (resp.body != null && resp.body.isNotEmpty()) {
+                                out.write(resp.body)
+                            }
+                            out.flush()
+                        }
+                    } catch (_: Exception) {
+                        // Ignore client disconnect during test teardown.
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        fun stop() {
+            running.set(false)
+            try {
+                serverSocket.close()
+            } catch (_: Exception) {}
+            try {
+                acceptThread?.join(2000)
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun testLoopbackCheckResumeDownloadAndTamperRejection() {
         val tmpDir = Files.createTempDirectory("paragrav-upd-e2e-").toFile()
         val payload = ByteArray(128 * 1024) { i -> ((i * 31 + 7) and 0xFF).toByte() }
@@ -242,86 +328,100 @@ class AppUpdateManagerTest {
         val latestHits = AtomicInteger(0)
         val apkHits = AtomicInteger(0)
         val sawRangeHeader = AtomicInteger(0)
-        var serveCorruptApk = false
+        val serveCorruptApk = AtomicBoolean(false)
+        var baseUrl = ""
 
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val port = server.address.port
-        val baseUrl = "http://127.0.0.1:$port"
-
-        server.createContext("/repos/Comzvy/Paragrav/releases/latest") { ex ->
-            latestHits.incrementAndGet()
-            val ifNoneMatch = ex.requestHeaders.getFirst("If-None-Match")
-            if (ifNoneMatch == "\"etag-v120\"") {
-                ex.sendResponseHeaders(304, -1)
-                ex.close()
-                return@createContext
-            }
-            val body = """
-            {
-              "tag_name": "v1.2.0",
-              "name": "Paragrav v1.2.0",
-              "draft": false,
-              "prerelease": false,
-              "body": "## What's New\n- Direct in-app updater\n- Resumable APK downloads",
-              "html_url": "https://github.com/Comzvy/Paragrav/releases/tag/v1.2.0",
-              "published_at": "2026-12-20T00:00:00Z",
-              "assets": [
-                {
-                  "name": "paragrav-v1.2.0-arm64.apk",
-                  "browser_download_url": "$baseUrl/download/paragrav-v1.2.0-arm64.apk",
-                  "size": ${payload.size},
-                  "state": "uploaded"
-                },
-                {
-                  "name": "SHA256SUMS.txt",
-                  "browser_download_url": "$baseUrl/download/SHA256SUMS.txt",
-                  "size": 120,
-                  "state": "uploaded"
+        val server = LoopbackHttpTestServer { path, reqHeaders ->
+            when (path) {
+                "/repos/Comzvy/Paragrav/releases/latest" -> {
+                    latestHits.incrementAndGet()
+                    if (reqHeaders["if-none-match"] == "\"etag-v120\"") {
+                        MockHttpResponse(304, "Not Modified")
+                    } else {
+                        val body = """
+                        {
+                          "tag_name": "v1.2.0",
+                          "name": "Paragrav v1.2.0",
+                          "draft": false,
+                          "prerelease": false,
+                          "body": "## What's New\n- Direct in-app updater\n- Resumable APK downloads",
+                          "html_url": "https://github.com/Comzvy/Paragrav/releases/tag/v1.2.0",
+                          "published_at": "2026-12-20T00:00:00Z",
+                          "assets": [
+                            {
+                              "name": "paragrav-v1.2.0-arm64.apk",
+                              "browser_download_url": "$baseUrl/download/paragrav-v1.2.0-arm64.apk",
+                              "size": ${payload.size},
+                              "state": "uploaded"
+                            },
+                            {
+                              "name": "SHA256SUMS.txt",
+                              "browser_download_url": "$baseUrl/download/SHA256SUMS.txt",
+                              "size": 120,
+                              "state": "uploaded"
+                            }
+                          ]
+                        }
+                        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+                        MockHttpResponse(
+                            status = 200,
+                            reason = "OK",
+                            headers = mapOf(
+                                "Content-Type" to "application/json",
+                                "ETag" to "\"etag-v120\"",
+                            ),
+                            body = body,
+                        )
+                    }
                 }
-              ]
+                "/download/SHA256SUMS.txt" -> {
+                    val body = "$payloadSha  paragrav-v1.2.0-arm64.apk\n".toByteArray(StandardCharsets.UTF_8)
+                    MockHttpResponse(
+                        status = 200,
+                        reason = "OK",
+                        headers = mapOf("Content-Type" to "text/plain"),
+                        body = body,
+                    )
+                }
+                "/download/paragrav-v1.2.0-arm64.apk" -> {
+                    val hit = apkHits.incrementAndGet()
+                    // First hit simulates a transient 503 error to verify exponential retry.
+                    if (hit == 1 && !serveCorruptApk.get()) {
+                        MockHttpResponse(503, "Service Unavailable", body = ByteArray(0))
+                    } else {
+                        val data = if (serveCorruptApk.get()) {
+                            payload.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+                        } else {
+                            payload
+                        }
+                        val range = reqHeaders["range"]
+                        if (range != null && range.startsWith("bytes=")) {
+                            sawRangeHeader.incrementAndGet()
+                            val start = range.removePrefix("bytes=").substringBefore("-").toInt()
+                            val slice = data.copyOfRange(start, data.size)
+                            MockHttpResponse(
+                                status = 206,
+                                reason = "Partial Content",
+                                headers = mapOf(
+                                    "Content-Range" to "bytes $start-${data.size - 1}/${data.size}",
+                                    "Content-Length" to slice.size.toString(),
+                                ),
+                                body = slice,
+                            )
+                        } else {
+                            MockHttpResponse(
+                                status = 200,
+                                reason = "OK",
+                                headers = mapOf("Content-Length" to data.size.toString()),
+                                body = data,
+                            )
+                        }
+                    }
+                }
+                else -> MockHttpResponse(404, "Not Found", body = ByteArray(0))
             }
-            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.responseHeaders.add("ETag", "\"etag-v120\"")
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
         }
-
-        server.createContext("/download/SHA256SUMS.txt") { ex ->
-            val body = "$payloadSha  paragrav-v1.2.0-arm64.apk\n".toByteArray(StandardCharsets.UTF_8)
-            ex.responseHeaders.add("Content-Type", "text/plain")
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-
-        server.createContext("/download/paragrav-v1.2.0-arm64.apk") { ex ->
-            val hit = apkHits.incrementAndGet()
-            // First hit simulates a transient 503 error to verify exponential retry.
-            if (hit == 1 && !serveCorruptApk) {
-                ex.sendResponseHeaders(503, -1)
-                ex.close()
-                return@createContext
-            }
-            val data = if (serveCorruptApk) {
-                payload.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
-            } else {
-                payload
-            }
-            val range = ex.requestHeaders.getFirst("Range")
-            if (range != null && range.startsWith("bytes=")) {
-                sawRangeHeader.incrementAndGet()
-                val start = range.removePrefix("bytes=").substringBefore("-").toInt()
-                val slice = data.copyOfRange(start, data.size)
-                ex.responseHeaders.add("Content-Range", "bytes $start-${data.size - 1}/${data.size}")
-                ex.responseHeaders.add("Content-Length", slice.size.toString())
-                ex.sendResponseHeaders(206, slice.size.toLong())
-                ex.responseBody.use { it.write(slice) }
-            } else {
-                ex.responseHeaders.add("Content-Length", data.size.toString())
-                ex.sendResponseHeaders(200, data.size.toLong())
-                ex.responseBody.use { it.write(data) }
-            }
-        }
+        baseUrl = "http://127.0.0.1:${server.port}"
 
         server.start()
         try {
@@ -387,7 +487,7 @@ class AppUpdateManagerTest {
             assertEq("resolveReadyApkForInstall returns canonical APK", finalApk.canonicalPath, resolvedFile?.canonicalPath)
 
             // 7. Tampered download fails SHA-256 verification and deletes corrupt file
-            serveCorruptApk = true
+            serveCorruptApk.set(true)
             finalApk.delete()
             val corruptSnap = engine.runDownloadBlocking(firstSnap.latestRelease, cacheDir, "com.paragrav", true)
             assertEq("corrupt download transitions to error", "error", corruptSnap.state)
@@ -395,7 +495,7 @@ class AppUpdateManagerTest {
             assertFalse("corrupt partial deleted", partial.exists())
             assertFalse("corrupt final APK never created", finalApk.exists())
         } finally {
-            server.stop(0)
+            server.stop()
             tmpDir.deleteRecursively()
         }
     }

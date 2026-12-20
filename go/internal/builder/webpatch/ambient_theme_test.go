@@ -2170,6 +2170,7 @@ function pageHtml(mode) {
   const proc = spawn(BROWSER, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--disable-background-networking', '--disable-sync', '--mute-audio',
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profileDir, 'about:blank'
   ], { stdio: 'ignore' });
 
@@ -2202,6 +2203,7 @@ function pageHtml(mode) {
     });
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('Page.bringToFront');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
 
     const evalJs = async (expr) => {
@@ -2933,6 +2935,7 @@ function buildPageHtml(view, themeMode) {
   const proc = spawn(BROWSER, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--disable-background-networking', '--disable-sync', '--mute-audio',
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profileDir, 'about:blank'
   ], { stdio: 'ignore' });
 
@@ -2965,6 +2968,7 @@ function buildPageHtml(view, themeMode) {
     });
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('Page.bringToFront');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 

@@ -86,7 +86,7 @@ flowchart LR
   2. **CLI Builder (`go/cmd/agy-build`):** Supports both Gradle delegation (`--gradle`) and direct `kotlinc` + `tools/android.jar` + `tools/r8.jar` + `aapt2`/`apksigner` assembly.
 - **Zero-Bloat Policy:** `app/build.gradle.kts` depends ONLY on `org.jetbrains.kotlin:kotlin-stdlib:2.1.0` and Android Framework API 34 (`android.useAndroidX=false`). No AndroidX, Material Components, or Compose runtime overhead.
 - **Required `com.paragrav.BuildConfig` Fields:** `APPLICATION_ID`, `PORT`, `PORT_DEV`, `GATEWAY_PORT`, `CORE_VERSION`, `APP_VERSION_NAME`, `APP_VERSION_CODE`, `OAUTH_SCHEME`, `APP_NAME`, `MIN_API`, `TARGET_SDK`, `DEBUG`.
-- **Unit Test Suites (`app/src/test/kotlin/**`):** **45** JVM unit test suites — dual-runner classes exposing BOTH `@org.junit.Test fun runSuite()` (for Gradle) and `companion object { @JvmStatic fun main(args: Array<String>) { <TestClass>().runSuite() } }` (for standalone `agy-test`), plus `com.paragrav.AuditHardeningTest` and `com.paragrav.ObtainiumConfigTest` covering cross-subsystem regressions under Gradle JUnit.
+- **Unit Test Suites (`app/src/test/kotlin/**`):** **45** JVM unit test suites — dual-runner classes exposing BOTH `@org.junit.Test fun runSuite()` (for Gradle) and `companion object { @JvmStatic fun main(args: Array<String>) { <TestClass>().runSuite() } }` (for standalone `agy-test`), plus `com.paragrav.AuditHardeningTest` covering cross-subsystem regressions under Gradle JUnit.
 
 ### 3.2 Package Architecture Matrix (182 Main Sources · 45 Test Suites)
 

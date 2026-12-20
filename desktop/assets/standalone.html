@@ -1086,7 +1086,7 @@
           <div class="panel-header" style="margin-bottom:8px;">
             <div>
               <h2 style="margin:0;">Auto-Updates (GitHub Releases)</h2>
-              <div class="list-item-sub">Obtainium-style direct updates from Comzvy/Paragrav with SHA-256 verification</div>
+              <div class="list-item-sub">Direct in-app updates from Comzvy/Paragrav GitHub Releases with SHA-256 verification</div>
             </div>
             <span class="chip" id="upd-version-pill">v1.0.0 · Windows x64</span>
           </div>
@@ -1097,7 +1097,6 @@
             <button type="button" class="btn btn-primary" id="btn-upd-apply" style="display:none;">Install Update</button>
             <button type="button" class="btn" id="btn-upd-folder" style="display:none;">Open Update Folder</button>
             <button type="button" class="btn" id="btn-upd-releases">GitHub Releases</button>
-            <button type="button" class="btn" id="btn-upd-obtainium">Android Obtainium Link</button>
           </div>
           <div class="toggle-row">
             <div>
@@ -1254,7 +1253,7 @@
         }
       });
 
-      // --- Desktop Auto-Updates (Obtainium-style GitHub Releases) ---
+      // --- Desktop Auto-Updates (GitHub Releases) ---
       (function initStandaloneUpdater() {
         var pillEl = document.getElementById('upd-version-pill');
         var statusEl = document.getElementById('upd-status-text');
@@ -1263,7 +1262,6 @@
         var btnApply = document.getElementById('btn-upd-apply');
         var btnFolder = document.getElementById('btn-upd-folder');
         var btnReleases = document.getElementById('btn-upd-releases');
-        var btnObtainium = document.getElementById('btn-upd-obtainium');
         var cbAuto = document.getElementById('settings-upd-autocheck');
         var cbPre = document.getElementById('settings-upd-prerelease');
         if (!btnCheck || !statusEl) return;
@@ -1322,7 +1320,6 @@
         if (btnApply) btnApply.addEventListener('click', function () { runBtn(btnApply, 'Installing...', 'apply'); });
         if (btnFolder) btnFolder.addEventListener('click', function () { updReq('open-folder', 'POST', {}); });
         if (btnReleases) btnReleases.addEventListener('click', function () { updReq('open-release', 'POST', { kind: 'release' }); });
-        if (btnObtainium) btnObtainium.addEventListener('click', function () { updReq('open-release', 'POST', { kind: 'obtainium' }); });
         if (cbAuto) cbAuto.addEventListener('change', function () { updReq('prefs', 'POST', { autoCheck: cbAuto.checked }).then(renderUpdState); });
         if (cbPre) cbPre.addEventListener('change', function () { updReq('prefs', 'POST', { includePrereleases: cbPre.checked }).then(renderUpdState); });
 

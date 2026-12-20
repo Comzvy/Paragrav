@@ -12,8 +12,8 @@ import (
 
 const maxUpdaterBodyBytes = 64 * 1024
 
-// handleUpdates serves Paragrav Desktop's Obtainium-style auto-update endpoints
-// under /__paragrav_updates/* on loopback with strict same-origin and
+// handleUpdates serves Paragrav Desktop's built-in GitHub Releases auto-update
+// endpoints under /__paragrav_updates/* on loopback with strict same-origin and
 // constant-time X-Paragrav-Bridge-Token authentication.
 func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 	if !s.isAllowedOrigin(r) {
@@ -107,8 +107,8 @@ func (s *Server) handleUpdates(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				Kind string `json:"kind"`
 			}
-			if json.Unmarshal(rawBody, &req) == nil && strings.EqualFold(strings.TrimSpace(req.Kind), "obtainium") {
-				kind = "obtainium"
+			if json.Unmarshal(rawBody, &req) == nil && strings.EqualFold(strings.TrimSpace(req.Kind), "releases") {
+				kind = "releases"
 			}
 		}
 		if err := s.opts.Updater.OpenReleasePage(kind); err != nil {

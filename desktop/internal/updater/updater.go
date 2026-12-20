@@ -1,4 +1,4 @@
-// Package updater implements Paragrav Desktop's Obtainium-style automatic
+// Package updater implements Paragrav Desktop's built-in automatic
 // GitHub Releases updater (direct release polling, regex asset selection,
 // fallback to older releases, SHA-256 verification against SHA256SUMS.txt,
 // Zip-Slip-safe extraction, and atomic Windows executable swap with rollback).
@@ -30,9 +30,8 @@ const (
 	DefaultRepoURL   = "https://github.com/Comzvy/Paragrav"
 	DefaultAPIBase   = "https://api.github.com"
 
-	// Obtainium-style regex asset filters matching .github/workflows/build-and-release.yml.
+	// GitHub Releases regex asset filter matching .github/workflows/build-and-release.yml.
 	DefaultDesktopAssetFilterRegEx = `^paragrav-desktop-v.*-windows-amd64\.(zip|exe)$`
-	DefaultAndroidAssetFilterRegEx = `^paragrav-v.*-arm64\.apk$`
 
 	DefaultCheckInterval = 6 * time.Hour
 	DefaultStartupDelay  = 25 * time.Second
@@ -58,115 +57,7 @@ var (
 	}
 )
 
-// ObtainiumAdditionalSettings matches Obtainium's GitHub AppSource additionalSettings schema.
-type ObtainiumAdditionalSettings struct {
-	IncludePrereleases              bool   `json:"includePrereleases"`
-	FallbackToOlderReleases         bool   `json:"fallbackToOlderReleases"`
-	FilterReleaseTitlesByRegEx      string `json:"filterReleaseTitlesByRegEx"`
-	FilterReleaseNotesByRegEx       string `json:"filterReleaseNotesByRegEx"`
-	VerifyLatestTag                 bool   `json:"verifyLatestTag"`
-	SortMethodChoice                string `json:"sortMethodChoice"`
-	UseLatestAssetDateAsReleaseDate bool   `json:"useLatestAssetDateAsReleaseDate"`
-	TrackOnly                       bool   `json:"trackOnly"`
-	VersionExtractionRegEx          string `json:"versionExtractionRegEx"`
-	MatchGroupToUse                 string `json:"matchGroupToUse"`
-	VersionDetection                bool   `json:"versionDetection"`
-	APKFilterRegEx                  string `json:"apkFilterRegEx"`
-	InvertAPKFilter                 bool   `json:"invertAPKFilter"`
-	AutoAPKFilterByArch             bool   `json:"autoApkFilterByArch"`
-	ExemptFromBackgroundUpdates     bool   `json:"exemptFromBackgroundUpdates"`
-	SkipUpdateNotifications         bool   `json:"skipUpdateNotifications"`
-	About                           string `json:"about"`
-}
-
-// ObtainiumAppEntry matches Obtainium's App.fromJson() schema (lib/models/app.dart).
-type ObtainiumAppEntry struct {
-	ID                 string `json:"id"`
-	URL                string `json:"url"`
-	Author             string `json:"author"`
-	Name               string `json:"name"`
-	PreferredAPKIndex  int    `json:"preferredApkIndex"`
-	AdditionalSettings string `json:"additionalSettings"`
-}
-
-// ObtainiumExportPayload matches Obtainium's AppsProviderImportExport.import() file schema.
-type ObtainiumExportPayload struct {
-	Apps []ObtainiumAppEntry `json:"apps"`
-}
-
-// CanonicalObtainiumAppEntry returns Paragrav's canonical Obtainium Android config.
-func CanonicalObtainiumAppEntry() ObtainiumAppEntry {
-	additional := ObtainiumAdditionalSettings{
-		IncludePrereleases:              false,
-		FallbackToOlderReleases:         true,
-		FilterReleaseTitlesByRegEx:      "",
-		FilterReleaseNotesByRegEx:       "",
-		VerifyLatestTag:                 false,
-		SortMethodChoice:                "date",
-		UseLatestAssetDateAsReleaseDate: false,
-		TrackOnly:                       false,
-		VersionExtractionRegEx:          "",
-		MatchGroupToUse:                 "",
-		VersionDetection:                true,
-		APKFilterRegEx:                  DefaultAndroidAssetFilterRegEx,
-		InvertAPKFilter:                 false,
-		AutoAPKFilterByArch:             true,
-		ExemptFromBackgroundUpdates:     false,
-		SkipUpdateNotifications:         false,
-		About:                           "Ultra-lightweight AI workbench for Android ARM64 - auto-updates from official Paragrav GitHub Releases.",
-	}
-	inner, _ := json.Marshal(additional)
-	return ObtainiumAppEntry{
-		ID:                 "com.paragrav",
-		URL:                DefaultRepoURL,
-		Author:             DefaultRepoOwner,
-		Name:               config.AppName,
-		PreferredAPKIndex:  0,
-		AdditionalSettings: string(inner),
-	}
-}
-
-// BuildObtainiumExportJSON returns pretty-printed Obtainium import JSON matching obtainium.json.
-func BuildObtainiumExportJSON() string {
-	b, _ := json.MarshalIndent(ObtainiumExportPayload{
-		Apps: []ObtainiumAppEntry{CanonicalObtainiumAppEntry()},
-	}, "", "  ")
-	return string(b)
-}
-
-// BuildObtainiumDeepLink returns `obtainium://app/<encodeURIComponent(json)>`.
-func BuildObtainiumDeepLink() string {
-	compact, _ := json.Marshal(CanonicalObtainiumAppEntry())
-	return "obtainium://app/" + encodeURIComponent(string(compact))
-}
-
-// BuildObtainiumRedirectURL returns the official apps.obtainium.imranr.dev redirect link.
-func BuildObtainiumRedirectURL() string {
-	return "https://apps.obtainium.imranr.dev/redirect?r=" + BuildObtainiumDeepLink()
-}
-
-// encodeURIComponent matches ECMA-262 encodeURIComponent byte-for-byte.
-func encodeURIComponent(s string) string {
-	const hexDigits = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(s) * 2)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') ||
-			(c >= 'a' && c <= 'z') ||
-			(c >= '0' && c <= '9') ||
-			c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('%')
-			b.WriteByte(hexDigits[c>>4])
-			b.WriteByte(hexDigits[c&0x0f])
-		}
-	}
-	return b.String()
-}
-
-// Prefs holds persisted Obtainium-style Desktop auto-update preferences.
+// Prefs holds persisted Desktop auto-update preferences.
 type Prefs struct {
 	AutoCheck               bool   `json:"autoCheck"`
 	IncludePrereleases      bool   `json:"includePrereleases"`
@@ -256,9 +147,6 @@ type StatusSnapshot struct {
 	ManualInstallRequired   bool         `json:"manualInstallRequired"`
 	Message                 string       `json:"message,omitempty"`
 	LastError               string       `json:"lastError,omitempty"`
-	ObtainiumRedirectURL    string       `json:"obtainiumRedirectUrl"`
-	ObtainiumDeepLink       string       `json:"obtainiumDeepLink"`
-	ObtainiumJSON           string       `json:"obtainiumJson"`
 }
 
 // Options configures a Desktop Updater Service.
@@ -280,7 +168,7 @@ type Options struct {
 	Logger            func(format string, args ...any)
 }
 
-// Service manages Paragrav Desktop's Obtainium-style GitHub Releases updates.
+// Service manages Paragrav Desktop's built-in GitHub Releases updates.
 type Service struct {
 	paths            *config.Paths
 	prefsPath        string
@@ -302,10 +190,6 @@ type Service struct {
 	host             contracts.Win32Host
 	onUpdateFound    func(rel ReleaseInfo)
 	logger           func(format string, args ...any)
-
-	obtainiumRedirectURL string
-	obtainiumDeepLink    string
-	obtainiumJSON        string
 
 	mu                    sync.RWMutex
 	prefs                 Prefs
@@ -414,9 +298,6 @@ func NewService(opts Options) *Service {
 		host:                 opts.Host,
 		onUpdateFound:        opts.OnUpdateAvailable,
 		logger:               opts.Logger,
-		obtainiumRedirectURL: BuildObtainiumRedirectURL(),
-		obtainiumDeepLink:    BuildObtainiumDeepLink(),
-		obtainiumJSON:        BuildObtainiumExportJSON(),
 		prefs:                DefaultPrefs(),
 		state:                "idle",
 	}
@@ -648,9 +529,6 @@ func (s *Service) snapshotLocked() StatusSnapshot {
 		ManualInstallRequired:   s.manualInstallRequired,
 		Message:                 s.message,
 		LastError:               s.lastError,
-		ObtainiumRedirectURL:    s.obtainiumRedirectURL,
-		ObtainiumDeepLink:       s.obtainiumDeepLink,
-		ObtainiumJSON:           s.obtainiumJSON,
 	}
 }
 
@@ -672,7 +550,7 @@ func (s *Service) UpdatePrefsJSON(patchJSON string) string {
 	return string(b)
 }
 
-// UpdatePrefs updates and persists Obtainium-style Desktop update preferences.
+// UpdatePrefs updates and persists Desktop auto-update preferences.
 func (s *Service) UpdatePrefs(patch PrefsPatch) StatusSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -696,7 +574,7 @@ func (s *Service) UpdatePrefs(patch PrefsPatch) StatusSnapshot {
 	return s.snapshotLocked()
 }
 
-// SelectRelease applies Obtainium-style GitHub Releases filtering:
+// SelectRelease applies GitHub Releases filtering:
 // skips drafts, respects includePrereleases, matches Desktop assets with assetRe
 // (preferring .zip over .exe), and honors fallbackToOlderReleases when the newest
 // release does not include a matching Windows Desktop asset.
@@ -1235,15 +1113,13 @@ func (s *Service) OpenUpdateFolder() error {
 	return host.OpenLocalFile(dir)
 }
 
-// OpenReleasePage opens the selected GitHub Release (or Releases overview / Obtainium redirect)
+// OpenReleasePage opens the selected GitHub Release (or Releases overview)
 // in the system browser via Win32Host.
 func (s *Service) OpenReleasePage(kind string) error {
 	s.mu.RLock()
 	host := s.host
 	target := s.repoURL + "/releases"
-	if kind == "obtainium" {
-		target = s.obtainiumRedirectURL
-	} else if s.latestRelease != nil && strings.TrimSpace(s.latestRelease.HTMLURL) != "" {
+	if kind != "releases" && s.latestRelease != nil && strings.TrimSpace(s.latestRelease.HTMLURL) != "" {
 		cand := strings.TrimSpace(s.latestRelease.HTMLURL)
 		if ValidateAllowedURL(cand, s.allowTestHosts) == nil {
 			target = cand

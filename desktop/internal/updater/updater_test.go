@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -395,74 +394,17 @@ func TestEndToEndCheckDownloadVerifyAndApply(t *testing.T) {
 	}
 
 	// 6. OpenReleasePage & OpenUpdateFolder delegate safely to Win32Host
-	if err := svc.OpenReleasePage("obtainium"); err != nil {
-		t.Fatalf("OpenReleasePage(obtainium): %v", err)
-	}
 	if err := svc.OpenReleasePage("release"); err != nil {
 		t.Fatalf("OpenReleasePage(release): %v", err)
 	}
 	if err := svc.OpenUpdateFolder(); err != nil {
 		t.Fatalf("OpenUpdateFolder: %v", err)
 	}
-	if len(host.openedURLs) != 2 || !strings.HasPrefix(host.openedURLs[0], "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/") {
+	if len(host.openedURLs) != 1 || !strings.Contains(host.openedURLs[0], "/releases/") {
 		t.Fatalf("unexpected openedURLs: %+v", host.openedURLs)
 	}
 	if len(host.openedFiles) != 1 || host.openedFiles[0] == "" {
 		t.Fatalf("unexpected openedFiles: %+v", host.openedFiles)
-	}
-}
-
-func TestObtainiumCanonicalConfigMatchesSchema(t *testing.T) {
-	exportRaw := BuildObtainiumExportJSON()
-	var payload ObtainiumExportPayload
-	if err := json.Unmarshal([]byte(exportRaw), &payload); err != nil {
-		t.Fatalf("invalid export JSON: %v", err)
-	}
-	if len(payload.Apps) != 1 {
-		t.Fatalf("expected 1 app in export payload, got %d", len(payload.Apps))
-	}
-	app := payload.Apps[0]
-	if app.ID != "com.paragrav" || app.URL != DefaultRepoURL || app.Author != "Comzvy" || app.Name != "Paragrav" {
-		t.Fatalf("unexpected app identity: %+v", app)
-	}
-	var inner ObtainiumAdditionalSettings
-	if err := json.Unmarshal([]byte(app.AdditionalSettings), &inner); err != nil {
-		t.Fatalf("additionalSettings is not valid JSON string: %v", err)
-	}
-	re, err := regexp.Compile(inner.APKFilterRegEx)
-	if err != nil {
-		t.Fatalf("invalid apkFilterRegEx %q: %v", inner.APKFilterRegEx, err)
-	}
-	if !re.MatchString("paragrav-v1.0.0-arm64.apk") {
-		t.Fatalf("apkFilterRegEx did not match paragrav-v1.0.0-arm64.apk")
-	}
-	if re.MatchString("paragrav-desktop-v1.0.0-windows-amd64.zip") {
-		t.Fatalf("apkFilterRegEx must not match Desktop zip")
-	}
-
-	redirect := BuildObtainiumRedirectURL()
-	prefix := "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/"
-	if !strings.HasPrefix(redirect, prefix) {
-		t.Fatalf("redirect URL missing prefix: %s", redirect)
-	}
-	decoded, err := url.PathUnescape(strings.TrimPrefix(redirect, prefix))
-	if err != nil {
-		t.Fatalf("PathUnescape failed: %v", err)
-	}
-	var decodedApp ObtainiumAppEntry
-	if err := json.Unmarshal([]byte(decoded), &decodedApp); err != nil {
-		t.Fatalf("decoded deep link JSON invalid: %v", err)
-	}
-	if decodedApp != app {
-		t.Fatalf("decoded deep link app != canonical app:\ngot:  %+v\nwant: %+v", decodedApp, app)
-	}
-
-	// Verify byte-for-byte parity with repo-root obtainium.json when present.
-	repoObtainium := filepath.Join("..", "..", "..", "obtainium.json")
-	if rawFile, err := os.ReadFile(repoObtainium); err == nil {
-		if strings.TrimSpace(string(rawFile)) != strings.TrimSpace(exportRaw) {
-			t.Fatalf("obtainium.json diverged from BuildObtainiumExportJSON():\nfile:\n%s\nwant:\n%s", string(rawFile), exportRaw)
-		}
 	}
 }
 

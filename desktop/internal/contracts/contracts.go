@@ -318,7 +318,7 @@ type WorkbenchService interface {
 	Handler() http.Handler
 }
 
-// UpdaterService manages Paragrav Desktop's Obtainium-style GitHub Releases
+// UpdaterService manages Paragrav Desktop's built-in GitHub Releases
 // auto-update checks, SHA-256-verified downloads, and safe staging/application.
 type UpdaterService interface {
 	StatusJSON() string

@@ -132,7 +132,7 @@ func TestWorkbenchUpdaterEndpointsAuthAndRouting(t *testing.T) {
 		{"/__paragrav_updates/download", ""},
 		{"/__paragrav_updates/apply", ""},
 		{"/__paragrav_updates/open-folder", ""},
-		{"/__paragrav_updates/open-release", `{"kind":"obtainium"}`},
+		{"/__paragrav_updates/open-release", `{"kind":"release"}`},
 	} {
 		req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:45259"+tc.path, bytes.NewBufferString(tc.body))
 		req.Header.Set("X-Paragrav-Bridge-Token", tokens.BridgeToken)
@@ -142,7 +142,7 @@ func TestWorkbenchUpdaterEndpointsAuthAndRouting(t *testing.T) {
 			t.Fatalf("POST %s = %d, want 200 (body=%s)", tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if !mockUpd.downloadCalled || !mockUpd.applyCalled || !mockUpd.openFolderCalled || mockUpd.lastReleaseKind != "obtainium" {
+	if !mockUpd.downloadCalled || !mockUpd.applyCalled || !mockUpd.openFolderCalled || mockUpd.lastReleaseKind != "release" {
 		t.Fatalf("expected all updater endpoints invoked: %+v", mockUpd)
 	}
 }

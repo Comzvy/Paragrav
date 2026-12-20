@@ -64,7 +64,7 @@ type Options struct {
 	// Notifications optionally exposes native notification history for /__paragrav_health.
 	Notifications contracts.NotificationHistory
 
-	// Updater optionally provides Obtainium-style GitHub Releases auto-updates over /__paragrav_updates/*.
+	// Updater optionally provides built-in GitHub Releases auto-updates over /__paragrav_updates/*.
 	Updater contracts.UpdaterService
 
 	// ForceStandalone forces Standalone UI on StartURL() and "/" (e.g. --no-core).

@@ -14,7 +14,6 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO_URL="https://github.com/Comzvy/Paragrav"
 APK="paragrav-v${V}-arm64.apk"
 DESKTOP_ZIP="paragrav-desktop-v${V}-windows-amd64.zip"
-OBTAINIUM_REDIRECT_URL="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.paragrav%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FComzvy%2FParagrav%22%2C%22author%22%3A%22Comzvy%22%2C%22name%22%3A%22Paragrav%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Eparagrav-v.*-arm64%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Ultra-lightweight%20AI%20workbench%20for%20Android%20ARM64%20-%20auto-updates%20from%20official%20Paragrav%20GitHub%20Releases.%5C%22%7D%22%7D"
 CERT_SHA256="08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE"
 
 APP_VER="$(grep '^APP_VERSION_NAME=' "$REPO_ROOT/config/app.env" 2>/dev/null | cut -d= -f2 || true)"
@@ -190,7 +189,7 @@ HEADER="${HEADER}) & Windows 11 x64 (\`${DESKTOP_ZIP}\`)"
 cat <<EOF
 ${HEADER}
 
-[Usage Guide](${REPO_URL}/blob/main/docs/usage.md) · [Auto-Updates (Obtainium)](${OBTAINIUM_REDIRECT_URL}) · [Architecture](${REPO_URL}/blob/main/docs/ARCHITECTURE.md) · [Security & Signing](${REPO_URL}/blob/main/.github/SECURITY.md#apk-signing--provenance) · [All Release Notes](${REPO_URL}/blob/main/RELEASE_NOTES.md)
+[Usage Guide](${REPO_URL}/blob/main/docs/usage.md) · [Architecture](${REPO_URL}/blob/main/docs/ARCHITECTURE.md) · [Security & Signing](${REPO_URL}/blob/main/.github/SECURITY.md#apk-signing--provenance) · [All Release Notes](${REPO_URL}/blob/main/RELEASE_NOTES.md)
 
 EOF
 
@@ -225,7 +224,7 @@ fi
 if [ -n "$DESKTOP_SHA" ]; then
   echo "- **Windows Desktop ZIP SHA-256 (\`${DESKTOP_ZIP}\`):** \`${DESKTOP_SHA}\`"
 fi
-echo "- **Auto-Updates:** Android users can subscribe in one tap via [Obtainium](${OBTAINIUM_REDIRECT_URL}) (or import [\`obtainium.json\`](${REPO_URL}/blob/main/obtainium.json)); Windows 11 Desktop checks and verifies releases automatically in **Settings ➔ General ➔ Updates** (or \`paragrav-desktop.exe --check-update\`)."
+echo "- **Auto-Updates:** Paragrav Android and Windows 11 Desktop automatically check \`Comzvy/Paragrav\` GitHub Releases and verify \`SHA256SUMS.txt\` in-app (**Settings ➔ General ➔ Updates**; Desktop also supports \`paragrav-desktop.exe --check-update\`)."
 
 if [ "$IS_LEGACY_SIGNING" -eq 1 ]; then
   echo "- **Production Signing Cert SHA-256 (\`v2.38.3+\`):** \`${CERT_SHA256}\` *(this legacy release used the pre-\`v2.38.3\` debug key)*"

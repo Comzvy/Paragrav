@@ -1,6 +1,6 @@
 /**
- * patches/app_updates/config.js - Canonical Paragrav Obtainium configuration,
- * deep-link builders, and platform/version helpers shared across Android and
+ * patches/app_updates/config.js - Canonical Paragrav GitHub Releases update
+ * configuration and platform/version helpers shared across Android and
  * Windows 11 Desktop workbenches.
  */
 'use strict';
@@ -14,49 +14,6 @@ var APP_UPDATES_STYLE_ID = 'agy-app-updates-styles';
 var APP_UPDATES_MODAL_BACKDROP_ID = 'agy-app-updates-modal-backdrop';
 var APP_UPDATES_PILL_ID = 'agy-app-updates-floating-pill';
 var APP_UPDATES_DEFAULT_VERSION = '1.0.0';
-
-var OBTAINIUM_ADDITIONAL_SETTINGS = {
-  includePrereleases: false,
-  fallbackToOlderReleases: true,
-  filterReleaseTitlesByRegEx: '',
-  filterReleaseNotesByRegEx: '',
-  verifyLatestTag: false,
-  sortMethodChoice: 'date',
-  useLatestAssetDateAsReleaseDate: false,
-  trackOnly: false,
-  versionExtractionRegEx: '',
-  matchGroupToUse: '',
-  versionDetection: true,
-  apkFilterRegEx: '^paragrav-v.*-arm64\\.apk$',
-  invertAPKFilter: false,
-  autoApkFilterByArch: true,
-  exemptFromBackgroundUpdates: false,
-  skipUpdateNotifications: false,
-  about: 'Ultra-lightweight AI workbench for Android ARM64 - auto-updates from official Paragrav GitHub Releases.'
-};
-
-function getObtainiumAppConfig() {
-  return {
-    id: 'com.paragrav',
-    url: APP_UPDATES_REPO_URL,
-    author: APP_UPDATES_REPO_OWNER,
-    name: APP_UPDATES_REPO_NAME,
-    preferredApkIndex: 0,
-    additionalSettings: JSON.stringify(OBTAINIUM_ADDITIONAL_SETTINGS)
-  };
-}
-
-function getObtainiumExportJson() {
-  return JSON.stringify({ apps: [getObtainiumAppConfig()] }, null, 2);
-}
-
-function getObtainiumDeepLink() {
-  return 'obtainium://app/' + encodeURIComponent(JSON.stringify(getObtainiumAppConfig()));
-}
-
-function getObtainiumRedirectUrl() {
-  return 'https://apps.obtainium.imranr.dev/redirect?r=' + getObtainiumDeepLink();
-}
 
 function isWindowsDesktopHost() {
   try {
@@ -134,22 +91,4 @@ function formatUpdateBytes(bytes) {
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   return (n / (1024 * 1024)).toFixed(1) + ' MB';
-}
-
-function copyTextSafely(text) {
-  if (typeof text !== 'string' || !text) return Promise.resolve(false);
-  try {
-    var bridge = (typeof window !== 'undefined') ? (window.Android || window.AndroidBridge) : null;
-    var tok = getAppUpdatesBridgeToken();
-    if (bridge && typeof bridge.copyToClipboard === 'function' && tok) {
-      var ok = bridge.copyToClipboard(tok, text);
-      if (ok) return Promise.resolve(true);
-    }
-  } catch (_) {}
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return false; });
-    }
-  } catch (_) {}
-  return Promise.resolve(false);
 }

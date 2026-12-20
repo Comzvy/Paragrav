@@ -475,7 +475,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	})
 	app.RemoteLocalAI = remoteLocalAI
 
-	// 5b. Obtainium-style GitHub Releases Auto-Updater service.
+	// 5b. Built-in GitHub Releases Auto-Updater service.
 	upd := updater.NewService(updater.Options{
 		Paths:          paths,
 		CurrentVersion: config.AppVersionName,
@@ -523,7 +523,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		_ = proxy.SetKeepScreenOn(true)
 	}
 
-	// Start non-blocking Obtainium-style background GitHub Release checks in interactive GUI sessions.
+	// Start non-blocking background GitHub Release checks in interactive GUI sessions.
 	if !cfg.Headless && strings.TrimSpace(cfg.ScreenshotPath) == "" {
 		upd.StartBackgroundLoop(ctx)
 	}

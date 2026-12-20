@@ -17,13 +17,6 @@ if (typeof window !== 'undefined' && !window.__AG_APP_UPDATES_INSTALLED__) {
     releasesUrl: APP_UPDATES_RELEASES_URL,
     isWindowsDesktopHost: isWindowsDesktopHost,
     isAndroidNativeUpdaterAvailable: isAndroidNativeUpdaterAvailable,
-    getObtainiumConfig: getObtainiumAppConfig,
-    getObtainiumExportJson: getObtainiumExportJson,
-    getObtainiumDeepLink: getObtainiumDeepLink,
-    getObtainiumRedirectUrl: getObtainiumRedirectUrl,
-    openObtainium: function () {
-      return openExternalSafely(getObtainiumRedirectUrl());
-    },
     getState: function () {
       if (isWindowsDesktopHost()) return desktopUpdaterState;
       return getEffectiveUpdateState() || callAndroidUpdaterBridge('status');

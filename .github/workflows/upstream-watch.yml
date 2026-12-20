@@ -380,7 +380,7 @@ jobs:
               echo "### How to Ship This Update to Users"
               echo "1. Review and merge this PR into \`main\`."
               echo "2. Bump \`APP_VERSION_NAME\` / \`APP_VERSION_CODE\` in \`config/app.env\` (if not already bumped) and push tag \`v<APP_VERSION_NAME>\` or dispatch **Build and Release Paragrav**."
-              echo "3. Once published to GitHub Releases, all Paragrav Android & Windows Desktop users automatically receive the in-app **Software Update** prompt (and Obtainium updates)."
+              echo "3. Once published to GitHub Releases, all Paragrav Android & Windows Desktop users automatically receive the in-app **Software Update** prompt."
             else
               echo "- **Full CI Verification Gate:** FAILED (\`${FAILED_GATES}\`) — opened as **Draft PR** for maintainer inspection."
             fi

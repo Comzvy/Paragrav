@@ -2,19 +2,6 @@
   "use strict";
 
   var THEME_KEY = "paragrav-site-theme";
-  var OBTAINIUM_FALLBACK = JSON.stringify({
-    apps: [
-      {
-        id: "com.paragrav",
-        url: "https://github.com/Comzvy/Paragrav",
-        author: "Comzvy",
-        name: "Paragrav",
-        preferredApkIndex: 0,
-        additionalSettings:
-          '{"includePrereleases":false,"fallbackToOlderReleases":true,"filterReleaseTitlesByRegEx":"","filterReleaseNotesByRegEx":"","verifyLatestTag":false,"sortMethodChoice":"date","useLatestAssetDateAsReleaseDate":false,"trackOnly":false,"versionExtractionRegEx":"","matchGroupToUse":"","versionDetection":true,"apkFilterRegEx":"^paragrav-v.*-arm64\\\\.apk$","invertAPKFilter":false,"autoApkFilterByArch":true,"exemptFromBackgroundUpdates":false,"skipUpdateNotifications":false,"about":"Ultra-lightweight AI workbench for Android ARM64 - auto-updates from official Paragrav GitHub Releases."}'
-      }
-    ]
-  }, null, 2);
 
   /* ---------- 1. Theme Controller (System / Light / Dark) ---------- */
   var mediaQuery = window.matchMedia
@@ -394,26 +381,6 @@
         });
       });
     });
-
-  var copyObtainiumBtn = document.getElementById("copy-obtainium-btn");
-  if (copyObtainiumBtn) {
-    copyObtainiumBtn.addEventListener("click", function () {
-      fetch("./obtainium.json")
-        .then(function (res) {
-          if (!res.ok) throw new Error("fetch failed");
-          return res.text();
-        })
-        .catch(function () {
-          return OBTAINIUM_FALLBACK;
-        })
-        .then(function (jsonText) {
-          return writeClipboard(jsonText.trim());
-        })
-        .then(function () {
-          flashCopied(copyObtainiumBtn, "Copy JSON");
-        });
-    });
-  }
 
   /* ---------- 6. Live GitHub Releases Hydration (Silent Fallback) ---------- */
   function hydrateLatestRelease() {

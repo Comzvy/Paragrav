@@ -1,8 +1,8 @@
 /**
  * patches/app_updates/inject.js - Injects Settings -> General -> Updates card
- * for both Android (built-in GitHub Releases in-app updater + Obtainium links)
- * and Windows 11 Desktop (built-in Obtainium-style GitHub Releases auto-updater
- * backed by /__paragrav_updates/*), plus once-per-launch native state hydration.
+ * for both Android (built-in GitHub Releases in-app updater) and Windows 11
+ * Desktop (built-in GitHub Releases auto-updater backed by /__paragrav_updates/*),
+ * plus once-per-launch native state hydration.
  */
 'use strict';
 
@@ -86,16 +86,6 @@ function formatCheckTime(iso) {
   }
 }
 
-function flashButtonLabel(btn, tempText, restoreText) {
-  if (!btn) return;
-  btn.textContent = tempText;
-  setTimeout(function () {
-    try {
-      if (btn.isConnected) btn.textContent = restoreText;
-    } catch (_) {}
-  }, 1800);
-}
-
 function makeUpdaterToggleRow(label, sub, checked, testId, onChange) {
   var row = document.createElement('label');
   row.className = 'agy-upd-toggle-row';
@@ -128,7 +118,7 @@ function renderAndroidUpdatesCard(card, stateOverride) {
   var hasNativeUpdater = isAndroidNativeUpdaterAvailable();
 
   if (!hasNativeUpdater) {
-    renderAndroidObtainiumFallbackCard(card);
+    renderGitHubReleasesFallbackCard(card);
     return;
   }
 
@@ -257,7 +247,7 @@ function renderAndroidUpdatesCard(card, stateOverride) {
   var relBtn = document.createElement('button');
   relBtn.type = 'button';
   relBtn.className = 'agy-upd-btn';
-  relBtn.setAttribute('data-testid', 'obtainium-releases-btn');
+  relBtn.setAttribute('data-testid', 'app-updates-releases-btn');
   relBtn.textContent = 'GitHub Releases';
   relBtn.addEventListener('click', function () {
     openExternalSafely((latest && latest.releaseUrl) || APP_UPDATES_RELEASES_URL);
@@ -287,39 +277,6 @@ function renderAndroidUpdatesCard(card, stateOverride) {
     }
   ));
 
-  var foot = document.createElement('div');
-  foot.className = 'agy-upd-foot';
-  var footText = document.createElement('span');
-  footText.textContent = 'Prefer background updates via Obtainium?';
-  var footLinks = document.createElement('span');
-  footLinks.style.display = 'inline-flex';
-  footLinks.style.gap = '10px';
-
-  var addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'agy-upd-link-btn';
-  addBtn.setAttribute('data-testid', 'obtainium-add-btn');
-  addBtn.textContent = 'Add to Obtainium';
-  addBtn.addEventListener('click', function () {
-    openExternalSafely(getObtainiumRedirectUrl());
-  });
-
-  var copyBtn = document.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'agy-upd-link-btn';
-  copyBtn.setAttribute('data-testid', 'obtainium-copy-config-btn');
-  copyBtn.textContent = 'Copy obtainium.json';
-  copyBtn.addEventListener('click', function () {
-    copyTextSafely(getObtainiumExportJson()).then(function (ok) {
-      flashButtonLabel(copyBtn, ok ? 'Copied!' : 'Copy failed', 'Copy obtainium.json');
-    });
-  });
-
-  footLinks.appendChild(addBtn);
-  footLinks.appendChild(copyBtn);
-  foot.appendChild(footText);
-  foot.appendChild(footLinks);
-
   card.appendChild(head);
   card.appendChild(statusBox);
 
@@ -339,10 +296,9 @@ function renderAndroidUpdatesCard(card, stateOverride) {
 
   card.appendChild(actions);
   card.appendChild(toggles);
-  card.appendChild(foot);
 }
 
-function renderAndroidObtainiumFallbackCard(card) {
+function renderGitHubReleasesFallbackCard(card) {
   card.innerHTML = '';
 
   var head = document.createElement('div');
@@ -353,18 +309,20 @@ function renderAndroidObtainiumFallbackCard(card) {
 
   var title = document.createElement('div');
   title.className = 'agy-upd-title';
-  title.textContent = 'Auto-Updates via Obtainium';
+  title.textContent = 'In-App Updates (GitHub Releases)';
 
   var desc = document.createElement('div');
   desc.className = 'agy-upd-desc';
-  desc.textContent = 'Receive automatic signed Android APK updates directly from official Paragrav GitHub Releases using Obtainium.';
+  desc.textContent = isRemoteControlWebHost()
+    ? 'Manage in-app updates directly on the host device or browse official Paragrav GitHub Releases.'
+    : 'Download signed official Paragrav releases directly from Comzvy/Paragrav GitHub Releases.';
 
   titleWrap.appendChild(title);
   titleWrap.appendChild(desc);
 
   var pill = document.createElement('span');
   pill.className = 'agy-upd-pill';
-  pill.textContent = 'v' + getCurrentAppVersion() + ' · Android ARM64';
+  pill.textContent = 'v' + getCurrentAppVersion() + ' · GitHub Releases';
 
   head.appendChild(titleWrap);
   head.appendChild(pill);
@@ -372,46 +330,19 @@ function renderAndroidObtainiumFallbackCard(card) {
   var actions = document.createElement('div');
   actions.className = 'agy-upd-actions';
 
-  var addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'agy-upd-btn agy-upd-btn-primary';
-  addBtn.setAttribute('data-testid', 'obtainium-add-btn');
-  addBtn.textContent = 'Add to Obtainium';
-  addBtn.addEventListener('click', function () {
-    openExternalSafely(getObtainiumRedirectUrl());
-  });
-
-  var copyBtn = document.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'agy-upd-btn';
-  copyBtn.setAttribute('data-testid', 'obtainium-copy-config-btn');
-  copyBtn.textContent = 'Copy obtainium.json';
-  copyBtn.addEventListener('click', function () {
-    copyTextSafely(getObtainiumExportJson()).then(function (ok) {
-      flashButtonLabel(copyBtn, ok ? 'Copied!' : 'Copy failed', 'Copy obtainium.json');
-    });
-  });
-
   var relBtn = document.createElement('button');
   relBtn.type = 'button';
-  relBtn.className = 'agy-upd-btn';
-  relBtn.setAttribute('data-testid', 'obtainium-releases-btn');
+  relBtn.className = 'agy-upd-btn agy-upd-btn-primary';
+  relBtn.setAttribute('data-testid', 'app-updates-releases-btn');
   relBtn.textContent = 'GitHub Releases';
   relBtn.addEventListener('click', function () {
     openExternalSafely(APP_UPDATES_RELEASES_URL);
   });
 
-  actions.appendChild(addBtn);
-  actions.appendChild(copyBtn);
   actions.appendChild(relBtn);
-
-  var foot = document.createElement('div');
-  foot.className = 'agy-upd-foot';
-  foot.textContent = 'Tracks Comzvy/Paragrav (paragrav-v*-arm64.apk). If Obtainium is not installed yet, tapping Add to Obtainium opens the download page.';
 
   card.appendChild(head);
   card.appendChild(actions);
-  card.appendChild(foot);
 }
 
 function renderDesktopUpdatesCard(card, st) {
@@ -432,7 +363,7 @@ function renderDesktopUpdatesCard(card, st) {
 
   var desc = document.createElement('div');
   desc.className = 'agy-upd-desc';
-  desc.textContent = 'Obtainium-style direct updates from Comzvy/Paragrav with SHA-256 checksum verification against SHA256SUMS.txt.';
+  desc.textContent = 'Direct in-app updates from Comzvy/Paragrav GitHub Releases with SHA-256 checksum verification against SHA256SUMS.txt.';
 
   titleWrap.appendChild(title);
   titleWrap.appendChild(desc);
@@ -551,43 +482,10 @@ function renderDesktopUpdatesCard(card, st) {
     }
   ));
 
-  var foot = document.createElement('div');
-  foot.className = 'agy-upd-foot';
-  var footText = document.createElement('span');
-  footText.textContent = 'Using Paragrav on Android too?';
-  var footLinks = document.createElement('span');
-  footLinks.style.display = 'inline-flex';
-  footLinks.style.gap = '10px';
-
-  var obtLink = document.createElement('button');
-  obtLink.type = 'button';
-  obtLink.className = 'agy-upd-link-btn';
-  obtLink.textContent = 'Open Obtainium Link';
-  obtLink.addEventListener('click', function () {
-    callDesktopUpdaterApi('open-release', 'POST', { kind: 'obtainium' });
-  });
-
-  var copyObt = document.createElement('button');
-  copyObt.type = 'button';
-  copyObt.className = 'agy-upd-link-btn';
-  copyObt.textContent = 'Copy obtainium.json';
-  copyObt.addEventListener('click', function () {
-    var payload = (st && st.obtainiumJson) ? st.obtainiumJson : getObtainiumExportJson();
-    copyTextSafely(payload).then(function (ok) {
-      flashButtonLabel(copyObt, ok ? 'Copied!' : 'Copy failed', 'Copy obtainium.json');
-    });
-  });
-
-  footLinks.appendChild(obtLink);
-  footLinks.appendChild(copyObt);
-  foot.appendChild(footText);
-  foot.appendChild(footLinks);
-
   card.appendChild(head);
   card.appendChild(statusBox);
   card.appendChild(actions);
   card.appendChild(toggles);
-  card.appendChild(foot);
 }
 
 function runDesktopUpdaterAction(card, action, method, bodyObj) {

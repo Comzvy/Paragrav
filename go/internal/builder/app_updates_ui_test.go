@@ -12,13 +12,34 @@ import (
 //  1. Once-per-launch auto-popup modal on updateAvailable push
 //  2. XSS-safe Markdown release notes rendering (zero <script>, zero javascript: links)
 //  3. Live download progress -> dismiss modal -> floating pill -> ready install flow
-//  4. Android Settings -> General -> Updates card token-gated bridge wiring + Obtainium parity
+//  4. Android Settings -> General -> Updates card token-gated bridge wiring (GitHub Releases only)
+func repoRootForAppUpdatesTest(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := wd
+	for i := 0; i < 6; i++ {
+		if _, err := os.Stat(filepath.Join(cur, "config", "app.env")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	t.Fatalf("could not locate config/app.env from %s", wd)
+	return ""
+}
+
 func TestAndroidInAppUpdateModalAndSettingsUI(t *testing.T) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not found on PATH")
 	}
-	root := repoRootForObtainiumTest(t)
+	root := repoRootForAppUpdatesTest(t)
 	bundlePath := filepath.Join(root, "web", "generated", "patches", "app_updates.js")
 	if _, err := os.Stat(bundlePath); err != nil {
 		t.Fatalf("missing built bundle %s: %v", bundlePath, err)
@@ -245,11 +266,14 @@ sandbox.AndroidBridge = sandbox.Android;
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
 
-// 1. Settings card injected with Android native updater controls + Obtainium links
+// 1. Settings card injected with Android native GitHub Releases updater controls (no Obtainium)
 assert.ok(doc.getElementById('agy-app-updates-section'), 'Updates section injected');
 assert.ok(doc.querySelector('[data-testid="android-check-updates-btn"]'), 'Android check button present');
-assert.ok(doc.querySelector('[data-testid="obtainium-add-btn"]'), 'Obtainium button preserved');
-assert.ok(doc.querySelector('[data-testid="obtainium-copy-config-btn"]'), 'Obtainium copy button preserved');
+assert.ok(doc.querySelector('[data-testid="app-updates-releases-btn"]'), 'GitHub Releases button present');
+assert.strictEqual(doc.querySelector('[data-testid="obtainium-add-btn"]'), null, 'Obtainium add button removed');
+assert.strictEqual(doc.querySelector('[data-testid="obtainium-copy-config-btn"]'), null, 'Obtainium copy button removed');
+assert.strictEqual(sandbox.__agAppUpdates.openObtainium, undefined, 'openObtainium API removed');
+assert.strictEqual(sandbox.__agAppUpdates.getObtainiumExportJson, undefined, 'getObtainiumExportJson API removed');
 
 // 2. Push available update with Markdown + XSS probes -> auto-opens modal once
 const updateState = {

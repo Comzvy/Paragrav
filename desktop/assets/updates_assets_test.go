@@ -23,7 +23,7 @@ func TestDesktopUpdatesUIContracts(t *testing.T) {
 		`id="btn-upd-check"`,
 		`id="btn-upd-download"`,
 		`id="btn-upd-apply"`,
-		`id="btn-upd-obtainium"`,
+		`id="btn-upd-releases"`,
 		`id="settings-upd-autocheck"`,
 		`id="settings-upd-prerelease"`,
 		"/__paragrav_updates/",
@@ -31,5 +31,8 @@ func TestDesktopUpdatesUIContracts(t *testing.T) {
 		if !strings.Contains(standalone, needle) {
 			t.Errorf("standalone.html missing %q", needle)
 		}
+	}
+	if strings.Contains(strings.ToLower(standalone), "obtainium") {
+		t.Errorf("standalone.html must not contain Obtainium references")
 	}
 }

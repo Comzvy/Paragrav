@@ -6,7 +6,6 @@ on:
       - main
     paths:
       - 'site/**'
-      - 'obtainium.json'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -38,10 +37,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Sync Obtainium config & validate static site
+      - name: Validate static site
         run: |
           set -euo pipefail
-          cp obtainium.json site/obtainium.json
           test -f site/index.html
           test -f site/styles.css
           test -f site/app.js

@@ -570,7 +570,7 @@ object AppUpdateManager {
             }
 
             var candidate = selectReleaseCandidate(primaryRes.body, includePrereleases)
-            // Obtainium-style fallbackToOlderReleases: if latest release lacks an Android APK asset yet,
+            // Fallback to older releases: if latest release lacks an Android APK asset yet,
             // inspect recent releases for the newest release that ships paragrav-v*-arm64.apk.
             if (!includePrereleases && (candidate == null || candidate.assetUrl.isEmpty())) {
                 val listRes = fetchTextWithEtag("$baseRepo/releases?per_page=15", prefs, MAX_RELEASE_JSON_BYTES)

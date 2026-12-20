@@ -2325,7 +2325,7 @@ function pageHtml(mode) {
     assert.strictEqual(android.settingsDrawerVis, 'hidden', 'closed portrait settings drawer hidden');
     assert.strictEqual(android.settingsDrawerOp, '0', 'closed portrait settings drawer opacity 0');
     assert.ok(android.speakerAvatarShadow && android.speakerAvatarShadow !== 'none', 'Swarm speaker avatar styled');
-    assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'Obtainium updates pill tinted');
+    assert.ok(android.updPillBg.startsWith('rgba(') && !android.updPillBg.includes('128, 128, 128'), 'App updates pill tinted');
     assert.strictEqual(android.composerBlur, 'none', 'zero composer blur on Android');
     assert.ok(android.leafPopoverBlur.includes('blur(24px)'), 'floating popover uses neutral frosted glass blur: ' + android.leafPopoverBlur);
     assert.ok(android.catModalBlur.includes('blur(24px)'), 'floating modal uses neutral frosted glass blur: ' + android.catModalBlur);

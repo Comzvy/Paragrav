@@ -704,6 +704,7 @@ try {
 
   await cdp('Page.enable');
   await cdp('Runtime.enable');
+  await cdp('Page.bringToFront');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
   await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await cdp('Page.addScriptToEvaluateOnNewDocument', {
@@ -721,7 +722,7 @@ try {
 
   await cdp('Page.navigate', { url: bootUrl });
   let domState = null;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 120; i++) {
     await new Promise(r => setTimeout(r, 250));
     const ev = await cdp('Runtime.evaluate', {
       expression: 'JSON.stringify({ rootChildren: document.getElementById("root")?.children.length ?? 0, rootHtmlLen: document.getElementById("root")?.innerHTML.length ?? 0, overlay: !!document.getElementById("agy-remote-status-overlay") })',

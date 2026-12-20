@@ -542,6 +542,7 @@ try {
   await cdp('Page.enable');
   await cdp('Runtime.enable');
   await cdp('Network.enable');
+  await cdp('Page.bringToFront');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
   await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await cdp('Emulation.setUserAgentOverride', {
@@ -550,7 +551,7 @@ try {
 
   await cdp('Page.navigate', { url: pairUrl });
   let state = null;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 120; i++) {
     await new Promise(r => setTimeout(r, 250));
     const ev = await cdp('Runtime.evaluate', {
       expression: 'JSON.stringify({' +

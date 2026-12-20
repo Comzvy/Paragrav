@@ -14,15 +14,15 @@ import (
 	"time"
 )
 
-// WriteFifoNonBlocking writes one line to a named FIFO using O_WRONLY|O_NONBLOCK.
+// WriteFifoNonBlocking writes one line to a named FIFO using O_WRONLY|O_NONBLOCK|O_NOFOLLOW.
 // Returns false immediately (ENXIO) if no reader is open, preventing hangs.
 func WriteFifoNonBlocking(fifoPath, data string) bool {
 	safePath := GetSafePipePath(fifoPath)
-	info, err := os.Stat(safePath)
+	info, err := os.Lstat(safePath)
 	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 		return false
 	}
-	fd, err := syscall.Open(safePath, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+	fd, err := syscall.Open(safePath, syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return false
 	}
@@ -93,7 +93,7 @@ func RunFifoListener(ctx context.Context, fifoPath string, broker *EventBroker, 
 	// 1. Open never blocks waiting for a writer (allowing immediate ctx cancellation).
 	// 2. Writers never race against ENXIO between reopen cycles.
 	// 3. Go's netpoller registers the non-blocking FIFO fd, enabling SetReadDeadline wakeup on ctx.Done().
-	fd, err := syscall.Open(safePath, syscall.O_RDWR|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(safePath, syscall.O_RDWR|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return 0, err
 	}

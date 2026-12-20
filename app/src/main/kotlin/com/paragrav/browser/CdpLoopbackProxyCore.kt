@@ -13,7 +13,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -59,7 +61,11 @@ class CdpLoopbackProxyCore(
         val headers: Map<String, String>,
         val hasNonEmptyOrigin: Boolean,
         val hostHeaderCount: Int,
+        val hasInvalidDuplicateHeaders: Boolean = false,
+        val hasTransferEncoding: Boolean = false,
     )
+
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
 
     private val browserWsSecret: String = CdpJsonUtil.generateHexToken(32)
     private val browserWsPath: String = "${CdpConfigSeeder.WS_BROWSER_PATH}/$browserWsSecret"
@@ -171,6 +177,11 @@ class CdpLoopbackProxyCore(
         serverSocket = null
         actualPort = -1
         acceptThread?.interrupt()
+        val socketsSnapshot = ArrayList(activeSockets)
+        activeSockets.clear()
+        for (s in socketsSnapshot) {
+            IoUtil.closeQuietly(s)
+        }
         executor.shutdownNow()
         wsPumpExecutor.shutdownNow()
         CdpConfigSeeder.removeDevToolsActivePort(filesDir)
@@ -181,6 +192,7 @@ class CdpLoopbackProxyCore(
     fun getActiveBackendMode(): String = activeBackendMode
 
     private fun handleClient(client: Socket) {
+        activeSockets.add(client)
         var upstream: Socket? = null
         try {
             client.soTimeout = 5000
@@ -189,6 +201,10 @@ class CdpLoopbackProxyCore(
             val clientOut = client.getOutputStream()
 
             val req = readHttpHead(clientIn) ?: return
+            if (req.hasInvalidDuplicateHeaders || req.hasTransferEncoding) {
+                writeSimpleError(clientOut, 400, "Bad Request")
+                return
+            }
             val parts = req.startLine.split(" ")
             if (parts.size < 2) {
                 writeSimpleError(clientOut, 400, "Bad Request")
@@ -217,6 +233,10 @@ class CdpLoopbackProxyCore(
             val isWsUpgrade = "websocket".equals(getHeaderIgnoreCase(req.headers, "upgrade"), ignoreCase = true)
             var isAuthenticatedBrowserWs = false
             var normalizedPageWsPath: String? = null
+            val isAuthenticatedHttp = !isWsUpgrade && CdpJsonUtil.constantTimeEquals(
+                browserWsSecret,
+                getHeaderIgnoreCase(req.headers, HEADER_CDP_TOKEN),
+            )
             if (isWsUpgrade) {
                 if (cleanPath.startsWith("/devtools/browser")) {
                     if (!CdpJsonUtil.constantTimeEquals(browserWsPath, cleanPath)) {
@@ -243,8 +263,7 @@ class CdpLoopbackProxyCore(
                     || cleanPath.startsWith("/json/close/")
                     || cleanPath.startsWith("/json/activate/")
                 ) {
-                    val tok = getHeaderIgnoreCase(req.headers, HEADER_CDP_TOKEN)
-                    if (!CdpJsonUtil.constantTimeEquals(browserWsSecret, tok)) {
+                    if (!isAuthenticatedHttp) {
                         writeSimpleError(clientOut, 403, "Forbidden: missing or invalid CDP token")
                         return
                     }
@@ -274,6 +293,7 @@ class CdpLoopbackProxyCore(
                 connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), target.port), 2000)
                 soTimeout = 5000
             }
+            activeSockets.add(upstream)
 
             if (isWsUpgrade) {
                 val upstreamPath = if (isAuthenticatedBrowserWs) {
@@ -291,7 +311,7 @@ class CdpLoopbackProxyCore(
 
             forwardHttp(
                 clientOut, upstream, method, path, version, req.headers, bodyBytes,
-                target.port, target.adapterToken,
+                target.port, target.adapterToken, isAuthenticatedHttp,
             )
         } catch (e: IOException) {
             try {
@@ -303,6 +323,8 @@ class CdpLoopbackProxyCore(
             } catch (_: IOException) {
             }
         } finally {
+            upstream?.let { activeSockets.remove(it) }
+            activeSockets.remove(client)
             IoUtil.closeQuietly(upstream)
             IoUtil.closeQuietly(client)
         }
@@ -402,6 +424,8 @@ class CdpLoopbackProxyCore(
                 pump.cancel(true)
             }
         } finally {
+            activeSockets.remove(upstream)
+            activeSockets.remove(client)
             IoUtil.closeQuietly(upstream)
             IoUtil.closeQuietly(client)
         }
@@ -418,6 +442,7 @@ class CdpLoopbackProxyCore(
         bodyBytes: ByteArray,
         targetPort: Int,
         adapterToken: String?,
+        isAuthenticatedHttp: Boolean,
     ) {
         val upstreamOut = upstream.getOutputStream()
         val upstreamIn = BufferedInputStream(upstream.getInputStream(), SOCKET_BUF_BYTES)
@@ -456,7 +481,10 @@ class CdpLoopbackProxyCore(
         val isJsonEndpoint = path == "/json" || path.startsWith("/json/") || path.startsWith("/json?")
         if (isJsonEndpoint && respHead.startLine.contains(" 200") && respBody.isNotEmpty()) {
             val bodyStr = String(respBody, StandardCharsets.UTF_8)
-            val rewritten = CdpJsonUtil.rewriteWebSocketHost(bodyStr, "127.0.0.1:$actualPort") ?: bodyStr
+            var rewritten = CdpJsonUtil.rewriteWebSocketHost(bodyStr, "127.0.0.1:$actualPort") ?: bodyStr
+            if (!isAuthenticatedHttp && (path == "/json" || path == "/json/list" || path.startsWith("/json?") || path.startsWith("/json/list?"))) {
+                rewritten = CdpJsonUtil.redactQueryFragmentsInTargetListJson(rewritten)
+            }
             respBody = rewritten.toByteArray(StandardCharsets.UTF_8)
         }
 
@@ -550,6 +578,9 @@ class CdpLoopbackProxyCore(
             val headers = LinkedHashMap<String, String>()
             var hasNonEmptyOrigin = false
             var hostHeaderCount = 0
+            var upgradeCount = 0
+            var contentLengthCount = 0
+            var transferEncodingCount = 0
             var headerLines = 0
             var line: String?
             while (readHeaderLine(inStream).also { line = it } != null && line!!.isNotEmpty()) {
@@ -562,14 +593,24 @@ class CdpLoopbackProxyCore(
                     val k = cur.substring(0, colon).trim()
                     val v = cur.substring(colon + 1).trim()
                     headers[k] = v
-                    if ("origin".equals(k, ignoreCase = true) && v.isNotEmpty()) {
-                        hasNonEmptyOrigin = true
-                    } else if ("host".equals(k, ignoreCase = true)) {
-                        hostHeaderCount++
+                    when {
+                        "origin".equals(k, ignoreCase = true) && v.isNotEmpty() -> hasNonEmptyOrigin = true
+                        "host".equals(k, ignoreCase = true) -> hostHeaderCount++
+                        "upgrade".equals(k, ignoreCase = true) -> upgradeCount++
+                        "content-length".equals(k, ignoreCase = true) -> contentLengthCount++
+                        "transfer-encoding".equals(k, ignoreCase = true) -> transferEncodingCount++
                     }
                 }
             }
-            return HttpMessageHead(startLine, headers, hasNonEmptyOrigin, hostHeaderCount)
+            val hasInvalidDup = upgradeCount > 1 || contentLengthCount > 1 || transferEncodingCount > 1
+            return HttpMessageHead(
+                startLine,
+                headers,
+                hasNonEmptyOrigin,
+                hostHeaderCount,
+                hasInvalidDup,
+                transferEncodingCount > 0,
+            )
         }
 
         @Throws(IOException::class)
@@ -678,19 +719,20 @@ class CdpLoopbackProxyCore(
         @Throws(IOException::class)
         private fun readHeaderLine(inStream: InputStream): String? {
             val baos = ByteArrayOutputStream(128)
+            var totalBytes = 0
             var b: Int
             while (inStream.read().also { b = it } != -1) {
                 if (b == '\n'.code) {
                     break
                 }
+                if (++totalBytes > 16 * 1024) {
+                    throw IOException("HTTP header line exceeds 16 KiB limit")
+                }
                 if (b != '\r'.code) {
-                    if (baos.size() >= 16 * 1024) {
-                        throw IOException("HTTP header line exceeds 16 KiB limit")
-                    }
                     baos.write(b)
                 }
             }
-            if (b == -1 && baos.size() == 0) {
+            if (b == -1 && totalBytes == 0) {
                 return null
             }
             return String(baos.toByteArray(), StandardCharsets.US_ASCII)

@@ -317,6 +317,7 @@ type Service struct {
 	downloadedBytes       int64
 	totalBytes            int64
 	downloadedPath        string
+	downloadedVersion     string
 	downloadedSHA256      string
 	checksumVerified      bool
 	stagedDir             string
@@ -830,7 +831,7 @@ func (s *Service) Check(ctx context.Context) StatusSnapshot {
 	s.prefs.LastKnownVersion = selected.Version
 	if IsNewerVersion(selected.Version, s.currentVersion) {
 		s.updateAvailable = true
-		if s.downloadedPath != "" && strings.Contains(s.downloadedPath, "v"+selected.Version) && s.checksumVerified {
+		if s.downloadedPath != "" && NormalizeVersion(s.downloadedVersion) == NormalizeVersion(selected.Version) && s.checksumVerified {
 			s.state = "downloaded"
 			s.message = fmt.Sprintf("Update v%s downloaded and verified — ready to apply", selected.Version)
 		} else {
@@ -1029,29 +1030,30 @@ func (s *Service) Download(ctx context.Context) StatusSnapshot {
 		return s.setErrorState(fmt.Sprintf("Close download file: %v", err))
 	}
 
-	// Verify SHA-256 against SHA256SUMS.txt if present in the GitHub Release (fail-closed!).
+	// Verify SHA-256 against SHA256SUMS.txt (strictly fail-closed!).
 	actualHash, hashErr := ComputeFileSHA256(partPath)
 	if hashErr != nil {
 		_ = os.Remove(partPath)
 		return s.setErrorState(fmt.Sprintf("Compute SHA-256: %v", hashErr))
 	}
-	verified := false
-	if strings.TrimSpace(rel.ChecksumURL) != "" {
-		expectedHash, csErr := s.fetchExpectedChecksum(ctx, rel.ChecksumURL, cleanAsset)
-		if csErr != nil {
-			_ = os.Remove(partPath)
-			return s.setErrorState(fmt.Sprintf("SHA-256 checksum fetch failed: %v", csErr))
-		}
-		if expectedHash == "" {
-			_ = os.Remove(partPath)
-			return s.setErrorState(fmt.Sprintf("SHA256SUMS.txt is missing an entry for %s", cleanAsset))
-		}
-		if _, vErr := VerifyFileSHA256(partPath, expectedHash); vErr != nil {
-			_ = os.Remove(partPath)
-			return s.setErrorState(fmt.Sprintf("Verification failed: %v", vErr))
-		}
-		verified = true
+	if strings.TrimSpace(rel.ChecksumURL) == "" {
+		_ = os.Remove(partPath)
+		return s.setErrorState("Release is missing required SHA256SUMS.txt checksum manifest")
 	}
+	expectedHash, csErr := s.fetchExpectedChecksum(ctx, rel.ChecksumURL, cleanAsset)
+	if csErr != nil {
+		_ = os.Remove(partPath)
+		return s.setErrorState(fmt.Sprintf("SHA-256 checksum fetch failed: %v", csErr))
+	}
+	if expectedHash == "" {
+		_ = os.Remove(partPath)
+		return s.setErrorState(fmt.Sprintf("SHA256SUMS.txt is missing an entry for %s", cleanAsset))
+	}
+	if _, vErr := VerifyFileSHA256(partPath, expectedHash); vErr != nil {
+		_ = os.Remove(partPath)
+		return s.setErrorState(fmt.Sprintf("Verification failed: %v", vErr))
+	}
+	verified := true
 
 	_ = os.Remove(destPath)
 	if err := os.Rename(partPath, destPath); err != nil {
@@ -1067,14 +1069,11 @@ func (s *Service) Download(ctx context.Context) StatusSnapshot {
 		s.totalBytes = written
 	}
 	s.downloadedPath = destPath
+	s.downloadedVersion = NormalizeVersion(rel.Version)
 	s.downloadedSHA256 = actualHash
 	s.checksumVerified = verified
 	s.lastError = ""
-	if verified {
-		s.message = fmt.Sprintf("Downloaded & SHA-256 verified %s — ready to apply", cleanAsset)
-	} else {
-		s.message = fmt.Sprintf("Downloaded %s (SHA-256: %s…) — ready to apply", cleanAsset, actualHash[:12])
-	}
+	s.message = fmt.Sprintf("Downloaded & SHA-256 verified %s — ready to apply", cleanAsset)
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
 	return snap
@@ -1137,6 +1136,11 @@ func (s *Service) Apply(ctx context.Context) StatusSnapshot {
 	}
 
 	s.mu.Lock()
+	if s.state == "applying" || (s.state == "applied" && s.restartRequired) {
+		snap := s.snapshotLocked()
+		s.mu.Unlock()
+		return snap
+	}
 	s.state = "applying"
 	s.lastError = ""
 	s.message = "Staging update..."
@@ -1432,19 +1436,21 @@ func ApplyStagedUpdate(currentExePath, stagedExePath, stagedWebDir string) error
 			newWeb := filepath.Join(installDir, ".web.new")
 			bakWeb := filepath.Join(installDir, ".web.bak")
 			_ = os.RemoveAll(newWeb)
-			if err := copyDirRecursive(stagedWebDir, newWeb); err == nil {
-				_ = os.RemoveAll(bakWeb)
-				if rErr := os.Rename(targetWeb, bakWeb); rErr == nil {
-					if rErr2 := os.Rename(newWeb, targetWeb); rErr2 != nil {
-						_ = os.Rename(bakWeb, targetWeb)
-						_ = os.RemoveAll(newWeb)
-					} else {
-						_ = os.RemoveAll(bakWeb)
-					}
-				} else {
-					_ = os.RemoveAll(newWeb)
-				}
+			if err := copyDirRecursive(stagedWebDir, newWeb); err != nil {
+				_ = os.RemoveAll(newWeb)
+				return fmt.Errorf("stage updated web assets: %w", err)
 			}
+			_ = os.RemoveAll(bakWeb)
+			if rErr := os.Rename(targetWeb, bakWeb); rErr != nil {
+				_ = os.RemoveAll(newWeb)
+				return fmt.Errorf("backup existing web assets: %w", rErr)
+			}
+			if rErr2 := os.Rename(newWeb, targetWeb); rErr2 != nil {
+				_ = os.Rename(bakWeb, targetWeb)
+				_ = os.RemoveAll(newWeb)
+				return fmt.Errorf("install updated web assets: %w", rErr2)
+			}
+			_ = os.RemoveAll(bakWeb)
 		}
 	}
 	return nil

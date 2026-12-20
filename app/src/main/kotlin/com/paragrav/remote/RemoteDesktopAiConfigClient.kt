@@ -3,6 +3,7 @@ package com.paragrav.remote
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
+import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.theme.AmbientThemeConfig
 import com.paragrav.theme.AmbientThemePrefs
 import org.json.JSONObject
@@ -562,7 +563,19 @@ class RemoteDesktopAiConfigClient internal constructor(
         val wantProxy = enabled && usable.isNotEmpty()
         val targetCloudCodeUrl = if (wantProxy) {
             val epoch = cloudCodeEpoch.incrementAndGet()
-            "http://127.0.0.1:${desc.gatewayPort}/cloudcode/s$epoch"
+            var remoteGwToken: String? = null
+            if (desc.dataDir.isNotBlank()) {
+                val tokPath = RemoteByokCoordinator.joinTargetPath(desc.dataDir, "logs", "gateway.token", desc.isWindows)
+                val tokRead = readRemoteFileBytes(
+                    invoker,
+                    uuid,
+                    RemoteByokCoordinator.toFileUri(tokPath, desc.isWindows),
+                )
+                if (tokRead.error == null && !tokRead.notFound && tokRead.bytes.isNotEmpty()) {
+                    remoteGwToken = String(tokRead.bytes, StandardCharsets.UTF_8).trim().ifEmpty { null }
+                }
+            }
+            SystemGatewayServer.buildCloudCodeEndpointUrl(desc.gatewayPort, remoteGwToken, epoch)
         } else {
             RemoteByokCoordinator.DEFAULT_CLOUDCODE_RESET_URL
         }
@@ -1255,25 +1268,31 @@ class RemoteDesktopAiConfigClient internal constructor(
             if (host.isEmpty()) {
                 return "Base URL is missing a hostname."
             }
-            val isLexicalLoopbackOrLinkLocal = host == "localhost" ||
+            val isLexicalBlockedHost = host == "localhost" ||
                 host.endsWith(".localhost") ||
                 host == "0.0.0.0" ||
                 host == "::1" ||
                 host == "::" ||
                 host.startsWith("127.") ||
-                host.startsWith("::ffff:127.") ||
-                host.startsWith("::ffff:7f") ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
                 host.startsWith("169.254.") ||
                 host.startsWith("fe80:") ||
-                isAlternativeNumericIpv4Loopback(host)
-            if (isLexicalLoopbackOrLinkLocal) {
+                (host.contains(':') && (host.startsWith("fc") || host.startsWith("fd"))) ||
+                host.startsWith("::ffff:") ||
+                host.startsWith("2002:") ||
+                host.startsWith("2001:0:") ||
+                host.startsWith("2001:0000:") ||
+                host.startsWith("64:ff9b:") ||
+                isAlternativeNumericIpv4Blocked(host)
+            if (isLexicalBlockedHost) {
                 return LOOPBACK_TEST_BLOCKED_MSG
             }
             if (resolveDns) {
                 try {
                     val addrs = InetAddress.getAllByName(host)
                     for (addr in addrs) {
-                        if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress) {
+                        if (isBlockedInetAddress(addr)) {
                             return LOOPBACK_TEST_BLOCKED_MSG
                         }
                     }
@@ -1285,19 +1304,64 @@ class RemoteDesktopAiConfigClient internal constructor(
         }
 
         private const val LOOPBACK_TEST_BLOCKED_MSG =
-            "Localhost/loopback endpoints (e.g. Desktop Ollama or llama.cpp) run on Desktop " +
-                "and cannot be tested directly from Android. Save the profile to apply it on Desktop."
+            "Localhost/loopback or private-network endpoints (e.g. Desktop Ollama or llama.cpp) " +
+                "cannot be tested directly from Android. Save the profile to apply it on Desktop."
 
-        private fun isAlternativeNumericIpv4Loopback(host: String): Boolean {
-            // Reject single-integer / hex / octal IPv4 obfuscations (e.g. 2130706433, 0x7f000001, 0177.0.0.1).
+        private fun isBlockedInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return true
+            }
+            val raw = addr.address
+            if (raw.size == 4) {
+                val b0 = raw[0].toInt() and 0xff
+                val b1 = raw[1].toInt() and 0xff
+                val b2 = raw[2].toInt() and 0xff
+                if (b0 == 0 || b0 == 10 || b0 == 127) return true
+                if (b0 == 100 && b1 in 64..127) return true // CGNAT 100.64.0.0/10
+                if (b0 == 169 && b1 == 254) return true // Link-local / IMDS
+                if (b0 == 172 && b1 in 16..31) return true // RFC 1918
+                if (b0 == 192 && b1 == 168) return true // RFC 1918
+                if (b0 == 192 && b1 == 0 && b2 == 0) return true // IETF protocol assignments
+                if (b0 == 198 && (b1 == 18 || b1 == 19)) return true // Benchmark 198.18.0.0/15
+            } else if (raw.size == 16) {
+                val b0 = raw[0].toInt() and 0xff
+                val b1 = raw[1].toInt() and 0xff
+                // ULA fc00::/7
+                if ((b0 and 0xfe) == 0xfc) return true
+                // IPv4-mapped ::ffff:0:0/96
+                val isV4Mapped = (0..9).all { raw[it].toInt() == 0 } &&
+                    (raw[10].toInt() and 0xff) == 0xff &&
+                    (raw[11].toInt() and 0xff) == 0xff
+                if (isV4Mapped) return true
+                // 6to4 2002::/16, Teredo 2001:0000::/32, NAT64 64:ff9b::/96 & 64:ff9b:1::/48
+                if (b0 == 0x20 && b1 == 0x02) return true
+                if (b0 == 0x20 && b1 == 0x01 && raw[2].toInt() == 0 && raw[3].toInt() == 0) return true
+                if (b0 == 0x00 && b1 == 0x64 && (raw[2].toInt() and 0xff) == 0xff && (raw[3].toInt() and 0xff) == 0x9b) return true
+            }
+            return false
+        }
+
+        private fun isAlternativeNumericIpv4Blocked(host: String): Boolean {
+            // Reject single-integer / hex / octal IPv4 obfuscations (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+            // as well as RFC 1918, CGNAT, and link-local dotted IPv4 addresses.
             if (host.startsWith("0x") || host.all { it.isDigit() }) {
                 return true
             }
             val parts = host.split('.')
             if (parts.size in 2..4 && parts.all { p -> p.isNotEmpty() && (p.startsWith("0x") || p.all { it.isDigit() }) }) {
                 val first = parseIpv4Part(parts[0]) ?: return true
-                if (first == 0L || first == 127L) return true
-                if (first == 169L && parts.size >= 2 && parseIpv4Part(parts[1]) == 254L) return true
+                val second = if (parts.size >= 2) parseIpv4Part(parts[1]) else null
+                if (first == 0L || first == 10L || first == 127L) return true
+                if (first == 100L && second != null && second in 64L..127L) return true
+                if (first == 169L && second == 254L) return true
+                if (first == 172L && second != null && second in 16L..31L) return true
+                if (first == 192L && second == 168L) return true
+                if (first == 198L && second != null && (second == 18L || second == 19L)) return true
             }
             return false
         }

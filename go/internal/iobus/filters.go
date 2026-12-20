@@ -2,6 +2,7 @@ package iobus
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -53,10 +54,11 @@ func FilterOpenURL(line string) *FilterResult {
 	if line == "" {
 		return nil
 	}
+	trimmedLine := strings.TrimLeft(line, " \t")
 	for _, prefix := range openURLPrefixes {
-		if idx := strings.Index(line, prefix); idx >= 0 {
-			u := strings.TrimSpace(line[idx+len(prefix):])
-			if u != "" {
+		if strings.HasPrefix(trimmedLine, prefix) {
+			u := strings.TrimSpace(trimmedLine[len(prefix):])
+			if isValidOpenHTTPURL(u) {
 				return &FilterResult{
 					Event:  "core.url.open",
 					Source: "language_server:stdout",
@@ -67,7 +69,7 @@ func FilterOpenURL(line string) *FilterResult {
 	}
 	for _, kw := range oauthKeywords {
 		if strings.Contains(line, kw) {
-			if m := urlRegex.FindString(line); m != "" {
+			if m := urlRegex.FindString(line); m != "" && isAllowedAutoDetectedOAuthURL(m) {
 				return &FilterResult{
 					Event:  "core.url.open",
 					Source: "language_server:stdout",
@@ -78,6 +80,45 @@ func FilterOpenURL(line string) *FilterResult {
 		}
 	}
 	return nil
+}
+
+func isValidOpenHTTPURL(raw string) bool {
+	if raw == "" || len(raw) > 4096 {
+		return false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
+}
+
+func isAllowedAutoDetectedOAuthURL(raw string) bool {
+	if !isValidOpenHTTPURL(raw) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case scheme == "https" && (host == "accounts.google.com" || host == "oauth2.googleapis.com"):
+		return true
+	case scheme == "https" && (host == "antigravity.google" || strings.HasSuffix(host, ".antigravity.google")):
+		return true
+	case (host == "127.0.0.1" || host == "localhost" || host == "::1") && strings.Contains(u.Path, "/auth/callback"):
+		return true
+	default:
+		return false
+	}
 }
 
 // FilterTaskEvents detects agent task lifecycle transitions and tool calls.

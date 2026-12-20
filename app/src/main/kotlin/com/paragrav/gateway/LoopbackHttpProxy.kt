@@ -412,11 +412,13 @@ object LoopbackHttpProxy {
         }
     }
 
+    internal const val TUNNEL_IDLE_TIMEOUT_MS = 300_000
+
     @JvmStatic
     @Throws(IOException::class)
     fun configureTunnelSockets(clientSocket: Socket?, upstream: Socket?) {
         if (clientSocket != null) {
-            clientSocket.soTimeout = 0
+            clientSocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
             try {
                 clientSocket.tcpNoDelay = true
             } catch (_: IOException) {
@@ -427,7 +429,7 @@ object LoopbackHttpProxy {
             }
         }
         if (upstream != null) {
-            upstream.soTimeout = 0
+            upstream.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
             try {
                 upstream.tcpNoDelay = true
             } catch (_: IOException) {
@@ -934,11 +936,40 @@ object LoopbackHttpProxy {
                     return isBlockedIpv4(b12, b13, b14, b15)
                 }
             }
-            // NAT64 well-known prefix 64:ff9b::/96
+            // IPv4-translated addresses ::ffff:0:0:0/96 (RFC 2765)
+            if (b0 == 0 && b1 == 0 && bytes[2].toInt() == 0 && bytes[3].toInt() == 0 &&
+                bytes[4].toInt() == 0 && bytes[5].toInt() == 0 && bytes[6].toInt() == 0 && bytes[7].toInt() == 0 &&
+                (bytes[8].toInt() and 0xFF) == 0xFF && (bytes[9].toInt() and 0xFF) == 0xFF &&
+                bytes[10].toInt() == 0 && bytes[11].toInt() == 0
+            ) {
+                return isBlockedIpv4(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF,
+                )
+            }
+            // 6to4 prefix 2002::/16 (embeds IPv4 in bytes 2..5)
+            if (b0 == 0x20 && b1 == 0x02) {
+                return isBlockedIpv4(
+                    bytes[2].toInt() and 0xFF,
+                    bytes[3].toInt() and 0xFF,
+                    bytes[4].toInt() and 0xFF,
+                    bytes[5].toInt() and 0xFF,
+                )
+            }
+            // Teredo prefix 2001:0000::/32 (can tunnel to internal IPv4)
+            if (b0 == 0x20 && b1 == 0x01 && bytes[2].toInt() == 0 && bytes[3].toInt() == 0) {
+                return true
+            }
+            // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48 (RFC 8215)
             if (b0 == 0x00 && b1 == 0x64 &&
                 (bytes[2].toInt() and 0xFF) == 0xFF &&
                 (bytes[3].toInt() and 0xFF) == 0x9B
             ) {
+                if (bytes[4].toInt() == 0 && (bytes[5].toInt() and 0xFF) == 0x01) {
+                    return true
+                }
                 var zeroMid = true
                 for (i in 4 until 12) {
                     if (bytes[i].toInt() != 0) {
@@ -963,10 +994,13 @@ object LoopbackHttpProxy {
     private fun isBlockedIpv4(b0: Int, b1: Int, b2: Int, b3: Int): Boolean {
         if (b0 == 0) return true                       // 0.0.0.0/8 (unspecified)
         if (b0 == 10) return true                      // 10.0.0.0/8 (RFC 1918)
+        if (b0 == 100 && b1 in 64..127) return true    // 100.64.0.0/10 (CGNAT / Alibaba IMDS 100.100.100.200)
         if (b0 == 127) return true                     // 127.0.0.0/8 (loopback)
         if (b0 == 169 && b1 == 254) return true        // 169.254.0.0/16 (link-local / metadata)
         if (b0 == 172 && b1 in 16..31) return true     // 172.16.0.0/12 (RFC 1918)
+        if (b0 == 192 && b1 == 0 && b2 == 0) return true // 192.0.0.0/24 (IETF protocol assignments)
         if (b0 == 192 && b1 == 168) return true        // 192.168.0.0/16 (RFC 1918)
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true // 198.18.0.0/15 (benchmarking)
         if (b0 >= 224) return true                     // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
         return false
     }

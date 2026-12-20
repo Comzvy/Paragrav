@@ -1636,17 +1636,18 @@ func TestFirstPaintThemeInjectionAndSidecarEvictionConsistency(t *testing.T) {
 		t.Fatalf("must not emit inline style.backgroundColor: %s", lightHTML)
 	}
 
-	// 2. sidecarProxy eviction keeps tokens, cookies, and registered maps consistent while preserving active port.
+	// 2. sidecarProxy LRU eviction evicts only the single oldest entry (no clear-all DoS) while preserving active port.
 	sp := newSidecarProxy()
 	for p := 20000; p < 20000+maxSidecarTrackedPorts; p++ {
 		sp.tokens[p] = fmt.Sprintf("tok-%d", p)
 		sp.cookies[p] = fmt.Sprintf("sid=%d", p)
 		sp.registered[p] = true
+		sp.lastUsed[p] = time.Unix(int64(p), 0)
 	}
 	sp.tokens[29999] = "tok-active"
 	sp.registerPort(29999)
-	if len(sp.tokens) != 1 || sp.tokens[29999] != "tok-active" || !sp.registered[29999] || len(sp.cookies) != 0 {
-		t.Fatalf("unexpected sidecarProxy post-eviction state: tokens=%v cookies=%v reg=%v", sp.tokens, sp.cookies, sp.registered)
+	if len(sp.tokens) != maxSidecarTrackedPorts || sp.tokens[29999] != "tok-active" || !sp.registered[29999] || sp.registered[20000] {
+		t.Fatalf("unexpected sidecarProxy post-eviction state: len=%d active=%v oldestReg=%v", len(sp.tokens), sp.registered[29999], sp.registered[20000])
 	}
 
 	// 3. Panic inside bridge dispatch is recovered into HTTP 500 JSON cleanly,
@@ -1724,5 +1725,60 @@ func TestInjectWorkbenchHTMLAmbientThemeBootGlobals(t *testing.T) {
 	}
 	if !strings.Contains(lightHTML, `_r.style.colorScheme="light"`) {
 		t.Fatalf("expected light colorScheme preserved when disabled: %s", lightHTML)
+	}
+}
+
+func TestWorkbenchSecurityHardeningAIProxyCoreProxyAndSidecar(t *testing.T) {
+	// C4: /__paragrav_ai/* allowlist blocks /gateway* and /cloudcode* while permitting inference routes.
+	for _, blocked := range []string{"/gateway", "/gateway/status", "/v1/../gateway", "/cloudcode/v1internal:generateContent", "/admin"} {
+		if isAllowedGatewayAIPath(blocked) {
+			t.Fatalf("C4 regression: %q must be blocked on /__paragrav_ai/*", blocked)
+		}
+	}
+	for _, allowed := range []string{"/health", "/v1/models", "/v1/chat/completions", "/v1beta/models", "/models", "/messages"} {
+		if !isAllowedGatewayAIPath(allowed) {
+			t.Fatalf("C4 regression: %q must be allowed on /__paragrav_ai/*", allowed)
+		}
+	}
+
+	const btok = "sec-bridge-tok"
+	srv, err := New(Options{
+		Port:   45259,
+		WebDir: createTestWebDir(t),
+		Tokens: &config.SessionTokens{BridgeToken: btok, CSRFToken: "csrf-sec"},
+		Bridge: &fakeBridge{token: btok},
+		Events: newFakeEventHub(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// C5: Sidecar rejects privileged ports < 1024 and prevents token overwrite on already-registered ports.
+	if srv.isAllowedSidecarPort(80) || srv.isAllowedSidecarPort(1023) {
+		t.Fatalf("C5 regression: ports < 1024 must be rejected by sidecar proxy")
+	}
+	if !srv.isAllowedSidecarPort(33573) {
+		t.Fatalf("C5 regression: unprivileged sidecar port 33573 must be allowed")
+	}
+
+	// C4 live check: POST /__paragrav_ai/gateway returns 403 Forbidden even with valid BridgeToken.
+	aiReq := httptest.NewRequest(http.MethodPost, "/__paragrav_ai/gateway", strings.NewReader(`{"command":"exec"}`))
+	aiReq.Header.Set("Origin", "http://127.0.0.1:45259")
+	aiReq.Header.Set("Content-Type", "application/json")
+	aiReq.Header.Set("X-Paragrav-Bridge-Token", btok)
+	aiRec := httptest.NewRecorder()
+	srv.handleGatewayAIProxy(aiRec, aiReq)
+	if aiRec.Code != http.StatusForbidden {
+		t.Fatalf("C4 regression: /__paragrav_ai/gateway expected 403, got %d", aiRec.Code)
+	}
+
+	// H17 live check: Cross-origin POST to handleCoreProxy returns 403 Forbidden.
+	coreReq := httptest.NewRequest(http.MethodPost, "/exa.language_server_pb.LanguageServerService/Ping", strings.NewReader(`{}`))
+	coreReq.Header.Set("Origin", "https://evil.example")
+	coreReq.Header.Set("Content-Type", "text/plain")
+	coreRec := httptest.NewRecorder()
+	srv.handleCoreProxy(coreRec, coreReq)
+	if coreRec.Code != http.StatusForbidden {
+		t.Fatalf("H17 regression: cross-origin handleCoreProxy expected 403, got %d", coreRec.Code)
 	}
 }

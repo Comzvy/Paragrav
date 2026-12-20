@@ -279,6 +279,7 @@ class CoreServerService : Service() {
                     Log.i(TAG, "agy-daemon binary refreshed; stopping previous daemon before relaunch")
                     stopBackgroundDaemon()
                 }
+                if (destroyed || stoppingByUser) return@Thread
                 val daemonBin = File(filesDir, "usr/bin/agy-daemon")
                 if (daemonBin.canExecute()) {
                     Log.i(TAG, "Starting autonomous background daemon...")
@@ -399,7 +400,10 @@ class CoreServerService : Service() {
                 if (!reopened) {
                     scheduleProcessExit()
                 } else {
-                    Log.i(TAG, "App reopened during Stop App teardown; skipping process exit")
+                    Log.i(TAG, "App reopened during Stop App teardown; relaunching CoreServerService cleanly")
+                    if (!isSupersededByNewerService()) {
+                        CoreServiceLauncher.start(applicationContext ?: this@CoreServerService)
+                    }
                 }
             }
         }, "AgyStopThread").start()
@@ -587,6 +591,7 @@ class CoreServerService : Service() {
         fun restartCore(context: Context?): Boolean {
             val svc = activeService
             if (svc != null && !svc.destroyed && svc.supervisor != null) {
+                svc.runtime?.startNetworkMonitor()
                 svc.openUrlWatcher?.start()
                 svc.supervisor?.restart()
                 svc.mainHandler.post {

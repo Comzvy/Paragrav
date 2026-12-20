@@ -28,12 +28,13 @@ object UriDispatcher {
             return false
         }
 
-        // 1. Web links: http://, https://
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        // 1. Web links: http://, https:// (case-insensitive scheme check)
+        val lowerTrimmed = trimmed.lowercase(Locale.US)
+        if (lowerTrimmed.startsWith("http://") || lowerTrimmed.startsWith("https://")) {
             // Never open internal Google API endpoints
-            if (trimmed.contains("googleapis.com/oauth2/v2/userinfo") ||
-                trimmed.contains("googleapis.com/auth") ||
-                trimmed.contains("daily-cloudcode-pa.googleapis.com")
+            if (lowerTrimmed.contains("googleapis.com/oauth2/v2/userinfo") ||
+                lowerTrimmed.contains("googleapis.com/auth") ||
+                lowerTrimmed.contains("daily-cloudcode-pa.googleapis.com")
             ) {
                 return false
             }
@@ -51,13 +52,16 @@ object UriDispatcher {
 
         // 2. Local files & directories: file:// or /storage/...
         var targetFile: File? = null
-        if (trimmed.startsWith("file://")) {
+        if (lowerTrimmed.startsWith("file://")) {
             try {
                 val parsedPath = Uri.parse(trimmed).path
                 if (parsedPath != null) {
                     targetFile = File(parsedPath)
                 }
             } catch (_: Exception) {
+            }
+            if (targetFile == null) {
+                return false
             }
         } else if (trimmed.startsWith("/")) {
             targetFile = File(trimmed)
@@ -69,13 +73,31 @@ object UriDispatcher {
             } else if (targetFile.isFile) {
                 return openFile(context, targetFile)
             }
+            return false
         }
 
-        // 3. Generic URIs (content://, mailto:, etc.)
+        // 3. Generic URIs: allowlist safe non-privileged schemes; never forward intent:/javascript:/file:
+        //    or re-export our own FileProvider URIs with FLAG_GRANT_READ_URI_PERMISSION.
         return try {
             val uri = Uri.parse(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+            val allowedGeneric = scheme == "mailto" || scheme == "tel" ||
+                scheme == "sms" || scheme == "smsto" ||
+                scheme == "geo" || scheme == "market" || scheme == "content"
+            if (!allowedGeneric) {
+                Log.w(TAG, "Blocked disallowed generic URI scheme: $scheme")
+                return false
+            }
+            if (scheme == "content") {
+                val auth = uri.authority?.lowercase(Locale.US).orEmpty()
+                val ownAuth = "${context.packageName}.fileprovider".lowercase(Locale.US)
+                if (auth == ownAuth || auth == "com.paragrav.fileprovider" || auth == "com.paragrav.dev.fileprovider") {
+                    Log.w(TAG, "Blocked external re-export of internal FileProvider URI")
+                    return false
+                }
+            }
             val intent = Intent(Intent.ACTION_VIEW, uri)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             true
         } catch (e: Exception) {
@@ -93,17 +115,9 @@ object UriDispatcher {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(intent)
             true
-        } catch (_: Exception) {
-            try {
-                val fallback = Intent(Intent.ACTION_VIEW)
-                fallback.setDataAndType(Uri.fromFile(dir), "resource/folder")
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(fallback)
-                true
-            } catch (e2: Exception) {
-                Log.w(TAG, "Cannot open directory: $dir", e2)
-                false
-            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot open directory: ${dir.name}", e)
+            false
         }
     }
 

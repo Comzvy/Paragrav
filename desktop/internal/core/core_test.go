@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"agy/pkg/byok"
 	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
 )
@@ -485,8 +486,9 @@ func TestBuildEnvironmentIsolationAndBYOKModes(t *testing.T) {
 		GatewayPort: 45260,
 		BYOKConfig:  byokCfg,
 	}))
-	if env2["CLOUD_CODE_URL"] != "http://127.0.0.1:45260/cloudcode" {
-		t.Fatalf("expected Hybrid CLOUD_CODE_URL with BYOK enabled, got %q", env2["CLOUD_CODE_URL"])
+	expectedCC := byok.BuildCloudCodeEndpointURL(45260, tokens.GatewayToken, 0)
+	if env2["CLOUD_CODE_URL"] != expectedCC {
+		t.Fatalf("expected Hybrid CLOUD_CODE_URL %q with BYOK enabled, got %q", expectedCC, env2["CLOUD_CODE_URL"])
 	}
 	if _, exists := env2["AGY_LLM_GATEWAY_URL"]; exists {
 		t.Fatalf("expected AGY_LLM_GATEWAY_URL cleared in hybrid mode")

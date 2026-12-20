@@ -102,7 +102,16 @@ func IsAllowedUpstreamURL(raw string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	return allowedUpstreamHosts[host]
+	if !allowedUpstreamHosts[host] {
+		return false
+	}
+	if host == "storage.googleapis.com" {
+		cleaned := path.Clean(u.Path)
+		if !strings.HasPrefix(cleaned, "/antigravity-public/antigravity-hub/") {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseBuildID splits a Google Antigravity build identifier (e.g. "2.42.0-6194469217894400")
@@ -1042,13 +1051,12 @@ type patcherManifestJSON struct {
 func isSuccessfulPatchGroupStatus(status string, skipGates, dryRunDiag bool) bool {
 	s := strings.ToLower(strings.TrimSpace(status))
 	switch s {
-	case "patched", "already_patched", "ok", "skipped_no_bypass":
+	case "patched", "already_patched", "ok":
 		return true
 	case "dry_run":
 		return dryRunDiag
-	}
-	if skipGates && s == "skipped_no_bypass" {
-		return true
+	case "skipped_no_bypass":
+		return skipGates
 	}
 	return false
 }
@@ -1436,7 +1444,8 @@ func EvaluateUpstream(ctx context.Context, opts EvaluateOptions) (*EvaluateRepor
 		rep.ArchiveSHA256 = archSHA
 	}
 
-	rep.OK = rep.BinaryFull.OK &&
+	rep.OK = len(rep.Errors) == 0 &&
+		rep.BinaryFull.OK &&
 		rep.BinaryNoBypass.OK &&
 		rep.WebDiagnose != nil &&
 		rep.WebDiagnose.OK &&

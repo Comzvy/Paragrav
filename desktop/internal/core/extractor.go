@@ -180,7 +180,7 @@ func ExtractCoreFromInstaller(ctx context.Context, installerPath, targetDir stri
 
 	extracted := filepath.Join(tmpDir, filepath.FromSlash(installerCoreRelPath))
 	batchErr := extractArchiveEntries(ctx, archivePath, tmpDir, allEntries)
-	if info, sErr := os.Stat(extracted); sErr != nil || info.IsDir() || info.Size() <= 0 {
+	if info, sErr := os.Lstat(extracted); sErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		// Fall back to extracting language_server.exe alone in case a minimal/older
 		// installer lacks one of the optional companion binaries.
 		if singleErr := extractArchiveEntries(ctx, archivePath, tmpDir, []string{installerCoreRelPath}); singleErr != nil {
@@ -189,9 +189,9 @@ func ExtractCoreFromInstaller(ctx context.Context, installerPath, targetDir stri
 			}
 			return "", singleErr
 		}
-		info, sErr = os.Stat(extracted)
-		if sErr != nil || info.IsDir() || info.Size() <= 0 {
-			return "", fmt.Errorf("extracted language_server.exe missing or empty at %s", extracted)
+		info, sErr = os.Lstat(extracted)
+		if sErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			return "", fmt.Errorf("extracted language_server.exe missing, symlink, or empty at %s", extracted)
 		}
 	}
 
@@ -204,7 +204,7 @@ func ExtractCoreFromInstaller(ctx context.Context, installerPath, targetDir stri
 	// right alongside language_server.exe so Desktop Remote Control can locate them.
 	for _, relCompanion := range installerCompanionRelPaths {
 		src := filepath.Join(tmpDir, filepath.FromSlash(relCompanion))
-		if info, sErr := os.Stat(src); sErr == nil && !info.IsDir() && info.Size() > 0 {
+		if info, sErr := os.Lstat(src); sErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			dst := filepath.Join(targetDir, filepath.Base(relCompanion))
 			if err := installExtractedFile(src, dst); err != nil {
 				return "", fmt.Errorf("install companion binary %s: %w", filepath.Base(relCompanion), err)

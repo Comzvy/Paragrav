@@ -103,9 +103,18 @@ object RelayWebSocket {
                 val b0 = hdr[0].toInt() and 0xFF
                 val b1 = hdr[1].toInt() and 0xFF
                 val fin = (b0 and 0x80) != 0
+                val rsv = b0 and 0x70
                 val opcode = b0 and 0x0F
                 val masked = (b1 and 0x80) != 0
                 var len = (b1 and 0x7F).toLong()
+
+                if (rsv != 0) {
+                    throw IOException("Unsupported non-zero WebSocket RSV bits: $rsv")
+                }
+                val isControlFrame = (opcode and 0x08) != 0
+                if (isControlFrame && (!fin || len > 125L)) {
+                    throw IOException("Invalid WebSocket control frame (fin=$fin, len=$len)")
+                }
 
                 val extLenBytes = when (len) {
                     126L -> 2
@@ -131,34 +140,50 @@ object RelayWebSocket {
                     throw IOException("WebSocket frame too large: $len")
                 }
 
+                // Read payload incrementally in 16 KiB chunks instead of upfront ByteArray(payloadLen)
+                // so a malicious header claiming 32 MiB on an idle/EOF socket cannot trigger OOM.
                 val payloadLen = len.toInt()
-                val payload = ByteArray(payloadLen)
-                if (payloadLen > 0) {
-                    readFully(inStream, payload, 0, payloadLen)
-                    if (masked) {
-                        val m0 = ext[extLenBytes]
-                        val m1 = ext[extLenBytes + 1]
-                        val m2 = ext[extLenBytes + 2]
-                        val m3 = ext[extLenBytes + 3]
-                        var i = 0
-                        val limit4 = payloadLen and 3.inv()
-                        while (i < limit4) {
-                            payload[i] = (payload[i].toInt() xor m0.toInt()).toByte()
-                            payload[i + 1] = (payload[i + 1].toInt() xor m1.toInt()).toByte()
-                            payload[i + 2] = (payload[i + 2].toInt() xor m2.toInt()).toByte()
-                            payload[i + 3] = (payload[i + 3].toInt() xor m3.toInt()).toByte()
-                            i += 4
-                        }
-                        while (i < payloadLen) {
-                            payload[i] = (payload[i].toInt() xor ext[extLenBytes + (i and 3)].toInt()).toByte()
-                            i++
-                        }
+                val payload = if (payloadLen == 0) {
+                    ByteArray(0)
+                } else if (payloadLen <= 64 * 1024) {
+                    val small = ByteArray(payloadLen)
+                    readFully(inStream, small, 0, payloadLen)
+                    small
+                } else {
+                    val baos = ByteArrayOutputStream(64 * 1024)
+                    val chunkBuf = ByteArray(16 * 1024)
+                    var remaining = payloadLen
+                    while (remaining > 0) {
+                        val toRead = minOf(chunkBuf.size, remaining)
+                        readFully(inStream, chunkBuf, 0, toRead)
+                        baos.write(chunkBuf, 0, toRead)
+                        remaining -= toRead
+                    }
+                    baos.toByteArray()
+                }
+                if (payloadLen > 0 && masked) {
+                    val m0 = ext[extLenBytes]
+                    val m1 = ext[extLenBytes + 1]
+                    val m2 = ext[extLenBytes + 2]
+                    val m3 = ext[extLenBytes + 3]
+                    var i = 0
+                    val limit4 = payloadLen and 3.inv()
+                    while (i < limit4) {
+                        payload[i] = (payload[i].toInt() xor m0.toInt()).toByte()
+                        payload[i + 1] = (payload[i + 1].toInt() xor m1.toInt()).toByte()
+                        payload[i + 2] = (payload[i + 2].toInt() xor m2.toInt()).toByte()
+                        payload[i + 3] = (payload[i + 3].toInt() xor m3.toInt()).toByte()
+                        i += 4
+                    }
+                    while (i < payloadLen) {
+                        payload[i] = (payload[i].toInt() xor ext[extLenBytes + (i and 3)].toInt()).toByte()
+                        i++
                     }
                 }
 
                 // Control frames (CLOSE/PING/PONG) may arrive mid-fragmentation; return directly
                 // while retaining any in-progress fragmented message state in this reader.
-                if ((opcode and 0x08) != 0) {
+                if (isControlFrame) {
                     return Frame(opcode, payload)
                 }
 

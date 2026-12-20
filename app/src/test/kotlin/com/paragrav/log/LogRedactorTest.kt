@@ -56,7 +56,14 @@ class LogRedactorTest {
             arrayOf("db_password=\"hunter2\"", "hunter2"),
             arrayOf("oauth_client_secret: cs-xyz789", "cs-xyz789"),
             arrayOf("access_token=at_111 refresh-token=rt_222 id_token=it_333", "at_111"),
-            arrayOf("device_code=dc_1 code_verifier=cv_2 session_state=ss_3 passwd=pw_4", "cv_2")
+            arrayOf("device_code=dc_1 code_verifier=cv_2 session_state=ss_3 passwd=pw_4", "cv_2"),
+            arrayOf("password=\"my secret with spaces\"", "spaces"),
+            arrayOf("secret_key='another spaced secret'", "spaced"),
+            arrayOf("Set-Cookie: sid=topsecret1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; sid2=leaked2", "leaked2"),
+            arrayOf("leaked openai sk-proj-abcdefghijklmnop12345678", "abcdefghijklmnop12345678"),
+            arrayOf("leaked google AIzaSyAbCdEfGhIjKlMnOpQrStUvWx", "AIzaSyAbCdEfGhIjKlMnOpQrStUvWx"),
+            arrayOf("leaked github ghp_0123456789abcdef0123456789", "ghp_0123456789abcdef0123456789"),
+            arrayOf("leaked hf hf_AbCdEfGhIjKlMnOpQrStUvWxYz", "hf_AbCdEfGhIjKlMnOpQrStUvWxYz")
         )
 
         for (tc in cases) {

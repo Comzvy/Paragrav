@@ -1001,8 +1001,15 @@ func (d *Dispatcher) invalidateCoreCloudCodeCache(wantProxy bool) bool {
 		if gwPort <= 0 {
 			return false
 		}
+		gwToken := ""
+		if d.gateway != nil {
+			gwToken = strings.TrimSpace(d.gateway.GatewayToken())
+		}
+		if gwToken == "" && d.tokens != nil {
+			gwToken = strings.TrimSpace(d.tokens.GatewayToken)
+		}
 		epoch := d.cloudCodeEpoch.Add(1)
-		targetURL = fmt.Sprintf("http://127.0.0.1:%d/cloudcode/s%d", gwPort, epoch)
+		targetURL = byok.BuildCloudCodeEndpointURL(gwPort, gwToken, int(epoch))
 	} else {
 		if len(byok.DefaultCloudCodeHosts) == 0 {
 			return false
@@ -2791,7 +2798,7 @@ func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
 	if resolved, err := filepath.EvalSymlinks(cleanTarget); err == nil && resolved != "" {
 		cleanTarget = filepath.Clean(resolved)
 	}
-	sensitivePaths := []string{
+	sensitiveFiles := []string{
 		d.paths.GatewayTokenFile,
 		d.paths.BYOKConfigFile,
 		d.paths.GoogleAccountsFile,
@@ -2801,11 +2808,8 @@ func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
 		d.paths.MCPConfigFile,
 		d.paths.PrefsFile,
 		d.paths.LocalLLMConfigFile,
-		d.paths.GeminiConfigDir,
-		d.paths.LogsDir,
-		filepath.Dir(d.paths.OAuthUnifiedTokenFile),
 	}
-	for _, sf := range sensitivePaths {
+	for _, sf := range sensitiveFiles {
 		if sf == "" {
 			continue
 		}
@@ -2821,7 +2825,48 @@ func (d *Dispatcher) isSensitiveInternalPath(absPath string) bool {
 			return true
 		}
 	}
+	sensitiveDirs := []string{
+		d.paths.GeminiConfigDir,
+		d.paths.LogsDir,
+		d.paths.WebView2UserDataDir,
+		filepath.Dir(d.paths.OAuthUnifiedTokenFile),
+	}
+	for _, sd := range sensitiveDirs {
+		if sd == "" {
+			continue
+		}
+		cleanSD := filepath.Clean(sd)
+		if resolved, err := filepath.EvalSymlinks(cleanSD); err == nil && resolved != "" {
+			cleanSD = filepath.Clean(resolved)
+		}
+		if isSameOrInsidePath(cleanTarget, cleanSD) {
+			return true
+		}
+	}
 	return false
+}
+
+func isSameOrInsidePath(target, dir string) bool {
+	if runtime.GOOS == "windows" {
+		lt := strings.ToLower(target)
+		ld := strings.ToLower(dir)
+		if lt == ld {
+			return true
+		}
+		sep := string(filepath.Separator)
+		if !strings.HasSuffix(ld, sep) {
+			ld += sep
+		}
+		return strings.HasPrefix(lt, ld)
+	}
+	if target == dir {
+		return true
+	}
+	rel, err := filepath.Rel(dir, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // ParseKeepScreenOnPrefDirective parses "__pref:keep_screen_on=1|0|true|false".

@@ -577,13 +577,20 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	if pgid <= 0 {
-		pgid = ReadProcPGID(pid)
+	livePGID := ReadProcPGID(pid)
+	if livePGID > 0 {
+		// Always trust the live kernel PGID of the verified language_server PID over a potentially stale file.
+		pgid = livePGID
+	} else if pgid != pid {
+		// If live PGID cannot be read, only signal pgid when it matches the verified core PID.
+		pgid = 0
 	}
 	fmt.Fprintf(stdout, "[*] Terminating standalone core process (PID: %d, PGID: %d)...\n", pid, pgid)
 
 	// Phase 1: Graceful SIGTERM
-	killPGID(pgid, syscall.SIGTERM)
+	if pgid > 0 {
+		killPGID(pgid, syscall.SIGTERM)
+	}
 	killPID(pid, syscall.SIGTERM)
 	if isLikelySplitterPID(splitterPID) {
 		killPID(splitterPID, syscall.SIGTERM)
@@ -602,7 +609,9 @@ func StopCore(rtDir string, stdout, stderr io.Writer) error {
 	// Phase 3: Escalate to SIGKILL after 5s
 	if !terminated {
 		fmt.Fprintf(stdout, "[!] Process %d did not exit within 5s; sending SIGKILL (-9)...\n", pid)
-		killPGID(pgid, syscall.SIGKILL)
+		if pgid > 0 {
+			killPGID(pgid, syscall.SIGKILL)
+		}
 		killPID(pid, syscall.SIGKILL)
 		if isLikelySplitterPID(splitterPID) {
 			killPID(splitterPID, syscall.SIGKILL)

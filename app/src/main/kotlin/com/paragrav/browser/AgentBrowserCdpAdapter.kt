@@ -21,7 +21,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadLocalRandom
@@ -79,7 +81,11 @@ class AgentBrowserCdpAdapter(
         val headers: Map<String, String>,
         val hasNonEmptyOrigin: Boolean,
         val hostHeaderCount: Int,
+        val hasInvalidDuplicateHeaders: Boolean = false,
+        val hasTransferEncoding: Boolean = false,
     )
+
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
 
     internal class HttpResponse(
         val head: HttpHead,
@@ -168,6 +174,11 @@ class AgentBrowserCdpAdapter(
         running = false
         IoUtil.closeQuietly(serverSocket)
         acceptThread?.interrupt()
+        val socketsSnapshot = ArrayList(activeSockets)
+        activeSockets.clear()
+        for (s in socketsSnapshot) {
+            IoUtil.closeQuietly(s)
+        }
         executor.shutdownNow()
         wsPumpExecutor.shutdownNow()
     }
@@ -175,6 +186,7 @@ class AgentBrowserCdpAdapter(
     fun getPort(): Int = port
 
     private fun handleClient(client: Socket) {
+        activeSockets.add(client)
         try {
             client.soTimeout = 5000
             // Wrap ONCE in BufferedInputStream so HTTP headers -> WS frames preserve exact byte handoff
@@ -182,6 +194,10 @@ class AgentBrowserCdpAdapter(
             val clientOut = client.getOutputStream()
 
             val req = readHttpHead(clientIn) ?: return
+            if (req.hasInvalidDuplicateHeaders || req.hasTransferEncoding) {
+                writeTextResponse(clientOut, 400, "Bad Request", "text/plain", "Bad Request")
+                return
+            }
             val parts = req.startLine.split(" ")
             if (parts.size < 2) {
                 writeTextResponse(clientOut, 400, "Bad Request", "text/plain", "Bad Request")
@@ -264,6 +280,7 @@ class AgentBrowserCdpAdapter(
             } catch (_: IOException) {
             }
         } finally {
+            activeSockets.remove(client)
             IoUtil.closeQuietly(client)
         }
     }
@@ -548,6 +565,9 @@ class AgentBrowserCdpAdapter(
             val headers = LinkedHashMap<String, String>()
             var hasNonEmptyOrigin = false
             var hostHeaderCount = 0
+            var upgradeCount = 0
+            var contentLengthCount = 0
+            var transferEncodingCount = 0
             var headerLines = 0
             var line: String?
             while (readHeaderLine(inStream).also { line = it } != null && line!!.isNotEmpty()) {
@@ -560,14 +580,24 @@ class AgentBrowserCdpAdapter(
                     val k = cur.substring(0, colon).trim()
                     val v = cur.substring(colon + 1).trim()
                     headers[k] = v
-                    if ("origin".equals(k, ignoreCase = true) && v.isNotEmpty()) {
-                        hasNonEmptyOrigin = true
-                    } else if ("host".equals(k, ignoreCase = true)) {
-                        hostHeaderCount++
+                    when {
+                        "origin".equals(k, ignoreCase = true) && v.isNotEmpty() -> hasNonEmptyOrigin = true
+                        "host".equals(k, ignoreCase = true) -> hostHeaderCount++
+                        "upgrade".equals(k, ignoreCase = true) -> upgradeCount++
+                        "content-length".equals(k, ignoreCase = true) -> contentLengthCount++
+                        "transfer-encoding".equals(k, ignoreCase = true) -> transferEncodingCount++
                     }
                 }
             }
-            return HttpHead(startLine, headers, hasNonEmptyOrigin, hostHeaderCount)
+            val hasInvalidDup = upgradeCount > 1 || contentLengthCount > 1 || transferEncodingCount > 1
+            return HttpHead(
+                startLine,
+                headers,
+                hasNonEmptyOrigin,
+                hostHeaderCount,
+                hasInvalidDup,
+                transferEncodingCount > 0,
+            )
         }
 
         @Throws(IOException::class)
@@ -649,19 +679,20 @@ class AgentBrowserCdpAdapter(
         @Throws(IOException::class)
         private fun readHeaderLine(inStream: InputStream): String? {
             val baos = ByteArrayOutputStream(128)
+            var totalBytes = 0
             var b: Int
             while (inStream.read().also { b = it } != -1) {
                 if (b == '\n'.code) {
                     break
                 }
+                if (++totalBytes > 16 * 1024) {
+                    throw IOException("HTTP header line exceeds 16 KiB limit")
+                }
                 if (b != '\r'.code) {
-                    if (baos.size() >= 16 * 1024) {
-                        throw IOException("HTTP header line exceeds 16 KiB limit")
-                    }
                     baos.write(b)
                 }
             }
-            if (b == -1 && baos.size() == 0) {
+            if (b == -1 && totalBytes == 0) {
                 return null
             }
             return String(baos.toByteArray(), StandardCharsets.US_ASCII)

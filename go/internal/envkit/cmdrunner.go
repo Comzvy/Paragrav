@@ -236,9 +236,9 @@ func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec 
 	}
 
 	logDir := resolveLogDir()
-	if err := os.MkdirAll(logDir, 0o755); err == nil {
+	if err := os.MkdirAll(logDir, 0o700); err == nil {
 		if line, err := json.Marshal(rec); err == nil {
-			if f, err := os.OpenFile(filepath.Join(logDir, "commands.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			if f, err := os.OpenFile(filepath.Join(logDir, "commands.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 				_, _ = f.Write(append(line, '\n'))
 				_ = f.Close()
 			}

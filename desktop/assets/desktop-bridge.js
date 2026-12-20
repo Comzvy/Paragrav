@@ -427,8 +427,26 @@
     }
   };
 
+  var seenEventIds = Object.create(null);
+  var seenEventRing = [];
+  var MAX_SEEN_EVENTS = 256;
+
+  function markEventSeen(eventId) {
+    if (typeof eventId !== 'number' || !isFinite(eventId) || eventId <= 0) return false;
+    var key = String(eventId);
+    if (seenEventIds[key]) return true;
+    seenEventIds[key] = true;
+    seenEventRing.push(key);
+    if (seenEventRing.length > MAX_SEEN_EVENTS) {
+      var oldest = seenEventRing.shift();
+      if (oldest) delete seenEventIds[oldest];
+    }
+    return false;
+  }
+
   function dispatchBridgeEvent(ev) {
     if (!ev || typeof ev !== 'object') return false;
+    if (markEventSeen(ev.eventId)) return false;
     var cbName = typeof ev.callback === 'string' ? ev.callback : '';
     if (!cbName || !ALLOWED_CALLBACKS[cbName]) return false;
     var args = Array.isArray(ev.args) ? ev.args : [];

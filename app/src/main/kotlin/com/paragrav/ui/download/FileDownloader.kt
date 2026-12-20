@@ -42,6 +42,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -51,6 +52,8 @@ object FileDownloader {
 
     private const val TAG = "FileDownloader"
     private const val MAX_BLOB_BYTES = 64 * 1024 * 1024
+    internal const val MAX_DIRECT_DOWNLOAD_BYTES = 512L * 1024L * 1024L
+    private const val MAX_DIRECT_REDIRECTS = 5
     const val REQUEST_STORAGE_DOWNLOAD = 2001
 
     class DownloadTask(
@@ -64,6 +67,7 @@ object FileDownloader {
 
     // Holds only download metadata (never Activity/WebView refs) while awaiting runtime permission.
     private val PENDING_TASKS = ArrayDeque<DownloadTask>()
+    private val awaitingAllFilesAccess = AtomicBoolean(false)
 
     private val workerSeq = AtomicInteger(1)
 
@@ -170,6 +174,8 @@ object FileDownloader {
                 executeTask(activity, null, task)
                 return
             }
+            enqueuePendingTask(task)
+            awaitingAllFilesAccess.set(true)
             Toast.makeText(
                 activity,
                 "All Files Access permission is required to download files",
@@ -185,6 +191,8 @@ object FileDownloader {
                     MainActivity.suppressNextLauncherIconSwitch()
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 } catch (_: Exception) {
+                    awaitingAllFilesAccess.set(false)
+                    clearPendingTasks()
                 }
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -204,6 +212,24 @@ object FileDownloader {
             )
         } else {
             executeTask(activity, null, task)
+        }
+    }
+
+    @JvmStatic
+    fun onHostResumed(activity: Activity?, webView: WebView?) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            return
+        }
+        if (!awaitingAllFilesAccess.compareAndSet(true, false)) {
+            return
+        }
+        if (hasStoragePermission(activity)) {
+            val tasks = drainPendingTasks()
+            for (task in tasks) {
+                executeTask(activity, webView, task)
+            }
+        } else {
+            clearPendingTasks()
         }
     }
 
@@ -490,18 +516,49 @@ object FileDownloader {
                 var targetFile: File? = null
                 var completed = false
                 try {
-                    val u = URL(fileUrl)
-                    conn = u.openConnection() as HttpURLConnection
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 30000
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 Paragrav")
-                    if (!cookies.isNullOrEmpty()) {
-                        conn.setRequestProperty("Cookie", cookies)
+                    var currentUrl = URL(fileUrl)
+                    val initialOrigin = originKey(currentUrl)
+                    var redirectCount = 0
+                    while (true) {
+                        val scheme = currentUrl.protocol.lowercase(Locale.US)
+                        if (scheme != "http" && scheme != "https") {
+                            throw IOException("Unsupported download redirect scheme: $scheme")
+                        }
+                        conn?.disconnect()
+                        conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                            setRequestProperty("User-Agent", "Mozilla/5.0 Paragrav")
+                            if (!cookies.isNullOrEmpty() && originKey(currentUrl) == initialOrigin) {
+                                setRequestProperty("Cookie", cookies)
+                            }
+                        }
+                        conn.connect()
+                        val code = conn.responseCode
+                        if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                            code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                            code == HttpURLConnection.HTTP_SEE_OTHER ||
+                            code == 307 ||
+                            code == 308
+                        ) {
+                            val location = conn.getHeaderField("Location")?.trim()
+                            if (location.isNullOrEmpty() || redirectCount >= MAX_DIRECT_REDIRECTS) {
+                                throw IOException("Too many or invalid redirects (HTTP $code)")
+                            }
+                            redirectCount++
+                            currentUrl = URL(currentUrl, location)
+                            continue
+                        }
+                        if (code >= 400) {
+                            throw RuntimeException("HTTP $code")
+                        }
+                        break
                     }
-                    conn.connect()
 
-                    if (conn.responseCode >= 400) {
-                        throw RuntimeException("HTTP ${conn.responseCode}")
+                    val advertisedLen = conn.contentLengthLong
+                    if (advertisedLen > MAX_DIRECT_DOWNLOAD_BYTES) {
+                        throw IOException("Download exceeds maximum allowed size (${MAX_DIRECT_DOWNLOAD_BYTES / (1024 * 1024)} MB)")
                     }
 
                     var disp = conn.getHeaderField("Content-Disposition")
@@ -513,7 +570,7 @@ object FileDownloader {
                         type = mimeType
                     }
 
-                    var fileName = safeFileName(URLUtil.guessFileName(fileUrl, disp, type))
+                    var fileName = safeFileName(URLUtil.guessFileName(currentUrl.toString(), disp, type))
                     if (fileName.isEmpty()) {
                         fileName = "download_${System.currentTimeMillis()}"
                     }
@@ -530,9 +587,14 @@ object FileDownloader {
                     conn.inputStream.use { input ->
                         FileOutputStream(target).use { out ->
                             val buffer = ByteArray(8192)
+                            var totalRead = 0L
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read == -1) break
+                                totalRead += read
+                                if (totalRead > MAX_DIRECT_DOWNLOAD_BYTES) {
+                                    throw IOException("Download exceeds maximum allowed size (${MAX_DIRECT_DOWNLOAD_BYTES / (1024 * 1024)} MB)")
+                                }
                                 out.write(buffer, 0, read)
                             }
                             out.flush()
@@ -548,7 +610,7 @@ object FileDownloader {
                     )
 
                     notifyDownloadSaved(appContext, target, type)
-                    Log.i(TAG, "Direct download saved: ${target.absolutePath}")
+                    Log.i(TAG, "Direct download saved: ${target.name}")
                 } catch (e: Exception) {
                     if (!completed) {
                         try {
@@ -556,11 +618,12 @@ object FileDownloader {
                         } catch (_: Throwable) {
                         }
                     }
-                    Log.e(TAG, "Direct download failed", e)
+                    val safeMsg = SensitiveDataRedactor.redactLine(e.message ?: e.javaClass.simpleName)
+                    Log.e(TAG, "Direct download failed: $safeMsg")
                     MainThreadPost.post {
                         Toast.makeText(
                             appContext,
-                            "Download failed: ${e.message}",
+                            "Download failed: $safeMsg",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -645,8 +708,15 @@ object FileDownloader {
         return if ("." == name || ".." == name) "" else name
     }
 
+    private fun originKey(url: URL): String {
+        val scheme = url.protocol.lowercase(Locale.US)
+        val host = (url.host ?: "").lowercase(Locale.US)
+        val port = if (url.port != -1) url.port else url.defaultPort
+        return "$scheme://$host:$port"
+    }
+
     @Throws(IOException::class)
-    private fun getSafeUniqueFile(downloadsDir: File, requestedName: String): File {
+    internal fun getSafeUniqueFile(downloadsDir: File, requestedName: String): File {
         val root = downloadsDir.canonicalFile
         val name = safeFileName(requestedName)
         if (name.isEmpty()) {
@@ -656,18 +726,20 @@ object FileDownloader {
         if (target == root || !PathSafety.isInside(root, target)) {
             throw IOException("download path escaped Downloads directory")
         }
-        val unique = getUniqueFile(target)
+        val unique = allocateUniqueFile(target)
         if (unique == root || !PathSafety.isInside(root, unique)) {
+            unique.delete()
             throw IOException("download path escaped Downloads directory")
         }
         return unique
     }
 
-    private fun getUniqueFile(initial: File): File {
-        if (!initial.exists()) {
+    @Throws(IOException::class)
+    private fun allocateUniqueFile(initial: File): File {
+        if (initial.createNewFile()) {
             return initial
         }
-        val parent = initial.parent
+        val parent = initial.parentFile
         val name = initial.name
         var base = name
         var ext = ""
@@ -676,12 +748,12 @@ object FileDownloader {
             base = name.substring(0, dot)
             ext = name.substring(dot)
         }
-        var file = initial
-        var count = 1
-        while (file.exists()) {
-            file = File(parent, "$base ($count)$ext")
-            count++
+        for (count in 1..10_000) {
+            val candidate = File(parent, "$base ($count)$ext")
+            if (candidate.createNewFile()) {
+                return candidate
+            }
         }
-        return file
+        throw IOException("too many duplicate filenames for $name")
     }
 }

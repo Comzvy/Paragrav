@@ -400,6 +400,27 @@ class SystemGatewayServerTest {
             )
             assertContains("413 on oversized Content-Length", "HTTP/1.1 413 Payload Too Large", tooLargeResp)
             assertContains("413 body reports payload too large", "payload too large", tooLargeResp)
+
+            // 6. C3: /cloudcode requires derived k<32-hex> path token; unauthenticated / wrong token -> 401
+            val unauthCloudCode = sendRawHttp(
+                port,
+                "POST /cloudcode/s1/v1internal:generateContent HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            assertContains("401 on unauthenticated /cloudcode/s1", "HTTP/1.1 401 Unauthorized", unauthCloudCode)
+            val badTokCloudCode = sendRawHttp(
+                port,
+                "POST /cloudcode/k00000000000000000000000000000000/s1/v1internal:generateContent HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            assertContains("401 on wrong /cloudcode path token", "HTTP/1.1 401 Unauthorized", badTokCloudCode)
+            val derived = SystemGatewayServer.deriveCloudCodePathToken(token)
+            assertEq(
+                "stripAndValidateCloudCodePath strips derived token and preserves query",
+                "/cloudcode/s1/v1internal:streamGenerateContent?alt=sse",
+                SystemGatewayServer.stripAndValidateCloudCodePath(
+                    "/cloudcode/$derived/s1/v1internal:streamGenerateContent?alt=sse",
+                    derived,
+                ),
+            )
         } finally {
             server.stop()
             deleteRecursive(tmpDir)

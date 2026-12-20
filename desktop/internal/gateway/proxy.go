@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	proxyConnectTimeout = 15 * time.Second
-	proxyHTTPTimeout    = 30 * time.Second
+	proxyConnectTimeout    = 15 * time.Second
+	proxyHTTPTimeout       = 30 * time.Second
+	proxyTunnelIdleTimeout = 5 * time.Minute
+	maxActiveProxyTunnels  = 64
 )
 
 var (
@@ -406,6 +408,65 @@ func (s *Server) dialValidatedProxyIPs(ctx context.Context, ips []net.IP, port i
 	return nil, lastErr
 }
 
+func (s *Server) registerTunnelPair(c1, c2 net.Conn) bool {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
+	if s.activeTunnels == nil {
+		s.activeTunnels = make(map[net.Conn]struct{})
+	}
+	if len(s.activeTunnels)/2 >= maxActiveProxyTunnels {
+		return false
+	}
+	s.activeTunnels[c1] = struct{}{}
+	s.activeTunnels[c2] = struct{}{}
+	return true
+}
+
+func (s *Server) unregisterTunnelPair(c1, c2 net.Conn) {
+	s.tunnelMu.Lock()
+	delete(s.activeTunnels, c1)
+	delete(s.activeTunnels, c2)
+	s.tunnelMu.Unlock()
+}
+
+func (s *Server) closeActiveTunnels() {
+	s.tunnelMu.Lock()
+	conns := make([]net.Conn, 0, len(s.activeTunnels))
+	for c := range s.activeTunnels {
+		conns = append(conns, c)
+	}
+	s.activeTunnels = nil
+	s.tunnelMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func copyWithIdleDeadline(dst net.Conn, src io.Reader, srcConn net.Conn, idle time.Duration) {
+	buf := make([]byte, 32*1024)
+	for {
+		if idle > 0 {
+			dl := time.Now().Add(idle)
+			if srcConn != nil {
+				_ = srcConn.SetReadDeadline(dl)
+			}
+			_ = dst.SetWriteDeadline(dl)
+		}
+		n, rErr := src.Read(buf)
+		if n > 0 {
+			if idle > 0 {
+				_ = dst.SetWriteDeadline(time.Now().Add(idle))
+			}
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				return
+			}
+		}
+		if rErr != nil {
+			return
+		}
+	}
+}
+
 func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.RequestURI)
 	if target == "" {
@@ -414,6 +475,14 @@ func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 	host, port, err := parseConnectAuthority(target)
 	if err != nil {
 		writeProxyTextError(w, http.StatusBadRequest, "Bad Request")
+		return
+	}
+
+	s.tunnelMu.Lock()
+	activePairs := len(s.activeTunnels) / 2
+	s.tunnelMu.Unlock()
+	if activePairs >= maxActiveProxyTunnels {
+		writeProxyTextError(w, http.StatusServiceUnavailable, "Too Many Tunnels")
 		return
 	}
 
@@ -448,15 +517,25 @@ func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 		_ = upstreamConn.Close()
 		return
 	}
+	if !s.registerTunnelPair(clientConn, upstreamConn) {
+		_, _ = clientConn.Write([]byte("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+		_ = upstreamConn.Close()
+		_ = clientConn.Close()
+		return
+	}
+	defer func() {
+		s.unregisterTunnelPair(clientConn, upstreamConn)
+		_ = upstreamConn.Close()
+		_ = clientConn.Close()
+	}()
 	if tc, ok := clientConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetKeepAlive(true)
 	}
-	_ = clientConn.SetDeadline(time.Time{})
+	_ = clientConn.SetDeadline(time.Now().Add(proxyTunnelIdleTimeout))
+	_ = upstreamConn.SetDeadline(time.Now().Add(proxyTunnelIdleTimeout))
 
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		_ = upstreamConn.Close()
-		_ = clientConn.Close()
 		return
 	}
 
@@ -476,7 +555,7 @@ func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 			}
 			wg.Done()
 		}()
-		_, _ = io.Copy(upstreamConn, clientReader)
+		copyWithIdleDeadline(upstreamConn, clientReader, clientConn, proxyTunnelIdleTimeout)
 		closeWrite(upstreamConn)
 	}()
 
@@ -488,13 +567,11 @@ func (s *Server) handleConnectProxy(w http.ResponseWriter, r *http.Request) {
 			}
 			wg.Done()
 		}()
-		_, _ = io.Copy(clientConn, upstreamConn)
+		copyWithIdleDeadline(clientConn, upstreamConn, upstreamConn, proxyTunnelIdleTimeout)
 		closeWrite(clientConn)
 	}()
 
 	wg.Wait()
-	_ = upstreamConn.Close()
-	_ = clientConn.Close()
 }
 
 func closeWrite(c net.Conn) {

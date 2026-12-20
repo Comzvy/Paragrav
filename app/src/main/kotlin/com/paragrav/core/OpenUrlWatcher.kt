@@ -13,6 +13,8 @@ import com.paragrav.oauth.GoogleAccountPool
 import com.paragrav.oauth.OAuthManager
 import com.paragrav.ui.MainActivity
 import com.paragrav.util.SensitiveDataRedactor
+import java.net.URI
+import java.util.Locale
 import java.util.regex.Pattern
 
 /**
@@ -29,6 +31,7 @@ class OpenUrlWatcher(context: Context) {
     private var registered: Boolean = false
     private var lastDispatchedUrl: String = ""
     private var lastDispatchedTime: Long = 0L
+    private val recentDispatchTimes = ArrayDeque<Long>()
 
     private val openUrlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -77,16 +80,18 @@ class OpenUrlWatcher(context: Context) {
     /** Detects stdout OPEN_URL prefixes or auth URLs; called by the stream reader. */
     fun handleStreamLine(line: String?) {
         if (line == null) return
+        val trimmedLine = line.trimStart()
         for (prefix in OPEN_URL_PREFIXES) {
-            val at = line.indexOf(prefix)
-            if (at >= 0) {
-                val url = line.substring(at + prefix.length).trim()
+            if (trimmedLine.startsWith(prefix)) {
+                val url = trimmedLine.substring(prefix.length).trim()
                 dispatchIfValid(url)
                 return
             }
         }
         // Fallback: detect OAuth or login URLs emitted by language_server / openBrowser
+        // strictly restricted to allowlisted auth/callback hosts (prevents arbitrary repo/tool stdout spoofing).
         if (line.contains("accounts.google.com")
+            || line.contains("antigravity.google")
             || (line.contains("/auth/callback") && line.contains("http"))
         ) {
             val m = URL_PATTERN.matcher(line)
@@ -97,15 +102,13 @@ class OpenUrlWatcher(context: Context) {
                     if (isInternalGoogleEndpoint(candidate)) {
                         continue
                     }
-                    if (candidate.contains("accounts.google.com")
-                        || candidate.contains("/auth/callback")
-                        || candidate.contains("antigravity.google/auth")
-                    ) {
+                    if (isAllowedAutoDetectedAuthUrl(candidate)) {
                         Log.i(
                             TAG,
                             "stream regex detected auth URL: ${SensitiveDataRedactor.safeUrl(candidate)}"
                         )
                         dispatchIfValid(candidate)
+                        return
                     }
                 }
             }
@@ -115,7 +118,13 @@ class OpenUrlWatcher(context: Context) {
     fun dispatchIfValid(rawUrl: String?) {
         if (rawUrl == null) return
         var url = rawUrl.trim()
-        if (url.isEmpty() || (!url.startsWith("http://") && !url.startsWith("https://"))) return
+        if (url.isEmpty() || url.length > MAX_OPEN_URL_LENGTH) return
+        for (i in 0 until url.length) {
+            val c = url[i]
+            if (c.code < 0x20 || c.code == 0x7f) return
+        }
+        val lower = url.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return
 
         // Never dispatch internal Google API endpoints to the user's browser
         if (isInternalGoogleEndpoint(url)) {
@@ -127,6 +136,14 @@ class OpenUrlWatcher(context: Context) {
             if (url == lastDispatchedUrl && (now - lastDispatchedTime) < 1500L) {
                 return
             }
+            while (recentDispatchTimes.isNotEmpty() && now - recentDispatchTimes.first() > RATE_LIMIT_WINDOW_MS) {
+                recentDispatchTimes.removeFirst()
+            }
+            if (recentDispatchTimes.size >= MAX_DISPATCHES_PER_WINDOW) {
+                Log.w(TAG, "Rate-limited rapid external URL launch")
+                return
+            }
+            recentDispatchTimes.addLast(now)
             lastDispatchedUrl = url
             lastDispatchedTime = now
         }
@@ -149,6 +166,9 @@ class OpenUrlWatcher(context: Context) {
 
     companion object {
         private const val TAG = "OpenUrlWatcher"
+        private const val MAX_OPEN_URL_LENGTH = 4096
+        private const val RATE_LIMIT_WINDOW_MS = 10_000L
+        private const val MAX_DISPATCHES_PER_WINDOW = 3
         private val OPEN_URL_PREFIXES = arrayOf(
             "AGY_OPEN_URL=",
             "ANTIGRAVITY_OPEN_URL:",
@@ -156,6 +176,26 @@ class OpenUrlWatcher(context: Context) {
         )
         private val URL_PATTERN: Pattern =
             Pattern.compile("https?://[\\w\\-\\.\\~:\\?\\#\\[\\]\\@\\!\\$\\&\\'\\(\\)\\*\\+,;=%/]+")
+
+        internal fun isAllowedAutoDetectedAuthUrl(rawUrl: String): Boolean {
+            return try {
+                val uri = URI(rawUrl)
+                val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+                if (scheme != "http" && scheme != "https") return false
+                val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+                val path = uri.path.orEmpty()
+                when {
+                    host == "accounts.google.com" && scheme == "https" -> true
+                    (host == "antigravity.google" || host.endsWith(".antigravity.google")) &&
+                        scheme == "https" && path.startsWith("/auth") -> true
+                    (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]") &&
+                        path.contains("/auth/callback") -> true
+                    else -> false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         private fun isInternalGoogleEndpoint(url: String): Boolean {
             return url.contains("googleapis.com/oauth2/v2/userinfo")

@@ -227,6 +227,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		CorePort:               corePort,
 		CoreHTTPPort:           coreHTTPPort,
 		GatewayPort:            gwPort,
+		GatewayToken:           gwToken,
 		WebDir:                 s.opts.WebDir,
 		GeminiDir:              geminiDir,
 		CSRFToken:              csrfToken,

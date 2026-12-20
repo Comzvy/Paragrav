@@ -12,6 +12,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.Charset
@@ -39,6 +40,7 @@ class SidecarAuthProxy {
 
     private val tokenByPort = ConcurrentHashMap<Int, String>()
     private val cookieByPort = ConcurrentHashMap<Int, String>()
+    private val portLastUsed = ConcurrentHashMap<Int, Long>()
 
     /** Ports the UI has actually opened a sidecar on (seeded by a token-bearing navigation). */
     private val registeredSidecarPorts: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -62,6 +64,10 @@ class SidecarAuthProxy {
         val method = request.method?.uppercase(Locale.US) ?: "GET"
 
         val reqHeaders = request.requestHeaders
+        // Block cross-origin external iframes from borrowing sidecar tokens/cookies.
+        if (!isTrustedSidecarCaller(reqHeaders, corePort, port)) {
+            return null
+        }
         var urlToken: String? = null
         try {
             urlToken = uri.getQueryParameter("token")
@@ -80,8 +86,9 @@ class SidecarAuthProxy {
         if (!alreadyRegistered && !hasPresentedToken) {
             return null
         }
-        if (hasPresentedToken) {
-            putBounded(tokenByPort, port, urlToken.trim())
+        portLastUsed[port] = System.nanoTime()
+        if (hasPresentedToken && (!alreadyRegistered || !tokenByPort.containsKey(port))) {
+            putBoundedLru(tokenByPort, port, urlToken.trim())
         }
 
         if ("GET" != method && "HEAD" != method) {
@@ -261,9 +268,24 @@ class SidecarAuthProxy {
             }
         }
         if (!current.isNullOrEmpty()) {
-            putBounded(cookieByPort, port, current)
+            putBoundedLru(cookieByPort, port, current)
         }
         return captured
+    }
+
+    private fun putBoundedLru(map: ConcurrentHashMap<Int, String>, port: Int, value: String) {
+        if (map.size >= MAX_TRACKED_PORTS && !map.containsKey(port)) {
+            val victim = map.keys.minByOrNull { portLastUsed[it] ?: 0L }
+            if (victim != null) {
+                map.remove(victim)
+                tokenByPort.remove(victim)
+                cookieByPort.remove(victim)
+                registeredSidecarPorts.remove(victim)
+                portLastUsed.remove(victim)
+            }
+        }
+        portLastUsed[port] = System.nanoTime()
+        map[port] = value
     }
 
     companion object {
@@ -424,17 +446,50 @@ class SidecarAuthProxy {
          * bridge, CDP router, ...). None of them may ever be treated as a sidecar target.
          */
         private val APP_RESERVED_PORTS = intArrayOf(
-            // Legacy 451xx block
-            45157, 45158, 45159, 45160, 45161, 45162, 45164, 45166, 45168, 45169, 45170, 45171, 45172,
-            // Paragrav 452xx block
-            45257, 45258, 45259, 45260, 45261, 45262, 45264, 45266, 45268, 45269, 45270, 45271, 45272,
+            // Legacy 451xx block (complete 45157..45172)
+            45157, 45158, 45159, 45160, 45161, 45162, 45163, 45164,
+            45165, 45166, 45167, 45168, 45169, 45170, 45171, 45172,
+            // Paragrav 452xx block (complete 45257..45272)
+            45257, 45258, 45259, 45260, 45261, 45262, 45263, 45264,
+            45265, 45266, 45267, 45268, 45269, 45270, 45271, 45272,
         )
 
-        private fun putBounded(map: ConcurrentHashMap<Int, String>, port: Int, value: String) {
-            if (map.size >= MAX_TRACKED_PORTS && !map.containsKey(port)) {
-                map.clear()
+        @JvmStatic
+        internal fun isTrustedSidecarCaller(
+            reqHeaders: Map<String, String>?,
+            corePort: Int,
+            targetPort: Int,
+        ): Boolean {
+            if (reqHeaders == null) return true
+            val origin = findHeaderCaseInsensitive(reqHeaders, "Origin")?.trim()
+            if (!origin.isNullOrEmpty() && !origin.equals("null", ignoreCase = true)) {
+                if (!isTrustedLoopbackOriginOrUrl(origin, corePort, targetPort)) {
+                    return false
+                }
             }
-            map[port] = value
+            val referer = findHeaderCaseInsensitive(reqHeaders, "Referer")?.trim()
+            if (!referer.isNullOrEmpty()) {
+                if (!isTrustedLoopbackOriginOrUrl(referer, corePort, targetPort)) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        private fun isTrustedLoopbackOriginOrUrl(raw: String, corePort: Int, targetPort: Int): Boolean {
+            return try {
+                val u = URI(raw)
+                val scheme = u.scheme?.lowercase(Locale.US) ?: return false
+                if (scheme != "http" && scheme != "https") return false
+                val host = u.host?.lowercase(Locale.US) ?: return false
+                if (host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]") {
+                    return false
+                }
+                val p = u.port
+                p == corePort || p == targetPort
+            } catch (_: Exception) {
+                false
+            }
         }
 
         private fun isLikelyHtmlNavigation(reqHeaders: Map<String, String>?, path: String?): Boolean {
@@ -551,7 +606,12 @@ class SidecarAuthProxy {
             conn.requestMethod = method
             conn.instanceFollowRedirects = false
             conn.connectTimeout = CONNECT_TIMEOUT_MS
-            conn.readTimeout = resolveReadTimeoutMs(reqHeaders, null)
+            val isLikelySsePath = path != null && (
+                path.endsWith("/events", ignoreCase = true) ||
+                    path.endsWith("/stream", ignoreCase = true) ||
+                    path.endsWith("/sse", ignoreCase = true)
+                )
+            conn.readTimeout = if (isLikelySsePath) SSE_READ_TIMEOUT_MS else resolveReadTimeoutMs(reqHeaders, null)
 
             val likelyHtmlNav = isLikelyHtmlNavigation(reqHeaders, path)
             copySafeRequestHeaders(reqHeaders, conn, !likelyHtmlNav)

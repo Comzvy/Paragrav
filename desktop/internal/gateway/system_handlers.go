@@ -218,7 +218,7 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 			Status:    "ERROR",
 			Source:    source,
 		}
-		s.cmdHistory.Record(rec)
+		s.recordSanitizedCommand(rec)
 		return rec
 	}
 
@@ -235,7 +235,7 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 			Status:     "ERROR",
 			Source:     source,
 		}
-		s.cmdHistory.Record(rec)
+		s.recordSanitizedCommand(rec)
 		return rec
 	}
 
@@ -252,7 +252,7 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 			Status:     "ERROR",
 			Source:     source,
 		}
-		s.cmdHistory.Record(rec)
+		s.recordSanitizedCommand(rec)
 		return rec
 	}
 
@@ -350,7 +350,7 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 		Status:     status,
 		Source:     source,
 	}
-	s.cmdHistory.Record(rec)
+	s.recordSanitizedCommand(rec)
 
 	lvl := "INFO"
 	if exitCode != 0 {
@@ -358,6 +358,22 @@ func (s *Server) ExecCommand(ctx context.Context, req contracts.ExecRequest) con
 	}
 	s.logs.Append("exec", lvl, fmt.Sprintf("[EXEC] DONE [%s] (exit=%d, %dms, status=%s)", cmdID, exitCode, durationMs, status))
 	return rec
+}
+
+func (s *Server) recordSanitizedCommand(rec contracts.CommandRecord) {
+	const maxHistoryFieldBytes = 8192
+	truncHist := func(raw string) string {
+		r := byok.RedactSecrets(raw)
+		if len(r) > maxHistoryFieldBytes {
+			return r[:maxHistoryFieldBytes] + "...[truncated]"
+		}
+		return r
+	}
+	histRec := rec
+	histRec.Cmd = truncHist(rec.Cmd)
+	histRec.Stdout = truncHist(rec.Stdout)
+	histRec.Stderr = truncHist(rec.Stderr)
+	s.cmdHistory.Record(histRec)
 }
 
 func resolveExecShell(rawShell, cmdText string) (string, []string, error) {
@@ -715,10 +731,11 @@ func (s *Server) handleRemoteHostCommand(ctx context.Context, action string) map
 // ---------------------------------------------------------------------------
 
 type wakeLockManager struct {
-	mu     sync.Mutex
-	win32  contracts.Win32Host
-	leases map[string]time.Time
-	active bool
+	mu          sync.Mutex
+	win32       contracts.Win32Host
+	leases      map[string]time.Time
+	active      bool
+	expiryTimer *time.Timer
 }
 
 func newWakeLockManager(w contracts.Win32Host) *wakeLockManager {
@@ -728,6 +745,31 @@ func newWakeLockManager(w contracts.Win32Host) *wakeLockManager {
 	}
 }
 
+func (m *wakeLockManager) rescheduleTimerLocked(now time.Time) {
+	if m.expiryTimer != nil {
+		m.expiryTimer.Stop()
+		m.expiryTimer = nil
+	}
+	if len(m.leases) == 0 {
+		return
+	}
+	var earliest time.Time
+	for _, exp := range m.leases {
+		if earliest.IsZero() || exp.Before(earliest) {
+			earliest = exp
+		}
+	}
+	wait := earliest.Sub(now)
+	if wait < 50*time.Millisecond {
+		wait = 50 * time.Millisecond
+	}
+	m.expiryTimer = time.AfterFunc(wait, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.purgeExpiredLocked(time.Now())
+	})
+}
+
 func (m *wakeLockManager) purgeExpiredLocked(now time.Time) {
 	for tag, exp := range m.leases {
 		if !now.Before(exp) {
@@ -735,6 +777,7 @@ func (m *wakeLockManager) purgeExpiredLocked(now time.Time) {
 		}
 	}
 	m.syncHostLocked()
+	m.rescheduleTimerLocked(now)
 }
 
 func (m *wakeLockManager) syncHostLocked() {
@@ -751,6 +794,10 @@ func (m *wakeLockManager) syncHostLocked() {
 func (m *wakeLockManager) ReleaseAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.expiryTimer != nil {
+		m.expiryTimer.Stop()
+		m.expiryTimer = nil
+	}
 	clear(m.leases)
 	m.syncHostLocked()
 }
@@ -822,6 +869,7 @@ func (s *Server) handleWakeLock(payload map[string]any) (int, map[string]any) {
 		}
 		m.leases[tag] = now.Add(time.Duration(timeoutMs) * time.Millisecond)
 		m.syncHostLocked()
+		m.rescheduleTimerLocked(now)
 		return http.StatusOK, map[string]any{
 			"ok":         true,
 			"held":       true,

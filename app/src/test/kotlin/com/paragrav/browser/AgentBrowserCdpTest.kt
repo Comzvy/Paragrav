@@ -514,6 +514,18 @@ class AgentBrowserCdpTest {
                     val r88 = readReplyForId(cIn, 88, events)
                     assertContains("DOM.setFileInputFiles OAuth token blocked", "restricted path", r88)
 
+                    // 7b. C2: Duplicate JSON key smuggling rejected fail-closed
+                    RelayWebSocket.writeMaskedTextFrame(
+                        cOut,
+                        "{\"id\":89,\"method\":\"Page.enable\",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1+1\"}}",
+                    )
+                    val r89 = readReplyForId(cIn, 89, events)
+                    assertContains("duplicate key smuggling blocked", "Duplicate", r89)
+                    assertTrue(
+                        "upstream never received duplicate-key smuggled Runtime.evaluate",
+                        upstreamReceived.none { m -> m.contains("\"id\":89") },
+                    )
+
                     // 8. Browser.close
                     RelayWebSocket.writeMaskedTextFrame(cOut, "{\"id\":9,\"method\":\"Browser.close\"}")
                     val r9 = readReplyForId(cIn, 9, events)

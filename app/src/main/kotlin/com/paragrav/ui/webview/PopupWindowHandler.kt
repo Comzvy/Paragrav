@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.util.Log
+import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -19,10 +20,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.paragrav.oauth.OAuthManager
 import com.paragrav.util.SensitiveDataRedactor
+import java.lang.ref.WeakReference
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Handles `window.open`: the popup is a transient, sandboxed WebView whose
@@ -48,6 +51,10 @@ class PopupWindowHandler(
         resultMsg: Message?,
     ): Boolean {
         Log.i(TAG, "onCreateWindow isDialog=$isDialog isUserGesture=$isUserGesture")
+        if (!isUserGesture) {
+            Log.w(TAG, "onCreateWindow blocked non-user-gesture popup (isDialog=$isDialog)")
+            return false
+        }
         val ctx = context
         val oauthMgr = oauth
         val transport = resultMsg?.obj as? WebView.WebViewTransport
@@ -57,22 +64,45 @@ class PopupWindowHandler(
         if (ctx is Activity && (ctx.isFinishing || ctx.isDestroyed)) {
             return false
         }
+        if (activePopups.incrementAndGet() > MAX_ACTIVE_POPUPS) {
+            activePopups.decrementAndGet()
+            Log.w(TAG, "onCreateWindow blocked: active popup limit reached")
+            return false
+        }
 
-        val popup = WebView(ctx)
+        val popup = try {
+            WebView(ctx)
+        } catch (t: Throwable) {
+            activePopups.decrementAndGet()
+            Log.w(TAG, "onCreateWindow failed creating transient WebView: ${t.message}")
+            return false
+        }
         configurePopupSettings(popup.settings)
 
+        val ctxRef = WeakReference(ctx)
+        val parentRef = WeakReference(parent)
         val mainHandler = sharedMainHandler()
         val opened = AtomicBoolean(false)
         val destroyed = AtomicBoolean(false)
         val timeoutRef = arrayOfNulls<Runnable>(1)
+        val detachListenerRef = arrayOfNulls<View.OnAttachStateChangeListener>(1)
 
         val cleanup = Runnable {
             if (!destroyed.compareAndSet(false, true)) {
                 return@Runnable
             }
+            activePopups.decrementAndGet()
             val timeout = timeoutRef[0]
             if (timeout != null) {
                 mainHandler.removeCallbacks(timeout)
+            }
+            val detachListener = detachListenerRef[0]
+            val p = parentRef.get()
+            if (detachListener != null && p != null) {
+                try {
+                    p.removeOnAttachStateChangeListener(detachListener)
+                } catch (_: Exception) {
+                }
             }
             try {
                 popup.stopLoading()
@@ -82,6 +112,20 @@ class PopupWindowHandler(
                 popup.webChromeClient = null
                 popup.webViewClient = WebViewClient()
                 popup.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (parent != null) {
+            val detachListener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) {
+                    cleanup.run()
+                }
+            }
+            detachListenerRef[0] = detachListener
+            try {
+                parent.addOnAttachStateChangeListener(detachListener)
             } catch (_: Exception) {
             }
         }
@@ -108,7 +152,10 @@ class PopupWindowHandler(
                         "popup $source -> external browser url=${SensitiveDataRedactor.safeUrl(sanitizedUrl)}",
                     )
                     if (opened.compareAndSet(false, true)) {
-                        oauthMgr.openInBrowser(ctx, sanitizedUrl)
+                        val liveCtx = ctxRef.get()
+                        if (liveCtx != null && (liveCtx !is Activity || (!liveCtx.isFinishing && !liveCtx.isDestroyed))) {
+                            oauthMgr.openInBrowser(liveCtx, sanitizedUrl)
+                        }
                     }
                     cleanup.run()
                     return true
@@ -153,6 +200,8 @@ class PopupWindowHandler(
     companion object {
         private const val TAG = "WebViewHost"
         internal const val POPUP_TIMEOUT_MS = 15_000L
+        private const val MAX_ACTIVE_POPUPS = 4
+        private val activePopups = AtomicInteger(0)
 
         @Volatile
         private var cachedMainHandler: Handler? = null

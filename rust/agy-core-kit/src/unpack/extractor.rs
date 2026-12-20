@@ -13,6 +13,30 @@ pub const DEFAULT_BINARY_NAME: &str = "language_server";
 const MAX_DECOMPRESSED_TAR_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap
 static EXTRACT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Counting reader that enforces a strict upper bound on total decompressed bytes
+/// across pre-target skipped entries, target extraction, and post-target trailer drain.
+struct BoundedReader<R: Read> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.read = self.read.saturating_add(n as u64);
+            if self.read > self.limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Decompressed archive exceeds safety cap",
+                ));
+            }
+        }
+        Ok(n)
+    }
+}
+
 fn reserve_sibling_temp_path(dest_path: &Path) -> io::Result<PathBuf> {
     let pid = std::process::id();
     for _ in 0..64 {
@@ -69,25 +93,20 @@ pub fn extract_core(src_path: &Path, dest_path: &Path, binary_name: &str) -> io:
         let tmp_path = reserve_sibling_temp_path(dest_path)?;
         let res = (|| -> io::Result<()> {
             let file = File::open(src_path)?;
-            let mut gz = GzipDecoder::new(file);
-            let written = extract_entry_by_basename(&mut gz, binary_name, &tmp_path)?;
+            let mut bounded = BoundedReader {
+                inner: GzipDecoder::new(file),
+                read: 0,
+                limit: MAX_DECOMPRESSED_TAR_BYTES,
+            };
+            let _written = extract_entry_by_basename(&mut bounded, binary_name, &tmp_path)?;
             // Drain remaining decompressed bytes (typically 1 KiB of tar EOF blocks)
             // so the RFC 1952 gzip trailer CRC-32 and ISIZE are strictly verified
             // BEFORE committing `tmp_path` to `dest_path`.
             let mut discard = vec![0u8; 16 * 1024];
-            let mut drained = written;
             loop {
-                match gz.read(&mut discard) {
+                match bounded.read(&mut discard) {
                     Ok(0) => break,
-                    Ok(k) => {
-                        drained = drained.saturating_add(k as u64);
-                        if drained > MAX_DECOMPRESSED_TAR_BYTES {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "Decompressed archive exceeds safety cap",
-                            ));
-                        }
-                    }
+                    Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 }

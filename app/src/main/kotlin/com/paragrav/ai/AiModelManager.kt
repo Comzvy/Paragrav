@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import android.widget.Toast
 import com.paragrav.BuildConfig
+import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthTokenStore
 import com.paragrav.ui.MainActivity
@@ -319,7 +320,7 @@ object AiModelManager {
         if (context != null) {
             ensureHealthLoaded(context)
         }
-        val raw = fetchModelsFromProvider(providerId, baseUrl, apiKey, wireProtocol)
+        val raw = fetchModelsFromProviderNoRedirects(providerId, baseUrl, apiKey, wireProtocol)
         if (context == null || profileId.isNullOrEmpty()) {
             return raw
         }
@@ -464,7 +465,7 @@ object AiModelManager {
                 }
                 try {
                     val raw = fetchModelsFromProviderInternal(
-                        spec.providerId, spec.baseUrl, spec.apiKey, spec.wireProtocol, 4000, 5000
+                        spec.providerId, spec.baseUrl, spec.apiKey, spec.wireProtocol, 4000, 5000, false
                     )
                     val res = JSONObject(raw)
                     if (!res.optBoolean("ok", false)) {
@@ -947,7 +948,7 @@ object AiModelManager {
         env.remove("AGY_LLM_GATEWAY_TIER_FLASH")
         env.remove("AGY_LLM_GATEWAY_TIER_FLASH_LITE")
         if (useLocalProxy) {
-            env["CLOUD_CODE_URL"] = "http://127.0.0.1:$gwPort/cloudcode"
+            env["CLOUD_CODE_URL"] = SystemGatewayServer.buildCloudCodeEndpointUrl(gwPort, gatewayToken)
         } else {
             env.remove("CLOUD_CODE_URL")
         }
@@ -3987,12 +3988,21 @@ object AiModelManager {
             val audioBytes = Base64.decode(base64Audio, Base64.DEFAULT)
             val boundary = "----AgyVoiceBoundary${System.currentTimeMillis()}"
             val ext = if (mimeType != null && mimeType.contains("webm")) "webm" else "wav"
-            val cleanMime = if (!mimeType.isNullOrEmpty()) {
+            val rawMime = if (!mimeType.isNullOrEmpty()) {
                 val semiIdx = mimeType.indexOf(';')
-                (if (semiIdx >= 0) mimeType.substring(0, semiIdx) else mimeType).trim()
+                (if (semiIdx >= 0) mimeType.substring(0, semiIdx) else mimeType)
+                    .replace("\r", "")
+                    .replace("\n", "")
+                    .trim()
+            } else {
+                ""
+            }
+            val cleanMime = if (rawMime.matches(Regex("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$"))) {
+                rawMime
             } else {
                 "audio/wav"
             }
+            val safeModel = model.replace("\r", "").replace("\n", "").trim()
 
             val baos = ByteArrayOutputStream(audioBytes.size + 512)
             val part1 = "--$boundary\r\n" +
@@ -4002,7 +4012,7 @@ object AiModelManager {
             baos.write(audioBytes)
             val part2 = "\r\n--$boundary\r\n" +
                 "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
-                "$model\r\n" +
+                "$safeModel\r\n" +
                 "--$boundary--\r\n"
             baos.write(part2.toByteArray(StandardCharsets.UTF_8))
 

@@ -39,28 +39,46 @@ object CoreLauncher {
     internal fun isCoreCmdline(buf: ByteArray, len: Int): Boolean {
         if (len <= 0) return false
         val limit = minOf(len, buf.size)
-        var firstNul = limit
+        val args = ArrayList<String>(8)
+        var start = 0
         for (i in 0 until limit) {
             if (buf[i].toInt() == 0) {
-                firstNul = i
-                break
+                if (i > start) {
+                    args.add(String(buf, start, i - start, StandardCharsets.ISO_8859_1))
+                }
+                start = i + 1
+                if (args.size >= 16) break
             }
         }
-        val argv0 = String(buf, 0, firstNul, StandardCharsets.ISO_8859_1)
-        val base0 = argv0.substringAfterLast('/')
+        if (start < limit && args.size < 16) {
+            args.add(String(buf, start, limit - start, StandardCharsets.ISO_8859_1))
+        }
+        if (args.isEmpty()) return false
+        val base0 = args[0].substringAfterLast('/')
         if (isCoreExecutableName(base0)) return true
-        // Loader / dynamic linker invocation: argv[0] is linker/loader, argv[1] is the target binary.
-        if (isLoaderExecutableName(base0) && firstNul + 1 < limit) {
-            var secondNul = limit
-            for (i in (firstNul + 1) until limit) {
-                if (buf[i].toInt() == 0) {
-                    secondNul = i
-                    break
+        // Loader / dynamic linker invocation: skip loader flags (--library-path, --preload, etc.)
+        // before checking the target binary executable name.
+        if (isLoaderExecutableName(base0) && args.size > 1) {
+            var idx = 1
+            while (idx < args.size) {
+                val arg = args[idx]
+                if (arg == "--") {
+                    idx++
+                    if (idx < args.size) {
+                        return isCoreExecutableName(args[idx].substringAfterLast('/'))
+                    }
+                    return false
                 }
+                if (arg == "--library-path" || arg == "--preload" || arg == "--inhibit-rpath" || arg == "--argv0") {
+                    idx += 2
+                    continue
+                }
+                if (arg.startsWith("-")) {
+                    idx++
+                    continue
+                }
+                return isCoreExecutableName(arg.substringAfterLast('/'))
             }
-            val argv1 = String(buf, firstNul + 1, secondNul - firstNul - 1, StandardCharsets.ISO_8859_1)
-            val base1 = argv1.substringAfterLast('/')
-            if (isCoreExecutableName(base1)) return true
         }
         return false
     }
@@ -76,6 +94,8 @@ object CoreLauncher {
         if (basename.isEmpty()) return false
         return basename == "linker" ||
             basename == "linker64" ||
+            basename == "libloader.so" ||
+            basename == "loader" ||
             basename.startsWith("ld-linux") ||
             basename.startsWith("ld-musl") ||
             basename.startsWith("libagy_loader")

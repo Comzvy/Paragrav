@@ -95,6 +95,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("tools/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         create("release") {
             val requireRelease = System.getenv("AGY_REQUIRE_RELEASE_KEYSTORE") == "1" ||
                 System.getenv("AGY_SIGN_MODE")?.equals("release", ignoreCase = true) == true
@@ -142,7 +151,7 @@ android {
         }
         getByName("debug") {
             isDebuggable = true
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

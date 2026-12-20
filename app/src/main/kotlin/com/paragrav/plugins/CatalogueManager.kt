@@ -31,7 +31,13 @@ import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -83,6 +89,21 @@ object CatalogueManager {
 
     @JvmField
     internal val ACTIVE_JOBS: ConcurrentHashMap<String, Boolean> = ConcurrentHashMap()
+
+    private val installWorkerSeq = AtomicInteger(1)
+    private val installExecutor: ExecutorService = ThreadPoolExecutor(
+        4,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(32),
+        ThreadFactory { r ->
+            Thread(r, "CatalogueInstaller-${installWorkerSeq.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        },
+        ThreadPoolExecutor.AbortPolicy()
+    ).apply { allowCoreThreadTimeOut(true) }
 
     internal const val VAULT_OWNER_MARKER: String = ".agy-vault-owner"
 
@@ -1263,31 +1284,36 @@ object CatalogueManager {
                     return out.toString()
                 }
 
-                val worker = Thread({
-                    try {
-                        emitSafe(
-                            emitter, jobId, safeId, isPlugin, "starting",
-                            "Starting installation of $name...", false, true
-                        )
-                        if (isPlugin) {
-                            installPlugin(appCtx, jobId, safeId, name, description, repoUrl, emitter)
-                        } else {
-                            installSkill(appCtx, jobId, safeId, name, description, repoUrl, subPath, emitter)
+                try {
+                    installExecutor.execute {
+                        try {
+                            emitSafe(
+                                emitter, jobId, safeId, isPlugin, "starting",
+                                "Starting installation of $name...", false, true
+                            )
+                            if (isPlugin) {
+                                installPlugin(appCtx, jobId, safeId, name, description, repoUrl, emitter)
+                            } else {
+                                installSkill(appCtx, jobId, safeId, name, description, repoUrl, subPath, emitter)
+                            }
+                            emitSafe(
+                                emitter, jobId, safeId, isPlugin, "done",
+                                (if (isPlugin) "Plugin " else "Skill ") + name + " installed and ready.",
+                                true, true
+                            )
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Install failed for $safeId: ${t.message}", t)
+                            val err = t.message ?: t.javaClass.simpleName
+                            emitSafe(emitter, jobId, safeId, isPlugin, "error", "Failed: $err", true, false)
+                        } finally {
+                            ACTIVE_JOBS.remove(lockKey)
                         }
-                        emitSafe(
-                            emitter, jobId, safeId, isPlugin, "done",
-                            (if (isPlugin) "Plugin " else "Skill ") + name + " installed and ready.",
-                            true, true
-                        )
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "Install failed for $safeId: ${t.message}", t)
-                        val err = t.message ?: t.javaClass.simpleName
-                        emitSafe(emitter, jobId, safeId, isPlugin, "error", "Failed: $err", true, false)
-                    } finally {
-                        ACTIVE_JOBS.remove(lockKey)
                     }
-                }, "CatalogueInstaller-$safeId")
-                worker.start()
+                } catch (_: RejectedExecutionException) {
+                    out.put("ok", false)
+                    out.put("error", "Too many concurrent installations, please retry")
+                    return out.toString()
+                }
                 workerStarted = true
 
                 out.put("ok", true)
@@ -2326,16 +2352,22 @@ object CatalogueManager {
         }
     }
 
-    private fun findSingleRootDir(extractDir: File): File {
+    internal fun findSingleRootDir(extractDir: File): File {
         val children = extractDir.listFiles()
         if (children != null) {
             val dirs = ArrayList<File>()
+            var significantChildren = 0
             for (c in children) {
-                if (c.isDirectory && !c.name.startsWith("__MACOSX")) {
+                val n = c.name
+                if (n == "__MACOSX" || n.startsWith("__MACOSX") || n == ".DS_Store") {
+                    continue
+                }
+                significantChildren++
+                if (c.isDirectory) {
                     dirs.add(c)
                 }
             }
-            if (dirs.size == 1 && (children.size == 1 || dirs.size == children.size)) {
+            if (dirs.size == 1 && significantChildren == 1) {
                 return dirs[0]
             }
         }

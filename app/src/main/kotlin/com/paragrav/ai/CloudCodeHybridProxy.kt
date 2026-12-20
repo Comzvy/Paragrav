@@ -5,6 +5,7 @@ import android.os.Looper
 import android.util.Log
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.core.CoreServerService
+import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.net.TcpKeepAlive
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.GoogleAccountPool
@@ -277,6 +278,7 @@ object CloudCodeHybridProxy {
     internal interface RuntimeTransitionStateProvider {
         fun shouldUseLocalProxy(): Boolean
         fun resolveGatewayPort(): Int
+        fun resolveGatewayToken(): String? = null
     }
 
     /** Functional hook for posting a `SetCloudCodeURL` request (unit-testable). */
@@ -908,15 +910,17 @@ object CloudCodeHybridProxy {
         currentlyProxied
     )
 
+    @JvmOverloads
     @JvmStatic
     internal fun resolveRuntimeCloudCodeUrl(
         wantProxy: Boolean,
         currentlyProxied: Boolean,
         gwPort: Int,
-        nextEpoch: Int
+        nextEpoch: Int,
+        gatewayToken: String? = null
     ): String? {
         if (wantProxy) {
-            return "http://127.0.0.1:$gwPort/cloudcode/s$nextEpoch"
+            return SystemGatewayServer.buildCloudCodeEndpointUrl(gwPort, gatewayToken, nextEpoch)
         }
         return if (currentlyProxied) CLOUDCODE_HOSTS[0] else null
     }
@@ -952,8 +956,9 @@ object CloudCodeHybridProxy {
                 return TransitionResult.APPLIED
             }
             val gwPort = stateProvider.resolveGatewayPort()
+            val gwToken = stateProvider.resolveGatewayToken()
             val nextEpoch = if (wantProxy) PROXY_EPOCH.incrementAndGet() else 0
-            val cloudCodeUrl = resolveRuntimeCloudCodeUrl(wantProxy, currentlyProxied, gwPort, nextEpoch)
+            val cloudCodeUrl = resolveRuntimeCloudCodeUrl(wantProxy, currentlyProxied, gwPort, nextEpoch, gwToken)
                 ?: return TransitionResult.APPLIED
             val ok = poster.post(port, csrf, cloudCodeUrl, wantProxy)
             if (CoreRuntimeState.serverUrl == null ||
@@ -987,6 +992,9 @@ object CloudCodeHybridProxy {
                     AiModelManager.shouldUseLocalCloudCodeProxy(app, hasSwitchedAccountOverride())
 
                 override fun resolveGatewayPort(): Int = AiModelManager.resolveGatewayPort(app)
+
+                override fun resolveGatewayToken(): String? =
+                    AiModelManager.readPublishedGatewayToken(app.filesDir)
             },
             CloudCodeUrlPoster { port, csrf, cloudCodeUrl, wantProxy ->
                 postSetCloudCodeUrl(app, port, csrf, cloudCodeUrl, wantProxy)

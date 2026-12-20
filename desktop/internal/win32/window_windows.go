@@ -428,17 +428,28 @@ func (h *Host) Run() error {
 	chromium.SetErrorCallback(func(err error) {
 		log.Printf("[win32/webview2] error: %v", err)
 	})
-	chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
-	chromium.SetPermission(edge.CoreWebView2PermissionKindNotifications, edge.CoreWebView2PermissionStateAllow)
-	chromium.SetPermission(edge.CoreWebView2PermissionKindMicrophone, edge.CoreWebView2PermissionStateAllow)
+	// Permissions (ClipboardRead, Notifications, Microphone) are scoped strictly
+	// to the trusted Workbench loopback origin via navGuards' PermissionRequested
+	// COM handler instead of granting globally across third-party iframes.
 
 	// Zero-latency postMessage handler for window drag and fast native window commands.
-	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				log.Printf("[win32/webview2] recovered panic in MessageCallback: %v", rec)
 			}
 		}()
+		if args != nil {
+			src, err := args.GetSource()
+			if err != nil {
+				return
+			}
+			trimmedSrc := strings.TrimSpace(src)
+			if !strings.EqualFold(trimmedSrc, "about:blank") &&
+				!isTrustedWorkbenchOriginURI(trimmedSrc, int(h.workbenchPort.Load())) {
+				return
+			}
+		}
 		h.handleWebMessage(message)
 	}
 	chromium.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
@@ -487,7 +498,7 @@ func (h *Host) Run() error {
 
 	guards, guardErr := attachNavigationGuards(
 		chromium,
-		h.opts.WorkbenchPort,
+		int(h.workbenchPort.Load()),
 		func(rawURL string) {
 			if err := OpenExternalURL(rawURL); err != nil {
 				log.Printf("[win32/nav] open external failed: %v", err)
@@ -501,7 +512,9 @@ func (h *Host) Run() error {
 	if guardErr != nil {
 		log.Printf("[win32/nav] attachNavigationGuards warning: %v", guardErr)
 	} else {
+		h.uiMu.Lock()
 		h.navGuards = guards
+		h.uiMu.Unlock()
 		h.navGuardsReady.Store(true)
 	}
 
@@ -669,8 +682,11 @@ func (h *Host) NavGuardsAttached() bool {
 // (useful when the splash window opens before Workbench binds its final port).
 func (h *Host) SetWorkbenchPort(port int) {
 	h.workbenchPort.Store(int64(port))
-	if h.navGuards != nil {
-		h.navGuards.setWorkbenchPort(port)
+	h.uiMu.Lock()
+	g := h.navGuards
+	h.uiMu.Unlock()
+	if g != nil {
+		g.setWorkbenchPort(port)
 	}
 }
 
@@ -1575,9 +1591,12 @@ func (h *Host) closeWebViewController() {
 	if h.chromium == nil {
 		return
 	}
-	if h.navGuards != nil {
-		h.navGuards.detach(h.chromium)
-		h.navGuards = nil
+	h.uiMu.Lock()
+	g := h.navGuards
+	h.navGuards = nil
+	h.uiMu.Unlock()
+	if g != nil {
+		g.detach(h.chromium)
 	}
 	h.chromium.ShuttingDown()
 	h.chromiumReady.Store(false)

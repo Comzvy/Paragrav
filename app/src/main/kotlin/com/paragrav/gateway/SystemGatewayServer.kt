@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.RejectedExecutionHandler
+import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
@@ -70,6 +71,7 @@ class SystemGatewayServer {
 
     private val executor: ExecutorService = createBoundedExecutor()
     private val tunnelPumpExecutor: ExecutorService = createTunnelPumpExecutor()
+    private val connectTunnelSlots: Semaphore = Semaphore(MAX_CONCURRENT_CONNECT_TUNNELS)
 
     @Volatile
     private var running = false
@@ -361,6 +363,7 @@ class SystemGatewayServer {
         val path = parts[1]
 
         var contentLength = 0
+        var sawContentLength = false
         var isChunked = false
         var hasNonEmptyOrigin = false
         var providedGatewayToken: String? = null
@@ -376,28 +379,31 @@ class SystemGatewayServer {
                 throw BadRequestException("too many headers")
             }
             val colonIdx = line.indexOf(':')
-            if (colonIdx > 0) {
-                val hName = line.substring(0, colonIdx).trim()
-                val hVal = line.substring(colonIdx + 1).trim()
-                headersMap[hName] = hVal
-                if ("origin".equals(hName, ignoreCase = true) && hVal.isNotEmpty()) {
-                    hasNonEmptyOrigin = true
-                } else if (HEADER_GATEWAY_TOKEN.equals(hName, ignoreCase = true)) {
-                    providedGatewayToken = hVal
-                } else if (HEADER_AUTHORIZATION.equals(hName, ignoreCase = true)) {
-                    // Core-side clients pass the same token as a Bearer credential.
-                    if (hVal.regionMatches(0, BEARER_PREFIX, 0, BEARER_PREFIX.length, ignoreCase = true)) {
-                        providedBearerToken = hVal.substring(BEARER_PREFIX.length).trim()
-                    }
-                } else if (HEADER_GOOG_API_KEY.equals(hName, ignoreCase = true)) {
-                    // Native GenAI wire protocol sends the gateway key here.
-                    providedApiKeyToken = hVal
-                }
+            if (colonIdx <= 0) {
+                throw BadRequestException("malformed header")
             }
-            val lowerLine = line.lowercase(Locale.US)
-            if (lowerLine.startsWith("content-length:")) {
+            val rawName = line.substring(0, colonIdx)
+            val hName = rawName.trim()
+            val hVal = line.substring(colonIdx + 1).trim()
+            headersMap[hName] = hVal
+            if ("origin".equals(hName, ignoreCase = true) && hVal.isNotEmpty()) {
+                hasNonEmptyOrigin = true
+            } else if (HEADER_GATEWAY_TOKEN.equals(hName, ignoreCase = true)) {
+                providedGatewayToken = hVal
+            } else if (HEADER_AUTHORIZATION.equals(hName, ignoreCase = true)) {
+                // Core-side clients pass the same token as a Bearer credential.
+                if (hVal.regionMatches(0, BEARER_PREFIX, 0, BEARER_PREFIX.length, ignoreCase = true)) {
+                    providedBearerToken = hVal.substring(BEARER_PREFIX.length).trim()
+                }
+            } else if (HEADER_GOOG_API_KEY.equals(hName, ignoreCase = true)) {
+                // Native GenAI wire protocol sends the gateway key here.
+                providedApiKeyToken = hVal
+            } else if ("content-length".equals(hName, ignoreCase = true)) {
+                if (rawName != hName) {
+                    throw BadRequestException("whitespace in Content-Length header name")
+                }
                 val parsedLen = try {
-                    line.substring(15).trim().toLong()
+                    hVal.toLong()
                 } catch (_: NumberFormatException) {
                     throw BadRequestException("invalid Content-Length")
                 }
@@ -407,12 +413,24 @@ class SystemGatewayServer {
                 if (parsedLen > MAX_BODY_BYTES.toLong()) {
                     throw PayloadTooLargeException("Payload too large: $parsedLen")
                 }
+                if (sawContentLength && contentLength != parsedLen.toInt()) {
+                    throw BadRequestException("conflicting Content-Length headers")
+                }
+                sawContentLength = true
                 contentLength = parsedLen.toInt()
-            } else if (lowerLine.startsWith("transfer-encoding:") && lowerLine.contains("chunked")) {
-                isChunked = true
+            } else if ("transfer-encoding".equals(hName, ignoreCase = true)) {
+                if (rawName != hName) {
+                    throw BadRequestException("whitespace in Transfer-Encoding header name")
+                }
+                if (hVal.lowercase(Locale.US).contains("chunked")) {
+                    isChunked = true
+                }
             }
         }
 
+        if (sawContentLength && isChunked) {
+            throw BadRequestException("ambiguous Content-Length and Transfer-Encoding")
+        }
         if (contentLength < 0) {
             throw BadRequestException("invalid Content-Length")
         }
@@ -427,16 +445,24 @@ class SystemGatewayServer {
         }
 
         if ("CONNECT" == method) {
-            LoopbackHttpProxy.handleConnect(
-                path,
-                headersMap,
-                sock,
-                input,
-                out,
-                port,
-                tunnelPumpExecutor,
-                TUNNEL_ACTIVITY_CALLBACK,
-            )
+            if (!connectTunnelSlots.tryAcquire()) {
+                writeJsonHttpResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"too many active tunnels"}""")
+                return
+            }
+            try {
+                LoopbackHttpProxy.handleConnect(
+                    path,
+                    headersMap,
+                    sock,
+                    input,
+                    out,
+                    port,
+                    tunnelPumpExecutor,
+                    TUNNEL_ACTIVITY_CALLBACK,
+                )
+            } finally {
+                connectTunnelSlots.release()
+            }
             return
         }
 
@@ -466,6 +492,18 @@ class SystemGatewayServer {
         }
 
         if ("/cloudcode" == path || path.startsWith("/cloudcode/")) {
+            val expectedToken = publishedGatewayToken
+            var effectivePath = path
+            if (!expectedToken.isNullOrEmpty()) {
+                val expectedPathTok = deriveCloudCodePathToken(expectedToken)
+                val stripped = stripAndValidateCloudCodePath(path, expectedPathTok)
+                if (stripped != null) {
+                    effectivePath = stripped
+                } else if (!isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken)) {
+                    writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                    return
+                }
+            }
             sock.soTimeout = 180_000
             val bodyBytes = readRequestBodyBytes(input, contentLength, isChunked)
             val ctx = context
@@ -478,7 +516,7 @@ class SystemGatewayServer {
                 WakeLockHolder.STREAM_LEASE_TIMEOUT_MS,
             )
             try {
-                CloudCodeHybridProxy.handle(ctx, method, path, headersMap, bodyBytes, sock, out)
+                CloudCodeHybridProxy.handle(ctx, method, effectivePath, headersMap, bodyBytes, sock, out)
             } finally {
                 CoreServerService.releaseWakeLease(WakeLockHolder.LEASE_AI_STREAM)
             }
@@ -687,6 +725,7 @@ class SystemGatewayServer {
 
         private const val EXECUTOR_CORE_POOL_SIZE = 4
         private const val EXECUTOR_MAX_POOL_SIZE = 32
+        private const val MAX_CONCURRENT_CONNECT_TUNNELS = 16
         private const val EXECUTOR_QUEUE_CAPACITY = 64
         private const val EXECUTOR_KEEP_ALIVE_SEC = 60L
 
@@ -843,6 +882,7 @@ class SystemGatewayServer {
             if (isChunked) {
                 var baos: DirectByteArrayOutputStream? = null
                 var chunkBuf: ByteArray? = null
+                var emptyLines = 0
                 while (true) {
                     var sizeLine = readHeaderLine(input)
                         ?: throw IOException("Unexpected EOF in chunked body")
@@ -852,8 +892,12 @@ class SystemGatewayServer {
                     }
                     sizeLine = sizeLine.trim()
                     if (sizeLine.isEmpty()) {
+                        if (++emptyLines > 8) {
+                            throw IOException("Too many blank lines in chunked body")
+                        }
                         continue
                     }
+                    emptyLines = 0
                     val chunkSize = try {
                         sizeLine.toInt(16)
                     } catch (e: NumberFormatException) {
@@ -867,10 +911,14 @@ class SystemGatewayServer {
                         throw PayloadTooLargeException("Chunked payload too large")
                     }
                     if (chunkSize == 0) {
-                        // Drain optional trailing headers until empty line
+                        // Drain optional trailing headers until empty line (bounded)
+                        var trailers = 0
                         while (true) {
                             val trailer = readHeaderLine(input)
                             if (trailer == null || trailer.isEmpty()) break
+                            if (++trailers > 64) {
+                                throw IOException("Too many chunked trailers")
+                            }
                         }
                         break
                     }
@@ -943,6 +991,60 @@ class SystemGatewayServer {
                 expected.toByteArray(StandardCharsets.UTF_8),
                 provided.toByteArray(StandardCharsets.UTF_8),
             )
+        }
+
+        /**
+         * Derives a per-boot 128-bit URL path segment token (`k<32-hex>`) from the 256-bit
+         * gateway token via domain-separated SHA-256 so `language_server` can authenticate
+         * `/cloudcode` requests without exposing the raw gateway token in argv or URLs.
+         */
+        @JvmStatic
+        fun deriveCloudCodePathToken(gatewayToken: String?): String {
+            val trimmed = gatewayToken?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(("cloudcode:$trimmed").toByteArray(StandardCharsets.UTF_8))
+            val sb = StringBuilder(33)
+            sb.append('k')
+            for (i in 0 until 16) {
+                val v = digest[i].toInt() and 0xff
+                sb.append(HEX_CHARS[v ushr 4])
+                sb.append(HEX_CHARS[v and 0x0f])
+            }
+            return sb.toString()
+        }
+
+        @JvmOverloads
+        @JvmStatic
+        fun buildCloudCodeEndpointUrl(gwPort: Int, gatewayToken: String?, epoch: Number? = null): String {
+            val pathToken = deriveCloudCodePathToken(gatewayToken)
+            val epochVal = epoch?.toLong() ?: 0L
+            return when {
+                pathToken.isNotEmpty() && epochVal > 0L ->
+                    "http://127.0.0.1:$gwPort/cloudcode/$pathToken/s$epochVal"
+                pathToken.isNotEmpty() ->
+                    "http://127.0.0.1:$gwPort/cloudcode/$pathToken"
+                epochVal > 0L ->
+                    "http://127.0.0.1:$gwPort/cloudcode/s$epochVal"
+                else ->
+                    "http://127.0.0.1:$gwPort/cloudcode"
+            }
+        }
+
+        @JvmStatic
+        fun stripAndValidateCloudCodePath(rawPath: String, expectedPathToken: String): String? {
+            if (expectedPathToken.isEmpty()) return null
+            val qIdx = rawPath.indexOf('?')
+            val pathPart = if (qIdx >= 0) rawPath.substring(0, qIdx) else rawPath
+            val queryPart = if (qIdx >= 0) rawPath.substring(qIdx) else ""
+            val prefix = "/cloudcode/"
+            if (!pathPart.startsWith(prefix)) return null
+            val rest = pathPart.substring(prefix.length)
+            val slash = rest.indexOf('/')
+            val seg = if (slash >= 0) rest.substring(0, slash) else rest
+            val remainder = if (slash >= 0) rest.substring(slash) else ""
+            if (!matchesGatewayToken(expectedPathToken, seg)) return null
+            return "/cloudcode$remainder$queryPart"
         }
 
         @JvmStatic
@@ -1073,22 +1175,23 @@ class SystemGatewayServer {
         @Throws(IOException::class)
         fun readHeaderLine(input: InputStream): String? {
             val baos = DirectByteArrayOutputStream(128)
+            var totalRead = 0
             var b: Int
             while (true) {
                 b = input.read()
                 if (b == -1) break
-                if (b == '\r'.code) {
-                    continue
-                }
                 if (b == '\n'.code) {
                     break
                 }
-                if (baos.size() >= MAX_HEADER_LINE_BYTES) {
+                if (++totalRead > MAX_HEADER_LINE_BYTES) {
                     throw IOException("HTTP header line exceeded limit of $MAX_HEADER_LINE_BYTES bytes")
+                }
+                if (b == '\r'.code) {
+                    continue
                 }
                 baos.write(b)
             }
-            if (b == -1 && baos.size() == 0) {
+            if (b == -1 && totalRead == 0) {
                 return null
             }
             return String(baos.rawBuffer(), 0, baos.size(), StandardCharsets.UTF_8)

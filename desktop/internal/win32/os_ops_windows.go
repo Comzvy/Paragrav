@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -78,18 +79,41 @@ type fileDialogResult struct {
 	err  error
 }
 
-// SetKeepScreenOn toggles Windows display/system sleep prevention via
-// kernel32.SetThreadExecutionState.
+type keepScreenReq struct {
+	enabled bool
+	errCh   chan error
+}
+
+var (
+	keepScreenOnce sync.Once
+	keepScreenCh   chan keepScreenReq
+)
+
+// SetKeepScreenOn toggles Windows display/system sleep prevention on a single
+// dedicated OS-locked thread so SetThreadExecutionState's per-thread affinity
+// guarantees SetKeepScreenOn(false) always clears the flag set by true.
 func SetKeepScreenOn(enabled bool) error {
-	flags := uintptr(esContinuous)
-	if enabled {
-		flags |= esDisplayRequired | esSystemRequired
-	}
-	prev, _, err := procSetThreadExecutionSt.Call(flags)
-	if prev == 0 {
-		return fmt.Errorf("win32: SetThreadExecutionState failed: %w", err)
-	}
-	return nil
+	keepScreenOnce.Do(func() {
+		keepScreenCh = make(chan keepScreenReq, 8)
+		go func() {
+			runtime.LockOSThread()
+			for req := range keepScreenCh {
+				flags := uintptr(esContinuous)
+				if req.enabled {
+					flags |= esDisplayRequired | esSystemRequired
+				}
+				prev, _, err := procSetThreadExecutionSt.Call(flags)
+				if prev == 0 {
+					req.errCh <- fmt.Errorf("win32: SetThreadExecutionState failed: %w", err)
+				} else {
+					req.errCh <- nil
+				}
+			}
+		}()
+	})
+	errCh := make(chan error, 1)
+	keepScreenCh <- keepScreenReq{enabled: enabled, errCh: errCh}
+	return <-errCh
 }
 
 // clampClipboardText enforces the Paragrav 256,000-rune clipboard safety cap.
@@ -276,6 +300,9 @@ func NormalizeLocalFilePath(pathOrURI string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("win32: invalid file URI: %w", err)
 		}
+		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+			return "", errors.New("win32: remote UNC file URI is not permitted")
+		}
 		unescaped, err := url.PathUnescape(parsed.Path)
 		if err != nil {
 			return "", fmt.Errorf("win32: unescape file URI: %w", err)
@@ -284,20 +311,32 @@ func NormalizeLocalFilePath(pathOrURI string) (string, error) {
 		if len(unescaped) >= 3 && unescaped[0] == '/' && unicode.IsLetter(rune(unescaped[1])) && unescaped[2] == ':' {
 			unescaped = unescaped[1:]
 		}
-		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-			trimmed = `\\` + parsed.Host + filepath.FromSlash(unescaped)
-		} else {
-			trimmed = filepath.FromSlash(unescaped)
-		}
+		trimmed = filepath.FromSlash(unescaped)
 	} else if idx := strings.Index(trimmed, "://"); idx > 0 {
 		return "", fmt.Errorf("win32: unsupported scheme %q for local file", trimmed[:idx])
 	}
 
+	// Reject UNC paths (\\host\share, //host/share, \\?\UNC\...) to prevent NTLMv2 leaks & remote exec.
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, `//`) {
+		return "", errors.New("win32: UNC network paths are not permitted")
+	}
+
 	cleaned := filepath.Clean(trimmed)
+	if strings.HasPrefix(cleaned, `\\`) || strings.HasPrefix(cleaned, `//`) {
+		return "", errors.New("win32: UNC network paths are not permitted")
+	}
 	if !filepath.IsAbs(cleaned) {
 		return "", fmt.Errorf("win32: local file path must be absolute: %q", cleaned)
 	}
 	return cleaned, nil
+}
+
+var blockedLocalOpenExtensions = map[string]bool{
+	".exe": true, ".bat": true, ".cmd": true, ".com": true, ".pif": true,
+	".ps1": true, ".psm1": true, ".psd1": true, ".vbs": true, ".vbe": true,
+	".js": true, ".jse": true, ".wsf": true, ".wsh": true, ".hta": true,
+	".lnk": true, ".msi": true, ".msp": true, ".scr": true, ".reg": true,
+	".cpl": true, ".msc": true, ".jar": true, ".dll": true, ".inf": true,
 }
 
 // OpenLocalFile validates that pathOrURI resolves to an existing local file or
@@ -307,8 +346,15 @@ func OpenLocalFile(pathOrURI string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(absPath); err != nil {
+	info, err := os.Stat(absPath)
+	if err != nil {
 		return fmt.Errorf("win32: local path not found: %w", err)
+	}
+	if !info.IsDir() {
+		ext := strings.ToLower(filepath.Ext(absPath))
+		if blockedLocalOpenExtensions[ext] {
+			return fmt.Errorf("win32: refusing to launch executable/script file type %q", ext)
+		}
 	}
 	return shellExecuteOpen(absPath)
 }

@@ -578,11 +578,11 @@ class LoopbackHttpProxyTest {
 
                                 LoopbackHttpProxy.configureTunnelSockets(clientSock, upstreamSock)
 
-                                assertEq("client socket infinite timeout", 0, clientSock.soTimeout)
+                                assertEq("client socket bounded idle timeout", LoopbackHttpProxy.TUNNEL_IDLE_TIMEOUT_MS, clientSock.soTimeout)
                                 assertTrue("client socket TCP_NODELAY", clientSock.tcpNoDelay)
                                 assertTrue("client socket SO_KEEPALIVE", clientSock.keepAlive)
 
-                                assertEq("upstream socket infinite timeout", 0, upstreamSock.soTimeout)
+                                assertEq("upstream socket bounded idle timeout", LoopbackHttpProxy.TUNNEL_IDLE_TIMEOUT_MS, upstreamSock.soTimeout)
                                 assertTrue("upstream socket TCP_NODELAY", upstreamSock.tcpNoDelay)
                                 assertTrue("upstream socket SO_KEEPALIVE", upstreamSock.keepAlive)
 

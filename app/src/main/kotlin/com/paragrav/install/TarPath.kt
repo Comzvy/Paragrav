@@ -5,7 +5,7 @@ object TarPath {
 
     @JvmStatic
     fun normalize(rawName: String?): String? {
-        if (rawName == null) {
+        if (rawName == null || rawName.indexOf('\u0000') >= 0) {
             return null
         }
         var name = rawName.replace('\\', '/')

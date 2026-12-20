@@ -1,6 +1,20 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "aarch64", target_arch = "arm")
+))]
+const O_NOFOLLOW_FLAG: i32 = 0o100000;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW_FLAG: i32 = 0o400000;
 
 pub const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
 pub const BINARY_PROBE_BYTES: usize = 8192;
@@ -51,8 +65,16 @@ pub fn read_text_file_bounded(path: &Path, meta_len: u64) -> Option<Vec<u8>> {
     if meta_len == 0 || meta_len > MAX_TEXT_FILE_BYTES {
         return None;
     }
-    let f = File::open(path).ok()?;
-    read_text_from_reader(f, meta_len)
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    opts.custom_flags(O_NOFOLLOW_FLAG);
+    let f: File = opts.open(path).ok()?;
+    let opened_meta = f.metadata().ok()?;
+    if !opened_meta.is_file() || opened_meta.len() > MAX_TEXT_FILE_BYTES {
+        return None;
+    }
+    read_text_from_reader(f, opened_meta.len())
 }
 
 /// Checks whether `bytes` begins with `/data/(data|user/<digits>)/<pkg>/files/usr`,

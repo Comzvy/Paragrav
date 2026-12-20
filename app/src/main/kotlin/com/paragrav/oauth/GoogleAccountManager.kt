@@ -796,7 +796,8 @@ object GoogleAccountManager {
                     }
                 }
             } catch (e: JSONException) {
-                Log.w(TAG, "Corrupt Google account vault JSON; backing up before reset: ${e.message}")
+                // Never log e.message from JSONException: JSONTokener embeds raw JSON containing OAuth tokens.
+                Log.w(TAG, "Corrupt Google account vault JSON (${e.javaClass.simpleName}); backing up before reset")
                 try {
                     val backup = File(f.parentFile, "${f.name}.corrupt.${System.currentTimeMillis()}")
                     f.renameTo(backup)
@@ -804,13 +805,13 @@ object GoogleAccountManager {
                 }
             } catch (e: IOException) {
                 // Transient read error: do NOT cache an empty state or overwrite the existing disk vault.
-                Log.w(TAG, "Transient I/O error reading Google account vault: ${e.message}")
+                Log.w(TAG, "Transient I/O error reading Google account vault (${e.javaClass.simpleName})")
                 vaultLoadFailedTransiently = true
                 return GoogleAccountPool.PoolState().apply {
                     autoSwitchEnabled = false
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to load Google account vault: ${e.message}")
+                Log.w(TAG, "Failed to load Google account vault (${e.javaClass.simpleName})")
                 vaultLoadFailedTransiently = true
                 return GoogleAccountPool.PoolState().apply {
                     autoSwitchEnabled = false

@@ -196,8 +196,21 @@ func buildHTTPClient(certPath, prefix string, connectTimeout time.Duration) *htt
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: connectTimeout * 2,
 	}
-	return &http.Client{Transport: transport}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("refusing HTTPS to %s redirect downgrade", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
 }
+
+const maxPkgDownloadBytes int64 = 512 * 1024 * 1024 // 512 MiB safety cap per package/index download
 
 // SHA256File computes the lowercase hex SHA-256 digest of a file.
 func SHA256File(path string) (string, error) {
@@ -249,7 +262,7 @@ func downloadToFile(client *http.Client, url, partPath string, retries int) (str
 			return "", err
 		}
 		h := sha256.New()
-		_, copyErr := io.Copy(io.MultiWriter(outF, h), resp.Body)
+		written, copyErr := io.Copy(io.MultiWriter(outF, h), io.LimitReader(resp.Body, maxPkgDownloadBytes+1))
 		closeErr := outF.Close()
 		resp.Body.Close()
 		reqCancel()
@@ -257,6 +270,10 @@ func downloadToFile(client *http.Client, url, partPath string, retries int) (str
 			os.Remove(partPath)
 			lastErr = copyErr
 			continue
+		}
+		if written > maxPkgDownloadBytes {
+			os.Remove(partPath)
+			return "", fmt.Errorf("download exceeded %d byte safety cap", maxPkgDownloadBytes)
 		}
 		if closeErr != nil {
 			os.Remove(partPath)

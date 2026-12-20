@@ -10,37 +10,35 @@ URL=""
 # 1. Search for first argument starting with http:// or https://
 for arg in "$@"; do
   case "$arg" in
-    http://*|https://*)
+    http://*|https://*|HTTP://*|HTTPS://*)
       URL="$arg"
       break
       ;;
   esac
 done
 
-# 2. Fallback: search for first argument not starting with hyphen '-'
-if [ -z "$URL" ]; then
-  for arg in "$@"; do
-    case "$arg" in
-      -*|"")
-        ;;
-      *)
-        URL="$arg"
-        break
-        ;;
-    esac
-  done
-fi
-
 [ -z "$URL" ] && exit 0
 
+# Strip CR/LF control characters and reject invalid or oversized URLs
+URL=$(printf '%s' "$URL" | tr -d '\r\n')
+case "$URL" in
+  http://*|https://*|HTTP://*|HTTPS://*) ;;
+  *) exit 0 ;;
+esac
+
+TARGET_PKG="${AGY_APPLICATION_ID:-com.paragrav}"
+case "$TARGET_PKG" in
+  com.paragrav|com.paragrav.dev) ;;
+  *) TARGET_PKG="com.paragrav" ;;
+esac
+
 # Primary channel: output to stdout captured by CoreProcessSupervisor
-echo "AGY_OPEN_URL=$URL"
-echo "ANTIGRAVITY_OPEN_URL: $URL"
+printf 'AGY_OPEN_URL=%s\n' "$URL"
+printf 'ANTIGRAVITY_OPEN_URL: %s\n' "$URL"
 
 # Direct intent / broadcast fallback for terminal and standalone commands
 if [ -x /system/bin/am ]; then
-  /system/bin/am broadcast -a com.paragrav.ACTION_OPEN_URL -p com.paragrav --es url "$URL" >/dev/null 2>&1 || true
-  /system/bin/am broadcast -a com.paragrav.ACTION_OPEN_URL -p com.paragrav.dev --es url "$URL" >/dev/null 2>&1 || true
+  /system/bin/am broadcast -a com.paragrav.ACTION_OPEN_URL -p "$TARGET_PKG" --es url "$URL" >/dev/null 2>&1 || true
   /system/bin/am start -a android.intent.action.VIEW -d "$URL" >/dev/null 2>&1 || true
 fi
 

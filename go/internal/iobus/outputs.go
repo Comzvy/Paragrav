@@ -34,10 +34,10 @@ func AppendEventToFileSink(line, logPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(absTarget), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(absTarget, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(absTarget, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -100,11 +100,19 @@ func broadcastOpenURLWithTimeout(env *Envelope, timeout time.Duration) {
 		return
 	}
 	u, _ := env.Data["url"].(string)
-	if u == "" {
+	u = strings.TrimSpace(u)
+	if !isValidOpenHTTPURL(u) {
 		return
 	}
+	pkg := strings.TrimSpace(os.Getenv("AGY_APPLICATION_ID"))
+	if pkg != "com.paragrav" && pkg != "com.paragrav.dev" {
+		if os.Getenv("DEV_MODE") == "1" || strings.Contains(os.Getenv("HOME"), "com.paragrav.dev") {
+			pkg = "com.paragrav.dev"
+		} else {
+			pkg = "com.paragrav"
+		}
+	}
 	if info, err := os.Stat("/system/bin/am"); err == nil && !info.IsDir() {
-		runOutputCommand(timeout, "/system/bin/am", "broadcast", "-a", "com.paragrav.ACTION_OPEN_URL", "-p", "com.paragrav", "--es", "url", u)
-		runOutputCommand(timeout, "/system/bin/am", "broadcast", "-a", "com.paragrav.ACTION_OPEN_URL", "-p", "com.paragrav.dev", "--es", "url", u)
+		runOutputCommand(timeout, "/system/bin/am", "broadcast", "-a", "com.paragrav.ACTION_OPEN_URL", "-p", pkg, "--es", "url", u)
 	}
 }

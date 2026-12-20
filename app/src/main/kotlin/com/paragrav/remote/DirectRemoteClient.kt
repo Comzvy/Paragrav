@@ -842,25 +842,35 @@ object DirectRemoteClient {
     private fun readChunkedStream(input: BufferedInputStream, maxBytes: Int): ByteArray {
         val bos = ByteArrayOutputStream()
         var total = 0
+        var emptyLines = 0
+        val buf = ByteArray(16 * 1024)
         while (true) {
             val sizeLine = readAsciiLine(input) ?: break
             val semi = sizeLine.indexOf(';')
             val hexPart = (if (semi >= 0) sizeLine.substring(0, semi) else sizeLine).trim()
-            if (hexPart.isEmpty()) continue
+            if (hexPart.isEmpty()) {
+                if (++emptyLines > 8) throw IOException("Too many blank lines in chunked stream")
+                continue
+            }
+            emptyLines = 0
             val chunkSize = hexPart.toIntOrNull(16) ?: throw IOException("Invalid chunk size: $hexPart")
+            if (chunkSize < 0) {
+                throw IOException("Negative chunk size: $chunkSize")
+            }
             if (chunkSize == 0) {
-                // Consume trailer headers until blank line
+                // Consume trailer headers until blank line (bounded)
+                var trailers = 0
                 while (true) {
                     val tr = readAsciiLine(input) ?: break
                     if (tr.isEmpty()) break
+                    if (++trailers > 64) throw IOException("Too many chunked trailers")
                 }
                 break
             }
-            if (total + chunkSize > maxBytes) {
+            if (chunkSize > maxBytes - total) {
                 throw PayloadTooLargeException("Chunked payload exceeded $maxBytes bytes")
             }
             var rem = chunkSize
-            val buf = ByteArray(minOf(chunkSize, 16 * 1024))
             while (rem > 0) {
                 val n = input.read(buf, 0, minOf(buf.size, rem))
                 if (n == -1) throw IOException("Unexpected EOF inside chunk")

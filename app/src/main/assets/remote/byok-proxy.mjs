@@ -18,6 +18,7 @@
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -490,6 +491,91 @@ function parseIpv6Groups(rawHost) {
     groups.push(Number.parseInt(seg, 16));
   }
   return groups;
+}
+
+export function validateResolvedIpAddress(ipStr, { selfPort = 0, effectivePort = 0 } = {}) {
+  if (typeof ipStr !== 'string' || !ipStr.trim()) {
+    throw new Error('Empty resolved upstream IP address');
+  }
+  const raw = ipStr.trim().toLowerCase();
+  const bare = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  const noZone = bare.includes('%') ? bare.slice(0, bare.indexOf('%')) : bare;
+  let isLoopback = false;
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(noZone);
+  if (ipv4Match) {
+    const a = Number.parseInt(ipv4Match[1], 10);
+    const b = Number.parseInt(ipv4Match[2], 10);
+    const c = Number.parseInt(ipv4Match[3], 10);
+    const d = Number.parseInt(ipv4Match[4], 10);
+    if (a === 169 && b === 254) {
+      throw new Error(`Refusing blocked link-local/IMDS resolved address "${ipStr}"`);
+    }
+    if (a === 100 && b === 100 && c === 100 && d === 200) {
+      throw new Error(`Refusing blocked cloud metadata/IMDS resolved address "${ipStr}"`);
+    }
+    if (a === 127 || (a === 0 && b === 0 && c === 0 && d === 0)) {
+      isLoopback = true;
+    }
+  } else if (noZone.includes(':')) {
+    const groups = parseIpv6Groups(noZone);
+    if (groups) {
+      if ((groups[0] & 0xffc0) === 0xfe80) {
+        throw new Error(`Refusing blocked link-local IPv6 resolved address "${ipStr}"`);
+      }
+      if (
+        groups[0] === 0xfd00 &&
+        groups[1] === 0x0ec2 &&
+        groups[2] === 0 &&
+        groups[3] === 0 &&
+        groups[4] === 0 &&
+        groups[5] === 0 &&
+        groups[6] === 0 &&
+        groups[7] === 0x0254
+      ) {
+        throw new Error(`Refusing blocked cloud metadata IPv6 resolved address "${ipStr}"`);
+      }
+      const isIpv4Mapped =
+        groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
+        groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff;
+      const isIpv4Translated =
+        groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
+        groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0;
+      const isIpv4Compatible =
+        groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
+        groups[3] === 0 && groups[4] === 0 && groups[5] === 0 &&
+        !(groups[6] === 0 && (groups[7] === 0 || groups[7] === 1));
+      const isNat64 =
+        groups[0] === 0x0064 && groups[1] === 0xff9b &&
+        (groups[2] === 0 || groups[2] === 1) &&
+        groups[3] === 0 && groups[4] === 0 && groups[5] === 0;
+      if (isIpv4Mapped || isIpv4Translated || isIpv4Compatible || isNat64) {
+        const a = (groups[6] >> 8) & 0xff;
+        const b = groups[6] & 0xff;
+        const c = (groups[7] >> 8) & 0xff;
+        const d = groups[7] & 0xff;
+        if (a === 169 && b === 254) {
+          throw new Error(`Refusing blocked link-local/IMDS IPv4-mapped resolved address "${ipStr}"`);
+        }
+        if (a === 100 && b === 100 && c === 100 && d === 200) {
+          throw new Error(`Refusing blocked cloud metadata/IMDS IPv4-mapped resolved address "${ipStr}"`);
+        }
+        if (a === 127 || (a === 0 && b === 0 && c === 0 && d === 0)) {
+          isLoopback = true;
+        }
+      }
+      const allZeroPrefix =
+        groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
+        groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0;
+      if (allZeroPrefix && (groups[7] === 1 || groups[7] === 0)) {
+        isLoopback = true;
+      }
+    }
+  }
+
+  if (selfPort > 0 && isLoopback && effectivePort === selfPort) {
+    throw new Error(`Refusing self-proxy loopback resolved target on port ${selfPort}`);
+  }
 }
 
 export function validateUpstreamUrl(rawUrl, { selfPort = 0 } = {}) {
@@ -3753,17 +3839,22 @@ export function sanitizeCustomHeaders(rawCustomHeaders) {
   const result = {};
   const seenLower = new Map();
   if (!isPlainObject(rawCustomHeaders)) return result;
+  let count = 0;
   for (const [k, v] of Object.entries(rawCustomHeaders)) {
     const kt = String(k || '').trim();
     const vt = String(v ?? '').trim();
     if (!kt || !vt) continue;
+    if (kt.length > 128 || vt.length > 8192) continue;
     const kl = kt.toLowerCase();
     if (HOP_BY_HOP_HEADERS.has(kl)) continue;
     if (!RFC7230_TOKEN_RE.test(kt)) continue;
-    if (/[\r\n\x00]/.test(vt)) continue;
+    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(vt)) continue;
     const prevKey = seenLower.get(kl);
     if (prevKey !== undefined && prevKey !== kt) {
       delete result[prevKey];
+    } else if (prevKey === undefined) {
+      if (count >= 64) break;
+      count++;
     }
     seenLower.set(kl, kt);
     result[kt] = vt;
@@ -3841,7 +3932,11 @@ function isCatalogQuotaExhausted(entry, nowMs = Date.now()) {
 function isStreamingPath(subPath) {
   return (
     typeof subPath === 'string' &&
-    (subPath.includes('streamGenerateContent') || subPath.includes('streamProxyCommand'))
+    (subPath.includes('streamGenerateContent') ||
+      subPath.includes('streamProxyCommand') ||
+      subPath.includes('StreamProxyCommand') ||
+      subPath.includes('connectInstance') ||
+      subPath.includes('ConnectInstance'))
   );
 }
 
@@ -3860,6 +3955,9 @@ function buildCatalogModelEntry({
   tagTitle,
   disabled,
 }) {
+  const rawMaxTokens = maxTokens > 0 ? maxTokens : 128000;
+  // EVERGREEN uses GetDefaultCheckpointConfigForModel (maxTokens - 40000); ensure > 40000 floor.
+  const effectiveMaxTokens = rawMaxTokens <= 40000 ? 131072 : rawMaxTokens;
   const info = {
     displayName,
     model: modelEnumName,
@@ -3871,11 +3969,11 @@ function buildCatalogModelEntry({
     supportsThinking: Boolean(supportsThinking),
     supportsImages: true,
     recommended: true,
-    maxTokens: maxTokens > 0 ? maxTokens : 128000,
+    maxTokens: effectiveMaxTokens,
     // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000).
     maxOutputTokens: Math.min(
       maxOutputTokens > 0 ? maxOutputTokens : 16384,
-      maxTokens > 0 ? maxTokens : 128000,
+      effectiveMaxTokens,
       32768
     ),
     quotaInfo: {
@@ -4381,17 +4479,48 @@ function openHttpRequest({ urlString, method, headers, bodyBuf, timeoutMs, signa
       reqHeaders['Content-Length'] = String(bodyBuf.length);
     }
 
+    const effectivePort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    const ssrfGuardedLookup = (hostname, options, cb) => {
+      const callback = typeof options === 'function' ? options : cb;
+      const opts = typeof options === 'object' && options !== null ? options : {};
+      dns.lookup(hostname, { all: true, verbatim: true }, (err, addresses) => {
+        if (err) {
+          callback(err);
+          return;
+        }
+        if (!Array.isArray(addresses) || addresses.length === 0) {
+          callback(new Error(`DNS lookup returned no addresses for "${hostname}"`));
+          return;
+        }
+        try {
+          for (const entry of addresses) {
+            validateResolvedIpAddress(entry.address, { selfPort, effectivePort });
+          }
+        } catch (ssrfErr) {
+          ssrfErr.code = 'ERR_INVALID_UPSTREAM_URL';
+          callback(ssrfErr);
+          return;
+        }
+        if (opts.all) {
+          callback(null, addresses);
+        } else {
+          callback(null, addresses[0].address, addresses[0].family);
+        }
+      });
+    };
+
     let settled = false;
     let activeTimeoutMs = CONNECT_TIMEOUT_MS;
     const upstreamReq = mod.request(
       {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
-        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        port: effectivePort,
         path: `${parsed.pathname}${parsed.search}`,
         method,
         headers: reqHeaders,
         timeout: CONNECT_TIMEOUT_MS,
+        lookup: ssrfGuardedLookup,
       },
       (upstreamRes) => {
         if (settled) {

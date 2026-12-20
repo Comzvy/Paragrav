@@ -153,12 +153,13 @@ func EvaluateNavigation(rawURL string, workbenchPort int) NavDecision {
 		}
 	}
 
-	// Allow loopback workbench and local sidecar ports.
+	// Allow only the trusted Workbench loopback port in the top-level WebView;
+	// other loopback ports (e.g. local dev servers) open in the external browser.
 	if isLoopbackHostname(host) {
-		if workbenchPort > 0 && parsed.Port() == strconv.Itoa(workbenchPort) {
+		if workbenchPort <= 0 || parsed.Port() == strconv.Itoa(workbenchPort) {
 			return NavAllow
 		}
-		return NavAllow
+		return NavOpenExternal
 	}
 
 	return NavOpenExternal
@@ -196,17 +197,22 @@ func EvaluateSubframeNavigation(rawURL string) NavDecision {
 const (
 	vtblICoreWebView2AddNavigationStarting          = 7
 	vtblICoreWebView2RemoveNavigationStarting       = 8
-	vtblICoreWebView2AddFrameNavigationStarting     = 17
-	vtblICoreWebView2RemoveFrameNavigationStarting  = 18
-	vtblICoreWebView2Reload                         = 31
-	vtblICoreWebView2AddNewWindowRequested          = 44
-	vtblICoreWebView2RemoveNewWindowRequested       = 45
-	vtblICoreWebView2CtrlAddAcceleratorKeyPressed   = 19
+	vtblICoreWebView2AddFrameNavigationStarting      = 17
+	vtblICoreWebView2RemoveFrameNavigationStarting   = 18
+	vtblICoreWebView2AddPermissionRequested          = 23
+	vtblICoreWebView2RemovePermissionRequested       = 24
+	vtblICoreWebView2Reload                          = 31
+	vtblICoreWebView2AddNewWindowRequested           = 44
+	vtblICoreWebView2RemoveNewWindowRequested        = 45
+	vtblICoreWebView2CtrlAddAcceleratorKeyPressed    = 19
 	vtblICoreWebView2CtrlRemoveAcceleratorKeyPressed = 20
-	vtblNavStartingArgsGetUri                       = 3
-	vtblNavStartingArgsPutCancel                    = 8
-	vtblNewWindowArgsGetUri                         = 3
-	vtblNewWindowArgsPutHandled                     = 6
+	vtblNavStartingArgsGetUri                        = 3
+	vtblNavStartingArgsPutCancel                     = 8
+	vtblNewWindowArgsGetUri                          = 3
+	vtblNewWindowArgsPutHandled                      = 6
+	vtblPermRequestedArgsGetUri                      = 3
+	vtblPermRequestedArgsGetPermissionKind           = 4
+	vtblPermRequestedArgsPutState                    = 7
 
 	comENoInterface uintptr = 0x80004002
 	comEPointer     uintptr = 0x80004003
@@ -267,6 +273,11 @@ type acceleratorKeyHandler struct {
 	onKey func(vk uint, repeat bool) bool
 }
 
+type permissionRequestedHandler struct {
+	vtbl          *comEventHandlerVtbl
+	workbenchPort atomic.Int64
+}
+
 var (
 	navStartingVtbl = comEventHandlerVtbl{
 		QueryInterface: edge.NewComProc(navStartingQueryInterface),
@@ -292,7 +303,73 @@ var (
 		Release:        edge.NewComProc(acceleratorKeyRelease),
 		Invoke:         edge.NewComProc(acceleratorKeyInvoke),
 	}
+	permissionRequestedVtbl = comEventHandlerVtbl{
+		QueryInterface: edge.NewComProc(permissionRequestedQueryInterface),
+		AddRef:         edge.NewComProc(permissionRequestedAddRef),
+		Release:        edge.NewComProc(permissionRequestedRelease),
+		Invoke:         edge.NewComProc(permissionRequestedInvoke),
+	}
 )
+
+func isTrustedWorkbenchOriginURI(rawURI string, workbenchPort int) bool {
+	if workbenchPort <= 0 {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURI))
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") {
+		return false
+	}
+	if !isLoopbackHostname(parsed.Hostname()) {
+		return false
+	}
+	return parsed.Port() == strconv.Itoa(workbenchPort)
+}
+
+func permissionRequestedQueryInterface(this *permissionRequestedHandler, riid *windows.GUID, ppv *uintptr) uintptr {
+	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
+}
+func permissionRequestedAddRef(_ *permissionRequestedHandler) uintptr  { return 1 }
+func permissionRequestedRelease(_ *permissionRequestedHandler) uintptr { return 1 }
+
+func permissionRequestedInvoke(this *permissionRequestedHandler, _ uintptr, args *comObject) uintptr {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[win32/perm] recovered panic in PermissionRequested: %v", rec)
+		}
+	}()
+	if this == nil || args == nil || args.vtbl == nil {
+		return 0
+	}
+	uri, ok := comGetStringProp(args, vtblPermRequestedArgsGetUri)
+	if !ok {
+		return 0
+	}
+	var kind edge.CoreWebView2PermissionKind
+	hr, _, _ := args.vtbl[vtblPermRequestedArgsGetPermissionKind].Call(
+		uintptr(unsafe.Pointer(args)),
+		uintptr(unsafe.Pointer(&kind)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return 0
+	}
+	state := edge.CoreWebView2PermissionStateDeny
+	if isTrustedWorkbenchOriginURI(uri, int(this.workbenchPort.Load())) {
+		switch kind {
+		case edge.CoreWebView2PermissionKindClipboardRead,
+			edge.CoreWebView2PermissionKindNotifications,
+			edge.CoreWebView2PermissionKindMicrophone:
+			state = edge.CoreWebView2PermissionStateAllow
+		}
+	}
+	_, _, _ = args.vtbl[vtblPermRequestedArgsPutState].Call(
+		uintptr(unsafe.Pointer(args)),
+		uintptr(state),
+	)
+	return 0
+}
 
 func navStartingQueryInterface(this *navStartingHandler, riid *windows.GUID, ppv *uintptr) uintptr {
 	return comQueryInterfaceIUnknown(uintptr(unsafe.Pointer(this)), riid, ppv)
@@ -492,6 +569,7 @@ type navGuards struct {
 	frameNavStarting *frameNavStartingHandler
 	newWindow        *newWindowHandler
 	accelKey         *acceleratorKeyHandler
+	permReq          *permissionRequestedHandler
 
 	navToken   int64
 	hasNav     bool
@@ -501,6 +579,8 @@ type navGuards struct {
 	hasNW      bool
 	accelToken int64
 	hasAccel   bool
+	permToken  int64
+	hasPerm    bool
 }
 
 func (g *navGuards) setWorkbenchPort(port int) {
@@ -512,6 +592,9 @@ func (g *navGuards) setWorkbenchPort(port int) {
 	}
 	if g.newWindow != nil {
 		g.newWindow.workbenchPort.Store(int64(port))
+	}
+	if g.permReq != nil {
+		g.permReq.workbenchPort.Store(int64(port))
 	}
 }
 
@@ -556,6 +639,10 @@ func (g *navGuards) detach(chromium *edge.Chromium) {
 	if g.hasNW {
 		callRemoveEventToken(wvObj.vtbl[vtblICoreWebView2RemoveNewWindowRequested], wvPtr, g.nwToken)
 		g.hasNW = false
+	}
+	if g.hasPerm {
+		callRemoveEventToken(wvObj.vtbl[vtblICoreWebView2RemovePermissionRequested], wvPtr, g.permToken)
+		g.hasPerm = false
 	}
 }
 
@@ -602,6 +689,9 @@ func attachNavigationGuards(
 			onOpenExt:  onOpenExt,
 			onNavigate: onNavigate,
 		},
+		permReq: &permissionRequestedHandler{
+			vtbl: &permissionRequestedVtbl,
+		},
 	}
 	guards.setWorkbenchPort(workbenchPort)
 
@@ -642,6 +732,19 @@ func attachNavigationGuards(
 	}
 	guards.nwToken = nwToken
 	guards.hasNW = true
+
+	var permToken int64
+	hr, _, _ = wvObj.vtbl[vtblICoreWebView2AddPermissionRequested].Call(
+		uintptr(unsafe.Pointer(webview)),
+		uintptr(unsafe.Pointer(guards.permReq)),
+		uintptr(unsafe.Pointer(&permToken)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		log.Printf("[win32/perm] add_PermissionRequested warning: 0x%08x", uint32(hr))
+	} else {
+		guards.permToken = permToken
+		guards.hasPerm = true
+	}
 
 	if onAccelKey != nil {
 		ctrlObj := (*comObject)(unsafe.Pointer(controller))

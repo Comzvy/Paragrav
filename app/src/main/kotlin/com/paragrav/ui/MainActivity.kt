@@ -1238,6 +1238,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         applyKeepScreenOnWindowFlag()
         GoogleAccountManager.syncActiveTokenFromDiskAsync(this)
         AppUpdateManager.onHostResumed(applicationContext)
+        FileDownloader.onHostResumed(this, webViewHost?.getWebView())
         syncRemoteDesktopShowingOnUiThread()
         webViewHost?.let { host ->
             if (!remoteDesktopShowing) {
@@ -1490,7 +1491,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 Log.e(TAG, "Cannot launch file chooser: ${ex.message}")
                 this.filePathCallback?.onReceiveValue(null)
                 this.filePathCallback = null
-                false
+                // Android WebChromeClient contract: once filePathCallback.onReceiveValue(null)
+                // has been invoked, return true so Chromium does not double-cancel the request.
+                true
             }
         }
     }

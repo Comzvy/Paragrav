@@ -5,6 +5,7 @@ import android.util.Log
 import com.paragrav.BuildConfig
 import com.paragrav.log.CommandHistory
 import com.paragrav.log.CommandRecord
+import com.paragrav.log.LogRedactor
 import com.paragrav.log.LogRingBuffer
 import com.paragrav.util.ProcessUtils
 import org.json.JSONObject
@@ -54,7 +55,7 @@ class ExecHandler(
         }
 
         if (BuildConfig.DEBUG) {
-            val startMsg = "[EXEC] START [$cmdId] (source=$source): $cmd"
+            val startMsg = "[EXEC] START [$cmdId] (source=$source): ${LogRedactor.redact(cmd)}"
             Log.d(TAG, startMsg)
             logBuffer?.append("exec", "DEBUG", startMsg)
         }
@@ -155,7 +156,7 @@ class ExecHandler(
             if (logBuffer != null) {
                 logBuffer.append("exec", if (exitCode == 0) "INFO" else "WARN", endMsg)
                 if (stderrStr.isNotEmpty()) {
-                    logBuffer.append("exec", "WARN", "[stderr] $stderrStr")
+                    logBuffer.append("exec", "WARN", "[stderr] ${LogRedactor.redact(stderrStr)}")
                 }
             }
         }
@@ -207,6 +208,24 @@ class ExecHandler(
                 sb.append(line)
             } else {
                 sb.append(line, 0, remaining)
+                truncated = true
+                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
+            }
+        }
+
+        @Synchronized
+        fun appendChars(buf: CharArray, offset: Int, len: Int) {
+            if (truncated || len <= 0) return
+            val remaining = maxChars - sb.length
+            if (remaining <= 0) {
+                truncated = true
+                sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
+                return
+            }
+            if (len <= remaining) {
+                sb.append(buf, offset, len)
+            } else {
+                sb.append(buf, offset, remaining)
                 truncated = true
                 sb.append("\n[output truncated at ").append(maxChars).append(" chars]")
             }
@@ -291,10 +310,12 @@ class ExecHandler(
 
         private fun drainStream(input: InputStream, out: BoundedStringBuffer) {
             try {
-                BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).use { reader ->
+                InputStreamReader(input, StandardCharsets.UTF_8).use { reader ->
+                    val buf = CharArray(8192)
                     while (true) {
-                        val line = reader.readLine() ?: break
-                        out.appendLine(line)
+                        val n = reader.read(buf)
+                        if (n == -1) break
+                        out.appendChars(buf, 0, n)
                     }
                 }
             } catch (_: Exception) {

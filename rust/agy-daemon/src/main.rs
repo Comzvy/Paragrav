@@ -381,10 +381,20 @@ fn backup_corrupt_tasks_file(paths: &Paths, raw_bytes: &[u8]) -> Option<PathBuf>
             .tasks_file
             .with_file_name(format!("{}{}.{}", corrupt_prefix, ts, process::id()));
     }
-    if fs::write(&candidate, raw_bytes).is_ok() {
-        Some(candidate)
-    } else {
-        None
+    let mut open_opts = OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    open_opts.mode(0o600);
+    match open_opts.open(&candidate) {
+        Ok(mut f) => {
+            if f.write_all(raw_bytes).is_ok() {
+                Some(candidate)
+            } else {
+                let _ = fs::remove_file(&candidate);
+                None
+            }
+        }
+        Err(_) => None,
     }
 }
 
@@ -1039,11 +1049,18 @@ fn fetch_github_repo_items(
     if !is_valid_github_repo(repo) || !matches!(endpoint, "pulls" | "issues") {
         return None;
     }
-    let url = format!("https://api.github.com/repos/{}/{}?state=open", repo, endpoint);
+    let url = format!(
+        "https://api.github.com/repos/{}/{}?state=open&per_page=100",
+        repo, endpoint
+    );
 
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "15",
         "-H",
@@ -1520,7 +1537,11 @@ fn handle_webhook_conn(
     }
 
     let body_preview = String::from_utf8_lossy(&body_buf);
-    let clipped: String = body_preview.chars().take(200).collect();
+    let clipped: String = body_preview
+        .chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     log_msg(
         paths,
         &format!("Authenticated webhook on port {}: {}", port, clipped),
@@ -1748,9 +1769,15 @@ fn compute_next_deadline_secs(
                     .get("last_cron_min")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
+                let last_local = trig
+                    .get("last_cron_local")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let now_i = now as i64;
+                let now_lt = cron::local_now(now_i);
                 let curr_min = now_i.div_euclid(60);
-                if curr_min > last_min && cron::matches_cron(expr, cron::local_now(now_i)) {
+                let curr_local = cron::local_minute_key(now_lt);
+                if curr_min > last_min && curr_local != last_local && cron::matches_cron(expr, now_lt) {
                     // Current minute matches and has not executed yet (e.g. tick crossed
                     // minute boundary during save_tasks_locked or github_polls): wake now.
                     consider(now);
@@ -1814,6 +1841,13 @@ fn compute_next_deadline_secs(
     earliest
 }
 
+fn remove_own_pid_file(paths: &Paths) {
+    let my_pid = process::id() as i32;
+    if read_pid_file(paths) == Some(my_pid) {
+        let _ = fs::remove_file(&paths.pid_file);
+    }
+}
+
 fn daemon_loop(paths: Paths) {
     let wake = match watcher::WakeChannel::new_for_signals() {
         Ok(w) => w,
@@ -1822,7 +1856,7 @@ fn daemon_loop(paths: Paths) {
                 &paths,
                 &format!("Failed initializing signal self-pipe: {}", e),
             );
-            let _ = fs::remove_file(&paths.pid_file);
+            remove_own_pid_file(&paths);
             return;
         }
     };
@@ -1954,10 +1988,13 @@ fn run_daemon_loop(
                                     "cron" => {
                                         let expr = trig.get("cron").and_then(|v| v.as_str()).unwrap_or("").to_string();
                                         let last_min = trig.get("last_cron_min").and_then(|v| v.as_i64()).unwrap_or(0);
+                                        let last_local = trig.get("last_cron_local").and_then(|v| v.as_i64()).unwrap_or(0);
                                         let curr_min = now_i.div_euclid(60);
-                                        if curr_min > last_min && cron::matches_cron(&expr, now_lt) {
+                                        let curr_local = cron::local_minute_key(now_lt);
+                                        if curr_min > last_min && curr_local != last_local && cron::matches_cron(&expr, now_lt) {
                                             should_run = true;
                                             trig.insert("last_cron_min".into(), Json::Num(curr_min as f64));
+                                            trig.insert("last_cron_local".into(), Json::Num(curr_local as f64));
                                             changed = true;
                                         }
                                     }
@@ -2321,7 +2358,7 @@ fn run_daemon_loop(
         );
     }
 
-    let _ = fs::remove_file(&paths.pid_file);
+    remove_own_pid_file(&paths);
     log_msg(&paths, "Paragrav background micro-daemon stopped.");
 }
 

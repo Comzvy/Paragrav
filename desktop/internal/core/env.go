@@ -20,6 +20,7 @@ type LaunchOptions struct {
 	CorePort               int
 	CoreHTTPPort           int
 	GatewayPort            int
+	GatewayToken           string
 	WebDir                 string
 	GeminiDir              string
 	CSRFToken              string
@@ -79,7 +80,7 @@ func BuildLaunchArgs(caps *FlagCapabilities, opts LaunchOptions) []string {
 		useCloudCodeProxy = *opts.UseLocalCloudCodeProxy
 	}
 	if caps.CloudCodeEndpoint && useCloudCodeProxy && opts.GatewayPort > 0 {
-		args = append(args, "--cloud_code_endpoint", fmt.Sprintf("http://127.0.0.1:%d/cloudcode", opts.GatewayPort))
+		args = append(args, "--cloud_code_endpoint", byok.BuildCloudCodeEndpointURL(opts.GatewayPort, opts.GatewayToken, 0))
 	}
 	if caps.GeminiDir && strings.TrimSpace(opts.GeminiDir) != "" {
 		args = append(args, "--gemini_dir", opts.GeminiDir)
@@ -348,7 +349,7 @@ func applyBYOKEnvironment(
 
 	if hybridMode {
 		if enabled && len(usable) > 0 {
-			setEnv("CLOUD_CODE_URL", fmt.Sprintf("http://127.0.0.1:%d/cloudcode", gwPort))
+			setEnv("CLOUD_CODE_URL", byok.BuildCloudCodeEndpointURL(gwPort, gatewayToken, 0))
 		} else {
 			unsetEnv("CLOUD_CODE_URL")
 		}

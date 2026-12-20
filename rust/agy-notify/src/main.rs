@@ -18,28 +18,36 @@ Options:
   -h, --help     Show this help message
   -V, --version  Show version information";
 
+fn validate_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() {
+        return Err("agy-notify: tag cannot be empty".to_string());
+    }
+    if tag.starts_with('-') {
+        return Err(format!("agy-notify: invalid tag '{}' (cannot start with '-')", tag));
+    }
+    if tag.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return Err("agy-notify: tag cannot contain NUL or newline characters".to_string());
+    }
+    Ok(())
+}
+
 fn parse_cancel_tag(rest: &[String]) -> Result<String, String> {
     match rest {
         [flag, val] if flag == "-t" || flag == "--tag" => {
-            if val.is_empty() {
-                Err("agy-notify: cancel tag cannot be empty".to_string())
-            } else {
-                Ok(val.clone())
-            }
+            validate_tag(val)?;
+            Ok(val.clone())
         }
         [single] => {
             if let Some(val) = single.strip_prefix("--tag=") {
-                if val.is_empty() {
-                    Err("agy-notify: cancel tag cannot be empty".to_string())
-                } else {
-                    Ok(val.to_string())
-                }
+                validate_tag(val)?;
+                Ok(val.to_string())
             } else if single.is_empty() || single.starts_with('-') {
                 Err(format!(
                     "agy-notify: cancel requires a tag (use `cancel <tag>` or `cancel -t <tag>`)\n{}",
                     USAGE
                 ))
             } else {
+                validate_tag(single)?;
                 Ok(single.clone())
             }
         }
@@ -235,6 +243,10 @@ fn main() {
                 i += 1;
                 if i >= rest.len() {
                     eprintln!("agy-notify: missing value for --tag");
+                    std::process::exit(2);
+                }
+                if let Err(msg) = validate_tag(&rest[i]) {
+                    eprintln!("{}", msg);
                     std::process::exit(2);
                 }
                 tag = rest[i].clone();

@@ -608,10 +608,31 @@ func cmdRemove(cfg *Config, args []string, stdout, stderr io.Writer) error {
 		realPrefix = rp
 	}
 
+	removingSet := make(map[string]struct{}, len(toRemove))
+	for _, n := range toRemove {
+		removingSet[n] = struct{}{}
+	}
+	sharedFiles := make(map[string]struct{})
+	if installedList, lerr := DBList(cfg); lerr == nil {
+		for _, inst := range installedList {
+			if _, dropping := removingSet[inst]; dropping {
+				continue
+			}
+			if otherFiles, err := DBReadFiles(cfg, inst); err == nil {
+				for _, f := range otherFiles {
+					sharedFiles[f] = struct{}{}
+				}
+			}
+		}
+	}
+
 	for _, name := range toRemove {
 		fmt.Fprintf(stdout, "Removing %s (%s) ...\n", name, DBGet(cfg, name, "version"))
 		files, _ := DBReadFiles(cfg, name)
 		for _, rel := range files {
+			if _, stillOwned := sharedFiles[rel]; stillOwned {
+				continue
+			}
 			if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") ||
 				strings.ContainsRune(rel, 0) || rel == "." || rel == ".." ||
 				strings.Contains(rel, "../") || strings.HasSuffix(rel, "/..") {

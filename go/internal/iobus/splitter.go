@@ -66,8 +66,14 @@ func ProcessStream(in io.Reader, out io.Writer, broker *EventBroker, maxLines in
 						src = "stream"
 					}
 					if env, cerr := CreateEvent(res.Event, src, res.Data); cerr == nil {
-						queue <- env
-						eventsEmitted++
+						select {
+						case queue <- env:
+							eventsEmitted++
+						default:
+							if broker != nil && broker.Stderr != nil {
+								fmt.Fprintf(broker.Stderr, "[StreamSplitter] Event queue full; dropping %s event to avoid backpressure\n", res.Event)
+							}
+						}
 					}
 				}
 			}

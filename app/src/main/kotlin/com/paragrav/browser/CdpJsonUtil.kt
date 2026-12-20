@@ -119,6 +119,88 @@ object CdpJsonUtil {
     }
 
     @JvmStatic
+    fun extractLongField(json: String?, key: String?): Long? {
+        val raw = extractRawField(json, key)
+        if (raw.isNullOrEmpty() || raw[0] == '"') {
+            return null
+        }
+        return try {
+            raw.trim().toLong()
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    /**
+     * Returns true if `json` contains duplicate object keys anywhere in its JSON tree
+     * (up to depth 32). Rejecting duplicate keys closes first-key-wins vs last-key-wins
+     * parser differential bypasses against Chromium DevTools.
+     */
+    @JvmStatic
+    fun hasDuplicateKeys(json: String?): Boolean {
+        if (json.isNullOrEmpty()) return false
+        val n = json.length
+        val start = skipWs(json, 0, n)
+        if (start >= n) return false
+        return scanValueForDuplicateKeys(json, start, n, 0)
+    }
+
+    private fun scanValueForDuplicateKeys(json: String, start: Int, n: Int, depth: Int): Boolean {
+        if (depth > 32 || start >= n) return false
+        return when (json[start]) {
+            '{' -> {
+                val seen = HashSet<String>(8)
+                var i = skipWs(json, start + 1, n)
+                while (i < n) {
+                    val c = json[i]
+                    if (c == '}') return false
+                    if (c == ',') {
+                        i = skipWs(json, i + 1, n)
+                        continue
+                    }
+                    if (c != '"') return true // Malformed object -> fail closed
+                    val keyEnd = findClosingQuote(json, i + 1, n)
+                    if (keyEnd < 0) return true
+                    val key = unescapeStringContent(json, i + 1, keyEnd)
+                    if (!seen.add(key)) {
+                        return true
+                    }
+                    i = skipWs(json, keyEnd + 1, n)
+                    if (i >= n || json[i] != ':') return true
+                    val valStart = skipWs(json, i + 1, n)
+                    if (valStart >= n) return true
+                    if (scanValueForDuplicateKeys(json, valStart, n, depth + 1)) {
+                        return true
+                    }
+                    val valEnd = skipJsonValue(json, valStart, n)
+                    if (valEnd < 0) return true
+                    i = skipWs(json, valEnd, n)
+                }
+                true
+            }
+            '[' -> {
+                var i = skipWs(json, start + 1, n)
+                while (i < n) {
+                    val c = json[i]
+                    if (c == ']') return false
+                    if (c == ',') {
+                        i = skipWs(json, i + 1, n)
+                        continue
+                    }
+                    if (scanValueForDuplicateKeys(json, i, n, depth + 1)) {
+                        return true
+                    }
+                    val valEnd = skipJsonValue(json, i, n)
+                    if (valEnd < 0) return true
+                    i = skipWs(json, valEnd, n)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    @JvmStatic
     fun rewriteWebSocketHost(json: String?, advertisedHost: String?): String? {
         if (json == null || advertisedHost.isNullOrEmpty()) {
             return json
@@ -270,7 +352,12 @@ object CdpJsonUtil {
             val colonIdx = authority.indexOf(':')
             if (colonIdx >= 0) authority.substring(0, colonIdx) else authority
         }
-        host = host.trim().lowercase(Locale.US)
+        host = percentDecodeAsciiHost(host)
+            .replace('\u3002', '.')
+            .replace('\uFF0E', '.')
+            .replace('\uFF61', '.')
+            .trim()
+            .lowercase(Locale.US)
         while (host.endsWith(".")) {
             host = host.substring(0, host.length - 1)
         }
@@ -278,6 +365,27 @@ object CdpJsonUtil {
             host = host.substring(4)
         }
         return host.ifEmpty { null }
+    }
+
+    private fun percentDecodeAsciiHost(raw: String): String {
+        if (!raw.contains('%')) return raw
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '%' && i + 2 < raw.length) {
+                val hi = Character.digit(raw[i + 1], 16)
+                val lo = Character.digit(raw[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.append(((hi shl 4) or lo).toChar())
+                    i += 3
+                    continue
+                }
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString()
     }
 
     /**
@@ -369,11 +477,46 @@ object CdpJsonUtil {
         if (trimmed.isEmpty()) {
             return true
         }
-        val lower = trimmed.replace('\\', '/').lowercase(Locale.US)
-        if (lower.startsWith("file:") || lower.startsWith("content:")) {
+        if (isBlockedNormalizedUploadPath(trimmed)) {
             return true
         }
-        if (lower == ".." || lower.startsWith("../") || lower.endsWith("/..") || lower.contains("/../")) {
+        // Resolve symlinks / canonicalize existing filesystem targets so a symlink
+        // inside a benign directory cannot smuggle shared_prefs/ or .gemini/ files.
+        try {
+            val f = java.io.File(trimmed)
+            if (f.exists()) {
+                val canonical = f.canonicalPath
+                if (canonical != trimmed && isBlockedNormalizedUploadPath(canonical)) {
+                    return true
+                }
+            }
+        } catch (_: Throwable) {
+            return true
+        }
+        return false
+    }
+
+    private fun isBlockedNormalizedUploadPath(raw: String): Boolean {
+        val slashNorm = raw.replace('\\', '/')
+        val lowerRaw = slashNorm.lowercase(Locale.US)
+        if (lowerRaw.startsWith("file:") || lowerRaw.startsWith("content:")) {
+            return true
+        }
+        // Collapse repeated slashes and strip "/./" segments before checking prefixes,
+        // while still rejecting any ".." segment upfront.
+        val parts = lowerRaw.split('/')
+        val cleanParts = ArrayList<String>(parts.size)
+        for (seg in parts) {
+            if (seg == "..") {
+                return true
+            }
+            if (seg.isEmpty() || seg == ".") {
+                continue
+            }
+            cleanParts.add(seg)
+        }
+        val lower = if (lowerRaw.startsWith("/")) "/" + cleanParts.joinToString("/") else cleanParts.joinToString("/")
+        if (lower.isEmpty()) {
             return true
         }
         if (lower.startsWith("/proc/") || lower == "/proc" ||
@@ -383,15 +526,33 @@ object CdpJsonUtil {
         ) {
             return true
         }
+        val base = cleanParts.lastOrNull() ?: ""
+        val strippedBase = base.trimStart('.')
         return lower.contains("/shared_prefs/") ||
-            lower.contains("jetski-standalone-oauth-token") ||
-            lower.contains("agy-google-accounts.json") ||
-            lower.contains("gateway.token") ||
-            lower.contains("agy-ai-config.json") ||
-            lower.contains("agy-ai-profiles.json") ||
+            lower.contains("/app_webview/") ||
+            lower.contains("/app_webview_agent_browser/") ||
+            lower.contains("/databases/") ||
+            lower.contains("/.gemini/antigravity-app/") ||
+            lower.contains("/agy-backups/") ||
             lower.contains("/.ssh/") ||
             lower.contains("/.gnupg/") ||
-            lower.contains("/.aws/")
+            lower.contains("/.aws/") ||
+            lower.contains("/logs/") && (base.endsWith(".log") || base.contains("gateway.token") || base.contains("agent_browser.state")) ||
+            strippedBase.startsWith("jetski-standalone-oauth-token") ||
+            strippedBase.startsWith("agy-google-accounts.json") ||
+            strippedBase.startsWith("gateway.token") ||
+            strippedBase.startsWith("agent_browser.state") ||
+            strippedBase.startsWith("devtoolsactiveport") ||
+            strippedBase.startsWith("agy-ai-config.json") ||
+            strippedBase.startsWith("agy-ai-profiles.json") ||
+            strippedBase.startsWith("local_llm_config.json") ||
+            strippedBase.startsWith("mcp_config.json") ||
+            base == ".bash_history" ||
+            base == ".git-credentials" ||
+            base == ".netrc" ||
+            base == ".npmrc" ||
+            base == ".env" ||
+            base.startsWith(".env.")
     }
 
     /**
@@ -688,6 +849,56 @@ object CdpJsonUtil {
             i++
         }
         return if (i > start) i else -1
+    }
+
+    /**
+     * Strips query strings and fragments (`?...`, `#...`) from `"url"` fields inside
+     * CDP `/json` and `/json/list` JSON payloads so unauthenticated local loopback callers
+     * cannot harvest OAuth codes or session query tokens from open tab URLs.
+     */
+    @JvmStatic
+    fun redactQueryFragmentsInTargetListJson(json: String): String {
+        val sb = StringBuilder(json.length)
+        var i = 0
+        val n = json.length
+        while (i < n) {
+            if (json[i] != '"') {
+                sb.append(json[i++])
+                continue
+            }
+            val keyEnd = findClosingQuote(json, i + 1, n)
+            if (keyEnd < 0) {
+                sb.append(json, i, n)
+                break
+            }
+            val key = unescapeStringContent(json, i + 1, keyEnd)
+            sb.append(json, i, keyEnd + 1)
+            i = keyEnd + 1
+            if (key != "url") continue
+            val colon = skipWs(json, i, n)
+            if (colon >= n || json[colon] != ':') continue
+            val valStart = skipWs(json, colon + 1, n)
+            if (valStart >= n || json[valStart] != '"') continue
+            val valEnd = findClosingQuote(json, valStart + 1, n)
+            if (valEnd < 0) continue
+            val url = unescapeStringContent(json, valStart + 1, valEnd)
+            val qIdx = url.indexOf('?')
+            val hIdx = url.indexOf('#')
+            val cut = when {
+                qIdx >= 0 && hIdx >= 0 -> minOf(qIdx, hIdx)
+                qIdx >= 0 -> qIdx
+                hIdx >= 0 -> hIdx
+                else -> -1
+            }
+            sb.append(json, i, valStart)
+            if (cut >= 0) {
+                sb.append(escapeString(url.substring(0, cut)))
+            } else {
+                sb.append(json, valStart, valEnd + 1)
+            }
+            i = valEnd + 1
+        }
+        return sb.toString()
     }
 
     private fun unescapeStringContent(s: String, start: Int, end: Int): String {

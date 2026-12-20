@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ const (
 
 	remoteSessionIdleTTL   = 5 * time.Minute
 	maxRemoteSessions      = 64
+	maxRemoteWSConns       = 128
+	maxRemoteBodyBytes     = 64 << 20 // 64 MiB
 	maxRemoteHTMLRewriteSz = 16 << 20 // 16 MiB
 )
 
@@ -110,9 +113,11 @@ type RemoteHost struct {
 	httpServer       *http.Server
 	serverCancel     context.CancelFunc
 
-	sessionsMu  sync.Mutex
-	sessions    map[string]*remoteSession
-	activeConns map[net.Conn]struct{}
+	sessionsMu    sync.Mutex
+	sessions      map[string]*remoteSession
+	directClients map[string]*remoteSession
+	activeConns   map[net.Conn]struct{}
+	sessionEpoch  uint64
 
 	transport *http.Transport
 
@@ -140,6 +145,7 @@ func NewRemoteHost(opts RemoteHostOptions) *RemoteHost {
 		events:           opts.Events,
 		logFn:            opts.Logger,
 		sessions:         make(map[string]*remoteSession),
+		directClients:    make(map[string]*remoteSession),
 		activeConns:      make(map[net.Conn]struct{}),
 		transport: &http.Transport{
 			Proxy: nil, // Never route loopback Workbench requests via HTTP_PROXY.
@@ -249,6 +255,8 @@ func (rh *RemoteHost) Start(ctx context.Context) error {
 
 	rh.sessionsMu.Lock()
 	clear(rh.sessions)
+	clear(rh.directClients)
+	rh.sessionEpoch++
 	rh.sessionsMu.Unlock()
 
 	rh.mu.Lock()
@@ -414,6 +422,8 @@ func (rh *RemoteHost) setLastError(msg string) {
 func (rh *RemoteHost) revokeAllSessionsAndConns() {
 	rh.sessionsMu.Lock()
 	clear(rh.sessions)
+	clear(rh.directClients)
+	rh.sessionEpoch++
 	conns := make([]net.Conn, 0, len(rh.activeConns))
 	for c := range rh.activeConns {
 		conns = append(conns, c)
@@ -436,6 +446,13 @@ func (rh *RemoteHost) connectedClientCount() int {
 			count++
 		} else {
 			delete(rh.sessions, id)
+		}
+	}
+	for id, sess := range rh.directClients {
+		if sess.activeConns > 0 || now.Sub(sess.lastSeen) <= remoteSessionIdleTTL {
+			count++
+		} else {
+			delete(rh.directClients, id)
 		}
 	}
 	return count
@@ -481,13 +498,17 @@ func (rh *RemoteHost) registerSession(r *http.Request) (string, error) {
 }
 
 // validateSessionCookie checks the session cookie using constant-time key
-// comparisons across active sessions and refreshes lastSeen on match.
+// comparisons across active cookie sessions (never direct-header presence maps),
+// enforces remoteSessionIdleTTL, and refreshes lastSeen on match.
 func (rh *RemoteHost) validateSessionCookie(r *http.Request) (string, bool) {
 	cookie, err := r.Cookie(remoteSessionCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return "", false
 	}
 	presented := strings.TrimSpace(cookie.Value)
+	if strings.HasPrefix(presented, "direct:") {
+		return "", false
+	}
 
 	rh.sessionsMu.Lock()
 	defer rh.sessionsMu.Unlock()
@@ -501,11 +522,16 @@ func (rh *RemoteHost) validateSessionCookie(r *http.Request) (string, bool) {
 	if matchedID == "" {
 		return "", false
 	}
-	if sess, ok := rh.sessions[matchedID]; ok {
-		sess.lastSeen = now
-		return matchedID, true
+	sess, ok := rh.sessions[matchedID]
+	if !ok {
+		return "", false
 	}
-	return "", false
+	if sess.activeConns <= 0 && now.Sub(sess.lastSeen) > remoteSessionIdleTTL {
+		delete(rh.sessions, matchedID)
+		return "", false
+	}
+	sess.lastSeen = now
+	return matchedID, true
 }
 
 func (rh *RemoteHost) touchDirectHeaderSession(r *http.Request) string {
@@ -528,29 +554,29 @@ func (rh *RemoteHost) touchDirectHeaderSession(r *http.Request) string {
 	rh.sessionsMu.Lock()
 	defer rh.sessionsMu.Unlock()
 
-	if existing, ok := rh.sessions[sid]; ok {
+	if existing, ok := rh.directClients[sid]; ok {
 		existing.lastSeen = now
 		return sid
 	}
-	for id, sess := range rh.sessions {
+	for id, sess := range rh.directClients {
 		if sess.activeConns <= 0 && now.Sub(sess.lastSeen) > remoteSessionIdleTTL {
-			delete(rh.sessions, id)
+			delete(rh.directClients, id)
 		}
 	}
-	if len(rh.sessions) >= maxRemoteSessions {
+	if len(rh.directClients) >= maxRemoteSessions {
 		var oldestID string
 		var oldestTime time.Time
-		for id, sess := range rh.sessions {
+		for id, sess := range rh.directClients {
 			if oldestID == "" || sess.lastSeen.Before(oldestTime) {
 				oldestID = id
 				oldestTime = sess.lastSeen
 			}
 		}
 		if oldestID != "" {
-			delete(rh.sessions, oldestID)
+			delete(rh.directClients, oldestID)
 		}
 	}
-	rh.sessions[sid] = &remoteSession{
+	rh.directClients[sid] = &remoteSession{
 		id:         sid,
 		remoteAddr: r.RemoteAddr,
 		userAgent:  r.UserAgent(),
@@ -594,16 +620,30 @@ func (rh *RemoteHost) handleRemoteInfo(w http.ResponseWriter, r *http.Request) {
 	writeGatewayJSON(w, http.StatusOK, payload)
 }
 
-func (rh *RemoteHost) trackConn(sessionID string, c net.Conn) {
+func (rh *RemoteHost) currentSessionEpoch() uint64 {
 	rh.sessionsMu.Lock()
+	ep := rh.sessionEpoch
+	rh.sessionsMu.Unlock()
+	return ep
+}
+
+func (rh *RemoteHost) trackConn(sessionID string, c net.Conn, expectedEpoch uint64) bool {
+	rh.sessionsMu.Lock()
+	defer rh.sessionsMu.Unlock()
+	if rh.sessionEpoch != expectedEpoch || len(rh.activeConns) >= maxRemoteWSConns*2 {
+		return false
+	}
 	rh.activeConns[c] = struct{}{}
 	if sessionID != "" {
 		if sess, ok := rh.sessions[sessionID]; ok {
 			sess.activeConns++
 			sess.lastSeen = time.Now()
+		} else if sess, ok := rh.directClients[sessionID]; ok {
+			sess.activeConns++
+			sess.lastSeen = time.Now()
 		}
 	}
-	rh.sessionsMu.Unlock()
+	return true
 }
 
 func (rh *RemoteHost) untrackConn(sessionID string, c net.Conn) {
@@ -611,6 +651,11 @@ func (rh *RemoteHost) untrackConn(sessionID string, c net.Conn) {
 	delete(rh.activeConns, c)
 	if sessionID != "" {
 		if sess, ok := rh.sessions[sessionID]; ok {
+			if sess.activeConns > 0 {
+				sess.activeConns--
+			}
+			sess.lastSeen = time.Now()
+		} else if sess, ok := rh.directClients[sessionID]; ok {
 			if sess.activeConns > 0 {
 				sess.activeConns--
 			}
@@ -651,6 +696,17 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate Host header strictly before any HTML/Location rewriting.
+	if rawHost := strings.TrimSpace(r.Host); rawHost != "" && !isValidRemoteHostHeader(rawHost) {
+		writeGatewayJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "invalid Host header",
+		})
+		return
+	}
+
+	reqEpoch := rh.currentSessionEpoch()
+
 	// 1. Pairing token exchange via ?remote_token=<64-hex>.
 	q := r.URL.Query()
 	if q.Has(remoteTokenQueryParam) {
@@ -682,11 +738,9 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		// Redirect to clean URL with remote_token stripped so it doesn't stay in history/Referer.
 		q.Del(remoteTokenQueryParam)
 		cleanPath := r.URL.Path
-		if cleanPath == "" {
-			cleanPath = "/"
-		}
-		// Prevent open redirect via leading "//".
-		if strings.HasPrefix(cleanPath, "//") {
+		if cleanPath == "" || !strings.HasPrefix(cleanPath, "/") ||
+			strings.HasPrefix(cleanPath, "//") || strings.HasPrefix(cleanPath, `/\`) ||
+			strings.ContainsAny(cleanPath, "\r\n\\") {
 			cleanPath = "/"
 		}
 		redirectTarget := cleanPath
@@ -722,6 +776,16 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Enforce exact Origin match against Host on browser-initiated requests & WS upgrades
+	// to block same-site cross-port CSRF and CSWSH before rewriting Origin for Workbench.
+	if !isValidRemoteOrigin(r) {
+		writeGatewayJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "forbidden: origin mismatch",
+		})
+		return
+	}
+
 	// 2b. Authenticated lightweight metadata/reachability endpoint for Paragrav Direct Remote clients.
 	if r.URL.Path == remoteInfoPath {
 		rh.handleRemoteInfo(w, r)
@@ -746,15 +810,20 @@ func (rh *RemoteHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 3. WebSocket upgrade tunnel (/connect-websocket or any WebSocket route).
 	if isWSUpgradeRequest(r) {
-		rh.handleWebSocketProxy(w, r, target, sessionID)
+		rh.handleWebSocketProxy(w, r, target, sessionID, reqEpoch)
 		return
 	}
 
+	// Cap non-WebSocket HTTP request bodies to prevent memory/bandwidth exhaustion.
+	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRemoteBodyBytes)
+	}
+
 	// 4. Reverse proxy HTTP requests (HTML, static, ConnectRPC, bridge, SSE) to local Workbench.
-	rh.handleHTTPProxy(w, r, target)
+	rh.handleHTTPProxy(w, r, target, expectedToken)
 }
 
-func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, target *url.URL) {
+func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, target *url.URL, pairingToken string) {
 	incomingHost := strings.TrimSpace(r.Host)
 	if incomingHost == "" {
 		st := rh.State()
@@ -768,8 +837,6 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	targetOrigin := target.Scheme + "://" + target.Host
 	targetPort := extractHostPort(target.Host, 80)
 
-	wantsHTML := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") ||
-		r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/__paragrav_standalone"
 	forceMobileClient := strings.EqualFold(strings.TrimSpace(r.Header.Get(remoteClientHeaderName)), "android-direct")
 
 	proxy := &httputil.ReverseProxy{
@@ -779,8 +846,7 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
 
-			// Rewrite Origin & Referer to loopback Workbench origin so same-origin
-			// bridge/API guards in workbench accept paired LAN clients.
+			// Rewrite Origin & Referer to loopback Workbench origin (already validated by isValidRemoteOrigin).
 			if pr.In.Header.Get("Origin") != "" {
 				pr.Out.Header.Set("Origin", targetOrigin)
 			}
@@ -788,17 +854,21 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 				pr.Out.Header.Set("Referer", targetOrigin+"/")
 			}
 
-			// Strip our remote pairing session cookie before forwarding upstream.
+			// Strip pairing token headers & session cookie before forwarding upstream.
+			pr.Out.Header.Del(remoteTokenHeaderName)
+			if auth := strings.TrimSpace(pr.In.Header.Get("Authorization")); len(auth) > 7 &&
+				strings.EqualFold(auth[:7], "Bearer ") &&
+				config.ConstantTimeEqual(pairingToken, strings.TrimSpace(auth[7:])) {
+				pr.Out.Header.Del("Authorization")
+			}
 			if stripped := stripCookieFromHeader(pr.In.Header.Get("Cookie"), remoteSessionCookieName); stripped != "" {
 				pr.Out.Header.Set("Cookie", stripped)
 			} else {
 				pr.Out.Header.Del("Cookie")
 			}
 
-			// Avoid compressed HTML so ModifyResponse can rewrite loopback URLs cleanly.
-			if wantsHTML {
-				pr.Out.Header.Set("Accept-Encoding", "identity")
-			}
+			// Request uncompressed payloads from local loopback Workbench so HTML rewrites never corrupt gzip bodies.
+			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// Rewrite Location redirects pointing to local loopback Workbench back to LAN host.
@@ -808,15 +878,33 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 
 			ct := strings.ToLower(resp.Header.Get("Content-Type"))
 			if strings.Contains(ct, "text/html") && resp.Body != nil {
-				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRemoteHTMLRewriteSz+1))
+				ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+				var bodyReader io.Reader = resp.Body
+				var gz *gzip.Reader
+				if ce == "gzip" {
+					gr, gErr := gzip.NewReader(resp.Body)
+					if gErr != nil {
+						return nil // Leave non-decodable compressed body untouched.
+					}
+					gz = gr
+					bodyReader = gr
+				} else if ce != "" && ce != "identity" {
+					// Unknown content encoding: avoid corrupting compressed bytes.
+					return nil
+				}
+				raw, readErr := io.ReadAll(io.LimitReader(bodyReader, maxRemoteHTMLRewriteSz+1))
+				if gz != nil {
+					_ = gz.Close()
+				}
 				_ = resp.Body.Close()
 				if readErr != nil {
 					return readErr
 				}
-				if len(raw) <= maxRemoteHTMLRewriteSz {
-					rewritten := rewriteBootHTMLForLANWithMode(string(raw), target.Host, targetPort, incomingHost, incomingPort, forceMobileClient)
-					raw = []byte(rewritten)
+				if len(raw) > maxRemoteHTMLRewriteSz {
+					return errors.New("HTML response exceeds rewrite size limit")
 				}
+				rewritten := rewriteBootHTMLForLANWithMode(string(raw), target.Host, targetPort, incomingHost, incomingPort, forceMobileClient)
+				raw = []byte(rewritten)
 				resp.Body = io.NopCloser(bytes.NewReader(raw))
 				resp.ContentLength = int64(len(raw))
 				resp.Header.Set("Content-Length", strconv.Itoa(len(raw)))
@@ -838,7 +926,18 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 	proxy.ServeHTTP(w, r)
 }
 
-func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Request, target *url.URL, sessionID string) {
+func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Request, target *url.URL, sessionID string, reqEpoch uint64) {
+	rh.sessionsMu.Lock()
+	wsOverLimit := len(rh.activeConns) >= maxRemoteWSConns*2
+	rh.sessionsMu.Unlock()
+	if wsOverLimit {
+		writeGatewayJSON(w, http.StatusTooManyRequests, map[string]any{
+			"ok":    false,
+			"error": "too many active remote websocket connections",
+		})
+		return
+	}
+
 	dialAddr := target.Host
 	if _, _, err := net.SplitHostPort(dialAddr); err != nil {
 		dialAddr = net.JoinHostPort(dialAddr, "80")
@@ -935,8 +1034,17 @@ func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	rh.trackConn(sessionID, clientConn)
-	rh.trackConn("", upConn)
+	if !rh.trackConn(sessionID, clientConn, reqEpoch) {
+		_ = upConn.Close()
+		_ = clientConn.Close()
+		return
+	}
+	if !rh.trackConn("", upConn, reqEpoch) {
+		rh.untrackConn(sessionID, clientConn)
+		_ = upConn.Close()
+		_ = clientConn.Close()
+		return
+	}
 	defer func() {
 		rh.untrackConn(sessionID, clientConn)
 		rh.untrackConn("", upConn)
@@ -1238,6 +1346,112 @@ func parseLoopbackWorkbenchURL(raw string) (*url.URL, error) {
 		return nil, errors.New("workbench URL missing host")
 	}
 	return u, nil
+}
+
+func isValidRemoteHostHeader(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" || len(h) > 255 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == ':' || c == '[' || c == ']'
+		if !ok {
+			return false
+		}
+	}
+	host := h
+	if strings.HasPrefix(h, "[") {
+		if strings.Contains(h, "]:") {
+			var portStr string
+			var err error
+			host, portStr, err = net.SplitHostPort(h)
+			if err != nil {
+				return false
+			}
+			p, pErr := strconv.Atoi(portStr)
+			if pErr != nil || p < 1 || p > 65535 {
+				return false
+			}
+		} else if strings.HasSuffix(h, "]") {
+			host = h[1 : len(h)-1]
+		} else {
+			return false
+		}
+		return net.ParseIP(host) != nil
+	}
+	if strings.Count(h, ":") == 1 {
+		var portStr string
+		var err error
+		host, portStr, err = net.SplitHostPort(h)
+		if err != nil {
+			return false
+		}
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p < 1 || p > 65535 {
+			return false
+		}
+	} else if strings.Contains(h, ":") {
+		return false
+	}
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidRemoteOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u == nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+	originHost := strings.ToLower(u.Hostname())
+	originPort := u.Port()
+	if originPort == "" {
+		if scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+
+	reqHostname := reqHost
+	reqPort := ""
+	if h, p, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
+		reqHostname = h
+		reqPort = p
+	} else {
+		reqHostname = strings.TrimSuffix(strings.TrimPrefix(reqHost, "["), "]")
+		if scheme == "https" {
+			reqPort = "443"
+		} else {
+			reqPort = "80"
+		}
+	}
+	return strings.EqualFold(originHost, reqHostname) && originPort == reqPort
 }
 
 func isWSUpgradeRequest(r *http.Request) bool {

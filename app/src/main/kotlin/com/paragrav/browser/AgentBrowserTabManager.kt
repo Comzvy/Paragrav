@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -375,6 +376,12 @@ class AgentBrowserTabManager {
                 }
                 notifyUiIfActive(entry)
             }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                Log.w(TAG, "Agent browser renderer process gone; tearing down affected tab safely")
+                closeTabEntryOnMain(entry)
+                return true
+            }
         }
 
         entry.webView.webChromeClient = object : WebChromeClient() {
@@ -391,6 +398,10 @@ class AgentBrowserTabManager {
                 isUserGesture: Boolean,
                 resultMsg: Message?,
             ): Boolean {
+                if (!isUserGesture || tabs.size >= MAX_TABS) {
+                    Log.w(TAG, "Blocked onCreateWindow (isUserGesture=$isUserGesture, tabs=${tabs.size})")
+                    return false
+                }
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 val child = createTabSync("about:blank", false) ?: return false
                 transport.webView = child.webView
@@ -834,6 +845,7 @@ class AgentBrowserTabManager {
 
     companion object {
         private const val TAG = "AgentBrowserTabs"
+        private const val MAX_TABS = 24
         private val CHROME_VER_PATTERN: Pattern = Pattern.compile("Chrome/([0-9.]+)")
 
         private var instance: AgentBrowserTabManager? = null
@@ -877,7 +889,7 @@ class AgentBrowserTabManager {
             if (uri == null) {
                 return true
             }
-            return !CdpJsonUtil.isAllowedNavigationUrl(uri.toString())
+            return !CdpJsonUtil.isAllowedAgentNavigationUrl(uri.toString())
         }
 
         private fun detachFromParent(wv: WebView) {

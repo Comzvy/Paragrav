@@ -97,14 +97,25 @@ fn process_file(path: &Path, new_prefix: &[u8], count: &mut usize) {
         return;
     }
 
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!("{}{}.{}", TMP_PREFIX, process::id(), seq);
-    let tmp_path = path.with_file_name(tmp_name);
-    let Ok(mut out) = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-    else {
+    let mut opened = None;
+    for _ in 0..64 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!("{}{}.{}", TMP_PREFIX, process::id(), seq);
+        let candidate = path.with_file_name(tmp_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return,
+        }
+    }
+    let Some((tmp_path, mut out)) = opened else {
         return;
     };
     let write_ok = out.write_all(&current).is_ok();

@@ -42,6 +42,9 @@ class CoreProcessSupervisor(
     private var stopping: Boolean = false
 
     @Volatile
+    private var killOrphansOnStop: Boolean = true
+
+    @Volatile
     private var restartRequested: Boolean = false
 
     @Volatile
@@ -55,12 +58,14 @@ class CoreProcessSupervisor(
             return@synchronized
         }
         stopping = false
+        killOrphansOnStop = true
         restartRequested = false
         worker = Thread({ runCore() }, "CoreServerThread").also { it.start() }
     }
 
     fun stop(killOrphans: Boolean = true) = synchronized(controlLock) {
         stopping = true
+        killOrphansOnStop = killOrphans
         restartRequested = false
         if (killOrphans) {
             destroy(process)
@@ -88,7 +93,18 @@ class CoreProcessSupervisor(
 
     private fun runCore() {
         try {
-            runCoreLoop()
+            while (!stopping) {
+                runCoreLoop()
+                val shouldContinue = synchronized(controlLock) {
+                    if (!stopping && restartRequested) {
+                        restartRequested = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!shouldContinue) break
+            }
         } finally {
             if (!stopping && terminalListener != null) {
                 try {
@@ -128,7 +144,7 @@ class CoreProcessSupervisor(
                 }
                 if (!ready) {
                     if (stopping) {
-                        destroy(proc)
+                        if (killOrphansOnStop) destroy(proc) else terminateProcessOnly(proc)
                         break
                     }
                     if (restartRequested) {
@@ -164,7 +180,7 @@ class CoreProcessSupervisor(
                     }
                 }
                 if (stopping) {
-                    destroy(proc)
+                    if (killOrphansOnStop) destroy(proc) else terminateProcessOnly(proc)
                     break
                 }
                 if (restartRequested) {

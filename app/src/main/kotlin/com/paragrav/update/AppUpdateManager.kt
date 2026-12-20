@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -22,6 +24,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,6 +34,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.regex.Pattern
 
 /**
@@ -252,6 +256,7 @@ object AppUpdateManager {
         private val currentVersionCodeProvider: () -> Int = { RuntimeConfig.APP_VERSION_CODE },
         private val urlValidator: (String?) -> Boolean = ::isAllowedGitHubUrl,
         private val archivePackageResolver: (File) -> String? = { null },
+        private val archiveSecurityVerifier: ((File, String) -> String?)? = null,
         private val sleepFn: (Long) -> Unit = { ms -> Thread.sleep(ms) },
         private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
     ) {
@@ -271,6 +276,7 @@ object AppUpdateManager {
         private var activeDownloadConn: HttpURLConnection? = null
 
         private val downloadCancelled = AtomicBoolean(false)
+        private val downloadGeneration = AtomicLong(0L)
         private val startupCheckedThisSession = AtomicBoolean(false)
 
         private var snapshot: StateSnapshot = StateSnapshot(
@@ -619,6 +625,7 @@ object AppUpdateManager {
                     return snapshot.toJsonString()
                 }
                 release = rel
+                val jobGen = downloadGeneration.incrementAndGet()
                 downloadCancelled.set(false)
                 snapshot = snapshot.copy(
                     ok = true,
@@ -633,19 +640,22 @@ object AppUpdateManager {
                     lastError = "",
                     message = "Downloading Paragrav v${rel.version}...",
                 )
-                snapshot.toJsonString()
-            }
-            emitState(startedJson)
-
-            val prevFuture = activeDownloadFuture
-            activeDownloadFuture = executor.submit {
-                try {
-                    prevFuture?.get()
-                } catch (_: Throwable) {
+                jobGen to snapshot.toJsonString()
+            }.let { (jobGen, json) ->
+                emitState(json)
+                val prevFuture = activeDownloadFuture
+                activeDownloadFuture = executor.submit {
+                    try {
+                        prevFuture?.get()
+                    } catch (_: Throwable) {
+                    }
+                    if (downloadGeneration.get() != jobGen || downloadCancelled.get()) {
+                        return@submit
+                    }
+                    runDownloadBlocking(release, cacheDir, packageName, canRequestInstalls, jobGen)
                 }
-                runDownloadBlocking(release, cacheDir, packageName, canRequestInstalls)
+                return json
             }
-            return startedJson
         }
 
         internal fun runDownloadBlocking(
@@ -653,15 +663,18 @@ object AppUpdateManager {
             cacheDir: File,
             packageName: String,
             canRequestInstalls: Boolean,
+            jobGen: Long = downloadGeneration.incrementAndGet(),
         ): StateSnapshot {
+            val isJobCancelled = { downloadCancelled.get() || downloadGeneration.get() != jobGen }
             val updatesDir = File(cacheDir, UPDATES_CACHE_SUBDIR).apply { mkdirs() }
             val safeFileName = sanitizeApkFileName(release.assetName, release.version)
             val target = File(updatesDir, safeFileName)
             val partial = File(updatesDir, safeFileName + PARTIAL_SUFFIX)
+            val etagFile = File(updatesDir, safeFileName + PARTIAL_SUFFIX + ".etag")
 
             // Drop any leftover APK / partial file belonging to a different version.
             updatesDir.listFiles()?.forEach { f ->
-                if (f != partial) {
+                if (f != partial && f != etagFile) {
                     try {
                         f.delete()
                     } catch (_: Throwable) {
@@ -672,9 +685,9 @@ object AppUpdateManager {
             var attempt = 0
             while (true) {
                 try {
-                    val completed = transferResumable(release.assetUrl, partial, release.assetSize)
-                    if (!completed || downloadCancelled.get()) {
-                        return finishCancelled()
+                    val completed = transferResumable(release.assetUrl, partial, etagFile, release.assetSize, isJobCancelled)
+                    if (!completed || isJobCancelled()) {
+                        return finishCancelled(jobGen)
                     }
 
                     // Transition to verifying phase before SHA-256 + package inspection.
@@ -711,10 +724,11 @@ object AppUpdateManager {
                         expectedSha256 = expectedSha.ifEmpty { null },
                         archivePackageName = archivePkg,
                         expectedPackageName = packageName,
-                    )
+                    ) ?: archiveSecurityVerifier?.invoke(partial, packageName)
                     if (verifyErr != null) {
                         try {
                             partial.delete()
+                            etagFile.delete()
                         } catch (_: Throwable) {
                         }
                         return finishDownloadError(verifyErr)
@@ -725,6 +739,10 @@ object AppUpdateManager {
                     }
                     if (!partial.renameTo(target)) {
                         throw IOException("Failed to finalize downloaded APK")
+                    }
+                    try {
+                        etagFile.delete()
+                    } catch (_: Throwable) {
                     }
 
                     val ready = synchronized(lock) {
@@ -752,8 +770,8 @@ object AppUpdateManager {
                     emitState(ready.toJsonString())
                     return ready
                 } catch (e: IOException) {
-                    if (downloadCancelled.get()) {
-                        return finishCancelled()
+                    if (isJobCancelled()) {
+                        return finishCancelled(jobGen)
                     }
                     attempt++
                     if (attempt > MAX_DOWNLOAD_RETRIES) {
@@ -763,22 +781,29 @@ object AppUpdateManager {
                         sleepFn(RETRY_BASE_DELAY_MS shl (attempt - 1))
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
-                        return finishCancelled()
+                        return finishCancelled(jobGen)
                     }
                 } catch (e: Exception) {
-                    if (downloadCancelled.get()) {
-                        return finishCancelled()
+                    if (isJobCancelled()) {
+                        return finishCancelled(jobGen)
                     }
                     return finishDownloadError(e.message ?: "Download failed")
                 }
             }
         }
 
-        private fun transferResumable(url: String, partial: File, expectedSize: Long): Boolean {
-            if (downloadCancelled.get()) return false
+        private fun transferResumable(
+            url: String,
+            partial: File,
+            etagFile: File,
+            expectedSize: Long,
+            isJobCancelled: () -> Boolean,
+        ): Boolean {
+            if (isJobCancelled()) return false
             val have = if (partial.isFile) partial.length() else 0L
             if (have > MAX_APK_DOWNLOAD_BYTES || (expectedSize > 0L && have > expectedSize)) {
                 partial.delete()
+                etagFile.delete()
                 throw IOException("Partial download size exceeded expected bounds; restarting")
             }
 
@@ -787,12 +812,20 @@ object AppUpdateManager {
             headers["User-Agent"] = "Paragrav-Android/${normalizeVersion(currentVersionProvider())}"
             if (have > 0L) {
                 headers["Range"] = "bytes=$have-"
+                val savedEtag = try {
+                    if (etagFile.isFile) etagFile.readText(StandardCharsets.UTF_8).trim() else ""
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (savedEtag.isNotEmpty() && !savedEtag.startsWith("W/")) {
+                    headers["If-Range"] = savedEtag
+                }
             }
 
             val conn = openValidatedConnection(url, headers)
             activeDownloadConn = conn
             try {
-                if (downloadCancelled.get()) return false
+                if (isJobCancelled()) return false
                 val code = conn.responseCode
                 if (code == 416) {
                     val total = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
@@ -800,6 +833,7 @@ object AppUpdateManager {
                         return true
                     }
                     partial.delete()
+                    etagFile.delete()
                     throw IOException("Server rejected byte range; restarting download")
                 }
                 if (isTransientStatus(code)) {
@@ -809,11 +843,20 @@ object AppUpdateManager {
                     throw IllegalStateException("Download failed: HTTP $code")
                 }
 
+                val respEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
+                if (respEtag.isNotEmpty() && !respEtag.startsWith("W/")) {
+                    try {
+                        etagFile.writeText(respEtag, StandardCharsets.UTF_8)
+                    } catch (_: Throwable) {
+                    }
+                }
+
                 val resumed = code == 206 && have > 0L
                 if (resumed) {
                     val rangeStart = parseContentRangeStart(conn.getHeaderField("Content-Range"))
                     if (rangeStart != have) {
                         partial.delete()
+                        etagFile.delete()
                         throw IOException("Server resumed from unexpected offset")
                     }
                 }
@@ -837,7 +880,7 @@ object AppUpdateManager {
                     FileOutputStream(partial, resumed).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
-                            if (downloadCancelled.get()) return false
+                            if (isJobCancelled()) return false
                             val read = input.read(buffer)
                             if (read == -1) break
                             if (read > 0) {
@@ -856,6 +899,7 @@ object AppUpdateManager {
                                     lastEmitMs = now
                                     lastEmitPct = pct
                                     val progressJson = synchronized(lock) {
+                                        if (isJobCancelled()) return false
                                         snapshot = snapshot.copy(
                                             state = "downloading",
                                             progressPercent = pct,
@@ -889,16 +933,20 @@ object AppUpdateManager {
         }
 
         fun cancelDownload(): String {
+            downloadGeneration.incrementAndGet()
             downloadCancelled.set(true)
             try {
                 activeDownloadConn?.disconnect()
             } catch (_: Throwable) {
             }
-            return finishCancelled().toJsonString()
+            return finishCancelled(downloadGeneration.get()).toJsonString()
         }
 
-        private fun finishCancelled(): StateSnapshot {
+        private fun finishCancelled(jobGen: Long): StateSnapshot {
             val cancelled = synchronized(lock) {
+                if (downloadGeneration.get() != jobGen) {
+                    return snapshot
+                }
                 val rel = snapshot.latestRelease
                 snapshot = snapshot.copy(
                     ok = true,
@@ -1104,6 +1152,9 @@ object AppUpdateManager {
         return synchronized(defaultEngineLock) {
             defaultEngine ?: UpdaterEngine(
                 archivePackageResolver = { file -> resolveArchivePackageName(context.applicationContext, file) },
+                archiveSecurityVerifier = { file, expectedPkg ->
+                    verifyArchiveSigningAndVersion(context.applicationContext, file, expectedPkg)
+                },
             ).also { defaultEngine = it }
         }
     }
@@ -1269,6 +1320,70 @@ object AppUpdateManager {
             context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSigningCertDigests(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo
+            if (si != null) {
+                if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            } else {
+                info.signatures
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        val out = LinkedHashSet<String>(sigs.size)
+        val md = MessageDigest.getInstance("SHA-256")
+        for (sig in sigs) {
+            val bytes = sig?.toByteArray() ?: continue
+            val digest = md.digest(bytes)
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xff))
+            }
+            out.add(sb.toString())
+        }
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractLongVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyArchiveSigningAndVersion(context: Context, file: File, expectedPackageName: String): String? {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installed = pm.getPackageInfo(expectedPackageName, flags)
+            val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
+                ?: return "Downloaded file is not a valid Android APK archive"
+            val installedVer = extractLongVersionCode(installed)
+            val archiveVer = extractLongVersionCode(archive)
+            if (archiveVer < installedVer) {
+                return "Downloaded APK versionCode ($archiveVer) is older than installed ($installedVer)"
+            }
+            val installedCerts = extractSigningCertDigests(installed)
+            val archiveCerts = extractSigningCertDigests(archive)
+            if (installedCerts.isEmpty() || archiveCerts.isEmpty() || installedCerts.intersect(archiveCerts).isEmpty()) {
+                return "Downloaded APK signing certificate does not match installed app"
+            }
+            null
+        } catch (t: Throwable) {
+            "Failed to verify downloaded APK signature: ${t.message ?: t.javaClass.simpleName}"
         }
     }
 
@@ -1496,6 +1611,7 @@ object AppUpdateManager {
         return null
     }
 
+    @JvmOverloads
     @JvmStatic
     internal fun verifyDownloadedApk(
         file: File,
@@ -1503,26 +1619,33 @@ object AppUpdateManager {
         expectedSha256: String?,
         archivePackageName: String?,
         expectedPackageName: String,
+        archiveVersionCode: Long? = null,
+        installedVersionCode: Long? = null,
     ): String? {
         if (!file.isFile) return "Downloaded APK file is missing"
         if (expectedSize > 0L && file.length() != expectedSize) {
             return "Downloaded APK size mismatch (${file.length()} vs $expectedSize bytes)"
         }
-        if (!expectedSha256.isNullOrBlank()) {
-            val actual = try {
-                Sha256.of(file)
-            } catch (e: Exception) {
-                return "Failed to compute SHA-256 checksum: ${e.message}"
-            }
-            if (!expectedSha256.trim().equals(actual, ignoreCase = true)) {
-                return "Downloaded APK failed SHA-256 verification"
-            }
+        // Fail closed: require a verified SHA-256 digest before accepting any downloaded APK.
+        if (expectedSha256.isNullOrBlank()) {
+            return "Downloaded APK missing required SHA-256 checksum"
+        }
+        val actual = try {
+            Sha256.of(file)
+        } catch (e: Exception) {
+            return "Failed to compute SHA-256 checksum: ${e.message}"
+        }
+        if (!expectedSha256.trim().equals(actual, ignoreCase = true)) {
+            return "Downloaded APK failed SHA-256 verification"
         }
         if (archivePackageName == null) {
             return "Downloaded file is not a valid Android APK archive"
         }
         if (archivePackageName != expectedPackageName) {
             return "Downloaded APK package ($archivePackageName) does not match installed app ($expectedPackageName)"
+        }
+        if (installedVersionCode != null && archiveVersionCode != null && archiveVersionCode < installedVersionCode) {
+            return "Downloaded APK versionCode ($archiveVersionCode) is older than installed ($installedVersionCode)"
         }
         return null
     }

@@ -642,3 +642,90 @@ func TestRemoteHostDirectAndroidInfoAndClientTracking(t *testing.T) {
 		t.Fatalf("expected 401 for rotated old token, got %d", oldInfoResp.StatusCode)
 	}
 }
+
+func TestRemoteHostSecurityHardeningDirectCookieOriginHostAndRedirect(t *testing.T) {
+	wb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(remoteTokenHeaderName) != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("leaked remote token header"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><head></head><body>ok</body></html>"))
+	}))
+	defer wb.Close()
+
+	rh := NewRemoteHost(RemoteHostOptions{
+		BindHost:         "127.0.0.1",
+		EphemeralPort:    true,
+		WorkbenchBaseURL: wb.URL,
+	})
+	if err := rh.Start(context.Background()); err != nil {
+		t.Fatalf("RemoteHost.Start: %v", err)
+	}
+	defer func() { _ = rh.Stop(context.Background()) }()
+
+	st := rh.State()
+	base := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		Transport:     &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	// 1. Direct-header client registers in rh.directClients (NOT rh.sessions).
+	directReq, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+	directReq.Header.Set(remoteTokenHeaderName, st.Token)
+	directReq.Header.Set(remoteClientHeaderName, "android-direct")
+	directResp, err := client.Do(directReq)
+	if err != nil {
+		t.Fatalf("direct GET /: %v", err)
+	}
+	_ = directResp.Body.Close()
+	if directResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on direct GET / (and no leaked token), got %d", directResp.StatusCode)
+	}
+
+	// 2. C1: Spoofed cookie `direct:127.0.0.1` MUST be rejected with 401.
+	spoofReq, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+	spoofReq.AddCookie(&http.Cookie{Name: remoteSessionCookieName, Value: "direct:127.0.0.1"})
+	spoofResp, err := client.Do(spoofReq)
+	if err != nil {
+		t.Fatalf("spoof GET /: %v", err)
+	}
+	_ = spoofResp.Body.Close()
+	if spoofResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("C1 regression: direct:<IP> cookie must return 401, got %d", spoofResp.StatusCode)
+	}
+
+	// 3. H15: Cross-port Origin mismatch MUST be rejected with 403.
+	originReq, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+	originReq.Header.Set(remoteTokenHeaderName, st.Token)
+	originReq.Header.Set("Origin", "http://127.0.0.1:3000")
+	originResp, err := client.Do(originReq)
+	if err != nil {
+		t.Fatalf("origin mismatch GET /: %v", err)
+	}
+	_ = originResp.Body.Close()
+	if originResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("H15 regression: cross-port Origin must return 403, got %d", originResp.StatusCode)
+	}
+
+	// 4. H16: Malformed Host header with JS/CRLF injection MUST return 400.
+	badHostReq := httptest.NewRequest(http.MethodGet, "/?remote_token="+st.Token, nil)
+	badHostReq.Host = `evil.com";alert(1)//`
+	badHostRec := httptest.NewRecorder()
+	rh.serveHTTP(badHostRec, badHostReq)
+	if badHostRec.Code != http.StatusBadRequest {
+		t.Fatalf("H16 regression: malformed Host header must return 400, got %d", badHostRec.Code)
+	}
+
+	// 5. M10: Open-redirect via `/\evil.com?remote_token=...` MUST normalize Location to `/`.
+	redirReq := httptest.NewRequest(http.MethodGet, `/\evil.com?remote_token=`+st.Token, nil)
+	redirReq.Host = fmt.Sprintf("127.0.0.1:%d", st.Port)
+	redirRec := httptest.NewRecorder()
+	rh.serveHTTP(redirRec, redirReq)
+	if redirRec.Code != http.StatusFound || redirRec.Header().Get("Location") != "/" {
+		t.Fatalf("M10 regression: expected 302 Location=/, got %d Location=%q", redirRec.Code, redirRec.Header().Get("Location"))
+	}
+}

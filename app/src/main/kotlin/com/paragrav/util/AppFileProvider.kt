@@ -180,12 +180,19 @@ class AppFileProvider : ContentProvider() {
         ): Boolean {
             val effectiveDataDir = appDataDir ?: filesDir?.parentFile
             if (effectiveDataDir != null) {
-                if (isSameOrInside(File(effectiveDataDir, "shared_prefs"), canonical)) {
+                if (isSameOrInside(File(effectiveDataDir, "shared_prefs"), canonical)
+                    || isSameOrInside(File(effectiveDataDir, "databases"), canonical)
+                    || isSameOrInside(File(effectiveDataDir, "app_webview"), canonical)
+                    || isSameOrInside(File(effectiveDataDir, "app_webview_agent_browser"), canonical)
+                ) {
                     return true
                 }
                 val effectiveDataCanonical = PathSafety.canonicalPath(effectiveDataDir)
                 if (isSameOrInsideCanonical(effectiveDataCanonical, canonical)
-                    && hasPathSegment(canonical, effectiveDataCanonical, "shared_prefs")
+                    && (hasPathSegment(canonical, effectiveDataCanonical, "shared_prefs")
+                        || hasPathSegment(canonical, effectiveDataCanonical, "databases")
+                        || hasPathSegment(canonical, effectiveDataCanonical, "app_webview")
+                        || hasPathSegment(canonical, effectiveDataCanonical, "app_webview_agent_browser"))
                 ) {
                     return true
                 }
@@ -198,17 +205,27 @@ class AppFileProvider : ContentProvider() {
                     || isSameOrInside(File(filesDir, ".gemini/jetski-standalone-oauth-token-unified-session"), canonical)
                     || isSameOrInside(File(filesDir, "logs/gateway.token"), canonical)
                     || isSameOrInside(File(filesDir, "logs/agent_browser.state"), canonical)
+                    || isSameOrInside(File(filesDir, "logs/crashes"), canonical)
+                    || isSameOrInside(File(filesDir, "env-seed-install.log"), canonical)
                 ) {
                     return true
                 }
                 // MCP server definitions carry API keys in "env"/"headers", local_llm_config.json
                 // stores the Hugging Face token, agy-backups holds archived app state, .bash_history
-                // may contain secrets, and antigravity-app holds conversation/credential data.
+                // and dotfiles (.ssh/.gnupg/.aws/.netrc/.npmrc/.git-credentials/.env*) may contain
+                // secrets, and antigravity-app holds conversation/credential data.
                 if (isSameOrInside(File(filesDir, ".gemini/config/mcp_config.json"), canonical)
                     || isSameOrInside(File(filesDir, ".gemini/config/local_llm_config.json"), canonical)
                     || isSameOrInside(File(filesDir, ".gemini/antigravity-app"), canonical)
                     || isSameOrInside(File(filesDir, "agy-backups"), canonical)
                     || isSameOrInside(File(filesDir, ".bash_history"), canonical)
+                    || isSameOrInside(File(filesDir, ".ssh"), canonical)
+                    || isSameOrInside(File(filesDir, ".gnupg"), canonical)
+                    || isSameOrInside(File(filesDir, ".aws"), canonical)
+                    || isSameOrInside(File(filesDir, ".git-credentials"), canonical)
+                    || isSameOrInside(File(filesDir, ".netrc"), canonical)
+                    || isSameOrInside(File(filesDir, ".npmrc"), canonical)
+                    || isSameOrInside(File(filesDir, ".env"), canonical)
                 ) {
                     return true
                 }
@@ -224,7 +241,14 @@ class AppFileProvider : ContentProvider() {
                 || matchesSensitiveFileName(baseName, "jetski-standalone-oauth-token-unified-session")
                 || matchesSensitiveFileName(baseName, "mcp_config.json")
                 || matchesSensitiveFileName(baseName, "local_llm_config.json")
+                || matchesSensitiveFileName(baseName, "agy-ai-config.json")
+                || matchesSensitiveFileName(baseName, "agy-ai-profiles.json")
+                || matchesSensitiveFileName(baseName, "env-seed-install.log")
                 || matchesSensitiveFileName(baseName, ".bash_history")
+                || matchesSensitiveFileName(baseName, ".git-credentials")
+                || matchesSensitiveFileName(baseName, ".netrc")
+                || matchesSensitiveFileName(baseName, ".npmrc")
+                || matchesSensitiveFileName(baseName, ".env")
                 || matchesSensitiveFileName(baseName, "gateway.token")
                 || matchesSensitiveFileName(baseName, "agent_browser.state")
                 || matchesSensitiveFileName(baseName, "DevToolsActivePort")
@@ -247,10 +271,18 @@ class AppFileProvider : ContentProvider() {
         }
 
         private fun matchesSensitiveFileName(baseName: String, target: String): Boolean {
-            return baseName == target
-                || (baseName.length > target.length
-                    && baseName[target.length] == '.'
-                    && baseName.startsWith(target))
+            val lowerBase = baseName.lowercase(Locale.US)
+            val lowerTarget = target.lowercase(Locale.US)
+            // Also catch leading-dot atomic temp files like `.agy-google-accounts.json.<uuid>.tmp`.
+            val strippedBase = if (lowerBase.startsWith(".") && !lowerTarget.startsWith(".")) {
+                lowerBase.substring(1)
+            } else {
+                lowerBase
+            }
+            return strippedBase == lowerTarget
+                || (strippedBase.length > lowerTarget.length
+                    && strippedBase[lowerTarget.length] == '.'
+                    && strippedBase.startsWith(lowerTarget))
         }
 
         @Throws(IOException::class)

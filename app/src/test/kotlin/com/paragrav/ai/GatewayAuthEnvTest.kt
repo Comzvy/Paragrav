@@ -1,5 +1,6 @@
 package com.paragrav.ai
 
+import com.paragrav.gateway.SystemGatewayServer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
@@ -262,10 +263,19 @@ class GatewayAuthEnvTest {
         AiModelManager.applyEnvironmentState(genAiCfg, false, port, null, false, missingGenAiEnv)
         assertFalse("genai without token removes stale headers", missingGenAiEnv.containsKey("AGY_LLM_GATEWAY_HEADERS"))
 
-        // 6. Hybrid branch strips every gateway auth env var, even when token exists.
+        // 6. Hybrid branch strips every gateway auth env var and uses derived k<32-hex> path token.
         val hybridEnv = envWithStaleGatewayVars()
         AiModelManager.applyEnvironmentState(singleCfg, true, port, token, true, hybridEnv)
-        assertEq("hybrid local proxy URL", "http://127.0.0.1:$port/cloudcode", hybridEnv["CLOUD_CODE_URL"])
+        val expectedCloudCodeUrl = SystemGatewayServer.buildCloudCodeEndpointUrl(port, token)
+        assertEq("hybrid local proxy URL", expectedCloudCodeUrl, hybridEnv["CLOUD_CODE_URL"])
+        assertTrue(
+            "hybrid local proxy URL uses derived /cloudcode/k<32-hex> path token",
+            expectedCloudCodeUrl.matches(Regex("^http://127\\.0\\.0\\.1:$port/cloudcode/k[0-9a-f]{32}$")),
+        )
+        assertFalse(
+            "hybrid local proxy URL does not expose raw gateway token",
+            expectedCloudCodeUrl.contains(token),
+        )
         assertFalse("hybrid removes gateway URL", hybridEnv.containsKey("AGY_LLM_GATEWAY_URL"))
         assertFalse("hybrid removes wire protocol", hybridEnv.containsKey("AGY_LLM_GATEWAY_WIRE_PROTOCOL"))
         assertFalse("hybrid removes API key", hybridEnv.containsKey("AGY_LLM_GATEWAY_API_KEY"))

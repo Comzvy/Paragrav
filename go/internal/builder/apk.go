@@ -1335,7 +1335,7 @@ func ValidateReleaseSignPolicy(mode, keystore, keyAlias, keyPass, storePass, exp
 			}
 		}
 	}
-	if mode == "release" && expectedSHA256 == "" {
+	if requireRelease && expectedSHA256 == "" {
 		return errors.New("release signing requires AGY_EXPECTED_CERT_SHA256 (pinned signing certificate SHA-256)")
 	}
 	return nil

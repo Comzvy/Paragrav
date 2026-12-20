@@ -362,7 +362,9 @@ func ValidateTarStream(tr *tar.Reader, prefix string) error {
 		return true
 	}
 
+	const maxTarEntries = 100000
 	entries := 0
+	var totalBytes int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -372,6 +374,16 @@ func ValidateTarStream(tr *tar.Reader, prefix string) error {
 			return fmt.Errorf("tar stream read error: %w", err)
 		}
 		entries++
+		if entries > maxTarEntries {
+			return fmt.Errorf("rejected tar stream exceeding %d entries", maxTarEntries)
+		}
+		if hdr.Size < 0 || hdr.Size > maxExtractFileBytes {
+			return fmt.Errorf("rejected tar entry %q exceeding size limit (%d bytes)", hdr.Name, hdr.Size)
+		}
+		totalBytes += hdr.Size
+		if totalBytes > maxExtractTotalBytes {
+			return fmt.Errorf("rejected tar stream exceeding total decompressed limit (%d bytes)", maxExtractTotalBytes)
+		}
 
 		switch hdr.Typeflag {
 		case tar.TypeReg, tar.TypeRegA, tar.TypeDir, tar.TypeSymlink, tar.TypeLink:
@@ -408,9 +420,9 @@ func ValidateTarStream(tr *tar.Reader, prefix string) error {
 					}
 				}
 				norm := normalizeAbsPOSIX(target)
-				allowedApp := "/data/data/" + appID + "/files/usr/"
+				const termuxPrefix = "/data/data/com.termux/files/usr/"
 				okAbs := false
-				if norm != "" && strings.HasPrefix(norm, allowedApp) && len(norm) > len(allowedApp) {
+				if norm != "" && strings.HasPrefix(norm, termuxPrefix) && len(norm) > len(termuxPrefix) {
 					okAbs = true
 				}
 				if norm != "" && normPrefix != "" && strings.HasPrefix(norm, normPrefix+"/") && len(norm) > len(normPrefix)+1 {
@@ -747,7 +759,13 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 				break
 			}
 			_ = os.Remove(safeOut)
-			if err := os.Symlink(hdr.Linkname, safeOut); err != nil {
+			linkTarget := hdr.Linkname
+			const termuxPrefix = "/data/data/com.termux/files/usr/"
+			if strings.HasPrefix(linkTarget, termuxPrefix) {
+				relTarget := strings.TrimPrefix(linkTarget, termuxPrefix)
+				linkTarget = filepath.Join(absDest, filepath.FromSlash(relTarget))
+			}
+			if err := os.Symlink(linkTarget, safeOut); err != nil {
 				extractErr = err
 			}
 		case tar.TypeLink:

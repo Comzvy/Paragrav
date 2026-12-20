@@ -260,6 +260,8 @@ fn pad_for_size(size: u64) -> u64 {
     }
 }
 
+const MAX_TAR_ENTRIES: usize = 200_000;
+
 /// Streaming TAR reader that never buffers the full archive in memory.
 pub struct TarReader<R: Read> {
     reader: R,
@@ -268,6 +270,7 @@ pub struct TarReader<R: Read> {
     pax_next_path: Option<String>,
     pax_next_size: Option<u64>,
     pax_global_path: Option<String>,
+    entries_seen: usize,
     eof: bool,
 }
 
@@ -280,6 +283,7 @@ impl<R: Read> TarReader<R> {
             pax_next_path: None,
             pax_next_size: None,
             pax_global_path: None,
+            entries_seen: 0,
             eof: false,
         }
     }
@@ -307,6 +311,13 @@ impl<R: Read> TarReader<R> {
             }
 
             verify_header_checksum(&hdr)?;
+            self.entries_seen += 1;
+            if self.entries_seen > MAX_TAR_ENTRIES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TAR archive entry count exceeds safety cap",
+                ));
+            }
 
             let raw_size = parse_octal_or_base256(&hdr[124..136])?;
             let typeflag = hdr[156];
@@ -332,7 +343,13 @@ impl<R: Read> TarReader<R> {
                     continue;
                 }
                 b'K' => {
-                    // GNU LongLink: skip cleanly.
+                    // GNU LongLink: bound size before skipping to block metadata bomb.
+                    if raw_size > MAX_META_ENTRY_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "GNU LongLink tar entry exceeds safety cap",
+                        ));
+                    }
                     let total = raw_size.checked_add(pad_for_size(raw_size)).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "tar entry size overflow")
                     })?;

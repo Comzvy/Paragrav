@@ -441,3 +441,17 @@ func CompactOpenAIRequestForLocal(oaiReq map[string]any, maxTools, contextWindow
 func EstimateCompactedLocalGeminiTokens(reqObj map[string]any, localCtx int) int {
 	return ib.EstimateCompactedLocalGeminiTokens(reqObj, localCtx)
 }
+
+// ---------------------------------------------------------------------------
+// CloudCode Per-Boot Path Token Authentication Helpers
+// ---------------------------------------------------------------------------
+
+func DeriveCloudCodePathToken(gatewayToken string) string {
+	return ib.DeriveCloudCodePathToken(gatewayToken)
+}
+func BuildCloudCodeEndpointURL(gwPort int, gatewayToken string, epoch int) string {
+	return ib.BuildCloudCodeEndpointURL(gwPort, gatewayToken, epoch)
+}
+func StripAndValidateCloudCodePath(rawPath, rawEscapedPath, expectedPathToken string) (string, string, bool) {
+	return ib.StripAndValidateCloudCodePath(rawPath, rawEscapedPath, expectedPathToken)
+}

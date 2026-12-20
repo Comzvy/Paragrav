@@ -29,16 +29,39 @@ object CdpWsInterceptor {
     private val PROTECTED_VAULT_BLOCKED_METHODS: Set<String> = setOf(
         "Runtime.evaluate",
         "Runtime.callFunctionOn",
+        "Runtime.compileScript",
+        "Runtime.runScript",
+        "Debugger.evaluateOnCallFrame",
         "DOM.getDocument",
         "DOM.getOuterHTML",
         "DOM.setFileInputFiles",
+        "DOMSnapshot.captureSnapshot",
+        "DOMStorage.getDOMStorageItems",
+        "IndexedDB.requestData",
+        "Accessibility.getFullAXTree",
         "Page.captureScreenshot",
+        "Page.captureSnapshot",
+        "Page.printToPDF",
+        "Page.startScreencast",
+        "Page.addScriptToEvaluateOnNewDocument",
         "Page.handleFileChooser",
+        "Page.navigateToHistoryEntry",
         "Input.dispatchKeyEvent",
         "Input.insertText",
+        "Input.imeSetComposition",
         "Input.dispatchMouseEvent",
+        "Input.dispatchTouchEvent",
         "Network.getCookies",
+        "Network.getAllCookies",
+        "Network.getResponseBody",
+        "Fetch.getResponseBody",
         "Storage.getCookies",
+    )
+
+    private val BROWSER_SCOPE_VAULT_BLOCKED_METHODS: Set<String> = setOf(
+        "Storage.getCookies",
+        "Network.getAllCookies",
+        "Network.getCookies",
     )
 
     interface TabActions {
@@ -315,10 +338,24 @@ object CdpWsInterceptor {
         currentUrl: AtomicReference<String>,
         text: String,
     ) {
+        if (CdpJsonUtil.hasDuplicateKeys(text)) {
+            val rawId = CdpJsonUtil.extractRawField(text, "id")
+            if (rawId != null) {
+                sendClientText(state, buildErrorJsonRawId(rawId, null, -32600, "Duplicate JSON keys are not permitted"))
+            }
+            return
+        }
         val id = CdpJsonUtil.extractIntField(text, "id")
+        val rawId = CdpJsonUtil.extractRawField(text, "id")
         val method = CdpJsonUtil.extractStringField(text, "method")
-        if (id == null || method == null) {
-            sendUpstreamText(state, text)
+        if (method == null) {
+            if (id == null && rawId == null) {
+                sendUpstreamText(state, text)
+            }
+            return
+        }
+        if (rawId == null) {
+            // Fail closed: never forward method calls lacking a JSON-RPC id.
             return
         }
         val sessionId = CdpJsonUtil.extractStringField(text, "sessionId")
@@ -330,12 +367,12 @@ object CdpWsInterceptor {
                 if (CdpJsonUtil.isProtectedPasswordManagerUrl(navUrl)) {
                     sendClientText(
                         state,
-                        buildErrorJson(id, sessionId, -32000, "Blocked access to protected password manager domain"),
+                        buildErrorJsonRawId(rawId, sessionId, -32000, "Blocked access to protected password manager domain"),
                     )
                     return
                 }
                 if (!CdpJsonUtil.isAllowedNavigationUrl(navUrl)) {
-                    sendClientText(state, buildErrorJson(id, sessionId, -32000, "Disallowed URL scheme"))
+                    sendClientText(state, buildErrorJsonRawId(rawId, sessionId, -32000, "Disallowed URL scheme"))
                     return
                 }
                 currentUrl.set(navUrl)
@@ -346,12 +383,12 @@ object CdpWsInterceptor {
         ) {
             sendClientText(
                 state,
-                buildErrorJson(id, sessionId, -32000, "Blocked agent action on protected password manager domain"),
+                buildErrorJsonRawId(rawId, sessionId, -32000, "Blocked agent action on protected password manager domain"),
             )
             return
         }
         if ("Input.dispatchKeyEvent" == method && CdpJsonUtil.isBlockedAgentPasteKeyEvent(paramsJson)) {
-            sendClientText(state, buildResultJson(id, sessionId, "{}"))
+            sendClientText(state, buildResultJsonRawId(rawId, sessionId, "{}"))
             return
         }
         if ("DOM.setFileInputFiles" == method && paramsJson != null) {
@@ -360,7 +397,7 @@ object CdpWsInterceptor {
                 if (CdpJsonUtil.isBlockedAgentUploadFilePath(filePath)) {
                     sendClientText(
                         state,
-                        buildErrorJson(id, sessionId, -32000, "Blocked file upload for restricted path"),
+                        buildErrorJsonRawId(rawId, sessionId, -32000, "Blocked file upload for restricted path"),
                     )
                     return
                 }
@@ -371,10 +408,28 @@ object CdpWsInterceptor {
 
     @Throws(IOException::class)
     private fun handleClientText(state: BridgeState, text: String) {
+        if (CdpJsonUtil.hasDuplicateKeys(text)) {
+            val rawId = CdpJsonUtil.extractRawField(text, "id")
+            if (rawId != null) {
+                sendClientText(state, buildErrorJsonRawId(rawId, null, -32600, "Duplicate JSON keys are not permitted"))
+            }
+            return
+        }
         val idObj = CdpJsonUtil.extractIntField(text, "id")
+        val rawId = CdpJsonUtil.extractRawField(text, "id")
         val method = CdpJsonUtil.extractStringField(text, "method")
-        if (idObj == null || method == null) {
-            sendUpstreamText(state, text)
+        if (method == null) {
+            if (idObj == null && rawId == null) {
+                sendUpstreamText(state, text)
+            }
+            return
+        }
+        if (idObj == null) {
+            // Non-32-bit or non-integer id with a method must NEVER fail open past CDP guardrails.
+            if (rawId != null) {
+                val sessionId = CdpJsonUtil.extractStringField(text, "sessionId")
+                sendClientText(state, buildErrorJsonRawId(rawId, sessionId, -32600, "Unsupported non-32-bit CDP request id"))
+            }
             return
         }
 
@@ -485,6 +540,13 @@ object CdpWsInterceptor {
                     }
                 }
             }
+            if (BROWSER_SCOPE_VAULT_BLOCKED_METHODS.contains(method) && hasAnyProtectedVaultTarget(state)) {
+                sendClientText(
+                    state,
+                    buildErrorJson(id, null, -32000, "Blocked cookie access while protected password manager domain is open"),
+                )
+                return
+            }
             sendUpstreamText(state, text)
             return
         }
@@ -519,6 +581,9 @@ object CdpWsInterceptor {
                 if (!CdpJsonUtil.isAllowedNavigationUrl(navUrl)) {
                     sendClientText(state, buildErrorJson(id, sessionId, -32000, "Disallowed URL scheme"))
                     return
+                }
+                if (pageMeta != null) {
+                    pageMeta.url = navUrl
                 }
             }
         }
@@ -786,6 +851,30 @@ object CdpWsInterceptor {
             }
         }
 
+        if (!topSessionId.isNullOrEmpty() && paramsJson != null) {
+            val pageMeta = state.targetsByPageSession[topSessionId]
+            if (pageMeta != null) {
+                when (method) {
+                    "Page.frameNavigated" -> {
+                        val frameObj = CdpJsonUtil.extractRawField(paramsJson, "frame")
+                        val parentId = frameObj?.let { CdpJsonUtil.extractStringField(it, "parentId") }
+                        if (parentId.isNullOrEmpty()) {
+                            val navUrl = frameObj?.let { CdpJsonUtil.extractStringField(it, "url") }
+                            if (!navUrl.isNullOrEmpty()) {
+                                pageMeta.url = navUrl
+                            }
+                        }
+                    }
+                    "Page.navigatedWithinDocument" -> {
+                        val navUrl = CdpJsonUtil.extractStringField(paramsJson, "url")
+                        if (!navUrl.isNullOrEmpty()) {
+                            pageMeta.url = navUrl
+                        }
+                    }
+                }
+            }
+        }
+
         if (method != null && method.startsWith("Target.")) {
             sendClientText(state, CdpJsonUtil.normalizeWebViewTypeInJson(text) ?: text)
         } else {
@@ -1024,6 +1113,48 @@ object CdpWsInterceptor {
 
     private fun boundsJson(width: Int, height: Int): String =
         "{\"left\":0,\"top\":0,\"width\":$width,\"height\":$height,\"windowState\":\"normal\"}"
+
+    private fun hasAnyProtectedVaultTarget(state: BridgeState): Boolean =
+        state.targetsByPageId.values.any { CdpJsonUtil.isProtectedPasswordManagerUrl(it.url) }
+
+    private fun sanitizeRawJsonId(rawId: String): String {
+        val t = rawId.trim()
+        if (t.isEmpty() || t.length > 128) return "null"
+        if (t.startsWith("\"") && t.endsWith("\"") && t.length >= 2) {
+            val inner = t.substring(1, t.length - 1)
+            return CdpJsonUtil.escapeString(inner)
+        }
+        var validNum = true
+        for (i in 0 until t.length) {
+            val c = t[i]
+            if (c !in '0'..'9' && c != '-' && c != '+' && c != '.' && c != 'e' && c != 'E') {
+                validNum = false
+                break
+            }
+        }
+        return if (validNum && (t[0] in '0'..'9' || t[0] == '-')) t else "null"
+    }
+
+    private fun buildResultJsonRawId(rawId: String, sessionId: String?, resultJson: String): String {
+        val sb = StringBuilder()
+        sb.append("{\"id\":").append(sanitizeRawJsonId(rawId))
+        if (!sessionId.isNullOrEmpty()) {
+            sb.append(",\"sessionId\":").append(CdpJsonUtil.escapeString(sessionId))
+        }
+        sb.append(",\"result\":").append(resultJson).append('}')
+        return sb.toString()
+    }
+
+    private fun buildErrorJsonRawId(rawId: String, sessionId: String?, code: Int, message: String): String {
+        val sb = StringBuilder()
+        sb.append("{\"id\":").append(sanitizeRawJsonId(rawId))
+        if (!sessionId.isNullOrEmpty()) {
+            sb.append(",\"sessionId\":").append(CdpJsonUtil.escapeString(sessionId))
+        }
+        sb.append(",\"error\":{\"code\":").append(code)
+            .append(",\"message\":").append(CdpJsonUtil.escapeString(message)).append("}}")
+        return sb.toString()
+    }
 
     private fun buildResultJson(id: Int, sessionId: String?, resultJson: String): String {
         val sb = StringBuilder()

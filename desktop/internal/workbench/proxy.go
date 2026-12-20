@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -116,10 +117,56 @@ func (s *Server) resolveCoreUpstreamURL() (*url.URL, bool) {
 	return nil, false
 }
 
+func isCrossSiteFetch(r *http.Request) bool {
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	return sfs != "" && sfs != "same-origin" && sfs != "none"
+}
+
+func isCORSSafelistedMediaType(r *http.Request) bool {
+	for _, rawCT := range r.Header.Values("Content-Type") {
+		mt := strings.ToLower(strings.TrimSpace(strings.SplitN(rawCT, ";", 2)[0]))
+		if mt == "application/x-www-form-urlencoded" || mt == "multipart/form-data" || mt == "text/plain" {
+			return true
+		}
+	}
+	return false
+}
+
+// isAllowedGatewayAIPath restricts /__paragrav_ai/* strictly to AI inference
+// and model-discovery endpoints, blocking privilege escalation to /gateway*.
+func isAllowedGatewayAIPath(rawSubPath string) bool {
+	clean := path.Clean("/" + strings.TrimSpace(rawSubPath))
+	if clean == "/health" ||
+		clean == "/v1" || strings.HasPrefix(clean, "/v1/") ||
+		clean == "/v1beta" || strings.HasPrefix(clean, "/v1beta/") ||
+		clean == "/models" || strings.HasPrefix(clean, "/models/") ||
+		clean == "/chat/completions" || strings.HasPrefix(clean, "/chat/completions/") ||
+		clean == "/messages" || strings.HasPrefix(clean, "/messages/") {
+		return true
+	}
+	return false
+}
+
 // handleCoreProxy reverse-proxies ConnectRPC (/exa.*, /jetski.*, *Service/*)
 // and any non-static API routes to the loopback Core server with FlushInterval: -1
 // for zero-buffer SSE/ConnectRPC server streaming.
 func (s *Server) handleCoreProxy(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedOrigin(r) || isCrossSiteFetch(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Forbidden origin",
+		})
+		return
+	}
+	if (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) &&
+		strings.TrimSpace(r.Header.Get("Origin")) != "" && isCORSSafelistedMediaType(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{
+			"ok":    false,
+			"error": "Unsupported media type on Core RPC route",
+		})
+		return
+	}
+
 	target, ok := s.resolveCoreUpstreamURL()
 	if !ok {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -403,16 +450,25 @@ func (s *Server) handleGatewayAIProxy(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeStandaloneProxy(w, r) {
 		return
 	}
+	subPath := strings.TrimPrefix(r.URL.Path, "/__paragrav_ai")
+	if subPath == "" {
+		subPath = "/"
+	}
+	cleanSubPath := path.Clean("/" + subPath)
+	if !isAllowedGatewayAIPath(cleanSubPath) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Forbidden AI gateway route",
+		})
+		return
+	}
 	gwPort := s.gatewayPort()
 	if gwPort <= 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Gateway unavailable"})
 		return
 	}
 	target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", gwPort))
-	subPath := strings.TrimPrefix(r.URL.Path, "/__paragrav_ai")
-	if subPath == "" {
-		subPath = "/"
-	}
+	subPath = cleanSubPath
 	gwToken := s.gatewayToken()
 
 	proxy := &httputil.ReverseProxy{
@@ -579,6 +635,7 @@ type sidecarProxy struct {
 	tokens     map[int]string
 	cookies    map[int]string
 	registered map[int]bool
+	lastUsed   map[int]time.Time
 	transport  *http.Transport
 }
 
@@ -587,6 +644,7 @@ func newSidecarProxy() *sidecarProxy {
 		tokens:     make(map[int]string),
 		cookies:    make(map[int]string),
 		registered: make(map[int]bool),
+		lastUsed:   make(map[int]time.Time),
 		transport: &http.Transport{
 			Proxy: nil,
 			DialContext: (&net.Dialer{
@@ -606,7 +664,7 @@ func (p *sidecarProxy) closeIdle() {
 }
 
 func (s *Server) isAllowedSidecarPort(port int) bool {
-	if port < 1 || port > 65535 {
+	if port < 1024 || port > 65535 {
 		return false
 	}
 	if config.IsReservedLoopbackPort(port) {
@@ -626,10 +684,35 @@ func (s *Server) isAllowedSidecarPort(port int) bool {
 	return true
 }
 
+func (s *Server) isAllowedSidecarOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if strings.EqualFold(origin, "null") {
+		// Sandboxed sidecar iframes run with opaque "null" origin so they cannot access
+		// window.top.__AG_NATIVE_BRIDGE_TOKEN__ or parent Workbench APIs.
+		return true
+	}
+	return s.isAllowedOrigin(r)
+}
+
 func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
-	if !s.isAllowedOrigin(r) {
+	if !s.isAllowedSidecarOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
 		return
+	}
+
+	// Support CORS preflight from CSP-sandboxed (Origin: null) sidecar iframes
+	// strictly scoped to /__paragrav_sidecar/<port>/*.
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Origin")), "null") {
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+		w.Header().Set("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
+			if reqHdrs := strings.TrimSpace(r.Header.Get("Access-Control-Request-Headers")); reqHdrs != "" {
+				w.Header().Set("Access-Control-Allow-Headers", reqHdrs)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 
 	trimmed := strings.TrimPrefix(r.URL.Path, "/__paragrav_sidecar/")
@@ -659,11 +742,15 @@ func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Sidecar token required"})
 		return
 	}
-	if hasPresentedToken {
+	now := time.Now()
+	if hasPresentedToken && !alreadyRegistered {
 		if s.sidecarProxy.tokens[port] == "" {
 			s.sidecarProxy.pruneIfFullLocked(port)
 		}
 		s.sidecarProxy.tokens[port] = urlTok
+		s.sidecarProxy.lastUsed[port] = now
+	} else if alreadyRegistered {
+		s.sidecarProxy.lastUsed[port] = now
 	}
 	knownToken := s.sidecarProxy.tokens[port]
 	cookie := s.sidecarProxy.cookies[port]
@@ -802,8 +889,9 @@ func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rewritten := false
+	isHTMLResp := strings.Contains(ct, "text/html")
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if strings.Contains(ct, "text/html") {
+		if isHTMLResp {
 			bodyBytes = rewriteSidecarHTML(bodyBytes, port, sidecarPrefix)
 			rewritten = true
 		} else if strings.Contains(ct, "text/css") {
@@ -813,6 +901,13 @@ func (s *Server) handleSidecarProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	copySafeSidecarHeaders(rewritten)
+	if isHTMLResp {
+		// Isolate proxied sidecar HTML into an opaque sandbox origin so scripts
+		// inside the iframe cannot read window.top.__AG_NATIVE_BRIDGE_TOKEN__ or
+		// invoke parent Workbench bridge/exec endpoints while still allowing
+		// /__paragrav_sidecar/<port>/* fetch/SSE/WebSocket traffic.
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; frame-ancestors 'self'")
+	}
 	if rewritten {
 		w.Header().Set("Cache-Control", cacheControlNoStore)
 	}
@@ -1055,20 +1150,37 @@ func (p *sidecarProxy) pruneIfFullLocked(keepPort int) {
 		len(p.registered) < maxSidecarTrackedPorts {
 		return
 	}
-	keepTok, hasTok := p.tokens[keepPort]
-	keepCookie, hasCookie := p.cookies[keepPort]
-	keepReg := p.registered[keepPort]
-	p.tokens = make(map[int]string)
-	p.cookies = make(map[int]string)
-	p.registered = make(map[int]bool)
-	if hasTok {
-		p.tokens[keepPort] = keepTok
+	// Evict only the single least-recently-used port (preferring unregistered entries)
+	// rather than wiping all active sidecar sessions.
+	evictPort := -1
+	var oldest time.Time
+	for port := range p.tokens {
+		if port == keepPort || p.registered[port] {
+			continue
+		}
+		lu := p.lastUsed[port]
+		if evictPort == -1 || lu.Before(oldest) {
+			evictPort = port
+			oldest = lu
+		}
 	}
-	if hasCookie {
-		p.cookies[keepPort] = keepCookie
+	if evictPort == -1 {
+		for port := range p.tokens {
+			if port == keepPort {
+				continue
+			}
+			lu := p.lastUsed[port]
+			if evictPort == -1 || lu.Before(oldest) {
+				evictPort = port
+				oldest = lu
+			}
+		}
 	}
-	if keepReg {
-		p.registered[keepPort] = true
+	if evictPort != -1 {
+		delete(p.tokens, evictPort)
+		delete(p.cookies, evictPort)
+		delete(p.registered, evictPort)
+		delete(p.lastUsed, evictPort)
 	}
 }
 
@@ -1079,6 +1191,7 @@ func (p *sidecarProxy) registerPort(port int) {
 		p.pruneIfFullLocked(port)
 	}
 	p.registered[port] = true
+	p.lastUsed[port] = time.Now()
 }
 
 func (p *sidecarProxy) captureCookies(port int, setCookies []string) bool {

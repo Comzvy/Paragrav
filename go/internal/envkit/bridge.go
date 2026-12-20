@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,17 +26,33 @@ func candidateLogDirs() []string {
 	if paths, err := LoadPaths("", ""); err == nil && paths["app_root"] != "" {
 		dirs = append(dirs, filepath.Join(paths["app_root"], "logs"))
 	}
-	dirs = append(dirs,
-		"/data/user/0/com.paragrav.dev/files/logs",
-		"/data/user/0/com.paragrav/files/logs",
-	)
+	if os.Getenv("DEV_MODE") == "1" || os.Getenv("AGY_APPLICATION_ID") == "com.paragrav.dev" {
+		dirs = append(dirs, "/data/user/0/com.paragrav.dev/files/logs")
+	} else {
+		dirs = append(dirs,
+			"/data/user/0/com.paragrav.dev/files/logs",
+			"/data/user/0/com.paragrav/files/logs",
+		)
+	}
 	return dirs
+}
+
+func isLoopbackGatewayURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 // ResolveGatewayURL returns the active loopback SystemGatewayServer URL.
 func ResolveGatewayURL() string {
-	if envURL, ok := os.LookupEnv("AGY_GATEWAY_URL"); ok && envURL != "" {
-		return envURL
+	if envURL, ok := os.LookupEnv("AGY_GATEWAY_URL"); ok && isLoopbackGatewayURL(envURL) {
+		return strings.TrimSpace(envURL)
 	}
 	for _, dir := range candidateLogDirs() {
 		pfile := filepath.Join(dir, "gateway.port")
@@ -55,12 +72,7 @@ func ResolveGatewayURL() string {
 	return "http://127.0.0.1:45260/gateway"
 }
 
-// ResolveGatewayToken resolves the 0600 gateway auth token from env or gateway.token files.
-func ResolveGatewayToken(preferredDirs []string) string {
-	if tok := strings.TrimSpace(os.Getenv("AGY_GATEWAY_TOKEN")); tok != "" {
-		return tok
-	}
-	dirs := append(append([]string(nil), preferredDirs...), candidateLogDirs()...)
+func readTokenFromDirsOnly(dirs []string) string {
 	seen := make(map[string]struct{}, len(dirs))
 	for _, dir := range dirs {
 		if dir == "" {
@@ -80,6 +92,15 @@ func ResolveGatewayToken(preferredDirs []string) string {
 	return ""
 }
 
+// ResolveGatewayToken resolves the 0600 gateway auth token from env or gateway.token files.
+func ResolveGatewayToken(preferredDirs []string) string {
+	if tok := strings.TrimSpace(os.Getenv("AGY_GATEWAY_TOKEN")); tok != "" {
+		return tok
+	}
+	dirs := append(append([]string(nil), preferredDirs...), candidateLogDirs()...)
+	return readTokenFromDirsOnly(dirs)
+}
+
 var loopbackTransport = &http.Transport{
 	Proxy:           nil, // Never route loopback IPC through HTTP_PROXY
 	MaxIdleConns:    8,
@@ -88,8 +109,9 @@ var loopbackTransport = &http.Transport{
 
 func loopbackHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: loopbackTransport,
+		Timeout:       timeout,
+		Transport:     loopbackTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -162,12 +184,15 @@ func SendCommand(command string, payload map[string]any, gatewayURL, gatewayToke
 			altURL = "http://127.0.0.1:45260/gateway"
 			altDirs = []string{"/data/user/0/com.paragrav/files/logs"}
 		}
+		// Never leak the active app's AGY_GATEWAY_TOKEN or active token file to an alternate port.
 		altTok := strings.TrimSpace(gatewayToken)
-		if altTok == "" && gatewayToken == "" {
-			altTok = ResolveGatewayToken(altDirs)
+		if altTok == "" {
+			altTok = readTokenFromDirsOnly(altDirs)
 		}
-		if altRes, altErr := postGatewayJSON(altURL, data, altTok, 1*time.Second); altErr == nil {
-			return altRes
+		if altTok != "" {
+			if altRes, altErr := postGatewayJSON(altURL, data, altTok, 1*time.Second); altErr == nil {
+				return altRes
+			}
 		}
 	}
 

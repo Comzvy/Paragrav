@@ -111,8 +111,10 @@ mod runtime {
         // Pass-through to user-installed handler if registered via sigaction(SIGILL)
         if let Some((h_addr, sa_flags)) = load_user_handler_snapshot() {
             if h_addr == SIG_DFL || h_addr == SIG_IGN {
+                // Never install SIG_IGN in the kernel for synchronous SIGILL (would uninstall
+                // sigill_handler for other threads and cause an infinite fault loop).
                 let mut restore = KernelSigaction::zeroed();
-                restore.handler = KernelSigHandler { addr: h_addr };
+                restore.handler = KernelSigHandler { addr: SIG_DFL };
                 restore_sigill_and_reraise(&restore);
                 return;
             }
@@ -202,6 +204,17 @@ mod runtime {
     }
 
     unsafe extern "C" fn init_lse_compat() {
+        // Pre-resolve libc `sigaction` during library initialization (outside any
+        // signal handler context) so our interposed `sigaction()` stays async-signal-safe.
+        let self_sigaction = sigaction as *const () as usize;
+        if REAL_SIGACTION.load(Ordering::Acquire) == 0 {
+            let sym = dlsym(RTLD_NEXT, c"sigaction".as_ptr().cast::<u8>());
+            let candidate = sym as usize;
+            if candidate != 0 && candidate != self_sigaction {
+                REAL_SIGACTION.store(candidate, Ordering::Release);
+            }
+        }
+
         let hwcap = read_at_hwcap();
         if (hwcap & HWCAP_EMULATED_MASK) == HWCAP_EMULATED_MASK {
             log_raw(

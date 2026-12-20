@@ -2393,6 +2393,10 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 		if streamErr != nil {
 			if ctx.Err() == nil {
+				decision := ClassifyNetworkFailure(streamErr, cooldownMs, activeSecrets)
+				if s.health != nil {
+					s.health.RecordFailure(cand.ID, decision, time.Now().UnixMilli())
+				}
 				panic(http.ErrAbortHandler)
 			}
 			return attemptResult{outcome: "COMMITTED_ERROR"}
@@ -2466,6 +2470,10 @@ func (s *HybridProxyServer) proxyByokInference(
 	}
 
 	cfg, _, _ := s.GetState()
+	if !asBool(cfg["enabled"], false) {
+		writeHTTPJSONError(w, http.StatusForbidden, "Custom BYOK providers are currently disabled", nil)
+		return
+	}
 	allSpecs := ExtractSpecs(cfg)
 	activeProfileID := asString(cfg["activeProfileId"])
 	autoFailover := asBool(cfg["autoFailover"], true)

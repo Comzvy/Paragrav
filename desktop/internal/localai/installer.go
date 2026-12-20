@@ -562,6 +562,10 @@ func (r *RuntimeInstaller) downloadAsset(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
+	const maxDownloadAssetBytes int64 = 2 * 1024 * 1024 * 1024 // 2 GiB
+	if resp.ContentLength > maxDownloadAssetBytes {
+		return 0, fmt.Errorf("release asset exceeds maximum size (%d bytes)", maxDownloadAssetBytes)
+	}
 
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -577,12 +581,19 @@ func (r *RuntimeInstaller) downloadAsset(
 	for {
 		if ctx.Err() != nil {
 			_ = f.Close()
+			_ = os.Remove(dstPath)
 			return written, ctx.Err()
 		}
 		n, rErr := resp.Body.Read(buf)
 		if n > 0 {
+			if written+int64(n) > maxDownloadAssetBytes {
+				_ = f.Close()
+				_ = os.Remove(dstPath)
+				return written, fmt.Errorf("release asset exceeded maximum size (%d bytes)", maxDownloadAssetBytes)
+			}
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				_ = f.Close()
+				_ = os.Remove(dstPath)
 				return written, wErr
 			}
 			written += int64(n)
@@ -634,6 +645,7 @@ func extractLlamaZipFlat(zipPath, destDir string) error {
 	}
 
 	var totalExtracted int64
+	seenFiles := make(map[string]string)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -648,6 +660,10 @@ func extractLlamaZipFlat(zipPath, destDir string) error {
 		if low != "llama-server.exe" && !strings.HasSuffix(low, ".dll") {
 			continue
 		}
+		if prev, dup := seenFiles[low]; dup {
+			return fmt.Errorf("ambiguous duplicate archive entry for %s (%s and %s)", base, prev, f.Name)
+		}
+		seenFiles[low] = f.Name
 		target := filepath.Join(absDest, base)
 		relCheck, rErr := filepath.Rel(absDest, target)
 		if rErr != nil || strings.HasPrefix(relCheck, "..") || filepath.IsAbs(relCheck) {

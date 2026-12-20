@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,28 +23,66 @@ const LEGACY_BACKUP_ROOT: &str = "/storage/emulated/0/Documents/antigravity-back
 
 const SECRET_EXCLUDE_PATTERNS: &[&str] = &[
     "*oauth*",
+    "*OAuth*",
+    "*OAUTH*",
     "*token*",
+    "*Token*",
+    "*TOKEN*",
     "*credential*",
+    "*Credential*",
     "*credentials*",
+    "*Credentials*",
     "*secret*",
+    "*Secret*",
+    "*SECRET*",
     "*api_key*",
     "*api-key*",
     "*apikey*",
+    "*byok*",
+    "*BYOK*",
+    "*cookies*",
+    "*Cookies*",
     "agy-google-accounts.json",
     "agy-google-accounts.json.*",
     "mcp_config.json",
     "mcp_config.json.*",
     "local_llm_config.json",
     "local_llm_config.json.*",
+    "tasks.json",
+    "tasks.json.*",
+    "daemon.log",
+    "daemon.log.*",
     "*.pem",
     "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "id_rsa*",
+    "id_ed25519*",
     ".bash_history",
     ".bash_history.*",
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".env",
+    ".env.*",
     "agent_browser.state",
     "agent_browser.state.*",
     "DevToolsActivePort",
     "DevToolsActivePort.*",
 ];
+
+const MAX_RESTORE_ENTRIES: usize = 200_000;
+const MAX_RESTORE_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
+const MAX_TAR_TRAILER_DRAIN_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+fn is_allowed_restore_top_level(first_component: &str) -> bool {
+    matches!(
+        first_component,
+        ".gemini" | "backup_meta" | ".bashrc" | ".profile" | ".gitconfig" | ".bash_history"
+    )
+}
 
 fn is_shared_storage_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
@@ -349,11 +387,12 @@ fn create_tar_gz(
     Ok(())
 }
 
-/// Extracts a `.tar.gz` archive by piping `gzip -dc` directly into `tar -xf -`.
-fn extract_tar_gz(src: &Path, dest_dir: &Path) -> Result<(), String> {
+/// Extracts a `.tar.gz` archive from an already-open file descriptor by piping
+/// `gzip -dc` directly into `tar -xf -` (prevents shared-storage TOCTOU file swaps).
+fn extract_tar_gz_from_file(src_file: File, dest_dir: &Path) -> Result<(), String> {
     let mut gzip_child = Command::new("gzip")
-        .args(["-dc", "--"])
-        .arg(src)
+        .args(["-dc"])
+        .stdin(Stdio::from(src_file))
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to execute gzip: {}", e))?;
@@ -391,6 +430,13 @@ fn extract_tar_gz(src: &Path, dest_dir: &Path) -> Result<(), String> {
         return Err(format!("tar extraction failed (exit {:?})", tar_status.code()));
     }
     Ok(())
+}
+
+/// Extracts a `.tar.gz` archive by piping `gzip -dc` directly into `tar -xf -`.
+#[allow(dead_code)]
+fn extract_tar_gz(src: &Path, dest_dir: &Path) -> Result<(), String> {
+    let f = File::open(src).map_err(|e| format!("Failed to open archive {}: {}", src.display(), e))?;
+    extract_tar_gz_from_file(f, dest_dir)
 }
 
 fn run_rish_pm_install(runner: &str, apk_path: &Path) -> Result<(), i32> {
@@ -836,19 +882,31 @@ fn validate_tar_stream_with_root<R: Read>(
     let mut pending_pax: Option<PaxOverrides> = None;
     let mut global_pax = PaxOverrides::default();
     let mut zero_blocks = 0usize;
+    let mut entry_count = 0usize;
+    let mut total_bytes = 0u64;
     let mut block = [0u8; 512];
 
     while read_block_or_eof(&mut reader, &mut block)? {
         if block.iter().all(|&b| b == 0) {
             zero_blocks += 1;
             if zero_blocks >= 2 {
-                io::copy(&mut reader, &mut io::sink())
+                let drained = io::copy(&mut reader.by_ref().take(MAX_TAR_TRAILER_DRAIN_BYTES + 1), &mut io::sink())
                     .map_err(|e| format!("Failed draining tar trailer: {}", e))?;
+                if drained > MAX_TAR_TRAILER_DRAIN_BYTES {
+                    return Err("Oversized tar trailer exceeds safety limit".to_string());
+                }
                 break;
             }
             continue;
         }
         zero_blocks = 0;
+        entry_count += 1;
+        if entry_count > MAX_RESTORE_ENTRIES {
+            return Err(format!(
+                "Archive entry count exceeds safety limit ({})",
+                MAX_RESTORE_ENTRIES
+            ));
+        }
 
         verify_tar_checksum(&block)?;
         let typeflag = block[156];
@@ -929,6 +987,14 @@ fn validate_tar_stream_with_root<R: Read>(
             .or(global_pax.size)
             .unwrap_or(hdr_size);
 
+        total_bytes = total_bytes.saturating_add(entry_size);
+        if total_bytes > MAX_RESTORE_TOTAL_BYTES {
+            return Err(format!(
+                "Archive decompressed size exceeds safety limit ({} bytes)",
+                MAX_RESTORE_TOTAL_BYTES
+            ));
+        }
+
         match typeflag {
             b'0' | b'\0' | b'7' => {
                 let is_legacy_dir = raw_name.ends_with('/');
@@ -939,6 +1005,15 @@ fn validate_tar_stream_with_root<R: Read>(
                     ));
                 }
                 let comps = normalize_relative_tar_path(&raw_name, is_legacy_dir)?;
+                if allowed_abs_gemini_root.is_some()
+                    && !comps.is_empty()
+                    && !is_allowed_restore_top_level(&comps[0])
+                {
+                    return Err(format!(
+                        "Archive entry targets disallowed top-level path outside restore allowlist: {}",
+                        raw_name
+                    ));
+                }
                 for k in 1..=comps.len() {
                     if symlinks.contains(&comps[..k]) {
                         return Err(format!(
@@ -964,6 +1039,15 @@ fn validate_tar_stream_with_root<R: Read>(
                     ));
                 }
                 let comps = normalize_relative_tar_path(&raw_name, true)?;
+                if allowed_abs_gemini_root.is_some()
+                    && !comps.is_empty()
+                    && !is_allowed_restore_top_level(&comps[0])
+                {
+                    return Err(format!(
+                        "Archive directory targets disallowed top-level path outside restore allowlist: {}",
+                        raw_name
+                    ));
+                }
                 for k in 1..=comps.len() {
                     if symlinks.contains(&comps[..k]) {
                         return Err(format!(
@@ -984,6 +1068,15 @@ fn validate_tar_stream_with_root<R: Read>(
                     ));
                 }
                 let comps = normalize_relative_tar_path(&raw_name, false)?;
+                if allowed_abs_gemini_root.is_some()
+                    && !comps.is_empty()
+                    && !is_allowed_restore_top_level(&comps[0])
+                {
+                    return Err(format!(
+                        "Symlink entry targets disallowed top-level path outside restore allowlist: {}",
+                        raw_name
+                    ));
+                }
                 for k in 1..=comps.len() {
                     if symlinks.contains(&comps[..k]) {
                         return Err(format!(
@@ -1058,10 +1151,10 @@ fn validate_tar_gz(archive: &Path) -> Result<(), String> {
     validate_tar_gz_for_home(archive, None)
 }
 
-fn validate_tar_gz_for_home(archive: &Path, home: Option<&Path>) -> Result<(), String> {
+fn validate_tar_gz_file_for_home(src_file: File, home: Option<&Path>) -> Result<(), String> {
     let mut child = Command::new("gzip")
-        .args(["-dc", "--"])
-        .arg(archive)
+        .args(["-dc"])
+        .stdin(Stdio::from(src_file))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1119,6 +1212,13 @@ fn validate_tar_gz_for_home(archive: &Path, home: Option<&Path>) -> Result<(), S
         ));
     }
     Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn validate_tar_gz_for_home(archive: &Path, home: Option<&Path>) -> Result<(), String> {
+    let f = File::open(archive)
+        .map_err(|e| format!("Failed to open archive {}: {}", archive.display(), e))?;
+    validate_tar_gz_file_for_home(f, home)
 }
 
 fn is_valid_pkg_name(name: &str) -> bool {
@@ -1344,13 +1444,31 @@ fn cmd_restore(src_arg: Option<&str>) -> i32 {
     println!("[*] Source: {}", src.display());
     println!("[*] Restoring to: {}", home.display());
 
-    // Validate archive headers, entry types, symlink targets, and paths before extraction
-    if let Err(reason) = validate_tar_gz_for_home(&src, Some(&home)) {
+    // Open the archive ONCE and validate + extract from the exact same file descriptor
+    // to eliminate shared-storage TOCTOU file swaps between validation and extraction.
+    let mut src_file = match File::open(&src) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("[ERROR] Failed to open backup archive {}: {}", src.display(), e);
+            return 1;
+        }
+    };
+    let validate_fd = match src_file.try_clone() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("[ERROR] Failed to duplicate archive descriptor: {}", e);
+            return 1;
+        }
+    };
+    if let Err(reason) = validate_tar_gz_file_for_home(validate_fd, Some(&home)) {
         eprintln!("[SECURITY ERROR] Unsafe or invalid backup archive: {}", reason);
         return 1;
     }
-
-    if let Err(e) = extract_tar_gz(&src, &home) {
+    if let Err(e) = src_file.seek(SeekFrom::Start(0)) {
+        eprintln!("[ERROR] Failed to rewind archive descriptor: {}", e);
+        return 1;
+    }
+    if let Err(e) = extract_tar_gz_from_file(src_file, &home) {
         eprintln!("[ERROR] Restore extraction failed: {}", e);
         return 1;
     }

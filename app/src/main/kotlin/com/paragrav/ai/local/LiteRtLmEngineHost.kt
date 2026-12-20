@@ -718,9 +718,22 @@ object LiteRtLmEngineHost {
         activeSupportsThinking = false
         activeSupportsTools = false
         if (h != 0L) {
-            try {
-                nativeOps.deleteEngine(h)
-            } catch (_: Throwable) {
+            val pendingForEngine = synchronized(DEFERRED_CLEANUP_LOCK) {
+                val cnt = DEFERRED_CONVS_BY_ENGINE[h] ?: 0
+                if (cnt > 0) {
+                    DEFERRED_ENGINE_DELETES.add(h)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!pendingForEngine) {
+                try {
+                    nativeOps.deleteEngine(h)
+                } catch (_: Throwable) {
+                }
+            } else {
+                safeLogW("Deferring native engine delete until stuck LiteRT-LM conversation finishes")
             }
         }
     }
@@ -773,12 +786,45 @@ object LiteRtLmEngineHost {
         }
     }
 
-    private fun scheduleDeferredConversationDelete(convHandle: Long) {
+    private val DEFERRED_CLEANUP_LOCK = Any()
+    private val DEFERRED_CONVS_BY_ENGINE = HashMap<Long, Int>()
+    private val DEFERRED_ENGINE_DELETES = HashSet<Long>()
+
+    private fun registerDeferredConversation(enginePtr: Long) {
+        if (enginePtr == 0L) return
+        synchronized(DEFERRED_CLEANUP_LOCK) {
+            DEFERRED_CONVS_BY_ENGINE[enginePtr] = (DEFERRED_CONVS_BY_ENGINE[enginePtr] ?: 0) + 1
+        }
+    }
+
+    private fun completeDeferredConversation(enginePtr: Long) {
+        if (enginePtr == 0L) return
+        val shouldDeleteEngine = synchronized(DEFERRED_CLEANUP_LOCK) {
+            val next = (DEFERRED_CONVS_BY_ENGINE[enginePtr] ?: 1) - 1
+            if (next <= 0) {
+                DEFERRED_CONVS_BY_ENGINE.remove(enginePtr)
+                DEFERRED_ENGINE_DELETES.remove(enginePtr)
+            } else {
+                DEFERRED_CONVS_BY_ENGINE[enginePtr] = next
+                false
+            }
+        }
+        if (shouldDeleteEngine) {
+            try {
+                nativeOps.deleteEngine(enginePtr)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun scheduleDeferredConversationDelete(enginePtr: Long, convHandle: Long) {
         if (convHandle == 0L) return
         Thread({
             try {
                 nativeOps.deleteConversation(convHandle)
             } catch (_: Throwable) {
+            } finally {
+                completeDeferredConversation(enginePtr)
             }
         }, "AgyLiteRtConvCleanup").apply {
             isDaemon = true
@@ -853,7 +899,7 @@ object LiteRtLmEngineHost {
                         callbackFinished.set(true)
                         latch.countDown()
                         if (deferredDeleteRequested.get() && deferredDeleteStarted.compareAndSet(false, true)) {
-                            scheduleDeferredConversationDelete(handleForCallbacks)
+                            scheduleDeferredConversationDelete(eng, handleForCallbacks)
                         }
                     }
 
@@ -866,7 +912,7 @@ object LiteRtLmEngineHost {
                         callbackFinished.set(true)
                         latch.countDown()
                         if (deferredDeleteRequested.get() && deferredDeleteStarted.compareAndSet(false, true)) {
-                            scheduleDeferredConversationDelete(handleForCallbacks)
+                            scheduleDeferredConversationDelete(eng, handleForCallbacks)
                         }
                     }
                 }
@@ -924,11 +970,14 @@ object LiteRtLmEngineHost {
                         } catch (_: Throwable) {
                         }
                     } else {
+                        registerDeferredConversation(eng)
                         deferredDeleteRequested.set(true)
                         if (callbackFinished.get() && deferredDeleteStarted.compareAndSet(false, true)) {
                             try {
                                 nativeOps.deleteConversation(convHandle)
                             } catch (_: Throwable) {
+                            } finally {
+                                completeDeferredConversation(eng)
                             }
                         } else {
                             safeLogW("LiteRT-LM callback did not finish within cancel drain; deferring native conversation delete")

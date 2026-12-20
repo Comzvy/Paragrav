@@ -123,6 +123,9 @@ type Server struct {
 	cmdHistory *commandHistory
 	wakelocks  *wakeLockManager
 
+	tunnelMu      sync.Mutex
+	activeTunnels map[net.Conn]struct{}
+
 	crashMu     sync.RWMutex
 	latestCrash *string
 
@@ -328,6 +331,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		s.ready = false
 		s.mu.Unlock()
 		s.wakelocks.ReleaseAll()
+	s.closeActiveTunnels()
 		return nil
 	}
 	s.running = false
@@ -339,6 +343,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.wakelocks.ReleaseAll()
+	s.closeActiveTunnels()
 
 	if rh := s.RemoteHost(); rh != nil {
 		_ = rh.Stop(ctx)
@@ -656,7 +661,36 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	cleanPath := cleanRoutePath(reqPath)
 
 	// 6. Direct mount of agy/pkg/byok.HybridProxyServer on /cloudcode/*.
+	//    Authenticated via either standard gateway token headers OR the per-boot
+	//    derived path segment `/cloudcode/k<32-hex>/...` injected into language_server.
 	if cleanPath == "/cloudcode" || strings.HasPrefix(cleanPath, "/cloudcode/") {
+		s.mu.RLock()
+		expectedToken := s.publishedToken
+		s.mu.RUnlock()
+
+		forwardReq := r
+		if expectedToken != "" {
+			expectedPathTok := byok.DeriveCloudCodePathToken(expectedToken)
+			strippedPath, strippedRaw, pathAuthed := byok.StripAndValidateCloudCodePath(
+				r.URL.Path, r.URL.RawPath, expectedPathTok,
+			)
+			if !pathAuthed && !s.isAuthorizedRequest(r) {
+				writeGatewayJSON(w, http.StatusUnauthorized, map[string]any{
+					"ok":    false,
+					"error": "unauthorized",
+				})
+				return
+			}
+			if pathAuthed {
+				cloned := r.Clone(r.Context())
+				u := *r.URL
+				u.Path = strippedPath
+				u.RawPath = strippedRaw
+				cloned.URL = &u
+				forwardReq = cloned
+			}
+		}
+
 		if s.hybridProxy == nil {
 			writeGatewayJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"ok":    false,
@@ -664,7 +698,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.hybridProxy.ServeHTTP(w, r)
+		s.hybridProxy.ServeHTTP(w, forwardReq)
 		return
 	}
 

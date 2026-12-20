@@ -1,46 +1,40 @@
-# Paragrav Android Agent Rules & Environment Guidelines
+# Paragrav Agent Rules & Environment Guidelines
 
 > [!NOTE]
-> This rule is automatically loaded into every conversation in Paragrav for Android.
+> This rule file is automatically loaded into Paragrav conversations (Android and Windows 11 Desktop).
 > It defines the operating environment, execution rules, package management, elevated permissions, and development standards.
 
 ---
 
 ## 1. Platform & Environment Identity
 
-- **Platform:** Native Android (Linux kernel 6.1+, ARM64 / `aarch64` architecture, **ARMv8.0-A+ baseline** with ARMv8.0 LSE emulation and native ARMv8.1-A+ LSE atomics).
-- **Application Context:** Runs directly inside the Paragrav (`com.paragrav`) sandbox.
+### Paragrav for Android (`com.paragrav`)
+- **Platform:** Native Android (ARM64 / `aarch64`, **ARMv8.0-A+ baseline** with runtime LSE emulation and native ARMv8.1-A+ atomics).
 - **Key Filesystem Paths:**
-  - Application Root (`$HOME`): `/data/user/0/com.paragrav/files` (or app-private `files/` directory).
+  - Application Root (`$HOME`): `/data/user/0/com.paragrav/files` (app-private `files/` directory).
   - Linux Userspace Prefix (`$PREFIX`): `$HOME/usr` (`/data/user/0/com.paragrav/files/usr`).
-  - Binary Directory: `$PREFIX/bin`.
-  - Runtime Internals: `$HOME/runtime/bin`.
-  - External / Shared Storage: `/storage/emulated/0` (Projects typically reside in `/storage/emulated/0/Documents/`).
-  - AI State & Config: `$HOME/.gemini/config/`.
-  - Conversation Brain & Artifacts: `$HOME/.gemini/antigravity-app/brain/<conversation-id>/`.
+  - Binary Directory: `$PREFIX/bin` (runtime internals in `$HOME/runtime/bin`).
+  - External / Shared Storage: `/storage/emulated/0` (projects typically reside in `/storage/emulated/0/Documents/`).
+  - Core State, Config & Brain Artifacts: stored under `$HOME` inside the isolated core state directory (`config/` and `antigravity-app/brain/<conversation-id>/`).
+
+### Paragrav for Desktop (Windows 11, `paragrav-desktop.exe`)
+- **Platform:** Native Windows 11 x64 Win32 + Edge WebView2 host.
+- **Isolated Data Root:** `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`), with isolated `home/`, `config/`, `logs/`, `models/`, `core/`, `workspace/`, and `webview2/` directories protected by owner-only Windows ACLs. Never read or mutate the host Windows user's personal profile state unless explicitly requested for a project workspace.
 
 ---
 
-## 2. Terminal Execution Rules
+## 2. Terminal Execution Rules (Android)
 
-- **Pre-configured Environment (NO REDUNDANT EXPORTS):**
-  Paragrav pre-configures `$PATH` (`$PREFIX/bin:/system/bin`), `$HOME`, and `$PREFIX` for every shell command.
-  **DO NOT** prepend `export PATH=...` or `export HOME=...` before commands. Execute binaries (`python`, `git`, `pkg`, `bash`, `agy-daemon`) directly.
+- **Pre-configured Environment (No Redundant Exports):**
+  Paragrav pre-configures `$PATH` (`$PREFIX/bin:/system/bin`), `$HOME`, and `$PREFIX` for every shell command. Execute binaries (`python`, `git`, `pkg`, `bash`, `agy-daemon`) directly without prepending `export PATH=...` or `export HOME=...`.
 - **No Bubblewrap / Desktop Sandboxing:**
-  Standard desktop Linux bubblewrap (`bwrap`) is **not supported** by the Android kernel and SELinux. Never attempt to invoke `bwrap` or run commands wrapped in desktop sandboxes. All shell commands execute directly within the native userspace shell.
+  Desktop Linux bubblewrap (`bwrap`) is **not supported** by the Android kernel and SELinux. Run shell commands directly within the native userspace shell.
 - **Shared Storage `noexec` Restriction:**
-  Android mounts `/storage/emulated/0` with the `noexec` flag. Directly running `./script.sh` or executable binaries from shared storage fails with `Permission denied` (exit code 126).
-  **Always invoke scripts with their explicit interpreter:**
-  ```bash
-  bash script.sh
-  python script.py
-  sh script.sh
-  ```
-  Native compiled binaries must reside in `$PREFIX/bin` or internal storage (`$HOME/`).
+  Android mounts `/storage/emulated/0` with `noexec`, so `./script.sh` fails with `Permission denied` (exit 126). Always invoke scripts via their interpreter (`bash script.sh`, `python script.py`, `sh script.sh`), and keep compiled native binaries in `$PREFIX/bin` or `$HOME/`.
 - **Path Quoting:**
-  Shared storage paths frequently contain spaces (e.g. `/storage/emulated/0/Documents/paragrav release/`). Always quote file paths in commands.
+  Shared storage paths often contain spaces; always quote file paths.
 - **Git on Android Shared Storage:**
-  Git in `/storage/emulated/0/...` may trigger `fatal: detected dubious ownership`. Always configure safe directory and avoid nonexistent Termux system config:
+  Configure safe directory once if git reports dubious ownership:
   ```bash
   export GIT_CONFIG_NOSYSTEM=1
   git config --global --add safe.directory "<path>"
@@ -48,136 +42,66 @@
 
 ---
 
-## 3. Package Management (`pkg` / `agy-pkg`)
+## 3. Package Management on Android (`pkg` / `agy-pkg`)
 
-Paragrav includes an ultra-fast, zero-dependency native package manager (`pkg`, powered by compiled Go `agy-pkg`):
-
-- **Usage & Syntax:**
-  ```bash
-  # Update package indexes (run before installing if index is empty):
-  pkg update
-
-  # Install packages (list package names directly):
-  pkg install git python nodejs bash
-
-  # Search, list, and query:
-  pkg search <pattern>
-  pkg list
-  pkg installed
-  pkg info <package>
-
-  # Remove package:
-  pkg remove <package>
-
-  # Self-test system health:
-  pkg selftest
-  ```
-- **Post-Install Shebang Fixes:**
-  After installing global Python/Node scripts (`pip`, `npm`), fix hardcoded shebangs using:
-  ```bash
-  agy-fix-paths
-  ```
+```bash
+pkg update                           # refresh package indexes
+pkg install git python nodejs bash   # install packages
+pkg search <pattern>                 # search available packages
+pkg list | pkg installed | pkg info <package>
+pkg remove <package>
+pkg selftest                         # verify environment health
+agy-fix-paths                        # rewrite hardcoded shebangs after global pip/npm installs
+```
 
 ---
 
-## 4. Elevated Operations via Shizuku (`rish`)
+## 4. Elevated Operations via Shizuku (`rish`, Android)
 
-The agent has native access to Shizuku's elevated ADB shell (`uid=2000(shell)`):
-- **Executable Location:** `$PREFIX/bin/rish` (invoked via `rish -c "<command>"`).
-- **Service Dependency:** Requires the Shizuku service to be running on the device. If `rish` reports `Server is not running`, ask the user to start Shizuku.
-- **Common Elevated Operations:**
-  1. **Restricted Filesystem Access:** Access files in protected directories (e.g. `/storage/emulated/0/Android/data`):
-     ```bash
-     rish -c "ls -la /storage/emulated/0/Android/data"
-     rish -c "cp <src> <dest>"
-     ```
-  2. **APK & Package Management (`pm`):**
-     ```bash
-     rish -c "pm install -r /storage/emulated/0/.../app.apk"
-     rish -c "pm list packages -3"
-     rish -c "pm uninstall com.example.app"
-     ```
-  3. **Activity Management & Diagnostics (`am`, `logcat`, `dumpsys`):**
-     ```bash
-     rish -c "am start -n com.example.app/.MainActivity"
-     rish -c "logcat -d -t 150"
-     rish -c "dumpsys package com.example.app"
-     ```
-  4. **System Properties & Settings:**
-     ```bash
-     rish -c "getprop ro.build.version.release"
-     rish -c "settings get global airplane_mode_on"
-     ```
+When [Shizuku](https://shizuku.rikka.app/) is running and authorized, `$PREFIX/bin/rish` provides `uid=2000(shell)` access (`rish -c "<command>"`). If `rish` reports `Server is not running`, ask the user to start Shizuku.
+
+```bash
+rish -c "ls -la /storage/emulated/0/Android/data"
+rish -c "pm list packages -3"
+rish -c "logcat -d -t 150"
+rish -c "getprop ro.build.version.release"
+```
 
 ---
 
 ## 5. Development & Server Guidelines
 
-- **Port Binding:** Local development servers (Vite, Next.js, Express, FastAPI) MUST bind to `localhost` or `127.0.0.1`.
-- **Reserved Ports:** Ports `45257` (release) and `45258` (dev) are reserved for Paragrav core webview/API. Never bind dev servers to these ports.
+- **Loopback Binding:** Local dev servers (Vite, Next.js, Express, FastAPI) MUST bind to `127.0.0.1` or `localhost`.
+- **Reserved Ports:** Do not bind user dev servers to Paragrav's reserved loopback range `45257..45272` (`45257`/`45258` Core, `45259` Desktop Workbench, `45260`/`45261` Gateway, `45262`/`45263` Remote, `45269` BYOK Proxy, `45270`/`45271` CDP, `45272` Local AI).
 - **Safe Dev Ports:** `3000`, `5173`, `8000`, `8080`.
-- **Native Compilation:** When compiling native C/C++/Rust/Go code, target `-march=armv8-a` / `GOARM64=v8.0` baseline (ARMv8.0-A minimum, with runtime LSE emulation or native atomics).
+- **Android Native Compilation:** Target baseline ARMv8.0-A (`-march=armv8-a`, `-C target-feature=-lse`, `GOARM64=v8.0`) with 16 KiB `PT_LOAD` alignment.
 
 ---
 
-## 6. Background Daemon & AI Task Manager (`agy-daemon`)
+## 6. Background Daemon & Notifications (`agy-daemon` / `agy-notify`, Android)
 
-Paragrav includes an ultra-lightweight event-driven Rust background scheduler, watcher, and AI task manager:
-- **Footprint:** <3MB RAM, 0.0% CPU idle (0 idle wakeups).
-- **Persistence:** Runs alongside `CoreServerService` under Android Foreground Service lease-based WakeLock (executes even with screen off or locked).
+`agy-daemon` is an event-driven background scheduler (`<3 MB RSS`, 0 idle wakeups) running alongside `CoreServerService` under lease-based wake locks:
 
-### Service Lifecycle
 ```bash
-agy-daemon status    # Check daemon status, PID, and recent task execution logs
-agy-daemon start     # Start daemon service
-agy-daemon stop      # Stop daemon service
-agy-daemon restart   # Restart daemon service
-```
-
-### AI Task Management (`agy-daemon task`)
-Autonomous background jobs support structured execution and `--json` formatting:
-```bash
-# List tasks:
-agy-daemon task list
-agy-daemon task list --json
-agy-daemon task list --active-only
-
-# Add scheduled tasks:
+agy-daemon status | start | stop | restart
+agy-daemon task list [--json] [--active-only]
 agy-daemon task add --name "Review Code" --delay 30m --prompt "Check test results and summarize changes"
-agy-daemon task add --name "Disk Health" --interval 1h --command "df -h > ~/.gemini/disk.log"
-agy-daemon task add --name "Nightly Clean" --cron "0 3 * * *" --command "rm -rf ~/.gemini/tmp/*"
-
-# Event & Watcher Triggers:
-agy-daemon task add --name "Watch PRs" --github-pr "owner/repo" --interval 5m --command "agy-notify post -t 'New PR' -m 'PR detected'"
-agy-daemon task add --name "File Watcher" --watch-file "/path/to/project/build.gradle" --command "pkg selftest"
+agy-daemon task add --name "Disk Health" --interval 1h --command "df -h > $HOME/logs/disk.log"
+agy-daemon task add --name "Nightly Clean" --cron "0 3 * * *" --command "rm -rf $HOME/tmp/*"
+agy-daemon task add --name "File Watcher" --watch-file "/path/to/project/build.gradle.kts" --command "pkg selftest"
 agy-daemon task add --name "Battery Alert" --battery-below 15 --command "agy-notify post -t 'Low Battery' -m 'Save your work'"
+agy-daemon task pause|resume|run-now|logs|remove <task_id_or_name>
 
-# Manage tasks:
-agy-daemon task pause <task_id_or_name>
-agy-daemon task resume <task_id_or_name>
-agy-daemon task run-now <task_id_or_name>
-agy-daemon task logs <task_id_or_name>
-agy-daemon task remove <task_id_or_name>
-agy-daemon clear
-```
-
-### Android Status Notifications (`agy-notify`)
-Post or manage notifications directly in the Android status bar:
-```bash
 agy-notify post -t "Build Finished" -m "Tests passed without errors" --tag "build"
 agy-notify list
-agy-notify cancel "build"          # or: agy-notify cancel -t "build" / --tag "build"
+agy-notify cancel "build"
 ```
 
 ---
 
-## 7. Project Architecture & Sync Rules (Documentation-First)
+## 7. Project Architecture & Sync Rules
 
-- **Documentation Sync:** Keep `docs/ARCHITECTURE.md` and `docs/usage.md` in sync whenever code, interfaces, or flags change.
-- **No Hardcoded Crutches:** Avoid hardcoding paths or assumptions where dynamic calculation (`$PREFIX`, `$HOME`, `$PROJECT_ROOT`) is possible.
-- **Clean State:** Keep working trees clean, avoid creating dead or duplicated state, and do not commit temporary build artifacts.
-
-### Kotlin · Rust · Go Engineering Standard
-- **Rust (`rust/`)**: Zero-dependency ARMv8.0-A (`-lse`) daemons, ELF patcher (`agy-patcher`), runtime bundler (`agy-core-kit`), JNI accelerators (`libagy_native`), and `#![no_std]` ARMv8.0-A SIGILL emulation (`liblse-compat`).
-- **Go (`go/`)**: Zero-dependency cross-platform and Bionic CLI/services (`agy-pkg`, `agy-env`, `agy-bus`, `agy-runner`, `agy-build`, `agy-byok-proxy`, `agy-test`).
-- **Kotlin (`app/`)**: Zero-bloat Android host (`kotlin-stdlib` + Android Framework API 34) with stock dark/light/system theme parity, custom Pilcrow (`¶`) icons, dedicated loopback ports (`45257..45272`), and 1:1 finger-tracking touchscreen gestures (`TouchMotionHelper`, `touch-gestures.js`).
+- **Documentation Sync:** Keep `docs/ARCHITECTURE.md` and `docs/usage.md` in sync whenever interfaces, ports, or flags change across Android (`app/`), Windows Desktop (`desktop/`), native runtime (`rust/`, `go/`), or `web/`.
+- **No Hardcoded Assumptions:** Prefer dynamic resolution (`$PREFIX`, `$HOME`, `%LOCALAPPDATA%\Paragrav`, `PARAGRAV_DATA_DIR`).
+- **Clean State:** Keep working trees clean and never commit secrets, keystores, or generated build outputs (`web/generated/`, `dist/`, `build/`, `rust/target/`).
+- **UI & Security Invariants:** Preserve Paragrav Light/Dark/System + `data-agy-custom-theme` parity across Android and Windows Desktop, zero `:has()` selectors in hand-written CSS, constant-time token-gated bridges, and strict loopback isolation.

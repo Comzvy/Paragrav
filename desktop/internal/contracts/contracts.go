@@ -113,6 +113,7 @@ type LocalModelSummary struct {
 //   - "__onAgWindowStateChanged" (stateObj WindowState)
 //   - "__agDesktopShortcut" (action string)
 type BridgeEvent struct {
+	EventID  uint64 `json:"eventId,omitempty"`
 	Callback string `json:"callback"`
 	Args     []any  `json:"args,omitempty"`
 }

@@ -690,7 +690,7 @@ func TestLocalAIAsyncFilesClipboardNotificationsAndSaveBlob(t *testing.T) {
 	if err := os.WriteFile(sampleFile, []byte("hi"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fileURI := "file:///" + strings.ReplaceAll(filepath.ToSlash(sampleFile), " ", "%20")
+	fileURI := "file:///" + strings.TrimPrefix(strings.ReplaceAll(filepath.ToSlash(sampleFile), " ", "%20"), "/")
 	openRes := d.Dispatch(context.Background(), "openLocalFile", rawArgs(tok, fileURI), tok)
 	if !openRes.OK || openRes.Value != true {
 		t.Fatalf("openLocalFile(%s) failed: %+v", fileURI, openRes)
@@ -1480,8 +1480,9 @@ func TestAISlotMapAndHybridSetCloudCodeURL(t *testing.T) {
 	gotURLs := append([]string(nil), receivedURLs...)
 	gotCSRFs := append([]string(nil), receivedCSRFs...)
 	rpcMu.Unlock()
-	if len(gotURLs) != 1 || !strings.Contains(gotURLs[0], "/cloudcode/s1") {
-		t.Fatalf("expected SetCloudCodeURL /cloudcode/s1, got %#v", gotURLs)
+	wantCC := byok.BuildCloudCodeEndpointURL(45260, tokens.GatewayToken, 1)
+	if len(gotURLs) != 1 || gotURLs[0] != wantCC {
+		t.Fatalf("expected SetCloudCodeURL %q, got %#v", wantCC, gotURLs)
 	}
 	if gotCSRFs[0] != tokens.CSRFToken {
 		t.Fatalf("expected CSRF header %q, got %q", tokens.CSRFToken, gotCSRFs[0])

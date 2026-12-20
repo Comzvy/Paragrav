@@ -17,6 +17,10 @@ import java.util.zip.GZIPInputStream
 /** Pure-JVM tar fallback with path-checked regular files, directories and symlinks. */
 object TarExtractor {
 
+    internal const val MAX_TAR_ENTRIES: Int = 200_000
+    internal const val MAX_TAR_TOTAL_BYTES: Long = 2L * 1024L * 1024L * 1024L
+    internal const val MAX_TAR_META_BYTES: Long = 64L * 1024L
+
     @JvmStatic
     @Throws(IOException::class)
     fun untarGz(raw: InputStream, dest: File): Int {
@@ -34,14 +38,24 @@ object TarExtractor {
         val skipBuf = ByteArray(512)
         var pendingName: String? = null
         var pendingLink: String? = null
+        var pendingSize: Long? = null
         var links = 0
+        var entries = 0
+        var totalBytes = 0L
         while (TarHeader.readBlock(input, header)) {
             if (TarHeader.isZeroBlock(header)) {
                 break
             }
+            entries++
+            if (entries > MAX_TAR_ENTRIES) {
+                throw IOException("tar archive exceeds max entry count ($MAX_TAR_ENTRIES)")
+            }
             var name: String? = TarHeader.readField(header, 0, 100)
             val mode = TarHeader.readOctal(header, 100, 8)
-            val size = TarHeader.readOctal(header, 124, 12)
+            var size = TarHeader.readOctal(header, 124, 12)
+            if (size < 0) {
+                throw IOException("negative tar entry size: $size")
+            }
             var type = header[156].toInt() and 0xff
             var link = TarHeader.readField(header, 157, 100)
             val dirPrefix = TarHeader.readField(header, 345, 155)
@@ -49,25 +63,50 @@ object TarExtractor {
                 type = '0'.code
             }
             if (type == 'L'.code) {
+                totalBytes = addBoundedBytes(totalBytes, size)
                 // Match Java String.trim() semantics (strips trailing NULs in GNU long names).
                 pendingName = String(
-                    readEntry(input, size, copyBuf, skipBuf),
+                    readMetaEntry(input, size, copyBuf, skipBuf),
                     StandardCharsets.UTF_8
                 ).trim { it <= ' ' }
                 continue
             }
             if (type == 'K'.code) {
+                totalBytes = addBoundedBytes(totalBytes, size)
                 // GNU LongLink target (>100 bytes) for the following symlink entry.
                 pendingLink = String(
-                    readEntry(input, size, copyBuf, skipBuf),
+                    readMetaEntry(input, size, copyBuf, skipBuf),
                     StandardCharsets.UTF_8
                 ).trim { it <= ' ' }
                 continue
             }
-            if (type == 'x'.code || type == 'g'.code) {
+            if (type == 'x'.code) {
+                totalBytes = addBoundedBytes(totalBytes, size)
+                val pax = parsePaxRecords(readMetaEntry(input, size, copyBuf, skipBuf))
+                pax["path"]?.let { pendingName = it }
+                pax["linkpath"]?.let { pendingLink = it }
+                pax["size"]?.let { sizeStr ->
+                    val parsed = sizeStr.toLongOrNull()
+                    if (parsed == null || parsed < 0) {
+                        throw IOException("invalid PAX size header: $sizeStr")
+                    }
+                    pendingSize = parsed
+                }
+                continue
+            }
+            if (type == 'g'.code) {
+                if (size > MAX_TAR_META_BYTES) {
+                    throw IOException("PAX global header exceeds limit: $size")
+                }
+                totalBytes = addBoundedBytes(totalBytes, size)
                 skipEntry(input, size, skipBuf)
                 continue
             }
+            if (pendingSize != null) {
+                size = pendingSize
+                pendingSize = null
+            }
+            totalBytes = addBoundedBytes(totalBytes, size)
             val hadLongName = pendingName != null
             if (pendingName != null) {
                 name = pendingName
@@ -193,14 +232,55 @@ object TarExtractor {
     }
 
     @Throws(IOException::class)
-    private fun readEntry(
+    private fun addBoundedBytes(currentTotal: Long, delta: Long): Long {
+        if (delta < 0 || delta > MAX_TAR_TOTAL_BYTES - currentTotal) {
+            throw IOException("tar archive exceeds max total decompressed size ($MAX_TAR_TOTAL_BYTES bytes)")
+        }
+        return currentTotal + delta
+    }
+
+    @Throws(IOException::class)
+    private fun parsePaxRecords(data: ByteArray): Map<String, String> {
+        val result = HashMap<String, String>()
+        var offset = 0
+        while (offset < data.size) {
+            var sp = offset
+            while (sp < data.size && data[sp] != ' '.code.toByte()) {
+                sp++
+            }
+            if (sp >= data.size || sp == offset) {
+                break
+            }
+            val recLen = String(data, offset, sp - offset, StandardCharsets.US_ASCII).toIntOrNull()
+                ?: throw IOException("malformed PAX header record length")
+            if (recLen <= (sp - offset + 1) || offset + recLen > data.size) {
+                throw IOException("invalid PAX header record bounds")
+            }
+            val recordEnd = offset + recLen
+            val payloadEnd = if (recordEnd > sp + 1 && data[recordEnd - 1] == '\n'.code.toByte()) {
+                recordEnd - 1
+            } else {
+                recordEnd
+            }
+            val kv = String(data, sp + 1, payloadEnd - (sp + 1), StandardCharsets.UTF_8)
+            val eq = kv.indexOf('=')
+            if (eq > 0) {
+                result[kv.substring(0, eq)] = kv.substring(eq + 1)
+            }
+            offset = recordEnd
+        }
+        return result
+    }
+
+    @Throws(IOException::class)
+    private fun readMetaEntry(
         input: InputStream,
         size: Long,
         copyBuf: ByteArray,
         skipBuf: ByteArray
     ): ByteArray {
-        if (size < 0 || size > (8L shl 20)) {
-            throw IOException("unreasonable tar entry size: $size")
+        if (size < 0 || size > MAX_TAR_META_BYTES) {
+            throw IOException("unreasonable tar metadata entry size: $size")
         }
         val out = ByteArrayOutputStream(size.toInt())
         copy(input, out, size, copyBuf)

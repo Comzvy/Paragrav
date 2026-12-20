@@ -45,6 +45,7 @@ class LiteRtLmHttpServer(
 
     interface InferenceBackend {
         fun isReady(): Boolean
+        fun cancelActiveInference() {}
         fun runTurn(
             prefaceMessagesJson: String,
             toolsJson: String,
@@ -59,6 +60,10 @@ class LiteRtLmHttpServer(
 
     object DefaultEngineBackend : InferenceBackend {
         override fun isReady(): Boolean = LiteRtLmEngineHost.isEngineLoaded()
+
+        override fun cancelActiveInference() {
+            LiteRtLmEngineHost.cancelActiveInference()
+        }
 
         override fun runTurn(
             prefaceMessagesJson: String,
@@ -243,6 +248,19 @@ class LiteRtLmHttpServer(
                 }
             }
 
+            // Anti-CSRF & anti-DNS-rebinding guards: reject browser cross-origin requests and non-loopback Host headers.
+            val originHdr = headers["origin"]?.trim().orEmpty()
+            val secFetchSite = headers["sec-fetch-site"]?.trim()?.lowercase(Locale.US).orEmpty()
+            val hostHdr = headers["host"]?.trim().orEmpty()
+            if (originHdr.isNotEmpty() || secFetchSite == "cross-site" || secFetchSite == "same-site") {
+                writeJsonResponse(output, 403, "Forbidden", "{\"error\":{\"message\":\"Cross-origin requests are forbidden\"}}")
+                return
+            }
+            if (hostHdr.isNotEmpty() && !isAllowedLoopbackHost(hostHdr)) {
+                writeJsonResponse(output, 403, "Forbidden", "{\"error\":{\"message\":\"Forbidden Host header\"}}")
+                return
+            }
+
             if (method == "GET" && (path == "/health" || path == "/v1/health")) {
                 if (backend.isReady()) {
                     writeJsonResponse(output, 200, "OK", "{\"status\":\"ok\",\"engine\":\"litert-lm\"}")
@@ -389,6 +407,10 @@ class LiteRtLmHttpServer(
                             } catch (_: IOException) {
                                 cancelled.set(true)
                                 streamClosed = true
+                                try {
+                                    backend.cancelActiveInference()
+                                } catch (_: Throwable) {
+                                }
                             }
                         }
                     }
@@ -510,30 +532,38 @@ class LiteRtLmHttpServer(
         val te = headers["transfer-encoding"]?.lowercase(Locale.US) ?: ""
         if (te.contains("chunked")) {
             val bos = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var emptyLines = 0
             while (true) {
                 val sizeLine = readAsciiLine(input) ?: throw IOException("Truncated chunked request body")
                 val semi = sizeLine.indexOf(';')
                 val hex = (if (semi >= 0) sizeLine.substring(0, semi) else sizeLine).trim()
-                if (hex.isEmpty()) continue
+                if (hex.isEmpty()) {
+                    if (++emptyLines > 8) throw IOException("Too many blank lines in chunked body")
+                    continue
+                }
+                emptyLines = 0
                 val chunkSize = hex.toIntOrNull(16) ?: throw IOException("Invalid chunk size")
                 if (chunkSize < 0 || chunkSize > maxBodyBytes - bos.size()) {
                     throw IOException("Request body exceeded limit")
                 }
                 if (chunkSize == 0) {
+                    var trailers = 0
                     while (true) {
                         val trailer = readAsciiLine(input) ?: break
                         if (trailer.isEmpty()) break
+                        if (++trailers > 64) throw IOException("Too many chunked trailers")
                     }
                     break
                 }
-                val chunk = ByteArray(chunkSize)
-                var read = 0
-                while (read < chunkSize) {
-                    val n = input.read(chunk, read, chunkSize - read)
+                var remaining = chunkSize
+                while (remaining > 0) {
+                    val toRead = minOf(buf.size, remaining)
+                    val n = input.read(buf, 0, toRead)
                     if (n < 0) throw IOException("Truncated chunked request body")
-                    read += n
+                    bos.write(buf, 0, n)
+                    remaining -= n
                 }
-                bos.write(chunk, 0, read)
                 readAsciiLine(input) // trailing CRLF
             }
             return bos.toByteArray()
@@ -543,31 +573,54 @@ class LiteRtLmHttpServer(
         val cl = clRaw.toIntOrNull() ?: throw IOException("Invalid Content-Length")
         if (cl == 0) return ByteArray(0)
         if (cl < 0 || cl > maxBodyBytes) throw IOException("Request body exceeded limit")
-        val buf = ByteArray(cl)
-        var offset = 0
-        while (offset < cl) {
-            val n = input.read(buf, offset, cl - offset)
+        val bos = ByteArrayOutputStream(minOf(cl, 64 * 1024))
+        val buf = ByteArray(8192)
+        var remaining = cl
+        while (remaining > 0) {
+            val toRead = minOf(buf.size, remaining)
+            val n = input.read(buf, 0, toRead)
             if (n < 0) throw IOException("Truncated request body")
-            offset += n
+            bos.write(buf, 0, n)
+            remaining -= n
         }
-        return if (offset == cl) buf else buf.copyOf(offset)
+        return bos.toByteArray()
     }
 
     @Throws(IOException::class)
     private fun readAsciiLine(input: InputStream): String? {
         val sb = StringBuilder(128)
+        var totalBytes = 0
         while (true) {
             val b = input.read()
             if (b == -1) {
-                return if (sb.isEmpty()) null else sb.toString()
+                return if (totalBytes == 0) null else sb.toString()
             }
             if (b == '\n'.code) break
+            if (++totalBytes > 16_384) throw IOException("HTTP header line too long")
             if (b != '\r'.code) {
                 sb.append(b.toChar())
-                if (sb.length > 16_384) throw IOException("HTTP header line too long")
             }
         }
         return sb.toString()
+    }
+
+    private fun isAllowedLoopbackHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase(Locale.US)
+        if (h.isEmpty()) return false
+        val hostOnly = when {
+            h.startsWith("[") -> {
+                val close = h.indexOf(']')
+                if (close < 0) return false
+                h.substring(1, close)
+            }
+            h.indexOf(':') >= 0 -> {
+                val first = h.indexOf(':')
+                if (h.indexOf(':', first + 1) >= 0) return false
+                h.substring(0, first)
+            }
+            else -> h
+        }
+        return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1"
     }
 
     @Throws(IOException::class)

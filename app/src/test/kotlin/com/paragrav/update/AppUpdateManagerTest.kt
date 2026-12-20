@@ -223,6 +223,10 @@ class AppUpdateManagerTest {
                 "package mismatch (dev vs release) fails closed",
                 AppUpdateManager.verifyDownloadedApk(f, content.size.toLong(), goodSha, "com.paragrav", "com.paragrav.dev") != null,
             )
+            assertTrue(
+                "missing sha256 fails closed",
+                AppUpdateManager.verifyDownloadedApk(f, content.size.toLong(), "", "com.paragrav", "com.paragrav") != null,
+            )
         } finally {
             tmpDir.deleteRecursively()
         }

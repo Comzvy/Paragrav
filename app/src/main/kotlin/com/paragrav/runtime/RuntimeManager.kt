@@ -6,6 +6,7 @@ import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.core.CoreEnvironment
 import com.paragrav.core.CoreRuntimeState
+import com.paragrav.gateway.SystemGatewayServer
 import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
@@ -143,7 +144,12 @@ class RuntimeManager(context: Context) {
         cmd.add(getWebDir().absolutePath)
         if (useLocalCloudCodeProxy) {
             cmd.add("--cloud_code_endpoint")
-            cmd.add("http://127.0.0.1:${AiModelManager.resolveGatewayPort(appContext)}/cloudcode")
+            cmd.add(
+                SystemGatewayServer.buildCloudCodeEndpointUrl(
+                    AiModelManager.resolveGatewayPort(appContext),
+                    AiModelManager.readPublishedGatewayToken(appContext.filesDir),
+                ),
+            )
         }
         cmd.add("--enable_sidecars")
         cmd.add("--read_hub_auth_secret_from_stdin")

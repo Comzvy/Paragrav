@@ -11,6 +11,7 @@ import android.webkit.WebView
 import com.paragrav.ui.MainActivity
 import com.paragrav.util.SensitiveDataRedactor
 import com.paragrav.util.TrustedCoreOrigin
+import java.lang.ref.WeakReference
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -38,6 +39,8 @@ class AgyWebChromeClient private constructor(
      * access granted to a newer one.
      */
     private var chooserGeneration: Int = 0
+    private var pendingResetWebView: WeakReference<WebView>? = null
+    private var pendingResetRunnable: Runnable? = null
 
     constructor(
         popupHandler: PopupWindowHandler,
@@ -98,17 +101,34 @@ class AgyWebChromeClient private constructor(
 
     /** Last-resort reset so a chooser whose callback never fires cannot leave access on. */
     private fun scheduleChooserAccessReset(webView: WebView?, generation: Int) {
+        cancelChooserAccessReset()
         if (webView == null) {
             return
         }
-        webView.postDelayed(
-            {
-                if (generation == chooserGeneration) {
-                    WebSettingsFactory.setFileChooserAccess(webView, false)
-                }
-            },
-            CHOOSER_ACCESS_TIMEOUT_MS,
-        )
+        val ref = WeakReference(webView)
+        val task = Runnable {
+            if (generation == chooserGeneration) {
+                pendingResetRunnable = null
+                pendingResetWebView = null
+                WebSettingsFactory.setFileChooserAccess(ref.get(), false)
+            }
+        }
+        pendingResetWebView = ref
+        pendingResetRunnable = task
+        webView.postDelayed(task, CHOOSER_ACCESS_TIMEOUT_MS)
+    }
+
+    private fun cancelChooserAccessReset() {
+        val prevRunnable = pendingResetRunnable
+        val prevView = pendingResetWebView?.get()
+        pendingResetRunnable = null
+        pendingResetWebView = null
+        if (prevRunnable != null && prevView != null) {
+            try {
+                prevView.removeCallbacks(prevRunnable)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /**
@@ -117,18 +137,20 @@ class AgyWebChromeClient private constructor(
      * access that the newer request granted, hence the generation check.
      */
     private class ScopedFileChooserCallback(
-        private val webView: WebView?,
+        webView: WebView?,
         private val delegate: ValueCallback<Array<Uri>>?,
         private val owner: AgyWebChromeClient,
         private val generation: Int,
     ) : ValueCallback<Array<Uri>> {
+        private val webViewRef = WeakReference(webView)
         private var delivered: Boolean = false
 
         override fun onReceiveValue(value: Array<Uri>?) {
             if (!delivered) {
                 delivered = true
                 if (generation == owner.chooserGeneration) {
-                    WebSettingsFactory.setFileChooserAccess(webView, false)
+                    owner.cancelChooserAccessReset()
+                    WebSettingsFactory.setFileChooserAccess(webViewRef.get(), false)
                 }
             }
             delegate?.onReceiveValue(value)

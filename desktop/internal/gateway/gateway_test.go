@@ -672,10 +672,24 @@ func TestEmbeddedCloudCodeMountAndHotReload(t *testing.T) {
 	}
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", srv.Port())
+	ccPathTok := byok.DeriveCloudCodePathToken(srv.GatewayToken())
+	ccBase := base + "/cloudcode/" + ccPathTok
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// 1. /cloudcode/v1internal:fetchAvailableModels injects BYOK model
-	req, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
+	// 0. Unauthenticated bare /cloudcode/* MUST fail closed with 401 Unauthorized.
+	unauthReq, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthResp, err := client.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth fetchAvailableModels: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /cloudcode/*, got %d", unauthResp.StatusCode)
+	}
+
+	// 1. /cloudcode/k<32-hex>/v1internal:fetchAvailableModels injects BYOK model
+	req, _ := http.NewRequest(http.MethodPost, ccBase+"/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -684,15 +698,15 @@ func TestEmbeddedCloudCodeMountAndHotReload(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on /cloudcode/v1internal:fetchAvailableModels, got %d: %s", resp.StatusCode, string(body))
+		t.Fatalf("expected 200 on /cloudcode/k.../v1internal:fetchAvailableModels, got %d: %s", resp.StatusCode, string(body))
 	}
 	if !strings.Contains(string(body), "agy-byok::auto::gpt-4.1") {
 		t.Fatalf("expected injected BYOK model in catalog, got: %s", string(body))
 	}
 
-	// 2. /cloudcode/v1internal:generateContent routes BYOK model directly to OpenAI mock
+	// 2. /cloudcode/k<32-hex>/s1/v1internal:generateContent routes BYOK model directly to OpenAI mock
 	genReqBody := `{"model":"agy-byok::auto::gpt-4.1","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`
-	genReq, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:generateContent", strings.NewReader(genReqBody))
+	genReq, _ := http.NewRequest(http.MethodPost, ccBase+"/s1/v1internal:generateContent", strings.NewReader(genReqBody))
 	genReq.Header.Set("Content-Type", "application/json")
 	genResp, err := client.Do(genReq)
 	if err != nil {
@@ -731,8 +745,10 @@ func TestEmbeddedCloudCodeMountAndHotReload(t *testing.T) {
 		t.Fatalf("ReloadConfig: %v", err)
 	}
 
+	// Also verify header-authenticated /cloudcode/* works.
 	req2, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
 	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set(HeaderGatewayToken, srv.GatewayToken())
 	resp2, err := client.Do(req2)
 	if err != nil {
 		t.Fatalf("fetchAvailableModels after reload: %v", err)
@@ -1106,9 +1122,13 @@ func TestSystemGatewayExecAndSystemInfo(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	// 1. PowerShell exec (default shell on Windows)
+	// 1. Default shell exec (PowerShell on Windows, /bin/sh on POSIX CI hosts)
+	execCmd := "Write-Output 'paragrav-ps-ok'"
+	if runtime.GOOS != "windows" {
+		execCmd = "echo paragrav-ps-ok"
+	}
 	status, psRes := postGateway("exec", map[string]any{
-		"cmd":    "Write-Output 'paragrav-ps-ok'",
+		"cmd":    execCmd,
 		"source": "unit-test",
 	})
 	if status != http.StatusOK || psRes["ok"] != true || psRes["status"] != "SUCCESS" {
@@ -1370,11 +1390,12 @@ func TestLocalAIAutoStartCatalogFloorAndOverflowRetry(t *testing.T) {
 	}
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", srv.Port())
+	ccBase := base + "/cloudcode/" + byok.DeriveCloudCodePathToken(srv.GatewayToken())
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// 1. /cloudcode/v1internal:fetchAvailableModels advertises floored maxTokens=131072 (> 40000)
+	// 1. /cloudcode/k.../v1internal:fetchAvailableModels advertises floored maxTokens=131072 (> 40000)
 	//    while preserving real maxTokens=16384 in stored byok-config.json.
-	catReq, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
+	catReq, _ := http.NewRequest(http.MethodPost, ccBase+"/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
 	catReq.Header.Set("Content-Type", "application/json")
 	catResp, err := client.Do(catReq)
 	if err != nil {
@@ -1405,9 +1426,9 @@ func TestLocalAIAutoStartCatalogFloorAndOverflowRetry(t *testing.T) {
 		t.Fatalf("expected real configured context 16384 preserved on disk, got specs=%+v", cfgSpecs)
 	}
 
-	// 2. /cloudcode/v1internal:generateContent triggers EnsureRunning("qwen3-1.7b") on demand
+	// 2. /cloudcode/k.../v1internal:generateContent triggers EnsureRunning("qwen3-1.7b") on demand
 	ccBody := `{"model":"agy-byok::auto::qwen3-1.7b","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`
-	ccReq, _ := http.NewRequest(http.MethodPost, base+"/cloudcode/v1internal:generateContent", strings.NewReader(ccBody))
+	ccReq, _ := http.NewRequest(http.MethodPost, ccBase+"/v1internal:generateContent", strings.NewReader(ccBody))
 	ccReq.Header.Set("Content-Type", "application/json")
 	ccResp, err := client.Do(ccReq)
 	if err != nil {
@@ -1537,10 +1558,10 @@ func TestGatewayPanicRecoveryNilHybridGuardAndExecTimeout(t *testing.T) {
 		t.Fatalf("expected http.ErrAbortHandler to be re-panicked, got %v", rePanicked)
 	}
 
-	// 2. Nil hybridProxy on /cloudcode/* returns 503 JSON instead of panicking.
+	// 2. Nil hybridProxy on /cloudcode/* returns 503 JSON instead of panicking (when authenticated).
 	srv.hybridProxy = nil
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/cloudcode/v1internal:generateContent", strings.NewReader(`{}`))
+	req2 := httptest.NewRequest(http.MethodPost, "/cloudcode/"+byok.DeriveCloudCodePathToken(srv.GatewayToken())+"/v1internal:generateContent", strings.NewReader(`{}`))
 	srv.Handler().ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when hybridProxy is nil, got (%d): %s", rec2.Code, rec2.Body.String())

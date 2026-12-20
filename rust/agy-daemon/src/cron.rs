@@ -171,6 +171,21 @@ fn match_cron_field(val: i32, pattern: &str, min_val: i32) -> bool {
     false
 }
 
+fn match_cron_dow(wday: i32, pattern: &str) -> bool {
+    if match_cron_field(wday, pattern, 0) {
+        return true;
+    }
+    // Standard Vixie/POSIX cron allows 7 as an alias for Sunday (0).
+    wday == 0 && match_cron_field(7, pattern, 0)
+}
+
+pub fn local_minute_key(lt: LocalTime) -> i64 {
+    ((((lt.year as i64) * 100 + (lt.mon as i64)) * 100 + (lt.mday as i64)) * 100
+        + (lt.hour as i64))
+        * 100
+        + (lt.min as i64)
+}
+
 pub fn matches_cron(expr: &str, lt: LocalTime) -> bool {
     let Some(fields) = split_5_fields(expr) else {
         return false;
@@ -179,7 +194,7 @@ pub fn matches_cron(expr: &str, lt: LocalTime) -> bool {
         && match_cron_field(lt.hour, fields[1], 0)
         && match_cron_field(lt.mday, fields[2], 1)
         && match_cron_field(lt.mon, fields[3], 1)
-        && match_cron_field(lt.wday, fields[4], 0)
+        && match_cron_dow(lt.wday, fields[4])
 }
 
 fn field_has_any_match(pattern: &str, min_val: i32, max_val: i32) -> bool {
@@ -197,7 +212,7 @@ pub fn next_match_unix_secs(expr: &str, after_unix_secs: i64) -> Option<i64> {
         || !field_has_any_match(fields[1], 0, 23)
         || !field_has_any_match(fields[2], 1, 31)
         || !field_has_any_match(fields[3], 1, 12)
-        || !field_has_any_match(fields[4], 0, 6)
+        || !(0..=6).any(|v| match_cron_dow(v, fields[4]))
     {
         return None;
     }
@@ -216,7 +231,7 @@ pub fn next_match_unix_secs(expr: &str, after_unix_secs: i64) -> Option<i64> {
         let lt = local_now(t);
         if !match_cron_field(lt.mon, fields[3], 1)
             || !match_cron_field(lt.mday, fields[2], 1)
-            || !match_cron_field(lt.wday, fields[4], 0)
+            || !match_cron_dow(lt.wday, fields[4])
         {
             // Advance safely toward the next day without skipping 00:xx on DST spring-forward.
             if lt.hour < 22 {

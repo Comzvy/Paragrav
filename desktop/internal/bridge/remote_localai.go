@@ -105,9 +105,11 @@ type RemoteLocalAIResponse struct {
 type RemoteLocalAIBridge struct {
 	opts RemoteLocalAIOptions
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	wg         sync.WaitGroup
 
 	cmdMu     sync.Mutex
 	seenSet   map[string]struct{}
@@ -127,11 +129,14 @@ func NewRemoteLocalAIBridge(opts RemoteLocalAIOptions) *RemoteLocalAIBridge {
 	if strings.TrimSpace(opts.DesktopVersion) == "" {
 		opts.DesktopVersion = config.AppVersionName
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &RemoteLocalAIBridge{
-		opts:     opts,
-		stopCh:   make(chan struct{}),
-		seenSet:  make(map[string]struct{}, maxRemoteReqIDRing),
-		seenRing: make([]string, 0, maxRemoteReqIDRing),
+		opts:       opts,
+		stopCh:     make(chan struct{}),
+		stopCtx:    stopCtx,
+		stopCancel: stopCancel,
+		seenSet:    make(map[string]struct{}, maxRemoteReqIDRing),
+		seenRing:   make([]string, 0, maxRemoteReqIDRing),
 	}
 }
 
@@ -174,6 +179,9 @@ func (b *RemoteLocalAIBridge) Stop() {
 		return
 	}
 	b.stopOnce.Do(func() {
+		if b.stopCancel != nil {
+			b.stopCancel()
+		}
 		close(b.stopCh)
 	})
 	b.wg.Wait()
@@ -187,7 +195,7 @@ func (b *RemoteLocalAIBridge) watchCommandsLoop() {
 		case <-b.stopCh:
 			return
 		case <-ticker.C:
-			b.PollCommandOnce(context.Background())
+			b.PollCommandOnce(b.stopCtx)
 		}
 	}
 }
@@ -203,11 +211,11 @@ func (b *RemoteLocalAIBridge) watchEventsLoop(evCh <-chan contracts.BridgeEvent)
 			}
 			switch ev.Callback {
 			case CallbackAmbientThemeChanged, CallbackAiProfileSwitched:
-				_ = b.PublishState(context.Background())
+				_ = b.PublishState(b.stopCtx)
 			case CallbackLocalLlmEvent:
 				kind := extractLocalEventKind(ev)
 				if isHighFreqLocalEvent(kind) {
-					b.publishStateThrottled(context.Background())
+					b.publishStateThrottled(b.stopCtx)
 				} else {
 					if isByokAffectingLocalEvent(kind) && b.opts.Dispatcher != nil {
 						b.opts.Dispatcher.SyncExternalBYOKChange()

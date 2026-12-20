@@ -90,32 +90,40 @@ func CheckBundledCertExpiry(certPath string, now time.Time) (daysLeft int, warn 
 // CheckNoHasSelectors verifies hand-written web CSS/patch styles contain zero `:has(` selectors.
 func CheckNoHasSelectors(projectRoot string) ([]string, error) {
 	var violations []string
-	checkFile := func(p string) {
+	checkFile := func(p string) error {
 		raw, err := os.ReadFile(p)
 		if err != nil {
-			return
+			return err
 		}
 		if cssHasSelectorRe.Match(raw) {
 			rel, _ := filepath.Rel(projectRoot, p)
 			violations = append(violations, filepath.ToSlash(rel))
 		}
+		return nil
 	}
 
 	jetbox := filepath.Join(projectRoot, "web", "jetbox.css")
 	if _, err := os.Stat(jetbox); err == nil {
-		checkFile(jetbox)
+		if rerr := checkFile(jetbox); rerr != nil {
+			return violations, rerr
+		}
 	}
 	webSrc := filepath.Join(projectRoot, "web", "src")
 	if info, err := os.Stat(webSrc); err == nil && info.IsDir() {
-		_ = filepath.WalkDir(webSrc, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+		if werr := filepath.WalkDir(webSrc, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
 				return nil
 			}
 			if strings.HasSuffix(p, ".css") || filepath.Base(p) == "styles.js" {
-				checkFile(p)
+				return checkFile(p)
 			}
 			return nil
-		})
+		}); werr != nil {
+			return violations, werr
+		}
 	}
 	return violations, nil
 }
@@ -418,8 +426,10 @@ func RunSuite(opts Options, stdout, stderr io.Writer) Summary {
 
 	// Gate 5: Web JS syntax + zero :has() CSS guardrail
 	if shouldRun("web") {
-		violations, _ := CheckNoHasSelectors(root)
-		if len(violations) > 0 {
+		violations, cssErr := CheckNoHasSelectors(root)
+		if cssErr != nil {
+			record("web-css-no-has", "FAIL", "error scanning CSS: "+cssErr.Error())
+		} else if len(violations) > 0 {
 			record("web-css-no-has", "FAIL", "forbidden :has() selector in: "+strings.Join(violations, ", "))
 		} else {
 			record("web-css-no-has", "PASS", "zero :has() selectors in hand-written CSS")

@@ -152,9 +152,25 @@ func (p *Paths) EnsureDirs() error {
 	if p == nil {
 		return fmt.Errorf("paths is nil")
 	}
+	// Create root + owner-only secret directories FIRST so children inherit restricted ACLs.
+	for _, rootDir := range []string{p.DataDir, p.HomeDir} {
+		if err := os.MkdirAll(rootDir, 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", rootDir, err)
+		}
+	}
+	secretDirs := []string{
+		p.GeminiDir,
+		p.ConfigDir,
+		p.LogsDir,
+		p.WebView2UserDataDir,
+	}
+	for _, d := range secretDirs {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("mkdir %s: %w", d, err)
+		}
+		_ = byok.EnforceWindowsUserOnlyACL(d, true)
+	}
 	normalDirs := []string{
-		p.DataDir,
-		p.HomeDir,
 		p.AppDataDir,
 		filepath.Join(p.AppDataDir, "scratch"),
 		p.GeminiConfigDir,
@@ -163,7 +179,6 @@ func (p *Paths) EnsureDirs() error {
 		p.PluginsDir,
 		p.CoreDir,
 		p.ModelsDir,
-		p.WebView2UserDataDir,
 		p.TmpDir,
 		p.WorkspaceDir,
 	}
@@ -171,17 +186,6 @@ func (p *Paths) EnsureDirs() error {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", d, err)
 		}
-	}
-	secretDirs := []string{
-		p.GeminiDir,
-		p.ConfigDir,
-		p.LogsDir,
-	}
-	for _, d := range secretDirs {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return fmt.Errorf("mkdir %s: %w", d, err)
-		}
-		byok.EnforceWindowsUserOnlyACL(d, true)
 	}
 	return nil
 }

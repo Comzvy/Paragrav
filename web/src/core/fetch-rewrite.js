@@ -161,8 +161,19 @@ function installFetchRewrite() {
                 method: reqMethod,
                 headers: reqHeaders,
                 body: bodyData,
-                credentials: sameOriginTarget ? 'same-origin' : 'omit'
+                credentials: (init && init.credentials !== undefined)
+                  ? init.credentials
+                  : (sameOriginTarget ? 'same-origin' : 'omit')
               };
+              var passthroughKeys = ['mode', 'cache', 'redirect', 'referrer', 'referrerPolicy', 'keepalive'];
+              for (var pk = 0; pk < passthroughKeys.length; pk++) {
+                var key = passthroughKeys[pk];
+                if (init && Object.prototype.hasOwnProperty.call(init, key)) {
+                  nextOpts[key] = init[key];
+                } else if (resource[key] !== undefined) {
+                  nextOpts[key] = resource[key];
+                }
+              }
               if (reqSignal) {
                 nextOpts.signal = reqSignal;
               }

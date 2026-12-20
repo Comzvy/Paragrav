@@ -27,6 +27,7 @@ type OpenURLWatcher struct {
 	lastDispatchedURL  string
 	lastDispatchedTime time.Time
 	dedupeWindow       time.Duration
+	recentDispatches   []time.Time
 }
 
 // NewOpenURLWatcher creates a watcher invoking openFn whenever an external URL
@@ -56,9 +57,10 @@ func (w *OpenURLWatcher) HandleLine(line string) string {
 	if w == nil || line == "" {
 		return ""
 	}
+	trimmedLine := strings.TrimLeft(line, " \t")
 	for _, prefix := range openURLPrefixes {
-		if idx := strings.Index(line, prefix); idx >= 0 {
-			candidate := strings.TrimSpace(line[idx+len(prefix):])
+		if strings.HasPrefix(trimmedLine, prefix) {
+			candidate := strings.TrimSpace(trimmedLine[len(prefix):])
 			// Strip trailing punctuation/quotes if wrapped in a log line.
 			candidate = strings.TrimRight(candidate, `"'`)
 			if space := strings.IndexAny(candidate, " \t\r\n"); space >= 0 {
@@ -72,12 +74,13 @@ func (w *OpenURLWatcher) HandleLine(line string) string {
 	}
 
 	if strings.Contains(line, "accounts.google.com") ||
+		strings.Contains(line, "antigravity.google") ||
 		(strings.Contains(line, "/auth/callback") && strings.Contains(line, "http")) {
 		for _, candidate := range openURLPattern.FindAllString(line, -1) {
 			if isInternalGoogleEndpoint(candidate) {
 				continue
 			}
-			if IsGoogleOAuthURL(candidate) || strings.Contains(candidate, "/auth/callback") {
+			if isAllowedAutoDetectedAuthURL(candidate) {
 				if dispatched, ok := w.dispatchIfValid(candidate); ok {
 					return dispatched
 				}
@@ -87,9 +90,35 @@ func (w *OpenURLWatcher) HandleLine(line string) string {
 	return ""
 }
 
+func isAllowedAutoDetectedAuthURL(rawURL string) bool {
+	if IsGoogleOAuthURL(rawURL) {
+		return true
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	return (host == "127.0.0.1" || host == "localhost" || host == "::1") &&
+		strings.Contains(parsed.Path, "/auth/callback")
+}
+
 func (w *OpenURLWatcher) dispatchIfValid(rawURL string) (string, bool) {
 	u := strings.TrimSpace(rawURL)
-	if u == "" || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
+	if u == "" || len(u) > 4096 {
+		return "", false
+	}
+	for _, r := range u {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return "", false
 	}
 	if isInternalGoogleEndpoint(u) {
@@ -110,6 +139,19 @@ func (w *OpenURLWatcher) dispatchIfValid(rawURL string) (string, bool) {
 		w.mu.Unlock()
 		return "", false
 	}
+	cutoff := now.Add(-10 * time.Second)
+	kept := w.recentDispatches[:0]
+	for _, ts := range w.recentDispatches {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 3 {
+		w.recentDispatches = kept
+		w.mu.Unlock()
+		return "", false
+	}
+	w.recentDispatches = append(kept, now)
 	w.lastDispatchedURL = u
 	w.lastDispatchedTime = now
 	fn := w.openFn

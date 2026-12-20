@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"paragrav-desktop/internal/contracts"
 )
@@ -66,6 +67,7 @@ var validCallbackNameRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]{0,127}$`)
 type EventHub struct {
 	mu          sync.RWMutex
 	nextID      uint64
+	eventSeq    atomic.Uint64
 	subscribers map[uint64]chan contracts.BridgeEvent
 	scriptSink  func(js string)
 }
@@ -124,6 +126,9 @@ func (h *EventHub) Publish(ev contracts.BridgeEvent) {
 	if h == nil || strings.TrimSpace(ev.Callback) == "" {
 		return
 	}
+	if ev.EventID == 0 {
+		ev.EventID = h.eventSeq.Add(1)
+	}
 
 	h.mu.RLock()
 	sink := h.scriptSink
@@ -174,9 +179,21 @@ func FormatCallbackJS(ev contracts.BridgeEvent) (string, error) {
 		}
 		encodedArgs = append(encodedArgs, EscapeJSONForEvalJS(string(b)))
 	}
-	return fmt.Sprintf(
+	directCall := fmt.Sprintf(
 		"window.%s && typeof window.%s === 'function' && window.%s(%s);",
 		cb, cb, cb, strings.Join(encodedArgs, ", "),
+	)
+	if ev.EventID == 0 {
+		return directCall, nil
+	}
+	evPayload, err := json.Marshal(ev)
+	if err != nil {
+		return directCall, nil
+	}
+	return fmt.Sprintf(
+		"(window.__agDesktopBridge && typeof window.__agDesktopBridge.dispatchEvent === 'function' ? window.__agDesktopBridge.dispatchEvent(%s) : (%s));",
+		EscapeJSONForEvalJS(string(evPayload)),
+		strings.TrimSuffix(directCall, ";"),
 	), nil
 }
 

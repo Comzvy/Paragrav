@@ -8,6 +8,8 @@
     <img src="https://img.shields.io/badge/Core-v2.42.0%20%7C%20Local%20AI%20%2B%20BYOK-38BDF8?style=flat-square" alt="Core v2.42.0 Local AI + BYOK" />
     <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.paragrav%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FComzvy%2FParagrav%22%2C%22author%22%3A%22Comzvy%22%2C%22name%22%3A%22Paragrav%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Eparagrav-v.*-arm64%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Ultra-lightweight%20AI%20workbench%20for%20Android%20ARM64%20-%20auto-updates%20from%20official%20Paragrav%20GitHub%20Releases.%5C%22%7D%22%7D"><img src="https://img.shields.io/badge/Obtainium-Auto--Update-6438B5?style=flat-square" alt="Get it on Obtainium" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-F59E0B?style=flat-square" alt="Apache-2.0 License" /></a>
+    <a href="https://ko-fi.com/comzvy"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&amp;logo=ko-fi&amp;logoColor=white" alt="Support on Ko-fi" /></a>
+    <a href="https://paypal.me/IyanDwiArya"><img src="https://img.shields.io/badge/PayPal-Donate-00457C?style=flat-square&amp;logo=paypal&amp;logoColor=white" alt="Donate via PayPal" /></a>
   </p>
   <p>
     <a href="#platforms">Platforms</a> ·
@@ -16,6 +18,7 @@
     <a href="#ui-ux--themes">UI &amp; Themes</a> ·
     <a href="#local-ports--security">Ports &amp; Security</a> ·
     <a href="#build--test">Build &amp; Test</a> ·
+    <a href="#support">Support</a> ·
     <a href="docs/usage.md">Usage Guide</a> ·
     <a href="docs/ARCHITECTURE.md">Architecture</a> ·
     <a href=".github/SECURITY.md">Security</a> ·
@@ -103,6 +106,13 @@ gradle :app:testStandardDebugUnitTest
 (cd go && go run ./cmd/agy-build apk --gradle)
 (cd go && go run ./cmd/agy-build apk --dev --gradle)
 ```
+
+## Support
+
+Paragrav is free and open-source. If it helps your workflow, you can support ongoing development via:
+
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Paragrav-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/comzvy)
+[![Donate via PayPal](https://img.shields.io/badge/PayPal-Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/IyanDwiArya)
 
 ## Documentation & License
 

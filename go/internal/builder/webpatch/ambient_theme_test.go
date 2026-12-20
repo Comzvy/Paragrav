@@ -2501,6 +2501,7 @@ function pageHtml(mode) {
 
     // Verify AI-working-gated Ambient Breathing computed styles in real Chromium (Night + Light + paused + reduced-motion):
     const breatheCheck = await evalJs('(() => {' +
+      'document.documentElement.classList.remove("agy-swipe-active", "agy-drawer-dragging", "agy-sheet-dragging");' +
       'const bgCs = () => getComputedStyle(document.getElementById("agy-ambient-glass-bg"), "::before");' +
       'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", breathe: true });' +
       'const idleDark = { anim: bgCs().animationName, wc: bgCs().willChange, tr: bgCs().transitionProperty };' +

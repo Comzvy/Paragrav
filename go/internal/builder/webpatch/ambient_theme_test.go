@@ -16,6 +16,7 @@ func TestPatchAmbientGlassThemeSnippetAndIdempotent(t *testing.T) {
 		"function n0c(){if(true){document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&(Q_c(),\nl0c())}}",
 		`var m=(0,H.useCallback)(W=>{W!==g&&d(W)},[d,g]);`,
 		`Q=new U({cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5,screenReaderMode:Lo});`,
+		`return H.createElement("div",{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),z&&H.createElement("div",null));`,
 		"function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}};",
 		"function wSd(a,b){a.current.contentWindow?.postMessage({type:\"theme-change\",payload:{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")}",
 	}, "\n")
@@ -383,6 +384,7 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"terminal-tab-surface",
 		".agy-term-host",
 		".xterm-viewport",
+		`[data-testid="terminal-active"].agy-term-host > div.pointer-events-none.absolute.inset-0`,
 		".agy-term-toolbar:not(.collapsed)",
 		".agy-term-key",
 		// Issue 3: Conversation, Code, Diffs, Tool Calls, PDF, Media Zoom
@@ -3112,5 +3114,102 @@ function buildPageHtml(view, themeMode) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Live Chromium Android topbar & Settings drawer smoothness audit failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestTerminalActiveSpinnerGatedWhenOpened(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Verify terminal_mobile/styles.js carries the zero-:has() defense-in-depth fallback.
+	termStylesRaw, err := os.ReadFile(filepath.Join(repoRoot, "web", "src", "patches", "terminal_mobile", "styles.js"))
+	if err != nil {
+		t.Fatalf("read terminal_mobile/styles.js: %v", err)
+	}
+	termStyles := string(termStylesRaw)
+	wantRule := `[data-testid="terminal-active"].agy-term-host > div.pointer-events-none.absolute.inset-0`
+	if !strings.Contains(termStyles, wantRule) {
+		t.Fatalf("terminal_mobile/styles.js missing spinner fallback selector %q", wantRule)
+	}
+	if strings.Contains(termStyles, ":has(") {
+		t.Fatalf("terminal_mobile/styles.js must not use :has() selectors")
+	}
+
+	// 2. Patch real web/main.js and verify the patched `$se` render tree in Node.
+	mainJS := filepath.Join(repoRoot, "web", "main.js")
+	raw, err := os.ReadFile(mainJS)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainJS, err)
+	}
+	patched, mod := PatchAmbientGlassTheme(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	if !mod {
+		t.Fatalf("PatchAmbientGlassTheme did not modify real web/main.js")
+	}
+	if failed := VerifyAmbientGlassTheme(patched); len(failed) != 0 {
+		t.Fatalf("VerifyAmbientGlassTheme failed: %v", failed)
+	}
+
+	anchor := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},`
+	idx := strings.Index(patched, anchor)
+	if idx == -1 {
+		t.Fatalf("patched terminal-active anchor not found in patched web/main.js")
+	}
+	endAnchor := `H.createElement("div",{className:"w-full h-full relative",ref:t}),`
+	endRel := strings.Index(patched[idx:], endAnchor)
+	if endRel == -1 {
+		t.Fatalf("terminal container div not found after terminal-active anchor")
+	}
+	// Extract the exact createElement argument list for the first two children.
+	argsExpr := patched[idx : idx+endRel+len(endAnchor)-1]
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node not found: %v", err)
+	}
+
+	script := `
+const assert = require('assert');
+const nE = function Spinner(props) { return props; };
+const H = {
+  createElement(type, props, ...children) {
+    return { type, props, children };
+  }
+};
+function renderTerminalActive(E, y) {
+  const c = () => {};
+  const N = () => {};
+  const t = { current: null };
+  return H.createElement("div", ` + argsExpr + `);
+}
+
+// 1. Before xterm loads (E=false, y=null): spinner renders at child slot 0, container at slot 1.
+const loadingTree = renderTerminalActive(false, null);
+assert.strictEqual(loadingTree.props['data-testid'], 'terminal-active');
+assert.strictEqual(loadingTree.children.length, 2);
+assert.ok(loadingTree.children[0] && loadingTree.children[0].children[0].type === nE, 'spinner renders while xterm is loading');
+assert.strictEqual(loadingTree.children[0].children[0].props.size, 40);
+assert.ok(loadingTree.children[1] && loadingTree.children[1].props.ref, 'terminal container ref stays at child slot 1');
+
+// 2. Xterm instantiated but not yet opened (E=false, y={}): spinner still renders briefly.
+const openingTree = renderTerminalActive(false, { open() {} });
+assert.ok(openingTree.children[0] && openingTree.children[0].children[0].type === nE, 'spinner renders until y.open() completes');
+
+// 3. Xterm disposed / null even if E=true (E=true, y=null): spinner stays safe.
+const reinitTree = renderTerminalActive(true, null);
+assert.ok(reinitTree.children[0] && reinitTree.children[0].children[0].type === nE, 'spinner renders if xterm is null');
+
+// 4. Xterm opened and active (E=true, y={}): spinner is UNMOUNTED (false at slot 0),
+//    while <div ref={t}> remains stably at child slot 1 without remounting.
+const activeTree = renderTerminalActive(true, { open() {} });
+assert.strictEqual(activeTree.children.length, 2, 'positional child slots stay stable so <div ref={t}> never remounts');
+assert.strictEqual(activeTree.children[0], false, 'spinner is unmounted once xterm opens');
+assert.ok(activeTree.children[1] && activeTree.children[1].props.ref, 'terminal container stays mounted at slot 1');
+`
+	cmd := exec.Command(nodeBin, "-e", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Node terminal-active spinner gate check failed: %v\n%s", err, string(out))
 	}
 }

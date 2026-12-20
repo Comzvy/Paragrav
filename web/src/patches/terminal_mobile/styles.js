@@ -16,6 +16,10 @@ function ensureTerminalMobileStyles() {
     '  padding: 0 !important;',
     '  overflow: hidden !important;',
     '}',
+    /* Defense-in-depth: hide upstream unconditional terminal loading spinner once xterm mounts */
+    '[data-testid="terminal-active"].agy-term-host > div.pointer-events-none.absolute.inset-0 {',
+    '  display: none !important;',
+    '}',
     /* Keep containerEl (FitAddon parentElement) padding at 0 so getComputedStyle width/height match inner canvas */
     '.agy-term-viewport-wrap {',
     '  flex: 1 1 0% !important;',

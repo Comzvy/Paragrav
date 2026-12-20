@@ -35,6 +35,15 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	xtermOptsTarget := `cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
 	xtermOptsRepl := `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
 
+	// Upstream `$se` renders `<nE size={40} />` unconditionally behind `<div ref={t}>`,
+	// relying on xterm's opaque background to occlude it. With `allowTransparency:!0`
+	// and Ambient Glass's transparent xterm viewport (`#04071200` / `#F6F8FC00`), that
+	// hidden spinner bleeds through and spins indefinitely over the active terminal
+	// (and wastes 60fps CSS animations in opaque themes too). Gate it on `!(E&&y)` so
+	// React unmounts the spinner as soon as `y.open(S)` completes (`F(!0)`).
+	termSpinnerTarget := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
+	termSpinnerRepl := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
+
 	wKcTarget := "function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
 	wKcRepl := "function wKc(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
 
@@ -47,16 +56,18 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 		!strings.Contains(content, n0cTarget) ||
 		!strings.Contains(content, k6eTarget) ||
 		!strings.Contains(content, xtermOptsTarget) ||
+		!strings.Contains(content, termSpinnerTarget) ||
 		!strings.Contains(content, wKcTarget) ||
 		!strings.Contains(content, wSdTarget) {
 		fmt.Fprintf(os.Stderr,
-			"[web-patch] WARNING: Ambient Glass theme patterns did not match (I_c=%v, e3=%v, UHd=%v, n0c=%v, k6e=%v, xterm=%v, wKc=%v, wSd=%v)\n",
+			"[web-patch] WARNING: Ambient Glass theme patterns did not match (I_c=%v, e3=%v, UHd=%v, n0c=%v, k6e=%v, xterm=%v, termSpinner=%v, wKc=%v, wSd=%v)\n",
 			strings.Contains(content, icTarget),
 			strings.Contains(content, e3Target),
 			strings.Contains(content, uhdTarget),
 			strings.Contains(content, n0cTarget),
 			strings.Contains(content, k6eTarget),
 			strings.Contains(content, xtermOptsTarget),
+			strings.Contains(content, termSpinnerTarget),
 			strings.Contains(content, wKcTarget),
 			strings.Contains(content, wSdTarget),
 		)
@@ -69,6 +80,7 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	content = strings.Replace(content, n0cTarget, n0cRepl, 1)
 	content = strings.Replace(content, k6eTarget, k6eRepl, 1)
 	content = strings.Replace(content, xtermOptsTarget, xtermOptsRepl, 1)
+	content = strings.Replace(content, termSpinnerTarget, termSpinnerRepl, 1)
 	content = strings.Replace(content, wKcTarget, wKcRepl, 1)
 	content = strings.Replace(content, wSdTarget, wSdRepl, 1)
 
@@ -90,6 +102,7 @@ func VerifyAmbientGlassTheme(content string) []string {
 		{"ambient_glass:n0c_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||"",Q_?.customSeeds)`)},
 		{"ambient_glass:k6e_mode_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)`)},
 		{"ambient_glass:xterm_transparency", strings.Contains(content, `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13`)},
+		{"ambient_glass:xterm_spinner_gate", strings.Contains(content, `!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40}))`)},
 		{"ambient_glass:xterm_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getTerminalTheme?.()`)},
 		{"ambient_glass:sidecar_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getSidecarThemePayload?.(`)},
 	}

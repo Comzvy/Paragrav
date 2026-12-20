@@ -40,7 +40,7 @@ object ForegroundNotification {
      * `NOTIFICATION_MAX_AGE_AT_POST` (14 days) and silently drops stale `when` notifications
      * before enqueue (`Ignored enqueue for old <when> notification` / `numTooOld++`), removing
      * the notification from both the status bar and shade. Keeping the default current timestamp
-     * with `setShowWhen(false)` matches Antigravity (`com.agy`) and keeps the status bar icon
+     * with `setShowWhen(false)` keeps the status bar icon
      * visible while hiding the timestamp text.
      */
     internal const val LOW_RANK_SORT_KEY = "zzzz_core_status"
@@ -121,8 +121,8 @@ object ForegroundNotification {
     /**
      * Resolves the notification priority for [build] and pure-JVM regression tests.
      *
-     * Always returns [Notification.PRIORITY_DEFAULT] (`0`) across all API levels (matching
-     * Antigravity's `pri=0`) so neither pre-O SystemUI nor OEM/listener implementations ever
+     * Always returns [Notification.PRIORITY_DEFAULT] (`0`) across all API levels so neither
+     * pre-O SystemUI nor OEM/listener implementations ever
      * treat the foreground service notification as ambient or suppress its status bar icon
      * (as [Notification.PRIORITY_MIN] `-2` can). On API 26+, [CHANNEL_IMPORTANCE]
      * ([NotificationManager.IMPORTANCE_DEFAULT]) governs status bar visibility and `setPriority`
@@ -237,12 +237,12 @@ object ForegroundNotification {
     private fun resolveSmallIcon(service: Service): Int {
         var icon = cachedSmallIcon
         if (icon != 0) return icon
-        // Resolve monochrome Paragrav status bar VectorDrawable (ic_stat_antigravity ID kept
-        // for resource compatibility) via getIdentifier so both release (com.paragrav) and dev
-        // (com.paragrav.dev) builds as well as pure-JVM unit tests (compiled without R.java) work cleanly.
+        // Resolve monochrome Paragrav status bar VectorDrawable via getIdentifier so both
+        // release (com.paragrav) and dev (com.paragrav.dev) builds as well as pure-JVM unit
+        // tests (compiled without R.java) work cleanly.
         val res = service.resources
         val pkg = service.packageName
-        icon = res.getIdentifier("ic_stat_antigravity", "drawable", pkg)
+        icon = res.getIdentifier("ic_stat_paragrav", "drawable", pkg)
         if (icon == 0) {
             icon = res.getIdentifier("ic_notification", "drawable", pkg)
         }

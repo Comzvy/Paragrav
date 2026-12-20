@@ -60,7 +60,7 @@ object CoreReadyProbe {
     /**
      * Verifies our exact `language_server` instance is accepting ConnectRPC requests on
      * `http://127.0.0.1:<port>`. When [csrfToken] is present, sends an authenticated
-     * `Heartbeat` RPC so a foreign process (even another Paragrav/Antigravity UID) cannot
+     * `Heartbeat` RPC so a foreign process (even another local UID) cannot
      * spoof readiness; falls back to `GET /healthz` when called without a token.
      */
     @JvmStatic

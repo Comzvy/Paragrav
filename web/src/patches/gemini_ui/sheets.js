@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/sheets.js - Gemini 2026 Floating Model Picker Popover,
+ * patches/gemini_ui/sheets.js - Paragrav Floating Model Picker Popover,
  * Bottom Sheet & Modal Transitions, Settings Fade-Through, New-Chat Halftone
  * Aura Wave, Active Thinking Shimmer/Sparkle, and Reduced-Motion Fallbacks.
  */

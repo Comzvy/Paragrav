@@ -76,7 +76,7 @@ Paragrav Remote Control works in **both** **BYOK-Only / Without Account** mode a
   2. **Android (Remote Client):** Open **Settings ➔ Remote** (under **System**, opening natively inline), tap **Scan QR**, pick a **QR Image**, or paste the Direct Pairing Link directly. Android probes `/__paragrav_remote_info` without requiring Google sign-in, stores the pairing token privately, and opens Desktop's full live workbench (including Desktop BYOK keys and CUDA/GGUF Local AI) inside Android's isolated Dual-WebView (`http://127.0.0.1:45262`).
   3. **Switching Workspaces:** Tap the top-bar Desktop workspace pill or open **Settings ➔ Remote** to switch **Android ⇄ Desktop** instantly or **Disconnect**. Saved Direct Desktops show live online/offline status on Refresh even without a Google account.
 - **Google Cloud Relay Mode (Optional — Signed-in Google Account):**
-  - When signed into the same Google account on both Android and Windows Desktop, enable **Antigravity Remote Control (This PC)** in **Settings ➔ Remote** for automatic Cloud WebRTC discovery and remote access across networks.
+  - When signed into the same Google account on both Android and Windows Desktop, enable **Cloud WebRTC Remote Control (This PC)** in **Settings ➔ Remote** for automatic Cloud WebRTC discovery and remote access across networks.
 - **Desktop API Keys (BYOK) from Remote Workspace:** Open **Settings ➔ Remote** or the Model Picker inside the Remote Desktop workspace to view, configure, or test BYOK API keys and Local AI directly on Desktop.
 
 ## 6. Catalogue (Plugins, Skills & MCP Servers)

@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/dom-hooks.js - Zero-overhead Gemini 2026 DOM state
+ * patches/gemini_ui/dom-hooks.js - Zero-overhead Paragrav DOM state
  * decorator, Aura & Halftone Wave layer manager, and O(1) composer/drawer hooks.
  *
  * Subscribes exclusively to window.__agDomScheduler (never attaches a raw

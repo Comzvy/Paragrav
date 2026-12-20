@@ -1,10 +1,10 @@
 /**
  * patches/web_optimizations/touch-gestures.js - Flagship 1:1 finger-tracking
  * touch gesture engine for Paragrav on Android WebView:
- *   1. 1:1 left-edge swipe-to-open & direct drag-to-close for Antigravity's
+ *   1. 1:1 left-edge swipe-to-open & direct drag-to-close for the workbench
  *      mobile sidebar / drawer (plus settings drawer & right side-panel close).
  *   2. 1:1 vertical drag-to-dismiss with upward rubber-band damping and
- *      velocity-aware spring settle for upstream Antigravity sheets, modals,
+ *      velocity-aware spring settle for workbench sheets, modals,
  *      dialogs, and bottom popovers (complementing __agAttachSwipeDismiss).
  *   3. Smart gesture exclusion (horizontally scrollable regions, <pre>/<code>,
  *      .xterm, range inputs, active text selection, zoomed media_zoom views).
@@ -608,7 +608,7 @@ function installTouchGestures(global, doc) {
       }
     }
 
-    // 2. Primary Antigravity responsive sidebar drawer
+    // 2. Primary workbench responsive sidebar drawer
     var backdrop = null;
     try {
       backdrop = doc.querySelector('[data-testid="sidebar-popover-backdrop"]');
@@ -2137,7 +2137,7 @@ function installTouchGestures(global, doc) {
       }
     } catch (_) {}
 
-    // 3. Dispatch standard Escape keydown (handled cleanly by Radix / Base UI / Antigravity dialogs)
+    // 3. Dispatch standard Escape keydown (handled cleanly by Radix / Base UI / workbench dialogs)
     try {
       var esc = new KeyboardEvent('keydown', {
         key: 'Escape',

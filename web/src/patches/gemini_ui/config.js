@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/config.js - Shared Gemini 2026 visual design system
+ * patches/gemini_ui/config.js - Shared Paragrav visual design system
  * identifiers, attributes, decorator classes, and style injection helper.
  *
  * First fragment of patches/gemini_ui.js (concatenated into one IIFE with

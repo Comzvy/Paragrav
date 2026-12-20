@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/drawer.js - Gemini 2026 Unified Full-Width Push Navigation
+ * patches/gemini_ui/drawer.js - Paragrav Unified Full-Width Push Navigation
  * Drawers (Conversations Left Drawer, Settings Left Sidebar, Right Aux Sidebar)
  * and Floating Bottom Action FABs.
  *

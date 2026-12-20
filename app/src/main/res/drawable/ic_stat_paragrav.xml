@@ -3,7 +3,6 @@
   Monochrome alpha-mask notification status bar icon for Paragrav.
   Pure white (#FFFFFFFF) Paragrav wing emblem silhouette on transparent
   background (24dp x 24dp) so Android SystemUI tints it across API 24+.
-  Resource ID kept as ic_stat_antigravity for backward lookup compatibility.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"

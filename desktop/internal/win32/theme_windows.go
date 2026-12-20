@@ -103,7 +103,7 @@ func ApplyDWMWindowPolish(hwnd uintptr, dark bool, nativeTitlebar bool) {
 		unsafe.Sizeof(cornerPref),
 	)
 
-	// Subtle themed 1px border matching Paragrav Gemini 2026 Dark/Light palette.
+	// Subtle themed 1px border matching Paragrav Dark/Light palette.
 	borderColor := themeBorderColorRef(dark)
 	_, _, _ = procDwmSetWindowAttribute.Call(
 		hwnd,

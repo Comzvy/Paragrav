@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/surfaces.js - Gemini 2026 visual surfaces:
+ * patches/gemini_ui/surfaces.js - Paragrav visual surfaces:
  *   - Borderless top app bar & titlebar toolbar
  *   - Home empty state, staggered launch reveal, IME greeting fade, & dual-layer
  *     GPU-composited ambient bottom aura (Chat sky-blue / Task indigo-lavender)

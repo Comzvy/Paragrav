@@ -1,5 +1,5 @@
 /**
- * patches/gemini_ui/composer.js - Gemini 2026 Floating Pill Composer.
+ * patches/gemini_ui/composer.js - Paragrav Floating Pill Composer.
  *
  * Styles Paragrav's composer surfaces (.surface-composer, .surface-composer-card,
  * .agy-composer-footer, .agy-takeover-frame, .agy-takeover-card,

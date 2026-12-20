@@ -50,7 +50,7 @@ gh attestation verify paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav
 apksigner verify --verbose --print-certs paragrav-vX.Y.Z-arm64.apk
 ```
 
-Signer: `CN=Antigravity Android Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `BF:13:2F:22:4D:F8:4F:3A:F6:DA:BB:CA:E5:FF:A8:73:0E:AC:FE:55:37:95:4F:41:F6:FC:A1:41:13:7E:A0:04` — see [`.github/SECURITY.md`](.github/SECURITY.md#apk-signing--provenance).
+Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE` — see [`.github/SECURITY.md`](.github/SECURITY.md#apk-signing--provenance).
 
 </details>
 

@@ -1,11 +1,11 @@
 /**
- * patches/gemini_ui/tokens.js - Gemini 2026 Light & Dark theme custom
+ * patches/gemini_ui/tokens.js - Paragrav Light & Dark theme custom
  * properties, Tailwind v4 `--color-*` cascade re-bindings, custom theme
- * passthrough observer, Google Sans typography defaults, motion curves,
+ * passthrough observer, system-UI typography defaults, motion curves,
  * and clean scrollbars.
  *
  * When upstream `main.js` is on untouched factory Default Light or Default
- * Dark, Paragrav applies its refined Gemini palette on `body`
+ * Dark, Paragrav applies its refined default palette on `body`
  * (`data-agy-custom-theme="false"`). Whenever the user picks ANY non-default
  * Appearance preset (Solarized, Dracula, Nord, Catppuccin, Legacy, plugin
  * themes, etc.), High Contrast, or customizes Background / Foreground / Accent,
@@ -189,7 +189,7 @@ function installGeminiCustomThemeObserver(doc) {
 
 function getGeminiTokensCss() {
   return [
-    '/* === Gemini 2026 Document Canvas Fallbacks (Default Themes Only) === */',
+    '/* === Paragrav Document Canvas Fallbacks (Default Themes Only) === */',
     'html.light:not([data-agy-custom-theme="true"]) {',
     '  --bg-main: #FBF9F7;',
     '  --background: #FBF9F7;',
@@ -221,7 +221,7 @@ function getGeminiTokensCss() {
     '/* === Shared Typography, Radii & Motion Tokens === */',
     'body,',
     'body[data-agy-theme] {',
-    '  --font-sans: "Google Sans", "Google Sans Text", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Segoe UI", sans-serif;',
+    '  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Segoe UI", sans-serif;',
     '  --default-font-family: var(--font-sans);',
     '  --font-mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;',
     '  --default-mono-font-family: var(--font-mono);',
@@ -265,7 +265,7 @@ function getGeminiTokensCss() {
     '  --default-font-family: var(--font-sans);',
     '}',
     '',
-    '/* === Gemini 2026 Default Light Theme Palette (untouched Default Light only) === */',
+    '/* === Paragrav Default Light Theme Palette (untouched Default Light only) === */',
     'html.light:not([data-agy-custom-theme="true"]) body:not(.dark):not(.theme-dark):not([data-agy-custom-theme="true"]),',
     'html:not([data-agy-custom-theme="true"]) body.theme-light:not([data-agy-custom-theme="true"]),',
     'html:not([data-agy-custom-theme="true"]) body[data-agy-theme]:not(.dark):not(.theme-dark):not([data-agy-custom-theme="true"]) {',
@@ -377,7 +377,7 @@ function getGeminiTokensCss() {
     '  --gem-scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);',
     '}',
     '',
-    '/* === Gemini 2026 Default Dark Theme Palette (untouched Default Dark only) === */',
+    '/* === Paragrav Default Dark Theme Palette (untouched Default Dark only) === */',
     'html.dark:not([data-agy-custom-theme="true"]) body:not(.theme-light):not([data-agy-custom-theme="true"]),',
     'html:not([data-agy-custom-theme="true"]) body.theme-dark:not([data-agy-custom-theme="true"]),',
     'html:not([data-agy-custom-theme="true"]) body.dark:not([data-agy-custom-theme="true"]),',

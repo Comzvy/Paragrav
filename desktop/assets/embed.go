@@ -27,7 +27,7 @@ var ParagravICO []byte
 //go:embed desktop-bridge.js
 var DesktopBridgeJS []byte
 
-// DesktopErgonomicsCSS adapts Paragrav's Gemini 2026 UI for Windows desktop.
+// DesktopErgonomicsCSS adapts Paragrav's UI for Windows desktop.
 //
 //go:embed desktop-ergonomics.css
 var DesktopErgonomicsCSS []byte
@@ -37,7 +37,7 @@ var DesktopErgonomicsCSS []byte
 //go:embed desktop-ergonomics.js
 var DesktopErgonomicsJS []byte
 
-// StandaloneHTML is Paragrav Desktop's Gemini 2026 Standalone BYOK / Local AI UI.
+// StandaloneHTML is Paragrav Desktop's Standalone BYOK / Local AI UI.
 //
 //go:embed standalone.html
 var StandaloneHTML []byte

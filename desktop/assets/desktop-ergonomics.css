@@ -1,7 +1,7 @@
 /*
  * Paragrav Desktop (Windows 11) Ergonomics & Fluent Polish Stylesheet
  *
- * Preserves Paragrav's Gemini 2026 Light/Dark/System palette & 3D wing branding
+ * Preserves Paragrav's Light/Dark/System palette & 3D wing branding
  * (including user custom themes), while transforming the web workbench into a
  * true native Windows 11 desktop experience:
  *   - Unified 38px integrated Win11 titlebar (zero double top bar)
@@ -169,7 +169,7 @@ html[data-agy-desktop-platform="windows"] body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overscroll-behavior: none;
-  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Google Sans Text", system-ui, -apple-system, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-weight: 450;
   font-variation-settings: "wght" 450;
 }
@@ -558,7 +558,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .se
   max-width: calc(100% - 248px) !important;
 }
 
-/* Antigravity Desktop Settings left sidebar: subtle surface tint + continuous full-height 1px vertical divider */
+/* Paragrav Desktop Settings left sidebar: subtle surface tint + continuous full-height 1px vertical divider */
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [data-testid="settings-sidebar"] {
   display: flex !important;
   flex-direction: column !important;
@@ -741,7 +741,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .ag
   letter-spacing: -0.025em !important;
 }
 
-/* Balanced desktop composer width & crisp Gemini capsule frame.
+/* Balanced desktop composer width & crisp Paragrav capsule frame.
    CRITICAL (Item #5 Seasonal Touch): Keep overflow: visible on .surface-composer
    and transparent background on .surface-composer-card (exact parity with Android
    gemini_ui/composer.js) so the snowdrift & frost overlays render unclipped! */
@@ -1320,7 +1320,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .ag
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--border, rgba(0, 0, 0, 0.12)) !important;
 }
 
-/* Item #2 (#123): Remote Desktop modal hosts ONLY Antigravity Remote Control (This PC);
+/* Item #2 (#123): Remote Desktop modal hosts ONLY Cloud WebRTC Remote Control (This PC);
    completely hide the legacy Android client sections (.agy-remote-body) and size cleanly! */
 html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body .agy-remote-modal {
   position: relative !important;
@@ -2440,7 +2440,7 @@ html.dark .agy-cuda-status.err {
 }
 
 /* ============================================================================
- * 16. Antigravity-Style Top-Left Paragrav App Menu & Flyout Submenus (Item #10)
+ * 16. Top-Left Paragrav App Menu & Flyout Submenus (Item #10)
  * ============================================================================ */
 .agy-app-menu-trigger {
   display: inline-flex !important;
@@ -2618,7 +2618,7 @@ html[data-agy-desktop-platform="windows"][data-agy-desktop-mode="true"] body [da
 }
 
 /* ============================================================================
- * 18. Gemini 2026 In-App Agent Finished Toast Stack (#139)
+ * 18. Paragrav In-App Agent Finished Toast Stack (#139)
  * ============================================================================ */
 #agy-agent-toast-stack {
   position: fixed;

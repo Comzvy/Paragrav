@@ -73,7 +73,7 @@ class NativeSplashDotsView @JvmOverloads constructor(
     }
 
     private fun updateTint() {
-        // Gemini 2026 muted ink: #9AA0A6 on #131314 dark canvas, #706E6C on #FBF9F7 warm paper
+        // Paragrav muted ink: #9AA0A6 on #131314 dark canvas, #706E6C on #FBF9F7 warm paper
         val gray = if (isDark) 0xFF9AA0A6.toInt() else 0xFF706E6C.toInt()
         logoPaint.colorFilter = PorterDuffColorFilter(gray, PorterDuff.Mode.SRC_IN)
         fallbackDotPaint.color = gray

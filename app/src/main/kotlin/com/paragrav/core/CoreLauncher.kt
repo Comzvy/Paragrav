@@ -118,8 +118,8 @@ object CoreLauncher {
     }
 
     /**
-     * Returns `true` if `port` falls inside Paragrav's (`45257..45272`) or legacy
-     * Antigravity's (`45157..45172`) reserved loopback service port blocks.
+     * Returns `true` if `port` falls inside Paragrav's (`45257..45272`) or the legacy
+     * (`45157..45172`) reserved loopback service port blocks.
      */
     @JvmStatic
     fun isReservedLoopbackPort(port: Int): Boolean =

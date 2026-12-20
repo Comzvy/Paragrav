@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Gemini 2026 warm-paper light canvas for day; night override (#131314) in values-night. -->
+    <!-- Paragrav warm-paper light canvas for day; night override (#131314) in values-night. -->
     <color name="window_background">#FBF9F7</color>
     <!-- Adaptive launcher icon background for light/day; night override in values-night. -->
     <color name="ic_launcher_background">#FBF9F7</color>

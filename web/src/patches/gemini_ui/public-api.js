@@ -1,6 +1,6 @@
 /**
  * patches/gemini_ui/public-api.js - Entrypoint and public API for the
- * Gemini 2026 UI & Motion patch bundle (`patches/gemini_ui.js`).
+ * Paragrav UI & Motion patch bundle (`patches/gemini_ui.js`).
  */
 
 function installAllGeminiStyles() {

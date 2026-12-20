@@ -77,7 +77,7 @@ class NotificationHandler(context: Context) {
             var icon = cachedSmallIcon
             if (icon == 0) {
                 icon = context.resources.getIdentifier(
-                    "ic_stat_antigravity",
+                    "ic_stat_paragrav",
                     "drawable",
                     context.packageName,
                 )

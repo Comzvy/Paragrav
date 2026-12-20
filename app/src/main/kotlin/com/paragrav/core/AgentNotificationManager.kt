@@ -533,8 +533,8 @@ object AgentNotificationManager {
         if (icon != 0) return icon
         val res = appCtx.resources
         val pkg = appCtx.packageName
-        // Keep ic_stat_antigravity drawable ID (contains the Paragrav monochrome glyph)
-        icon = res.getIdentifier("ic_stat_antigravity", "drawable", pkg)
+        // Resolve monochrome Paragrav status bar VectorDrawable
+        icon = res.getIdentifier("ic_stat_paragrav", "drawable", pkg)
         if (icon == 0) {
             icon = res.getIdentifier("ic_notification", "drawable", pkg)
         }

@@ -293,7 +293,7 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		"agy-desktop-remote-host-panel",
 		"buildNativeRemotePairingUrl",
 		"refreshNativeRemoteInfo",
-		"Antigravity Remote Control (This PC)",
+		"Cloud WebRTC Remote Control (This PC)",
 		"desktop-remote-lan-panel",
 		"agy-rh-instance-id",
 		"__agNativeRemotePrefs",

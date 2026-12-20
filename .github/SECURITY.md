@@ -27,10 +27,10 @@ See [README](../README.md#local-ports--security) and [`docs/ARCHITECTURE.md`](..
 <a id="apk-signing--provenance-v2383"></a>
 ## APK Signing & Provenance
 
-Official Paragrav Android release APKs (`v1.0.0+`, plus historical `v2.38.3+` releases) published via GitHub Actions are signed (APK Signature Scheme v2 + v3 only; v1 JAR signing disabled) using a dedicated RSA-4096 production release keystore stored exclusively in GitHub Actions Secrets (`tools/debug.keystore` is restricted to local development and automated tests only):
+Official Paragrav Android release APKs (`v1.0.0+`) published via GitHub Actions are signed (APK Signature Scheme v2 + v3 only; v1 JAR signing disabled) using a dedicated RSA-4096 production release keystore stored exclusively in GitHub Actions Secrets (`tools/debug.keystore` is restricted to local development and automated tests only):
 
-- **Signer DN:** `CN=Antigravity Android Release, O=Comzvy, C=ID`
-- **Certificate SHA-256:** `BF:13:2F:22:4D:F8:4F:3A:F6:DA:BB:CA:E5:FF:A8:73:0E:AC:FE:55:37:95:4F:41:F6:FC:A1:41:13:7E:A0:04` (`bf132f224df84f3af6dabbcae5ffa8730eacfe5537954f41f6fca141137ea004`)
+- **Signer DN:** `CN=Paragrav Release, O=Comzvy, C=ID`
+- **Certificate SHA-256:** `08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE` (`0806ecbcf5229565f3e30c0c556d9e4f84394d61c9fff51cc92828ed527ad3be`)
 - **Verify Signature:** `apksigner verify --verbose --print-certs paragrav-vX.Y.Z-arm64.apk`
 - **Verify SLSA Provenance:** `gh attestation verify paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav`
 

@@ -286,7 +286,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // 3a. Antigravity-Style Top-Left Paragrav App Menu & Flyout Submenus (Item #10)
+  // 3a. Top-Left Paragrav App Menu & Flyout Submenus (Item #10)
   // --------------------------------------------------------------------------
   var appMenuState = {
     open: false,
@@ -2513,7 +2513,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // 7c. Desktop Remote Control Host Panel — Native Antigravity WebRTC + Direct/LAN Remote (BYOK-Only Ready)
+  // 7c. Desktop Remote Control Host Panel — Cloud WebRTC + Direct/LAN Remote (BYOK-Only Ready)
   // --------------------------------------------------------------------------
   var DIRECT_REMOTE_CUSTOM_URL_KEY = 'paragrav.directRemote.customBaseUrl';
 
@@ -2772,7 +2772,7 @@
         rerenderActiveRemoteHostPanel();
       }).catch(function (err) {
         nativeRemoteState.loading = false;
-        var msg = String((err && err.message) || err || 'Unable to query Antigravity Remote Control');
+        var msg = String((err && err.message) || err || 'Unable to query Cloud WebRTC Remote Control');
         if (allowPoll && nativeRemoteState.prefEnabled && nativeRemoteState.pollAttempts < 6) {
           nativeRemoteState.pollAttempts++;
           nativeRemoteState.polling = true;
@@ -2823,7 +2823,7 @@
     if (nativeRemoteState.toggling) return;
     var prefs = global.__agNativeRemotePrefs;
     if (!prefs || typeof prefs.setEnabled !== 'function') {
-      nativeRemoteState.error = 'Native Antigravity Remote Control settings store is still loading. Open Settings -> Environments or retry in a moment.';
+      nativeRemoteState.error = 'Cloud WebRTC Remote Control settings store is still loading. Open Settings -> Environments or retry in a moment.';
       rerenderActiveRemoteHostPanel();
       return;
     }
@@ -3316,7 +3316,7 @@
     var cloudSection = doc.createElement('div');
     cloudSection.className = 'agy-rh-cloud-section' + (byokOnly ? ' agy-rh-cloud-secondary' : '');
 
-    // 1. Header Row: Antigravity Remote Control (This PC)
+    // 1. Header Row: Cloud WebRTC Remote Control (This PC)
     var head = doc.createElement('div');
     head.className = 'agy-rh-head';
 
@@ -3324,7 +3324,7 @@
     titleWrap.className = 'agy-rh-title-wrap';
     var ttl = doc.createElement('span');
     ttl.className = 'agy-rh-title';
-    ttl.textContent = 'Antigravity Remote Control (This PC)';
+    ttl.textContent = 'Cloud WebRTC Remote Control (This PC)';
     titleWrap.appendChild(ttl);
 
     var statusBadge = doc.createElement('span');
@@ -3425,7 +3425,7 @@
       cloudSection.appendChild(devRow);
     }
 
-    // 3. Body: Official Antigravity QR & Desktop ID when online, or status/CTA
+    // 3. Body: Cloud WebRTC QR & Desktop ID when online, or status/CTA
     if (isOnline && canonicalUrl) {
       var body = doc.createElement('div');
       body.className = 'agy-rh-body';
@@ -3450,7 +3450,7 @@
 
       var hint1 = doc.createElement('div');
       hint1.className = 'agy-rh-hint';
-      hint1.textContent = 'Scan this official Antigravity Remote Control QR code from Paragrav Mobile, or tap this PC under Online Desktops when signed into the same Google account.';
+      hint1.textContent = 'Scan this Cloud WebRTC Remote Control QR code from Paragrav Mobile, or tap this PC under Online Desktops when signed into the same Google account.';
       info.appendChild(hint1);
 
       // Host pairing 10-digit code if enterprise/hostPairingEnabled
@@ -3505,7 +3505,7 @@
       idBox.appendChild(copyIdBtn);
       info.appendChild(idBox);
 
-      // Canonical Antigravity Remote Control Link row
+      // Canonical Cloud WebRTC Remote Control Link row
       var linkLbl = doc.createElement('div');
       linkLbl.className = 'agy-rh-field-label';
       linkLbl.textContent = 'Remote Control Link';
@@ -3568,7 +3568,7 @@
     } else if (isConnecting) {
       var connHint = doc.createElement('div');
       connHint.className = 'agy-rh-hint';
-      connHint.textContent = 'Starting Antigravity Desktop RTC sidecar and registering this PC with the WebRTC relay... Your official QR code and Desktop ID will appear automatically.';
+      connHint.textContent = 'Starting Desktop RTC sidecar and registering this PC with the WebRTC relay... Your QR code and Desktop ID will appear automatically.';
       cloudSection.appendChild(connHint);
     } else if (isOn) {
       var waitHint = doc.createElement('div');
@@ -3601,7 +3601,7 @@
       offHint.className = 'agy-rh-hint';
       offHint.textContent = byokOnly
         ? 'Cloud WebRTC Relay requires signing into a Google account. Use Direct / LAN Remote Control above for account-free BYOK & Local AI remote access, or sign in under Settings -> Account to enable Cloud WebRTC.'
-        : 'Enable Antigravity Remote Control to control this Windows PC from Paragrav Mobile via native WebRTC. Once enabled, this PC displays an official scannable QR code and appears automatically under Online Desktops on your phone.';
+        : 'Enable Cloud WebRTC Remote Control to control this Windows PC from Paragrav Mobile via WebRTC relay. Once enabled, this PC displays a scannable QR code and appears automatically under Online Desktops on your phone.';
       cloudSection.appendChild(offHint);
 
       var offAct = doc.createElement('div');
@@ -4982,7 +4982,7 @@
     }
   }
 
-  // Gemini 2026 in-app floating Agent Finished toast stack (#139).
+  // Paragrav in-app floating Agent Finished toast stack (#139).
   // Renders cleanly in the bottom-right corner above the 24px status bar whenever
   // an agent notification fires (in addition to the native Windows 11 OS toast).
   var agentToastSeq = 0;

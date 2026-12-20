@@ -31,7 +31,7 @@ type PortPlan struct {
 }
 
 // IsReservedLoopbackPort returns true if port falls in Paragrav's (45257..45272)
-// or legacy Antigravity's (45157..45172) reserved service port blocks.
+// or the legacy (45157..45172) reserved service port blocks.
 func IsReservedLoopbackPort(port int) bool {
 	return (port >= 45257 && port <= 45272) || (port >= 45157 && port <= 45172)
 }

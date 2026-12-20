@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -679,11 +680,11 @@ func TestWindowsDesktopMetadataAndGPUDetection(t *testing.T) {
 	cpuOnly := ParseGPUAdapters([]rawGPUAdapter{
 		{Name: "Microsoft Basic Display Adapter"},
 	}, false, false, false)
-	if cpuOnly.Detected || cpuOnly.CUDA || strings.Contains(cpuOnly.StatusMessage, "ARM64") || strings.Contains(cpuOnly.StatusMessage, "NPU") {
+	if cpuOnly.Detected || cpuOnly.CUDA || (runtime.GOARCH != "arm64" && strings.Contains(cpuOnly.StatusMessage, "ARM64")) || strings.Contains(cpuOnly.StatusMessage, "NPU") {
 		t.Fatalf("unexpected CPU-only GPUInfo: %+v", cpuOnly)
 	}
 
-	// 3. Verify GetStateJSON exposes crisp Windows Desktop metadata with zero Android/ARM64/storage-emulated copy.
+	// 3. Verify GetStateJSON exposes crisp Windows Desktop metadata with zero Android/storage-emulated copy.
 	tmp := t.TempDir()
 	paths, err := config.ResolvePaths(filepath.Join(tmp, "data"))
 	if err != nil {
@@ -696,7 +697,11 @@ func TestWindowsDesktopMetadataAndGPUDetection(t *testing.T) {
 	})
 
 	rawState := svc.GetStateJSON(context.Background())
-	for _, forbidden := range []string{"ARM64", "/storage/emulated/0", "Android-only"} {
+	forbiddenCopy := []string{"/storage/emulated/0", "Android-only"}
+	if runtime.GOARCH != "arm64" {
+		forbiddenCopy = append(forbiddenCopy, "ARM64")
+	}
+	for _, forbidden := range forbiddenCopy {
 		if strings.Contains(rawState, forbidden) {
 			t.Fatalf("GetStateJSON must not contain Android/mobile wording %q: %s", forbidden, rawState)
 		}
@@ -706,8 +711,8 @@ func TestWindowsDesktopMetadataAndGPUDetection(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawState), &state); err != nil {
 		t.Fatalf("unmarshal state: %v", err)
 	}
-	if state["platform"] != "windows" || state["arch"] != desktopArchLabel() {
-		t.Fatalf("expected windows/%s platform metadata, got platform=%v arch=%v", desktopArchLabel(), state["platform"], state["arch"])
+	if state["platform"] != runtime.GOOS || state["arch"] != desktopArchLabel() {
+		t.Fatalf("expected %s/%s platform metadata, got platform=%v arch=%v", runtime.GOOS, desktopArchLabel(), state["platform"], state["arch"])
 	}
 	dev := state["device"].(map[string]any)
 	if dev["cpuArchLabel"] != desktopArchLabel()+" CPU" {

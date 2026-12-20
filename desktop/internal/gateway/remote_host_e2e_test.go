@@ -570,7 +570,7 @@ try {
   // Also prove relative ConnectRPC fetch routes to expectedOrigin with session cookie (200 OK)
   const fetchRes = await cdp('Runtime.evaluate', {
     expression: '(async () => {' +
-      'const r = await fetch("/exa.language_server_pb.LanguageServerService/GetUserStatus", { method: "POST", body: "{}" });' +
+      'const r = await fetch("/exa.language_server_pb.LanguageServerService/GetUserStatus", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });' +
       'return JSON.stringify({ url: r.url, status: r.status });' +
     '})()',
     awaitPromise: true,

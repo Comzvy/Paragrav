@@ -1,4 +1,6 @@
 import java.io.File
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -165,14 +167,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-        freeCompilerArgs += listOf(
-            "-Xjsr305=strict",
-            "-Xjvm-default=all",
-        )
-    }
-
     sourceSets {
         getByName("main") {
             kotlin.srcDirs("src/main/kotlin")
@@ -214,6 +208,14 @@ android {
     lint {
         // targetSdk 28 is intentionally required for Android 10+ W^X direct exec() from app data dir.
         disable += "ExpiredTargetSdkVersion"
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
+        freeCompilerArgs.add("-Xjsr305=strict")
     }
 }
 

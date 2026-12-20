@@ -92,14 +92,15 @@ func TestUpstreamLockConsistencyAndSync(t *testing.T) {
 	mustWrite("desktop/internal/config/paths.go", "package config\nconst CoreVersion = \"2.42.0\"\n")
 	mustWrite("desktop/assets/desktop-ergonomics.js", "verRow.textContent = 'Version 1.0.0 (Core 2.42.0)';\n")
 	mustWrite(".github/workflows/build-and-release.yml", "  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/old'\n")
+	mustWrite("go/internal/runner/prepare.go", "package runner\nconst (\n\tTargetSHAFull = \""+strings.Repeat("0", 64)+"\"\n\tTargetSHANoBypass = \""+strings.Repeat("1", 64)+"\"\n)\n")
 
 	// Before sync, drifts must be detected across all stale files.
 	_, beforeDrifts, err := VerifyUpstreamConsistency(tmp)
 	if err != nil {
 		t.Fatalf("VerifyUpstreamConsistency(before): %v", err)
 	}
-	if len(beforeDrifts) < 6 {
-		t.Fatalf("expected >=6 drifts before sync, got %d: %+v", len(beforeDrifts), beforeDrifts)
+	if len(beforeDrifts) < 8 {
+		t.Fatalf("expected >=8 drifts before sync, got %d: %+v", len(beforeDrifts), beforeDrifts)
 	}
 
 	// SyncUpstreamMetadata must bring all mirrored files to zero drift.
@@ -107,8 +108,8 @@ func TestUpstreamLockConsistencyAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncUpstreamMetadata: %v", err)
 	}
-	if len(updated) != 6 {
-		t.Fatalf("expected 6 updated files, got %d: %v", len(updated), updated)
+	if len(updated) != 7 {
+		t.Fatalf("expected 7 updated files, got %d: %v", len(updated), updated)
 	}
 	_, afterDrifts, err := VerifyUpstreamConsistency(tmp)
 	if err != nil {

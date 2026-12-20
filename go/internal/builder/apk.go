@@ -396,6 +396,9 @@ func findRustTool(projectRoot, explicit, envKey, binName string) (string, error)
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+				continue
+			}
 			return c, nil
 		}
 	}

@@ -6,7 +6,7 @@ This document is the authoritative architectural contract for **Paragrav** (`v1.
 
 ## 1. Toolchain & Build Verification Matrix
 
-Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.04` in [`.github/workflows/build-and-release.yml`](../.github/workflows/build-and-release.yml)) and local Linux, macOS, Windows, or on-device ARM64 development hosts:
+Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.04` in [`.github/workflows/build-and-release.yml`](../.github/workflows/build-and-release.yml) and scheduled upstream tracking in [`.github/workflows/upstream-watch.yml`](../.github/workflows/upstream-watch.yml)) and local Linux, macOS, Windows, or on-device ARM64 development hosts:
 
 | Layer / Component | Required Toolchain | Verification Command |
 | :--- | :--- | :--- |
@@ -184,7 +184,7 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 | Binary (`go/cmd/*`) | Internal Package | Target Platforms | Role & Contract |
 | :--- | :--- | :--- | :--- |
 | `cmd/agy-byok-proxy` | `agy/internal/byok` | Host (`windows`/`linux`/`darwin` x `amd64`/`arm64`) | Zero-Node Desktop Companion Hybrid BYOK Proxy (`import`, `start`, `models`, `export`, `launch`, `remote`, flag-only daemon mode), `M1500..M1650`, SSE translation |
-| `cmd/agy-build` | `agy/internal/builder` | Host + Android `linux/arm64` | Master APK/web/env/upstream builder producing `dist/paragrav.apk` (`dist/paragrav-dev.apk` for `--dev`): `apk`, `rust`, `config`, `stage`, `align`, `sign`, `verify`, `env`, `web [build\|patch-main --diagnose]`, `upstream [check\|diagnose\|sync]` |
+| `cmd/agy-build` | `agy/internal/builder` | Host + Android `linux/arm64` | Master APK/web/env/upstream builder producing `dist/paragrav.apk` (`dist/paragrav-dev.apk` for `--dev`): `apk`, `rust`, `config`, `stage`, `align`, `sign`, `verify`, `env`, `web [build\|patch-main --diagnose]`, `upstream [check\|diagnose\|sync\|watch\|evaluate]` |
 | `cmd/agy-pkg` | `agy/internal/pkgmgr` | Android `linux/arm64` (`$PREFIX/bin/pkg`) | Native Bionic package manager (14 commands + apt compat flags), native `ar`/Release/`vercmp`/resolver/fail-closed `tar` |
 | `cmd/agy-env` | `agy/internal/envkit` | Android `linux/arm64` (`$PREFIX/bin/agy-env` + symlinks) | System diagnostics (`agy-system`), log viewer (`agy-logs`), Gateway HTTP clipboard (`termux-clipboard-{get,set}`) |
 | `cmd/agy-bus` | `agy/internal/iobus` | Android `linux/arm64` (`$PREFIX/bin/agy-bus`) | IO event bus (`split`, `fifo-listen`, `fifo-write`, `publish`, `sink`, `notify-tray`, `broadcast-url`) with FUSE-safe FIFO redirection |
@@ -212,7 +212,7 @@ Both Android WebView and Windows 11 Desktop WebView2 render the same `web/` work
 
 ## 8. Static & Non-Code Runtime Assets
 
-- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`)*, `config/AGENTS.md`, `docs/assets/{logo.png,hero_dark.png}`
+- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`; tracked automatically every 6 hours by `.github/workflows/upstream-watch.yml` against Google's official Antigravity Hub auto-updater manifests with automated 11-binary + 35-web patch evaluation, PR creation, or diagnostic issue reporting)*, `config/AGENTS.md`, `docs/assets/{logo.png,hero_dark.png}`
 - **Core glibc & pristine Linux ARM64 binary (`v2.42.0` / `2.42.0-6194469217894400`, `go1.28-20261211-RC00`):** `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 POSIX exec wrappers); `modules/core/pristine/language_server.tar.gz` *(gitignored, hydrated with SHA-256 verification)*:
   - `language_server.tar.gz`: `103,907,150` bytes, SHA-256 `b0079d8c38bd00089e7edaee74d10813bdbf4c13870c7fea47f1c19d533a890c`
   - Pristine `language_server`: `263,934,952` bytes, SHA-256 `163a4ac3feaa13251d9a8a27017bea12ce3ce89e8896eb16efc57b20e99a4d26`

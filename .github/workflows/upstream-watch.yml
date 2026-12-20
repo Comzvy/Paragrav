@@ -1,0 +1,441 @@
+name: Upstream Antigravity Watch & Auto-Diagnose
+
+on:
+  schedule:
+    # Check Google Antigravity Hub official auto-updater feed every 6 hours.
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_evaluate:
+        description: 'Run full binary + web patch evaluation even if already up to date (dry-run)'
+        type: boolean
+        default: false
+      build_id:
+        description: 'Optional explicit Google Antigravity build_id (e.g. 2.43.0-6200000000000000)'
+        required: false
+        default: ''
+      auto_bump_patch:
+        description: 'When opening an upstream sync PR, also bump APP_VERSION_NAME patch & APP_VERSION_CODE'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: '0'
+  TERMUX_BOOTSTRAP_URL: 'https://github.com/termux/termux-packages/releases/download/bootstrap-2026.12.06-r1%2Bapt.android-7/bootstrap-aarch64.zip'
+  TERMUX_BOOTSTRAP_SHA256: 'ec8a753279a52b2499a60eaf9845aba34c1e079726ebd5eab0ce6287312b94ba'
+  PLATFORM_34_URL: 'https://dl.google.com/android/repository/platform-34-ext7_r03.zip'
+  PLATFORM_34_SHA1: '1f2e9478d6a7601425ceaa553311dc43191f103d'
+  ANDROID_JAR_SHA256: '6cea1df3efb77103ac3e2beb9bf4718964b0e869ab16d39d29d5cbae1c147ad'
+  R8_JAR_URL: 'https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.42/r8-8.2.42.jar'
+  R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
+
+jobs:
+  watch:
+    name: Watch Google Antigravity Feed
+    runs-on: ubuntu-24.04
+    outputs:
+      update_available: ${{ steps.poll.outputs.update_available }}
+      should_evaluate: ${{ steps.poll.outputs.should_evaluate }}
+      should_apply: ${{ steps.poll.outputs.should_apply }}
+      current_version: ${{ steps.poll.outputs.current_version }}
+      current_build_id: ${{ steps.poll.outputs.current_build_id }}
+      candidate_version: ${{ steps.poll.outputs.candidate_version }}
+      candidate_build_id: ${{ steps.poll.outputs.candidate_build_id }}
+      candidate_url: ${{ steps.poll.outputs.candidate_url }}
+      source: ${{ steps.poll.outputs.source }}
+      reason: ${{ steps.poll.outputs.reason }}
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go (1.26)
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            go/go.mod
+            desktop/go.mod
+
+      - name: Poll Official Google Antigravity Auto-Updater Feed
+        id: poll
+        env:
+          INPUT_FORCE: ${{ github.event.inputs.force_evaluate }}
+          INPUT_BUILD_ID: ${{ github.event.inputs.build_id }}
+        run: |
+          set -euo pipefail
+
+          WATCH_JSON="$RUNNER_TEMP/upstream-watch.json"
+          (cd go && go run ./cmd/agy-build upstream watch --json) > "$WATCH_JSON"
+          cat "$WATCH_JSON"
+
+          CUR_VER="$(jq -r '.current_version' "$WATCH_JSON")"
+          CUR_BID="$(jq -r '.current_build_id' "$WATCH_JSON")"
+          LATEST_VER="$(jq -r '.latest.core_version' "$WATCH_JSON")"
+          LATEST_BID="$(jq -r '.latest.build_id' "$WATCH_JSON")"
+          LATEST_URL="$(jq -r '.latest.linux_arm64_url' "$WATCH_JSON")"
+          SOURCE="$(jq -r '.latest.source' "$WATCH_JSON")"
+          REASON="$(jq -r '.reason' "$WATCH_JSON")"
+          UPDATE_AVAIL="$(jq -r '.update_available' "$WATCH_JSON")"
+
+          CAND_VER="$LATEST_VER"
+          CAND_BID="$LATEST_BID"
+          CAND_URL="$LATEST_URL"
+
+          if [ -n "$INPUT_BUILD_ID" ]; then
+            if ! [[ "$INPUT_BUILD_ID" =~ ^([0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?)-[0-9]+$ ]]; then
+              echo "::error::Invalid build_id input format: $INPUT_BUILD_ID" >&2
+              exit 1
+            fi
+            CAND_BID="$INPUT_BUILD_ID"
+            CAND_VER="${BASH_REMATCH[1]}"
+            CAND_URL="https://storage.googleapis.com/antigravity-public/antigravity-hub/${CAND_BID}/unsigned/language_server-linux-arm64"
+            SOURCE="workflow_dispatch:build_id"
+            if [ "$CAND_BID" != "$CUR_BID" ]; then
+              UPDATE_AVAIL="true"
+              REASON="manual-build-id"
+            else
+              UPDATE_AVAIL="false"
+              REASON="manual-same-build-id"
+            fi
+          fi
+
+          SHOULD_EVAL="false"
+          if [ "$UPDATE_AVAIL" = "true" ] || [ "$INPUT_FORCE" = "true" ] || [ -n "$INPUT_BUILD_ID" ]; then
+            SHOULD_EVAL="true"
+          fi
+
+          SHOULD_APPLY="false"
+          if [ "$UPDATE_AVAIL" = "true" ]; then
+            SHOULD_APPLY="true"
+          fi
+
+          {
+            echo "update_available=$UPDATE_AVAIL"
+            echo "should_evaluate=$SHOULD_EVAL"
+            echo "should_apply=$SHOULD_APPLY"
+            echo "current_version=$CUR_VER"
+            echo "current_build_id=$CUR_BID"
+            echo "candidate_version=$CAND_VER"
+            echo "candidate_build_id=$CAND_BID"
+            echo "candidate_url=$CAND_URL"
+            echo "source=$SOURCE"
+            echo "reason=$REASON"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream Antigravity Feed Check"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| Pinned Core | \`v${CUR_VER}\` (\`${CUR_BID}\`) |"
+            echo "| Discovered Latest | \`v${CAND_VER}\` (\`${CAND_BID}\`) |"
+            echo "| Discovery Source | \`${SOURCE}\` |"
+            echo "| Status | \`${REASON}\` (update_available=\`${UPDATE_AVAIL}\`, evaluate=\`${SHOULD_EVAL}\`, apply=\`${SHOULD_APPLY}\`) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  evaluate:
+    name: Evaluate, Diagnose & Sync Upstream
+    needs: watch
+    if: needs.watch.outputs.should_evaluate == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Java JDK (Java 17)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Go (1.26)
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26544d4a60 # v5.5.0
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            go/go.mod
+            desktop/go.mod
+
+      - name: Setup Rust (stable)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@417ae3ccd767c252f5661f1ace9f835f96741894 # v4.3.1
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Host Rust Patcher & Core Kit
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+
+      - name: Evaluate Upstream Binary (11 ELF Patches) & Embedded Web UI (35 Patches)
+        id: eval
+        env:
+          CAND_BUILD_ID: ${{ needs.watch.outputs.candidate_build_id }}
+          CAND_URL: ${{ needs.watch.outputs.candidate_url }}
+          SHOULD_APPLY: ${{ needs.watch.outputs.should_apply }}
+          AUTO_BUMP_PATCH: ${{ github.event.inputs.auto_bump_patch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/upstream-eval-report"
+          JSON_OUT="$RUNNER_TEMP/upstream-eval-report/evaluate.json"
+          MD_OUT="$RUNNER_TEMP/upstream-eval-report/evaluate.md"
+
+          EVAL_ARGS=(
+            upstream evaluate
+            --build-id "$CAND_BUILD_ID"
+            --url "$CAND_URL"
+            --patcher "$PWD/rust/target/release/agy-patcher"
+            --json-out "$JSON_OUT"
+            --markdown-out "$MD_OUT"
+          )
+          if [ "$SHOULD_APPLY" = "true" ]; then
+            EVAL_ARGS+=(--apply)
+            if [ "$AUTO_BUMP_PATCH" = "true" ]; then
+              EVAL_ARGS+=(--bump-patch)
+            fi
+          fi
+
+          set +e
+          (cd go && go run ./cmd/agy-build "${EVAL_ARGS[@]}")
+          RC=$?
+          set -e
+
+          if [ ! -f "$JSON_OUT" ] || [ ! -f "$MD_OUT" ]; then
+            echo "::error::agy-build upstream evaluate failed before producing diagnostic reports (exit $RC)" >&2
+            exit 1
+          fi
+
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+
+          EVAL_OK="$(jq -r '.ok' "$JSON_OUT")"
+          APPLIED="$(jq -r '.applied' "$JSON_OUT")"
+          CAND_VER="$(jq -r '.candidate_version' "$JSON_OUT")"
+
+          {
+            echo "eval_ok=$EVAL_OK"
+            echo "applied=$APPLIED"
+            echo "candidate_version=$CAND_VER"
+            echo "json_path=$JSON_OUT"
+            echo "md_path=$MD_OUT"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "[CI] Upstream evaluation completed: ok=$EVAL_OK applied=$APPLIED exit=$RC"
+
+      - name: Upload Upstream Evaluation Diagnostic Artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-eval-${{ needs.watch.outputs.candidate_build_id }}
+          path: ${{ runner.temp }}/upstream-eval-report/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Hydrate Pinned Tooling & Run Full Verification Gate
+        id: verify
+        if: steps.eval.outputs.eval_ok == 'true' && steps.eval.outputs.applied == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs
+          mkdir -p tools env/bootstrap modules/core/pristine
+
+          if [ ! -f "tools/android.jar" ]; then
+            curl -fsSL --retry 3 -o /tmp/platform-34.zip "$PLATFORM_34_URL"
+            echo "${PLATFORM_34_SHA1}  /tmp/platform-34.zip" | sha1sum -c -
+            unzip -p /tmp/platform-34.zip '*/android.jar' > tools/android.jar
+            rm -f /tmp/platform-34.zip
+          fi
+          echo "${ANDROID_JAR_SHA256}  tools/android.jar" | sha256sum -c -
+
+          if [ ! -f "tools/r8.jar" ]; then
+            curl -fsSL --retry 3 -o tools/r8.jar "$R8_JAR_URL"
+          fi
+          echo "${R8_JAR_SHA256}  tools/r8.jar" | sha256sum -c -
+
+          if [ ! -f "tools/debug.keystore" ]; then
+            keytool -genkey -v -keystore tools/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          if [ ! -f "env/bootstrap/bootstrap-aarch64.zip" ]; then
+            curl -fsSL --retry 5 -o env/bootstrap/bootstrap-aarch64.zip "$TERMUX_BOOTSTRAP_URL"
+          fi
+          echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
+
+          FAILED_GATES=()
+          run_gate() {
+            local name="$1"
+            shift
+            echo "=== Gate: $name ==="
+            if "$@"; then
+              echo "[PASS] $name"
+            else
+              echo "[FAIL] $name" >&2
+              FAILED_GATES+=("$name")
+            fi
+          }
+
+          run_gate "upstream-lock-check" bash -c 'cd go && go run ./cmd/agy-build upstream check'
+          run_gate "rust-workspace-tests" cargo test --manifest-path rust/Cargo.toml --workspace
+          run_gate "go-platform-tests" bash -c 'cd go && go vet ./... && go test -count=1 ./...'
+          run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
+          run_gate "web-build-and-syntax" bash -c '
+            set -euo pipefail
+            (cd go && go run ./cmd/agy-build web build)
+            while IFS= read -r -d "" jsfile; do
+              node --check "$jsfile"
+            done < <(find web/generated -name "*.js" -print0)
+            node --check app/src/main/assets/remote/byok-proxy.mjs
+            if grep -rn ":has(" web/jetbox.css web/src/patches/; then
+              exit 1
+            fi
+          '
+          run_gate "android-kotlin-tests" gradle :app:testStandardDebugUnitTest --stacktrace
+          run_gate "agy-test-unified" bash -c 'cd go && go run ./cmd/agy-test'
+
+          if [ ${#FAILED_GATES[@]} -eq 0 ]; then
+            echo "tests_passed=true" >> "$GITHUB_OUTPUT"
+            echo "failed_gates=" >> "$GITHUB_OUTPUT"
+          else
+            JOINED="$(IFS=', '; echo "${FAILED_GATES[*]}")"
+            echo "tests_passed=false" >> "$GITHUB_OUTPUT"
+            echo "failed_gates=$JOINED" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or Update Upstream Sync Pull Request
+        if: steps.eval.outputs.eval_ok == 'true' && steps.eval.outputs.applied == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CAND_VER: ${{ steps.eval.outputs.candidate_version }}
+          CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
+          MD_PATH: ${{ steps.eval.outputs.md_path }}
+          TESTS_PASSED: ${{ steps.verify.outputs.tests_passed }}
+          FAILED_GATES: ${{ steps.verify.outputs.failed_gates }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$CAND_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unsafe candidate_version: $CAND_VER" >&2
+            exit 1
+          fi
+
+          BRANCH="upstream/antigravity-${CAND_VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+          git add -A -- \
+            config/upstream.lock.json \
+            config/app.env \
+            modules/core/spec/version.env \
+            modules/core/spec/checksums.json \
+            desktop/internal/config/paths.go \
+            desktop/assets/desktop-ergonomics.js \
+            .github/workflows/build-and-release.yml \
+            go/internal/builder/apk.go \
+            go/internal/runner/prepare.go \
+            web/
+
+          if git diff --cached --quiet; then
+            echo "[OK] No repository diff to commit for v${CAND_VER}; skipping PR creation."
+            exit 0
+          fi
+
+          git commit -m "chore(upstream): sync Antigravity core & web UI to v${CAND_VER}"
+          gh auth setup-git
+          git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null || true
+          git push --force-with-lease -u origin "$BRANCH"
+
+          PR_BODY="$RUNNER_TEMP/pr-body.md"
+          {
+            cat "$MD_PATH"
+            echo ""
+            echo "### Verification Gate"
+            echo ""
+            if [ "$TESTS_PASSED" = "true" ]; then
+              echo "- **Full CI Verification Gate:** PASS (upstream check, Rust 9 crates, Go platform, Desktop vet/updater, Web build/syntax/zero-\`:has()\`, Android Kotlin unit tests, and \`agy-test\`)"
+              echo ""
+              echo "### How to Ship This Update to Users"
+              echo "1. Review and merge this PR into \`main\`."
+              echo "2. Bump \`APP_VERSION_NAME\` / \`APP_VERSION_CODE\` in \`config/app.env\` (if not already bumped) and push tag \`v<APP_VERSION_NAME>\` or dispatch **Build and Release Paragrav**."
+              echo "3. Once published to GitHub Releases, all Paragrav Android & Windows Desktop users automatically receive the in-app **Software Update** prompt (and Obtainium updates)."
+            else
+              echo "- **Full CI Verification Gate:** FAILED (\`${FAILED_GATES}\`) — opened as **Draft PR** for maintainer inspection."
+            fi
+            echo ""
+            echo "Triggered by [Upstream Antigravity Watch run](${RUN_URL})."
+          } > "$PR_BODY"
+
+          PR_TITLE="chore(upstream): sync Antigravity core & web UI to v${CAND_VER}"
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file "$PR_BODY"
+            PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq '.url')"
+          else
+            CREATE_ARGS=(pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY")
+            if [ "$TESTS_PASSED" != "true" ]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            PR_URL="$(gh "${CREATE_ARGS[@]}")"
+          fi
+          echo "[OK] Upstream sync PR ready: $PR_URL"
+
+          # Close any open incompatibility tracking issue for this version now that a sync PR exists.
+          OPEN_ISSUE="$(gh issue list --label "upstream-update" --state open --search "Upstream Antigravity v${CAND_VER}" --json number --jq '.[0].number // empty' || true)"
+          if [ -n "$OPEN_ISSUE" ]; then
+            gh issue close "$OPEN_ISSUE" --comment "Superseded by automated upstream sync PR: ${PR_URL}" || true
+          fi
+
+      - name: Open or Update Diagnostic Issue on Incompatible Upstream Release
+        if: steps.eval.outputs.eval_ok == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CAND_VER: ${{ steps.eval.outputs.candidate_version }}
+          CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
+          MD_PATH: ${{ steps.eval.outputs.md_path }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          LABEL="upstream-update"
+          gh label create "$LABEL" --color "d93f0b" --description "Automated upstream Google Antigravity tracking" 2>/dev/null || true
+
+          ISSUE_TITLE="Upstream Antigravity v${CAND_VER} (${CAND_BID}) requires patch adaptation"
+          ISSUE_BODY="$RUNNER_TEMP/issue-body.md"
+          {
+            echo "Automated upstream evaluation detected that Google Antigravity \`v${CAND_VER}\` (\`${CAND_BID}\`) is **not yet cleanly compatible** with one or more Paragrav binary or web patches. No changes were applied to \`main\`."
+            echo ""
+            cat "$MD_PATH"
+            echo ""
+            echo "Full JSON + Markdown diagnostic artifacts are attached to the [Actions workflow run](${RUN_URL})."
+          } > "$ISSUE_BODY"
+
+          EXISTING_ISSUE="$(gh issue list --label "$LABEL" --state open --search "Upstream Antigravity v${CAND_VER}" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue edit "$EXISTING_ISSUE" --title "$ISSUE_TITLE" --body-file "$ISSUE_BODY"
+            echo "::warning::Upstream Antigravity v${CAND_VER} (${CAND_BID}) requires patch adaptation; updated issue #${EXISTING_ISSUE}"
+          else
+            gh issue create --title "$ISSUE_TITLE" --label "$LABEL" --body-file "$ISSUE_BODY"
+            echo "::warning::Upstream Antigravity v${CAND_VER} (${CAND_BID}) requires patch adaptation; created tracking issue"
+          fi

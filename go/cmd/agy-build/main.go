@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"agy/internal/builder"
 	"agy/internal/builder/webpatch"
@@ -85,8 +87,10 @@ Subcommands:
   web             Build web bundles or patch/diagnose main.js: web [build|patch-main]
                   Flags: --web-dir <dir>, --diagnose, --json, --allow-missing-node,
                          --project-root <dir> [file]
-  upstream        Verify, diagnose, or sync upstream Antigravity metadata:
-                  upstream [check|diagnose|sync] [--json] [--main-js <file>] [--project-root <dir>]
+  upstream        Watch, evaluate, verify, diagnose, or sync upstream Antigravity metadata:
+                  upstream [check|diagnose|sync|watch|evaluate] [--json] [--main-js <file>]
+                           [--build-id <id>] [--url <url>] [--binary <file>] [--apply] [--bump-patch]
+                           [--json-out <file>] [--markdown-out <file>] [--project-root <dir>]
   help            Show this usage message
 `)
 }
@@ -661,17 +665,46 @@ func cmdUpstream(args []string) int {
 	var (
 		projectRoot string
 		mainJSPath  string
+		buildID     string
+		binaryURL   string
+		binaryPath  string
+		patcherBin  string
+		workDir     string
+		jsonOut     string
+		markdownOut string
 		asJSON      bool
+		skipHead    bool
+		apply       bool
+		bumpPatch   bool
 		pos         []string
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
 		case "-h", "--help":
-			fmt.Println("Usage: agy-build upstream [check|diagnose|sync] [--json] [--main-js <file>] [--project-root <dir>]")
+			fmt.Println("Usage: agy-build upstream [check|diagnose|sync|watch|evaluate] [options]")
+			fmt.Println("  --json                  Emit structured JSON to stdout")
+			fmt.Println("  --main-js <file>        Custom web/main.js path for diagnose")
+			fmt.Println("  --skip-head             Skip HTTP HEAD binary probe during watch")
+			fmt.Println("  --build-id <id>         Candidate upstream build_id (e.g. 2.42.0-6194469217894400)")
+			fmt.Println("  --url <url>             Override linux-arm64 download URL (must pass host allowlist)")
+			fmt.Println("  --binary <file>         Evaluate a local pristine language_server binary without downloading")
+			fmt.Println("  --patcher <bin>         Explicit path to agy-patcher binary")
+			fmt.Println("  --work-dir <dir>        Scratch directory for evaluate")
+			fmt.Println("  --apply                 Apply verified upgrade to web/, upstream.lock.json & mirrored metadata (fail-closed)")
+			fmt.Println("  --bump-patch            With --apply, also increment APP_VERSION_NAME patch & APP_VERSION_CODE")
+			fmt.Println("  --json-out <file>       Write JSON evaluation report to file")
+			fmt.Println("  --markdown-out <file>   Write Markdown compatibility report to file")
+			fmt.Println("  --project-root <dir>    Explicit Paragrav project root")
 			return 0
 		case "--json":
 			asJSON = true
+		case "--skip-head":
+			skipHead = true
+		case "--apply":
+			apply = true
+		case "--bump-patch":
+			bumpPatch = true
 		case "--main-js":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "[ERROR] --main-js requires a file path")
@@ -679,6 +712,55 @@ func cmdUpstream(args []string) int {
 			}
 			i++
 			mainJSPath = args[i]
+		case "--build-id":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --build-id requires a value")
+				return 2
+			}
+			i++
+			buildID = args[i]
+		case "--url":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --url requires a URL")
+				return 2
+			}
+			i++
+			binaryURL = args[i]
+		case "--binary":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --binary requires a file path")
+				return 2
+			}
+			i++
+			binaryPath = args[i]
+		case "--patcher":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --patcher requires a file path")
+				return 2
+			}
+			i++
+			patcherBin = args[i]
+		case "--work-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --work-dir requires a directory path")
+				return 2
+			}
+			i++
+			workDir = args[i]
+		case "--json-out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --json-out requires a file path")
+				return 2
+			}
+			i++
+			jsonOut = args[i]
+		case "--markdown-out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --markdown-out requires a file path")
+				return 2
+			}
+			i++
+			markdownOut = args[i]
 		case "--project-root":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "[ERROR] --project-root requires a directory path")
@@ -817,8 +899,90 @@ func cmdUpstream(args []string) int {
 		}
 		return 0
 
+	case "watch":
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		res, err := builder.WatchUpstream(ctx, builder.WatchOptions{
+			ProjectRoot:   root,
+			SkipHeadCheck: skipHead,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] upstream watch: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			status := "UP-TO-DATE"
+			if res.UpdateAvailable {
+				status = "UPDATE AVAILABLE"
+			}
+			fmt.Printf("[%s] Pinned: v%s (%s) | Google Latest: v%s (%s) via %s [%s]\n",
+				status, res.CurrentVersion, res.CurrentBuildID,
+				res.Latest.CoreVersion, res.Latest.BuildID, res.Latest.Source, res.Reason)
+			if res.Latest.BinaryVerified {
+				fmt.Printf("  Linux ARM64 binary: %s (%d bytes, Last-Modified: %s)\n",
+					res.Latest.LinuxArm64URL, res.Latest.ContentLength, res.Latest.LastModified)
+			}
+		}
+		return 0
+
+	case "evaluate":
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		rep, err := builder.EvaluateUpstream(ctx, builder.EvaluateOptions{
+			ProjectRoot:  root,
+			BuildID:      buildID,
+			BinaryURL:    binaryURL,
+			BinaryPath:   binaryPath,
+			PatcherBin:   patcherBin,
+			WorkDir:      workDir,
+			Apply:        apply,
+			BumpAppPatch: bumpPatch,
+		})
+		if rep != nil {
+			if jsonOut != "" {
+				if mkErr := os.MkdirAll(filepath.Dir(jsonOut), 0o755); mkErr != nil {
+					fmt.Fprintf(os.Stderr, "[ERROR] mkdir for --json-out: %v\n", mkErr)
+					return 1
+				}
+				b, _ := json.MarshalIndent(rep, "", "  ")
+				b = append(b, '\n')
+				if wErr := os.WriteFile(jsonOut, b, 0o644); wErr != nil {
+					fmt.Fprintf(os.Stderr, "[ERROR] write --json-out: %v\n", wErr)
+					return 1
+				}
+			}
+			if markdownOut != "" {
+				if mkErr := os.MkdirAll(filepath.Dir(markdownOut), 0o755); mkErr != nil {
+					fmt.Fprintf(os.Stderr, "[ERROR] mkdir for --markdown-out: %v\n", mkErr)
+					return 1
+				}
+				md := builder.FormatEvaluateMarkdown(rep)
+				if wErr := os.WriteFile(markdownOut, []byte(md), 0o644); wErr != nil {
+					fmt.Fprintf(os.Stderr, "[ERROR] write --markdown-out: %v\n", wErr)
+					return 1
+				}
+			}
+			if asJSON {
+				b, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(b))
+			} else {
+				fmt.Print(builder.FormatEvaluateMarkdown(rep))
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] upstream evaluate: %v\n", err)
+			return 1
+		}
+		if rep == nil || !rep.OK {
+			return 1
+		}
+		return 0
+
 	default:
-		fmt.Fprintf(os.Stderr, "[ERROR] Unknown upstream subcommand: %s (expected check|diagnose|sync)\n", sub)
+		fmt.Fprintf(os.Stderr, "[ERROR] Unknown upstream subcommand: %s (expected check|diagnose|sync|watch|evaluate)\n", sub)
 		return 2
 	}
 }

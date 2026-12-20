@@ -48,6 +48,10 @@ var (
 	reWorkflowLSURL     = regexp.MustCompile(`(LANGUAGE_SERVER_URL:\s*')([^']+)(')`)
 	reEnvCoreVersion    = regexp.MustCompile(`(?m)^(CORE_VERSION=)(.*)$`)
 	reEnvCoreBuildTag   = regexp.MustCompile(`(?m)^(CORE_BUILD_TAG=)(.*)$`)
+	reEnvAppVersionName = regexp.MustCompile(`(?m)^(APP_VERSION_NAME=)(.*)$`)
+	reEnvAppVersionCode = regexp.MustCompile(`(?m)^(APP_VERSION_CODE=)(.*)$`)
+	reDesktopAppVer     = regexp.MustCompile(`(var\s+AppVersionName\s*=\s*")([^"]+)(")`)
+	reDesktopErgAppVer  = regexp.MustCompile(`(Version\s+)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(\s+\(Core\s+)`)
 	reApkTargetFull     = regexp.MustCompile(`(TargetSHAFull\s*=\s*")([0-9a-f]{64})(")`)
 	reApkTargetNoBypass = regexp.MustCompile(`(TargetSHANoBypass\s*=\s*")([0-9a-f]{64})(")`)
 )
@@ -257,9 +261,38 @@ func VerifyUpstreamConsistency(projectRoot string) (*UpstreamLock, []UpstreamDri
 		checkEq(".github/workflows/build-and-release.yml", "LANGUAGE_SERVER_URL", lock.LinuxArm64.URL, got)
 	}
 
-	// 7. Fallback compiled constants in apk.go
-	checkEq("go/internal/builder/apk.go", "TargetSHAFull", lock.LinuxArm64.PatchedFullSHA256, TargetSHAFull)
-	checkEq("go/internal/builder/apk.go", "TargetSHANoBypass", lock.LinuxArm64.PatchedNoBypassSHA256, TargetSHANoBypass)
+	// 7. Fallback compiled constants in go/internal/builder/apk.go (prefer on-disk file when present)
+	apkGoPath := filepath.Join(projectRoot, "go", "internal", "builder", "apk.go")
+	if raw, rErr := os.ReadFile(apkGoPath); rErr == nil {
+		gotFull := ""
+		if m := reApkTargetFull.FindSubmatch(raw); len(m) == 4 {
+			gotFull = string(m[2])
+		}
+		gotNoBypass := ""
+		if m := reApkTargetNoBypass.FindSubmatch(raw); len(m) == 4 {
+			gotNoBypass = string(m[2])
+		}
+		checkEq("go/internal/builder/apk.go", "TargetSHAFull", lock.LinuxArm64.PatchedFullSHA256, gotFull)
+		checkEq("go/internal/builder/apk.go", "TargetSHANoBypass", lock.LinuxArm64.PatchedNoBypassSHA256, gotNoBypass)
+	} else {
+		checkEq("go/internal/builder/apk.go", "TargetSHAFull", lock.LinuxArm64.PatchedFullSHA256, TargetSHAFull)
+		checkEq("go/internal/builder/apk.go", "TargetSHANoBypass", lock.LinuxArm64.PatchedNoBypassSHA256, TargetSHANoBypass)
+	}
+
+	// 8. Standalone runner SHA constants in go/internal/runner/prepare.go
+	runnerPrepare := filepath.Join(projectRoot, "go", "internal", "runner", "prepare.go")
+	if raw, rErr := os.ReadFile(runnerPrepare); rErr == nil {
+		gotFull := ""
+		if m := reApkTargetFull.FindSubmatch(raw); len(m) == 4 {
+			gotFull = string(m[2])
+		}
+		gotNoBypass := ""
+		if m := reApkTargetNoBypass.FindSubmatch(raw); len(m) == 4 {
+			gotNoBypass = string(m[2])
+		}
+		checkEq("go/internal/runner/prepare.go", "TargetSHAFull", lock.LinuxArm64.PatchedFullSHA256, gotFull)
+		checkEq("go/internal/runner/prepare.go", "TargetSHANoBypass", lock.LinuxArm64.PatchedNoBypassSHA256, gotNoBypass)
+	}
 
 	return lock, drifts, nil
 }
@@ -383,5 +416,110 @@ func SyncUpstreamMetadata(projectRoot string, lock *UpstreamLock) ([]string, err
 		return updated, err
 	}
 
+	// 8. go/internal/runner/prepare.go standalone runner constants
+	if err := updateRegexFile("go/internal/runner/prepare.go", func(s string) (string, error) {
+		if !reApkTargetFull.MatchString(s) || !reApkTargetNoBypass.MatchString(s) {
+			return "", errors.New("TargetSHAFull or TargetSHANoBypass constant not found")
+		}
+		s = reApkTargetFull.ReplaceAllString(s, "${1}"+lock.LinuxArm64.PatchedFullSHA256+"${3}")
+		s = reApkTargetNoBypass.ReplaceAllString(s, "${1}"+lock.LinuxArm64.PatchedNoBypassSHA256+"${3}")
+		return s, nil
+	}); err != nil {
+		return updated, err
+	}
+
 	return updated, nil
+}
+
+// AppVersionBumpResult reports the old and new app version after BumpAppPatchVersion.
+type AppVersionBumpResult struct {
+	OldVersionName string   `json:"old_version_name"`
+	NewVersionName string   `json:"new_version_name"`
+	OldVersionCode int      `json:"old_version_code"`
+	NewVersionCode int      `json:"new_version_code"`
+	UpdatedFiles   []string `json:"updated_files"`
+}
+
+// BumpAppPatchVersion increments APP_VERSION_NAME's patch component (x.y.z -> x.y.(z+1))
+// and APP_VERSION_CODE (+1) in config/app.env, desktop/internal/config/paths.go, and
+// desktop/assets/desktop-ergonomics.js.
+func BumpAppPatchVersion(projectRoot string) (*AppVersionBumpResult, error) {
+	appEnvRel := "config/app.env"
+	appEnvAbs := filepath.Join(projectRoot, filepath.FromSlash(appEnvRel))
+	envMap, err := ParseAppEnv(appEnvAbs)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", appEnvRel, err)
+	}
+	oldVer := strings.TrimSpace(envMap["APP_VERSION_NAME"])
+	major, minor, patch, ok := parseNumericTriple(oldVer)
+	if !ok {
+		return nil, fmt.Errorf("cannot bump non-numeric APP_VERSION_NAME %q", oldVer)
+	}
+	var oldCode int
+	if _, err := fmt.Sscanf(strings.TrimSpace(envMap["APP_VERSION_CODE"]), "%d", &oldCode); err != nil || oldCode <= 0 {
+		return nil, fmt.Errorf("invalid APP_VERSION_CODE %q", envMap["APP_VERSION_CODE"])
+	}
+	newVer := fmt.Sprintf("%d.%d.%d", major, minor, patch+1)
+	newCode := oldCode + 1
+
+	res := &AppVersionBumpResult{
+		OldVersionName: oldVer,
+		NewVersionName: newVer,
+		OldVersionCode: oldCode,
+		NewVersionCode: newCode,
+	}
+
+	update := func(rel string, mutate func(string) (string, error)) error {
+		abs := filepath.Join(projectRoot, filepath.FromSlash(rel))
+		raw, rErr := os.ReadFile(abs)
+		if rErr != nil {
+			if errors.Is(rErr, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("read %s: %w", rel, rErr)
+		}
+		orig := string(raw)
+		next, mErr := mutate(orig)
+		if mErr != nil {
+			return fmt.Errorf("update %s: %w", rel, mErr)
+		}
+		if next != orig {
+			if wErr := writeFileAtomic(abs, []byte(next), 0o644); wErr != nil {
+				return fmt.Errorf("write %s: %w", rel, wErr)
+			}
+			res.UpdatedFiles = append(res.UpdatedFiles, rel)
+		}
+		return nil
+	}
+
+	if err := update(appEnvRel, func(s string) (string, error) {
+		if !reEnvAppVersionName.MatchString(s) || !reEnvAppVersionCode.MatchString(s) {
+			return "", errors.New("APP_VERSION_NAME or APP_VERSION_CODE line not found")
+		}
+		s = reEnvAppVersionName.ReplaceAllString(s, "${1}"+newVer)
+		s = reEnvAppVersionCode.ReplaceAllString(s, fmt.Sprintf("${1}%d", newCode))
+		return s, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := update("desktop/internal/config/paths.go", func(s string) (string, error) {
+		if !reDesktopAppVer.MatchString(s) {
+			return "", errors.New("AppVersionName var not found")
+		}
+		return reDesktopAppVer.ReplaceAllString(s, "${1}"+newVer+"${3}"), nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := update("desktop/assets/desktop-ergonomics.js", func(s string) (string, error) {
+		if !reDesktopErgAppVer.MatchString(s) {
+			return "", errors.New("Version ... (Core ...) display string not found")
+		}
+		return reDesktopErgAppVer.ReplaceAllString(s, "${1}"+newVer+"${3}"), nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return res, nil
 }

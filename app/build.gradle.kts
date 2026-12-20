@@ -1,4 +1,6 @@
 import java.io.File
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -165,14 +167,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-        freeCompilerArgs += listOf(
-            "-Xjsr305=strict",
-            "-Xjvm-default=all",
-        )
-    }
-
     sourceSets {
         getByName("main") {
             kotlin.srcDirs("src/main/kotlin")
@@ -217,12 +211,20 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
+        freeCompilerArgs.add("-Xjsr305=strict")
+    }
+}
+
 dependencies {
     // Zero-bloat dependency policy: pure Android Framework API 34 + Kotlin stdlib only.
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.0")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
 
     // Pure-JVM unit testing (identical org.json runtime as Android framework)
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.1.0")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
     testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
 }

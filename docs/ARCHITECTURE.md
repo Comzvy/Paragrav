@@ -13,7 +13,7 @@ Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.0
 | **Windows 11 Desktop (`desktop/`)** | Go `1.26+`, Windows 11 x64 + Edge WebView2 Runtime | `(cd desktop && go vet ./... && go test ./... && go build -trimpath -ldflags="-s -w -H=windowsgui" -o paragrav-desktop.exe ./cmd/paragrav-desktop)` |
 | **Native Engine (`rust/`, 9 crates)** | Rust stable (`aarch64-linux-android` + `aarch64-unknown-linux-gnu`), Android NDK `r26d`, `gcc-aarch64-linux-gnu` | `cargo test --manifest-path rust/Cargo.toml --workspace` |
 | **Platform CLI & Shared BYOK (`go/`, 7 cmds + `pkg/byok`)** | Go `1.22+` (`CGO_ENABLED=0`, `GOARM64=v8.0` for Android) | `(cd go && go vet ./... && go test -count=1 ./...)` |
-| **Android Host (`app/`, 181 main / 45 test suites)** | JDK 17 (or JDK 21 targeting `-jvm-target 17`), Kotlin `2.1.0`, Gradle `8.14.9` / AGP `8.13.2` | `gradle :app:testStandardDebugUnitTest` |
+| **Android Host (`app/`, 181 main / 45 test suites)** | JDK 17 (or JDK 21 targeting `-jvm-target 17`), Kotlin `2.5.0`, Gradle `8.14.9` / AGP `8.13.2` | `gradle :app:testStandardDebugUnitTest` |
 | **Android Packaging & API 24 Bytecode** | `aapt`, `zipalign`, `apksigner`, `tools/android.jar` (API 34), `tools/r8.jar` (`8.2.42`) | `(cd go && go run ./cmd/agy-build apk --gradle)` |
 | **WebView Patches & Remote Proxy** | Node.js `v18+` | `(cd go && go run ./cmd/agy-build web build)` + `node --check` on `web/generated/**/*.js` & `app/src/main/assets/remote/byok-proxy.mjs` |
 | **Unified Verification Gate** | Go `1.22+`, OpenSSL, Rust, JDK 17+, Node.js | `(cd go && go run ./cmd/agy-test)` |
@@ -82,9 +82,9 @@ flowchart LR
 ### 3.1 Build Architecture & Zero-Bloat Dependency Policy
 
 - **Dual-Path Compilation:**
-  1. **Gradle (`settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `gradle.properties`):** Standard AGP 8.13.2 + Kotlin 2.1.0, `jvmTarget = "17"`, reading `config/app.env` as the single source of truth for `standard` (`com.paragrav`, ports `45257`/`45260`) and `dev` (`com.paragrav.dev`, ports `45258`/`45261`) flavors.
+  1. **Gradle (`settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `gradle.properties`):** Standard AGP 8.13.2 + Kotlin 2.5.0 (`compilerOptions`, `JvmTarget.JVM_17`), reading `config/app.env` as the single source of truth for `standard` (`com.paragrav`, ports `45257`/`45260`) and `dev` (`com.paragrav.dev`, ports `45258`/`45261`) flavors.
   2. **CLI Builder (`go/cmd/agy-build`):** Supports both Gradle delegation (`--gradle`) and direct `kotlinc` + `tools/android.jar` + `tools/r8.jar` + `aapt2`/`apksigner` assembly.
-- **Zero-Bloat Policy:** `app/build.gradle.kts` depends ONLY on `org.jetbrains.kotlin:kotlin-stdlib:2.1.0` and Android Framework API 34 (`android.useAndroidX=false`). No AndroidX, Material Components, or Compose runtime overhead.
+- **Zero-Bloat Policy:** `app/build.gradle.kts` depends ONLY on `org.jetbrains.kotlin:kotlin-stdlib:2.5.0` and Android Framework API 34 (`android.useAndroidX=false`). No AndroidX, Material Components, or Compose runtime overhead.
 - **Required `com.paragrav.BuildConfig` Fields:** `APPLICATION_ID`, `PORT`, `PORT_DEV`, `GATEWAY_PORT`, `CORE_VERSION`, `APP_VERSION_NAME`, `APP_VERSION_CODE`, `OAUTH_SCHEME`, `APP_NAME`, `MIN_API`, `TARGET_SDK`, `DEBUG`.
 - **Unit Test Suites (`app/src/test/kotlin/**`):** **45** JVM unit test suites — dual-runner classes exposing BOTH `@org.junit.Test fun runSuite()` (for Gradle) and `companion object { @JvmStatic fun main(args: Array<String>) { <TestClass>().runSuite() } }` (for standalone `agy-test`), plus `com.paragrav.AuditHardeningTest` covering cross-subsystem regressions under Gradle JUnit.
 

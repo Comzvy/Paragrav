@@ -860,6 +860,10 @@ function installTouchGestures(global, doc) {
         ? 'agy-gem-settings-drawer-pushing'
         : (info.kind === 'side-panel' ? 'agy-gem-right-pushing' : 'agy-gem-drawer-pushing');
       var shell = (info && info.shell) || findShellElement(info);
+      if (pushing && info.kind === 'side-panel') {
+        if (shell && shell.classList) shell.classList.add('agy-gem-right-host');
+        if (info.mainSheet && info.mainSheet.classList) info.mainSheet.classList.add('agy-gem-right-main');
+      }
       if (shell && shell.classList) {
         if (pushing) shell.classList.add(cls);
         else shell.classList.remove(cls);
@@ -1014,6 +1018,14 @@ function installTouchGestures(global, doc) {
       // Mark swipe-settled BEFORE removing .agy-gem-*-drawer-pushing or clearing
       // inline animation so agyGemPushDrawerReveal NEVER replays after swipe settle.
       markDrawerSettled(info.drawer, openState);
+      if (info.kind === 'side-panel' && !openState && info.drawer && info.drawer.style) {
+        // Hide closed right drawer BEFORE dropping .agy-gem-right-pushing so releasing
+        // the pushing visibility override never sparks a 230ms visibility-transition flash.
+        info.drawer.style.transition = 'none';
+        info.drawer.style.visibility = 'hidden';
+        info.drawer.style.opacity = '0';
+        info.drawer.style.pointerEvents = 'none';
+      }
       syncDrawerOpenClasses(info, openState);
       clearPushTargetsInlineStyles(info);
       setPushDrawerClasses(info, false);
@@ -1555,20 +1567,25 @@ function installTouchGestures(global, doc) {
               !wasDrawerAlreadyOpen) {
             drawerDrag.preMountedOnLock = true;
             try { drawerDrag.info.toggleBtn.click(); } catch (_) {}
+            var syncRightLockFrame = function (dragRef) {
+              if (!dragRef || !dragRef.info || !dragRef.info.drawer || !dragRef.info.drawer.style) return;
+              var p = dragRef.progress;
+              var rPx = computeDrawerParallaxPx('side-panel', p, dragRef.width);
+              markDrawerSettled(dragRef.info.drawer, true);
+              dragRef.info.drawer.style.transition = 'none';
+              dragRef.info.drawer.style.visibility = 'visible';
+              dragRef.info.drawer.style.opacity = '1';
+              dragRef.info.drawer.style.transform = 'translate3d(' + rPx.toFixed(1) + 'px, 0, 0)';
+              if (dragRef.info.backdrop && dragRef.info.backdrop.style) {
+                dragRef.info.backdrop.style.opacity = '0';
+              }
+            };
+            syncRightLockFrame(drawerDrag);
             var lockedDragRefR = drawerDrag;
             if (typeof global.requestAnimationFrame === 'function') {
               global.requestAnimationFrame(function () {
-                if (drawerDrag === lockedDragRefR && lockedDragRefR.locked && lockedDragRefR.info.drawer && lockedDragRefR.info.drawer.style) {
-                  var p = lockedDragRefR.progress;
-                  var rPx = computeDrawerParallaxPx('side-panel', p, lockedDragRefR.width);
-                  markDrawerSettled(lockedDragRefR.info.drawer, true);
-                  lockedDragRefR.info.drawer.style.transition = 'none';
-                  lockedDragRefR.info.drawer.style.visibility = 'visible';
-                  lockedDragRefR.info.drawer.style.opacity = '1';
-                  lockedDragRefR.info.drawer.style.transform = 'translate3d(' + rPx.toFixed(1) + 'px, 0, 0)';
-                  if (lockedDragRefR.info.backdrop && lockedDragRefR.info.backdrop.style) {
-                    lockedDragRefR.info.backdrop.style.opacity = '0';
-                  }
+                if (drawerDrag === lockedDragRefR && lockedDragRefR.locked) {
+                  syncRightLockFrame(lockedDragRefR);
                 }
               });
             }

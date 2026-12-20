@@ -2205,6 +2205,9 @@ function pageHtml(mode) {
     await send('Runtime.enable');
     await send('Page.bringToFront');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: 'try{Object.defineProperty(Document.prototype,"hidden",{get:function(){return false;},configurable:true});Object.defineProperty(Document.prototype,"visibilityState",{get:function(){return "visible";},configurable:true});}catch(_){}'
+    });
 
     const evalJs = async (expr) => {
       const r = await send('Runtime.evaluate', { returnByValue: true, expression: expr });
@@ -2507,7 +2510,7 @@ function pageHtml(mode) {
       'stopBtn.className = "agy-stop-button";' +
       'conv.appendChild(stopBtn);' +
       'window.__agAmbientTheme.refreshAiActivity();' +
-      'const workingDark = { attr: document.documentElement.getAttribute("data-agy-ai-working"), anim: bgCs().animationName, state: bgCs().animationPlayState, wc: bgCs().willChange };' +
+      'const workingDark = { attr: document.documentElement.getAttribute("data-agy-ai-working"), pausedAttr: document.documentElement.getAttribute("data-agy-ambient-paused"), hidden: document.hidden, htmlCls: document.documentElement.className, bodyCls: document.body.className, anim: bgCs().animationName, state: bgCs().animationPlayState, wc: bgCs().willChange };' +
       'document.documentElement.setAttribute("data-agy-ambient-paused", "true");' +
       'const pausedDark = { state: bgCs().animationPlayState };' +
       'document.documentElement.removeAttribute("data-agy-ambient-paused");' +
@@ -2523,7 +2526,7 @@ function pageHtml(mode) {
     assert.ok(breatheCheck.idleDark.tr.includes('opacity'), 'Ambient glow ::before keeps smooth opacity settle transition: ' + breatheCheck.idleDark.tr);
     assert.strictEqual(breatheCheck.workingDark.attr, 'true', 'Stop button sets data-agy-ai-working="true"');
     assert.strictEqual(breatheCheck.workingDark.anim, 'agyAmbGlowBreathe', 'AI-working Night mode animates agyAmbGlowBreathe');
-    assert.strictEqual(breatheCheck.workingDark.state, 'running', 'AI-working animation is running');
+    assert.strictEqual(breatheCheck.workingDark.state, 'running', 'AI-working animation is running (' + JSON.stringify(breatheCheck.workingDark) + ')');
     assert.strictEqual(breatheCheck.workingDark.wc, 'opacity', 'AI-working promotes will-change: opacity');
     assert.strictEqual(breatheCheck.pausedDark.state, 'paused', 'data-agy-ambient-paused pauses breathing animation');
     assert.strictEqual(breatheCheck.workingLight.anim, 'agyAmbGlowBreathe', 'AI-working Light mode animates agyAmbGlowBreathe');

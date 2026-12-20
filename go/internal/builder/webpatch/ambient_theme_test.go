@@ -2058,8 +2058,8 @@ function pageHtml(mode) {
           '<div id="hover-actions-bar" style="background:linear-gradient(to right, transparent 0%, var(--background) 30%)"><button>Copy</button></div>' +
           '<div class="surface-composer"><div class="surface-composer-card"><input id="comp-in" type="text"/></div></div>' +
         '</div>' +
-        '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background">' +
-          '<div id="plugins-scroller" class="flex-1 overflow-y-auto min-h-0" style="height:120px">' +
+        '<div id="plugins-page-wrap" class="flex-1 flex flex-col overflow-hidden h-full min-h-0 bg-background" style="height:120px">' +
+          '<div id="plugins-scroller" class="flex-1 overflow-y-auto min-h-0" style="height:120px;max-height:120px">' +
             '<div id="plugins-sticky-header" class="sticky top-0 z-20 bg-background">Plugins</div>' +
             '<div style="height:600px">Cards</div>' +
           '</div>' +

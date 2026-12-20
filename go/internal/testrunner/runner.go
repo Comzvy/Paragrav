@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"agy/internal/builder"
 	"agy/internal/runner"
 )
 
@@ -342,6 +343,22 @@ func RunSuite(opts Options, stdout, stderr io.Writer) Summary {
 		}
 	}
 
+	// Gate 1b: Upstream lockfile & cross-file version/SHA/URL consistency
+	if shouldRun("upstream") {
+		lock, drifts, err := builder.VerifyUpstreamConsistency(root)
+		if err != nil {
+			record("upstream-lock", "FAIL", err.Error())
+		} else if len(drifts) > 0 {
+			msgs := make([]string, 0, len(drifts))
+			for _, d := range drifts {
+				msgs = append(msgs, d.String())
+			}
+			record("upstream-lock", "FAIL", fmt.Sprintf("%d drift(s) against %s: %s", len(drifts), builder.UpstreamLockPathRel, strings.Join(msgs, "; ")))
+		} else {
+			record("upstream-lock", "PASS", fmt.Sprintf("core %s (%s) synchronized across Android, Core, Desktop, and CI", lock.CoreVersion, lock.BuildID))
+		}
+	}
+
 	// Gate 2: Go platform unit tests (go test ./...)
 	if shouldRun("go") {
 		goDir := filepath.Join(root, "go")
@@ -588,7 +605,7 @@ Usage: agy-test [options]
 
 Options:
   --root <dir>          Project root directory (auto-detected)
-  --only <gate>         Run one gate: cert|go|rust|byok|web|env|kotlin|e2e
+  --only <gate>         Run one gate: cert|upstream|go|rust|byok|web|env|kotlin|e2e
   --allow-jvm-skip      Permit passing when JDK/Gradle is absent (V9 opt-out)
   --e2e                 Force live E2E core server test
   --skip-e2e            Skip live E2E core server test
@@ -609,9 +626,9 @@ Options:
 			i++
 			opts.Only = strings.ToLower(strings.TrimSpace(args[i]))
 			switch opts.Only {
-			case "cert", "go", "rust", "byok", "web", "env", "kotlin", "e2e":
+			case "cert", "upstream", "go", "rust", "byok", "web", "env", "kotlin", "e2e":
 			default:
-				fmt.Fprintf(stderr, "agy-test: unknown gate %q (valid: cert|go|rust|byok|web|env|kotlin|e2e)\n", args[i])
+				fmt.Fprintf(stderr, "agy-test: unknown gate %q (valid: cert|upstream|go|rust|byok|web|env|kotlin|e2e)\n", args[i])
 				return 2
 			}
 		case "--allow-jvm-skip":

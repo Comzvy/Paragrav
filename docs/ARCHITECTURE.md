@@ -184,12 +184,12 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 | Binary (`go/cmd/*`) | Internal Package | Target Platforms | Role & Contract |
 | :--- | :--- | :--- | :--- |
 | `cmd/agy-byok-proxy` | `agy/internal/byok` | Host (`windows`/`linux`/`darwin` x `amd64`/`arm64`) | Zero-Node Desktop Companion Hybrid BYOK Proxy (`import`, `start`, `models`, `export`, `launch`, `remote`, flag-only daemon mode), `M1500..M1650`, SSE translation |
-| `cmd/agy-build` | `agy/internal/builder` | Host + Android `linux/arm64` | Master APK/web/env builder producing `dist/paragrav.apk` (`dist/paragrav-dev.apk` for `--dev`): `apk`, `rust`, `config`, `stage`, `align`, `sign`, `verify`, `env`, `web [build\|patch-main]` |
+| `cmd/agy-build` | `agy/internal/builder` | Host + Android `linux/arm64` | Master APK/web/env/upstream builder producing `dist/paragrav.apk` (`dist/paragrav-dev.apk` for `--dev`): `apk`, `rust`, `config`, `stage`, `align`, `sign`, `verify`, `env`, `web [build\|patch-main --diagnose]`, `upstream [check\|diagnose\|sync]` |
 | `cmd/agy-pkg` | `agy/internal/pkgmgr` | Android `linux/arm64` (`$PREFIX/bin/pkg`) | Native Bionic package manager (14 commands + apt compat flags), native `ar`/Release/`vercmp`/resolver/fail-closed `tar` |
 | `cmd/agy-env` | `agy/internal/envkit` | Android `linux/arm64` (`$PREFIX/bin/agy-env` + symlinks) | System diagnostics (`agy-system`), log viewer (`agy-logs`), Gateway HTTP clipboard (`termux-clipboard-{get,set}`) |
 | `cmd/agy-bus` | `agy/internal/iobus` | Android `linux/arm64` (`$PREFIX/bin/agy-bus`) | IO event bus (`split`, `fifo-listen`, `fifo-write`, `publish`, `sink`, `notify-tray`, `broadcast-url`) with FUSE-safe FIFO redirection |
 | `cmd/agy-runner` | `agy/internal/runner` | Android `linux/arm64` (`$PREFIX/bin/agy-runner`) | Standalone core supervisor (`prepare`, `start`, `stop`, `probe`, `e2e`) |
-| `cmd/agy-test` | `agy/internal/testrunner` | Host + Android `linux/arm64` | Unified verification gate (TLS cert 30d/60d check, workspace tests, Kotlin/JVM fail-closed skip accounting, web/env/pkg/byok-proxy smoke gates) |
+| `cmd/agy-test` | `agy/internal/testrunner` | Host + Android `linux/arm64` | Unified verification gate (TLS cert 30d/60d check, `upstream` lockfile consistency check, workspace tests, Kotlin/JVM fail-closed skip accounting, web/env/pkg/byok-proxy smoke gates) |
 
 ### 6.1 Architectural Decision on `app/src/main/assets/remote/byok-proxy.mjs`
 
@@ -206,13 +206,13 @@ Both Android WebView and Windows 11 Desktop WebView2 render the same `web/` work
 | :--- | :--- | :--- | :--- |
 | **Proprietary Upstream Google Assets** *(read-only, never edited directly)* | `main.js` (15.50 MB), `compiled_tailwind.css` (461 KB), `google_signin.svg`, `diff_worker.js`, `audio_processor.js`, `page_agent_bundle.js`, `page_facade_bundle.js`, `prism_bundle.js`, `antigravityActionRequired.mp3`, `antigravityCascadeDone.mp3`, `i18n/` (30 locales, Paragrav-branded), `prism/` (179), `symbols-icons/` (316), `voices/` (27), `workers/` (4) | Upstream `v2.42.0` static copy | Copied verbatim (`i18n/` branded to Paragrav) |
 | **Custom WebView UI, Themes & Touch Gestures** | `index.html`, `dark.png`, `light.png`, `jetbox.css`, `src.manifest`, `src/{boot,core,patches}/**` (17 modular patch groups / 114 fragments → 20 generated bundles covering Light/Dark/System & Ambient Glass theme parity, 100vw push-drawers, `v2.42.0` sectioned Settings `Preferences`/`Agent`/`System` with inline `Catalogue` & `Remote` screens, `app_updates/*` in-app Software Update modal with XSS-safe Markdown release notes + floating download pill + Settings card, `media_zoom/*` lightbox + inline pinch-zoom with PDF exclusion, `voice_input/*`, `startup_ready/*`, `ai_models_menu/local_hf.js`, `web_optimizations/{touch-gestures.js,search-clear.js}` 1:1 GPU gestures & opaque anti-flash modal shields; zero `:has()`) | Shared Web UI & Touch UX | Verified with `node --check` & zero `:has()` CSS gate |
-| **Web Bundler & Non-Destructive `main.js` Patcher** | `go/cmd/agy-build web [build\|patch-main]` writing into gitignored `web/generated/**` | Web bundler | Deterministic, idempotent, fail-closed |
+| **Web Bundler & Non-Destructive `main.js` Patcher** | `go/cmd/agy-build web [build\|patch-main --diagnose]` writing into gitignored `web/generated/**`; wraps every `patches/*.js` IIFE in a `__AG_RUN_PATCH__` fault boundary (`window.__AG_PATCH_STATUS__`, Safe Mode `?safeMode=1` / `sessionStorage.ag_safe_mode` cosmetic bypass, and `__AG_CREATE_GUARDED_OBSERVER__` circuit breaker from `boot/custom-elements-guard.js`) | Web bundler & runtime isolation | Deterministic, idempotent, fail-closed, runtime-isolated |
 
 ---
 
 ## 8. Static & Non-Code Runtime Assets
 
-- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/AGENTS.md`, `docs/assets/{logo.png,hero_dark.png}`
+- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`)*, `config/AGENTS.md`, `docs/assets/{logo.png,hero_dark.png}`
 - **Core glibc & pristine Linux ARM64 binary (`v2.42.0` / `2.42.0-6194469217894400`, `go1.28-20261211-RC00`):** `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 POSIX exec wrappers); `modules/core/pristine/language_server.tar.gz` *(gitignored, hydrated with SHA-256 verification)*:
   - `language_server.tar.gz`: `103,907,150` bytes, SHA-256 `b0079d8c38bd00089e7edaee74d10813bdbf4c13870c7fea47f1c19d533a890c`
   - Pristine `language_server`: `263,934,952` bytes, SHA-256 `163a4ac3feaa13251d9a8a27017bea12ce3ce89e8896eb16efc57b20e99a4d26`

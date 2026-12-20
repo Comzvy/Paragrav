@@ -948,8 +948,8 @@ func VerifyPatchedContent(content string) []string {
 	return failed
 }
 
-// PatchMainContent applies all 26 patches in the exact canonical order of
-// web/patch_main.py and verifies every required assertion fail-closed.
+// PatchMainContent applies all canonical main.js patches in order and verifies
+// every required assertion fail-closed.
 func PatchMainContent(content string) (string, bool, error) {
 	anyMod := false
 	if strings.Contains(content, "\r\n") {
@@ -957,47 +957,9 @@ func PatchMainContent(content string) (string, bool, error) {
 		anyMod = true
 	}
 
-	patches := []func(string) (string, bool){
-		PatchAppearance,
-		PatchTouchHapticsSetting,
-		PatchKeepScreenOnSetting,
-		PatchVoiceInput,
-		PatchOnboardingLayout,
-		PatchMcpPluginsFallback,
-		PatchVoiceModeWorklet,
-		PatchRemoteProjectsStartup,
-		PatchAgentStreamResync,
-		PatchComposerPlusButton,
-		PatchDefaultProjectDir,
-		PatchMobileProjectSettings,
-		PatchRemoteAvatarSpacer,
-		PatchRemoteControlBoot,
-		PatchGoogleAccountsHooks,
-		PatchDesktopPortraitUX,
-		PatchCustomizationsStoreBridge,
-		PatchExternalFileOpen,
-		PatchTerminalNotFound,
-		PatchHybridModels,
-		PatchHybridOrchestrator,
-		PatchSideQuestionInsert,
-		PatchDesktopSwipe,
-		PatchSettingsMenuSwipe,
-		PatchTerminalMobile,
-		PatchContextQuotaIndicator,
-		PatchAgentNotifications,
-		PatchOverviewBrowserLauncher,
-		PatchI18nCatalogPath,
-		PatchDefaultPreferences,
-		PatchParagravBranding,
-		PatchDisableOpenInNewTab,
-		PatchEmbeddedSettingsScreens,
-		PatchAmbientGlassTheme,
-		PatchOverlayScrollbarClipping,
-	}
-
-	for _, fn := range patches {
+	for _, p := range CanonicalMainPatches() {
 		var mod bool
-		content, mod = fn(content)
+		content, mod = p.Apply(content)
 		if mod {
 			anyMod = true
 		}

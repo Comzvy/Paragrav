@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "core_version": "2.42.0",
+  "build_id": "2.42.0-6194469217894400",
+  "build_tag": "go1.28-20261211-RC00",
+  "linux_arm64": {
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-arm64",
+    "archive_filename": "language_server.tar.gz",
+    "archive_sha256": "b0079d8c38bd00089e7edaee74d10813bdbf4c13870c7fea47f1c19d533a890c",
+    "binary_filename": "language_server",
+    "pristine_sha256": "163a4ac3feaa13251d9a8a27017bea12ce3ce89e8896eb16efc57b20e99a4d26",
+    "pristine_size": 263934952,
+    "patched_full_sha256": "71be57248f90e1b51e754a00a583fcaf5ec1b0d8b0b3ef80da88c7a807412c10",
+    "patched_nobypass_sha256": "4c417ca253584d3d579d885693dc13efa6272e0c50baa0556cf56b884acdddcc"
+  },
+  "windows_x64": {
+    "core_version": "2.42.0"
+  }
+}

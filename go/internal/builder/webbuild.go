@@ -40,6 +40,19 @@ var (
 	reIIFEClose1 = regexp.MustCompile(`\)\(\);?$`)
 	reIIFEClose2 = regexp.MustCompile(`\}\)\(\);?$`)
 	reIIFEClose3 = regexp.MustCompile(`\}\(\);?$`)
+
+	// cosmeticPatchBundles lists non-critical UI overlay patches that can be
+	// cleanly bypassed when Safe Mode (?safeMode=1 / sessionStorage.ag_safe_mode=1)
+	// is active after an upstream Antigravity UI break.
+	cosmeticPatchBundles = map[string]bool{
+		"patches/ambient_theme.js":     true,
+		"patches/gemini_ui.js":         true,
+		"patches/media_zoom.js":        true,
+		"patches/plugin_layout.js":     true,
+		"patches/context_indicator.js": true,
+		"patches/touch_model_menu.js":  true,
+		"patches/app_updates.js":       true,
+	}
 )
 
 // IsAlreadyIIFE ports web/build.sh's awk detector verbatim: strips /* */ block
@@ -227,8 +240,23 @@ func BuildWebBundles(opts WebBuildOptions) (*WebBuildResult, error) {
 		}
 
 		content := buf.Bytes()
+		outSlash := filepath.ToSlash(b.Output)
 		var outBytes []byte
-		if b.IIFE && !IsAlreadyIIFE(string(content)) {
+		if b.IIFE && strings.HasPrefix(outSlash, "patches/") {
+			isCosmetic := "false"
+			if cosmeticPatchBundles[outSlash] {
+				isCosmetic = "true"
+			}
+			var wrapped bytes.Buffer
+			wrapped.WriteString("(function(){\nvar __agExec=function(){\n")
+			wrapped.Write(content)
+			wrapped.WriteString("\n};\nif(typeof window!==\"undefined\"&&typeof window.__AG_RUN_PATCH__===\"function\"){window.__AG_RUN_PATCH__(")
+			wrapped.WriteString(fmt.Sprintf("%q", outSlash))
+			wrapped.WriteString(",__agExec,")
+			wrapped.WriteString(isCosmetic)
+			wrapped.WriteString(");}else{__agExec();}\n})();\n")
+			outBytes = wrapped.Bytes()
+		} else if b.IIFE && !IsAlreadyIIFE(string(content)) {
 			var wrapped bytes.Buffer
 			wrapped.WriteString("(function(){\n")
 			wrapped.Write(content)

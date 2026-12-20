@@ -497,12 +497,14 @@ func PrepareRuntime(opts PrepareRuntimeOptions) error {
 	checksumsPath := filepath.Join(coreDir, "spec", "checksums.json")
 
 	modeTag := "[WITH BYPASS]"
-	targetSHA := TargetSHAFull
 	cachePrefix := "language_server_patched_"
 	if noBypass {
 		modeTag = "[NO BYPASS]"
-		targetSHA = TargetSHANoBypass
 		cachePrefix = "language_server_patched_nobypass_"
+	}
+	targetSHA, err := ResolvePatchedTargetSHA(projectRoot, noBypass)
+	if err != nil {
+		return fmt.Errorf("resolve patched target SHA: %w", err)
 	}
 
 	fmt.Println(strings.Repeat("=", 60))

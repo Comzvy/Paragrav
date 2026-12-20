@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,8 @@ func run(args []string) int {
 		return cmdEnv(args[1:])
 	case "web":
 		return cmdWeb(args[1:])
+	case "upstream":
+		return cmdUpstream(args[1:])
 	default:
 		// If the first argument is a flag (e.g. `agy-build --dev`), default to `apk`.
 		if strings.HasPrefix(args[0], "-") {
@@ -79,8 +82,11 @@ Subcommands:
   env             Pack bootstrap/assets/manifest: env [bootstrap|assets|all|manifest]
                   Flags: --no-trim, --check, --zip <p>, --out <p>, --extra-deb <p>,
                          --env-dir <dir>, --assets-dir <dir>, --project-root <dir>
-  web             Build web bundles or patch main.js: web [build|patch-main]
-                  Flags: --web-dir <dir>, --allow-missing-node, --project-root <dir> [file]
+  web             Build web bundles or patch/diagnose main.js: web [build|patch-main]
+                  Flags: --web-dir <dir>, --diagnose, --json, --allow-missing-node,
+                         --project-root <dir> [file]
+  upstream        Verify, diagnose, or sync upstream Antigravity metadata:
+                  upstream [check|diagnose|sync] [--json] [--main-js <file>] [--project-root <dir>]
   help            Show this usage message
 `)
 }
@@ -547,16 +553,22 @@ func cmdWeb(args []string) int {
 		projectRoot      string
 		webDir           string
 		allowMissingNode bool
+		diagnose         bool
+		asJSON           bool
 		pos              []string
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
 		case "-h", "--help":
-			fmt.Println("Usage: agy-build web [build|patch-main] [--web-dir <dir>] [--allow-missing-node] [--project-root <dir>] [main.js]")
+			fmt.Println("Usage: agy-build web [build|patch-main] [--web-dir <dir>] [--diagnose] [--json] [--allow-missing-node] [--project-root <dir>] [main.js]")
 			return 0
 		case "--allow-missing-node":
 			allowMissingNode = true
+		case "--diagnose":
+			diagnose = true
+		case "--json":
+			asJSON = true
 		case "--web-dir":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "[ERROR] --web-dir requires a directory path")
@@ -616,6 +628,23 @@ func cmdWeb(args []string) int {
 			}
 			target = filepath.Join(webDir, "main.js")
 		}
+		if diagnose {
+			rep, err := webpatch.DiagnoseMainFile(target)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%v\n", err)
+				return 1
+			}
+			if asJSON {
+				b, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(b))
+			} else {
+				fmt.Print(webpatch.FormatDiagnoseReport(rep))
+			}
+			if !rep.OK {
+				return 1
+			}
+			return 0
+		}
 		if err := webpatch.PatchMainFile(target); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return 1
@@ -623,6 +652,173 @@ func cmdWeb(args []string) int {
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "[ERROR] Unknown web subcommand: %s (expected build|patch-main)\n", sub)
+		return 2
+	}
+}
+
+func cmdUpstream(args []string) int {
+	sub := "check"
+	var (
+		projectRoot string
+		mainJSPath  string
+		asJSON      bool
+		pos         []string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Println("Usage: agy-build upstream [check|diagnose|sync] [--json] [--main-js <file>] [--project-root <dir>]")
+			return 0
+		case "--json":
+			asJSON = true
+		case "--main-js":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --main-js requires a file path")
+				return 2
+			}
+			i++
+			mainJSPath = args[i]
+		case "--project-root":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "[ERROR] --project-root requires a directory path")
+				return 2
+			}
+			i++
+			projectRoot = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "[ERROR] Unknown argument: %s\n", arg)
+				return 2
+			}
+			pos = append(pos, arg)
+		}
+	}
+	if len(pos) > 0 {
+		sub = pos[0]
+	}
+
+	root, err := builder.ResolveProjectRoot(projectRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+
+	switch sub {
+	case "check":
+		lock, drifts, err := builder.VerifyUpstreamConsistency(root)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			return 1
+		}
+		if asJSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"ok":     len(drifts) == 0,
+				"lock":   lock,
+				"drifts": drifts,
+			}, "", "  ")
+			fmt.Println(string(b))
+		} else if len(drifts) == 0 {
+			fmt.Printf("[OK] upstream.lock.json (%s / %s) is synchronized across Android, Core, Desktop, and CI\n",
+				lock.CoreVersion, lock.BuildID)
+		} else {
+			fmt.Fprintf(os.Stderr, "[ERROR] Found %d drift(s) against %s:\n", len(drifts), builder.UpstreamLockPathRel)
+			for _, d := range drifts {
+				fmt.Fprintf(os.Stderr, "  - %s\n", d.String())
+			}
+		}
+		if len(drifts) > 0 {
+			return 1
+		}
+		return 0
+
+	case "sync":
+		lock, err := builder.LoadUpstreamLock(root)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			return 1
+		}
+		updated, err := builder.SyncUpstreamMetadata(root, lock)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] sync failed: %v\n", err)
+			return 1
+		}
+		_, drifts, vErr := builder.VerifyUpstreamConsistency(root)
+		if vErr != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] verify after sync: %v\n", vErr)
+			return 1
+		}
+		if asJSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"ok":      len(drifts) == 0,
+				"updated": updated,
+				"drifts":  drifts,
+			}, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			if len(updated) == 0 {
+				fmt.Printf("[OK] All files already match %s (%s)\n", builder.UpstreamLockPathRel, lock.CoreVersion)
+			} else {
+				fmt.Printf("[OK] Synchronized %d file(s) from %s (%s):\n", len(updated), builder.UpstreamLockPathRel, lock.CoreVersion)
+				for _, u := range updated {
+					fmt.Printf("  - %s\n", u)
+				}
+			}
+			for _, d := range drifts {
+				fmt.Fprintf(os.Stderr, "  [DRIFT] %s\n", d.String())
+			}
+		}
+		if len(drifts) > 0 {
+			return 1
+		}
+		return 0
+
+	case "diagnose":
+		lock, drifts, lErr := builder.VerifyUpstreamConsistency(root)
+		if mainJSPath == "" {
+			mainJSPath = filepath.Join(root, "web", "main.js")
+		}
+		webRep, wErr := webpatch.DiagnoseMainFile(mainJSPath)
+		ok := lErr == nil && len(drifts) == 0 && wErr == nil && webRep.OK
+		if asJSON {
+			payload := map[string]any{
+				"ok":           ok,
+				"lock":         lock,
+				"drifts":       drifts,
+				"web_diagnose": webRep,
+			}
+			if lErr != nil {
+				payload["lock_error"] = lErr.Error()
+			}
+			if wErr != nil {
+				payload["web_error"] = wErr.Error()
+			}
+			b, _ := json.MarshalIndent(payload, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			if lErr != nil {
+				fmt.Fprintf(os.Stderr, "[ERROR] lockfile check: %v\n", lErr)
+			} else if len(drifts) > 0 {
+				fmt.Fprintf(os.Stderr, "[FAIL] Upstream lockfile drift (%d):\n", len(drifts))
+				for _, d := range drifts {
+					fmt.Fprintf(os.Stderr, "  - %s\n", d.String())
+				}
+			} else {
+				fmt.Printf("[OK] Upstream lockfile synchronized (%s / %s)\n", lock.CoreVersion, lock.BuildID)
+			}
+			if wErr != nil {
+				fmt.Fprintf(os.Stderr, "[ERROR] webpatch diagnose: %v\n", wErr)
+			} else {
+				fmt.Print(webpatch.FormatDiagnoseReport(webRep))
+			}
+		}
+		if !ok {
+			return 1
+		}
+		return 0
+
+	default:
+		fmt.Fprintf(os.Stderr, "[ERROR] Unknown upstream subcommand: %s (expected check|diagnose|sync)\n", sub)
 		return 2
 	}
 }

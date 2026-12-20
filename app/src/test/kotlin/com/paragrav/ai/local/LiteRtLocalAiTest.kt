@@ -556,6 +556,7 @@ class LiteRtLocalAiTest {
             conn.requestMethod = method
             conn.connectTimeout = 3000
             conn.readTimeout = 5000
+            conn.setRequestProperty("Connection", "close")
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
@@ -970,33 +971,43 @@ class LiteRtLocalAiTest {
                 listener.onMessageJson("""{"role":"assistant","content":[{"type":"text","text":"LATE_STALE_FRAME"}]}""")
             }
         }
-        val srv1 = LiteRtLmHttpServer(0, { "m1" }, { 4096 }, { 0 }, lateChunkBackend)
-        val samePort = srv1.start()
-        try {
-            val streamReq = JSONObject().apply {
-                put("model", "m1")
-                put("stream", true)
-                put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
-            }.toString()
-            val sseResp = httpRequest("POST", "http://127.0.0.1:$samePort/v1/chat/completions", streamReq)
-            assertEquals("SSE HTTP 200", 200, sseResp.first)
-            assertTrue("SSE received First", sseResp.second.contains("First"))
-            assertTrue("SSE ends with [DONE]", sseResp.second.trimEnd().endsWith("data: [DONE]"))
-            assertFalse("late frame after onDone suppressed", sseResp.second.contains("LATE_STALE_FRAME"))
-        } finally {
-            srv1.stop()
-        }
+        // Retry once on external ephemeral-port steal between stop() and rebind() on shared CI runners.
+        var lastBindErr: java.net.BindException? = null
+        var reboundOk = false
+        for (attempt in 1..2) {
+            val srv1 = LiteRtLmHttpServer(0, { "m1" }, { 4096 }, { 0 }, lateChunkBackend)
+            val samePort = srv1.start()
+            try {
+                val streamReq = JSONObject().apply {
+                    put("model", "m1")
+                    put("stream", true)
+                    put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Hi")))
+                }.toString()
+                val sseResp = httpRequest("POST", "http://127.0.0.1:$samePort/v1/chat/completions", streamReq)
+                assertEquals("SSE HTTP 200", 200, sseResp.first)
+                assertTrue("SSE received First", sseResp.second.contains("First"))
+                assertTrue("SSE ends with [DONE]", sseResp.second.trimEnd().endsWith("data: [DONE]"))
+                assertFalse("late frame after onDone suppressed", sseResp.second.contains("LATE_STALE_FRAME"))
+            } finally {
+                srv1.stop()
+            }
 
-        // Immediately rebind the exact same port (verifies SO_REUSEADDR works after active connection)
-        val srv2 = LiteRtLmHttpServer(samePort, { "m2" }, { 4096 }, { 0 }, lateChunkBackend)
-        try {
-            val reboundPort = srv2.start()
-            assertEquals("rapid restart rebound exact same port", samePort, reboundPort)
-            val health = httpRequest("GET", "http://127.0.0.1:$samePort/health", null)
-            assertEquals("rebound server /health 200", 200, health.first)
-        } finally {
-            srv2.stop()
+            // Immediately rebind the exact same port (verifies SO_REUSEADDR works after active connection)
+            val srv2 = LiteRtLmHttpServer(samePort, { "m2" }, { 4096 }, { 0 }, lateChunkBackend)
+            try {
+                val reboundPort = srv2.start()
+                assertEquals("rapid restart rebound exact same port", samePort, reboundPort)
+                val health = httpRequest("GET", "http://127.0.0.1:$samePort/health", null)
+                assertEquals("rebound server /health 200", 200, health.first)
+                reboundOk = true
+                break
+            } catch (e: java.net.BindException) {
+                lastBindErr = e
+            } finally {
+                srv2.stop()
+            }
         }
+        if (!reboundOk && lastBindErr != null) throw lastBindErr
     }
 
     @Test

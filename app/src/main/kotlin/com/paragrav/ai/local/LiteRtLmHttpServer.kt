@@ -198,6 +198,8 @@ class LiteRtLmHttpServer(
         running.set(false)
         val sock = serverSocket
         serverSocket = null
+        val t = acceptThread
+        acceptThread = null
         if (sock != null) {
             try {
                 sock.close()
@@ -214,6 +216,13 @@ class LiteRtLmHttpServer(
         try {
             workerPool.shutdownNow()
         } catch (_: Throwable) {
+        }
+        if (t != null && t !== Thread.currentThread()) {
+            try {
+                t.join(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 

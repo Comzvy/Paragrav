@@ -2235,6 +2235,9 @@ function pageHtml(mode) {
     const android = await evalJs('(() => {' +
         'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
         'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+        'for (const sel of ["#plugins-sticky-header", "#sheet-sticky-hdr", "[data-testid=\\"settings-sidebar\\"] .sticky.top-0", "#sidebar-pinned-sec-hdr"]) {' +
+          'const el = document.querySelector(sel); if (el) el.style.setProperty("transition", "none", "important");' +
+        '}' +
         'let inFlowBlurredCount = 0;' +
         'for (const sel of [".surface-composer", ".agy-teammate-bubble", "#plugins-sticky-header", "#sheet-sticky-hdr", "#desktop-sidebar-nav", "#code-gutter-sticky"]) {' +
           'const el = document.querySelector(sel); if (!el) continue;' +
@@ -2578,6 +2581,8 @@ function pageHtml(mode) {
         'const bf = (s, p) => { const c = cs(s, p); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
         'const compEl = document.querySelector(".surface-composer");' +
         'compEl.style.setProperty("transition", "none", "important");' +
+        'const setStInit = document.querySelector("[data-testid=\\"settings-sidebar\\"] .sticky.top-0");' +
+        'if (setStInit) setStInit.style.setProperty("transition", "none", "important");' +
         'const restingBorder = cs(".surface-composer").borderColor;' +
         'document.getElementById("comp-in").focus();' +
         'const focusedBorder = cs(".surface-composer").borderColor;' +

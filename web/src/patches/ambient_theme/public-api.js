@@ -137,8 +137,18 @@ function initAmbientTheme() {
       return next;
     },
     mountSettingsCard: ambientMountSettingsCard,
+    isAiWorking: function () {
+      return typeof ambientIsAiWorking === 'function' ? ambientIsAiWorking() : false;
+    },
+    refreshAiActivity: function () {
+      return typeof ambientEvaluateAiWorking === 'function' ? ambientEvaluateAiWorking(doc) : false;
+    },
     probe: function () {
       var s = ambientGetState();
+      var root = doc && doc.documentElement;
+      var breatheAttr = Boolean(root && root.getAttribute('data-agy-ambient-breathe') === 'true');
+      var aiWorkingAttr = Boolean(root && root.getAttribute(AMBIENT_AI_WORKING_ATTR) === 'true');
+      var pausedAttr = Boolean(root && root.getAttribute('data-agy-ambient-paused') === 'true');
       return {
         installed: true,
         enabled: s.enabled,
@@ -147,10 +157,13 @@ function initAmbientTheme() {
         glow: s.glow,
         mode: s.mode,
         breathe: s.breathe,
-        fastGlass: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-fast') === 'true'),
-        domActive: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient') === 'true'),
-        domMode: (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-mode')) || null,
-        breathingActive: Boolean(doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-ambient-breathe') === 'true'),
+        fastGlass: Boolean(root && root.getAttribute('data-agy-ambient-fast') === 'true'),
+        domActive: Boolean(root && root.getAttribute('data-agy-ambient') === 'true'),
+        domMode: (root && root.getAttribute('data-agy-ambient-mode')) || null,
+        breathingActive: breatheAttr,
+        aiWorking: aiWorkingAttr,
+        breathingAnimating: Boolean(s.enabled && breatheAttr && aiWorkingAttr && !pausedAttr),
+        aiObserverAttached: Boolean(_ambientAiObserver),
         backdropMounted: Boolean(doc && doc.getElementById(AMBIENT_BG_ID)),
         styleMounted: Boolean(doc && doc.getElementById(AMBIENT_STYLE_ID))
       };

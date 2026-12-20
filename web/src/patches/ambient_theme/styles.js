@@ -27,9 +27,10 @@
  *       Pane, Settings Drawer) glide side-by-side (`-100% <-> 0%` / `+100% <-> 0%`)
  *       with ZERO pixel overlap directly over the ONE fixed root light canvas,
  *       while fullscreen portrait Settings cleanly hides `.agy-shell` behind it.
- *  3. Zero-overhead GPU-composited Ambient Breathing (`[data-agy-ambient-breathe="true"]`):
+ *  3. Zero-overhead GPU-composited Ambient Breathing (`[data-agy-ambient-breathe="true"][data-agy-ai-working="true"]`):
  *     - Animates strictly `opacity` on `#agy-ambient-glass-bg::before` (9s ease-in-out
- *       infinite) — ZERO JS timers, ZERO rAF loops, ZERO paint/layout work.
+ *       infinite) ONLY while the AI is actively working — ZERO idle load, ZERO rAF
+ *       loops, ZERO paint/layout work, and smooth 600ms ease-out settle back to rest.
  *     - Auto-pauses when hidden (`[data-agy-ambient-paused="true"]`), during 1:1
  *       finger swipe/drag, and disables under `prefers-reduced-motion: reduce`.
  *  4. Seamless scroll-aware sticky headers (zero "belang" stripes at rest,
@@ -443,9 +444,10 @@ function getAmbientThemeCss() {
     '  pointer-events: none;',
     '  background-image: var(--agy-amb-canvas-bg);',
     '  opacity: 1;',
+    '  transition: opacity 600ms ease-out;',
     '}',
-    '/* GPU-composited pure-opacity Ambient Breathing (zero JS timers, zero paint) */',
-    'html[data-agy-ambient="true"][data-agy-ambient-breathe="true"] #agy-ambient-glass-bg::before {',
+    '/* GPU-composited pure-opacity Ambient Breathing — animates ONLY while AI is actively working (zero idle load) */',
+    'html[data-agy-ambient="true"][data-agy-ambient-breathe="true"][data-agy-ai-working="true"] #agy-ambient-glass-bg::before {',
     '  will-change: opacity;',
     '  animation: agyAmbGlowBreathe 9s ease-in-out infinite;',
     '}',
@@ -467,6 +469,7 @@ function getAmbientThemeCss() {
     '  html[data-agy-ambient="true"] #agy-ambient-glass-bg::before,',
     '  .agy-amb-preview-glow[data-breathing="true"] {',
     '    animation: none !important;',
+    '    transition: none !important;',
     '    will-change: auto !important;',
     '    opacity: 1 !important;',
     '  }',

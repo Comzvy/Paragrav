@@ -15,6 +15,8 @@ var _ambientObserver = null;
 var _ambientSidecarLoadBound = false;
 var _ambientScrollTrackerBound = false;
 var _ambientVisibilityBound = false;
+var _ambientVisibilityHandler = null;
+var _ambientVisibilityDoc = null;
 var _ambientRemoteTimer = null;
 var _ambientRemoteInFlight = false;
 var _ambientRemotePending = null;
@@ -571,7 +573,7 @@ function installAmbientScrollTracker(doc) {
   }
 }
 
-function ambientSyncVisibilityPaused(doc) {
+function ambientSyncVisibilityPaused(doc, fromVisibilityEvent) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
   if (!targetDoc || !targetDoc.documentElement) return;
   var root = targetDoc.documentElement;
@@ -581,19 +583,46 @@ function ambientSyncVisibilityPaused(doc) {
       root.setAttribute('data-agy-ambient-paused', 'true');
     } else {
       root.removeAttribute('data-agy-ambient-paused');
+      if (fromVisibilityEvent && _ambientState.enabled && _ambientState.breathe && typeof ambientEvaluateAiWorking === 'function') {
+        ambientEvaluateAiWorking(targetDoc);
+      }
     }
   } catch (_) {}
 }
 
-function installAmbientVisibilityPause(doc) {
-  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+function ambientSyncVisibilityPauseListener(doc) {
+  var targetDoc = doc || _ambientVisibilityDoc || (typeof document !== 'undefined' ? document : null);
+  var shouldListen = Boolean(_ambientState.enabled && _ambientState.breathe);
+  if (!shouldListen) {
+    if (_ambientVisibilityBound && _ambientVisibilityHandler && _ambientVisibilityDoc &&
+        typeof _ambientVisibilityDoc.removeEventListener === 'function') {
+      try {
+        _ambientVisibilityDoc.removeEventListener('visibilitychange', _ambientVisibilityHandler, false);
+        _ambientVisibilityBound = false;
+        _ambientVisibilityHandler = null;
+        _ambientVisibilityDoc = null;
+      } catch (_) {}
+    }
+    return;
+  }
   if (!targetDoc || _ambientVisibilityBound || typeof targetDoc.addEventListener !== 'function') return;
+  _ambientVisibilityHandler = function () {
+    if (!_ambientState.enabled || !_ambientState.breathe) return;
+    ambientSyncVisibilityPaused(targetDoc, true);
+  };
+  _ambientVisibilityDoc = targetDoc;
   _ambientVisibilityBound = true;
   try {
-    targetDoc.addEventListener('visibilitychange', function () {
-      ambientSyncVisibilityPaused(targetDoc);
-    }, false);
-  } catch (_) {}
+    targetDoc.addEventListener('visibilitychange', _ambientVisibilityHandler, false);
+  } catch (_) {
+    _ambientVisibilityBound = false;
+    _ambientVisibilityHandler = null;
+    _ambientVisibilityDoc = null;
+  }
+}
+
+function installAmbientVisibilityPause(doc) {
+  ambientSyncVisibilityPauseListener(doc);
 }
 
 function ambientApplyToDom(doc, state, wasEnabled) {
@@ -668,7 +697,11 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         }
       }
       ensureAmbientBackdropLayer(targetDoc, true);
-      ambientSyncVisibilityPaused(targetDoc);
+      ambientSyncVisibilityPauseListener(targetDoc);
+      ambientSyncVisibilityPaused(targetDoc, false);
+      if (typeof ambientSyncAiActivityTracker === 'function') {
+        ambientSyncAiActivityTracker(targetDoc);
+      }
       ambientSyncScrolledContainers(targetDoc);
     } else {
       var hadAmbientAttr = root.getAttribute('data-agy-ambient') === 'true';
@@ -679,6 +712,7 @@ function ambientApplyToDom(doc, state, wasEnabled) {
       root.removeAttribute('data-agy-ambient-glow');
       root.removeAttribute('data-agy-ambient-breathe');
       root.removeAttribute('data-agy-ambient-paused');
+      root.removeAttribute('data-agy-ai-working');
       root.removeAttribute('data-agy-ambient-fast');
       ambientClearCssVariables(root);
 
@@ -691,6 +725,10 @@ function ambientApplyToDom(doc, state, wasEnabled) {
         body.removeAttribute('data-agy-ambient-fast');
       }
       ensureAmbientBackdropLayer(targetDoc, false);
+      ambientSyncVisibilityPauseListener(targetDoc);
+      if (typeof ambientStopAiActivityTracker === 'function') {
+        ambientStopAiActivityTracker(targetDoc);
+      }
       ambientClearScrolledContainers(targetDoc);
 
       if (wasEnabled || hadAmbientAttr) {

@@ -209,14 +209,46 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		}
 	}
 	for _, breatheGuard := range []string{
-		`html[data-agy-ambient="true"][data-agy-ambient-breathe="true"] #agy-ambient-glass-bg::before`,
+		`html[data-agy-ambient="true"][data-agy-ambient-breathe="true"][data-agy-ai-working="true"] #agy-ambient-glass-bg::before`,
+		`transition: opacity 600ms ease-out;`,
 		`html[data-agy-ambient="true"][data-agy-ambient-paused="true"] #agy-ambient-glass-bg::before`,
 		`html[data-agy-ambient="true"].agy-swipe-active #agy-ambient-glass-bg::before`,
 		`animation-play-state: paused !important;`,
 		`@media (prefers-reduced-motion: reduce)`,
+		`transition: none !important;`,
+		`.agy-amb-preview-glow[data-breathing="true"]`,
 	} {
 		if !strings.Contains(cssSection, breatheGuard) {
 			t.Fatalf("missing Ambient Breathing lifecycle/accessibility guard %q in styles.js", breatheGuard)
+		}
+	}
+	// Full-screen breathing MUST NOT animate unconditionally while idle (must require [data-agy-ai-working="true"]).
+	if strings.Contains(cssNoComments, `html[data-agy-ambient="true"][data-agy-ambient-breathe="true"] #agy-ambient-glass-bg::before`) {
+		t.Fatalf("styles.js must NOT animate #agy-ambient-glass-bg::before without [data-agy-ai-working=\"true\"] gate")
+	}
+	// Base idle #agy-ambient-glass-bg::before must NOT hold will-change: opacity (only while [data-agy-ai-working="true"]).
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := strings.TrimSpace(block[:brace])
+		bodyPart := block[brace+1:]
+		if headerPart == "#agy-ambient-glass-bg::before" {
+			if strings.Contains(bodyPart, "will-change:") {
+				t.Fatalf("idle #agy-ambient-glass-bg::before must NOT set will-change (only while actively breathing)")
+			}
+			if !strings.Contains(bodyPart, "transition: opacity 600ms ease-out") {
+				t.Fatalf("#agy-ambient-glass-bg::before must define smooth 600ms ease-out opacity settle transition")
+			}
+		}
+		if strings.Contains(headerPart, `html[data-agy-ambient="true"][data-agy-ambient-breathe="true"][data-agy-ai-working="true"] #agy-ambient-glass-bg::before`) {
+			if !strings.Contains(bodyPart, "will-change: opacity;") {
+				t.Fatalf("AI-working breathing rule must set will-change: opacity")
+			}
+			if !strings.Contains(bodyPart, "animation: agyAmbGlowBreathe 9s ease-in-out infinite;") {
+				t.Fatalf("AI-working breathing rule must run agyAmbGlowBreathe")
+			}
 		}
 	}
 	// Fast-glass shadow blocks must target body[data-agy-custom-theme="true"] and have zero duplicate Light blocks.
@@ -718,11 +750,14 @@ function makeEl(tag, doc) {
   const attrs = new Map();
   const listeners = new Map();
   return {
+    nodeType: 1,
     tagName: String(tag).toUpperCase(),
     id: '', className: '', type: '', value: '', textContent: '', maxLength: 0,
+    hidden: false, inert: false,
     contentWindow: null,
     style: makeStyle(), classList: makeClassList(),
     children: [], parentNode: null, ownerDocument: doc,
+    get parentElement() { return this.parentNode; },
     get firstChild() { return this.children[0] || null; },
     get lastElementChild() { return this.children[this.children.length - 1] || null; },
     get nextSibling() {
@@ -732,6 +767,7 @@ function makeEl(tag, doc) {
     },
     setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'id') this.id = String(v); },
     getAttribute(k) { if (k === 'id' && this.id) return this.id; return attrs.has(k) ? attrs.get(k) : null; },
+    hasAttribute(k) { if (k === 'id' && this.id) return true; return attrs.has(k); },
     removeAttribute(k) { attrs.delete(k); },
     appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; },
     insertBefore(c, r) {
@@ -743,13 +779,19 @@ function makeEl(tag, doc) {
     },
     removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; } return c; },
     addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+    removeEventListener(ev, fn) {
+      const list = listeners.get(ev);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
     dispatchEvent(ev) { (listeners.get(ev.type) || []).forEach(fn => fn.call(this, ev)); return true; },
     click() { this.dispatchEvent({ type: 'click', target: this }); },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
     querySelectorAll(sel) {
       const sels = sel.split(',').map(s => s.trim()).filter(Boolean);
       const out = [];
-      const hit = (n, s) => {
+      const hitSimple = (n, s) => {
         if (s.startsWith('#')) return n.id === s.slice(1);
         if (s.startsWith('.')) return n.className.split(/\s+/).includes(s.slice(1));
         const tagAttr = s.match(/^([a-zA-Z0-9]+)\[([^=\]]+)="([^"]*)"\]$/);
@@ -759,6 +801,21 @@ function makeEl(tag, doc) {
         const has = s.match(/^\[([^=\]]+)\]$/);
         if (has) return n.getAttribute(has[1]) !== null;
         return false;
+      };
+      const hit = (n, s) => {
+        if (!s.includes(' ')) return hitSimple(n, s);
+        const parts = s.split(/\s+/).filter(Boolean);
+        if (!hitSimple(n, parts[parts.length - 1])) return false;
+        let cur = n.parentNode;
+        for (let pi = parts.length - 2; pi >= 0; pi--) {
+          let found = false;
+          while (cur) {
+            if (hitSimple(cur, parts[pi])) { found = true; cur = cur.parentNode; break; }
+            cur = cur.parentNode;
+          }
+          if (!found) return false;
+        }
+        return true;
       };
       const walk = (n) => { for (const c of n.children) { if (sels.some(s => hit(c, s))) out.push(c); walk(c); } };
       walk(this);
@@ -790,9 +847,16 @@ function makeEnv(opts = {}) {
       if (!docListeners.has(ev)) docListeners.set(ev, []);
       docListeners.get(ev).push(fn);
     },
+    removeEventListener(ev, fn) {
+      const list = docListeners.get(ev);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
     dispatchEvent(ev) {
-      (docListeners.get(ev.type) || []).forEach(fn => fn.call(doc, ev));
-    }
+      (docListeners.get(ev.type) || []).slice().forEach(fn => fn.call(doc, ev));
+    },
+    _listenerCount(ev) { return (docListeners.get(ev) || []).length; }
   };
   doc.documentElement = makeEl('html', doc);
   doc.documentElement.lang = opts.lang || 'en';
@@ -1270,6 +1334,346 @@ function run(env) {
       }
       assert.ok(seenPopA.crystal < seenPopA.balanced && seenPopA.balanced < seenPopA.subtle, mode + ' overlay alpha scales monotonically across crystal < balanced < subtle');
       assert.ok(seenBlur.subtle < seenBlur.balanced && seenBlur.balanced < seenBlur.crystal, mode + ' overlay blur scales monotonically across subtle < balanced < crystal');
+    }
+  }
+}
+
+// 12. AI-working-gated Ambient Breathing: zero idle overhead, immediate ON, 500ms handoff debounce,
+//     takeover pause, conversation/Home switching, subagent side-pane visibility, Night/Light, & guarded observer.
+{
+  function makeClockEnv(opts = {}) {
+    const env = makeEnv(opts);
+    let nowMs = 1000;
+    let nextTimerId = 1;
+    const pendingTimers = new Map();
+    const observers = [];
+    const guardedCalls = [];
+
+    class FakeMO {
+      constructor(cb) {
+        this._cb = cb;
+        this.connected = false;
+        this.target = null;
+        this.opts = null;
+        observers.push(this);
+      }
+      observe(target, moOpts) { this.connected = true; this.target = target; this.opts = moOpts; }
+      disconnect() { this.connected = false; }
+      trigger(recs) { if (this.connected) this._cb(recs || [], this); }
+    }
+
+    env.win.MutationObserver = FakeMO;
+    if (opts.withGuardedObserver) {
+      env.win.__AG_CREATE_GUARDED_OBSERVER__ = (name, cb, cfg) => {
+        guardedCalls.push({ name, cfg });
+        return new FakeMO(cb);
+      };
+    }
+    env.win.Date = { now: () => nowMs };
+    env.win.setTimeout = (fn, ms) => {
+      const id = nextTimerId++;
+      pendingTimers.set(id, { fn, runAt: nowMs + Math.max(0, Number(ms) || 0) });
+      return id;
+    };
+    env.win.clearTimeout = (id) => { pendingTimers.delete(id); };
+
+    function advance(ms) {
+      const targetTime = nowMs + ms;
+      while (true) {
+        let nextEntry = null;
+        let nextId = null;
+        for (const [id, entry] of pendingTimers.entries()) {
+          if (entry.runAt <= targetTime && (!nextEntry || entry.runAt < nextEntry.runAt)) {
+            nextEntry = entry;
+            nextId = id;
+          }
+        }
+        if (!nextEntry) break;
+        pendingTimers.delete(nextId);
+        nowMs = nextEntry.runAt;
+        nextEntry.fn();
+      }
+      nowMs = targetTime;
+    }
+
+    function getAiObservers() {
+      return observers.filter(o => o.target === env.doc.body && o.opts && o.opts.childList === true);
+    }
+    function triggerAiMutations(recs) {
+      for (const o of getAiObservers()) {
+        if (o.connected) o.trigger(recs);
+      }
+    }
+
+    return { env, advance, observers, guardedCalls, getAiObservers, triggerAiMutations, pendingTimers };
+  }
+
+  // 12a. Zero idle overhead: when Ambient Glass is OFF OR Breathing is OFF -> 0 AI observers & 0 visibilitychange listeners.
+  {
+    const { env, getAiObservers, triggerAiMutations, guardedCalls } = makeClockEnv({
+      hostTheme: 'dark', resolvedTheme: 'dark', withGuardedObserver: true
+    });
+    run(env);
+    const api = env.win.__agAmbientTheme;
+    const root = env.doc.documentElement;
+    assert.strictEqual(getAiObservers().length, 0, 'disabled Ambient Glass must attach 0 AI observers');
+    assert.strictEqual(env.doc._listenerCount('visibilitychange'), 0, 'disabled Ambient Glass must attach 0 visibilitychange listeners');
+    assert.strictEqual(api.probe().aiObserverAttached, false);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null);
+
+    // Enable Ambient Glass with breathe:false -> STILL 0 AI observers & 0 visibilitychange listeners.
+    api.setState({ enabled: true, breathe: false });
+    assert.strictEqual(getAiObservers().length, 0, 'breathe:false must attach 0 AI observers');
+    assert.strictEqual(env.doc._listenerCount('visibilitychange'), 0, 'breathe:false must attach 0 visibilitychange listeners');
+    const stopEl = env.doc.createElement('button');
+    stopEl.setAttribute('data-testid', 'input-cancel-button');
+    env.doc.body.appendChild(stopEl);
+    triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [stopEl], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'breathe:false must never set data-agy-ai-working');
+    env.doc.body.removeChild(stopEl);
+
+    // Enable breathe:true -> attaches via __AG_CREATE_GUARDED_OBSERVER__ and visibilitychange listener; idle stays OFF.
+    api.setBreathe(true);
+    assert.strictEqual(guardedCalls.length, 1, 'AI activity observer must use __AG_CREATE_GUARDED_OBSERVER__ when available');
+    assert.strictEqual(guardedCalls[0].name, 'patches/ambient_theme.js', 'guarded observer uses canonical bundle name');
+    assert.strictEqual(getAiObservers().filter(o => o.connected).length, 1, '1 AI observer attached when enabled && breathe');
+    assert.strictEqual(env.doc._listenerCount('visibilitychange'), 1, '1 visibilitychange listener attached when enabled && breathe');
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'idle screen has no data-agy-ai-working');
+    assert.strictEqual(api.probe().aiWorking, false);
+    assert.strictEqual(api.probe().breathingAnimating, false);
+    assert.strictEqual(api.probe().aiObserverAttached, true);
+
+    // Toggle breathe:false -> completely disconnects AI observer & removes visibilitychange listener!
+    api.setBreathe(false);
+    assert.strictEqual(getAiObservers().filter(o => o.connected).length, 0, 'breathe:false disconnects AI observer');
+    assert.strictEqual(env.doc._listenerCount('visibilitychange'), 0, 'breathe:false detaches visibilitychange listener');
+    assert.strictEqual(api.probe().aiObserverAttached, false);
+  }
+
+  // 12b. Settings UI copy (EN & ID) + live preview swatch animates inside Settings even while full-screen is idle.
+  for (const [lang, wantPhrase] of [['en', 'only while the AI is working'], ['id', 'hanya saat AI sedang bekerja']]) {
+    const { env } = makeClockEnv({ lang, hostTheme: 'dark', resolvedTheme: 'dark' });
+    run(env);
+    const scroller = env.doc.createElement('div');
+    scroller.setAttribute('data-testid', 'settings-main-scroller');
+    const themeSection = env.doc.createElement('section');
+    themeSection.id = 'theme';
+    scroller.appendChild(themeSection);
+    env.doc.body.appendChild(scroller);
+    const card = env.win.__agAmbientTheme.mountSettingsCard(env.doc);
+    const breatheRow = card.querySelector('[data-testid="ambient-glass-breathe-row"]');
+    const desc = breatheRow.querySelector('.agy-amb-row-desc');
+    assert.ok(desc.textContent.includes(wantPhrase), lang + ' breathing desc must mention AI working: ' + desc.textContent);
+    env.win.__agAmbientTheme.setState({ enabled: true, breathe: true });
+    assert.strictEqual(card.querySelector('.agy-amb-preview-glow').getAttribute('data-breathing'), 'true', 'Settings preview glow animates when breathe toggled ON');
+    assert.strictEqual(env.doc.documentElement.getAttribute('data-agy-ai-working'), null, 'full-screen remains idle while only Settings preview animates');
+  }
+
+  // 12c. Immediate ON -> tool-to-tool handoff debounce (<500ms stays ON) -> genuine completion (>=500ms settles OFF)
+  //      in BOTH Ambient Night & Ambient Light, plus decoy filtering (sidebar/MCP/send-button-loading ignored).
+  for (const mode of ['dark', 'light']) {
+    const { env, advance, triggerAiMutations } = makeClockEnv({ hostTheme: mode, resolvedTheme: mode });
+    run(env);
+    const api = env.win.__agAmbientTheme;
+    const root = env.doc.documentElement;
+    api.setState({ enabled: true, mode, breathe: true });
+
+    // Decoys must NOT activate breathing:
+    const sidebar = env.doc.createElement('div');
+    sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+    const sidebarShimmer = env.doc.createElement('span');
+    sidebarShimmer.className = 'animate-shimmer-text';
+    sidebar.appendChild(sidebarShimmer);
+    env.doc.body.appendChild(sidebar);
+
+    const mcpLoading = env.doc.createElement('div');
+    mcpLoading.setAttribute('data-testid', 'mcp-app-pane-loading');
+    const mcpShimmer = env.doc.createElement('span');
+    mcpShimmer.className = 'animate-shimmer-text';
+    mcpLoading.appendChild(mcpShimmer);
+    env.doc.body.appendChild(mcpLoading);
+
+    const conv = env.doc.createElement('div');
+    conv.setAttribute('data-testid', 'conversation-view');
+    conv.setAttribute('data-cascade-id', 'conv-1');
+    const sendLoading = env.doc.createElement('button');
+    sendLoading.setAttribute('data-testid', 'send-button-loading');
+    conv.appendChild(sendLoading);
+    env.doc.body.appendChild(conv);
+
+    triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [sidebar, mcpLoading, conv], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, mode + ': decoys must never trigger data-agy-ai-working');
+    conv.removeChild(sendLoading);
+
+    // AI starts working: Stop button mounts -> IMMEDIATE ON (0ms, no timer advance needed!).
+    advance(60);
+    const stopBtn = env.doc.createElement('button');
+    stopBtn.setAttribute('data-testid', 'input-cancel-button');
+    stopBtn.className = 'agy-stop-button';
+    conv.appendChild(stopBtn);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [stopBtn], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': input-cancel-button sets data-agy-ai-working immediately');
+    assert.strictEqual(api.probe().aiWorking, true);
+    assert.strictEqual(api.probe().breathingAnimating, true);
+
+    // Tool-to-tool handoff: Stop button briefly unmounts (e.g. user typing mid-turn), < 500ms stays smoothly ON!
+    conv.removeChild(stopBtn);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [], removedNodes: [stopBtn] }]);
+    advance(120); // coalesced scan fires -> starts 500ms idle debounce
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': still ON right after scan starts idle debounce');
+    advance(250); // 250ms < 500ms debounce
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': holds ON during <500ms tool-to-tool gap');
+
+    // Next tool indicator mounts before 500ms -> cancels idle debounce and stays ON indefinitely!
+    const toolStatus = env.doc.createElement('div');
+    toolStatus.setAttribute('data-testid', 'ephemeral-tool-status');
+    const toolShimmer = env.doc.createElement('span');
+    toolShimmer.className = 'animate-shimmer-text';
+    toolStatus.appendChild(toolShimmer);
+    conv.appendChild(toolStatus);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [toolStatus], removedNodes: [] }]);
+    advance(700);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': tool shimmer cancels pending idle debounce');
+
+    // Shimmer class removed (AI finishes & returns to Send button) -> settles cleanly to idle after 500ms debounce!
+    toolShimmer.className = '';
+    triggerAiMutations([{ type: 'attributes', target: toolShimmer, attributeName: 'class' }]);
+    advance(120); // coalesced scan detects idle -> starts 500ms debounce
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': still ON during debounce window');
+    advance(350); // 350ms < 500ms
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', mode + ': still ON at 350ms');
+    advance(200); // 550ms >= 500ms -> settled OFF!
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, mode + ': settles cleanly to idle after 500ms debounce');
+    assert.strictEqual(api.probe().aiWorking, false);
+    assert.strictEqual(api.probe().breathingAnimating, false);
+  }
+
+  // 12d. Waiting on user approval (interaction-takeover-card), conversation switching, Home screen,
+  //      subagent side-pane open/close, and visibilitychange pause/resume re-sync.
+  {
+    const { env, advance, triggerAiMutations } = makeClockEnv({ hostTheme: 'dark', resolvedTheme: 'dark' });
+    run(env);
+    const api = env.win.__agAmbientTheme;
+    const root = env.doc.documentElement;
+    api.setState({ enabled: true, breathe: true });
+
+    const conv = env.doc.createElement('div');
+    conv.setAttribute('data-testid', 'conversation-view');
+    conv.setAttribute('data-cascade-id', 'conv-A');
+    const stopBtn = env.doc.createElement('button');
+    stopBtn.setAttribute('data-testid', 'input-cancel-button');
+    conv.appendChild(stopBtn);
+    env.doc.body.appendChild(conv);
+    triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [conv], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'conv-A working');
+
+    // Permission / AskQuestion takeover card mounts in conv-A -> pauses working state cleanly.
+    const takeover = env.doc.createElement('div');
+    takeover.setAttribute('data-testid', 'interaction-takeover-card');
+    conv.appendChild(takeover);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [takeover], removedNodes: [] }]);
+    advance(650);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'interaction-takeover-card pauses breathing while waiting for user approval');
+
+    // User approves -> takeover unmounts -> Stop button immediately resumes breathing!
+    conv.removeChild(takeover);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [], removedNodes: [takeover] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'approving takeover resumes breathing immediately');
+
+    // Switch conversation from active conv-A to idle conv-B -> clears cleanly without 500ms lag!
+    conv.setAttribute('data-cascade-id', 'conv-B');
+    conv.removeChild(stopBtn);
+    triggerAiMutations([{ type: 'attributes', target: conv, attributeName: 'data-cascade-id' }]);
+    advance(120);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'switching to idle conversation clears data-agy-ai-working without getting stuck');
+
+    // Active subagent inside OPEN right side pane -> activates breathing!
+    const sidePanel = env.doc.createElement('div');
+    sidePanel.setAttribute('data-side-panel-open', 'true');
+    const subConv = env.doc.createElement('div');
+    subConv.setAttribute('data-testid', 'subagent-tab-conversation');
+    subConv.setAttribute('data-cascade-id', 'sub-1');
+    const subShimmer = env.doc.createElement('span');
+    subShimmer.className = 'animate-shimmer-text';
+    subConv.appendChild(subShimmer);
+    sidePanel.appendChild(subConv);
+    env.doc.body.appendChild(sidePanel);
+    advance(60);
+    triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [sidePanel], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'open subagent tab active shimmer triggers breathing');
+
+    // Closing right side panel (data-side-panel-open="false") -> clears breathing cleanly!
+    sidePanel.setAttribute('data-side-panel-open', 'false');
+    triggerAiMutations([{ type: 'attributes', target: sidePanel, attributeName: 'data-side-panel-open' }]);
+    advance(120);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'closed right side panel does not keep breathing stuck ON');
+
+    // Re-open side panel & test visibilitychange pause + completion while backgrounded.
+    sidePanel.setAttribute('data-side-panel-open', 'true');
+    advance(60);
+    triggerAiMutations([{ type: 'attributes', target: sidePanel, attributeName: 'data-side-panel-open' }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 're-opened active subagent resumes breathing');
+    env.doc.hidden = true;
+    env.doc.dispatchEvent({ type: 'visibilitychange' });
+    assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), 'true', 'hidden pauses breathing');
+    assert.strictEqual(api.probe().breathingAnimating, false, 'breathingAnimating false while hidden');
+
+    // Subagent finishes while app is backgrounded; returning to foreground clears pause & detects idle cleanly!
+    subConv.removeChild(subShimmer);
+    env.doc.hidden = false;
+    env.doc.dispatchEvent({ type: 'visibilitychange' });
+    assert.strictEqual(root.getAttribute('data-agy-ambient-paused'), null, 'foreground clears paused attr');
+    advance(550);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'foreground re-sync clears finished AI work');
+
+    // Active work in conv -> navigate to Home screen (unmount conv-view) -> clears immediately!
+    conv.appendChild(stopBtn);
+    advance(60);
+    triggerAiMutations([{ type: 'childList', target: conv, addedNodes: [stopBtn], removedNodes: [] }]);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', 'working before Home nav');
+    env.doc.body.removeChild(conv);
+    env.doc.body.removeChild(sidePanel);
+    const home = env.doc.createElement('div');
+    home.className = 'agy-home';
+    env.doc.body.appendChild(home);
+    triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [home], removedNodes: [conv, sidePanel] }]);
+    advance(120);
+    assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, 'navigating to Home screen clears data-agy-ai-working cleanly');
+
+    // Maximized side pane floating status (working) + ChatComposer Stop-and-Send + Coordinator worker stop all work!
+    for (const makeWorkingEl of [
+      () => {
+        const b = env.doc.createElement('button');
+        b.setAttribute('data-testid', 'chat-composer-stop-and-send');
+        b.className = 'agy-stop-and-send-button';
+        return b;
+      },
+      () => {
+        const b = env.doc.createElement('button');
+        b.setAttribute('data-testid', 'coordinator-worker-stop');
+        return b;
+      },
+      () => {
+        const b = env.doc.createElement('button');
+        b.setAttribute('data-testid', 'aux-pane-floating-composer-status');
+        b.setAttribute('data-status-kind', 'working');
+        return b;
+      },
+      () => {
+        const b = env.doc.createElement('div');
+        b.setAttribute('data-testid', 'browser-subagent-thinking');
+        return b;
+      }
+    ]) {
+      const el = makeWorkingEl();
+      env.doc.body.appendChild(el);
+      advance(60);
+      triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [el], removedNodes: [] }]);
+      assert.strictEqual(root.getAttribute('data-agy-ai-working'), 'true', el.getAttribute('data-testid') + ' triggers working');
+      env.doc.body.removeChild(el);
+      triggerAiMutations([{ type: 'childList', target: env.doc.body, addedNodes: [], removedNodes: [el] }]);
+      advance(700);
+      assert.strictEqual(root.getAttribute('data-agy-ai-working'), null, el.getAttribute('data-testid') + ' removal settles idle');
     }
   }
 }
@@ -1818,6 +2222,60 @@ function pageHtml(mode) {
     assert.strictEqual(androidLight.balanced.sheetLightSwipingBlur, androidLight.balanced.sheetLightRestBlur, 'Android Light bottom sheet MUST NOT drop blur when touched or dragged');
     assert.strictEqual(androidLight.crystal.ovBg, 'rgba(255, 255, 255, 0.84)', 'Android Light (crystal) Overview Panel keeps >=0.84 alpha: ' + androidLight.crystal.ovBg);
     assert.ok(androidLight.crystal.ovBlur.includes('blur(28px)'), 'Android Light (crystal) Overview Panel applies 28px frosted blur: ' + androidLight.crystal.ovBlur);
+
+    // Verify AI-working-gated Ambient Breathing computed styles in real Chromium (Night + Light + paused + reduced-motion):
+    const breatheCheck = await evalJs('(() => {' +
+      'const bgCs = () => getComputedStyle(document.getElementById("agy-ambient-glass-bg"), "::before");' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", breathe: true });' +
+      'const idleDark = { anim: bgCs().animationName, wc: bgCs().willChange, tr: bgCs().transitionProperty };' +
+      'const conv = document.querySelector("[data-testid=\\"conversation-view\\"]");' +
+      'const stopBtn = document.createElement("button");' +
+      'stopBtn.setAttribute("data-testid", "input-cancel-button");' +
+      'stopBtn.className = "agy-stop-button";' +
+      'conv.appendChild(stopBtn);' +
+      'window.__agAmbientTheme.refreshAiActivity();' +
+      'const workingDark = { attr: document.documentElement.getAttribute("data-agy-ai-working"), anim: bgCs().animationName, state: bgCs().animationPlayState, wc: bgCs().willChange };' +
+      'document.documentElement.setAttribute("data-agy-ambient-paused", "true");' +
+      'const pausedDark = { state: bgCs().animationPlayState };' +
+      'document.documentElement.removeAttribute("data-agy-ambient-paused");' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "light", breathe: true });' +
+      'const workingLight = { anim: bgCs().animationName, state: bgCs().animationPlayState };' +
+      'conv.removeChild(stopBtn);' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", breathe: false });' +
+      'const offState = { attr: document.documentElement.getAttribute("data-agy-ai-working"), anim: bgCs().animationName, wc: bgCs().willChange };' +
+      'return { idleDark, workingDark, pausedDark, workingLight, offState };' +
+    '})()');
+    assert.strictEqual(breatheCheck.idleDark.anim, 'none', 'idle Ambient Breathing must NOT animate full-screen glow');
+    assert.strictEqual(breatheCheck.idleDark.wc, 'auto', 'idle Ambient Breathing must NOT promote will-change');
+    assert.ok(breatheCheck.idleDark.tr.includes('opacity'), 'Ambient glow ::before keeps smooth opacity settle transition: ' + breatheCheck.idleDark.tr);
+    assert.strictEqual(breatheCheck.workingDark.attr, 'true', 'Stop button sets data-agy-ai-working="true"');
+    assert.strictEqual(breatheCheck.workingDark.anim, 'agyAmbGlowBreathe', 'AI-working Night mode animates agyAmbGlowBreathe');
+    assert.strictEqual(breatheCheck.workingDark.state, 'running', 'AI-working animation is running');
+    assert.strictEqual(breatheCheck.workingDark.wc, 'opacity', 'AI-working promotes will-change: opacity');
+    assert.strictEqual(breatheCheck.pausedDark.state, 'paused', 'data-agy-ambient-paused pauses breathing animation');
+    assert.strictEqual(breatheCheck.workingLight.anim, 'agyAmbGlowBreathe', 'AI-working Light mode animates agyAmbGlowBreathe');
+    assert.strictEqual(breatheCheck.workingLight.state, 'running', 'AI-working Light mode animation is running');
+    assert.strictEqual(breatheCheck.offState.attr, null, 'breathe:false clears data-agy-ai-working');
+    assert.strictEqual(breatheCheck.offState.anim, 'none', 'breathe:false disables animation');
+    assert.strictEqual(breatheCheck.offState.wc, 'auto', 'breathe:false releases will-change');
+
+    // Verify prefers-reduced-motion: reduce disables animation even while AI is working.
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    const reducedCheck = await evalJs('(() => {' +
+      'const bgCs = () => getComputedStyle(document.getElementById("agy-ambient-glass-bg"), "::before");' +
+      'const conv = document.querySelector("[data-testid=\\"conversation-view\\"]");' +
+      'const stopBtn = document.createElement("button");' +
+      'stopBtn.setAttribute("data-testid", "input-cancel-button");' +
+      'conv.appendChild(stopBtn);' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", breathe: true });' +
+      'const res = { anim: bgCs().animationName, wc: bgCs().willChange };' +
+      'conv.removeChild(stopBtn);' +
+      'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", breathe: false });' +
+      'return res;' +
+    '})()');
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    assert.strictEqual(reducedCheck.anim, 'none', 'prefers-reduced-motion: reduce disables breathing animation even while AI is working');
+    assert.strictEqual(reducedCheck.wc, 'auto', 'prefers-reduced-motion: reduce disables will-change');
     assert.strictEqual(android.catShieldDisp, 'none', 'swipe-card-shield hidden under Ambient Glass (no #1e1f20 gray box)');
     assert.strictEqual(android.catHandleBg, 'rgba(0, 0, 0, 0)', 'sheet drag handle transparent over modal glass');
     for (const [label, val] of [

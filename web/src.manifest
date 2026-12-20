@@ -153,6 +153,7 @@ src/patches/gemini_ui/public-api.js
 bundle iife patches/ambient_theme.js
 src/patches/ambient_theme/config.js
 src/patches/ambient_theme/store.js
+src/patches/ambient_theme/ai-activity.js
 src/patches/ambient_theme/styles.js
 src/patches/ambient_theme/settings-ui.js
 src/patches/ambient_theme/public-api.js

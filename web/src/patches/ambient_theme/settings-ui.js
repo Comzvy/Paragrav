@@ -463,7 +463,7 @@ function ambientBuildSettingsCard(doc) {
   rowGlow.appendChild(glowSeg);
   card.appendChild(rowGlow);
 
-  // Row 5: Auto Dim & Brighten (Ambient Breathing) ON/OFF toggle
+  // Row 5: AI-Active Ambient Breathing ON/OFF toggle
   var rowBreathe = doc.createElement('div');
   rowBreathe.className = 'agy-amb-row';
   rowBreathe.setAttribute('data-testid', 'ambient-glass-breathe-row');
@@ -472,12 +472,12 @@ function ambientBuildSettingsCard(doc) {
   breatheCopy.className = 'agy-amb-row-copy';
   var breatheLbl = doc.createElement('div');
   breatheLbl.className = 'agy-amb-row-label';
-  breatheLbl.textContent = ambientText('Ambient Breathing', 'Cahaya Bernapas Otomatis');
+  breatheLbl.textContent = ambientText('Ambient Breathing', 'Cahaya Bernapas');
   var breatheDesc = doc.createElement('div');
   breatheDesc.className = 'agy-amb-row-desc';
   breatheDesc.textContent = ambientText(
-    'Smoothly dims and brightens the ambient glow on its own using low-power GPU compositing',
-    'Meredupkan dan menerangkan cahaya ambient otomatis secara halus dan hemat daya'
+    'Gently dims and brightens the ambient glow only while the AI is working (zero idle load)',
+    'Meredupkan dan menerangkan cahaya ambient secara halus hanya saat AI sedang bekerja (tanpa beban saat idle)'
   );
   breatheCopy.appendChild(breatheLbl);
   breatheCopy.appendChild(breatheDesc);
@@ -487,7 +487,7 @@ function ambientBuildSettingsCard(doc) {
   breatheSw.className = 'agy-amb-switch';
   breatheSw.setAttribute('role', 'switch');
   breatheSw.setAttribute('data-testid', 'ambient-glass-breathe-toggle');
-  breatheSw.setAttribute('aria-label', ambientText('Toggle ambient glow breathing', 'Aktifkan cahaya ambient meredup dan menerang otomatis'));
+  breatheSw.setAttribute('aria-label', ambientText('Toggle ambient glow breathing while AI is working', 'Aktifkan cahaya ambient bernapas saat AI sedang bekerja'));
   var breatheKnob = doc.createElement('span');
   breatheKnob.className = 'agy-amb-switch-knob';
   breatheSw.appendChild(breatheKnob);

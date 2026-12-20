@@ -142,16 +142,6 @@ jobs:
           cargo test --manifest-path rust/Cargo.toml --workspace
           cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
 
-      - name: Run Go Platform Unit Tests (7 Packages)
-        run: |
-          set -euo pipefail
-          (cd go && go vet ./... && go test -count=1 -v ./...)
-
-      - name: Verify Desktop Go Vet & Cross-Platform Unit Tests
-        run: |
-          set -euo pipefail
-          (cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./...)
-
       - name: Build & Validate WebView Bundles + Theme CSS Invariants
         run: |
           set -euo pipefail
@@ -166,6 +156,16 @@ jobs:
             exit 1
           fi
           echo "[OK] WebView bundles, byok-proxy.mjs, and CSS invariants passed"
+
+      - name: Run Go Platform Unit Tests (7 Packages)
+        run: |
+          set -euo pipefail
+          (cd go && go vet ./... && go test -count=1 -v ./...)
+
+      - name: Verify Desktop Go Vet & Cross-Platform Unit Tests
+        run: |
+          set -euo pipefail
+          (cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./...)
 
       - name: Run Desktop BYOK Proxy Smoke Test (Go + Shipped Remote Fallback)
         run: |
@@ -320,7 +320,7 @@ jobs:
 
           # 3. ARMv8.0-A glibc liblse_compat.so (64 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse -C link-arg=-Wl,-z,max-page-size=65536 -C link-arg=-Wl,-z,relro,-z,now"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse,-outline-atomics -C link-arg=-Wl,-z,max-page-size=65536 -C link-arg=-Wl,-z,relro,-z,now"
           (cd rust && cargo build --release --target aarch64-unknown-linux-gnu -p liblse-compat)
           install -m 0755 rust/target/aarch64-unknown-linux-gnu/release/liblse_compat.so modules/core/glibc/liblse_compat.so
 

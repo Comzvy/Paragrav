@@ -299,8 +299,6 @@ jobs:
 
           run_gate "upstream-lock-check" bash -c 'cd go && go run ./cmd/agy-build upstream check'
           run_gate "rust-workspace-tests" cargo test --manifest-path rust/Cargo.toml --workspace
-          run_gate "go-platform-tests" bash -c 'cd go && go vet ./... && go test -count=1 ./...'
-          run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
           run_gate "web-build-and-syntax" bash -c '
             set -euo pipefail
             (cd go && go run ./cmd/agy-build web build)
@@ -312,6 +310,8 @@ jobs:
               exit 1
             fi
           '
+          run_gate "go-platform-tests" bash -c 'cd go && go vet ./... && go test -count=1 ./...'
+          run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
           run_gate "android-kotlin-tests" gradle :app:testStandardDebugUnitTest --stacktrace
           run_gate "agy-test-unified" bash -c 'cd go && go run ./cmd/agy-test'
 

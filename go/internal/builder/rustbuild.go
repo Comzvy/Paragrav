@@ -427,7 +427,7 @@ func buildLseCompat(cargoBin, rustDir, projectRoot string) error {
 	rf := strings.TrimSpace(envMap[rfKey])
 	for _, flag := range []string{
 		"-C target-cpu=generic",
-		"-C target-feature=-lse",
+		"-C target-feature=-lse,-outline-atomics",
 		"-C link-arg=-Wl,-z,max-page-size=65536",
 		"-C link-arg=-Wl,-z,relro,-z,now",
 	} {

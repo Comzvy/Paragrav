@@ -2317,7 +2317,7 @@ function pageHtml(mode) {
     assert.strictEqual(android.fast, 'true', 'Android activates fast-glass');
     assert.strictEqual(android.inFlowBlurredCount, 0, 'Android in-flow/scrolling elements MUST stay strictly zero-blur');
     assert.ok(android.rootGlowImg && android.rootGlowImg.includes('radial-gradient('), 'single root #agy-ambient-glass-bg::before owns the ambient radial light');
-    assert.strictEqual(android.titleBarBg, 'rgba(8, 10, 18, 0.36)', 'pane-title-bar gets neutral translucent glass header tint');
+    assert.strictEqual(android.titleBarBg, 'rgba(6, 8, 16, 0.28)', 'pane-title-bar gets neutral translucent glass header tint');
     assert.strictEqual(android.auxClusterBg, 'rgba(0, 0, 0, 0)', 'top-right aux cluster wrapper is transparent (not opaque #03050C)');
     assert.strictEqual(android.winReserveBg, 'rgba(0, 0, 0, 0)', 'window-controls-reserve is transparent');
     assert.strictEqual(android.leftDrawerVis, 'hidden', 'closed portrait left drawer hidden');
@@ -2367,7 +2367,7 @@ function pageHtml(mode) {
       assert.strictEqual(img, 'none', label + ' must have zero gradient sheen: ' + img);
     }
     assert.strictEqual(android.stickyWrapBeforeContent, 'none', 'Unscrolled sticky section header must NOT render ::before veil');
-    assert.strictEqual(android.codeGutterStickyBg, 'rgba(8, 10, 18, 0.44)', 'Unscrolled code gutter stays translucent neutral glass (zero vertical stripe)');
+    assert.strictEqual(android.codeGutterStickyBg, 'rgba(4, 7, 18, 0.48)', 'Unscrolled code gutter stays translucent neutral glass (zero vertical stripe)');
     for (const [label, val, img] of [
       ['CSV sticky header', android.csvStickyBg, android.csvStickyImg],
       ['PDF comments sticky header', android.pdfCommentsHdrBg, 'none'],
@@ -2633,15 +2633,15 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.quotaBg, 'rgba(0, 0, 0, 0)', 'Desktop Quota .agy-overlay transparent');
     assert.strictEqual(desktop.panelBg, 'rgba(0, 0, 0, 0)', 'model-selector-panel transparent');
     assert.strictEqual(desktop.quotaInnerBg, 'rgba(0, 0, 0, 0)', 'model-quota-panel transparent');
-    assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.1)', 'Desktop separator uses translucent hairline, not #2E323A');
+    assert.strictEqual(desktop.sepBg, 'rgba(255, 255, 255, 0.11)', 'Desktop separator uses translucent hairline, not #2E323A');
     assert.ok(desktop.leafPopoverBlur.includes('blur(24px)'), 'Desktop standalone [data-popover-popup] gets 24px frosted blur: ' + desktop.leafPopoverBlur);
-    assert.strictEqual(desktop.settingsSidebarBg, 'rgba(10, 12, 20, 0.32)', 'Desktop settings-sidebar is clean neutral translucent glass');
+    assert.strictEqual(desktop.settingsSidebarBg, 'rgba(8, 10, 18, 0.24)', 'Desktop settings-sidebar is clean neutral translucent glass');
     assert.strictEqual(desktop.settingsStickyBg, 'rgba(0, 0, 0, 0)', 'Desktop settings-sidebar .sticky.top-0 is seamless transparent at rest (zero belang)');
     assert.strictEqual(desktop.settingsStickyImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient at rest');
     assert.strictEqual(desktop.settingsStickyScrolledBg, 'rgba(3, 5, 12, 0.84)', 'Desktop settings-sidebar .sticky.top-0 activates #03050C obsidian scrim when scrolled');
     assert.strictEqual(desktop.settingsStickyScrolledImg, 'none', 'Desktop settings-sidebar .sticky.top-0 has zero sheen gradient when scrolled');
     assert.ok(desktop.settingsStickyScrolledBlur.includes('blur(14px)'), 'Desktop settings-sidebar .sticky.top-0 frosts scrolled nav rows smoothly: ' + desktop.settingsStickyScrolledBlur);
-    assert.ok(desktop.desktopNavBg.startsWith('rgba(10, 12, 20,'), 'Desktop sidebar [role=navigation] renders unified neutral glass rail: ' + desktop.desktopNavBg);
+    assert.ok(desktop.desktopNavBg.startsWith('rgba(8, 10, 18,'), 'Desktop sidebar [role=navigation] renders unified neutral glass rail: ' + desktop.desktopNavBg);
     assert.strictEqual(desktop.desktopNavBorderR, '1px', 'Desktop sidebar [role=navigation] owns continuous full-height 1px right border');
     assert.strictEqual(desktop.desktopMidListBg, 'rgba(0, 0, 0, 0)', 'Inner conversation-list-sidebar is transparent (zero 4-band belang)');
     assert.strictEqual(desktop.desktopMidListImg, 'none', 'Inner conversation-list-sidebar has no separate gradient seam');
@@ -2651,7 +2651,7 @@ function pageHtml(mode) {
     assert.strictEqual(desktop.desktopBottomShelvesBg, 'rgba(3, 5, 12, 0.84)', 'Desktop real-DOM sibling bottom-sticky-shelves uses frosted #03050C obsidian scrim');
     assert.ok(desktop.desktopBottomShelvesBlur.includes('blur(14px)'), 'Desktop bottom-sticky-shelves carries frosted blur: ' + desktop.desktopBottomShelvesBlur);
     assert.strictEqual(desktop.desktopBottomShelfInnerBg, 'rgba(0, 0, 0, 0)', 'Inner G4 section-header inside bottom-sticky-shelves is transparent (zero double-stacking)');
-    assert.strictEqual(desktop.statusBarBg, 'rgba(8, 10, 18, 0.36)', 'Desktop statusbar matches pane-title-bar neutral translucent glass tint');
+    assert.strictEqual(desktop.statusBarBg, 'rgba(6, 8, 16, 0.28)', 'Desktop statusbar matches pane-title-bar neutral translucent glass tint');
     assert.strictEqual(desktop.statusBarImg, 'none', 'Desktop statusbar has no mismatched gradient strip');
     assert.strictEqual(desktop.composerFadeImg, 'none', 'Desktop composer bottom black stripe neutralized');
     assert.strictEqual(desktop.catModalBg, 'rgba(6, 9, 18, 0.86)', 'Desktop Catalogue modal renders true neutral frosted glass');
@@ -3011,7 +3011,7 @@ function buildPageHtml(view, themeMode) {
     assert.ok(topbarBeforeMeasure.moreRight <= topbarBeforeMeasure.overLeft + 0.5,
       'more-actions-overflow must not overlap toggle-overview-panel: ' + JSON.stringify(topbarBeforeMeasure));
     assert.strictEqual(topbarBeforeMeasure.auxWrapBg, 'rgba(0, 0, 0, 0)', 'top-right aux wrapper must be transparent (zero black box)');
-    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(8, 10, 18, 0.36)', 'pane-title-bar keeps neutral translucent Ambient Glass tint');
+    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(6, 8, 16, 0.28)', 'pane-title-bar keeps neutral translucent Ambient Glass tint');
     assert.strictEqual(Math.round(topbarBeforeMeasure.auxW), 30, 'compact portrait toggle-aux-sidebar width is 30px');
 
     const topbarAfterMeasure = await evalJs('(() => {' +

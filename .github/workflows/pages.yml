@@ -1,0 +1,66 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - 'obtainium.json'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy Paragrav Site
+    # Skip automatic push deploys while the repository is private (free GitHub Pages requires a public repo).
+    # Trigger manually via workflow_dispatch or switch the repository to Public to publish automatically.
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync Obtainium config & validate static site
+        run: |
+          set -euo pipefail
+          cp obtainium.json site/obtainium.json
+          test -f site/index.html
+          test -f site/styles.css
+          test -f site/app.js
+          test -f site/.nojekyll
+          node --check site/app.js
+          if grep -n ':has(' site/styles.css; then
+            echo "::error::Disallowed :has() CSS selector found in site/styles.css" >&2
+            exit 1
+          fi
+          echo "[OK] Static site validated"
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

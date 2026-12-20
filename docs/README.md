@@ -11,6 +11,7 @@ Reference documentation and repository map for **Paragrav** (Android ARM64 & Win
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | System topology, loopback port contract (`45257..45272`), security invariants, Android host contracts, Windows 11 Desktop architecture & HTTP bridge, native runtime & tooling contracts, `web/` asset accounting, and build/verification matrix |
 | [`../rust/README.md`](../rust/README.md) | Native engine workspace (9 zero-dependency crates), ARMv8.0-A ELF hygiene, and build/test commands |
 | [`../obtainium.json`](../obtainium.json) | Ready-to-import Obtainium app configuration for automatic Paragrav Android APK updates directly from GitHub Releases |
+| [`../site/index.html`](../site/index.html) | Static project website for GitHub Pages (`https://comzvy.github.io/Paragrav/`), deployed via [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) |
 | [`../RELEASE_NOTES.md`](../RELEASE_NOTES.md) | Release changelog, `v1.0.0` Android + Windows 11 Desktop summary, and upgrade notes |
 | [`../.github/SECURITY.md`](../.github/SECURITY.md) | Vulnerability reporting, security model, RSA-4096 APK signing key, SLSA provenance, and core transport policy |
 | [`../.github/CONTRIBUTING.md`](../.github/CONTRIBUTING.md) | Local test/build setup, architectural & UX invariants, and pull request guidelines |
@@ -28,4 +29,5 @@ Reference documentation and repository map for **Paragrav** (Android ARM64 & Win
 | [`../modules/`](../modules/) | Core glibc runtime, CA bundle, seed configs, specs, and POSIX shims for Android |
 | [`../env/`](../env/) | Android Bionic `$PREFIX` bootstrap, seed packages, and overlay scripts |
 | [`../config/`](../config/) | Single source of truth (`app.env`, `upstream.lock.json`, `AGENTS.md`) |
-| [`../.github/`](../.github/) | CI/CD release & upstream-watch workflows, issue/PR templates, funding, security, and contributing guides |
+| [`../site/`](../site/) | Zero-framework static project website for GitHub Pages (`https://comzvy.github.io/Paragrav/`) |
+| [`../.github/`](../.github/) | CI/CD release, GitHub Pages & upstream-watch workflows, issue/PR templates, funding, security, and contributing guides |

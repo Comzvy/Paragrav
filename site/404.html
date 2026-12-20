@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>404 — Page Not Found · Paragrav</title>
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem("paragrav-site-theme") || "system";
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (mode === "dark" || (mode === "system" && prefersDark)) {
+          document.documentElement.classList.add("dark");
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg-canvas: #FBF9F7;
+      --bg-card: #FFFFFF;
+      --bg-tonal: #EFECE8;
+      --border: rgba(17, 17, 17, 0.12);
+      --text-primary: #141416;
+      --text-muted: #5C5B58;
+      --accent: #3185FF;
+      --accent-ink: #FFFFFF;
+      color-scheme: light;
+    }
+    html.dark {
+      --bg-canvas: #131314;
+      --bg-card: #1E1F20;
+      --bg-tonal: #27292C;
+      --border: rgba(255, 255, 255, 0.12);
+      --text-primary: #EEF0F3;
+      --text-muted: #9FA6B0;
+      --accent: #8AB4F8;
+      --accent-ink: #062E6F;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: "Inter", "Segoe UI Variable Text", system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      max-width: 460px;
+      width: 100%;
+      text-align: center;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 28px;
+    }
+    .eyebrow {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 {
+      font-size: 26px;
+      margin: 0 0 10px;
+      letter-spacing: -0.02em;
+    }
+    p {
+      margin: 0 0 24px;
+      color: var(--text-muted);
+      font-size: 14.5px;
+      line-height: 1.6;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 18px;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    a.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    a.secondary {
+      background: var(--bg-tonal);
+      color: var(--text-primary);
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow">HTTP 404 · Paragrav</div>
+    <h1>Page not found</h1>
+    <p>
+      The page you requested does not exist on the Paragrav project site. Return to the main overview or browse the repository on GitHub.
+    </p>
+    <div class="actions">
+      <a class="btn primary" id="home-link" href="./">Back to Paragrav</a>
+      <a class="btn secondary" href="https://github.com/Comzvy/Paragrav" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var link = document.getElementById("home-link");
+      if (link && /^\/Paragrav(\/|$)/i.test(window.location.pathname)) {
+        link.href = "/Paragrav/";
+      }
+    })();
+  </script>
+</body>
+</html>

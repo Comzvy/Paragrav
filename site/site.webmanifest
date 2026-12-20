@@ -1,0 +1,21 @@
+{
+  "name": "Paragrav",
+  "short_name": "Paragrav",
+  "description": "Ultra-lightweight AI workbench for Android ARM64 and Windows 11 Desktop.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#131314",
+  "theme_color": "#3185FF",
+  "icons": [
+    {
+      "src": "./assets/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./assets/logo-light.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

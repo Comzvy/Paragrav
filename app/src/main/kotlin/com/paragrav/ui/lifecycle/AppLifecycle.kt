@@ -15,6 +15,16 @@ object AppLifecycle {
     }
 
     @JvmStatic
+    fun resumeWithoutHostEvent(webView: WebView?) {
+        WebViewLifecycle.resumeWithoutHostEvent(webView)
+    }
+
+    @JvmStatic
+    fun dispatchHostResume(webView: WebView?) {
+        WebViewLifecycle.dispatchHostResume(webView)
+    }
+
+    @JvmStatic
     fun resumeTimersOnly(webView: WebView?) {
         WebViewLifecycle.resumeTimersOnly(webView)
     }

@@ -283,12 +283,17 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 	}
 	for _, reqReduced := range []string{
 		"--agy-amb-sticky-backdrop: none;",
+		"--agy-amb-section-sticky-backdrop: none;",
 		"--agy-amb-overlay-backdrop: none;",
 		"--agy-amb-popover-backdrop: none;",
 		"--agy-amb-sticky-scrim: var(--agy-amb-sticky, var(--agy-amb-base, #03050C));",
+		"--agy-amb-section-sticky-grad: linear-gradient(180deg, var(--agy-amb-sticky, var(--agy-amb-base, #03050C)) 0%, var(--agy-amb-sticky, var(--agy-amb-base, #03050C)) 100%);",
 		`html[data-agy-ambient="true"] body[data-agy-theme]`,
 		`html[data-agy-ambient="true"][data-agy-ambient-mode="light"]`,
 		"--agy-amb-sticky-scrim: #F6F8FC;",
+		"--agy-amb-section-sticky-grad: linear-gradient(180deg, #F6F8FC 0%, #F6F8FC 100%);",
+		"bottom: 0 !important;",
+		"mask-image: none !important;",
 	} {
 		if !strings.Contains(afterReduced, reqReduced) {
 			t.Fatalf("prefers-reduced-transparency block missing required Night/Light fallback %q", reqReduced)
@@ -305,7 +310,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		appliesBlur := strings.Contains(bodyPart, "backdrop-filter: blur(") ||
 			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-overlay-backdrop)") ||
 			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-popover-backdrop)") ||
-			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-sticky-backdrop")
+			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-sticky-backdrop") ||
+			strings.Contains(bodyPart, "backdrop-filter: var(--agy-amb-section-sticky-backdrop")
 		if !appliesBlur {
 			continue
 		}
@@ -340,6 +346,8 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"--agy-amb-sticky-scrim:",
 		"--agy-amb-sticky-backdrop:",
 		"--agy-amb-sticky-backdrop-lg:",
+		"--agy-amb-section-sticky-grad:",
+		"--agy-amb-section-sticky-backdrop:",
 		"agyAmbGlowBreathe",
 		"agyAmbPushDrawerReveal",
 		"agy-gem-settings-modal-open",
@@ -348,13 +356,19 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		`html[data-agy-ambient="true"] body.theme-light pre[class*="language-"]`,
 		`html[data-agy-ambient="true"] body.theme-light :not(pre) > code[class*="language-"]`,
 		"[data-agy-scrolled=\"true\"]",
+		"[data-agy-sticky-pinned=\"true\"]",
 		"[data-agy-scrolled-x=\"true\"] [data-testid=\"code-gutter\"].sticky",
 		".sticky.top-0.bg-background:not(.agy-pill)",
 		".sticky.top-0.bg-sidebar",
 		".sticky.top-0.bg-secondary",
 		"[data-testid=\"conversation-list-sidebar\"] + [data-testid=\"bottom-sticky-shelves\"]",
 		`[data-testid="bottom-sticky-shelves"] .group\\/section-header`,
-		"[role=\"navigation\"] [data-agy-scrolled=\"true\"] [style*=\"position: sticky\"] [data-testid=\"section-header\"]",
+		`[data-testid="plugins-section-header"]`,
+		`[data-sidebar-scroll-container="true"] .group\\/section-header`,
+		`[role="navigation"] .group\\/section-header`,
+		`[data-testid="conversation-list-sidebar"][data-agy-scrolled="true"] [style*="position: sticky"]::before`,
+		`[data-sidebar-scroll-container="true"][data-agy-sticky-pinned="true"] [data-testid="conversation-list-sidebar"] [style*="position: sticky"]::before`,
+		`[data-testid="conversation-list-sidebar"].px-2[data-agy-scrolled="true"] [style*="position: sticky"]::before`,
 		".settings-modal-container div.surface-opaque.z-50 > div",
 		".agy-gem-settings-shell > div.surface-opaque.z-50 > div",
 		".pdf-sdk-root .comments-header-bar",
@@ -625,10 +639,12 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"--agy-amb-glass-modal:",
 		"--agy-amb-glass-popover:",
 		"--agy-amb-sticky-scrim:",
+		"--agy-amb-section-sticky-grad:",
 		"--agy-amb-overlay-backdrop:",
 		"--agy-amb-popover-backdrop:",
 		"--agy-amb-sticky-backdrop:",
 		"--agy-amb-sticky-backdrop-lg:",
+		"--agy-amb-section-sticky-backdrop:",
 		"--agy-amb-blur:",
 		"--agy-amb-popover-blur:",
 		"--agy-amb-overlay-blur:",
@@ -695,6 +711,45 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		if !hasScrolledScrim {
 			t.Errorf("sticky header %q must activate --agy-amb-sticky-scrim when scrolled (%q) to prevent unreadable bleed-through", restSel, scrolledSel)
 		}
+	}
+
+	// Regression guard: sidebar/home sticky section headers ("Projects", "Pinned", "Agents", custom
+	// conversation groups inside conversation-list-sidebar.px-2) must NEVER paint an opaque/high-alpha
+	// --agy-amb-sticky-scrim or --agy-amb-glass-sticky box directly on [data-testid="section-header"]
+	// (which creates an 8px-inset dark rectangular "belang kotak" over the ambient glow). Instead,
+	// scrolled legibility is rendered by the full-bleed feathered ::before veil on [style*="position: sticky"].
+	hasFullBleedSectionVeil := false
+	hasPx2NegativeInset := false
+	for _, block := range strings.Split(cssNoComments, "}") {
+		brace := strings.Index(block, "{")
+		if brace == -1 {
+			continue
+		}
+		headerPart := block[:brace]
+		bodyPart := block[brace+1:]
+		if strings.Contains(headerPart, `[style*="position: sticky"] [data-testid="section-header"]`) ||
+			strings.Contains(headerPart, `[style*="position:sticky"] [data-testid="section-header"]`) {
+			if strings.Contains(bodyPart, "var(--agy-amb-sticky-scrim)") || strings.Contains(bodyPart, "var(--agy-amb-glass-sticky)") {
+				t.Fatalf("inset sticky [data-testid=\"section-header\"] must NOT paint opaque/high-alpha sticky-scrim directly (block: %s)", strings.TrimSpace(headerPart))
+			}
+		}
+		if strings.Contains(headerPart, `[data-testid="conversation-list-sidebar"][data-agy-scrolled="true"] [style*="position: sticky"]::before`) &&
+			strings.Contains(bodyPart, "var(--agy-amb-section-sticky-grad)") &&
+			strings.Contains(bodyPart, "var(--agy-amb-section-sticky-backdrop)") &&
+			strings.Contains(bodyPart, "mask-image:") {
+			hasFullBleedSectionVeil = true
+		}
+		if strings.Contains(headerPart, `[data-testid="conversation-list-sidebar"].px-2[data-agy-scrolled="true"] [style*="position: sticky"]::before`) &&
+			strings.Contains(bodyPart, "left: -8px !important;") &&
+			strings.Contains(bodyPart, "right: -8px !important;") {
+			hasPx2NegativeInset = true
+		}
+	}
+	if !hasFullBleedSectionVeil {
+		t.Fatalf("expected feathered frosted ::before veil rule using --agy-amb-section-sticky-grad + --agy-amb-section-sticky-backdrop on pinned conversation-list-sidebar sticky headers")
+	}
+	if !hasPx2NegativeInset {
+		t.Fatalf("expected full-bleed left/right -8px expansion across conversation-list-sidebar.px-2 sticky ::before veil")
 	}
 }
 
@@ -1132,6 +1187,67 @@ function run(env) {
   env.win.__agAmbientTheme.setEnabled(false);
   assert.strictEqual(scroller.getAttribute('data-agy-scrolled'), null, 'disable clears data-agy-scrolled');
   assert.strictEqual(scroller.getAttribute('data-agy-scrolled-x'), null, 'disable clears data-agy-scrolled-x');
+
+  // 7b. Sidebar & Mobile Home View sticky-pinned tracking (data-agy-sticky-pinned):
+  // Topology 1: conversation-list-sidebar itself scrolls (scrollMargin === 0).
+  const sidebarList = env.doc.createElement('div');
+  sidebarList.setAttribute('data-testid', 'conversation-list-sidebar');
+  sidebarList.setAttribute('data-sidebar-scroll-container', 'true');
+  sidebarList.className = 'relative w-full h-full overflow-y-auto px-2';
+  sidebarList.scrollTop = 0;
+  env.doc.body.appendChild(sidebarList);
+
+  // Topology 2: Mobile Home View / custom-items sidebar where outer scroll container wraps
+  // leading nav items (scrollMargin = 140px) above conversation-list-sidebar.
+  const homeScroller = env.doc.createElement('div');
+  homeScroller.setAttribute('data-sidebar-scroll-container', 'true');
+  homeScroller.className = 'flex-1 min-h-0 overflow-y-auto flex flex-col relative';
+  homeScroller.scrollTop = 0;
+  homeScroller.getBoundingClientRect = () => ({ top: 56, bottom: 756, height: 700, left: 0, right: 411, width: 411 });
+  const homeList = env.doc.createElement('div');
+  homeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  homeList.className = 'relative w-full px-2';
+  homeList.getBoundingClientRect = () => ({ top: 196 - homeScroller.scrollTop, bottom: 996 - homeScroller.scrollTop, height: 800, left: 0, right: 411, width: 411 });
+  homeScroller.appendChild(homeList);
+  env.doc.body.appendChild(homeScroller);
+
+  env.win.__agAmbientTheme.setEnabled(true);
+  assert.strictEqual(sidebarList.getAttribute('data-agy-sticky-pinned'), null, 'Topology 1 unscrolled is not sticky-pinned');
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), null, 'Topology 2 unscrolled is not sticky-pinned');
+
+  // Topology 1 scrolled -> immediately pinned.
+  sidebarList.scrollTop = 18;
+  env.doc.dispatchEvent({ type: 'scroll', target: sidebarList });
+  assert.strictEqual(sidebarList.getAttribute('data-agy-scrolled'), 'true', 'Topology 1 scrolled sets data-agy-scrolled');
+  assert.strictEqual(sidebarList.getAttribute('data-agy-sticky-pinned'), 'true', 'Topology 1 scrolled sets data-agy-sticky-pinned');
+  sidebarList.scrollTop = 0;
+  env.doc.dispatchEvent({ type: 'scroll', target: sidebarList });
+  assert.strictEqual(sidebarList.getAttribute('data-agy-sticky-pinned'), null, 'Topology 1 scrollTop=0 clears data-agy-sticky-pinned');
+
+  // Topology 2 scrolled 50px (< 140px scrollMargin) -> scrolled, NOT yet sticky-pinned!
+  homeScroller.scrollTop = 50;
+  env.doc.dispatchEvent({ type: 'scroll', target: homeScroller });
+  assert.strictEqual(homeScroller.getAttribute('data-agy-scrolled'), 'true', 'Topology 2 partial scroll sets data-agy-scrolled');
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), null, 'Topology 2 partial scroll before Projects reaches top must NOT set data-agy-sticky-pinned');
+
+  // Topology 2 scrolled 148px (> 140px scrollMargin + 1) -> Projects is pinned at top with rows passing behind it!
+  homeScroller.scrollTop = 148;
+  env.doc.dispatchEvent({ type: 'scroll', target: homeScroller });
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), 'true', 'Topology 2 scroll past scrollMargin sets data-agy-sticky-pinned');
+
+  // Scrolling back above scrollMargin clears data-agy-sticky-pinned immediately.
+  homeScroller.scrollTop = 100;
+  env.doc.dispatchEvent({ type: 'scroll', target: homeScroller });
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), null, 'Topology 2 unpinning clears data-agy-sticky-pinned');
+
+  // Pre-pinned container syncs on enable and scrubs cleanly on disable.
+  homeScroller.scrollTop = 180;
+  env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), null, 'disable clears data-agy-sticky-pinned');
+  env.win.__agAmbientTheme.setEnabled(true);
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), 'true', 'pre-pinned container synced on enable');
+  env.win.__agAmbientTheme.setEnabled(false);
+  assert.strictEqual(homeScroller.getAttribute('data-agy-sticky-pinned'), null, 'disable scrubs synced data-agy-sticky-pinned');
 }
 
 // 8. Wire contract: 6-part directive backward compatibility (4-part, 5-part, 6-part) & Glass intensity presets.
@@ -1910,11 +2026,12 @@ function pageHtml(mode) {
           '<div id="desktop-sidebar-nav" role="navigation" class="h-full flex flex-col pb-2 bg-sidebar">' +
             '<div id="sidebar-top-nav" data-testid="sidebar-navigation-items"><button data-testid="new-conversation-button">New</button></div>' +
             '<div class="relative h-full w-full">' +
-              '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true" style="overflow-y:auto;height:120px">' +
+              '<div id="sidebar-mid-list" data-testid="conversation-list-sidebar" data-sidebar-scroll-container="true" class="relative w-full px-2" style="overflow-y:auto;height:120px">' +
                 '<div id="sidebar-sec-hdr" data-testid="section-header" class="group/section-header bg-sidebar">Projects</div>' +
-                '<div style="position: sticky; top: 0px; z-index: 10"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
+                '<div id="sidebar-sticky-wrap" class="bg-sidebar" style="position: sticky; top: 0px; z-index: 10; width: 100%"><div id="sidebar-pinned-sec-hdr" data-testid="section-header"><div class="group/section-header bg-sidebar">Pinned</div></div></div>' +
                 '<div style="height:600px">Rows</div>' +
               '</div>' +
+              '<div data-testid="plugins-section" class="flex flex-col gap-0.5 px-2"><div id="plugins-sec-hdr" data-testid="plugins-section-header" class="group/section-header bg-background">Plugins</div></div>' +
               '<div id="sidebar-bottom-shelves" data-testid="bottom-sticky-shelves" class="absolute bottom-0 left-0 right-0 bg-sidebar">' +
                 '<div id="sidebar-bottom-shelf-row" data-testid="section-header" class="group/section-header bg-sidebar">Archived</div>' +
               '</div>' +
@@ -2164,6 +2281,9 @@ function pageHtml(mode) {
           'settingsStickyBg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundColor,' +
           'settingsStickyImg: cs("[data-testid=\\"settings-sidebar\\"] .sticky.top-0").backgroundImage,' +
           'pinnedSecHdrBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
+          'stickyWrapBg: cs("#sidebar-sticky-wrap").backgroundColor,' +
+          'stickyWrapBeforeContent: cs("#sidebar-sticky-wrap", "::before").content,' +
+          'pluginsSecHdrBg: cs("#plugins-sec-hdr").backgroundColor,' +
           'bottomShelvesBg: cs("#sidebar-bottom-shelves").backgroundColor,' +
           'bottomShelvesImg: cs("#sidebar-bottom-shelves").backgroundImage,' +
           'catModalBg: cs("#cat-modal").backgroundColor,' +
@@ -2239,11 +2359,14 @@ function pageHtml(mode) {
       ['Plugins sticky header (unscrolled)', android.pluginsStickyBg, android.pluginsStickyImg],
       ['Bottom sheet sticky header (unscrolled)', android.sheetStickyBg, android.sheetStickyImg],
       ['Settings sidebar sticky search (unscrolled)', android.settingsStickyBg, android.settingsStickyImg],
-      ['Pinned sidebar section header (unscrolled)', android.pinnedSecHdrBg, 'none']
+      ['Pinned sidebar section header (unscrolled)', android.pinnedSecHdrBg, 'none'],
+      ['Sticky section wrapper (unscrolled)', android.stickyWrapBg, 'none'],
+      ['Plugins section header (unscrolled)', android.pluginsSecHdrBg, 'none']
     ]) {
       assert.strictEqual(bg, 'rgba(0, 0, 0, 0)', label + ' must be transparent at rest (zero belang stripe): ' + bg);
       assert.strictEqual(img, 'none', label + ' must have zero gradient sheen: ' + img);
     }
+    assert.strictEqual(android.stickyWrapBeforeContent, 'none', 'Unscrolled sticky section header must NOT render ::before veil');
     assert.strictEqual(android.codeGutterStickyBg, 'rgba(8, 10, 18, 0.44)', 'Unscrolled code gutter stays translucent neutral glass (zero vertical stripe)');
     for (const [label, val, img] of [
       ['CSV sticky header', android.csvStickyBg, android.csvStickyImg],
@@ -2257,8 +2380,8 @@ function pageHtml(mode) {
     // Verify scroll-activated frosted obsidian scrim activates on scroll AND stays steady on touch/drag
     // (ZERO brightening flash and ZERO blur-drop when [data-swiping] / [data-agy-sheet-dragging] is active!).
     const androidScrolled = await evalJs('(() => {' +
-      'const cs = (s) => getComputedStyle(document.querySelector(s));' +
-      'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+      'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
+      'const bf = (s, p) => { const c = cs(s, p); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
       'for (const id of ["plugins-scroller", "sheet-scroller", "settings-sidebar-scroller", "sidebar-mid-list"]) {' +
         'const el = document.getElementById(id);' +
         'el.scrollTop = 64;' +
@@ -2282,6 +2405,11 @@ function pageHtml(mode) {
         'settingsBlur: bf("[data-testid=\\"settings-sidebar\\"] .sticky.top-0"),' +
         'pinnedBg: cs("#sidebar-pinned-sec-hdr").backgroundColor,' +
         'pinnedBlur: bf("#sidebar-pinned-sec-hdr"),' +
+        'stickyWrapScrolledBg: cs("#sidebar-sticky-wrap").backgroundColor,' +
+        'stickyWrapBeforeBgImg: cs("#sidebar-sticky-wrap", "::before").backgroundImage,' +
+        'stickyWrapBeforeBlur: bf("#sidebar-sticky-wrap", "::before"),' +
+        'stickyWrapBeforeLeft: cs("#sidebar-sticky-wrap", "::before").left,' +
+        'stickyWrapBeforeRight: cs("#sidebar-sticky-wrap", "::before").right,' +
         'codeGutterXBg: cs("#code-gutter-sticky").backgroundColor,' +
         'codeGutterXBlur: bf("#code-gutter-sticky")' +
       '};' +
@@ -2301,12 +2429,17 @@ function pageHtml(mode) {
     for (const [label, bg, blur] of [
       ['Plugins sticky header (scrolled)', androidScrolled.pluginsBg, androidScrolled.pluginsBlur],
       ['Bottom sheet sticky header (scrolled)', androidScrolled.sheetBg, androidScrolled.sheetBlur],
-      ['Settings sidebar sticky search (scrolled)', androidScrolled.settingsBg, androidScrolled.settingsBlur],
-      ['Pinned sidebar section header (scrolled)', androidScrolled.pinnedBg, androidScrolled.pinnedBlur]
+      ['Settings sidebar sticky search (scrolled)', androidScrolled.settingsBg, androidScrolled.settingsBlur]
     ]) {
       assert.strictEqual(bg, 'rgba(3, 5, 12, 0.84)', label + ' activates neutral #03050C obsidian scrim: ' + bg);
       assert.ok(blur.includes('blur('), label + ' activates frosted obsidian blur to carry ambient glow smoothly: ' + blur);
     }
+    assert.strictEqual(androidScrolled.pinnedBg, 'rgba(0, 0, 0, 0)', 'Scrolled inset section-header stays transparent (zero dark rectangular box): ' + androidScrolled.pinnedBg);
+    assert.strictEqual(androidScrolled.stickyWrapScrolledBg, 'rgba(0, 0, 0, 0)', 'Scrolled sticky wrapper itself stays transparent: ' + androidScrolled.stickyWrapScrolledBg);
+    assert.ok(androidScrolled.stickyWrapBeforeBgImg.includes('linear-gradient('), 'Scrolled sticky wrapper ::before renders feathered translucent gradient veil: ' + androidScrolled.stickyWrapBeforeBgImg);
+    assert.ok(androidScrolled.stickyWrapBeforeBlur.includes('blur(20px)'), 'Scrolled sticky wrapper ::before applies 20px frosted blur: ' + androidScrolled.stickyWrapBeforeBlur);
+    assert.strictEqual(androidScrolled.stickyWrapBeforeLeft, '-8px', 'Scrolled sticky wrapper ::before expands full-bleed left across px-2');
+    assert.strictEqual(androidScrolled.stickyWrapBeforeRight, '-8px', 'Scrolled sticky wrapper ::before expands full-bleed right across px-2');
     assert.strictEqual(androidScrolled.pluginsImg, 'none', 'Scrolled Plugins header has zero sheen gradient');
     assert.strictEqual(androidScrolled.codeGutterXBg, 'rgba(3, 5, 12, 0.96)', 'Horizontally scrolled code gutter switches to opaque #03050C');
     assert.strictEqual(androidScrolled.codeGutterXBlur, 'none', 'Code gutter stays strictly zero-blur even when horizontally scrolled');
@@ -2327,8 +2460,8 @@ function pageHtml(mode) {
 
     // Verify Ambient Light mode Overview Panel, bottom sheet steady-on-touch & popover legibility across balanced & crystal presets on Android
     const androidLight = await evalJs('(() => {' +
-      'const cs = (s) => getComputedStyle(document.querySelector(s));' +
-      'const bf = (s) => { const c = cs(s); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
+      'const cs = (s, p) => getComputedStyle(document.querySelector(s), p || null);' +
+      'const bf = (s, p) => { const c = cs(s, p); return (c.backdropFilter && c.backdropFilter !== "none") ? c.backdropFilter : ((c.webkitBackdropFilter && c.webkitBackdropFilter !== "none") ? c.webkitBackdropFilter : "none"); };' +
       'window.__agAmbientTheme.setState({ enabled: true, mode: "light", glass: "balanced" });' +
       'const bsEl = document.getElementById("bottom-sheet-el");' +
       'const sheetLightRestBg = cs("#bottom-sheet-el").backgroundColor;' +
@@ -2341,7 +2474,7 @@ function pageHtml(mode) {
       'bsEl.removeAttribute("data-swiping");' +
       'bsEl.removeAttribute("data-agy-sheet-dragging");' +
       'document.documentElement.classList.remove("agy-sheet-dragging");' +
-      'const balanced = { ovBg: cs("#overview-single").backgroundColor, ovBlur: bf("#overview-single"), cardBg: cs("#overview-card-main").backgroundColor, cardBlur: bf("#overview-card-main"), modalBg: cs("#cat-modal").backgroundColor, sheetLightRestBg, sheetLightRestBlur, sheetLightSwipingBg, sheetLightSwipingBlur };' +
+      'const balanced = { ovBg: cs("#overview-single").backgroundColor, ovBlur: bf("#overview-single"), cardBg: cs("#overview-card-main").backgroundColor, cardBlur: bf("#overview-card-main"), modalBg: cs("#cat-modal").backgroundColor, stickySecHdrBg: cs("#sidebar-pinned-sec-hdr").backgroundColor, stickyWrapBeforeBgImg: cs("#sidebar-sticky-wrap", "::before").backgroundImage, stickyWrapBeforeBlur: bf("#sidebar-sticky-wrap", "::before"), pluginsSecHdrBg: cs("#plugins-sec-hdr").backgroundColor, sheetLightRestBg, sheetLightRestBlur, sheetLightSwipingBg, sheetLightSwipingBlur };' +
       'window.__agAmbientTheme.setState({ enabled: true, mode: "light", glass: "crystal" });' +
       'const crystal = { ovBg: cs("#overview-single").backgroundColor, ovBlur: bf("#overview-single"), modalBg: cs("#cat-modal").backgroundColor };' +
       'window.__agAmbientTheme.setState({ enabled: true, mode: "dark", glass: "balanced" });' +
@@ -2352,6 +2485,10 @@ function pageHtml(mode) {
     assert.strictEqual(androidLight.balanced.cardBg, 'rgba(255, 255, 255, 0.88)', 'Android Light (balanced) Overview cards-layout card uses crisp frosted white');
     assert.ok(androidLight.balanced.cardBlur.includes('blur(24px)'), 'Android Light (balanced) Overview cards-layout card blurs live text');
     assert.strictEqual(androidLight.balanced.modalBg, 'rgba(250, 251, 255, 0.9)', 'Android Light (balanced) modal uses high-legibility frosted pearl');
+    assert.strictEqual(androidLight.balanced.stickySecHdrBg, 'rgba(0, 0, 0, 0)', 'Android Light scrolled section-header stays transparent (zero white rectangular box)');
+    assert.strictEqual(androidLight.balanced.pluginsSecHdrBg, 'rgba(0, 0, 0, 0)', 'Android Light plugins-section-header stays transparent');
+    assert.ok(androidLight.balanced.stickyWrapBeforeBgImg.includes('246, 248, 252'), 'Android Light scrolled sticky wrapper ::before uses pearl feathered gradient veil: ' + androidLight.balanced.stickyWrapBeforeBgImg);
+    assert.ok(androidLight.balanced.stickyWrapBeforeBlur.includes('blur(20px)'), 'Android Light scrolled sticky wrapper ::before keeps 20px frosted blur: ' + androidLight.balanced.stickyWrapBeforeBlur);
     assert.strictEqual(androidLight.balanced.sheetLightSwipingBg, androidLight.balanced.sheetLightRestBg, 'Android Light bottom sheet MUST NOT brighten/flash when touched or dragged');
     assert.strictEqual(androidLight.balanced.sheetLightSwipingBlur, androidLight.balanced.sheetLightRestBlur, 'Android Light bottom sheet MUST NOT drop blur when touched or dragged');
     assert.strictEqual(androidLight.crystal.ovBg, 'rgba(255, 255, 255, 0.84)', 'Android Light (crystal) Overview Panel keeps >=0.84 alpha: ' + androidLight.crystal.ovBg);

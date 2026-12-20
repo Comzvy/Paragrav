@@ -497,6 +497,33 @@ function installAmbientSidecarBridge(doc) {
   } catch (_) {}
 }
 
+function ambientIsSidebarStickyPinned(el, top) {
+  if (!el || top <= 1) return false;
+  var tid = '';
+  try { tid = el.getAttribute('data-testid') || ''; } catch (_) {}
+  if (tid === 'conversation-list-sidebar') return true;
+  var isScrollHost = false;
+  try { isScrollHost = el.getAttribute('data-sidebar-scroll-container') === 'true'; } catch (_) {}
+  if (!isScrollHost) return false;
+  var listEl = null;
+  try {
+    if (typeof el.querySelector === 'function') {
+      listEl = el.querySelector('[data-testid="conversation-list-sidebar"]');
+    }
+  } catch (_) {}
+  if (!listEl) return false;
+  try {
+    if (typeof el.getBoundingClientRect === 'function' && typeof listEl.getBoundingClientRect === 'function') {
+      var elRect = el.getBoundingClientRect();
+      var listRect = listEl.getBoundingClientRect();
+      if (elRect && listRect && (elRect.height > 0 || listRect.height > 0)) {
+        return listRect.top < elRect.top - 1;
+      }
+    }
+  } catch (_) {}
+  return true;
+}
+
 function ambientSyncElementScrolled(el) {
   if (!el || (typeof el.nodeType === 'number' && el.nodeType !== 1) || typeof el.getAttribute !== 'function') return;
   var tag = el.tagName;
@@ -510,6 +537,17 @@ function ambientSyncElementScrolled(el) {
         el.setAttribute('data-agy-scrolled', 'true');
       } else {
         el.removeAttribute('data-agy-scrolled');
+      }
+    } catch (_) {}
+  }
+  var isStickyPinned = ambientIsSidebarStickyPinned(el, top);
+  var wasStickyPinned = el.getAttribute('data-agy-sticky-pinned') === 'true';
+  if (isStickyPinned !== wasStickyPinned) {
+    try {
+      if (isStickyPinned) {
+        el.setAttribute('data-agy-sticky-pinned', 'true');
+      } else {
+        el.removeAttribute('data-agy-sticky-pinned');
       }
     } catch (_) {}
   }
@@ -531,8 +569,8 @@ function ambientSyncScrolledContainers(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return;
   try {
     var nodes = doc.querySelectorAll(
-      '[data-agy-scrolled="true"], [data-agy-scrolled-x="true"], ' +
-      '[data-sidebar-scroll-container="true"], ' +
+      '[data-agy-scrolled="true"], [data-agy-scrolled-x="true"], [data-agy-sticky-pinned="true"], ' +
+      '[data-sidebar-scroll-container="true"], [data-testid="conversation-list-sidebar"], ' +
       '[data-testid="settings-sidebar"] > div, ' +
       '[data-bottom-sheet-popup] .overflow-y-auto, ' +
       '.aux-drawer-popup .overflow-y-auto, .overflow-y-auto, .overflow-auto, .overflow-x-auto'
@@ -546,11 +584,12 @@ function ambientSyncScrolledContainers(doc) {
 function ambientClearScrolledContainers(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return;
   try {
-    var nodes = doc.querySelectorAll('[data-agy-scrolled], [data-agy-scrolled-x]');
+    var nodes = doc.querySelectorAll('[data-agy-scrolled], [data-agy-scrolled-x], [data-agy-sticky-pinned]');
     for (var i = 0; i < nodes.length; i++) {
       try {
         nodes[i].removeAttribute('data-agy-scrolled');
         nodes[i].removeAttribute('data-agy-scrolled-x');
+        nodes[i].removeAttribute('data-agy-sticky-pinned');
       } catch (_) {}
     }
   } catch (_) {}

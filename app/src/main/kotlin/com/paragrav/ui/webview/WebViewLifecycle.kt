@@ -28,21 +28,59 @@ object WebViewLifecycle {
         hasPendingPermission: Boolean,
     ): Boolean = !hasActiveVoice && !hasActiveStream && !hasActiveRemoteDesktop && !hasPendingPermission
 
+    /**
+     * Pure-JVM decision predicate: returns `true` when `onWindowFocusChanged(true)`
+     * should emit a deferred `agy:host-resume` after `onResume()` ran while the
+     * Android keyguard was still locked.
+     */
+    @JvmStatic
+    fun shouldDispatchDeferredKeyguardResume(
+        hasFocus: Boolean,
+        resumeDeferredForKeyguard: Boolean,
+        localWorkspaceForeground: Boolean,
+    ): Boolean = hasFocus && resumeDeferredForKeyguard && localWorkspaceForeground
+
     /** Resume timers and WebView rendering and notify the page the host is back in front. */
     @JvmStatic
     fun resume(webView: WebView?) {
         if (webView == null) {
             return
         }
+        resumeWithoutHostEvent(webView)
+        dispatchHostResume(webView)
+    }
+
+    /**
+     * Resumes timers and WebView rendering without emitting `agy:host-resume`.
+     * Used in `onStart()` when waking an idle WebView so `onStart()` + `onResume()`
+     * never emit duplicate `agy:host-resume` events back-to-back.
+     */
+    @JvmStatic
+    fun resumeWithoutHostEvent(webView: WebView?) {
+        if (webView == null) {
+            return
+        }
         try {
             webView.resumeTimers()
             webView.onResume()
+        } catch (e: Exception) {
+            Log.w(TAG, "failed to resume webView", e)
+        }
+    }
+
+    /** Emits `agy:host-resume` to the WebView page without altering timer/view state. */
+    @JvmStatic
+    fun dispatchHostResume(webView: WebView?) {
+        if (webView == null) {
+            return
+        }
+        try {
             webView.evaluateJavascript(
                 "(function(){ try { window.dispatchEvent(new CustomEvent('agy:host-resume')); } catch(e){} })();",
                 null,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "failed to resume webView", e)
+            Log.w(TAG, "failed to notify webView resume", e)
         }
     }
 

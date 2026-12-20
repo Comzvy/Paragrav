@@ -26,6 +26,7 @@ func CanonicalMainPatches() []NamedPatch {
 		{Name: "PatchVoiceModeWorklet", Apply: PatchVoiceModeWorklet},
 		{Name: "PatchRemoteProjectsStartup", Apply: PatchRemoteProjectsStartup},
 		{Name: "PatchAgentStreamResync", Apply: PatchAgentStreamResync},
+		{Name: "PatchOlderMessagesResume", Apply: PatchOlderMessagesResume},
 		{Name: "PatchComposerPlusButton", Apply: PatchComposerPlusButton},
 		{Name: "PatchDefaultProjectDir", Apply: PatchDefaultProjectDir},
 		{Name: "PatchMobileProjectSettings", Apply: PatchMobileProjectSettings},

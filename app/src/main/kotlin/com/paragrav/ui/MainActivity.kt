@@ -125,6 +125,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private var pendingNotificationAttempts: Int = 0
 
     private var webViewTimersSuspended: Boolean = false
+    private var resumeDeferredForKeyguard: Boolean = false
     private val voiceStateLock = Any()
     private val remoteHostLock = Any()
 
@@ -1147,7 +1148,17 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             themeManager?.applyToActivity(this)
         }
         if (appLoaded) {
-            notifyHostForegroundState(isLocalWorkspaceForegroundInternal())
+            val fg = isLocalWorkspaceForegroundInternal()
+            notifyHostForegroundState(fg)
+            if (WebViewLifecycle.shouldDispatchDeferredKeyguardResume(
+                    hasFocus = hasFocus,
+                    resumeDeferredForKeyguard = resumeDeferredForKeyguard,
+                    localWorkspaceForeground = fg,
+                )
+            ) {
+                resumeDeferredForKeyguard = false
+                webViewHost?.let { AppLifecycle.dispatchHostResume(it.getWebView()) }
+            }
         }
     }
 
@@ -1166,7 +1177,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             webViewTimersSuspended = false
             val remote = remoteSessionHost
             if (remote == null || !remote.isShowing()) {
-                AppLifecycle.resume(host.getWebView())
+                // Wake timers and WebView rendering early without dispatching a duplicate
+                // agy:host-resume ahead of onResume() (which emits it once after resume).
+                AppLifecycle.resumeWithoutHostEvent(host.getWebView())
             } else {
                 AppLifecycle.resumeTimersOnly(host.getWebView())
             }
@@ -1176,6 +1189,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     override fun onPause() {
         activityResumed = false
         resumedActive = false
+        resumeDeferredForKeyguard = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.removeCallbacks(pollServer)
         notifyHostForegroundState(false)
@@ -1189,6 +1203,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         activityStarted = false
         resumedActive = false
         foregroundActive = false
+        resumeDeferredForKeyguard = false
         if (awaitingStoragePermissionResult) {
             sawStopWhileAwaitingStorage = true
         }
@@ -1240,6 +1255,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         AppUpdateManager.onHostResumed(applicationContext)
         FileDownloader.onHostResumed(this, webViewHost?.getWebView())
         syncRemoteDesktopShowingOnUiThread()
+        resumeDeferredForKeyguard = !remoteDesktopShowing && isDeviceKeyguardLocked()
         webViewHost?.let { host ->
             if (!remoteDesktopShowing) {
                 AppLifecycle.resume(host.getWebView())

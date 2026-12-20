@@ -791,8 +791,10 @@ func VerifyPatchedContent(content string) []string {
 		{"remote_startup:mendel_retry", strings.Contains(content, "__agMendelRetried")},
 		{"remote_startup:cloud_stream_poll", strings.Contains(content, "listProjects({backend:2},{signal:")},
 		{"remote_startup:gh_repo_retry", strings.Contains(content, "}).catch(()=>\n{t.current=!1;") || strings.Contains(content, "}).catch(()=>{t.current=!1;")},
-		// Agent state stream resync
+		// Agent state stream resync & older-messages resume resilience
 		{"agent_stream_resync", strings.Contains(content, "__agStreamResyncPatch") && strings.Contains(content, "(_isLoc()?12E4:2E4)")},
+		{"agent_stream_resync:page_update_resilience", strings.Contains(content, "__agPageUpdateResiliencePatch") && strings.Contains(content, "_agCtl:_ctl")},
+		{"older_messages_resume", strings.Contains(content, "__agOlderMessagesResumePatch") && strings.Contains(content, `document.visibilityState==="hidden"?void 0:{phase:"error"}`)},
 		// Composer '+' button IME conflict fix
 		{"composer_plus:marker", strings.Contains(content, "__agComposerPlusPatch")},
 		{

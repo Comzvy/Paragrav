@@ -294,6 +294,22 @@ class LocalAssetServerTest {
             "keep alive during pending permission prompt",
             WebViewLifecycle.shouldPauseTimers(false, false, false, true),
         )
+        assertTrue(
+            "dispatch deferred keyguard resume when focus arrives on unlocked foreground workspace",
+            WebViewLifecycle.shouldDispatchDeferredKeyguardResume(true, true, true),
+        )
+        assertFalse(
+            "do not dispatch deferred keyguard resume when focus is lost",
+            WebViewLifecycle.shouldDispatchDeferredKeyguardResume(false, true, true),
+        )
+        assertFalse(
+            "do not dispatch deferred keyguard resume when onResume already ran unlocked",
+            WebViewLifecycle.shouldDispatchDeferredKeyguardResume(true, false, true),
+        )
+        assertFalse(
+            "do not dispatch deferred keyguard resume while keyguard is still locked",
+            WebViewLifecycle.shouldDispatchDeferredKeyguardResume(true, true, false),
+        )
     }
 
     private fun deleteRecursive(f: File?) {

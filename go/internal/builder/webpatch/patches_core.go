@@ -102,6 +102,25 @@ var (
 			`\5\.signal\.aborted\|\|\8\(await \7\(new Promise\(([A-Za-z0-9_$]+)=>setTimeout\(\16,1E3\)\)\)\);`,
 		true,
 	)
+	reAgentStateSession = MustCompileBackref(
+		`(function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{`+
+			`var ([A-Za-z0-9_$]+)=new [A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\4\),([A-Za-z0-9_$]+)="",([A-Za-z0-9_$]+)=new AbortController;)`+
+			`([A-Za-z0-9_$]+)\(\2,\4,([A-Za-z0-9_$]+)=>\{\7=\11;\6\.fire\(\11\)\},\9,\{\.\.\.\5,onSubscriberIdChanged:([A-Za-z0-9_$]+)=>\{\8=\12;\5\?\.onSubscriberIdChanged\?\.\(\12\)\}\}\)\.catch\(([A-Za-z0-9_$]+)=>\{\9\.signal\.aborted\|\|console\.error\("\[createAgentStateSession\] unexpected stream rejection:",String\(\13\)\)\}\);`+
+			`return\{getState:\(\)=>\7,onDidChange:\6\.event,dispose:\(\)=>\{\9\.abort\("disposed"\);\6\.dispose\(\)\},requestPageUpdate:async ([A-Za-z0-9_$]+)=>\3\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+\.AgentStatePageUpdateRequestSchema),\{conversationId:\4,subscriberId:\8,stepPageBounds:\14\}\)\)\}\}`,
+		false,
+	)
+	reOlderTopStateSetter = MustCompileBackref(
+		`([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.useCallback\)\(([A-Za-z0-9_$]+)=>\{([A-Za-z0-9_$]+)\.current=\3;[A-Za-z0-9_$]+\(\3\)\},\[\]\)`,
+		false,
+	)
+	reOlderTopErrorHandler = MustCompileBackref(
+		`([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.useCallback\)\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\{\4\?\(([A-Za-z0-9_$]+)\.current=void 0,([A-Za-z0-9_$]+)\(\{phase:"error"\}\)\):\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\.current\),\6\(([A-Za-z0-9_$]+)\(\2,\3\)\)\)\},\[\9,\6\]\)`,
+		false,
+	)
+	reOlderVisEffect = MustCompileBackref(
+		`\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{if\(typeof document!=="undefined"\)\{var ([A-Za-z0-9_$]+)=\(\)=>\{document\.visibilityState==="hidden"\?\(([A-Za-z0-9_$]+)\.current!==void 0&&\(cancelAnimationFrame\(\3\.current\),\3\.current=void 0\),clearTimeout\(([A-Za-z0-9_$]+)\.current\),\4\.current=void 0,([A-Za-z0-9_$]+)\.current=([A-Za-z0-9_$]+)\.current\):\(\5\.current=void 0,([A-Za-z0-9_$]+)\.current\|\|([A-Za-z0-9_$]+)\.current!==void 0\|\|([A-Za-z0-9_$]+)\(\)\)\};document\.addEventListener\("visibilitychange",\s*\2\);return\(\)=>\{document\.removeEventListener\("visibilitychange",\2\)\}\}\},\[\7,\9,\6\]\)`,
+		false,
+	)
 
 	reComposerPlus = regexp.MustCompile(`(?s)((?:"aria-label":"Add context"|"chat-composer-attach").*?[A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{side:[^,]+,align:[^,]+,)(finalFocus:[A-Za-z0-9_$]+\?[A-Za-z0-9_$]+:void 0)(,className:)`)
 
@@ -809,150 +828,303 @@ func PatchRemoteProjectsStartup(content string) (string, bool) {
 	return content, modified
 }
 
-// PatchAgentStreamResync (7/26) adds resume/visibility/stall recovery to consumeAgentStateStream.
+// PatchAgentStreamResync (7/26) adds resume/visibility/stall recovery to consumeAgentStateStream
+// and coordinates createAgentStateSession.requestPageUpdate with stream readiness & subscriber
+// rotation so foreground resume / lock-screen unlock never fires older-message page updates
+// against an aborted or unregistered subscriberId.
 func PatchAgentStreamResync(content string) (string, bool) {
-	if strings.Contains(content, "__agStreamResyncPatch") {
+	hasStream := strings.Contains(content, "__agStreamResyncPatch")
+	hasPage := strings.Contains(content, "__agPageUpdateResiliencePatch")
+	if hasStream && hasPage {
 		fmt.Println("[web-patch] Agent stream resync patch already present in main.js")
 		return content, false
 	}
 
-	anchor := strings.Index(content, `"[consumeAgentStateStream] streamAgentStateUpdates error:"`)
-	if anchor == -1 {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream anchor not found in main.js")
+	modified := false
+
+	if !hasStream {
+		anchor := strings.Index(content, `"[consumeAgentStateStream] streamAgentStateUpdates error:"`)
+		if anchor == -1 {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream anchor not found in main.js")
+		} else {
+			winStart := maxInt(0, anchor-2500)
+			winEnd := minInt(len(content), anchor+600)
+			window := content[winStart:winEnd]
+
+			// v2.35.0+ layout (Wda/pda(a,b,c,d,f))
+			streamPatched := false
+			if m := reStreamResyncV235.FindStringSubmatchIndex(window); m != nil {
+				hdr := submatchGroup(window, m, 1)
+				aArg := submatchGroup(window, m, 2)
+				bArg := submatchGroup(window, m, 3)
+				dArg := submatchGroup(window, m, 5)
+				fArg := submatchGroup(window, m, 6)
+				gVar := submatchGroup(window, m, 7)
+				hVar := submatchGroup(window, m, 8)
+				aState := submatchGroup(window, m, 9)
+				iVar := submatchGroup(window, m, 10)
+				reqTry := submatchGroup(window, m, 11)
+				jVar := submatchGroup(window, m, 12)
+				lStreamVar := submatchGroup(window, m, 13)
+				kFlag := submatchGroup(window, m, 14)
+				forHdr := submatchGroup(window, m, 15)
+				bodyToBreak := submatchGroup(window, m, 16)
+				mdaFn := submatchGroup(window, m, 17)
+
+				resetRe := regexp.MustCompile(regexp.QuoteMeta(kFlag) + `=!0,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=0`)
+				resetStmt := ""
+				netErrResetStmt := ""
+				if rm := resetRe.FindStringSubmatch(bodyToBreak); rm != nil {
+					resetStmt = fmt.Sprintf("%s=0;%s=0;%s=0", rm[1], rm[2], rm[3])
+					netErrResetStmt = fmt.Sprintf("%s=0;", rm[1])
+				}
+				catchRe := regexp.MustCompile(
+					`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
+						regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;` +
+						regexp.QuoteMeta(kFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(kFlag) + `\)break\})$`,
+				)
+				if mc := catchRe.FindStringSubmatch(bodyToBreak); mc != nil {
+					tryTail := mc[1]
+					catchHdr := mc[2]
+					catchBody := mc[4]
+					catchTail := mc[5]
+					if finIdx := strings.Index(tryTail, "}finally{"); finIdx >= 0 {
+						tryTail = tryTail[:finIdx] + `;if(!_rdy){_rdy=!0;_ctl&&_ctl.setState(1)}` + tryTail[finIdx:]
+					}
+					setup := `/*__agStreamResyncPatch*/` +
+						fmt.Sprintf(`let _ctl=%s&&%s._agCtl,_ac=new AbortController(),_rs=!1,_rdy=!1,_lm=Date.now(),`, fArg, fArg) +
+						`_wh=typeof document!=="undefined"&&document.hidden,` +
+						fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
+						fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ctl&&_ctl.setState(0);_ac.abort("agy_stream_resync")}},`, dArg) +
+						`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
+						`_oh=()=>{if(typeof document!=="undefined"&&document.visibilityState==="hidden"){_wh=!0;return}if(_wh||Date.now()-_lm>3E3){_wh=!1;_tr()}},` +
+						fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
+						`_ctl&&(_ctl.setState(0),_ctl.setResync(_tr));` +
+						fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
+						`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
+						`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
+						fmt.Sprintf(`let _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, aState, aState, aState, aState) +
+						`try{`
+					cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);_ctl&&(_ctl.setState(0),_ctl.setResync(null));%s.signal.removeEventListener("abort",_oa);`, dArg) +
+						`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
+						`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
+						fmt.Sprintf(`if(!%s.signal.aborted){let _wac=new AbortController(),_woa=()=>{_wac.abort(%s.signal.reason)},_wk=()=>{if(!_rs&&!_wac.signal.aborted){%s_wac.abort("agy_stream_wake")}},_wov=()=>{if(typeof document!=="undefined"&&document.visibilityState!=="hidden")_wk()},_woh=()=>{if(typeof document==="undefined"||document.visibilityState!=="hidden")_wk()};_ctl&&_ctl.setWake(_wk);%s.signal.addEventListener("abort",_woa,{once:!0});if(typeof document!=="undefined")document.addEventListener("visibilitychange",_wov);if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_woh);window.addEventListener("online",_wk)}try{%s(await %s(%s(_rs?50:%s,_wac.signal)))}finally{_ctl&&_ctl.setWake(null);%s.signal.removeEventListener("abort",_woa);if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_wov);if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_woh);window.removeEventListener("online",_wk)}}}`,
+							dArg, dArg, netErrResetStmt, dArg, hVar, gVar, mdaFn, iVar, dArg)
+					elseClause := ""
+					if resetStmt != "" {
+						elseClause = fmt.Sprintf("else{%s}", resetStmt)
+					}
+					repl := hdr + setup +
+						fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});var %s=!1;%s_lm=Date.now();`, reqTry, lStreamVar, aArg, jVar, kFlag, forHdr) +
+						fmt.Sprintf(`%s%sif(!_rs){%s}%s%s`, tryTail, catchHdr, catchBody, elseClause, catchTail) +
+						cleanup
+					newWindow := window[:m[0]] + repl + window[m[1]:]
+					content = content[:winStart] + newWindow + content[winEnd:]
+					fmt.Println("[web-patch] Successfully patched v2.35 consumeAgentStateStream (__agStreamResyncPatch)")
+					modified = true
+					streamPatched = true
+				}
+			}
+
+			// v2.34.0 fallback (kda)
+			if !streamPatched {
+				m := reStreamResyncV234.FindStringSubmatchIndex(window)
+				if m == nil {
+					fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream pattern did not match in main.js")
+				} else {
+					hdr := submatchGroup(window, m, 1)
+					aArg := submatchGroup(window, m, 2)
+					bArg := submatchGroup(window, m, 3)
+					dArg := submatchGroup(window, m, 5)
+					fArg := submatchGroup(window, m, 6)
+					gVar := submatchGroup(window, m, 7)
+					hVar := submatchGroup(window, m, 8)
+					zVar := submatchGroup(window, m, 9)
+					reqTry := submatchGroup(window, m, 10)
+					eVar := submatchGroup(window, m, 11)
+					gStreamVar := submatchGroup(window, m, 12)
+					forHdr := submatchGroup(window, m, 13)
+					bodyToBreak := submatchGroup(window, m, 14)
+					gFlag := submatchGroup(window, m, 15)
+					timerArg := submatchGroup(window, m, 16)
+
+					catchRe := regexp.MustCompile(
+						`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
+							regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;let ` +
+							regexp.QuoteMeta(gFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(gFlag) + `\)break\})$`,
+					)
+					mc := catchRe.FindStringSubmatch(bodyToBreak)
+					if mc == nil {
+						fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream catch block did not match in main.js")
+					} else {
+						tryTail := mc[1]
+						catchHdr := mc[2]
+						catchBody := mc[4]
+						catchTail := mc[5]
+						if finIdx := strings.Index(tryTail, "}finally{"); finIdx >= 0 {
+							tryTail = tryTail[:finIdx] + `;if(!_rdy){_rdy=!0;_ctl&&_ctl.setState(1)}` + tryTail[finIdx:]
+						}
+						setup := `/*__agStreamResyncPatch*/` +
+							fmt.Sprintf(`let _ctl=%s&&%s._agCtl,_ac=new AbortController(),_rs=!1,_rdy=!1,_lm=Date.now(),`, fArg, fArg) +
+							`_wh=typeof document!=="undefined"&&document.hidden,` +
+							fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
+							fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ctl&&_ctl.setState(0);_ac.abort("agy_stream_resync")}},`, dArg) +
+							`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
+							`_oh=()=>{if(typeof document!=="undefined"&&document.visibilityState==="hidden"){_wh=!0;return}if(_wh||Date.now()-_lm>3E3){_wh=!1;_tr()}},` +
+							fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
+							`_ctl&&(_ctl.setState(0),_ctl.setResync(_tr));` +
+							fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
+							`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
+							`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
+							fmt.Sprintf(`let _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, zVar, zVar, zVar, zVar) +
+							`try{`
+						cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);_ctl&&(_ctl.setState(0),_ctl.setResync(null));%s.signal.removeEventListener("abort",_oa);`, dArg) +
+							`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
+							`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
+							fmt.Sprintf(`%s.signal.aborted||%s(await %s(new Promise(%s=>setTimeout(%s,_rs?50:1E3))));`, dArg, hVar, gVar, timerArg, timerArg)
+						repl := hdr + setup +
+							fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});%s_lm=Date.now();`, reqTry, gStreamVar, aArg, eVar, forHdr) +
+							fmt.Sprintf(`%s%sif(!_rs){%s}%s`, tryTail, catchHdr, catchBody, catchTail) +
+							cleanup
+
+						newWindow := window[:m[0]] + repl + window[m[1]:]
+						content = content[:winStart] + newWindow + content[winEnd:]
+						fmt.Println("[web-patch] Successfully patched consumeAgentStateStream (__agStreamResyncPatch) into main.js")
+						modified = true
+					}
+				}
+			}
+		}
+	}
+
+	if !hasPage {
+		sessAnchor := strings.Index(content, `"[createAgentStateSession] unexpected stream rejection:"`)
+		if sessAnchor == -1 {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: createAgentStateSession anchor not found in main.js")
+		} else {
+			winStart := maxInt(0, sessAnchor-600)
+			winEnd := minInt(len(content), sessAnchor+600)
+			window := content[winStart:winEnd]
+			if m := reAgentStateSession.FindStringSubmatchIndex(window); m != nil {
+				hdr := submatchGroup(window, m, 1)
+				aArg := submatchGroup(window, m, 2)
+				bArg := submatchGroup(window, m, 3)
+				cArg := submatchGroup(window, m, 4)
+				dArg := submatchGroup(window, m, 5)
+				fVar := submatchGroup(window, m, 6)
+				gVar := submatchGroup(window, m, 7)
+				hVar := submatchGroup(window, m, 8)
+				kVar := submatchGroup(window, m, 9)
+				wdaFn := submatchGroup(window, m, 10)
+				cbArg := submatchGroup(window, m, 11)
+				subArg := submatchGroup(window, m, 12)
+				errArg := submatchGroup(window, m, 13)
+				reqArg := submatchGroup(window, m, 14)
+				ecFn := submatchGroup(window, m, 15)
+				schemaExpr := submatchGroup(window, m, 16)
+
+				repl := hdr +
+					`/*__agPageUpdateResiliencePatch*/` +
+					fmt.Sprintf(`var _st=0,_wt=[],_trFn=null,_wkFn=null,_lastWk=0,`+
+						`_setSt=_ns=>{if(_st===2&&_ns!==2)return;_st=_ns;if(_ns===1||_ns===2){var _ws=_wt.splice(0);for(var _i=0;_i<_ws.length;_i++)try{_ws[_i]()}catch(_){}}},`+
+						`_waitRdy=_ms=>{if(_st===1||_st===2||%s.signal.aborted)return Promise.resolve(_st===1);return new Promise(_res=>{var _done=!1,_tm=null,_fin=()=>{if(_done)return;_done=!0;if(_tm!==null){clearTimeout(_tm);_tm=null}var _idx=_wt.indexOf(_fin);if(_idx>=0)_wt.splice(_idx,1);%s.signal.removeEventListener("abort",_fin);_res(_st===1)};_wt.push(_fin);%s.signal.addEventListener("abort",_fin,{once:!0});_tm=setTimeout(_fin,_ms)})},`+
+						`_slp=(_ms,_sig)=>_sig.aborted?Promise.resolve():new Promise(_res=>{var _onA=()=>{clearTimeout(_tm);_res()},_tm=setTimeout(()=>{_sig.removeEventListener("abort",_onA);_res()},_ms);_sig.addEventListener("abort",_onA,{once:!0})}),`+
+						`_ec=_e=>typeof _e==="object"&&_e!==null?("code"in _e&&typeof _e.code==="number"?_e.code:"status"in _e&&typeof _e.status==="object"&&_e.status!==null&&"getCode"in _e.status&&typeof _e.status.getCode==="function"?(_e=_e.status.getCode(),typeof _e==="number"?_e:void 0):void 0):void 0,`+
+						`_ctl={setState:_setSt,setResync:_fn=>{_trFn=_fn},setWake:_fn=>{_wkFn=_fn}};`,
+						kVar, kVar, kVar) +
+					fmt.Sprintf(`%s(%s,%s,%s=>{%s=%s;%s.fire(%s)},%s,{...%s,_agCtl:_ctl,onSubscriberIdChanged:%s=>{%s=%s;_setSt(0);%s?.onSubscriberIdChanged?.(%s)}}).catch(%s=>{%s.signal.aborted||console.error("[createAgentStateSession] unexpected stream rejection:",String(%s))}).finally(()=>{_setSt(2)});`,
+						wdaFn, aArg, cArg, cbArg, gVar, cbArg, fVar, cbArg, kVar, dArg, subArg, hVar, subArg, dArg, subArg, errArg, kVar, errArg) +
+					fmt.Sprintf(`return{getState:()=>%s,onDidChange:%s.event,dispose:()=>{%s.abort("disposed");_setSt(2);%s.dispose()},requestPageUpdate:async %s=>{var _dl=Date.now()+5500,_resynced=!1,_lastErr;for(var _att=0;_att<4;_att++){if(%s.signal.aborted)throw _lastErr||Error("Session disposed");if(_st===2)throw _lastErr||Error("Agent state stream closed");if(_st!==1){var _now=Date.now();if(_wkFn&&_now-_lastWk>=800){_lastWk=_now;_wkFn()}var _rem=_dl-Date.now();if(_rem>0)await _waitRdy(Math.min(_rem,_att===0?3E3:1800))}if(%s.signal.aborted)throw _lastErr||Error("Session disposed");if(_st===2)throw _lastErr||Error("Agent state stream closed");var _sub=%s;if(!_sub){var _rem2=_dl-Date.now();if(_att>=3||_rem2<=0)throw _lastErr||Error("Agent state stream not ready");await _slp(Math.min(150,_rem2),%s.signal);continue}try{return await %s(%s(%s,{conversationId:%s,subscriberId:_sub,stepPageBounds:%s}))}catch(_err){_lastErr=_err;if(_att>=3||%s.signal.aborted||_st===2||Date.now()>=_dl)throw _err;var _code=_ec(_err),_subChanged=%s!==_sub||_st!==1,_msg=String((_err&&_err.message)||_err||"").toLowerCase(),_name=String((_err&&_err.name)||""),_staleSub=_code===5||_code===9||_code===1||/subscriber|not found/.test(_msg),_retryable=_subChanged||(_code!==3&&_code!==7&&_code!==16&&(_code===1||_code===2||_code===4||_code===5||_code===9||_code===10||_code===13||_code===14||_name==="AbortError"||_name==="TypeError"||/failed to fetch|fetch failed|network|econnreset|econnrefused|err_|socket|timeout|timed out|abort|subscriber|not found|stream|closed|eof|502|503|504/.test(_msg)));if(!_retryable)throw _err;if(!_resynced&&%s===_sub&&_st===1&&_staleSub&&_trFn){_resynced=!0;_trFn()}var _left=_dl-Date.now();if(_left<=0)throw _err;await _slp(Math.min(120*(_att+1),400,_left),%s.signal)}}throw _lastErr}}}`,
+						gVar, fVar, kVar, fVar, reqArg, kVar, kVar, hVar, kVar, bArg, ecFn, schemaExpr, cArg, reqArg, kVar, hVar, hVar, kVar)
+
+				newWindow := window[:m[0]] + repl + window[m[1]:]
+				content = content[:winStart] + newWindow + content[winEnd:]
+				fmt.Println("[web-patch] Successfully patched createAgentStateSession (__agPageUpdateResiliencePatch)")
+				modified = true
+			} else {
+				fmt.Fprintln(os.Stderr, "[web-patch] WARNING: createAgentStateSession pattern did not match in main.js")
+			}
+		}
+	}
+
+	return content, modified
+}
+
+// PatchOlderMessagesResume prevents older-message pagination from latching a sticky
+// "Couldn't load older messages · Retry" error while the page is hidden/backgrounded,
+// and clears any latched error once on foreground resume (visibilitychange/agy:host-resume/online)
+// while keeping pauseTopRetryOnFailure active against persistent server-down errors.
+func PatchOlderMessagesResume(content string) (string, bool) {
+	if strings.Contains(content, "__agOlderMessagesResumePatch") {
+		fmt.Println("[web-patch] Older messages resume recovery patch already present in main.js")
 		return content, false
 	}
 
-	winStart := maxInt(0, anchor-2500)
-	winEnd := minInt(len(content), anchor+600)
+	anchor := strings.Index(content, "pauseTopRetryOnFailure:")
+	if anchor == -1 {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: older-messages pagination hook anchor not found in main.js")
+		return content, false
+	}
+
+	winStart := anchor
+	winEnd := minInt(len(content), anchor+15000)
 	window := content[winStart:winEnd]
 
-	// v2.35.0+ layout (pda(a,b,c,d,f))
-	if m := reStreamResyncV235.FindStringSubmatchIndex(window); m != nil {
-		hdr := submatchGroup(window, m, 1)
-		aArg := submatchGroup(window, m, 2)
-		bArg := submatchGroup(window, m, 3)
-		dArg := submatchGroup(window, m, 5)
-		gVar := submatchGroup(window, m, 7)
-		hVar := submatchGroup(window, m, 8)
-		aState := submatchGroup(window, m, 9)
-		iVar := submatchGroup(window, m, 10)
-		reqTry := submatchGroup(window, m, 11)
-		jVar := submatchGroup(window, m, 12)
-		lStreamVar := submatchGroup(window, m, 13)
-		kFlag := submatchGroup(window, m, 14)
-		forHdr := submatchGroup(window, m, 15)
-		bodyToBreak := submatchGroup(window, m, 16)
-		mdaFn := submatchGroup(window, m, 17)
-
-		resetRe := regexp.MustCompile(regexp.QuoteMeta(kFlag) + `=!0,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=0`)
-		resetStmt := ""
-		if rm := resetRe.FindStringSubmatch(bodyToBreak); rm != nil {
-			resetStmt = fmt.Sprintf("%s=0;%s=0;%s=0", rm[1], rm[2], rm[3])
-		}
-		catchRe := regexp.MustCompile(
-			`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
-				regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;` +
-				regexp.QuoteMeta(kFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(kFlag) + `\)break\})$`,
-		)
-		if mc := catchRe.FindStringSubmatch(bodyToBreak); mc != nil {
-			tryTail := mc[1]
-			catchHdr := mc[2]
-			catchBody := mc[4]
-			catchTail := mc[5]
-			setup := `/*__agStreamResyncPatch*/` +
-				`var _ac=new AbortController(),_rs=!1,_lm=Date.now(),` +
-				`_wh=typeof document!=="undefined"&&document.hidden,` +
-				fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
-				fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ac.abort("agy_stream_resync")}},`, dArg) +
-				`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
-				`_oh=()=>{if(_wh||Date.now()-_lm>3E3)_wh=!1,_tr()},` +
-				fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
-				fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
-				`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
-				`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
-				fmt.Sprintf(`var _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, aState, aState, aState, aState) +
-				`try{`
-			cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);%s.signal.removeEventListener("abort",_oa);`, dArg) +
-				`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
-				`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
-				fmt.Sprintf(`%s.signal.aborted||%s(await %s(%s(_rs?50:%s,%s.signal)));`, dArg, hVar, gVar, mdaFn, iVar, dArg)
-			elseClause := ""
-			if resetStmt != "" {
-				elseClause = fmt.Sprintf("else{%s}", resetStmt)
-			}
-			repl := hdr + setup +
-				fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});var %s=!1;%s_lm=Date.now();`, reqTry, lStreamVar, aArg, jVar, kFlag, forHdr) +
-				fmt.Sprintf(`%s%sif(!_rs){%s}%s%s`, tryTail, catchHdr, catchBody, elseClause, catchTail) +
-				cleanup
-			newWindow := window[:m[0]] + repl + window[m[1]:]
-			content = content[:winStart] + newWindow + content[winEnd:]
-			fmt.Println("[web-patch] Successfully patched v2.35 consumeAgentStateStream (__agStreamResyncPatch)")
-			return content, true
-		}
-	}
-
-	// v2.34.0 fallback (kda)
-	m := reStreamResyncV234.FindStringSubmatchIndex(window)
-	if m == nil {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream pattern did not match in main.js")
+	mKa := reOlderTopStateSetter.FindStringSubmatchIndex(window)
+	mJb := reOlderTopErrorHandler.FindStringSubmatchIndex(window)
+	mVis := reOlderVisEffect.FindStringSubmatchIndex(window)
+	if mKa == nil || mJb == nil || mVis == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: older-messages resume recovery patterns did not match in main.js")
 		return content, false
 	}
 
-	hdr := submatchGroup(window, m, 1)
-	aArg := submatchGroup(window, m, 2)
-	bArg := submatchGroup(window, m, 3)
-	dArg := submatchGroup(window, m, 5)
-	gVar := submatchGroup(window, m, 7)
-	hVar := submatchGroup(window, m, 8)
-	zVar := submatchGroup(window, m, 9)
-	reqTry := submatchGroup(window, m, 10)
-	eVar := submatchGroup(window, m, 11)
-	gStreamVar := submatchGroup(window, m, 12)
-	forHdr := submatchGroup(window, m, 13)
-	bodyToBreak := submatchGroup(window, m, 14)
-	gFlag := submatchGroup(window, m, 15)
-	timerArg := submatchGroup(window, m, 16)
+	kaFn := submatchGroup(window, mKa, 1)
+	topRef := submatchGroup(window, mKa, 4)
+	jbKaFn := submatchGroup(window, mJb, 6)
+	if kaFn != jbKaFn {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: older-messages state setter mismatch in main.js")
+		return content, false
+	}
 
-	catchRe := regexp.MustCompile(
-		`(?s)\A(.*?\})(catch\(([A-Za-z0-9_$]+)\)\{` +
-			regexp.QuoteMeta(hVar) + `\(\);if\(` + regexp.QuoteMeta(dArg) + `\.signal\.aborted\)break;let ` +
-			regexp.QuoteMeta(gFlag) + `=!0;)(.*)(if\(!` + regexp.QuoteMeta(gFlag) + `\)break\})$`,
+	// Build replacement for visibilitychange useEffect first (appears after jb in window).
+	hVar := submatchGroup(window, mVis, 1)
+	qbVar := submatchGroup(window, mVis, 2)
+	oaRef := submatchGroup(window, mVis, 3)
+	mbRef := submatchGroup(window, mVis, 4)
+	abRef := submatchGroup(window, mVis, 5)
+	nRef := submatchGroup(window, mVis, 6)
+	haRef := submatchGroup(window, mVis, 7)
+	laRef := submatchGroup(window, mVis, 8)
+	pbFn := submatchGroup(window, mVis, 9)
+
+	visRepl := fmt.Sprintf(
+		`(0,%s.useEffect)(()=>{if(typeof document!=="undefined"){/*__agOlderMessagesResumePatch*/var _agRec=()=>{if(typeof document!=="undefined"&&document.visibilityState==="hidden")return;if(%s.current?.phase==="error"){%s(void 0);%s.current||%s.current!==void 0||%s()}};var %s=()=>{document.visibilityState==="hidden"?(%s.current!==void 0&&(cancelAnimationFrame(%s.current),%s.current=void 0),clearTimeout(%s.current),%s.current=void 0,%s.current=%s.current):(%s.current=void 0,%s.current?.phase==="error"&&%s(void 0),%s.current||%s.current!==void 0||%s())};document.addEventListener("visibilitychange",%s);if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_agRec);window.addEventListener("online",_agRec)}return()=>{document.removeEventListener("visibilitychange",%s);if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_agRec);window.removeEventListener("online",_agRec)}}}},[%s,%s,%s,%s,%s])`,
+		hVar,
+		topRef, kaFn, haRef, laRef, pbFn,
+		qbVar, oaRef, oaRef, oaRef, mbRef, mbRef, abRef, nRef,
+		abRef, topRef, kaFn, haRef, laRef, pbFn,
+		qbVar, qbVar,
+		haRef, pbFn, nRef, topRef, kaFn,
 	)
-	mc := catchRe.FindStringSubmatch(bodyToBreak)
-	if mc == nil {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: consumeAgentStateStream catch block did not match in main.js")
+
+	// Build replacement for jb error setter (do not latch {phase:"error"} while hidden).
+	jbOrig := window[mJb[0]:mJb[1]]
+	jbNeedle := kaFn + `({phase:"error"})`
+	jbTarget := kaFn + `(typeof document!=="undefined"&&document.visibilityState==="hidden"?void 0:{phase:"error"})`
+	if !strings.Contains(jbOrig, jbNeedle) {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: older-messages error setter needle missing in main.js")
 		return content, false
 	}
-	tryTail := mc[1]
-	catchHdr := mc[2]
-	catchBody := mc[4]
-	catchTail := mc[5]
+	jbRepl := strings.Replace(jbOrig, jbNeedle, jbTarget, 1)
 
-	setup := `/*__agStreamResyncPatch*/` +
-		`var _ac=new AbortController(),_rs=!1,_lm=Date.now(),` +
-		`_wh=typeof document!=="undefined"&&document.hidden,` +
-		fmt.Sprintf(`_oa=()=>{_ac.abort(%s.signal.reason)},`, dArg) +
-		fmt.Sprintf(`_tr=()=>{if(!_rs&&!%s.signal.aborted){_rs=!0;_ac.abort("agy_stream_resync")}},`, dArg) +
-		`_ov=()=>{if(typeof document!=="undefined"){if(document.visibilityState==="hidden")_wh=!0;else if(_wh){_wh=!1;_tr()}}},` +
-		`_oh=()=>{if(_wh||Date.now()-_lm>3E3)_wh=!1,_tr()},` +
-		fmt.Sprintf(`_isLoc=()=>{try{var _m=(typeof window!=="undefined"&&((window.__agConvModelIds&&window.__agConvModelIds[%s])||window.__agActiveModelId))||"";return typeof _m==="string"&&_m.indexOf("agy-byok::local-huggingface::")===0}catch(_){return!1}};`, bArg) +
-		fmt.Sprintf(`%s.signal.addEventListener("abort",_oa,{once:!0});`, dArg) +
-		`if(typeof document!=="undefined")document.addEventListener("visibilitychange",_ov);` +
-		`if(typeof window!=="undefined"){window.addEventListener("agy:host-resume",_oh);window.addEventListener("online",_tr)}` +
-		fmt.Sprintf(`var _wd=setInterval(()=>{if(!_rs&&!%s.signal.aborted&&(%s.status===2||%s.executableStatus===2||%s.executorLoopStatus===2||%s.fullyIdle===!1)&&Date.now()-_lm>(_isLoc()?12E4:2E4))_tr()},5E3);`, dArg, zVar, zVar, zVar, zVar) +
-		`try{`
-	cleanup := fmt.Sprintf(`}finally{clearInterval(_wd);%s.signal.removeEventListener("abort",_oa);`, dArg) +
-		`if(typeof document!=="undefined")document.removeEventListener("visibilitychange",_ov);` +
-		`if(typeof window!=="undefined"){window.removeEventListener("agy:host-resume",_oh);window.removeEventListener("online",_tr)}}` +
-		fmt.Sprintf(`%s.signal.aborted||%s(await %s(new Promise(%s=>setTimeout(%s,_rs?50:1E3))));`, dArg, hVar, gVar, timerArg, timerArg)
-	repl := hdr + setup +
-		fmt.Sprintf(`%s,%s=%s(%s,{signal:_ac.signal});%s_lm=Date.now();`, reqTry, gStreamVar, aArg, eVar, forHdr) +
-		fmt.Sprintf(`%s%sif(!_rs){%s}%s`, tryTail, catchHdr, catchBody, catchTail) +
-		cleanup
-
-	newWindow := window[:m[0]] + repl + window[m[1]:]
+	// Apply in reverse offset order so earlier indices stay valid.
+	if mVis[0] < mJb[1] {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: unexpected older-messages pattern ordering in main.js")
+		return content, false
+	}
+	newWindow := window[:mJb[0]] + jbRepl + window[mJb[1]:mVis[0]] + visRepl + window[mVis[1]:]
 	content = content[:winStart] + newWindow + content[winEnd:]
-	fmt.Println("[web-patch] Successfully patched consumeAgentStateStream (__agStreamResyncPatch) into main.js")
+	fmt.Println("[web-patch] Successfully patched older-messages resume recovery (__agOlderMessagesResumePatch)")
 	return content, true
 }
 

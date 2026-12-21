@@ -8,6 +8,7 @@ import android.util.Log
 import com.paragrav.install.EnvInstaller
 import com.paragrav.ui.webview.AppLoader
 import com.paragrav.ui.webview.LocalAssetServer
+import com.paragrav.update.CoreUpdateManager
 import com.paragrav.util.AssetUnpacker
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.FileModeUtil
@@ -44,7 +45,8 @@ object CoreInstaller {
         // overlapping retry/restart calls across RuntimeManager instances.
         synchronized(ShellBridgeInstaller) {
             cleanupStaleRuntimeDirs(filesDir, ANDROID_FS)
-            val upToDate = isRuntimeUpToDate(rm, expectedHash)
+            val standaloneNewer = CoreUpdateManager.hasNewerStandaloneCore(filesDir)
+            val upToDate = standaloneNewer || isRuntimeUpToDate(rm, expectedHash)
 
             if (!upToDate) {
                 Log.i(TAG, "extracting assets/runtime (first launch or runtime update)")
@@ -86,7 +88,8 @@ object CoreInstaller {
                 ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx)
             }
         }
-        if (!isWebExtracted(rm)) {
+        val preserveStandaloneWeb = CoreUpdateManager.hasNewerStandaloneCore(filesDir) && hasExtractedWebBundle(rm.getWebDir())
+        if (!preserveStandaloneWeb && !isWebExtracted(rm)) {
             try {
                 AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, rm.getWebDir())
                 writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER)

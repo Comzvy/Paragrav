@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.paragrav.update.AppUpdateManager
+import com.paragrav.update.CoreUpdateManager
 import com.paragrav.util.UriDispatcher
 import org.json.JSONObject
 import java.util.Locale
@@ -87,6 +88,7 @@ object NativeUpdatesSheet {
     ) {
         private val appCtx = host.activity.applicationContext ?: host.activity
         private var currentState: ParsedUpdateState = parseStateSnapshot(AppUpdateManager.getStateJson(appCtx))
+        private var currentCoreState: JSONObject = parseCoreStateJson(CoreUpdateManager.getStateJson(appCtx))
         private var lastRenderedNotesKey: String = ""
         private var cachedNotesCard: LinearLayout? = null
         private var suppressToggleCallbacks: Boolean = false
@@ -100,10 +102,20 @@ object NativeUpdatesSheet {
             }
         }
 
+        private val coreStateListener = CoreUpdateManager.StateListener { coreJson ->
+            val parsed = parseCoreStateJson(coreJson)
+            sheet.postOnUi {
+                currentCoreState = parsed
+                render()
+            }
+        }
+
         fun bind() {
             AppUpdateManager.addStateListener(appCtx, stateListener)
+            CoreUpdateManager.addStateListener(appCtx, coreStateListener)
             sheet.addOnDismissListener {
                 AppUpdateManager.removeStateListener(appCtx, stateListener)
+                CoreUpdateManager.removeStateListener(coreStateListener)
                 // Always notify WebView on sheet close so floating pill & Settings card re-sync
                 // even when user taps "Remind Me Later" / "Continue in Background" without mutating state.
                 host.notifyStateChanged(
@@ -290,6 +302,15 @@ object NativeUpdatesSheet {
             }
             sheet.addBodyView(heroCard)
 
+            // 1b. Standalone Core & Web Bundle card (download/update core separately from APK)
+            sheet.addBodyView(
+                buildCoreBundleCard(),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(10) },
+            )
+
             // 2. Permission warning or Error banner
             if (phase == "ready" && st.needsInstallPermission) {
                 sheet.addBodyView(
@@ -474,6 +495,145 @@ object NativeUpdatesSheet {
                 )
             }
             return card
+        }
+
+        private fun buildCoreBundleCard(): LinearLayout {
+            val p = sheet.palette
+            val cs = currentCoreState
+            val phase = cs.optString("state", "idle").lowercase(Locale.US)
+            val installedVer = cs.optString("installedCoreVersion", "0.0.0")
+            val isStandalone = cs.optBoolean("isStandaloneInstalled", false)
+            val updateAvail = cs.optBoolean("updateAvailable", false)
+            val restartReq = cs.optBoolean("restartRequired", false)
+            val latest = cs.optJSONObject("latestBundle")
+            val latestVer = latest?.optString("coreVersion", "").orEmpty()
+            val latestSize = latest?.optLong("assetSize", 0L) ?: 0L
+            val pct = cs.optInt("progressPercent", 0).coerceIn(0, 100)
+            val msg = cs.optString("message", "").ifEmpty {
+                cs.optString("lastError", "")
+            }
+
+            val card = sheet.createCard(elevated = false, accented = updateAvail || phase == "installed")
+            val headerRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val titleTv = TextView(sheet.activity).apply {
+                text = "Core & Web Bundle"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            val (badgeText, badgeTone) = when (phase) {
+                "downloading" -> "$pct%" to NativeBottomSheet.BadgeTone.ACCENT
+                "verifying", "installing" -> "Installing" to NativeBottomSheet.BadgeTone.ACCENT
+                "installed" -> "Restart" to NativeBottomSheet.BadgeTone.SUCCESS
+                "incompatible" -> "APK Update" to NativeBottomSheet.BadgeTone.WARNING
+                "error" -> "Error" to NativeBottomSheet.BadgeTone.DANGER
+                "checking" -> "Checking" to NativeBottomSheet.BadgeTone.ACCENT
+                "available" -> "v$latestVer" to NativeBottomSheet.BadgeTone.ACCENT
+                else -> (if (isStandalone) "Standalone" else "Bundled") to NativeBottomSheet.BadgeTone.NEUTRAL
+            }
+            headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            headerRow.addView(sheet.createBadge(badgeText, badgeTone))
+            card.addView(headerRow)
+
+            val metaTv = TextView(sheet.activity).apply {
+                text = buildString {
+                    append("Active core v").append(installedVer)
+                    if (updateAvail && latestVer.isNotEmpty()) {
+                        append(" \u2192 v").append(latestVer)
+                    }
+                    if (latestSize > 0L && updateAvail) {
+                        append(" (").append(formatByteSize(latestSize)).append(')')
+                    }
+                    if (msg.isNotEmpty()) {
+                        append('\n').append(msg)
+                    }
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+                setLineSpacing(0f, 1.2f)
+                setTextColor(if (phase == "error") p.danger else p.textSecondary)
+            }
+            card.addView(
+                metaTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(4) },
+            )
+
+            if (phase == "downloading" || phase == "verifying" || phase == "installing") {
+                val bar = sheet.createProgressBar(if (phase == "downloading") pct else 100, fillColor = p.progressFill, heightDp = 6)
+                card.addView(
+                    bar,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        sheet.dp(6),
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            }
+
+            val btnRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            when (phase) {
+                "downloading" -> {
+                    btnRow.addView(
+                        sheet.createDangerButton("Cancel Core Download") {
+                            currentCoreState = parseCoreStateJson(CoreUpdateManager.cancelCoreDownload(appCtx))
+                            render()
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+                "available" -> {
+                    btnRow.addView(
+                        sheet.createSecondaryButton("Download Core v$latestVer") {
+                            currentCoreState = parseCoreStateJson(CoreUpdateManager.startCoreDownloadAsync(appCtx))
+                            render()
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+                "verifying", "installing", "checking" -> {
+                    val busyBtn = sheet.createSecondaryButton(
+                        when (phase) {
+                            "checking" -> "Checking core bundle..."
+                            "verifying" -> "Verifying SHA-256..."
+                            else -> "Installing core..."
+                        },
+                    ) {}.apply {
+                        isEnabled = false
+                        alpha = 0.65f
+                    }
+                    btnRow.addView(
+                        busyBtn,
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+                else -> {
+                    val label = if (restartReq) "Restart Required — Re-check" else "Check Core Update"
+                    btnRow.addView(
+                        sheet.createSecondaryButton(label) {
+                            currentCoreState = parseCoreStateJson(CoreUpdateManager.checkForCoreUpdatesAsync(appCtx, force = true))
+                            render()
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                }
+            }
+            card.addView(
+                btnRow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(8) },
+            )
+            return card
+        }
+
+        private fun parseCoreStateJson(raw: String): JSONObject {
+            return try {
+                JSONObject(raw)
+            } catch (_: Exception) {
+                JSONObject()
+            }
         }
 
         private fun renderFooter(st: ParsedUpdateState, phase: String, latest: ParsedRelease?) {

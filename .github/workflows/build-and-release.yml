@@ -208,6 +208,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       apk: ${{ steps.version.outputs.apk }}
+      core_bundle: ${{ steps.version.outputs.core_bundle }}
       desktop_zip: ${{ steps.version.outputs.desktop_zip }}
       artifact_name: ${{ steps.version.outputs.artifact_name }}
 
@@ -423,9 +424,29 @@ jobs:
             exit 1
           fi
 
+          CORE_VER="$(grep '^CORE_VERSION=' config/app.env | cut -d= -f2)"
+          APP_CODE="$(grep '^APP_VERSION_CODE=' config/app.env | cut -d= -f2)"
           APK="Paragrav-v${VERSION}-arm64.apk"
+          CORE_BUNDLE="Paragrav-core-v${CORE_VER}-arm64.tar.gz"
           DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
           mv dist/paragrav.apk "dist/$APK"
+
+          # Package standalone pre-patched Android Core + Web bundle for in-app updates
+          rm -rf dist/core-stage
+          mkdir -p dist/core-stage
+          unzip -q "dist/$APK" 'assets/runtime/*' 'assets/web/*' -d dist/core-stage
+          mv dist/core-stage/assets/runtime dist/core-stage/runtime
+          mv dist/core-stage/assets/web dist/core-stage/web
+          rmdir dist/core-stage/assets
+          jq -n \
+            --arg coreVersion "$CORE_VER" \
+            --arg appVersion "$VERSION" \
+            --argjson minAppVersionCode "$APP_CODE" \
+            --argjson files "$(cd dist/core-stage/runtime && jq -R -s 'split("\n") | map(select(length>0)) | map(split("  ")) | map({(.[1]): .[0]}) | add // {}' <(find . -type f ! -name 'manifest.json' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum))" \
+            '{schemaVersion: 1, coreVersion: $coreVersion, appVersion: $appVersion, minAppVersionCode: $minAppVersionCode, arch: "arm64-v8a", files: $files}' \
+            > dist/core-stage/core-manifest.json
+          (cd dist/core-stage && tar -czf "../$CORE_BUNDLE" core-manifest.json runtime web)
+          rm -rf dist/core-stage
 
           # Package Paragrav for Desktop (Windows 11 x64 portable bundle + built web/)
           rm -rf dist/desktop-stage
@@ -441,12 +462,13 @@ jobs:
           (cd dist/desktop-stage && zip -r -q "../$DESKTOP_ZIP" .)
           rm -rf dist/desktop-stage
 
-          (cd dist && sha256sum "$APK" "$DESKTOP_ZIP" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum "$APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
             echo "apk=$APK"
+            echo "core_bundle=$CORE_BUNDLE"
             echo "desktop_zip=$DESKTOP_ZIP"
             echo "artifact_name=paragrav-${VERSION}"
           } >> "$GITHUB_OUTPUT"
@@ -457,6 +479,7 @@ jobs:
           name: ${{ steps.version.outputs.artifact_name }}
           path: |
             dist/${{ steps.version.outputs.apk }}
+            dist/${{ steps.version.outputs.core_bundle }}
             dist/${{ steps.version.outputs.desktop_zip }}
             dist/SHA256SUMS.txt
             dist/RELEASE_BODY.md
@@ -513,10 +536,12 @@ jobs:
           INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           TAG: ${{ needs.build.outputs.tag }}
           APK: ${{ needs.build.outputs.apk }}
+          CORE_BUNDLE: ${{ needs.build.outputs.core_bundle }}
           DESKTOP_ZIP: ${{ needs.build.outputs.desktop_zip }}
         run: |
           set -euo pipefail
           test -f "dist/$APK"
+          test -f "dist/$CORE_BUNDLE"
           test -f "dist/$DESKTOP_ZIP"
           test -f "dist/SHA256SUMS.txt"
           test -f "dist/RELEASE_BODY.md"
@@ -544,6 +569,7 @@ jobs:
         with:
           subject-path: |
             dist/${{ needs.build.outputs.apk }}
+            dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/companion/*
 
@@ -557,6 +583,7 @@ jobs:
           make_latest: ${{ steps.flags.outputs.make_latest }}
           files: |
             dist/${{ needs.build.outputs.apk }}
+            dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/SHA256SUMS.txt
             dist/companion/*

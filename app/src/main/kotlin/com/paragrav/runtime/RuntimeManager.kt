@@ -7,6 +7,7 @@ import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.core.CoreEnvironment
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.gateway.SystemGatewayServer
+import com.paragrav.update.CoreUpdateManager
 import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
@@ -126,7 +127,7 @@ class RuntimeManager(context: Context) {
         cmd.add("--subclient_type")
         cmd.add("hub")
         cmd.add("--override_ide_version")
-        cmd.add(CORE_VERSION)
+        cmd.add(CoreUpdateManager.resolveActiveCoreVersion(appContext.filesDir))
         cmd.add("--override_user_agent_name")
         cmd.add("antigravity")
         // Upstream v2.42.0+ generates an ephemeral in-memory self-signed TLS cert on every boot

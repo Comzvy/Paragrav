@@ -199,7 +199,7 @@ jobs:
           CAND_URL: ${{ needs.watch.outputs.candidate_url }}
           SHOULD_APPLY: ${{ needs.watch.outputs.should_apply }}
           AUTO_BUMP_PATCH: ${{ github.event.inputs.auto_bump_patch }}
-          AUTO_PRERELEASE: ${{ github.event.inputs.auto_prerelease }}
+          INPUT_AUTO_PRERELEASE: ${{ github.event.inputs.auto_prerelease }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -217,7 +217,7 @@ jobs:
           )
           if [ "$SHOULD_APPLY" = "true" ]; then
             EVAL_ARGS+=(--apply)
-            if [ "$EVENT_NAME" = "schedule" ] || [ "$AUTO_BUMP_PATCH" = "true" ] || [ "$AUTO_PRERELEASE" = "true" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] || [ "$AUTO_BUMP_PATCH" = "true" ] || [ "$INPUT_AUTO_PRERELEASE" = "true" ]; then
               EVAL_ARGS+=(--bump-patch)
             fi
           fi

@@ -569,7 +569,7 @@
 
   global.__agDesktopBridge = {
     __installed: true,
-    version: '1.1.0',
+    version: '1.1.1',
     methodCount: methodNames.length,
     methods: methodNames.slice(),
     callbacks: Object.keys(ALLOWED_CALLBACKS),

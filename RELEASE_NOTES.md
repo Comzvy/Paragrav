@@ -1,8 +1,25 @@
 # Release Notes — Paragrav
 
-> **Paragrav `v1.1.0` (`versionCode 2`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav `v1.1.1` (`versionCode 3`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
+
+## v1.1.1
+
+Paragrav `v1.1.1` (`versionCode 3`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`). Upgrades seamlessly in place over `v1.1.0` and `v1.0.0`.
+
+- **Persistent Native Bridge Token & Boot Config Across WebView Reloads (`AndroidBridge.reloadApp`, `UiBridge.reloadApp`, `MainActivity.reloadApp`):**
+  - Added token-gated `AndroidBridge.reloadApp(token)` (95th `@JavascriptInterface` method) and wired `reloadWindow` to reload through the native host so `window.__AGY_BRIDGE_TOKEN__` and boot configuration persist across reloads.
+  - Updated `AppLoader.buildInjectedHtml` and `AgyWebViewClient.shouldInterceptRequest` to consistently inject bridge credentials on reloaded frames.
+- **Google Accounts Reliability & Error Handling:**
+  - Fixed saved Google accounts disappearing and `"Unauthorized bridge call"` errors when switching accounts via **Manage Account**.
+  - Distinguished bridge-unavailable errors from an empty accounts list and fixed the `"Without Account"` button getting stuck on the login screen.
+- **Login Screen Branding:**
+  - Updated the login screen heading from `"Welcome to Antigravity App"` to `"Welcome to Paragrav"`.
+- **CI Contract Test & Docs Sync:**
+  - Updated `AndroidBridgeSecurityTest`, `AndroidBridge` KDoc, and `docs/ARCHITECTURE.md` to cover all 95 `@JavascriptInterface` methods.
+
+---
 
 ## v1.1.0
 
@@ -23,7 +40,7 @@ Paragrav `v1.1.0` (`versionCode 2`, upstream `language_server` `v2.42.0` / `2.42
 
 ## v1.0.0
 
-First standalone Paragrav release `v1.0.0` (`versionCode 1`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`), introducing **Paragrav for Desktop (Windows 11)** alongside **Paragrav for Android**. Users migrating on Android from an earlier pre-Paragrav build (`versionCode 50`) should back up with `agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz`, uninstall the old build, install `v1.0.0`, and restore.
+First standalone Paragrav release `v1.0.0` (`versionCode 1`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`), introducing **Paragrav for Desktop (Windows 11)** alongside **Paragrav for Android**.
 
 - **Paragrav for Desktop — Windows 11 Native Port (`desktop/`, `go/pkg/byok`):**
   - Added the native Windows 11 x64 WebView2 host (`paragrav-desktop.exe`) with unified 38px DWM frameless titlebar (`--native-titlebar` option), Per-Monitor V2 DPI, live Windows Light/Dark/System theme sync, persistent system tray & context menu, single-instance lock, instant frame-0 splash, HWND-owned Windows Explorer pickers, and Action Center / taskbar flash notifications with click-to-focus conversation routing.

@@ -133,7 +133,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span data-release-version>v1.1.0</span>
             <span>·</span>
-            <span>Core v2.42.0</span>
+            <span>Core <span data-core-version>v2.42.0</span></span>
             <span>·</span>
             <span>Apache-2.0</span>
           </div>
@@ -151,7 +151,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              Download v1.1.0
+              Download <span data-release-version>v1.1.0</span>
             </a>
 
             <a class="btn btn-secondary btn-lg" href="https://github.com/Comzvy/Paragrav" target="_blank" rel="noopener noreferrer">
@@ -684,7 +684,7 @@
                   <strong>Core Server</strong>
                   <span class="port-badge">127.0.0.1:45257</span>
                 </div>
-                <span>Upstream <code class="inline-code">language_server v2.42.0</code> + per-boot CSRF token &amp; WebSocket</span>
+                <span>Upstream <code class="inline-code">language_server <span data-core-version>v2.42.0</span></code> + per-boot CSRF token &amp; WebSocket</span>
               </div>
               <div class="topo-node is-core">
                 <div class="topo-node-head">
@@ -831,11 +831,19 @@
         <div class="release-banner reveal">
           <div class="release-banner-left">
             <span class="release-tag" data-release-version>v1.1.0</span>
-            <span id="release-status-text">Official release channel · Upstream Core v2.42.0 · Android ARM64 &amp; Windows 11 x64</span>
+            <span id="release-status-text">Official release channel · Upstream Core <span data-core-version>v2.42.0</span> · Android ARM64 &amp; Windows 11 x64</span>
           </div>
           <a class="btn btn-ghost btn-sm" id="release-notes-link" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
             GitHub Releases →
           </a>
+        </div>
+
+        <div class="release-highlights reveal" id="release-highlights" hidden>
+          <div class="release-highlights-head">
+            <span class="release-highlights-title" id="release-highlights-title">What’s New</span>
+            <span class="release-highlights-meta" id="release-highlights-meta"></span>
+          </div>
+          <ul class="release-highlights-list" id="release-highlights-list"></ul>
         </div>
 
         <div class="download-grid reveal">
@@ -919,7 +927,7 @@ agy-daemon task add --name "Battery Alert" --battery-below 15 --command "agy-not
 <span class="code-comment"># Back up agent brain, skills, configs &amp; pkg manifests (secrets excluded by default)</span>
 agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz</code></pre>
 
-          <pre class="code-panel" data-code-panel="windows-cli"><code><span class="code-comment"># Extract language_server.exe into isolated %LOCALAPPDATA%\Paragrav\core\v2.42.0</span>
+          <pre class="code-panel" data-code-panel="windows-cli"><code><span class="code-comment"># Extract language_server.exe into isolated %LOCALAPPDATA%\Paragrav\core\<span data-core-version>v2.42.0</span></span>
 .\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe
 
 <span class="code-comment"># Check for GitHub Releases updates from PowerShell or Task Scheduler</span>
@@ -944,10 +952,10 @@ gradle :app:testStandardDebugUnitTest
 sha256sum -c SHA256SUMS.txt
 
 <span class="code-comment"># 2. Verify official RSA-4096 Android APK signature (v2 + v3)</span>
-apksigner verify --verbose --print-certs Paragrav-v1.1.0-arm64.apk
+apksigner verify --verbose --print-certs <span data-release-apk>Paragrav-v1.1.0-arm64.apk</span>
 
 <span class="code-comment"># 3. Verify GitHub Actions SLSA build provenance attestation</span>
-gh attestation verify Paragrav-v1.1.0-arm64.apk --repo Comzvy/Paragrav</code></pre>
+gh attestation verify <span data-release-apk>Paragrav-v1.1.0-arm64.apk</span> --repo Comzvy/Paragrav</code></pre>
         </div>
       </div>
     </section>
@@ -987,7 +995,7 @@ gh attestation verify Paragrav-v1.1.0-arm64.apk --repo Comzvy/Paragrav</code></p
               <h3>Release Notes</h3>
               <span aria-hidden="true">↗</span>
             </div>
-            <p>Detailed changelog covering v1.1.0 Android + Windows 11 Desktop features, core v2.42.0 sync, and migration guides.</p>
+            <p>Detailed changelog covering <span data-release-version>v1.1.0</span> Android + Windows 11 Desktop features, core <span data-core-version>v2.42.0</span> sync, and migration guides.</p>
             <div class="doc-path">RELEASE_NOTES.md</div>
           </a>
 

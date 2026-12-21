@@ -2078,6 +2078,52 @@ html.js-ready .reveal.is-visible {
   }
 }
 
+.release-highlights {
+  margin: -8px 0 24px;
+  padding: 18px 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--surface);
+}
+
+.release-highlights[hidden] {
+  display: none;
+}
+
+.release-highlights-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.release-highlights-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text);
+}
+
+.release-highlights-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.release-highlights-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.release-highlights-list li strong {
+  color: var(--text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

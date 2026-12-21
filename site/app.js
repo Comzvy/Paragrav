@@ -382,7 +382,117 @@
       });
     });
 
-  /* ---------- 6. Live GitHub Releases Hydration (Silent Fallback) ---------- */
+  /* ---------- 6. Live GitHub Releases & Repo Metadata Hydration ---------- */
+  function setTextAll(selector, value) {
+    if (!value) return;
+    Array.prototype.slice
+      .call(document.querySelectorAll(selector))
+      .forEach(function (el) {
+        el.textContent = value;
+      });
+  }
+
+  function extractCoreVersion(text) {
+    if (!text) return "";
+    var m = text.match(/language_server[`'"\s]*v?(\d+\.\d+\.\d+)/i) ||
+      text.match(/\bCore\s+v?(\d+\.\d+\.\d+)/i);
+    return m ? "v" + m[1] : "";
+  }
+
+  function extractReleaseHighlights(markdown) {
+    if (!markdown) return [];
+    var lines = String(markdown).split(/\r?\n/);
+    var items = [];
+    for (var i = 0; i < lines.length && items.length < 6; i++) {
+      var line = lines[i].trim();
+      var bulletMatch = line.match(/^[-*]\s+(.+)$/);
+      if (!bulletMatch) continue;
+      var text = bulletMatch[1]
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text.length >= 12) {
+        if (text.charAt(text.length - 1) === ":" && i + 1 < lines.length) {
+          var subMatch = lines[i + 1].match(/^\s+[-*]\s+(.+)$/);
+          if (subMatch) {
+            var subText = subMatch[1]
+              .replace(/`([^`]+)`/g, "$1")
+              .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+              .replace(/\*\*([^*]+)\*\*/g, "$1")
+              .replace(/\*([^*]+)\*/g, "$1")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (subText) {
+              text = text + " " + subText;
+            }
+          }
+        }
+        items.push(text.replace(/:\s*$/, ""));
+      }
+    }
+    return items;
+  }
+
+  function renderHighlights(title, meta, items) {
+    var box = document.getElementById("release-highlights");
+    var titleEl = document.getElementById("release-highlights-title");
+    var metaEl = document.getElementById("release-highlights-meta");
+    var listEl = document.getElementById("release-highlights-list");
+    if (!box || !listEl || !items || !items.length) return;
+
+    if (titleEl && title) titleEl.textContent = title;
+    if (metaEl) metaEl.textContent = meta || "";
+
+    while (listEl.firstChild) {
+      listEl.removeChild(listEl.firstChild);
+    }
+    items.slice(0, 6).forEach(function (entry) {
+      var li = document.createElement("li");
+      var colonIdx = entry.indexOf(":");
+      if (colonIdx > 0 && colonIdx <= 60) {
+        var strong = document.createElement("strong");
+        strong.textContent = entry.slice(0, colonIdx + 1);
+        li.appendChild(strong);
+        li.appendChild(document.createTextNode(entry.slice(colonIdx + 1)));
+      } else {
+        li.textContent = entry;
+      }
+      listEl.appendChild(li);
+    });
+    box.hidden = false;
+  }
+
+  function applyStaticMetaFallback() {
+    if (!window.fetch) return;
+    fetch("./release-meta.json", { cache: "no-store" })
+      .then(function (res) {
+        return res.ok ? res.json() : null;
+      })
+      .then(function (meta) {
+        if (!meta) return;
+        if (meta.version) {
+          var tag = meta.version.charAt(0) === "v" ? meta.version : "v" + meta.version;
+          setTextAll("[data-release-version]", tag);
+          setTextAll("[data-release-apk]", "Paragrav-" + tag + "-arm64.apk");
+        }
+        if (meta.core_version) {
+          var coreTag = meta.core_version.charAt(0) === "v" ? meta.core_version : "v" + meta.core_version;
+          setTextAll("[data-core-version]", coreTag);
+        }
+        if (Array.isArray(meta.highlights) && meta.highlights.length) {
+          renderHighlights(
+            "What’s New in " + (meta.version || "Latest Release"),
+            "Synced from RELEASE_NOTES.md",
+            meta.highlights
+          );
+        }
+      })
+      .catch(function () {});
+  }
+
   function hydrateLatestRelease() {
     if (!window.fetch) return;
     fetch("https://api.github.com/repos/Comzvy/Paragrav/releases/latest", {
@@ -393,14 +503,21 @@
         return res.json();
       })
       .then(function (release) {
-        if (!release || !release.tag_name) return;
+        if (!release || !release.tag_name) {
+          applyStaticMetaFallback();
+          return;
+        }
 
         var tag = release.tag_name;
-        Array.prototype.slice
-          .call(document.querySelectorAll("[data-release-version]"))
-          .forEach(function (el) {
-            el.textContent = tag;
-          });
+        setTextAll("[data-release-version]", tag);
+        setTextAll("[data-release-apk]", "Paragrav-" + tag + "-arm64.apk");
+
+        var coreEl = document.querySelector("[data-core-version]");
+        var detectedCore = extractCoreVersion(release.body);
+        var coreTag = detectedCore || (coreEl ? coreEl.textContent.trim() : "");
+        if (detectedCore) {
+          setTextAll("[data-core-version]", detectedCore);
+        }
 
         var releaseNotesLink = document.getElementById("release-notes-link");
         if (releaseNotesLink && release.html_url) {
@@ -413,7 +530,17 @@
           statusText.textContent =
             "Latest GitHub Release (" +
             dateStr +
-            ") · Upstream Core v2.42.0 · Android ARM64 & Windows 11 x64";
+            ")" +
+            (coreTag ? " · Upstream Core " + coreTag : "") +
+            " · Android ARM64 & Windows 11 x64";
+        }
+
+        var highlights = extractReleaseHighlights(release.body);
+        if (highlights.length) {
+          var dateLabel = release.published_at ? "Published " + release.published_at.slice(0, 10) : "";
+          renderHighlights("What’s New in " + tag, dateLabel, highlights);
+        } else {
+          applyStaticMetaFallback();
         }
 
         var assets = Array.isArray(release.assets) ? release.assets : [];
@@ -437,7 +564,7 @@
         }
       })
       .catch(function () {
-        /* Silently keep default v1.1.0 links when offline or rate-limited */
+        applyStaticMetaFallback();
       });
   }
 

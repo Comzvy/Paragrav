@@ -1082,6 +1082,23 @@
             </div>
           </div>
         </div>
+        <div class="card" id="standalone-core-download-card" style="margin-top:16px;">
+          <div class="panel-header" style="margin-bottom:8px;">
+            <div>
+              <h2 style="margin:0;">Antigravity Core (Google Account &amp; Agent Mode)</h2>
+              <div class="list-item-sub">Download and extract the official <code>language_server.exe</code> into Paragrav's isolated folder — no Antigravity installation required.</div>
+            </div>
+            <span class="chip" id="core-dl-pill">Not Installed</span>
+          </div>
+          <div class="mono-box" id="core-dl-status-text" style="min-height:38px;max-height:90px;margin-bottom:10px;">Click Install Core (1-Click) to download, verify (SHA-512), and extract the official Windows x64 core binary.</div>
+          <div id="core-dl-progress-wrap" style="display:none;height:6px;width:100%;border-radius:999px;background:var(--bg-tonal);overflow:hidden;margin-bottom:10px;">
+            <div id="core-dl-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width 180ms ease;"></div>
+          </div>
+          <div class="btn-row" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="btn-core-dl-start">Install Core (1-Click)</button>
+            <button type="button" class="btn" id="btn-core-dl-cancel" style="display:none;">Cancel</button>
+          </div>
+        </div>
         <div class="card" id="standalone-updates-card" style="margin-top:16px;">
           <div class="panel-header" style="margin-bottom:8px;">
             <div>
@@ -1324,6 +1341,100 @@
         if (cbPre) cbPre.addEventListener('change', function () { updReq('prefs', 'POST', { includePrereleases: cbPre.checked }).then(renderUpdState); });
 
         updReq('status', 'GET').then(renderUpdState);
+      })();
+
+      // --- 1-Click Official Windows Core Downloader ---
+      (function initStandaloneCoreDownloader() {
+        var pillEl = document.getElementById('core-dl-pill');
+        var statusEl = document.getElementById('core-dl-status-text');
+        var wrapEl = document.getElementById('core-dl-progress-wrap');
+        var barEl = document.getElementById('core-dl-progress-bar');
+        var btnStart = document.getElementById('btn-core-dl-start');
+        var btnCancel = document.getElementById('btn-core-dl-cancel');
+        if (!btnStart || !statusEl) return;
+
+        var pollTimer = null;
+
+        function coreReq(path, method) {
+          var opts = { method: method || 'GET', headers: apiHeaders(), credentials: 'same-origin' };
+          return fetch('/__paragrav_core/' + path, opts)
+            .then(function (r) { return r.json(); })
+            .catch(function (e) { return { ok: false, state: 'error', lastError: (e && e.message) ? e.message : 'Core downloader request failed' }; });
+        }
+
+        function stopPolling() {
+          if (pollTimer) {
+            clearTimeout(pollTimer);
+            pollTimer = null;
+          }
+        }
+
+        function schedulePoll() {
+          stopPolling();
+          pollTimer = setTimeout(function () {
+            coreReq('status', 'GET').then(renderCoreState);
+          }, 800);
+        }
+
+        function renderCoreState(st) {
+          if (!st || typeof st !== 'object') return;
+          var running = Boolean(st.running);
+          var state = String(st.state || 'idle');
+          var pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+
+          if (pillEl) {
+            if (state === 'checking') pillEl.textContent = 'Checking...';
+            else if (state === 'downloading') pillEl.textContent = 'Downloading ' + pct + '%';
+            else if (state === 'verifying') pillEl.textContent = 'Verifying SHA-512';
+            else if (state === 'extracting') pillEl.textContent = 'Extracting...';
+            else if (st.restartRequired) pillEl.textContent = 'Installed · Restart Required';
+            else if (st.installed) pillEl.textContent = 'Installed';
+            else if (state === 'error') pillEl.textContent = 'Error';
+            else if (state === 'cancelled') pillEl.textContent = 'Cancelled';
+            else pillEl.textContent = 'Not Installed';
+          }
+
+          if (statusEl) {
+            if (st.lastError) statusEl.textContent = 'Error: ' + st.lastError;
+            else if (st.message) statusEl.textContent = st.message;
+          }
+
+          if (wrapEl && barEl) {
+            var showBar = running || state === 'installed';
+            wrapEl.style.display = showBar ? 'block' : 'none';
+            barEl.style.width = (state === 'checking' ? 8 : (state === 'installed' ? 100 : pct)) + '%';
+          }
+
+          btnStart.disabled = running;
+          if (st.installed && !running) {
+            btnStart.textContent = st.restartRequired ? 'Reinstall Core' : 'Update / Reinstall Core';
+          } else if (running) {
+            btnStart.textContent = state === 'extracting' ? 'Extracting...' : (state === 'verifying' ? 'Verifying...' : 'Downloading...');
+          } else {
+            btnStart.textContent = 'Install Core (1-Click)';
+          }
+          if (btnCancel) btnCancel.style.display = running ? '' : 'none';
+
+          if (running) schedulePoll();
+          else stopPolling();
+        }
+
+        btnStart.addEventListener('click', function () {
+          btnStart.disabled = true;
+          btnStart.textContent = 'Starting...';
+          coreReq('download', 'POST').then(renderCoreState);
+        });
+        if (btnCancel) {
+          btnCancel.addEventListener('click', function () {
+            btnCancel.disabled = true;
+            coreReq('cancel', 'POST').then(function (st) {
+              btnCancel.disabled = false;
+              renderCoreState(st);
+            });
+          });
+        }
+
+        coreReq('status', 'GET').then(renderCoreState);
       })();
 
       // --- Direct / LAN Remote Control (BYOK-Only / Standalone) ---

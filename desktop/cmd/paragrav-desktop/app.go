@@ -153,9 +153,10 @@ type App struct {
 	Catalogue     *catalogue.Manager
 	Core          *core.Supervisor
 	Bridge        *bridge.Dispatcher
-	RemoteLocalAI *bridge.RemoteLocalAIBridge
-	Updater       *updater.Service
-	Workbench     *workbench.Server
+	RemoteLocalAI  *bridge.RemoteLocalAIBridge
+	Updater        *updater.Service
+	CoreDownloader *core.Downloader
+	Workbench      *workbench.Server
 	StartURL  string
 	StartedAt time.Time
 
@@ -485,6 +486,13 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	})
 	app.Updater = upd
 
+	// 5c. 1-Click official Windows Core downloader (no Antigravity install needed).
+	coreDL := core.NewDownloader(core.DownloaderOptions{
+		Paths:  paths,
+		Logger: logger.Printf,
+	})
+	app.CoreDownloader = coreDL
+
 	// 6. Workbench HTTP Front-Door (port 45259).
 	reportStatus("Launching Workbench...")
 	wb, err := workbench.New(workbench.Options{
@@ -501,6 +509,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		Events:          events,
 		Notifications:   proxy,
 		Updater:         upd,
+		CoreDownloader:  coreDL,
 		ForceStandalone: cfg.NoCore || coreSup.Mode() == contracts.CoreModeStandalone,
 		NativeTitlebar:  cfg.NativeTitlebar,
 	})

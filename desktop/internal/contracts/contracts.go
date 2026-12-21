@@ -329,3 +329,11 @@ type UpdaterService interface {
 	OpenUpdateFolder() error
 	OpenReleasePage(kind string) error
 }
+
+// CoreDownloaderService manages the 1-click download, SHA-512 verification, and
+// safe extraction of the official Windows language_server.exe core binary.
+type CoreDownloaderService interface {
+	StatusJSON() string
+	StartJSON() string
+	CancelJSON() string
+}

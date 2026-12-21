@@ -67,6 +67,9 @@ type Options struct {
 	// Updater optionally provides built-in GitHub Releases auto-updates over /__paragrav_updates/*.
 	Updater contracts.UpdaterService
 
+	// CoreDownloader optionally provides 1-click official Windows core download over /__paragrav_core/*.
+	CoreDownloader contracts.CoreDownloaderService
+
 	// ForceStandalone forces Standalone UI on StartURL() and "/" (e.g. --no-core).
 	ForceStandalone bool
 
@@ -447,6 +450,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/__paragrav_updates/"):
 		s.handleUpdates(w, r)
+		return
+	case strings.HasPrefix(path, "/__paragrav_core/"):
+		s.handleCoreDownload(w, r)
 		return
 	}
 

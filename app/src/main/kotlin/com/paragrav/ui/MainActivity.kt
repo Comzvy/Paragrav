@@ -64,6 +64,9 @@ import com.paragrav.ui.webview.AppLoader
 import com.paragrav.ui.webview.DesktopModePrefs
 import com.paragrav.ui.webview.WebViewHost
 import com.paragrav.ui.webview.WebViewLifecycle
+import com.paragrav.BuildConfig
+import com.paragrav.runtime.CoreInstaller
+import com.paragrav.ui.sheets.NativeCoreSetupSheet
 import com.paragrav.update.AppUpdateManager
 import com.paragrav.util.DocumentsContractHelper
 import com.paragrav.util.SensitiveDataRedactor
@@ -427,6 +430,21 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     private fun startCoreServiceOnce() {
         if (coreServiceStarted) {
+            return
+        }
+        if (!CoreInstaller.isCoreInstalled(filesDir) && BuildConfig.SLIM_APK) {
+            handler.removeCallbacks(splashWatchdog)
+            handler.post {
+                if (!isFinishing && !isDestroyed) {
+                    NativeCoreSetupSheet.show(this, themeManager) {
+                        if (!isFinishing && !isDestroyed) {
+                            splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+                            startCoreService()
+                            watchCore()
+                        }
+                    }
+                }
+            }
             return
         }
         startCoreService()

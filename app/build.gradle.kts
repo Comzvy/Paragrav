@@ -61,6 +61,9 @@ android {
             abiFilters += listOf("arm64-v8a")
         }
 
+        val slimApk = (project.findProperty("slimApk")?.toString()?.toBoolean() == true) ||
+            (System.getenv("AGY_SLIM_APK") == "1")
+        buildConfigField("boolean", "SLIM_APK", slimApk.toString())
         buildConfigField("int", "PORT_DEV", portDev.toString())
         buildConfigField("String", "CORE_VERSION", "\"$coreVersion\"")
         buildConfigField("String", "APP_VERSION_NAME", "\"$appVersionName\"")
@@ -171,8 +174,13 @@ android {
         getByName("main") {
             kotlin.srcDirs("src/main/kotlin")
             jniLibs.srcDirs("src/main/jniLibs")
+            val slimApk = (project.findProperty("slimApk")?.toString()?.toBoolean() == true) ||
+                (System.getenv("AGY_SLIM_APK") == "1")
+            val slimAssets = rootProject.file("build/staging/assets-slim")
             val stagedAssets = rootProject.file("build/staging/assets")
-            if (stagedAssets.isDirectory) {
+            if (slimApk && slimAssets.isDirectory) {
+                assets.setSrcDirs(listOf(slimAssets))
+            } else if (stagedAssets.isDirectory) {
                 // agy-build stage already copies app/src/main/assets/* into build/staging/assets/;
                 // replace srcDirs so AGP mergeAssets never sees duplicate asset entries.
                 assets.setSrcDirs(listOf(stagedAssets))

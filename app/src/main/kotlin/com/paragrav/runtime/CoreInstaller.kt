@@ -46,7 +46,14 @@ object CoreInstaller {
         synchronized(ShellBridgeInstaller) {
             cleanupStaleRuntimeDirs(filesDir, ANDROID_FS)
             val standaloneNewer = CoreUpdateManager.hasNewerStandaloneCore(filesDir)
-            val upToDate = standaloneNewer || isRuntimeUpToDate(rm, expectedHash)
+            val bundledAvailable = expectedHash.isNotEmpty()
+            val installedStandalone = isCoreInstalled(filesDir)
+            if (!bundledAvailable && !installedStandalone) {
+                throw IllegalStateException(
+                    "Core bundle is not installed yet. Download Core from GitHub Releases to continue."
+                )
+            }
+            val upToDate = standaloneNewer || (!bundledAvailable && installedStandalone) || isRuntimeUpToDate(rm, expectedHash)
 
             if (!upToDate) {
                 Log.i(TAG, "extracting assets/runtime (first launch or runtime update)")
@@ -88,7 +95,7 @@ object CoreInstaller {
                 ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx)
             }
         }
-        val preserveStandaloneWeb = CoreUpdateManager.hasNewerStandaloneCore(filesDir) && hasExtractedWebBundle(rm.getWebDir())
+        val preserveStandaloneWeb = (expectedHash.isEmpty() || CoreUpdateManager.hasNewerStandaloneCore(filesDir)) && hasExtractedWebBundle(rm.getWebDir())
         if (!preserveStandaloneWeb && !isWebExtracted(rm)) {
             try {
                 AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, rm.getWebDir())
@@ -245,6 +252,16 @@ object CoreInstaller {
             Log.w(TAG, "cannot hash asset manifest: ${e.message}")
             ""
         }
+    }
+
+    @JvmStatic
+    fun isCoreInstalled(filesDir: File?): Boolean {
+        if (filesDir == null) return false
+        val bin = File(filesDir, RuntimePaths.BIN_DIR)
+        val core = File(bin, RuntimePaths.CORE_NAME)
+        val loader = File(bin, RuntimePaths.LOADER_NAME)
+        val webIndex = File(File(filesDir, RuntimePaths.WEB_ASSET), "index.html")
+        return core.isFile && loader.isFile && webIndex.isFile
     }
 
     @JvmStatic

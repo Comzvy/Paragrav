@@ -74,7 +74,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Exposes all 80 stock `@JavascriptInterface` methods + `performTouchHaptic`
  * + 5 Local AI (LiteRT-LM NPU & local-storage) methods
  * + 6 In-App Updater methods
- * + 2 Native Bottom Sheet methods (94 total, 0 overloads).
+ * + 2 Native Bottom Sheet methods
+ * + 1 Safe Reload method (reloadApp) (95 total, 0 overloads).
  */
 class AndroidBridge {
 

@@ -127,6 +127,10 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("openNativeSheet")
         assertMethodAbsent("openNativeSheet", String::class.java)
 
+        // Safe WebView reload bridge contract (token-gated, non-overloaded)
+        assertMethodContract("reloadApp", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodAbsent("reloadApp")
+
         // Local LLM bridge contracts (async JSON + no overloaded @JavascriptInterface names)
         assertMethodContract("startLocalLlmServer", String::class.java, String::class.java, String::class.java)
         assertMethodContract(
@@ -181,8 +185,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 94 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets)",
-            seenJsMethodNames.size == 94,
+            "exact 95 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets)",
+            seenJsMethodNames.size == 95,
         )
     }
 
@@ -351,6 +355,7 @@ class AndroidBridgeSecurityTest {
             bridge.openDirectoryPicker(bad)
             assertFalse("openAgentBrowser rejected for bad token", bridge.openAgentBrowser(bad))
             assertFalse("openNativeSheet rejected for bad token", bridge.openNativeSheet(bad, "ai_models"))
+            assertFalse("reloadApp rejected for bad token", bridge.reloadApp(bad))
             assertFalse("setTheme rejected for bad token", bridge.setTheme(bad, "dark"))
             assertFalse("setThemeByUser rejected for bad token", bridge.setThemeByUser(bad, "dark"))
             bridge.onVisualThemeChanged(bad, "dark")

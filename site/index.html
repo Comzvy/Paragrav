@@ -47,7 +47,7 @@
     })();
   </script>
 
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -65,9 +65,9 @@
       <nav class="site-nav" aria-label="Primary">
         <a class="nav-link" href="#platforms">Platforms</a>
         <a class="nav-link" href="#features">Features</a>
-        <a class="nav-link" href="#architecture">Architecture</a>
+        <a class="nav-link" href="#architecture">Privacy &amp; Safety</a>
         <a class="nav-link" href="#downloads">Downloads</a>
-        <a class="nav-link" href="#docs">Docs</a>
+        <a class="nav-link" href="#docs">Help</a>
       </nav>
 
       <div class="header-actions">
@@ -143,7 +143,7 @@
           </h1>
 
           <p class="hero-subtitle">
-            One local-first engineering workbench across <strong>Android ARM64</strong> and <strong>Windows 11 Desktop</strong> — pairing crisp Light/Dark/System themes with no-login <strong>BYOK routing</strong>, on-device <strong>Local AI</strong>, <strong>Multi-Account OAuth</strong>, <strong>MCP Catalogue</strong>, and <strong>LAN Remote Control</strong>.
+            Your lightweight AI workspace for <strong>Android</strong> and <strong>Windows 11</strong>. Use your own API keys, run offline AI models right on your device, switch between multiple Google accounts, or connect your phone and PC together — free and open source.
           </p>
 
           <div class="hero-cta">
@@ -381,10 +381,10 @@
     <section class="section" id="platforms">
       <div class="container">
         <div class="section-head reveal">
-          <div class="section-eyebrow">Unified Cross-Platform Architecture</div>
-          <h2 class="section-title">One workbench. Native on mobile and desktop.</h2>
+          <div class="section-eyebrow">Android &amp; Windows 11</div>
+          <h2 class="section-title">One app experience. Built for phone and PC.</h2>
           <p class="section-desc">
-            Paragrav shares the same core runtime, loopback port contract (<code class="inline-code">45257..45272</code>), BYOK engine, and theme system across Android and Windows 11 — while keeping every app's state strictly isolated.
+            Whether you prefer working on the go or at your desk, Paragrav gives you the same clean interface, themes, and AI tools on both devices.
           </p>
         </div>
 
@@ -393,7 +393,7 @@
             <div class="platform-card-head">
               <div>
                 <h3>Paragrav for Android</h3>
-                <div class="platform-meta">com.paragrav · Android 7.0+ (API 24–34) · ARM64 v8.0-A+</div>
+                <div class="platform-meta">Android 7.0 or newer · Free APK download</div>
               </div>
               <div class="platform-icon is-android" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -404,19 +404,19 @@
             <ul class="check-list">
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Direct Bionic Core:</strong> Runs Linux ARM64 <code class="inline-code">language_server</code> directly with no PRoot/chroot/root and ARMv8.0-A LSE emulation (<code class="inline-code">liblse_compat.so</code>).</span>
+                <span><strong>No Root Needed:</strong> Installs and runs like a normal Android app — fast, smooth, and lightweight.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>On-Device NPU &amp; GGUF:</strong> Google AI Edge LiteRT-LM (<code class="inline-code">.litertlm</code>) with Tensor/Hexagon/NeuroPilot NPU acceleration plus managed <code class="inline-code">llama-server</code> (<code class="inline-code">.gguf</code>).</span>
+                <span><strong>Works Offline:</strong> Download AI models to your phone and chat privately even without internet.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Built-in Dev Environment:</strong> Bionic <code class="inline-code">$PREFIX</code> shell, Go <code class="inline-code">pkg</code> manager, Rust <code class="inline-code">agy-daemon</code>, <code class="inline-code">:browser</code> CDP, Voice Mode, and optional Shizuku (<code class="inline-code">rish</code>).</span>
+                <span><strong>Made for Touch:</strong> Smooth swipe menus, zoomable media, voice mode, and optional reminders.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Store-Free Updates:</strong> Built-in in-app GitHub Releases Software Update dialog with SHA-256 verification and one-tap install.</span>
+                <span><strong>Easy Updates:</strong> Get notified when a new version is out and update right inside the app.</span>
               </li>
             </ul>
           </article>
@@ -425,7 +425,7 @@
             <div class="platform-card-head">
               <div>
                 <h3>Paragrav for Desktop</h3>
-                <div class="platform-meta">paragrav-desktop.exe · Windows 11 x64 · Native Win32 + WebView2</div>
+                <div class="platform-meta">Windows 11 (64-bit) · Portable ZIP, no messy setup</div>
               </div>
               <div class="platform-icon" aria-hidden="true">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -436,19 +436,19 @@
             <ul class="check-list">
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Zero-Orphan Supervision:</strong> Auto-discovers or extracts <code class="inline-code">language_server.exe</code> under Windows Job Objects, with automatic <strong>Standalone Mode</strong> (<code class="inline-code">--no-core</code>) fallback.</span>
+                <span><strong>Ready Out of the Box:</strong> Unzip and open right away — works immediately with your API keys or local AI.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>GPU Local AI &amp; Ollama:</strong> 1-click CUDA / Vulkan / CPU <code class="inline-code">llama-server.exe</code> installer, live NVIDIA VRAM telemetry, Ollama auto-discovery, and HF GGUF manager.</span>
+                <span><strong>Uses Your PC Graphics Card:</strong> Speeds up offline AI models automatically on NVIDIA, AMD, or Intel GPUs (and works with Ollama).</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Native Win32 Chrome:</strong> 38px DWM frameless titlebar with Aero Snap, Per-Monitor V2 DPI, system tray, Explorer pickers, Action Center alerts, and <code class="inline-code">--headless</code> mode.</span>
+                <span><strong>Feels Native to Windows:</strong> Modern borderless window, system tray icon, keyboard shortcuts, and desktop notifications.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Isolated &amp; Self-Updating:</strong> Owner-only ACL data in <code class="inline-code">%LOCALAPPDATA%\Paragrav</code> and built-in GitHub Releases auto-updater with atomic rollback.</span>
+                <span><strong>Safe Auto-Updates:</strong> Checks for new releases automatically and updates safely in one click.</span>
               </li>
             </ul>
           </article>
@@ -459,41 +459,41 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Capability</th>
-                  <th>Paragrav for Android</th>
-                  <th>Paragrav for Desktop (Windows 11)</th>
+                  <th>Feature</th>
+                  <th>Android</th>
+                  <th>Windows 11</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td data-label="Capability">Target OS</td>
-                  <td data-label="Paragrav for Android">Android 7.0+ (API 24–34, <code class="inline-code">targetSdk 28</code>, ARM64 v8.0-A+)</td>
-                  <td data-label="Paragrav for Desktop (Windows 11)">Windows 11 x64 (native Win32 + Microsoft Edge WebView2)</td>
+                  <td data-label="Feature">Requirements</td>
+                  <td data-label="Android">Android 7.0+ smartphone or tablet (64-bit)</td>
+                  <td data-label="Windows 11">Windows 11 PC (64-bit)</td>
                 </tr>
                 <tr>
-                  <td data-label="Capability">Core Runtime</td>
-                  <td data-label="Paragrav for Android">Linux ARM64 <code class="inline-code">language_server</code> directly on Bionic + <code class="inline-code">liblse_compat.so</code></td>
-                  <td data-label="Paragrav for Desktop (Windows 11)">Supervised <code class="inline-code">language_server.exe</code> (<code class="inline-code">--install-core</code>, Job Objects) + Standalone fallback</td>
+                  <td data-label="Feature">Setup</td>
+                  <td data-label="Android">Install APK — no root needed</td>
+                  <td data-label="Windows 11">Extract ZIP and run</td>
                 </tr>
                 <tr>
-                  <td data-label="Capability">Local AI</td>
-                  <td data-label="Paragrav for Android">LiteRT-LM (NPU → GPU → CPU) + <code class="inline-code">llama-server</code> + zero-copy <code class="inline-code">/storage/emulated/0/</code></td>
-                  <td data-label="Paragrav for Desktop (Windows 11)">CUDA / Vulkan / CPU <code class="inline-code">llama-server.exe</code> + Ollama auto-discovery + GPU/VRAM telemetry</td>
+                  <td data-label="Feature">Offline AI</td>
+                  <td data-label="Android">Runs directly on phone (uses built-in AI chip when available)</td>
+                  <td data-label="Windows 11">Runs with your GPU, CPU, or Ollama</td>
                 </tr>
                 <tr>
-                  <td data-label="Capability">Remote Control</td>
-                  <td data-label="Paragrav for Android">Dual-WebView <strong>Android ⇄ Desktop</strong> switcher, QR pairing, Mode A/B Android BYOK bridge</td>
-                  <td data-label="Paragrav for Desktop (Windows 11)">Opt-in LAN Remote Host (<code class="inline-code">0.0.0.0:45263</code>) with 64-hex token, QR/link, &amp; <code class="inline-code">SameSite=Strict</code> cookies</td>
+                  <td data-label="Feature">Phone ⇄ PC Link</td>
+                  <td data-label="Android">Scan a QR code to connect &amp; control remotely</td>
+                  <td data-label="Windows 11">Share your PC session securely over Wi-Fi</td>
                 </tr>
                 <tr>
-                  <td data-label="Capability">Data Isolation</td>
-                  <td data-label="Paragrav for Android">App-private sandbox (<code class="inline-code">/data/user/0/com.paragrav/files</code>)</td>
-                  <td data-label="Paragrav for Desktop (Windows 11)"><code class="inline-code">%LOCALAPPDATA%\Paragrav</code> (or <code class="inline-code">--data-dir</code>) with owner-only Windows ACLs</td>
+                  <td data-label="Feature">Privacy</td>
+                  <td data-label="Android">All data stays private inside the app</td>
+                  <td data-label="Windows 11">Stored locally in your own user folder</td>
                 </tr>
                 <tr>
-                  <td data-label="Capability">Auto-Updates</td>
-                  <td data-label="Paragrav for Android">In-app GitHub Releases SHA-256 updater (<code class="inline-code">paragrav-v*-arm64.apk</code>)</td>
-                  <td data-label="Paragrav for Desktop (Windows 11)">Built-in GitHub Releases updater (<code class="inline-code">SHA256SUMS.txt</code> fail-closed verification + <code class="inline-code">--check-update</code>)</td>
+                  <td data-label="Feature">Updates</td>
+                  <td data-label="Android">One-tap update dialog inside the app</td>
+                  <td data-label="Windows 11">Automatic update checks built in</td>
                 </tr>
               </tbody>
             </table>
@@ -506,10 +506,10 @@
     <section class="section section-bordered" id="features">
       <div class="container">
         <div class="section-head reveal">
-          <div class="section-eyebrow">Core Capabilities</div>
-          <h2 class="section-title">Engineered for control, speed, and zero lock-in.</h2>
+          <div class="section-eyebrow">What You Can Do</div>
+          <h2 class="section-title">Everything you need, without the complicated setup.</h2>
           <p class="section-desc">
-            Start without a Google account, route across cloud APIs and offline weights seamlessly, manage plugins and MCP servers natively, and bridge mobile and desktop sessions over LAN.
+            Start right away — no account required. Pick your favorite AI provider, run models offline, or connect your phone and PC in seconds.
           </p>
         </div>
 
@@ -521,21 +521,21 @@
                 <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
               </svg>
             </div>
-            <h3>No-Login BYOK &amp; Hybrid Orchestrator</h3>
+            <h3>Use Your Own AI Keys (No Account Needed)</h3>
             <p>
-              Tap <strong>Without Account</strong> and connect immediately across <strong>10 provider presets</strong> with drag-to-reorder priority failover, per-model max-context tuning, passphrase-encrypted <code class="inline-code">agy-byok-bundle-v1</code> export (<code class="inline-code">PBKDF2-SHA256</code> + <code class="inline-code">AES-256-GCM</code>), and Hybrid Planner/Executor model pairing.
+              Tap <strong>Without Account</strong> and connect to <strong>10 popular AI providers</strong> right away. Add backups so Paragrav automatically switches if one provider is busy, and back up your settings safely with a password.
             </p>
-            <div class="provider-pills" aria-label="Supported BYOK provider presets">
-              <span class="provider-pill">Google GenAI</span>
+            <div class="provider-pills" aria-label="Supported AI providers">
+              <span class="provider-pill">Google Gemini</span>
               <span class="provider-pill">OpenRouter</span>
               <span class="provider-pill">OpenAI</span>
-              <span class="provider-pill">Anthropic Claude</span>
-              <span class="provider-pill">Custom Anthropic</span>
+              <span class="provider-pill">Claude</span>
               <span class="provider-pill">DeepSeek</span>
               <span class="provider-pill">Groq</span>
-              <span class="provider-pill">xAI Grok</span>
-              <span class="provider-pill">Mistral / Codestral</span>
-              <span class="provider-pill">Custom / Ollama</span>
+              <span class="provider-pill">Grok</span>
+              <span class="provider-pill">Mistral</span>
+              <span class="provider-pill">Ollama</span>
+              <span class="provider-pill">Custom</span>
             </div>
           </article>
 
@@ -546,18 +546,18 @@
                 <rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
               </svg>
             </div>
-            <h3>On-Device Local AI (<code class="inline-code">127.0.0.1:45272</code>)</h3>
+            <h3>Private Offline AI</h3>
             <p>
-              Private offline inference with automatic hardware detection, on-demand loading, idle auto-unload, and Hugging Face <code class="inline-code">.gguf</code> discovery — zero data leaves your device.
+              Run AI models directly on your phone or PC with zero internet required — your chats never leave your device, and memory frees up automatically when idle.
             </p>
             <div class="split-mini">
               <div class="mini-box">
-                <div class="mini-box-title">Android ARM64</div>
-                <p>SHA-256-verified <strong>LiteRT-LM</strong> (Tensor, Hexagon, NeuroPilot NPU → GPU → CPU) + <code class="inline-code">llama-server</code> + zero-copy shared storage.</p>
+                <div class="mini-box-title">On Android</div>
+                <p>Detects your phone's AI chip, GPU, or CPU automatically and finds downloaded models in your storage.</p>
               </div>
               <div class="mini-box">
-                <div class="mini-box-title">Windows 11 x64</div>
-                <p>1-click <strong>CUDA / Vulkan / CPU</strong> <code class="inline-code">llama-server.exe</code>, live NVIDIA VRAM telemetry, and automatic <strong>Ollama</strong> discovery.</p>
+                <div class="mini-box-title">On Windows 11</div>
+                <p>One-click GPU setup for faster answers and automatic detection of your existing Ollama models.</p>
               </div>
             </div>
           </article>
@@ -569,9 +569,9 @@
                 <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
               </svg>
             </div>
-            <h3>Multi-Account Google OAuth</h3>
+            <h3>Multiple Google Accounts</h3>
             <p>
-              Isolated <code class="inline-code">0600</code> / owner-ACL account vault with per-account quota visibility and instant switching without restarting the core server.
+              Save more than one Google account, see how much usage quota each account has left, and switch instantly without restarting.
             </p>
             <div class="quota-bars" aria-hidden="true">
               <div class="quota-row">
@@ -592,14 +592,14 @@
                 <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" />
               </svg>
             </div>
-            <h3>Catalogue: Plugins, Skills &amp; MCP</h3>
+            <h3>Plugins, Skills &amp; Add-ons</h3>
             <p>
-              4-tab inline manager with 15-category filtering, atomic secret-redacted <code class="inline-code">mcp_config.json</code>, and live ConnectRPC synchronization.
+              Browse and enable extra tools, skills, and integrations from one clean built-in catalogue.
             </p>
             <div class="stat-row">
               <div class="stat-chip"><strong>18</strong><span>Plugins</span></div>
               <div class="stat-chip"><strong>48</strong><span>Skills</span></div>
-              <div class="stat-chip"><strong>29</strong><span>MCP</span></div>
+              <div class="stat-chip"><strong>29</strong><span>Tools</span></div>
             </div>
           </article>
 
@@ -610,9 +610,9 @@
                 <path d="M5 12.55a11 11 0 0 1 14.08 0" /><path d="M1.42 9a16 16 0 0 1 21.16 0" /><path d="M8.53 16.11a6 6 0 0 1 6.95 0" /><line x1="12" y1="20" x2="12.01" y2="20" />
               </svg>
             </div>
-            <h3>Remote Control &amp; BYOK Bridge</h3>
+            <h3>Connect Phone &amp; PC</h3>
             <p>
-              Pair Android and Windows Desktop via QR or link. Share Android BYOK profiles with any desktop using 1-tap Loopback (Mode A), Direct LAN/Tailscale (Mode B), or the standalone <code class="inline-code">agy-byok-proxy</code> CLI.
+              Pair your Android phone and Windows PC by scanning a QR code so you can continue the same work from anywhere on your Wi-Fi.
             </p>
           </article>
 
@@ -623,9 +623,9 @@
                 <path d="M12 2L2 7l10 5 10-5-10-5z" /><path d="M2 17l10 5 10-5" /><path d="M2 12l10 5 10-5" />
               </svg>
             </div>
-            <h3>Theme Parity, Touch Physics &amp; Desktop Chrome</h3>
+            <h3>Themes, Smooth Touch &amp; Comfort</h3>
             <p>
-              Synchronized Light (<code class="inline-code">#FBF9F7</code>), Dark (<code class="inline-code">#131314</code>), System, and custom themes with 30 bundled upstream workbench locales (auto-detected from OS language; no manual in-app language picker yet) and frame-0 splash screens. Android features native bottom sheets (Updates, Google Accounts, Remote), 1:1 finger-tracking 100vw push-drawers, pinch-zoom lightbox, Keep Screen On, and native haptics; Windows 11 ships a 38px DWM frameless titlebar, Aero Snap, 24px status bar, and system tray.
+              Switch effortlessly between Light, Dark, System, or custom themes in 30 languages. Enjoy smooth swipe menus, pinch-to-zoom images, subtle vibration feedback, and a Keep Screen On option on Android — plus a clean frameless window and tray icon on Windows 11.
             </p>
           </article>
 
@@ -636,9 +636,9 @@
                 <polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" />
               </svg>
             </div>
-            <h3>Native Android CLI, <code class="inline-code">pkg</code> &amp; Event-Driven <code class="inline-code">agy-daemon</code></h3>
+            <h3>Extra Power Tools When You Want Them</h3>
             <p>
-              Install <code class="inline-code">git</code>, <code class="inline-code">python</code>, or <code class="inline-code">nodejs</code> via the zero-dependency Go <code class="inline-code">pkg</code> manager. Schedule cron, file-watcher, battery, or AI prompt jobs with the &lt;3 MB Rust <code class="inline-code">agy-daemon</code> (0 idle wakeups via <code class="inline-code">poll(2)</code> + <code class="inline-code">inotify</code>), back up with <code class="inline-code">agy-upgrade</code>, or invoke optional Shizuku (<code class="inline-code">rish</code>).
+              For power users: install tools like Git, Python, or Node.js inside Android, schedule background reminders or automated tasks that barely touch battery, and back up your workspace anytime.
             </p>
           </article>
         </div>
@@ -649,15 +649,33 @@
     <section class="section section-bordered" id="architecture">
       <div class="container">
         <div class="section-head reveal">
-          <div class="section-eyebrow">Architecture &amp; Security Model</div>
-          <h2 class="section-title">Loopback-isolated by design. Verified end to end.</h2>
+          <div class="section-eyebrow">Privacy &amp; Safety</div>
+          <h2 class="section-title">Built to keep your data private and safe.</h2>
           <p class="section-desc">
-            Every core service binds strictly to <code class="inline-code">127.0.0.1</code> by default, protected by per-boot 256-bit constant-time tokens, strict path denylists, and deterministic build verification.
+            Paragrav keeps your files, API keys, and offline AI chats strictly on your own device. Nothing is sent anywhere unless you choose a cloud AI provider.
           </p>
         </div>
 
-        <!-- System Topology -->
-        <div class="topology-card reveal" aria-label="Paragrav system topology">
+        <div class="security-grid reveal" style="margin-bottom: 20px;">
+          <div class="security-card">
+            <h4>Stays On Your Device</h4>
+            <p>Your chats, settings, and offline AI models are stored locally — never uploaded to any Paragrav server.</p>
+          </div>
+          <div class="security-card">
+            <h4>Protected API Keys</h4>
+            <p>Your keys and accounts stay private inside the app, and backups can be locked with your own password.</p>
+          </div>
+          <div class="security-card">
+            <h4>Verified Downloads</h4>
+            <p>Every Android and Windows release is officially signed and checked automatically before installing updates.</p>
+          </div>
+        </div>
+
+        <details class="dev-details reveal">
+          <summary>Technical details for developers (architecture, local ports &amp; signing)</summary>
+          <div class="dev-details-body">
+            <!-- System Topology -->
+            <div class="topology-card" aria-label="Paragrav system topology">
           <div class="topology-grid">
             <div class="topo-col">
               <div class="topo-node">
@@ -814,6 +832,8 @@
             <span>Copy SHA-256</span>
           </button>
         </div>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -899,7 +919,10 @@
         </div>
 
         <!-- Tabbed Quick-Start Commands -->
-        <div class="code-tabs-card reveal">
+        <details class="dev-details reveal">
+          <summary>Developer commands (CLI, build from source &amp; release verification)</summary>
+          <div class="dev-details-body">
+        <div class="code-tabs-card">
           <div class="code-tabs-head">
             <div class="tab-list" role="tablist" aria-label="Quick start commands">
               <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-code-tab="android-cli">Android CLI</button>
@@ -957,6 +980,8 @@ apksigner verify --verbose --print-certs <span data-release-apk>Paragrav-v1.1.0-
 <span class="code-comment"># 3. Verify GitHub Actions SLSA build provenance attestation</span>
 gh attestation verify <span data-release-apk>Paragrav-v1.1.0-arm64.apk</span> --repo Comzvy/Paragrav</code></pre>
         </div>
+          </div>
+        </details>
       </div>
     </section>
 

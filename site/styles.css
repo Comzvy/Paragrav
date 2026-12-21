@@ -2219,6 +2219,55 @@ html.js-ready .reveal.is-visible {
   color: var(--text-primary);
 }
 
+.dev-details {
+  margin-top: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.dev-details > summary {
+  cursor: pointer;
+  padding: 16px 20px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  user-select: none;
+}
+
+.dev-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dev-details > summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.dev-details[open] > summary {
+  border-bottom: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.dev-details[open] > summary::after {
+  content: "−";
+}
+
+.dev-details-body {
+  padding: 18px;
+  display: grid;
+  gap: 18px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

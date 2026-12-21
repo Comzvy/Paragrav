@@ -5,7 +5,7 @@
     <img src="docs/assets/logo.png" alt="Paragrav" width="56" />
   </picture>
   <h1>Paragrav</h1>
-  <p>Ultra-lightweight AI workbench for <strong>Android (ARM64)</strong> and <strong>Windows 11 Desktop (x64)</strong> — runs upstream Google Antigravity <code>language_server</code> (<code>v2.42.0</code>) natively with no PRoot or root, paired with BYOK, On-Device Local AI, Hybrid Orchestrator &amp; Remote Control.</p>
+  <p>Lightweight AI workspace for <strong>Android</strong> and <strong>Windows 11</strong> — use your own API keys, run offline AI models right on your device, switch between Google accounts, or connect your phone and PC together. No root required.</p>
   <p>
     <a href="https://github.com/Comzvy/Paragrav/releases/latest"><img src="https://img.shields.io/github/v/release/Comzvy/Paragrav?style=flat-square&amp;color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/Comzvy/Paragrav/releases"><img src="https://img.shields.io/github/downloads/Comzvy/Paragrav/total?style=flat-square&amp;color=10b981&amp;label=downloads" alt="Total Downloads" /></a>
@@ -22,7 +22,7 @@
   <p>
     <strong><a href="#download--install">Download</a></strong> ·
     <a href="#quick-start">Quick Start</a> ·
-    <a href="#architecture">Architecture</a> ·
+    <a href="#architecture">Technical Details</a> ·
     <a href="#build-from-source">Build</a> ·
     <a href=".github/SECURITY.md">Security</a> ·
     <a href="RELEASE_NOTES.md">Release Notes</a> ·
@@ -33,14 +33,11 @@
 <a id="download"></a><a id="requirements"></a><a id="auto-updates"></a>
 ## Download & Install
 
-**[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)** (`SHA256SUMS.txt` and cross-platform `agy-byok-proxy` binaries included):
-- **Android (ARM64):** `Paragrav-vX.Y.Z-arm64.apk` (`com.paragrav`, port `45257`) — Android 7.0+ (ARMv8.0-A+) · All Files Access *(Microphone, Camera & [Shizuku](https://shizuku.rikka.app/) optional)*.
-- **Windows 11 Desktop (x64):** `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` (`paragrav-desktop.exe`) — Windows 11 x64 + Edge WebView2 Runtime · includes automatic **Standalone Mode** (`--no-core`).
+**[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)**:
+- **Android:** `Paragrav-vX.Y.Z-arm64.apk` — Android 7.0 or newer (64-bit). Installs like a normal app, no root needed.
+- **Windows 11:** `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` — 64-bit PC. Just extract the ZIP and open `paragrav-desktop.exe`.
 
-> [!IMPORTANT]
-> **Upgrading Paragrav:** Official `v1.0.0+` Android APKs are signed with the production RSA-4096 key and upgrade in place via the built-in **Software Update** dialog (GitHub Releases). Migrating from an earlier pre-Paragrav build? Run `agy-upgrade backup`, uninstall the old build, clean-install `v1.0.0+`, then run `agy-upgrade restore`.
-
-<details><summary>Auto-Updates — Android &amp; Windows 11 Desktop (In-App GitHub Releases)</summary>
+<details><summary>Auto-Updates — Android &amp; Windows 11 Desktop</summary>
 
 - **Android — Built-in Updater:** Checks `Comzvy/Paragrav` GitHub Releases on launch with release notes, resumable download, SHA-256 verification, and 1-tap **Install Now** (**Settings ➔ General ➔ Updates**).
 - **Windows 11 Desktop — Built-in GitHub Releases Updater:** Automatically polls `Comzvy/Paragrav` GitHub Releases, verifies `SHA256SUMS.txt` fail-closed, and installs atomically with rollback (**Settings ➔ General ➔ Updates**, **App Menu ➔ Check for Updates**, or `.\paragrav-desktop.exe --check-update`).
@@ -60,16 +57,17 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 </details>
 
 <a id="key-features"></a><a id="platforms"></a><a id="ui-ux--themes"></a>
-## Highlights
+## What You Can Do
 
-- **No-Account BYOK & Hybrid Orchestrator:** Works immediately without a Google account (**Without Account**) across **10 provider presets** with drag-to-reorder priority failover, per-model max-context tuning, encrypted `agy-byok-bundle-v1` profiles (`agy-byok-proxy`), and **Hybrid Orchestrator** pairing Google, Local & BYOK Planner/Executor models.
-- **On-Device Local AI (`127.0.0.1:45272`):** Offline inference with automatic hardware detection and idle auto-unload — **LiteRT-LM** (`.litertlm`/`.litert`, Tensor/Hexagon/NeuroPilot NPU → GPU → CPU) + **`llama-server`** (`.gguf`) + zero-copy `/storage/emulated/0/` model scanning on Android; **CUDA / Vulkan / CPU `llama-server.exe`** + **Ollama** auto-discovery on Windows 11.
-- **Multi-Account Google OAuth & 4-Tab Catalogue:** Isolated `0600` / owner-ACL account vault with per-account Weekly & 5-Hour quota bars and instant switching; native **Settings ➔ Catalogue** (**Installed**, **Plugins**, **Skills**, **MCP**) with 15-category filtering, secret-redacted `mcp_config.json`, and live ConnectRPC sync.
-- **Paragrav UI, Custom Themes & Native Ergonomics:** Light/Dark/System + custom theme passthrough (`data-agy-custom-theme`) and **30 UI languages**; Android 1:1 finger-tracking push-drawers, media pinch-zoom, smooth IME, Keep Screen On & haptics; Windows 11 38px DWM frameless titlebar, 24px status bar, system tray & global shortcuts (`Ctrl+/`).
-- **Native Bionic Linux, Rust Tools, Remote Control & Shizuku:** Patched ARM64 `language_server` on bundled glibc + ARMv8.0-A LSE emulation (`liblse_compat.so`) alongside Bionic Bash PTY, `pkg`, event-driven Rust `agy-daemon` (`0` idle wakeups), `agy-notify`, `agy-upgrade`, Voice Mode, optional Shizuku (`rish`), and **Android ⇄ Desktop** Remote Control (QR/link + Android BYOK bridge).
-- **Offline-First Loopback Security & Fast Startup:** Strict `127.0.0.1` services (`45257..45272`), per-boot `0600`/owner-ACL tokens, SSRF-guarded proxy, Windows Job Objects + `%LOCALAPPDATA%\Paragrav` ACL isolation, isolated Android `:browser` CDP guards, parallel startup, RSA-4096 v2/v3 signing & SLSA attestations.
+- **Use Your Own AI Keys (No Account Needed):** Start immediately with **Without Account** across **10 popular AI providers** (Gemini, OpenRouter, OpenAI, Claude, DeepSeek, Groq, Grok, Mistral, Ollama, or custom). Add backup providers for automatic fallback and protect your saved keys with a password.
+- **Private Offline AI:** Download and run AI models directly on your phone or PC with no internet required — detects your phone's AI chip/GPU or your PC's graphics card automatically, and frees memory when idle.
+- **Multiple Google Accounts:** Save more than one Google account, see remaining usage quota for each, and switch instantly without restarting.
+- **Plugins, Skills & Add-ons:** Browse and manage extra tools, skills, and integrations from one clean built-in catalogue.
+- **Connect Phone & PC:** Pair your Android phone and Windows PC by scanning a QR code to continue your work across devices over Wi-Fi.
+- **Clean, Comfortable Interface:** Light, Dark, System, and custom themes in **30 languages**, smooth swipe menus and pinch-zoom on Android, plus a modern borderless window and system tray on Windows 11.
+- **Power Tools When You Want Them:** Built-in terminal, package manager, scheduled background tasks, voice mode, and optional Shizuku support on Android.
 
-<details><summary>Platform Comparison — Android (ARM64) vs. Windows 11 Desktop (x64)</summary>
+<details><summary>Technical Comparison — Android (ARM64) vs. Windows 11 Desktop (x64)</summary>
 
 | Capability | Paragrav for Android (`com.paragrav`) | Paragrav for Desktop (`paragrav-desktop.exe`) |
 | :--- | :--- | :--- |
@@ -86,37 +84,42 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 <a id="usage-guide"></a>
 ## Quick Start
 
-**Android (ARM64):**
-1. **Install & grant permissions:** Install the APK and enable **All Files Access** for `/storage/emulated/0` projects *(Microphone/Camera optional for Voice/Remote QR)*.
-2. **Choose BYOK, Local AI, or Google login:** Tap **Without Account** to add a key in **Settings ➔ Models & Usage ➔ AI Models & API Keys** (or load an offline model in **Local**), or sign in with Google for Google/Hybrid models.
-3. **Bootstrap CLI tools:** Open the built-in terminal and install core packages:
-   ```bash
-   pkg update && pkg install git python nodejs bash
-   agy-fix-paths   # rewrite hardcoded shebangs after global pip/npm installs
-   ```
+**Android:**
+1. Install the APK and allow **All Files Access** so Paragrav can open your project folders *(Microphone/Camera are optional for Voice & QR pairing)*.
+2. Tap **Without Account** to add your own AI key or load an offline model — or sign in with Google anytime.
 
-**Windows 11 Desktop (x64):**
-1. Extract `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` and run `paragrav-desktop.exe` (opens immediately in **Standalone Mode** for BYOK & Local AI if no core binary is present).
-2. *(Optional)* Extract `language_server.exe` once from an official installer into `%LOCALAPPDATA%\Paragrav\core\`:
-   ```powershell
-   .\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe
-   ```
+**Windows 11:**
+1. Extract `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` and double-click `paragrav-desktop.exe`.
+2. Start right away with your own AI keys or offline models (you can also install the optional full desktop core later from the app).
+
+<details><summary>Full Usage Guide &amp; Advanced CLI Setup (Android terminal, <code>pkg</code>, Windows flags &amp; troubleshooting)</summary>
+
+**Android terminal bootstrap:**
+```bash
+pkg update && pkg install git python nodejs bash
+agy-fix-paths   # rewrite hardcoded shebangs after global pip/npm installs
+```
+
+**Windows 11 optional core extraction:**
+```powershell
+.\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe
+```
 
 > [!TIP]
 > **Android shared storage (`noexec`):** Run scripts in `/storage/emulated/0` via `bash script.sh` or `python script.py` (never `./script.sh`); see [`docs/usage.md`](docs/usage.md#package-management-pkg--agy-pkg--shared-storage-noexec) for `GIT_CONFIG_NOSYSTEM=1` git setup.
-
-<details><summary>Full Usage Guide — BYOK, Local AI, Themes, Multi-Account, Remote, Catalogue, CLI &amp; Troubleshooting</summary>
 
 See [**`docs/usage.md`**](docs/usage.md) for [Install & First Launch](docs/usage.md#1-install--first-launch), [BYOK, Local AI & Hybrid Orchestrator](docs/usage.md#2-byok-keys-local-ai--hybrid-orchestrator), [UI, Themes, Touch & Desktop Shortcuts](docs/usage.md#3-ui-custom-themes-touch--desktop-ergonomics), [Multi-Account OAuth](docs/usage.md#4-managing-multiple-google-accounts), [Remote Control & Pairing](docs/usage.md#5-remote-control--android--desktop-pairing), [Catalogue (Plugins, Skills & MCP)](docs/usage.md#6-catalogue-plugins-skills--mcp-servers), [Android CLI, `agy-daemon`, Voice & Shizuku](docs/usage.md#7-android-terminal-pkg-agy-daemon-voice--shizuku), and [Troubleshooting & Upgrades](docs/usage.md#8-troubleshooting--upgrades).
 
 </details>
 
 <a id="how-it-works"></a><a id="local-ports--security"></a>
-## Architecture
+## Privacy, Safety & Architecture
+
+Your chats, API keys, saved accounts, and offline AI models stay on your own device — nothing is sent anywhere unless you choose a cloud AI provider.
+
+<details><summary>Technical Architecture — System Diagram, Local Ports (<code>45257..45272</code>), Security &amp; Repository Map</summary>
 
 Paragrav pairs native **Android Kotlin/JNI** (`com.paragrav`) and **Windows 11 Go/Win32 WebView2** (`paragrav-desktop.exe`) hosts with loopback core (`127.0.0.1:45257`), System & AI Gateway (`45260`), Local AI (`45272`), and Remote Control (`45262`/`45263`), sharing a single `web/` workbench.
-
-<details><summary>System Diagram, Local Ports (<code>45257..45272</code>), Security &amp; Repository Map</summary>
 
 ```mermaid
 flowchart LR
@@ -156,6 +159,8 @@ All services bind strictly to `127.0.0.1` by default (except opt-in LAN endpoint
 <a id="build--test"></a>
 ## Build from Source
 
+<details><summary>Developer Build &amp; Test Commands (Windows 11 Desktop, Android, Rust &amp; Go)</summary>
+
 **Windows 11 Desktop** requires Go 1.26+ and Edge WebView2 Runtime; **Android** requires JDK 17, Gradle 8.14+, Rust (`aarch64-linux-android` + NDK `r26d`), Go 1.22+, and Node.js 18+ — see [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml) and [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md).
 
 ```bash
@@ -171,6 +176,8 @@ gradle :app:testStandardDebugUnitTest
 (cd go && go run ./cmd/agy-build apk --gradle)
 (cd go && go run ./cmd/agy-build apk --dev --gradle)
 ```
+
+</details>
 
 <a id="license-and-notices"></a><a id="support"></a>
 ## License, Notices & Support

@@ -1,0 +1,51 @@
+name: Auto-Sync Metadata
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'config/app.env'
+      - 'config/upstream.lock.json'
+      - 'RELEASE_NOTES.md'
+      - 'app/src/main/kotlin/com/paragrav/bridge/AndroidBridge.kt'
+      - 'app/src/main/kotlin/com/paragrav/remote/RemoteWorkspaceBridge.kt'
+      - 'app/src/main/kotlin/com/paragrav/ui/splash/SplashRetryBridge.kt'
+      - '.github/scripts/sync_meta.py'
+      - '.github/workflows/sync-meta.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-meta
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync site & docs metadata
+    if: github.event_name == 'workflow_dispatch' || (github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Run metadata sync
+        run: python3 .github/scripts/sync_meta.py
+
+      - name: Commit & push if changed
+        run: |
+          set -euo pipefail
+          git add site/index.html site/release-meta.json docs/ARCHITECTURE.md
+          if git diff --cached --quiet; then
+            echo "[OK] Metadata already in sync — nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(sync): auto-sync site & docs metadata [skip ci]"
+          git push origin HEAD:main

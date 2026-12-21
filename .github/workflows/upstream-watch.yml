@@ -363,6 +363,9 @@ jobs:
             desktop/internal/config/paths.go \
             desktop/assets/desktop-ergonomics.js \
             .github/workflows/build-and-release.yml \
+            .github/SECURITY.md \
+            README.md \
+            site/ \
             go/internal/builder/apk.go \
             go/internal/runner/prepare.go \
             web/

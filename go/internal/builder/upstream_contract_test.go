@@ -93,6 +93,10 @@ func TestUpstreamLockConsistencyAndSync(t *testing.T) {
 	mustWrite("desktop/assets/desktop-ergonomics.js", "verRow.textContent = 'Version 1.0.0 (Core 2.42.0)';\n")
 	mustWrite(".github/workflows/build-and-release.yml", "  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/old'\n")
 	mustWrite("go/internal/runner/prepare.go", "package runner\nconst (\n\tTargetSHAFull = \""+strings.Repeat("0", 64)+"\"\n\tTargetSHANoBypass = \""+strings.Repeat("1", 64)+"\"\n)\n")
+	mustWrite("README.md", "runs upstream Google Antigravity <code>language_server</code> (<code>v2.42.0</code>) natively\n")
+	mustWrite(".github/SECURITY.md", "bundled/targeted with upstream `language_server` `v2.42.0`):\n| `v1.0.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.42.0` | Yes |\nStarting in upstream `language_server` `v2.42.0`, Google replaced...\n")
+	mustWrite("site/index.html", "<span>Core v2.42.0</span>\n<code class=\"inline-code\">language_server v2.42.0</code>\n<span>Upstream Core v2.42.0</span>\n%LOCALAPPDATA%\\Paragrav\\core\\v2.42.0\n")
+	mustWrite("site/app.js", `statusText.textContent = "Latest · Upstream Core v2.42.0 · Android";`+"\n")
 
 	// Before sync, drifts must be detected across all stale files.
 	_, beforeDrifts, err := VerifyUpstreamConsistency(tmp)
@@ -108,8 +112,29 @@ func TestUpstreamLockConsistencyAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncUpstreamMetadata: %v", err)
 	}
-	if len(updated) != 7 {
-		t.Fatalf("expected 7 updated files, got %d: %v", len(updated), updated)
+	if len(updated) != 11 {
+		t.Fatalf("expected 11 updated files, got %d: %v", len(updated), updated)
+	}
+	if sec, rErr := os.ReadFile(filepath.Join(tmp, ".github/SECURITY.md")); rErr != nil {
+		t.Fatal(rErr)
+	} else {
+		s := string(sec)
+		if !strings.Contains(s, "| `v1.0.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.43.0` | Yes |") {
+			t.Fatalf("SECURITY.md table row was not updated: %s", s)
+		}
+		if !strings.Contains(s, "Starting in upstream `language_server` `v2.42.0`") {
+			t.Fatalf("SECURITY.md historical note must stay untouched: %s", s)
+		}
+	}
+	if html, rErr := os.ReadFile(filepath.Join(tmp, "site/index.html")); rErr != nil {
+		t.Fatal(rErr)
+	} else if strings.Contains(string(html), "2.42.0") {
+		t.Fatalf("site/index.html still contains stale 2.42.0: %s", string(html))
+	}
+	if appJS, rErr := os.ReadFile(filepath.Join(tmp, "site/app.js")); rErr != nil {
+		t.Fatal(rErr)
+	} else if !strings.Contains(string(appJS), "Upstream Core v2.43.0") {
+		t.Fatalf("site/app.js was not updated: %s", string(appJS))
 	}
 	_, afterDrifts, err := VerifyUpstreamConsistency(tmp)
 	if err != nil {

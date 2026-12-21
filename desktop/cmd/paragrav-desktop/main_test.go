@@ -15,14 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
 	"paragrav-desktop/internal/win32"
 	"paragrav-desktop/internal/workbench"
 )
 
 func TestParseFlagsAndVersionString(t *testing.T) {
-	if got := VersionString(); got != "Paragrav Desktop 1.0.0 (Core target 2.42.0)" {
-		t.Fatalf("VersionString() = %q", got)
+	want := fmt.Sprintf("Paragrav Desktop %s (Core target %s)", config.AppVersionName, config.CoreVersion)
+	if got := VersionString(); got != want {
+		t.Fatalf("VersionString() = %q, want %q", got, want)
 	}
 
 	cfg, err := ParseFlags([]string{

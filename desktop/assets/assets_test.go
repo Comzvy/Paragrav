@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image/png"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -301,7 +302,6 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		"agy-desktop-cuda-panel",
 		"Install llama.cpp (CUDA)",
 		"agy-app-menu",
-		"Version 1.0.0 (Core 2.42.0)",
 		"Restart Core Engine",
 		"adjustDesktopZoom",
 		"normalizeSettingsSidebar",
@@ -311,6 +311,10 @@ func TestDesktopErgonomicsAndSplashContracts(t *testing.T) {
 		if !strings.Contains(js, needle) {
 			t.Errorf("desktop-ergonomics.js missing %q", needle)
 		}
+	}
+
+	if !regexp.MustCompile(`Version \d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)? \(Core \d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)?\)`).MatchString(js) {
+		t.Errorf("desktop-ergonomics.js missing Version ... (Core ...) string")
 	}
 
 	splash := string(SplashHTML)

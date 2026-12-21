@@ -54,6 +54,13 @@ var (
 	reDesktopErgAppVer  = regexp.MustCompile(`(Version\s+)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(\s+\(Core\s+)`)
 	reApkTargetFull     = regexp.MustCompile(`(TargetSHAFull\s*=\s*")([0-9a-f]{64})(")`)
 	reApkTargetNoBypass = regexp.MustCompile(`(TargetSHANoBypass\s*=\s*")([0-9a-f]{64})(")`)
+	reReadmeCoreVer     = regexp.MustCompile(`(<code>language_server</code> \(<code>v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</code>\))`)
+	reSecurityIntroVer  = regexp.MustCompile(`(bundled/targeted with upstream ` + "`language_server`" + ` ` + "`v)([0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(`" + `\):)`)
+	reSecurityTableVer  = regexp.MustCompile(`(\|\s*` + "`v[0-9]+\\.[0-9]+\\.x`" + `\s*\(Paragrav\)\s*\|\s*[^|]+\|\s*` + "`v)([0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(`" + `\s*\|\s*Yes\s*\|)`)
+	reSiteBadgeCoreVer  = regexp.MustCompile(`(<span>Core v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</span>)`)
+	reSiteTopoCoreVer   = regexp.MustCompile(`(<code class="inline-code">language_server v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</code>)`)
+	reSiteStatusCoreVer = regexp.MustCompile(`(Upstream Core v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
+	reSiteWinCliCoreVer = regexp.MustCompile(`(%LOCALAPPDATA%\\Paragrav\\core\\v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
 )
 
 // Validate enforces fail-closed invariants on an UpstreamLock payload.
@@ -424,6 +431,53 @@ func SyncUpstreamMetadata(projectRoot string, lock *UpstreamLock) ([]string, err
 		s = reApkTargetFull.ReplaceAllString(s, "${1}"+lock.LinuxArm64.PatchedFullSHA256+"${3}")
 		s = reApkTargetNoBypass.ReplaceAllString(s, "${1}"+lock.LinuxArm64.PatchedNoBypassSHA256+"${3}")
 		return s, nil
+	}); err != nil {
+		return updated, err
+	}
+
+	// 9. README.md headline core version
+	if err := updateRegexFile("README.md", func(s string) (string, error) {
+		if !reReadmeCoreVer.MatchString(s) {
+			return "", errors.New("language_server version snippet not found")
+		}
+		return reReadmeCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}"), nil
+	}); err != nil {
+		return updated, err
+	}
+
+	// 10. .github/SECURITY.md supported versions header & table row (leaves historical notes untouched)
+	if err := updateRegexFile(".github/SECURITY.md", func(s string) (string, error) {
+		if !reSecurityIntroVer.MatchString(s) || !reSecurityTableVer.MatchString(s) {
+			return "", errors.New("SECURITY.md supported core version entries not found")
+		}
+		s = reSecurityIntroVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+		s = reSecurityTableVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+		return s, nil
+	}); err != nil {
+		return updated, err
+	}
+
+	// 11. site/index.html live core version labels (leaves historical release notes summary untouched)
+	if err := updateRegexFile("site/index.html", func(s string) (string, error) {
+		if !reSiteBadgeCoreVer.MatchString(s) || !reSiteTopoCoreVer.MatchString(s) ||
+			!reSiteStatusCoreVer.MatchString(s) || !reSiteWinCliCoreVer.MatchString(s) {
+			return "", errors.New("site/index.html core version placeholders not found")
+		}
+		s = reSiteBadgeCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+		s = reSiteTopoCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+		s = reSiteStatusCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion)
+		s = reSiteWinCliCoreVer.ReplaceAllString(s, "${1}"+lock.WindowsX64.CoreVersion)
+		return s, nil
+	}); err != nil {
+		return updated, err
+	}
+
+	// 12. site/app.js live release status banner core version
+	if err := updateRegexFile("site/app.js", func(s string) (string, error) {
+		if !reSiteStatusCoreVer.MatchString(s) {
+			return "", errors.New("site/app.js Upstream Core version not found")
+		}
+		return reSiteStatusCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion), nil
 	}); err != nil {
 		return updated, err
 	}

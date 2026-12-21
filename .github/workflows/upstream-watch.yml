@@ -17,7 +17,11 @@ on:
       auto_bump_patch:
         description: 'When opening an upstream sync PR, also bump APP_VERSION_NAME patch & APP_VERSION_CODE'
         type: boolean
-        default: false
+        default: true
+      auto_prerelease:
+        description: 'Auto-merge PR and publish a GitHub Pre-release (keeps latest untouched) when all tests & UI smoke checks pass'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -152,6 +156,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      actions: write
 
     steps:
       - name: Checkout Source Code
@@ -194,6 +199,8 @@ jobs:
           CAND_URL: ${{ needs.watch.outputs.candidate_url }}
           SHOULD_APPLY: ${{ needs.watch.outputs.should_apply }}
           AUTO_BUMP_PATCH: ${{ github.event.inputs.auto_bump_patch }}
+          AUTO_PRERELEASE: ${{ github.event.inputs.auto_prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/upstream-eval-report"
@@ -210,7 +217,7 @@ jobs:
           )
           if [ "$SHOULD_APPLY" = "true" ]; then
             EVAL_ARGS+=(--apply)
-            if [ "$AUTO_BUMP_PATCH" = "true" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] || [ "$AUTO_BUMP_PATCH" = "true" ] || [ "$AUTO_PRERELEASE" = "true" ]; then
               EVAL_ARGS+=(--bump-patch)
             fi
           fi
@@ -240,15 +247,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           echo "[CI] Upstream evaluation completed: ok=$EVAL_OK applied=$APPLIED exit=$RC"
-
-      - name: Upload Upstream Evaluation Diagnostic Artifact
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: upstream-eval-${{ needs.watch.outputs.candidate_build_id }}
-          path: ${{ runner.temp }}/upstream-eval-report/
-          retention-days: 30
-          if-no-files-found: warn
 
       - name: Hydrate Pinned Tooling & Run Full Verification Gate
         id: verify
@@ -314,6 +312,7 @@ jobs:
           run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
           run_gate "android-kotlin-tests" gradle :app:testStandardDebugUnitTest --stacktrace
           run_gate "agy-test-unified" bash -c 'cd go && go run ./cmd/agy-test'
+          run_gate "ui-smoke-headless-chromium" bash -c 'node .github/scripts/ui_smoke_check.mjs web "$RUNNER_TEMP/upstream-eval-report"'
 
           if [ ${#FAILED_GATES[@]} -eq 0 ]; then
             echo "tests_passed=true" >> "$GITHUB_OUTPUT"
@@ -324,7 +323,17 @@ jobs:
             echo "failed_gates=$JOINED" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Upload Upstream Evaluation Diagnostic Artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-eval-${{ needs.watch.outputs.candidate_build_id }}
+          path: ${{ runner.temp }}/upstream-eval-report/
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Open or Update Upstream Sync Pull Request
+        id: pr
         if: steps.eval.outputs.eval_ok == 'true' && steps.eval.outputs.applied == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -375,12 +384,10 @@ jobs:
             echo "### Verification Gate"
             echo ""
             if [ "$TESTS_PASSED" = "true" ]; then
-              echo "- **Full CI Verification Gate:** PASS (upstream check, Rust 9 crates, Go platform, Desktop vet/updater, Web build/syntax/zero-\`:has()\`, Android Kotlin unit tests, and \`agy-test\`)"
+              echo "- **Full CI Verification Gate:** PASS (upstream check, Rust 9 crates, Go platform, Desktop vet/updater, Web build/syntax/zero-\`:has()\`, Android Kotlin unit tests, \`agy-test\`, and **Headless Chromium UI smoke check** with Desktop/Mobile screenshots)"
               echo ""
-              echo "### How to Ship This Update to Users"
-              echo "1. Review and merge this PR into \`main\`."
-              echo "2. Bump \`APP_VERSION_NAME\` / \`APP_VERSION_CODE\` in \`config/app.env\` (if not already bumped) and push tag \`v<APP_VERSION_NAME>\` or dispatch **Build and Release Paragrav**."
-              echo "3. Once published to GitHub Releases, all Paragrav Android & Windows Desktop users automatically receive the in-app **Software Update** prompt."
+              echo "### Pre-release & Promotion"
+              echo "When Auto Pre-release is enabled, this PR is merged automatically and published as a **GitHub Pre-release** (\`prerelease: true\`, \`make_latest: false\`) so normal users on \`releases/latest\` remain unaffected until you inspect the screenshots/APK and click **Set as latest release**."
             else
               echo "- **Full CI Verification Gate:** FAILED (\`${FAILED_GATES}\`) — opened as **Draft PR** for maintainer inspection."
             fi
@@ -401,12 +408,49 @@ jobs:
             PR_URL="$(gh "${CREATE_ARGS[@]}")"
           fi
           echo "[OK] Upstream sync PR ready: $PR_URL"
+          PR_NUMBER="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          {
+            echo "pr_number=$PR_NUMBER"
+            echo "pr_url=$PR_URL"
+            echo "branch=$BRANCH"
+          } >> "$GITHUB_OUTPUT"
 
           # Close any open incompatibility tracking issue for this version now that a sync PR exists.
           OPEN_ISSUE="$(gh issue list --label "upstream-update" --state open --search "Upstream Antigravity v${CAND_VER}" --json number --jq '.[0].number // empty' || true)"
           if [ -n "$OPEN_ISSUE" ]; then
             gh issue close "$OPEN_ISSUE" --comment "Superseded by automated upstream sync PR: ${PR_URL}" || true
           fi
+
+      - name: Auto-Merge & Dispatch Pre-release Build
+        if: >-
+          steps.eval.outputs.eval_ok == 'true' &&
+          steps.eval.outputs.applied == 'true' &&
+          steps.verify.outputs.tests_passed == 'true' &&
+          (github.event_name == 'schedule' || github.event.inputs.auto_prerelease == 'true') &&
+          steps.pr.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          APP_VER="$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
+          TAG="v${APP_VER}"
+
+          echo "[CI] All verification gates & headless UI smoke check passed — auto-merging PR #${PR_NUMBER}..."
+          if gh pr merge "$PR_NUMBER" --merge --delete-branch; then
+            echo "[OK] Merged PR #${PR_NUMBER} into main."
+          else
+            echo "::warning::Could not auto-merge PR #${PR_NUMBER} (check branch protection rules); skipping pre-release dispatch."
+            exit 0
+          fi
+
+          echo "[CI] Dispatching Build and Release Paragrav as Pre-release for ${TAG}..."
+          gh workflow run build-and-release.yml \
+            --ref main \
+            -f tag_name="$TAG" \
+            -f draft=false \
+            -f prerelease=true
+          echo "[OK] Auto Pre-release workflow dispatched for ${TAG} (prerelease=true, make_latest=false)."
 
       - name: Open or Update Diagnostic Issue on Incompatible Upstream Release
         if: steps.eval.outputs.eval_ok == 'false'

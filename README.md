@@ -34,12 +34,12 @@
 ## Download & Install
 
 **[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)**:
-- **Android:** `Paragrav-vX.Y.Z-arm64.apk` — Android 7.0 or newer (64-bit). Installs like a normal app, no root needed.
+- **Android:** `Paragrav-vX.Y.Z-arm64.apk` — Android 7.0 or newer (64-bit). Installs like a normal app, no root needed. *(Also available: `Paragrav-slim-vX.Y.Z-arm64.apk` with 1-click **Core & Web Bundle** download on first launch.)*
 - **Windows 11:** `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` — 64-bit PC. Just extract the ZIP and open `paragrav-desktop.exe`.
 
 <details><summary>Auto-Updates — Android &amp; Windows 11 Desktop</summary>
 
-- **Android — Built-in Updater:** Checks `Comzvy/Paragrav` GitHub Releases on launch with release notes, resumable download, SHA-256 verification, and 1-tap **Install Now** (**Settings ➔ General ➔ Updates**).
+- **Android — Built-in Updater:** Checks `Comzvy/Paragrav` GitHub Releases on launch with release notes, resumable download, SHA-256 verification, and 1-tap **Install Now**, plus a dedicated **Core & Web Bundle** updater with optional **Include pre-releases** support (**Settings ➔ General ➔ Updates**).
 - **Windows 11 Desktop — Built-in GitHub Releases Updater:** Automatically polls `Comzvy/Paragrav` GitHub Releases, verifies `SHA256SUMS.txt` fail-closed, and installs atomically with rollback (**Settings ➔ General ➔ Updates**, **App Menu ➔ Check for Updates**, or `.\paragrav-desktop.exe --check-update`).
 
 </details>

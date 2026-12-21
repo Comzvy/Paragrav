@@ -10,6 +10,10 @@ on:
       - 'config/upstream.lock.json'
       - 'RELEASE_NOTES.md'
       - 'README.md'
+      - 'docs/ARCHITECTURE.md'
+      - 'app/src/main/kotlin/com/paragrav/bridge/AndroidBridge.kt'
+      - 'app/src/main/kotlin/com/paragrav/remote/RemoteWorkspaceBridge.kt'
+      - '.github/scripts/sync_meta.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -42,78 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Sync site metadata from repo
-        run: |
-          python3 - <<'EOF'
-          import json
-          import pathlib
-          import re
-
-          env = {}
-          for raw in pathlib.Path("config/app.env").read_text(encoding="utf-8").splitlines():
-              line = raw.strip()
-              if not line or line.startswith("#") or "=" not in line:
-                  continue
-              k, v = line.split("=", 1)
-              env[k.strip()] = v.strip()
-
-          app_ver = env.get("APP_VERSION_NAME", "").lstrip("v")
-          core_ver = env.get("CORE_VERSION", "").lstrip("v")
-          if not app_ver or not core_ver:
-              raise SystemExit("Missing APP_VERSION_NAME or CORE_VERSION in config/app.env")
-
-          app_tag = f"v{app_ver}"
-          core_tag = f"v{core_ver}"
-
-          html_path = pathlib.Path("site/index.html")
-          html = html_path.read_text(encoding="utf-8")
-          html = re.sub(r'(<[^>]*\bdata-release-version\b[^>]*>)[^<]*(</[^>]+>)', rf'\g<1>{app_tag}\g<2>', html)
-          html = re.sub(r'(<[^>]*\bdata-core-version\b[^>]*>)[^<]*(</[^>]+>)', rf'\g<1>{core_tag}\g<2>', html)
-          html = re.sub(r'(<[^>]*\bdata-release-apk\b[^>]*>)[^<]*(</[^>]+>)', rf'\g<1>Paragrav-{app_tag}-arm64.apk\g<2>', html)
-          html_path.write_text(html, encoding="utf-8")
-
-          # Extract top bullet highlights from the latest RELEASE_NOTES.md section
-          def clean_md(s):
-              s = re.sub(r"`([^`]+)`", r"\1", s.strip())
-              s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-              s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
-              s = re.sub(r"\*([^*]+)\*", r"\1", s)
-              return re.sub(r"\s+", " ", s).strip()
-
-          highlights = []
-          rn_path = pathlib.Path("RELEASE_NOTES.md")
-          if rn_path.exists():
-              in_latest = False
-              lines = rn_path.read_text(encoding="utf-8").splitlines()
-              i = 0
-              while i < len(lines) and len(highlights) < 6:
-                  raw = lines[i]
-                  s = raw.strip()
-                  if s.startswith("## "):
-                      if in_latest:
-                          break
-                      in_latest = True
-                      i += 1
-                      continue
-                  if in_latest and raw.startswith("- "):
-                      head = clean_md(raw[2:])
-                      if head.endswith(":") and i + 1 < len(lines) and re.match(r"^\s+[-*]\s+", lines[i + 1]):
-                          detail = clean_md(re.sub(r"^\s+[-*]\s+", "", lines[i + 1]))
-                          if detail:
-                              head = f"{head} {detail}"
-                      if head:
-                          highlights.append(head)
-                  i += 1
-
-          meta = {
-              "version": app_tag,
-              "core_version": core_tag,
-              "highlights": highlights,
-          }
-          pathlib.Path("site/release-meta.json").write_text(
-              json.dumps(meta, indent=2) + "\n", encoding="utf-8"
-          )
-          print(f"[OK] Synced site metadata: {app_tag} (core {core_tag}), {len(highlights)} highlights")
-          EOF
+        run: python3 .github/scripts/sync_meta.py
 
       - name: Validate static site
         run: |

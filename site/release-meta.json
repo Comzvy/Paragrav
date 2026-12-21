@@ -1,0 +1,13 @@
+{
+  "version": "v1.1.3",
+  "version_code": 5,
+  "core_version": "v2.42.0",
+  "build_id": "2.42.0-6194469217894400",
+  "android_bridge_methods": 95,
+  "remote_bridge_methods": 19,
+  "splash_bridge_methods": 3,
+  "highlights": [
+    "Core & Web Bundle Button in Settings \u2192 General \u2192 Updates (web/src/patches/app_updates/inject.js): Added a direct Core & Web Bundle button inside the Android inline In-App Updates card so the native NativeUpdatesSheet (containing the Core & Web Bundle updater card) can always be opened even when the APK is already on the latest version.",
+    "Pre-release Support for Core Bundle Updates (CoreUpdateManager.kt): Connected CoreUpdateManager to the shared Include pre-releases preference (paragrav_app_updater / include_prereleases) so automatic upstream-watch pre-releases are surfaced for standalone Core + Web bundle updates when enabled."
+  ]
+}

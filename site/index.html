@@ -466,34 +466,34 @@
               </thead>
               <tbody>
                 <tr>
-                  <td>Target OS</td>
-                  <td>Android 7.0+ (API 24–34, <code class="inline-code">targetSdk 28</code>, ARM64 v8.0-A+)</td>
-                  <td>Windows 11 x64 (native Win32 + Microsoft Edge WebView2)</td>
+                  <td data-label="Capability">Target OS</td>
+                  <td data-label="Paragrav for Android">Android 7.0+ (API 24–34, <code class="inline-code">targetSdk 28</code>, ARM64 v8.0-A+)</td>
+                  <td data-label="Paragrav for Desktop (Windows 11)">Windows 11 x64 (native Win32 + Microsoft Edge WebView2)</td>
                 </tr>
                 <tr>
-                  <td>Core Runtime</td>
-                  <td>Linux ARM64 <code class="inline-code">language_server</code> directly on Bionic + <code class="inline-code">liblse_compat.so</code></td>
-                  <td>Supervised <code class="inline-code">language_server.exe</code> (<code class="inline-code">--install-core</code>, Job Objects) + Standalone fallback</td>
+                  <td data-label="Capability">Core Runtime</td>
+                  <td data-label="Paragrav for Android">Linux ARM64 <code class="inline-code">language_server</code> directly on Bionic + <code class="inline-code">liblse_compat.so</code></td>
+                  <td data-label="Paragrav for Desktop (Windows 11)">Supervised <code class="inline-code">language_server.exe</code> (<code class="inline-code">--install-core</code>, Job Objects) + Standalone fallback</td>
                 </tr>
                 <tr>
-                  <td>Local AI</td>
-                  <td>LiteRT-LM (NPU → GPU → CPU) + <code class="inline-code">llama-server</code> + zero-copy <code class="inline-code">/storage/emulated/0/</code></td>
-                  <td>CUDA / Vulkan / CPU <code class="inline-code">llama-server.exe</code> + Ollama auto-discovery + GPU/VRAM telemetry</td>
+                  <td data-label="Capability">Local AI</td>
+                  <td data-label="Paragrav for Android">LiteRT-LM (NPU → GPU → CPU) + <code class="inline-code">llama-server</code> + zero-copy <code class="inline-code">/storage/emulated/0/</code></td>
+                  <td data-label="Paragrav for Desktop (Windows 11)">CUDA / Vulkan / CPU <code class="inline-code">llama-server.exe</code> + Ollama auto-discovery + GPU/VRAM telemetry</td>
                 </tr>
                 <tr>
-                  <td>Remote Control</td>
-                  <td>Dual-WebView <strong>Android ⇄ Desktop</strong> switcher, QR pairing, Mode A/B Android BYOK bridge</td>
-                  <td>Opt-in LAN Remote Host (<code class="inline-code">0.0.0.0:45263</code>) with 64-hex token, QR/link, &amp; <code class="inline-code">SameSite=Strict</code> cookies</td>
+                  <td data-label="Capability">Remote Control</td>
+                  <td data-label="Paragrav for Android">Dual-WebView <strong>Android ⇄ Desktop</strong> switcher, QR pairing, Mode A/B Android BYOK bridge</td>
+                  <td data-label="Paragrav for Desktop (Windows 11)">Opt-in LAN Remote Host (<code class="inline-code">0.0.0.0:45263</code>) with 64-hex token, QR/link, &amp; <code class="inline-code">SameSite=Strict</code> cookies</td>
                 </tr>
                 <tr>
-                  <td>Data Isolation</td>
-                  <td>App-private sandbox (<code class="inline-code">/data/user/0/com.paragrav/files</code>)</td>
-                  <td><code class="inline-code">%LOCALAPPDATA%\Paragrav</code> (or <code class="inline-code">--data-dir</code>) with owner-only Windows ACLs</td>
+                  <td data-label="Capability">Data Isolation</td>
+                  <td data-label="Paragrav for Android">App-private sandbox (<code class="inline-code">/data/user/0/com.paragrav/files</code>)</td>
+                  <td data-label="Paragrav for Desktop (Windows 11)"><code class="inline-code">%LOCALAPPDATA%\Paragrav</code> (or <code class="inline-code">--data-dir</code>) with owner-only Windows ACLs</td>
                 </tr>
                 <tr>
-                  <td>Auto-Updates</td>
-                  <td>In-app GitHub Releases SHA-256 updater (<code class="inline-code">paragrav-v*-arm64.apk</code>)</td>
-                  <td>Built-in GitHub Releases updater (<code class="inline-code">SHA256SUMS.txt</code> fail-closed verification + <code class="inline-code">--check-update</code>)</td>
+                  <td data-label="Capability">Auto-Updates</td>
+                  <td data-label="Paragrav for Android">In-app GitHub Releases SHA-256 updater (<code class="inline-code">paragrav-v*-arm64.apk</code>)</td>
+                  <td data-label="Paragrav for Desktop (Windows 11)">Built-in GitHub Releases updater (<code class="inline-code">SHA256SUMS.txt</code> fail-closed verification + <code class="inline-code">--check-update</code>)</td>
                 </tr>
               </tbody>
             </table>
@@ -738,46 +738,46 @@
               </thead>
               <tbody>
                 <tr data-platforms="android windows">
-                  <td>Core (<code class="inline-code">language_server</code>)</td>
-                  <td><code class="inline-code">127.0.0.1:45257</code> / <code class="inline-code">45258</code></td>
-                  <td>Android &amp; Windows</td>
-                  <td>Dynamic free-port fallback; env-only per-boot CSRF token; loopback ConnectRPC &amp; <code class="inline-code">/connect-websocket</code></td>
+                  <td data-label="Service">Core (<code class="inline-code">language_server</code>)</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45257</code> / <code class="inline-code">45258</code></td>
+                  <td data-label="Platform">Android &amp; Windows</td>
+                  <td data-label="Security &amp; Transport Notes">Dynamic free-port fallback; env-only per-boot CSRF token; loopback ConnectRPC &amp; <code class="inline-code">/connect-websocket</code></td>
                 </tr>
                 <tr data-platforms="windows">
-                  <td>Desktop Workbench</td>
-                  <td><code class="inline-code">127.0.0.1:45259</code></td>
-                  <td>Windows 11</td>
-                  <td>Front-door serving <code class="inline-code">web/</code>, <code class="inline-code">/__paragrav_bridge/*</code>, SSE <code class="inline-code">/__paragrav_events</code> (fallbacks <code class="inline-code">45263</code>/<code class="inline-code">45265</code>)</td>
+                  <td data-label="Service">Desktop Workbench</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45259</code></td>
+                  <td data-label="Platform">Windows 11</td>
+                  <td data-label="Security &amp; Transport Notes">Front-door serving <code class="inline-code">web/</code>, <code class="inline-code">/__paragrav_bridge/*</code>, SSE <code class="inline-code">/__paragrav_events</code> (fallbacks <code class="inline-code">45263</code>/<code class="inline-code">45265</code>)</td>
                 </tr>
                 <tr data-platforms="android windows">
-                  <td>System &amp; AI Gateway</td>
-                  <td><code class="inline-code">127.0.0.1:45260</code> / <code class="inline-code">45261</code></td>
-                  <td>Android &amp; Windows</td>
-                  <td>Per-boot <code class="inline-code">0600</code> / owner-ACL token, <code class="inline-code">403</code> browser <code class="inline-code">Origin</code>, 64 MiB cap, SSRF-guarded proxy</td>
+                  <td data-label="Service">System &amp; AI Gateway</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45260</code> / <code class="inline-code">45261</code></td>
+                  <td data-label="Platform">Android &amp; Windows</td>
+                  <td data-label="Security &amp; Transport Notes">Per-boot <code class="inline-code">0600</code> / owner-ACL token, <code class="inline-code">403</code> browser <code class="inline-code">Origin</code>, 64 MiB cap, SSRF-guarded proxy</td>
                 </tr>
                 <tr data-platforms="android windows">
-                  <td>Remote Relay / Host</td>
-                  <td><code class="inline-code">127.0.0.1:45262</code> · <code class="inline-code">0.0.0.0:45263</code></td>
-                  <td>Android · Windows (opt-in)</td>
-                  <td>64-hex constant-time pairing token → <code class="inline-code">HttpOnly; SameSite=Strict</code> session cookie + WebSocket proxy</td>
+                  <td data-label="Service">Remote Relay / Host</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45262</code> · <code class="inline-code">0.0.0.0:45263</code></td>
+                  <td data-label="Platform">Android · Windows (opt-in)</td>
+                  <td data-label="Security &amp; Transport Notes">64-hex constant-time pairing token → <code class="inline-code">HttpOnly; SameSite=Strict</code> session cookie + WebSocket proxy</td>
                 </tr>
                 <tr data-platforms="android windows">
-                  <td>Desktop BYOK Proxy</td>
-                  <td><code class="inline-code">127.0.0.1:45269</code></td>
-                  <td>Cross-platform CLI</td>
-                  <td>Companion loopback proxy (<code class="inline-code">agy-byok-proxy</code> / Mode A Remote Desktop BYOK)</td>
+                  <td data-label="Service">Desktop BYOK Proxy</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45269</code></td>
+                  <td data-label="Platform">Cross-platform CLI</td>
+                  <td data-label="Security &amp; Transport Notes">Companion loopback proxy (<code class="inline-code">agy-byok-proxy</code> / Mode A Remote Desktop BYOK)</td>
                 </tr>
                 <tr data-platforms="android">
-                  <td>Agent Browser CDP</td>
-                  <td><code class="inline-code">127.0.0.1:45270</code> / <code class="inline-code">45271</code></td>
-                  <td>Android</td>
-                  <td>Isolated <code class="inline-code">:browser</code> process; blocks 16 password-manager vault domains, paste shortcuts, and sensitive file inputs</td>
+                  <td data-label="Service">Agent Browser CDP</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45270</code> / <code class="inline-code">45271</code></td>
+                  <td data-label="Platform">Android</td>
+                  <td data-label="Security &amp; Transport Notes">Isolated <code class="inline-code">:browser</code> process; blocks 16 password-manager vault domains, paste shortcuts, and sensitive file inputs</td>
                 </tr>
                 <tr data-platforms="android windows">
-                  <td>Local AI Server</td>
-                  <td><code class="inline-code">127.0.0.1:45272</code></td>
-                  <td>Android &amp; Windows</td>
-                  <td>OpenAI-compatible loopback server for LiteRT-LM / <code class="inline-code">llama-server</code> with idle auto-unload</td>
+                  <td data-label="Service">Local AI Server</td>
+                  <td data-label="Address (Standard / Dev)"><code class="inline-code">127.0.0.1:45272</code></td>
+                  <td data-label="Platform">Android &amp; Windows</td>
+                  <td data-label="Security &amp; Transport Notes">OpenAI-compatible loopback server for LiteRT-LM / <code class="inline-code">llama-server</code> with idle auto-unload</td>
                 </tr>
               </tbody>
             </table>

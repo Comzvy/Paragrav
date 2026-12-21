@@ -1244,6 +1244,64 @@ html.dark .brand-logo-dark {
   display: none;
 }
 
+@media (max-width: 768px) {
+  .table-scroll {
+    overflow-x: visible;
+  }
+
+  .data-table,
+  .data-table tbody,
+  .data-table tr,
+  .data-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .data-table thead {
+    display: none;
+  }
+
+  .data-table tbody tr {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .data-table tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .data-table td {
+    padding: 6px 0;
+    border-bottom: none;
+    overflow-wrap: anywhere;
+  }
+
+  .data-table td:first-child {
+    white-space: normal;
+    font-size: 14.5px;
+    padding-top: 0;
+    padding-bottom: 8px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .data-table td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+
+  .data-table td:first-child::before {
+    display: none;
+  }
+}
+
 /* ---------- Features Bento Grid ---------- */
 
 .bento-grid {
@@ -2083,7 +2141,7 @@ html.js-ready .reveal.is-visible {
   padding: 18px 22px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, 14px);
-  background: var(--surface);
+  background: var(--bg-card);
 }
 
 .release-highlights[hidden] {
@@ -2102,7 +2160,7 @@ html.js-ready .reveal.is-visible {
 .release-highlights-title {
   font-weight: 600;
   font-size: 0.95rem;
-  color: var(--text);
+  color: var(--text-primary);
 }
 
 .release-highlights-meta {
@@ -2117,11 +2175,11 @@ html.js-ready .reveal.is-visible {
   gap: 6px;
   font-size: 0.88rem;
   line-height: 1.5;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .release-highlights-list li strong {
-  color: var(--text);
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

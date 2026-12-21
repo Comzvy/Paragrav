@@ -58,8 +58,59 @@ function mountRemoteEmbedded(container, opts) {
   return mountRemoteUi(Boolean(merged.autoStartScanner), merged);
 }
 
+function isNativeRemoteSheetSupported() {
+  try {
+    if (typeof window === 'undefined') return false;
+    if (window.__AG_DESKTOP_PLATFORM__ === 'windows') return false;
+    if (typeof document !== 'undefined' && document.documentElement &&
+        document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows') {
+      return false;
+    }
+    if (isRemoteWorkspace()) return false;
+    var a = window.Android;
+    if (!a || typeof a.openNativeSheet !== 'function') return false;
+    if (typeof a.isNativeSheetsSupported === 'function' && !a.isNativeSheetsSupported()) {
+      return false;
+    }
+    return Boolean(window.__AG_NATIVE_BRIDGE_TOKEN__);
+  } catch (_) {
+    return false;
+  }
+}
+
+function tryOpenNativeRemoteSheet() {
+  if (!isNativeRemoteSheetSupported()) return false;
+  try {
+    var a = window.Android;
+    var tok = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+    return Boolean(a && tok && a.openNativeSheet(tok, 'remote_desktop'));
+  } catch (_) {
+    return false;
+  }
+}
+
 function openRemoteModal(autoStartScanner, opts) {
+  if (!autoStartScanner && !(opts && opts.embedded) && !(opts && opts.forceJs)) {
+    if (tryOpenNativeRemoteSheet()) {
+      return true;
+    }
+  }
   return mountRemoteUi(Boolean(autoStartScanner), opts);
+}
+
+// Direct JS-sheet entry point used by NativeRemoteSheet for WebView BarcodeDetector
+// QR image picking without auto-starting the live camera.
+if (typeof window !== 'undefined') {
+  window.__agOpenRemoteJsModal = function (autoStartScanner, opts) {
+    var nextOpts = {};
+    if (opts && typeof opts === 'object') {
+      for (var k in opts) {
+        if (Object.prototype.hasOwnProperty.call(opts, k)) nextOpts[k] = opts[k];
+      }
+    }
+    nextOpts.forceJs = true;
+    return mountRemoteUi(Boolean(autoStartScanner), nextOpts);
+  };
 }
 
 function sortInstancesByStatus(list) {
@@ -111,6 +162,8 @@ function mountRemoteUi(autoStartScanner, opts) {
     error: '',
     instances: []
   };
+
+  var pendingScrollToPair = Boolean(opts && opts.scrollToPair);
 
   var backdrop = null;
   var modal = null;
@@ -802,7 +855,14 @@ function mountRemoteUi(autoStartScanner, opts) {
       });
     }
 
-    if (prevScrollTop > 0 && scrollHost) {
+    if (pendingScrollToPair) {
+      pendingScrollToPair = false;
+      try {
+        if (typeof pairHdr.scrollIntoView === 'function') {
+          pairHdr.scrollIntoView({ block: 'start' });
+        }
+      } catch (_) {}
+    } else if (prevScrollTop > 0 && scrollHost) {
       scrollHost.scrollTop = prevScrollTop;
     }
   }

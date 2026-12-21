@@ -20,6 +20,37 @@ function initAmbientTheme() {
     ambientSyncLocalStorage(_ambientState);
   }
 
+  // Hydrate persisted Lite Motion / Performance Mode when ambient_theme.js runs
+  // standalone (e.g. Windows Desktop or tests where gemini_ui.js is not mounted).
+  if (typeof global.__agLiteMotionEnabled !== 'function' ||
+      typeof global.__agSetLiteMotionEnabled !== 'function') {
+    var initialLite = ambientReadLiteMotion(doc);
+    global.__AG_LITE_MOTION__ = initialLite;
+    if (doc && doc.documentElement) {
+      try {
+        if (initialLite) {
+          doc.documentElement.setAttribute(AMBIENT_LITE_PERF_ATTR, AMBIENT_LITE_PERF_VALUE);
+        } else if (doc.documentElement.getAttribute(AMBIENT_LITE_PERF_ATTR) !== null) {
+          doc.documentElement.removeAttribute(AMBIENT_LITE_PERF_ATTR);
+        }
+      } catch (_) {}
+    }
+    if (typeof global.__agLiteMotionEnabled !== 'function') {
+      var fallbackGetter = function () {
+        return ambientReadLiteMotion(doc);
+      };
+      fallbackGetter.__ambientFallback = true;
+      global.__agLiteMotionEnabled = fallbackGetter;
+    }
+    if (typeof global.__agSetLiteMotionEnabled !== 'function') {
+      var fallbackSetter = function (enabled, opts) {
+        return ambientWriteLiteMotion(enabled, doc, opts);
+      };
+      fallbackSetter.__ambientFallback = true;
+      global.__agSetLiteMotionEnabled = fallbackSetter;
+    }
+  }
+
   if (doc && (doc.head || doc.documentElement)) {
     installAmbientThemeStyles(doc);
     installAmbientScrollTracker(doc);
@@ -50,11 +81,23 @@ function initAmbientTheme() {
   // Sync changes across same-origin tabs / frames (e.g. sidecar windows).
   if (typeof global.addEventListener === 'function') {
     global.addEventListener('storage', function (ev) {
-      if (!ev || ev.key !== AMBIENT_STORAGE_KEY) return;
-      try {
-        var parsed = ev.newValue ? JSON.parse(ev.newValue) : null;
-        ambientSetState(ambientNormalizeState(parsed), { persist: false });
-      } catch (_) {}
+      if (!ev) return;
+      if (ev.key === AMBIENT_STORAGE_KEY) {
+        try {
+          var parsed = ev.newValue ? JSON.parse(ev.newValue) : null;
+          ambientSetState(ambientNormalizeState(parsed), { persist: false });
+        } catch (_) {}
+      } else if (ev.key === AMBIENT_LITE_STORAGE_KEY &&
+                 global.__agSetLiteMotionEnabled &&
+                 global.__agSetLiteMotionEnabled.__ambientFallback) {
+        var parsedLite = ambientParseLiteBool(ev.newValue);
+        ambientWriteLiteMotion(parsedLite === true, doc, { persist: false });
+      }
+    }, false);
+    global.addEventListener(AMBIENT_LITE_EVENT_NAME, function () {
+      if (typeof ambientSyncAiActivityTracker === 'function') {
+        ambientSyncAiActivityTracker(doc);
+      }
     }, false);
   }
 
@@ -137,6 +180,21 @@ function initAmbientTheme() {
       return next;
     },
     mountSettingsCard: ambientMountSettingsCard,
+    isLiteMotion: function () {
+      return ambientReadLiteMotion(doc);
+    },
+    setLiteMotion: function (enabled, opts) {
+      return ambientWriteLiteMotion(enabled, doc, opts);
+    },
+    _onLiteMotionChanged: function () {
+      if (typeof ambientSyncAiActivityTracker === 'function') {
+        ambientSyncAiActivityTracker(doc);
+      }
+      if (doc) {
+        var perfEl = doc.getElementById(AMBIENT_PERF_CARD_ID);
+        if (perfEl) ambientUpdatePerfCardUi(perfEl, doc);
+      }
+    },
     isAiWorking: function () {
       return typeof ambientIsAiWorking === 'function' ? ambientIsAiWorking() : false;
     },
@@ -149,6 +207,7 @@ function initAmbientTheme() {
       var breatheAttr = Boolean(root && root.getAttribute('data-agy-ambient-breathe') === 'true');
       var aiWorkingAttr = Boolean(root && root.getAttribute(AMBIENT_AI_WORKING_ATTR) === 'true');
       var pausedAttr = Boolean(root && root.getAttribute('data-agy-ambient-paused') === 'true');
+      var litePerfAttr = Boolean(root && root.getAttribute(AMBIENT_LITE_PERF_ATTR) === AMBIENT_LITE_PERF_VALUE);
       return {
         installed: true,
         enabled: s.enabled,
@@ -157,12 +216,13 @@ function initAmbientTheme() {
         glow: s.glow,
         mode: s.mode,
         breathe: s.breathe,
+        liteMotion: litePerfAttr,
         fastGlass: Boolean(root && root.getAttribute('data-agy-ambient-fast') === 'true'),
         domActive: Boolean(root && root.getAttribute('data-agy-ambient') === 'true'),
         domMode: (root && root.getAttribute('data-agy-ambient-mode')) || null,
         breathingActive: breatheAttr,
         aiWorking: aiWorkingAttr,
-        breathingAnimating: Boolean(s.enabled && breatheAttr && aiWorkingAttr && !pausedAttr),
+        breathingAnimating: Boolean(s.enabled && breatheAttr && aiWorkingAttr && !pausedAttr && !litePerfAttr),
         aiObserverAttached: Boolean(_ambientAiObserver),
         backdropMounted: Boolean(doc && doc.getElementById(AMBIENT_BG_ID)),
         styleMounted: Boolean(doc && doc.getElementById(AMBIENT_STYLE_ID))

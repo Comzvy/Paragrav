@@ -520,6 +520,11 @@ function closeAiModelsModal() {
   activeModalEl = null;
 }
 
+// Always open the full-featured BYOK / Hybrid Orchestrator / Local AI modal on
+// both Android and Desktop so every feature (464-model filter/toggle, custom
+// HTTP headers, encrypted PBKDF2/AES export-import, and HuggingFace Local AI
+// catalog/NPU/RAM estimator) stays 100% intact. Full modal CSS is still lazily
+// injected on first open via ensureStyles() rather than at cold start.
 function openAiModelsModal(initialProvider, initialTab) {
   ensureStyles();
   closeAiModelsModal();

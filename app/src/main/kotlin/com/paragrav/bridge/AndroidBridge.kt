@@ -39,6 +39,7 @@ import com.paragrav.theme.ThemeManager
 import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
+import com.paragrav.ui.sheets.NativeSheetRouter
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.update.AppUpdateManager
 import com.paragrav.util.AppFileProvider
@@ -72,7 +73,8 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Exposes all 80 stock `@JavascriptInterface` methods + `performTouchHaptic`
  * + 5 Local AI (LiteRT-LM NPU & local-storage) methods
- * + 6 In-App Updater methods (92 total, 0 overloads).
+ * + 6 In-App Updater methods
+ * + 2 Native Bottom Sheet methods (94 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -82,6 +84,12 @@ class AndroidBridge {
         fun readPlainText(): CharSequence?
     }
 
+    /** Internal hook allowing pure-JVM token-gated native sheet routing tests. */
+    internal interface NativeSheetOpener {
+        fun isSupported(): Boolean
+        fun openSheet(canonicalSheetId: String): Boolean
+    }
+
     private val appContext: Context?
     private val ui: UiBridge = UiBridge()
     private val themeBridge: ThemeBridge?
@@ -89,6 +97,7 @@ class AndroidBridge {
     private val config: EngineConfigJson?
     private val blobBridgeToken: String = createBlobBridgeToken()
     private val clipboardOps: ClipboardOps?
+    private val nativeSheetOpener: NativeSheetOpener?
 
     @Volatile
     private var mainHandler: Handler? = null
@@ -130,19 +139,29 @@ class AndroidBridge {
         this.engine = eng
         this.config = EngineConfigJson(appCtx, runtime, eng, shizuku, tb)
         this.clipboardOps = null
+        this.nativeSheetOpener = null
         AppUpdateManager.addStateListener(appCtx, appUpdateListener)
     }
 
     /** Internal constructor for pure-JVM token-gate unit tests without Android stubs. */
-    internal constructor(themeBridge: ThemeBridge?) : this(themeBridge, null)
+    internal constructor(themeBridge: ThemeBridge?) : this(themeBridge, null, null)
 
     /** Internal constructor for pure-JVM clipboard unit tests without Android stubs. */
-    internal constructor(themeBridge: ThemeBridge?, clipboardOps: ClipboardOps?) {
+    internal constructor(themeBridge: ThemeBridge?, clipboardOps: ClipboardOps?) :
+        this(themeBridge, clipboardOps, null)
+
+    /** Internal constructor for pure-JVM native-sheet bridge unit tests without Android stubs. */
+    internal constructor(
+        themeBridge: ThemeBridge?,
+        clipboardOps: ClipboardOps?,
+        nativeSheetOpener: NativeSheetOpener?,
+    ) {
         this.appContext = null
         this.themeBridge = themeBridge
         this.engine = null
         this.config = null
         this.clipboardOps = clipboardOps
+        this.nativeSheetOpener = nativeSheetOpener
     }
 
     private fun getMainHandler(): Handler? {
@@ -280,6 +299,52 @@ class AndroidBridge {
         }
     }
 
+    /** Read-only 0-arg capability check for Android native Framework bottom sheets. */
+    @JavascriptInterface
+    fun isNativeSheetsSupported(): Boolean {
+        if (nativeSheetOpener != null) {
+            return try {
+                nativeSheetOpener.isSupported()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        return appContext != null
+    }
+
+    /**
+     * Opens one of Paragrav's native Android Framework bottom sheets (`app_updates`,
+     * `google_accounts`, `catalogue`, `remote_desktop`, or `ai_models`). Strictly
+     * validates the per-session 64-hex token in constant time and fails closed (`false`,
+     * triggering seamless JS fallback) when unauthorized, unknown, or unavailable.
+     */
+    @JavascriptInterface
+    fun openNativeSheet(token: String?, sheetId: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val canonical = NativeSheetRouter.normalizeSheetId(sheetId) ?: return false
+        if (nativeSheetOpener != null) {
+            return try {
+                nativeSheetOpener.openSheet(canonical)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (appContext == null) return false
+        val act = currentActivity() ?: return false
+        if (act.isFinishing || act.isDestroyed) return false
+        if (!act.canOpenNativeSheet(canonical)) return false
+        return try {
+            act.runOnUiThread {
+                if (!act.isFinishing && !act.isDestroyed) {
+                    act.openNativeSheet(canonical)
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Theme (stock 5 methods, 0 overloads)
     // -------------------------------------------------------------------------
@@ -349,8 +414,9 @@ class AndroidBridge {
     /**
      * Saves the user's AI configuration, writes Paragrav AI settings, and refreshes
      * the running core's model catalog in-place (CloudCode `SetCloudCodeURL` in Hybrid
-     * mode, or `GetUserStatus(forceRefresh=true)` in Pure BYOK mode), falling back to a
-     * core restart only when transitioning out of the Google login gate or switching
+     * mode, or `GetUserStatus(forceRefresh=true)` in Pure BYOK mode), restarting the
+     * core when transitioning Direct -> Proxy (so `--cloud_code_endpoint` / `CLOUD_CODE_URL`
+     * is pinned at startup), transitioning out of the Google login gate, or switching
      * incompatible Pure BYOK gateway wire protocols.
      */
     @JavascriptInterface
@@ -365,8 +431,7 @@ class AndroidBridge {
                 GoogleAccountManager.clearPendingAddAccount(ctx)
             }
             if (AiModelManager.isHybridModeActive(ctx) && CoreRuntimeState.serverUrl != null) {
-                val res = CloudCodeHybridProxy.invalidateCoreCaches(ctx)
-                if (CloudCodeHybridProxy.shouldRestartCoreAfterFailedTransition(ctx, res)) {
+                if (CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(ctx)) {
                     CoreServerService.restartCore(ctx)
                 }
             } else if (AiModelManager.shouldLiveRefreshPureByokSave(

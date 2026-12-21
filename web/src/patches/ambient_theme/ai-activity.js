@@ -88,6 +88,24 @@ var _ambientAiIdleTimer = 0;
 var _ambientAiLastConvKey = '';
 var _ambientAiLastScanAt = 0;
 
+function ambientIsLitePerfActive(doc) {
+  var targetDoc = doc || _ambientAiObservedDoc || (typeof document !== 'undefined' ? document : null);
+  var root = targetDoc && targetDoc.documentElement;
+  if (root && typeof root.getAttribute === 'function') {
+    try {
+      if (root.getAttribute(AMBIENT_LITE_PERF_ATTR) === AMBIENT_LITE_PERF_VALUE) {
+        return true;
+      }
+    } catch (_) {}
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agLiteMotionEnabled === 'function') {
+      return Boolean(window.__agLiteMotionEnabled());
+    }
+  } catch (_) {}
+  return false;
+}
+
 function ambientAiGetAttr(el, name) {
   if (!el || typeof el.getAttribute !== 'function') return null;
   try { return el.getAttribute(name); } catch (_) { return null; }
@@ -149,7 +167,7 @@ function ambientIsAiElementVisible(el, doc) {
       return false;
     }
     if (ambientAiGetAttr(cur, 'role') === 'navigation') return false;
-    if (cur.id === AMBIENT_CARD_ID || cur.id === AMBIENT_BG_ID) return false;
+    if (cur.id === AMBIENT_CARD_ID || cur.id === AMBIENT_PERF_CARD_ID || cur.id === AMBIENT_BG_ID) return false;
     var st = cur.style;
     if (st) {
       if (st.display === 'none' || st.visibility === 'hidden') return false;
@@ -263,7 +281,7 @@ function ambientIsAllowedActiveShimmer(el, doc) {
       return false;
     }
     if (ambientAiGetAttr(cur, 'role') === 'navigation') return false;
-    if (cur.id === AMBIENT_CARD_ID || cur.id === AMBIENT_BG_ID) return false;
+    if (cur.id === AMBIENT_CARD_ID || cur.id === AMBIENT_PERF_CARD_ID || cur.id === AMBIENT_BG_ID) return false;
     var st = cur.style;
     if (st) {
       if (st.display === 'none' || st.visibility === 'hidden') return false;
@@ -349,7 +367,7 @@ function ambientGetVisibleConversationKey(doc) {
 
 function ambientApplyAiWorkingAttr(doc, working) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
-  var next = Boolean(working && _ambientState.enabled && _ambientState.breathe);
+  var next = Boolean(working && _ambientState.enabled && _ambientState.breathe && !ambientIsLitePerfActive(targetDoc));
   _ambientAiWorking = next;
   if (!targetDoc || !targetDoc.documentElement) return next;
   var root = targetDoc.documentElement;
@@ -369,7 +387,7 @@ function ambientApplyAiWorkingAttr(doc, working) {
 
 function ambientEvaluateAiWorking(doc, immediateIdle) {
   var targetDoc = doc || _ambientAiObservedDoc || (typeof document !== 'undefined' ? document : null);
-  if (!_ambientState.enabled || !_ambientState.breathe) {
+  if (!_ambientState.enabled || !_ambientState.breathe || ambientIsLitePerfActive(targetDoc)) {
     ambientStopAiActivityTracker(targetDoc);
     return false;
   }
@@ -414,7 +432,7 @@ function ambientEvaluateAiWorking(doc, immediateIdle) {
       var idleTid = setTimeout(function () {
         firedSync = true;
         _ambientAiIdleTimer = 0;
-        if (!_ambientState.enabled || !_ambientState.breathe) {
+        if (!_ambientState.enabled || !_ambientState.breathe || ambientIsLitePerfActive(targetDoc)) {
           ambientApplyAiWorkingAttr(targetDoc, false);
           return;
         }
@@ -437,7 +455,7 @@ function ambientIsOwnAmbientTarget(node) {
   var hops = 0;
   while (cur && hops < 16) {
     hops++;
-    if (cur.id === AMBIENT_BG_ID || cur.id === AMBIENT_CARD_ID) return true;
+    if (cur.id === AMBIENT_BG_ID || cur.id === AMBIENT_CARD_ID || cur.id === AMBIENT_PERF_CARD_ID) return true;
     cur = cur.parentNode || cur.parentElement || null;
   }
   return false;
@@ -497,7 +515,7 @@ function ambientScheduleAiScan(doc, delayMs) {
   var scanTid = setTimeout(function () {
     firedSync = true;
     _ambientAiScanTimer = 0;
-    if (!_ambientState.enabled || !_ambientState.breathe) {
+    if (!_ambientState.enabled || !_ambientState.breathe || ambientIsLitePerfActive(doc)) {
       ambientStopAiActivityTracker(doc);
       return;
     }
@@ -586,7 +604,7 @@ function ambientMutationMayStartWork(records) {
 }
 
 function ambientOnAiDomMutations(records, doc) {
-  if (!_ambientState.enabled || !_ambientState.breathe) {
+  if (!_ambientState.enabled || !_ambientState.breathe || ambientIsLitePerfActive(doc)) {
     ambientStopAiActivityTracker(doc);
     return;
   }
@@ -644,7 +662,7 @@ function ambientStopAiActivityTracker(doc) {
 
 function ambientSyncAiActivityTracker(doc) {
   var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
-  var shouldTrack = Boolean(_ambientState.enabled && _ambientState.breathe);
+  var shouldTrack = Boolean(_ambientState.enabled && _ambientState.breathe && !ambientIsLitePerfActive(targetDoc));
   if (!shouldTrack) {
     ambientStopAiActivityTracker(targetDoc);
     return false;
@@ -700,5 +718,5 @@ function ambientSyncAiActivityTracker(doc) {
 }
 
 function ambientIsAiWorking() {
-  return Boolean(_ambientAiWorking && _ambientState.enabled && _ambientState.breathe);
+  return Boolean(_ambientAiWorking && _ambientState.enabled && _ambientState.breathe && !ambientIsLitePerfActive());
 }

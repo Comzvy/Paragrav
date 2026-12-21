@@ -6,7 +6,58 @@
 var GA_CARD_MARKER = 'data-agy-google-accounts-card';
 var GA_LOGIN_BTN_MARKER = 'data-agy-google-accounts-login-btn';
 var GA_BANNER_ID = 'agy-google-accounts-banner';
+var GA_INLINE_STYLE_ID = 'agy-google-accounts-inline-styles';
 var pendingBannerPollTimer = 0;
+
+function ensureGaInlineStyles() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(GA_STYLE_ID)) return;
+  if (typeof isNativeGoogleAccountsSheetSupported !== 'function' || !isNativeGoogleAccountsSheetSupported()) {
+    ensureGaStyles();
+    return;
+  }
+  if (document.getElementById(GA_INLINE_STYLE_ID)) return;
+  var style = document.createElement('style');
+  style.id = GA_INLINE_STYLE_ID;
+  style.textContent = [
+    '.agy-ga-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }',
+    '.agy-ga-inline-card {',
+    '  width: 100%; box-sizing: border-box;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.22)));',
+    '  border-radius: 24px; padding: 14px 16px;',
+    '  background: var(--card, #1e1f20);',
+    '  display: flex; flex-direction: column; gap: 8px;',
+    '}',
+    '.agy-ga-hint { font-size: var(--text-xs, 11px); color: var(--muted-foreground, #8e8e93); line-height: 1.4; }',
+    '.agy-ga-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+    '.agy-ga-btn {',
+    '  height: 34px; padding: 0 14px; border-radius: 9999px;',
+    '  font-size: var(--text-sm, 12px); font-weight: 600; line-height: 1.25;',
+    '  font-family: inherit; cursor: pointer; box-sizing: border-box; flex-shrink: 0;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.26)));',
+    '  background: var(--secondary, rgba(128,128,128,0.14)); color: var(--foreground, inherit);',
+    '  display: inline-flex; align-items: center; justify-content: center; gap: 5px;',
+    '  white-space: nowrap;',
+    '}',
+    '.agy-ga-btn:disabled { opacity: 0.48; cursor: not-allowed; }',
+    '.agy-ga-btn-primary { background: var(--primary, #007acc); color: var(--primary-foreground, #ffffff); border-color: var(--primary, #007acc); }',
+    '.agy-ga-btn-sm { height: 30px; padding: 0 12px; font-size: var(--text-xs, 11.5px); border-radius: 9999px; }',
+    '.agy-ga-login-btn-full { width: 100%; height: 42px; padding: 0 16px; border-radius: 9999px; font-size: var(--text-sm, 13px); margin-top: 2px; }',
+    '.agy-ga-banner {',
+    '  position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px);',
+    '  left: 12px; right: 12px; margin: 0 auto; max-width: 400px; z-index: 99997; box-sizing: border-box;',
+    '  background: var(--card, #1e1f20); color: var(--foreground, #f4f4f5);',
+    '  border: 1px solid var(--card-border, var(--primary, #007acc));',
+    '  border-radius: 9999px; padding: 6px 8px 6px 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap;',
+    '}',
+    '.agy-ga-banner-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }',
+    '.agy-ga-banner-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--primary, #007acc); }',
+    '.agy-ga-banner-text { font-size: 12px; font-weight: 500; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '@media (pointer: coarse) { .agy-ga-btn:not(.agy-ga-btn-sm) { min-height: 36px; } .agy-ga-btn-sm { min-height: 32px; } .agy-ga-login-btn-full { min-height: 44px; } }'
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
 
 function getSummaryText(data) {
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
@@ -25,7 +76,7 @@ function getSummaryText(data) {
 }
 
 function createInlineGoogleAccountsCard() {
-  ensureGaStyles();
+  ensureGaInlineStyles();
   var data = fetchAccountsState();
   var card = document.createElement('div');
   card.className = 'agy-ga-inline-card';
@@ -115,7 +166,7 @@ function updateFloatingBanner(data) {
   }
   startPendingBannerPoll();
 
-  ensureGaStyles();
+  ensureGaInlineStyles();
   if (!existing) {
     existing = document.createElement('div');
     existing.id = GA_BANNER_ID;
@@ -391,7 +442,7 @@ function scanAndInjectGoogleAccounts() {
             }
             continue;
           }
-          ensureGaStyles();
+          ensureGaInlineStyles();
           var acctBtn = document.createElement('button');
           acctBtn.type = 'button';
           acctBtn.setAttribute(GA_LOGIN_BTN_MARKER, '1');
@@ -442,6 +493,13 @@ function registerGaSettingsNavInjector(fn) {
 
 function installGoogleAccountsMenu() {
   registerGaSettingsNavInjector(injectGoogleAccountsSettingsCard);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:native-sheet-closed', function (ev) {
+      if (ev && ev.detail && ev.detail.sheetId === 'google_accounts') {
+        refreshGoogleAccountsUi(true);
+      }
+    });
+  }
 
   function start() {
     if (!document.body) return;

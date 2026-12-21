@@ -21,20 +21,21 @@ function installTouchGestures(global, doc) {
   var RIGHT_EDGE_BACK_EXCLUSION_PX = 24;
   var PORTRAIT_OPEN_MAX_X_RATIO = 0.72;
   var PORTRAIT_RIGHT_OPEN_MIN_X_RATIO = 0.28;
-  var TOUCH_SLOP_PX = 8;
+  var TOUCH_SLOP_PX = 6;
+  var TOUCH_SLOP_SQ = TOUCH_SLOP_PX * TOUCH_SLOP_PX;
   var AXIS_RATIO = 1.25;
   var INTERIOR_OPEN_AXIS_RATIO = 1.35;
-  var DRAWER_COMMIT_PROGRESS = 0.35;
-  var DRAWER_COMMIT_VELOCITY = 0.35; // px/ms
+  var DRAWER_COMMIT_PROGRESS = 0.28;
+  var DRAWER_COMMIT_VELOCITY = 0.28; // px/ms
   var PORTRAIT_PUSH_MAX_WIDTH_PX = 520;
-  var SHEET_COMMIT_PX = 96;
-  var SHEET_COMMIT_RATIO = 0.28;
-  var SHEET_COMMIT_VELOCITY = 0.45; // px/ms
+  var SHEET_COMMIT_PX = 80;
+  var SHEET_COMMIT_RATIO = 0.24;
+  var SHEET_COMMIT_VELOCITY = 0.36; // px/ms
   var VELOCITY_WINDOW_MS = 80;
   var DRAWER_PARALLAX_RATIO = 0.12;
-  var ENTER_EASE = 'cubic-bezier(0.05, 0.7, 0.1, 1.0)';
-  var EMPHASIZED_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
-  var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
+  var ENTER_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  var EMPHASIZED_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  var SHEET_EXIT_EASE = 'cubic-bezier(0.2, 0.9, 0.3, 1)';
   var SPRING_EASE = EMPHASIZED_EASE;
 
   function setSchedulerMotion(active, key, maxMs) {
@@ -78,6 +79,108 @@ function installTouchGestures(global, doc) {
     return -32 * safeTanh(Math.abs(dy) / 110);
   }
 
+  var metricsGeneration = 1;
+  var cachedViewportW = 0;
+  var cachedViewportH = 0;
+  var cachedDrawerWidths = Object.create(null);
+  var sheetMetricsCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function refreshViewportMetrics() {
+    var vw = 0;
+    var vh = 0;
+    try {
+      vw = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+      vh = global.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 0;
+    } catch (_) {}
+    if (vw !== cachedViewportW || vh !== cachedViewportH) {
+      cachedViewportW = vw;
+      cachedViewportH = vh;
+      metricsGeneration++;
+      cachedDrawerWidths = Object.create(null);
+    }
+  }
+
+  function getViewportWidth() {
+    var shared = global.__agViewportMetrics;
+    if (shared && shared.winWidth > 0) {
+      if (shared.winWidth !== cachedViewportW) {
+        cachedViewportW = shared.winWidth;
+        metricsGeneration++;
+        cachedDrawerWidths = Object.create(null);
+      }
+      return shared.winWidth;
+    }
+    if (cachedViewportW > 0) return cachedViewportW;
+    refreshViewportMetrics();
+    return cachedViewportW;
+  }
+
+  function getViewportHeight() {
+    var shared = global.__agViewportMetrics;
+    if (shared && shared.winHeight > 0) {
+      if (shared.winHeight !== cachedViewportH) {
+        cachedViewportH = shared.winHeight;
+        metricsGeneration++;
+        cachedDrawerWidths = Object.create(null);
+      }
+      return shared.winHeight;
+    }
+    if (cachedViewportH > 0) return cachedViewportH;
+    refreshViewportMetrics();
+    return cachedViewportH;
+  }
+
+  function peekCachedSheetRect(sheet) {
+    if (!sheetMetricsCache || !sheet) return null;
+    var entry = sheetMetricsCache.get(sheet);
+    if (entry && entry.gen === metricsGeneration) return entry;
+    return null;
+  }
+
+  function getCachedSheetRect(sheet) {
+    var cached = peekCachedSheetRect(sheet);
+    if (cached) return cached;
+    if (!sheet) return null;
+    var r = null;
+    try {
+      if (typeof sheet.getBoundingClientRect === 'function') {
+        r = sheet.getBoundingClientRect();
+      }
+    } catch (_) {}
+    var h = (r && r.height) || 0;
+    if (!h) {
+      try { h = sheet.offsetHeight || 0; } catch (_) {}
+    }
+    var entry = {
+      top: r ? (r.top || 0) : 0,
+      height: h,
+      bottom: r ? (r.bottom || ((r.top || 0) + h)) : h,
+      gen: metricsGeneration
+    };
+    if (sheetMetricsCache && h > 0) {
+      try { sheetMetricsCache.set(sheet, entry); } catch (_) {}
+    }
+    return entry;
+  }
+
+  function invalidateSheetMetrics(sheet) {
+    if (sheetMetricsCache && sheet) {
+      try { sheetMetricsCache.delete(sheet); } catch (_) {}
+    }
+  }
+
+  function isLitePerfMode() {
+    try {
+      if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-perf') === 'lite') {
+        return true;
+      }
+      if (typeof global.__agLiteMotionEnabled === 'function' && global.__agLiteMotionEnabled()) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function prefersReducedMotion() {
     try {
       if (typeof global.matchMedia === 'function') {
@@ -90,25 +193,39 @@ function installTouchGestures(global, doc) {
 
   function computeSettleDurationMs(remainingPx, velocityPxPerMs) {
     if (prefersReducedMotion()) return 0;
-    var speed = Math.max(0.95, Math.abs(velocityPxPerMs || 0) * 1.2);
+    if (isLitePerfMode()) {
+      var liteSpeed = Math.max(2.6, Math.abs(velocityPxPerMs || 0) * 1.8);
+      var liteMs = Math.round(Math.abs(remainingPx) / liteSpeed);
+      if (liteMs < 55) return 55;
+      if (liteMs > 90) return 90;
+      return liteMs;
+    }
+    var speed = Math.max(1.25, Math.abs(velocityPxPerMs || 0) * 1.35);
     var ms = Math.round(Math.abs(remainingPx) / speed);
-    if (ms < 130) return 130;
-    if (ms > 280) return 280;
+    if (ms < 100) return 100;
+    if (ms > 220) return 220;
     return ms;
   }
 
   function computeSheetExitDurationMs(remainingPx, velocityPxPerMs) {
     if (prefersReducedMotion()) return 0;
-    var speed = Math.max(1.2, Math.abs(velocityPxPerMs || 0) * 1.3);
+    if (isLitePerfMode()) {
+      var liteExitSpeed = Math.max(2.9, Math.abs(velocityPxPerMs || 0) * 1.85);
+      var liteExitMs = Math.round(Math.abs(remainingPx) / liteExitSpeed);
+      if (liteExitMs < 50) return 50;
+      if (liteExitMs > 80) return 80;
+      return liteExitMs;
+    }
+    var speed = Math.max(1.45, Math.abs(velocityPxPerMs || 0) * 1.4);
     var ms = Math.round(Math.abs(remainingPx) / speed);
-    if (ms < 110) return 110;
-    if (ms > 190) return 190;
+    if (ms < 90) return 90;
+    if (ms > 170) return 170;
     return ms;
   }
 
   function isPortraitPushDrawer(info) {
     if (!info || (info.kind !== 'sidebar' && info.kind !== 'settings' && info.kind !== 'side-panel')) return false;
-    var vw = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+    var vw = getViewportWidth();
     return vw > 0 && vw <= PORTRAIT_PUSH_MAX_WIDTH_PX;
   }
 
@@ -273,6 +390,36 @@ function installTouchGestures(global, doc) {
     }
   }
 
+  function isToggleLikelyVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hasAttribute && (el.hasAttribute('hidden') || el.hasAttribute('data-closed'))) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden' || el.style.pointerEvents === 'none')) {
+      return false;
+    }
+    return true;
+  }
+
+  function isFastExcludedTarget(target, mode, kind) {
+    if (hasActiveSelection()) return true;
+    var el = asElement(target);
+    if (!el) return false;
+    if (safeClosest(el, '.agy-mz-overlay, [data-testid="media-modal"]:not([data-closed]), [data-testid="zoomable-media-viewport"], .agy-mz-stage, pre, code, .xterm, .monaco-editor, input[type="range"], [role="slider"], [data-agy-no-drawer-swipe], [data-testid="bottom-terminal-panel"]')) {
+      return true;
+    }
+    if (mode === 'open-left' || mode === 'open-right' || mode === 'open-either') {
+      var openExcl = '[data-testid="agent-message-bubble"], ' +
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+      if (kind !== 'settings') {
+        openExcl += ', [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"]';
+      }
+      if (safeClosest(el, openExcl)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isElementVisibleOpen(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.hasAttribute && (el.hasAttribute('hidden') || el.hasAttribute('data-closed'))) return false;
@@ -368,11 +515,12 @@ function installTouchGestures(global, doc) {
     return false;
   }
 
-  function isElementPointerAuto(el) {
+  function isElementPointerAuto(el, allowComputed) {
     if (!el) return false;
     var pe = el.style ? el.style.pointerEvents : '';
     if (pe === 'auto') return true;
     if (pe === 'none') return false;
+    if (allowComputed === false) return false;
     try {
       if (global.getComputedStyle) {
         return global.getComputedStyle(el).pointerEvents === 'auto';
@@ -490,7 +638,7 @@ function installTouchGestures(global, doc) {
     };
   }
 
-  function findRightPartsLocal() {
+  function findRightPartsLocal(skipComputed) {
     try {
       if (global.__agGeminiSidebarHooks && typeof global.__agGeminiSidebarHooks.findRightSidebarParts === 'function') {
         var fromHooks = global.__agGeminiSidebarHooks.findRightSidebarParts(doc);
@@ -524,7 +672,10 @@ function installTouchGestures(global, doc) {
       isOpen = true;
     } else if (panel.style && panel.style.visibility === 'hidden') {
       isOpen = false;
-    } else if (isElementPointerAuto(backdrop) || isElementPointerAuto(panel)) {
+    } else if ((host && host.classList && host.classList.contains('agy-gem-right-open')) ||
+        (doc.body && doc.body.classList && doc.body.classList.contains('agy-gem-right-open'))) {
+      isOpen = true;
+    } else if (isElementPointerAuto(backdrop, !skipComputed) || isElementPointerAuto(panel, !skipComputed)) {
       isOpen = true;
     }
 
@@ -565,7 +716,7 @@ function installTouchGestures(global, doc) {
     }
   }
 
-  function detectLeftDrawer() {
+  function detectLeftDrawer(skipComputed) {
     // 1. Real upstream Mobile Settings sidebar drawer (open OR closed on portrait)
     var sp = findSettingsPartsLocal();
     if (sp && sp.shell && (sp.drawer || sp.menuBtn)) {
@@ -626,7 +777,11 @@ function installTouchGestures(global, doc) {
     if (!drawer || drawer.nodeType !== 1 || drawer === backdrop) return null;
 
     var ariaHidden = drawer.getAttribute ? drawer.getAttribute('aria-hidden') : null;
-    var isOpen = ariaHidden === 'false' || (ariaHidden !== 'true' && isElementPointerAuto(backdrop));
+    var isOpen = ariaHidden === 'false' ||
+      (ariaHidden !== 'true' && (
+        Boolean(doc.body && doc.body.classList && doc.body.classList.contains('agy-gem-drawer-open')) ||
+        isElementPointerAuto(backdrop, !skipComputed)
+      ));
     var toggleBtn = findMainSidebarToggleButton();
 
     return {
@@ -639,15 +794,15 @@ function installTouchGestures(global, doc) {
     };
   }
 
-  function detectRightDrawer() {
-    var rp = findRightPartsLocal();
+  function detectRightDrawer(skipComputed) {
+    var rp = findRightPartsLocal(skipComputed);
     if (!rp || !rp.drawer || !rp.backdrop) return null;
     var toggleBtn = null;
     try {
       toggleBtn = doc.querySelector('[data-testid="toggle-aux-sidebar"]') ||
         doc.querySelector('[data-testid="mobile-toggle-aux-sidebar"]');
     } catch (_) {}
-    if (!rp.isOpen && (!toggleBtn || !isElementVisibleOpen(toggleBtn))) {
+    if (!rp.isOpen && (!toggleBtn || !isToggleLikelyVisible(toggleBtn))) {
       return null;
     }
     return {
@@ -675,11 +830,20 @@ function installTouchGestures(global, doc) {
     var style = doc.createElement('style');
     style.setAttribute('data-agy', 'touch-gestures');
     style.textContent = [
-      'html.agy-drawer-dragging, html.agy-drawer-dragging * {',
+      'html.agy-drawer-dragging,',
+      'html.agy-drawer-dragging body,',
+      'html.agy-drawer-dragging [data-testid="chat-container"],',
+      'html.agy-drawer-dragging .prose {',
       '  user-select: none !important;',
       '  -webkit-user-select: none !important;',
       '}',
-      'html.agy-sheet-dragging, html.agy-sheet-dragging * {',
+      'html.agy-drawer-dragging,',
+      'html.agy-drawer-dragging body {',
+      '  touch-action: none;',
+      '}',
+      'html.agy-sheet-dragging,',
+      'html.agy-sheet-dragging body,',
+      'html.agy-sheet-dragging [data-agy-sheet-dragging="1"] {',
       '  user-select: none !important;',
       '  -webkit-user-select: none !important;',
       '}',
@@ -761,6 +925,7 @@ function installTouchGestures(global, doc) {
       '}',
       '[data-agy-sheet-dragging="1"] {',
       '  will-change: transform;',
+      '  touch-action: none;',
       '  backface-visibility: hidden;',
       '  -webkit-backface-visibility: hidden;',
       '}',
@@ -784,6 +949,7 @@ function installTouchGestures(global, doc) {
   var drawerRestoreTimer = 0;
   var drawerSettleEndCleanup = null;
   var pendingDrawerSettle = null;
+  var drawerStylesDirty = false;
 
   function clearDrawerTimers() {
     if (drawerSettleTimer) {
@@ -860,6 +1026,9 @@ function installTouchGestures(global, doc) {
         ? 'agy-gem-settings-drawer-pushing'
         : (info.kind === 'side-panel' ? 'agy-gem-right-pushing' : 'agy-gem-drawer-pushing');
       var shell = (info && info.shell) || findShellElement(info);
+      if (pushing) {
+        drawerStylesDirty = true;
+      }
       if (pushing && info.kind === 'side-panel') {
         if (shell && shell.classList) shell.classList.add('agy-gem-right-host');
         if (info.mainSheet && info.mainSheet.classList) info.mainSheet.classList.add('agy-gem-right-main');
@@ -1075,6 +1244,7 @@ function installTouchGestures(global, doc) {
         }
       }
       setSchedulerMotion(false, 'drawer-drag');
+      drawerStylesDirty = false;
       if (global.__agGeminiUi && typeof global.__agGeminiUi.syncState === 'function') {
         try { global.__agGeminiUi.syncState(); } catch (_) {}
       }
@@ -1083,6 +1253,7 @@ function installTouchGestures(global, doc) {
 
   function reconcileStaleDrawerBackdrops() {
     if (drawerDrag || drawerSettleTimer || drawerRestoreTimer) return;
+    drawerStylesDirty = false;
     try {
       setPushDrawerClasses(null, false);
       var staleNodes = doc.querySelectorAll('.agy-sheet, .agy-gem-settings-pane, .agy-gem-settings-header, .agy-gem-settings-menu-btn, .agy-gem-settings-modal-close, .agy-gem-right-main');
@@ -1132,18 +1303,33 @@ function installTouchGestures(global, doc) {
     return usePush;
   }
 
-  function measureDrawerWidth(info, usePush) {
+  function measureDrawerWidth(info, usePush, allowLayoutRead) {
+    var vw = getViewportWidth();
     if (usePush) {
-      var vw = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0;
       if (vw > 0) return Math.max(240, vw);
-      var rectW = (info.shell && info.shell.getBoundingClientRect && info.shell.getBoundingClientRect().width) || 0;
-      return Math.max(240, rectW || 360);
+      if (allowLayoutRead !== false && info && info.shell && typeof info.shell.getBoundingClientRect === 'function') {
+        var rectW = info.shell.getBoundingClientRect().width || 0;
+        if (rectW > 0) return Math.max(240, rectW);
+      }
+      return 360;
     }
-    var dw = (info.drawer && info.drawer.getBoundingClientRect && info.drawer.getBoundingClientRect().width) || 0;
-    if (info.kind === 'side-panel') {
-      return Math.max(240, dw || (global.innerWidth * 0.86) || 340);
+    var kindKey = (info && info.kind) || 'sidebar';
+    if (cachedDrawerWidths[kindKey] > 0) {
+      return cachedDrawerWidths[kindKey];
     }
-    return Math.max(220, dw || Math.min(320, (global.innerWidth || 640) * 0.84));
+    var dw = 0;
+    if (allowLayoutRead !== false && info && info.drawer && typeof info.drawer.getBoundingClientRect === 'function') {
+      try {
+        dw = info.drawer.getBoundingClientRect().width || 0;
+      } catch (_) {}
+      if (dw > 0) {
+        cachedDrawerWidths[kindKey] = dw;
+      }
+    }
+    if (kindKey === 'side-panel') {
+      return Math.max(240, dw || (vw * 0.86) || 340);
+    }
+    return Math.max(220, dw || Math.min(320, (vw || 640) * 0.84));
   }
 
   function onDrawerTouchStart(ev) {
@@ -1155,14 +1341,14 @@ function installTouchGestures(global, doc) {
     var startX = touch.clientX;
     var startY = touch.clientY;
     var target = ev.target;
-    var viewportW = global.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
+    var viewportW = getViewportWidth() || 360;
 
-    var left = detectLeftDrawer();
-    var right = (left && left.kind === 'settings') ? null : detectRightDrawer();
+    var left = detectLeftDrawer(true);
+    var right = (left && left.kind === 'settings') ? null : detectRightDrawer(true);
 
     // 1a. Open Settings sidebar -> leftward drag to close 1:1
     if (left && left.kind === 'settings' && left.isOpen) {
-      if (isExcludedFromDrawerSwipe(target, left.drawer, 'close-left', 'settings')) return;
+      if (isFastExcludedTarget(target, 'close-left', 'settings')) return;
       if (isDrawerClosingSettle(left.drawer)) return;
       flushOtherDrawerSettle(left.drawer);
       var useSettingsPush = prepareDrawerPushInfo(left);
@@ -1171,9 +1357,14 @@ function installTouchGestures(global, doc) {
         mode: 'close-left',
         isPush: useSettingsPush,
         mainSheet: left.mainSheet,
+        startTarget: target,
+        stopEl: left.drawer,
+        allowedOverlayContainer: null,
+        needsOverlayCheck: false,
+        needsWidthMeasure: !useSettingsPush && !cachedDrawerWidths.settings,
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(left, useSettingsPush),
+        width: measureDrawerWidth(left, useSettingsPush, false),
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1186,7 +1377,7 @@ function installTouchGestures(global, doc) {
 
     // 1b. Open Right side panel -> rightward drag to close 1:1
     if (right && right.isOpen) {
-      if (isExcludedFromDrawerSwipe(target, right.drawer, 'close-right', 'side-panel')) return;
+      if (isFastExcludedTarget(target, 'close-right', 'side-panel')) return;
       if (isDrawerClosingSettle(right.drawer)) return;
       flushOtherDrawerSettle(right.drawer);
       var useRightPush = prepareDrawerPushInfo(right);
@@ -1195,9 +1386,14 @@ function installTouchGestures(global, doc) {
         mode: 'close-right',
         isPush: useRightPush,
         mainSheet: right.mainSheet,
+        startTarget: target,
+        stopEl: right.drawer,
+        allowedOverlayContainer: null,
+        needsOverlayCheck: false,
+        needsWidthMeasure: !useRightPush && !cachedDrawerWidths['side-panel'],
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(right, useRightPush),
+        width: measureDrawerWidth(right, useRightPush, false),
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1210,7 +1406,7 @@ function installTouchGestures(global, doc) {
 
     // 1c. Open Conversations left sidebar -> leftward drag to close 1:1
     if (left && left.kind === 'sidebar' && left.isOpen) {
-      if (isExcludedFromDrawerSwipe(target, left.drawer, 'close-left', 'sidebar')) return;
+      if (isFastExcludedTarget(target, 'close-left', 'sidebar')) return;
       if (isDrawerClosingSettle(left.drawer)) return;
       flushOtherDrawerSettle(left.drawer);
       var useSidebarPush = prepareDrawerPushInfo(left);
@@ -1219,9 +1415,14 @@ function installTouchGestures(global, doc) {
         mode: 'close-left',
         isPush: useSidebarPush,
         mainSheet: left.mainSheet,
+        startTarget: target,
+        stopEl: left.drawer,
+        allowedOverlayContainer: null,
+        needsOverlayCheck: false,
+        needsWidthMeasure: !useSidebarPush && !cachedDrawerWidths.sidebar,
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(left, useSidebarPush),
+        width: measureDrawerWidth(left, useSidebarPush, false),
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1246,8 +1447,7 @@ function installTouchGestures(global, doc) {
       if (!useClosedSettingsPush || !left.toggleBtn) return;
       var maxSettingsX = Math.max(EDGE_OPEN_ZONE_PX, Math.round(viewportW * PORTRAIT_OPEN_MAX_X_RATIO));
       if (startX > maxSettingsX) return;
-      if (hasOpenBlockingOverlay(null, left.modalContainer)) return;
-      if (isExcludedFromDrawerSwipe(target, null, 'open-left', 'settings')) return;
+      if (isFastExcludedTarget(target, 'open-left', 'settings')) return;
       flushOtherDrawerSettle(null);
       drawerDrag = {
         info: left,
@@ -1255,9 +1455,14 @@ function installTouchGestures(global, doc) {
         isPush: true,
         isInteriorOpen: startX > EDGE_OPEN_ZONE_PX,
         mainSheet: left.mainSheet,
+        startTarget: target,
+        stopEl: null,
+        allowedOverlayContainer: left.modalContainer,
+        needsOverlayCheck: true,
+        needsWidthMeasure: false,
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(left, true),
+        width: measureDrawerWidth(left, true, false),
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1271,15 +1476,19 @@ function installTouchGestures(global, doc) {
     // 1e. Closed Conversations left sidebar AND/OR closed Right sidebar
     var canOpenLeft = false;
     var leftUsePush = false;
+    var fastExcludedOpen = false;
+    var fastExcludedChecked = false;
     if (left && left.kind === 'sidebar' && !left.isOpen) {
       leftUsePush = prepareDrawerPushInfo(left);
       var maxLeftStartX = leftUsePush
         ? Math.max(EDGE_OPEN_ZONE_PX, Math.round(viewportW * PORTRAIT_OPEN_MAX_X_RATIO))
         : EDGE_OPEN_ZONE_PX;
-      if (startX <= maxLeftStartX &&
-          !hasOpenBlockingOverlay(left.drawer, null) &&
-          !isExcludedFromDrawerSwipe(target, null, 'open-left', 'sidebar')) {
-        canOpenLeft = true;
+      if (startX <= maxLeftStartX) {
+        fastExcludedOpen = isFastExcludedTarget(target, 'open-left', 'sidebar');
+        fastExcludedChecked = true;
+        if (!fastExcludedOpen) {
+          canOpenLeft = true;
+        }
       }
     }
 
@@ -1289,18 +1498,21 @@ function installTouchGestures(global, doc) {
       rightUsePush = prepareDrawerPushInfo(right);
       var minRightStartX = Math.round(viewportW * PORTRAIT_RIGHT_OPEN_MIN_X_RATIO);
       var maxRightStartX = viewportW - RIGHT_EDGE_BACK_EXCLUSION_PX;
-      if (rightUsePush &&
-          startX >= minRightStartX &&
-          startX <= maxRightStartX &&
-          !hasOpenBlockingOverlay(right.drawer, null) &&
-          !isExcludedFromDrawerSwipe(target, null, 'open-right', 'side-panel')) {
-        canOpenRight = true;
+      if (rightUsePush && startX >= minRightStartX && startX <= maxRightStartX) {
+        if (!fastExcludedChecked) {
+          fastExcludedOpen = isFastExcludedTarget(target, 'open-right', 'side-panel');
+        }
+        if (!fastExcludedOpen) {
+          canOpenRight = true;
+        }
       }
     }
 
     if (!canOpenLeft && !canOpenRight) return;
 
     if (canOpenLeft && canOpenRight) {
+      var leftW = measureDrawerWidth(left, leftUsePush, false);
+      var rightW = measureDrawerWidth(right, rightUsePush, false);
       drawerDrag = {
         info: left,
         mode: 'open-either',
@@ -1309,21 +1521,28 @@ function installTouchGestures(global, doc) {
           isPush: leftUsePush,
           isInteriorOpen: leftUsePush && startX > EDGE_OPEN_ZONE_PX,
           mainSheet: left.mainSheet,
-          width: measureDrawerWidth(left, leftUsePush)
+          needsWidthMeasure: !leftUsePush && !cachedDrawerWidths.sidebar,
+          width: leftW
         },
         rightCandidate: {
           info: right,
           isPush: rightUsePush,
           isInteriorOpen: true,
           mainSheet: right.mainSheet,
-          width: measureDrawerWidth(right, rightUsePush)
+          needsWidthMeasure: !rightUsePush && !cachedDrawerWidths['side-panel'],
+          width: rightW
         },
         isPush: leftUsePush,
         isInteriorOpen: true,
         mainSheet: left.mainSheet,
+        startTarget: target,
+        stopEl: null,
+        allowedOverlayContainer: null,
+        needsOverlayCheck: true,
+        needsWidthMeasure: !leftUsePush && !cachedDrawerWidths.sidebar,
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(left, leftUsePush),
+        width: leftW,
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1342,9 +1561,14 @@ function installTouchGestures(global, doc) {
         isPush: leftUsePush,
         isInteriorOpen: leftUsePush && startX > EDGE_OPEN_ZONE_PX,
         mainSheet: left.mainSheet,
+        startTarget: target,
+        stopEl: null,
+        allowedOverlayContainer: null,
+        needsOverlayCheck: true,
+        needsWidthMeasure: !leftUsePush && !cachedDrawerWidths.sidebar,
         startX: startX,
         startY: startY,
-        width: measureDrawerWidth(left, leftUsePush),
+        width: measureDrawerWidth(left, leftUsePush, false),
         locked: false,
         progress: 0,
         hapticFired: false,
@@ -1363,9 +1587,14 @@ function installTouchGestures(global, doc) {
       isPush: rightUsePush,
       isInteriorOpen: true,
       mainSheet: right.mainSheet,
+      startTarget: target,
+      stopEl: null,
+      allowedOverlayContainer: null,
+      needsOverlayCheck: true,
+      needsWidthMeasure: !rightUsePush && !cachedDrawerWidths['side-panel'],
       startX: startX,
       startY: startY,
-      width: measureDrawerWidth(right, rightUsePush),
+      width: measureDrawerWidth(right, rightUsePush, false),
       locked: false,
       progress: 0,
       hapticFired: false,
@@ -1432,6 +1661,10 @@ function installTouchGestures(global, doc) {
 
   function scheduleDrawerDragFrame(d, frame) {
     d.pendingFrame = frame;
+    if (!d.hasPaintedFrame) {
+      flushDrawerDragFrame(d);
+      return;
+    }
     if (typeof global.requestAnimationFrame === 'function') {
       if (!d.rafId) {
         var dragRef = d;
@@ -1448,7 +1681,7 @@ function installTouchGestures(global, doc) {
     }
   }
 
-  function onDrawerTouchMove(ev) {
+  function onDrawerTouchMove(ev, isPassiveEvent) {
     if (!drawerDrag) return;
     if (!ev.touches || ev.touches.length !== 1) {
       finishDrawerDrag(true);
@@ -1462,7 +1695,12 @@ function installTouchGestures(global, doc) {
     var absDy = Math.abs(dy);
 
     if (!drawerDrag.locked) {
-      if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
+      // Browser compositor already claimed this touch for native vertical scroll — yield immediately.
+      if (ev.cancelable === false) {
+        drawerDrag = null;
+        return;
+      }
+      if ((dx * dx + dy * dy) < TOUCH_SLOP_SQ) return;
 
       if (drawerDrag.mode === 'open-either') {
         if (dx > 0 && absDx > absDy * INTERIOR_OPEN_AXIS_RATIO) {
@@ -1472,6 +1710,7 @@ function installTouchGestures(global, doc) {
           drawerDrag.isPush = lc.isPush;
           drawerDrag.isInteriorOpen = lc.isInteriorOpen;
           drawerDrag.mainSheet = lc.mainSheet;
+          drawerDrag.needsWidthMeasure = lc.needsWidthMeasure;
           drawerDrag.width = lc.width;
           flushOtherDrawerSettle(lc.info.drawer);
         } else if (dx < 0 && absDx > absDy * INTERIOR_OPEN_AXIS_RATIO) {
@@ -1481,6 +1720,7 @@ function installTouchGestures(global, doc) {
           drawerDrag.isPush = rc.isPush;
           drawerDrag.isInteriorOpen = rc.isInteriorOpen;
           drawerDrag.mainSheet = rc.mainSheet;
+          drawerDrag.needsWidthMeasure = rc.needsWidthMeasure;
           drawerDrag.width = rc.width;
           flushOtherDrawerSettle(rc.info.drawer);
         } else {
@@ -1494,10 +1734,34 @@ function installTouchGestures(global, doc) {
       var requiredRatio = drawerDrag.isInteriorOpen ? INTERIOR_OPEN_AXIS_RATIO : AXIS_RATIO;
 
       if (rightDir && absDx > absDy * requiredRatio) {
+        // Deferred layout/overlay checks run ONCE here on confirmed horizontal swipe (zero touchstart cost on taps/scrolls)
+        if (drawerDrag.needsOverlayCheck) {
+          var allowedDrawer = drawerDrag.info.kind === 'settings' ? null : drawerDrag.info.drawer;
+          if (hasOpenBlockingOverlay(allowedDrawer, drawerDrag.allowedOverlayContainer)) {
+            drawerDrag = null;
+            return;
+          }
+          if (drawerDrag.info.kind === 'side-panel' && !drawerDrag.info.isOpen &&
+              (!drawerDrag.info.toggleBtn || !isElementVisibleOpen(drawerDrag.info.toggleBtn))) {
+            drawerDrag = null;
+            return;
+          }
+        }
+        if (isMediaZoomActiveOrTargeted(asElement(drawerDrag.startTarget)) ||
+            isHorizontallyScrollableAncestor(drawerDrag.startTarget, drawerDrag.stopEl)) {
+          drawerDrag = null;
+          return;
+        }
+        if (!drawerDrag.isPush && drawerDrag.needsWidthMeasure) {
+          drawerDrag.width = measureDrawerWidth(drawerDrag.info, false, true);
+          drawerDrag.needsWidthMeasure = false;
+        }
         if (drawerDrag.info.drawer) {
           cancelSameDrawerSettle(drawerDrag.info.drawer);
         }
         drawerDrag.locked = true;
+        // Upgrade passive probe to active non-passive listener now that horizontal drag is locked
+        armTouchMove(true);
         drawerDrag.rafId = 0;
         drawerDrag.pendingFrame = null;
         drawerDrag.hasPaintedFrame = false;
@@ -1621,7 +1885,7 @@ function installTouchGestures(global, doc) {
       }
     }
 
-    if (ev.cancelable) ev.preventDefault();
+    if (!isPassiveEvent && ev.cancelable) ev.preventDefault();
     if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 
     var width = drawerDrag.width;
@@ -1830,7 +2094,7 @@ function installTouchGestures(global, doc) {
           drawerRestoreTimer = 0;
           pendingDrawerSettle = null;
           restoreDrawerInlineStyles(d.info, keepOpenAfter);
-        }, 32);
+        }, 16);
       }
       pendingDrawerSettle = {
         drawerEl: drawerEl,
@@ -1863,7 +2127,7 @@ function installTouchGestures(global, doc) {
             drawerRestoreTimer = 0;
             pendingDrawerSettle = null;
             restoreDrawerInlineStyles(d.info, keepOpenAfter);
-          }, 32);
+          }, 16);
           return;
         }
         pendingDrawerSettle = null;
@@ -2051,7 +2315,7 @@ function installTouchGestures(global, doc) {
 
   var sheetDrag = null;
 
-  function isExcludedSheetCandidate(sheet) {
+  function isExcludedSheetCandidate(sheet, skipLayoutCheck) {
     if (!sheet || sheet.nodeType !== 1) return true;
     // Upstream .agy-sheet is the primary workspace container (not a dismissible modal sheet).
     if (sheet.classList && (
@@ -2079,11 +2343,11 @@ function installTouchGestures(global, doc) {
     if (sheet.getAttribute && sheet.getAttribute('aria-hidden') === 'true') return true;
     if (sheet.hasAttribute && sheet.hasAttribute('data-closed')) return true;
     // Skip tiny inline desktop popovers that aren't bottom sheets unless positioned in lower half
-    if (sheet.hasAttribute && sheet.hasAttribute('data-popover-popup') && !sheet.hasAttribute('data-bottom-sheet-popup')) {
+    if (!skipLayoutCheck && sheet.hasAttribute && sheet.hasAttribute('data-popover-popup') && !sheet.hasAttribute('data-bottom-sheet-popup')) {
       try {
-        var r = sheet.getBoundingClientRect();
-        var vh = global.innerHeight || 640;
-        if (r.height < 120 || r.bottom < vh * 0.65) return true;
+        var r = getCachedSheetRect(sheet);
+        var vh = getViewportHeight() || 640;
+        if (!r || r.height < 120 || r.bottom < vh * 0.65) return true;
       } catch (_) {
         return true;
       }
@@ -2184,28 +2448,47 @@ function installTouchGestures(global, doc) {
     var target = asElement(ev.target);
     if (!target) return;
     var sheet = safeClosest(target, GENERIC_SHEET_SELECTOR);
-    if (!sheet || isExcludedSheetCandidate(sheet)) return;
+    if (!sheet || isExcludedSheetCandidate(sheet, true)) return;
+
+    var onExplicitHandle = Boolean(
+      safeClosest(target, '.agy-sheet-handle, [data-agy-drag-handle], [data-testid="bottom-sheet-grabber"]')
+    );
+    // Reject interactive controls BEFORE any layout/scroll reads so tapping buttons inside dialogs has zero reflow.
+    if (!onExplicitHandle && isInteractiveSheetControl(target, sheet)) return;
 
     var touch = ev.touches[0];
-    var rect = sheet.getBoundingClientRect ? sheet.getBoundingClientRect() : { top: 0, height: 400 };
-    var relY = touch.clientY - rect.top;
-    var onHandleOrHeader = Boolean(
-      safeClosest(target, '.agy-sheet-handle, [data-agy-drag-handle], [data-testid="bottom-sheet-grabber"]') ||
-      (relY >= 0 && relY <= 44 && !isInteractiveSheetControl(target, sheet))
+    var isPopoverCheck = Boolean(
+      sheet.hasAttribute && sheet.hasAttribute('data-popover-popup') && !sheet.hasAttribute('data-bottom-sheet-popup')
     );
+    var cachedRect = peekCachedSheetRect(sheet);
+    var onHandleOrHeader = onExplicitHandle;
+    var needsRectCheck = !cachedRect;
 
-    if (!onHandleOrHeader) {
-      if (isInteractiveSheetControl(target, sheet)) return;
-      if (hasScrolledVerticalAncestor(target, sheet)) return;
+    if (cachedRect) {
+      if (isPopoverCheck) {
+        var vh = getViewportHeight() || 640;
+        if (cachedRect.height < 120 || cachedRect.bottom < vh * 0.65) return;
+      }
+      if (!onHandleOrHeader) {
+        var relY = touch.clientY - cachedRect.top;
+        if (relY >= 0 && relY <= 44) {
+          onHandleOrHeader = true;
+        }
+      }
     }
+
+    if (!onHandleOrHeader && !needsRectCheck && hasScrolledVerticalAncestor(target, sheet)) return;
 
     sheetDrag = {
       sheet: sheet,
       backdrop: findSheetBackdrop(sheet),
+      startTarget: target,
       startX: touch.clientX,
       startY: touch.clientY,
-      height: Math.max(200, rect.height || sheet.offsetHeight || 400),
+      height: Math.max(200, (cachedRect && cachedRect.height) || 400),
       fromHeader: onHandleOrHeader,
+      needsRectCheck: needsRectCheck,
+      isPopoverCheck: isPopoverCheck,
       locked: false,
       currentDy: 0,
       hapticFired: false,
@@ -2244,6 +2527,10 @@ function installTouchGestures(global, doc) {
   function scheduleSheetDragFrame(s, dyVal, bOp) {
     s.pendingDy = dyVal;
     s.pendingBackdropOpacity = bOp;
+    if (!s.hasPaintedFrame) {
+      flushSheetDragFrame(s);
+      return;
+    }
     if (typeof global.requestAnimationFrame === 'function') {
       if (!s.rafId) {
         var sRef = s;
@@ -2260,7 +2547,7 @@ function installTouchGestures(global, doc) {
     }
   }
 
-  function onSheetTouchMove(ev) {
+  function onSheetTouchMove(ev, isPassiveEvent) {
     if (!sheetDrag) return;
     if (!ev.touches || ev.touches.length !== 1) {
       finishSheetDrag(true);
@@ -2272,21 +2559,48 @@ function installTouchGestures(global, doc) {
     var dy = touch.clientY - sheetDrag.startY;
 
     if (!sheetDrag.locked) {
+      if (ev.cancelable === false) {
+        sheetDrag = null;
+        return;
+      }
       if (hasActiveSelection()) {
         sheetDrag = null;
         return;
       }
+      if ((dx * dx + dy * dy) < TOUCH_SLOP_SQ) return;
+
+      if (sheetDrag.needsRectCheck) {
+        var rect = getCachedSheetRect(sheetDrag.sheet);
+        sheetDrag.needsRectCheck = false;
+        if (sheetDrag.isPopoverCheck) {
+          var vh = getViewportHeight() || 640;
+          if (!rect || rect.height < 120 || rect.bottom < vh * 0.65) {
+            sheetDrag = null;
+            return;
+          }
+        }
+        if (rect && rect.height > 0) {
+          sheetDrag.height = Math.max(200, rect.height);
+        }
+        if (!sheetDrag.fromHeader && rect) {
+          var relY = sheetDrag.startY - rect.top;
+          if (relY >= 0 && relY <= 44 && !isInteractiveSheetControl(sheetDrag.startTarget, sheetDrag.sheet)) {
+            sheetDrag.fromHeader = true;
+          }
+        }
+      }
+
       if (!sheetDrag.fromHeader && hasScrolledVerticalAncestor(ev.target, sheetDrag.sheet)) {
         sheetDrag = null;
         return;
       }
-      if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
 
       var validDown = dy > 0 && Math.abs(dy) > Math.abs(dx) * AXIS_RATIO;
       var validUpFromHeader = sheetDrag.fromHeader && dy < 0 && Math.abs(dy) > Math.abs(dx) * AXIS_RATIO;
 
       if (validDown || validUpFromHeader) {
         sheetDrag.locked = true;
+        armTouchMove(true);
         sheetDrag.startY = touch.clientY;
         dy = 0;
         sheetDrag.tracker.reset();
@@ -2308,7 +2622,7 @@ function installTouchGestures(global, doc) {
       }
     }
 
-    if (ev.cancelable) ev.preventDefault();
+    if (!isPassiveEvent && ev.cancelable) ev.preventDefault();
     if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
     sheetDrag.tracker.push(touch.clientY, nowMs());
 
@@ -2384,6 +2698,7 @@ function installTouchGestures(global, doc) {
     }
 
     if (shouldDismiss) {
+      invalidateSheetMetrics(s.sheet);
       fireTouchHaptic('light');
       var remaining = Math.max(60, s.height - Math.max(0, s.currentDy));
       var dur = computeSheetExitDurationMs(remaining, velY);
@@ -2509,29 +2824,51 @@ function installTouchGestures(global, doc) {
     }
   }
 
-  var touchMoveArmed = false;
+  var TOUCHMOVE_DISARMED = 0;
+  var TOUCHMOVE_PASSIVE = 1;
+  var TOUCHMOVE_ACTIVE = 2;
+  var touchMoveMode = TOUCHMOVE_DISARMED;
 
-  function armTouchMove() {
-    if (touchMoveArmed) return;
-    touchMoveArmed = true;
-    doc.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+  function armTouchMove(active) {
+    var want = active ? TOUCHMOVE_ACTIVE : TOUCHMOVE_PASSIVE;
+    if (touchMoveMode === want) return;
+    if (touchMoveMode !== TOUCHMOVE_DISARMED) {
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('touchmove', onTouchMove, true);
+      } else {
+        // Minimal mock environment without removeEventListener: listener is already registered
+        touchMoveMode = want;
+        return;
+      }
+    }
+    touchMoveMode = want;
+    doc.addEventListener('touchmove', onTouchMove, { passive: !active, capture: true });
   }
 
   function disarmTouchMove() {
-    if (!touchMoveArmed) return;
-    touchMoveArmed = false;
-    doc.removeEventListener('touchmove', onTouchMove, true);
+    if (touchMoveMode === TOUCHMOVE_DISARMED) return;
+    if (typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('touchmove', onTouchMove, true);
+      touchMoveMode = TOUCHMOVE_DISARMED;
+    }
   }
 
   function onTouchStart(ev) {
     try {
-      reconcileStaleDrawerBackdrops();
+      if (drawerStylesDirty) {
+        reconcileStaleDrawerBackdrops();
+      }
       onDrawerTouchStart(ev);
       if (!drawerDrag) {
         onSheetTouchStart(ev);
       }
-      if (drawerDrag || sheetDrag) {
-        armTouchMove();
+      if (drawerDrag) {
+        // Arm passive first so routine vertical scrolling stays 100% on Chromium's
+        // GPU compositor thread; upgrades to { passive: false } on confirmed horizontal lock.
+        armTouchMove(false);
+      } else if (sheetDrag) {
+        // Explicit drag handles never scroll; sheet body touches start passive so scrolling stays smooth.
+        armTouchMove(Boolean(sheetDrag.fromHeader));
       } else {
         disarmTouchMove();
       }
@@ -2540,10 +2877,11 @@ function installTouchGestures(global, doc) {
 
   function onTouchMove(ev) {
     try {
+      var isPassiveEvent = (touchMoveMode === TOUCHMOVE_PASSIVE);
       if (drawerDrag) {
-        onDrawerTouchMove(ev);
+        onDrawerTouchMove(ev, isPassiveEvent);
       } else if (sheetDrag) {
-        onSheetTouchMove(ev);
+        onSheetTouchMove(ev, isPassiveEvent);
       }
       if (!drawerDrag && !sheetDrag) {
         disarmTouchMove();
@@ -2568,6 +2906,15 @@ function installTouchGestures(global, doc) {
   }
 
   installTouchGestureStyles();
+  refreshViewportMetrics();
+
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('resize', refreshViewportMetrics, { passive: true });
+    global.addEventListener('orientationchange', refreshViewportMetrics, { passive: true });
+  }
+  if (global.visualViewport && typeof global.visualViewport.addEventListener === 'function') {
+    global.visualViewport.addEventListener('resize', refreshViewportMetrics, { passive: true });
+  }
 
   doc.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
   doc.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
@@ -2586,6 +2933,7 @@ function installTouchGestures(global, doc) {
     detectOpenRightPanel: detectOpenRightPanel,
     restoreDrawerInlineStyles: restoreDrawerInlineStyles,
     reconcileStaleDrawerBackdrops: reconcileStaleDrawerBackdrops,
+    invalidateMetrics: refreshViewportMetrics,
     fireTouchHaptic: fireTouchHaptic
   };
 

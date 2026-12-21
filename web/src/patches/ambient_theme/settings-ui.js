@@ -54,8 +54,8 @@ function ambientUpdateCardUi(cardRoot, state) {
         'rgba(' + pal.bloomRgb + ', ' + glow.tertiaryAlpha + ') 42%, rgba(2, 3, 8, 0) 80%)'
       );
     var baseGrad = isLight
-      ? 'linear-gradient(148deg, #FAFBFD 0%, #F6F8FC 56%, #EEF2F9 100%)'
-      : 'linear-gradient(148deg, #010205 0%, #03050C 56%, #050814 100%)';
+      ? 'linear-gradient(148deg, #F6F8FC 0%, #F6F8FC 48%, #EEF2F9 100%)'
+      : 'linear-gradient(148deg, #03050C 0%, #03050C 48%, #050814 100%)';
     preview.setAttribute('data-mode', s.mode);
     preview.style.backgroundColor = isLight ? '#F6F8FC' : '#03050C';
     preview.style.backgroundImage = baseGrad;
@@ -141,6 +141,170 @@ function ambientUpdateCardUi(cardRoot, state) {
 
 function docActiveEl(doc) {
   try { return doc ? doc.activeElement : null; } catch (_) { return null; }
+}
+
+function ambientParseLiteBool(val) {
+  if (val === true || val === 'true' || val === '1' || val === 1) return true;
+  if (val === false || val === 'false' || val === '0' || val === 0) return false;
+  return null;
+}
+
+function ambientReadLiteMotion(doc) {
+  try {
+    if (typeof window !== 'undefined' &&
+        typeof window.__agLiteMotionEnabled === 'function' &&
+        !window.__agLiteMotionEnabled.__ambientFallback) {
+      return Boolean(window.__agLiteMotionEnabled());
+    }
+  } catch (_) {}
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  try {
+    if (targetDoc && targetDoc.documentElement && typeof targetDoc.documentElement.getAttribute === 'function') {
+      if (targetDoc.documentElement.getAttribute(AMBIENT_LITE_PERF_ATTR) === AMBIENT_LITE_PERF_VALUE) {
+        return true;
+      }
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.__AG_LITE_MOTION__ === 'boolean') {
+      return window.__AG_LITE_MOTION__;
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return ambientParseLiteBool(window.localStorage.getItem(AMBIENT_LITE_STORAGE_KEY)) === true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function ambientWriteLiteMotion(enabled, doc, opts) {
+  var next = Boolean(enabled);
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agSetLiteMotionEnabled === 'function' &&
+        !window.__agSetLiteMotionEnabled.__ambientFallback) {
+      var res = Boolean(window.__agSetLiteMotionEnabled(next, opts));
+      if (typeof ambientSyncAiActivityTracker === 'function') {
+        ambientSyncAiActivityTracker(targetDoc);
+      }
+      return res;
+    }
+  } catch (_) {}
+
+  var prev = ambientReadLiteMotion(targetDoc);
+  try {
+    if (typeof window !== 'undefined') {
+      window.__AG_LITE_MOTION__ = next;
+      if ((!opts || opts.persist !== false) && window.localStorage) {
+        window.localStorage.setItem(AMBIENT_LITE_STORAGE_KEY, next ? 'true' : 'false');
+      }
+    }
+  } catch (_) {}
+  if (targetDoc && targetDoc.documentElement) {
+    try {
+      if (next) {
+        targetDoc.documentElement.setAttribute(AMBIENT_LITE_PERF_ATTR, AMBIENT_LITE_PERF_VALUE);
+      } else {
+        targetDoc.documentElement.removeAttribute(AMBIENT_LITE_PERF_ATTR);
+      }
+    } catch (_) {}
+  }
+  if (typeof ambientSyncAiActivityTracker === 'function') {
+    ambientSyncAiActivityTracker(targetDoc);
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      var ev = typeof CustomEvent === 'function'
+        ? new CustomEvent(AMBIENT_LITE_EVENT_NAME, { detail: { enabled: next, previous: prev } })
+        : { type: AMBIENT_LITE_EVENT_NAME, detail: { enabled: next, previous: prev } };
+      window.dispatchEvent(ev);
+    }
+  } catch (_) {}
+  return next;
+}
+
+function ambientUpdatePerfCardUi(perfRoot, doc) {
+  if (!perfRoot) return;
+  var sw = perfRoot.querySelector('[data-testid="lite-motion-toggle"]');
+  if (sw) {
+    sw.setAttribute('aria-checked', ambientReadLiteMotion(doc) ? 'true' : 'false');
+  }
+}
+
+function ambientBuildPerfSettingsCard(doc) {
+  var wrap = doc.createElement('section');
+  wrap.id = AMBIENT_PERF_CARD_ID;
+  wrap.setAttribute('data-testid', 'lite-motion-settings-section');
+  wrap.setAttribute('data-agy-perf-settings', '1');
+
+  var title = doc.createElement('h3');
+  title.className = 'agy-amb-section-title';
+  title.textContent = ambientText('Performance & Motion', 'Performa & Animasi');
+  wrap.appendChild(title);
+
+  var card = doc.createElement('div');
+  card.className = 'agy-amb-card';
+  wrap.appendChild(card);
+
+  var row = doc.createElement('div');
+  row.className = 'agy-amb-row';
+  row.setAttribute('data-testid', 'lite-motion-setting-row');
+
+  var copy = doc.createElement('div');
+  copy.className = 'agy-amb-row-copy';
+  var lbl = doc.createElement('div');
+  lbl.className = 'agy-amb-row-label';
+  lbl.textContent = ambientText('Lite Motion Mode', 'Mode Performa Ringan');
+  var desc = doc.createElement('div');
+  desc.className = 'agy-amb-row-desc';
+  desc.textContent = ambientText(
+    'Disable backdrop blur, decorative shimmers, and breathing glow while using ultra-fast GPU transitions for smoother low-overhead rendering',
+    'Nonaktifkan blur kaca, shimmer dekoratif, dan cahaya bernapas dengan transisi GPU super cepat untuk performa lebih ringan'
+  );
+  copy.appendChild(lbl);
+  copy.appendChild(desc);
+
+  var sw = doc.createElement('button');
+  sw.type = 'button';
+  sw.className = 'agy-amb-switch';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('data-testid', 'lite-motion-toggle');
+  sw.setAttribute('aria-label', ambientText('Enable Lite Motion performance mode', 'Aktifkan Mode Performa Ringan'));
+  var knob = doc.createElement('span');
+  knob.className = 'agy-amb-switch-knob';
+  sw.appendChild(knob);
+  sw.addEventListener('click', function () {
+    var next = !ambientReadLiteMotion(doc);
+    ambientWriteLiteMotion(next, doc);
+    ambientUpdatePerfCardUi(wrap, doc);
+  });
+
+  row.appendChild(copy);
+  row.appendChild(sw);
+  card.appendChild(row);
+
+  ambientUpdatePerfCardUi(wrap, doc);
+  return wrap;
+}
+
+function ambientMountPerfSettingsCard(doc, ambientCardEl, fallbackContainer) {
+  if (!doc) return null;
+  var existingPerf = doc.getElementById(AMBIENT_PERF_CARD_ID);
+  if (existingPerf) {
+    ambientUpdatePerfCardUi(existingPerf, doc);
+    return existingPerf;
+  }
+  var perfEl = ambientBuildPerfSettingsCard(doc);
+  var host = (ambientCardEl && ambientCardEl.parentNode) ? ambientCardEl.parentNode : fallbackContainer;
+  if (!host) return null;
+  if (ambientCardEl && ambientCardEl.parentNode === host && ambientCardEl.nextSibling &&
+      typeof host.insertBefore === 'function') {
+    host.insertBefore(perfEl, ambientCardEl.nextSibling);
+  } else {
+    host.appendChild(perfEl);
+  }
+  return perfEl;
 }
 
 function ambientBuildSettingsCard(doc) {
@@ -511,15 +675,21 @@ function ambientMountSettingsCard(doc) {
 
   var found = ambientIsAppearanceScreenOpen(targetDoc);
   var existing = targetDoc.getElementById(AMBIENT_CARD_ID);
+  var existingPerf = targetDoc.getElementById(AMBIENT_PERF_CARD_ID);
   if (!found) {
     if (existing && existing.parentNode) {
       try { existing.parentNode.removeChild(existing); } catch (_) {}
     }
+    if (existingPerf && existingPerf.parentNode) {
+      try { existingPerf.parentNode.removeChild(existingPerf); } catch (_) {}
+    }
     return null;
   }
 
+  var container = found.scroller.querySelector('.max-w-2xl') || found.scroller;
   if (existing) {
     ambientUpdateCardUi(existing, ambientGetState());
+    ambientMountPerfSettingsCard(targetDoc, existing, container);
     return existing;
   }
 
@@ -535,11 +705,12 @@ function ambientMountSettingsCard(doc) {
     } else {
       parent.appendChild(cardEl);
     }
+    ambientMountPerfSettingsCard(targetDoc, cardEl, parent);
     return cardEl;
   }
 
-  var container = found.scroller.querySelector('.max-w-2xl') || found.scroller;
   container.appendChild(cardEl);
+  ambientMountPerfSettingsCard(targetDoc, cardEl, container);
   return cardEl;
 }
 
@@ -566,6 +737,13 @@ function installAmbientSettingsObserver(doc) {
     var existing = targetDoc.getElementById(AMBIENT_CARD_ID);
     if (existing) ambientUpdateCardUi(existing, nextState);
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(AMBIENT_LITE_EVENT_NAME, function () {
+      var perfExisting = targetDoc.getElementById(AMBIENT_PERF_CARD_ID);
+      if (perfExisting) ambientUpdatePerfCardUi(perfExisting, targetDoc);
+    }, false);
+  }
 
   // Subscribe cleanly to Paragrav's shared DOM scheduler scoped strictly to
   // Settings mutations so chat streaming never triggers DOM scans.

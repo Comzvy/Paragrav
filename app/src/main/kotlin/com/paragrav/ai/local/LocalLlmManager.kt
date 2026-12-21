@@ -7,6 +7,7 @@ import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
 import com.paragrav.ai.CloudCodeHybridProxy
+import com.paragrav.core.CoreServerService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -2374,7 +2375,9 @@ object LocalLlmManager {
             }
             if (saved) {
                 try {
-                    CloudCodeHybridProxy.invalidateCoreCaches(ctx)
+                    if (CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(ctx)) {
+                        CoreServerService.restartCore(ctx)
+                    }
                 } catch (_: Throwable) {
                 }
             }

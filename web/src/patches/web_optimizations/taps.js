@@ -388,7 +388,7 @@ function installTaps(doc) {
       '  -webkit-user-select:none;',
       '}',
       ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary){',
-      '  transition:scale 120ms cubic-bezier(0.2, 0, 0, 1),transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms ease-out,background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
+      '  transition:scale 120ms cubic-bezier(0.22, 1, 0.36, 1),transform 120ms cubic-bezier(0.22, 1, 0.36, 1),opacity 120ms ease-out,background-color 120ms ease,border-color 120ms ease,color 120ms ease;',
       '}',
       '@supports (scale: 1) {',
       '  button.agy-touch-pressed:not(:disabled),',
@@ -503,6 +503,17 @@ function installTaps(doc) {
       '  button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary{ transition:none; }',
       '  .agy-touch-pressed { scale:none !important; transform:none !important; }',
       '}',
+      'html[data-agy-perf="lite"] :where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary){',
+      '  transition:scale 75ms cubic-bezier(0.22, 1, 0.36, 1),transform 75ms cubic-bezier(0.22, 1, 0.36, 1),opacity 75ms ease-out;',
+      '}',
+      'html[data-agy-perf="lite"] button.agy-touch-pressed:not(:disabled),',
+      'html[data-agy-perf="lite"] [role="button"].agy-touch-pressed:not([aria-disabled="true"]),',
+      'html[data-agy-perf="lite"] [role="tab"].agy-touch-pressed:not([aria-disabled="true"]),',
+      'html[data-agy-perf="lite"] [role="menuitem"].agy-touch-pressed:not([aria-disabled="true"]),',
+      'html[data-agy-perf="lite"] a[href].agy-touch-pressed,',
+      'html[data-agy-perf="lite"] summary.agy-touch-pressed {',
+      '  transition:scale 45ms ease-out,transform 45ms ease-out,opacity 45ms ease-out;',
+      '}',
       'pre,code,.xterm,.monaco-editor,[data-testid="chat-container"],.prose{',
       '  user-select:text;',
       '  -webkit-user-select:text;',
@@ -542,7 +553,35 @@ function installTaps(doc) {
     var menuTouch = null;
     var lastMenuSyntheticClickMs = 0;
     var pressedState = null;
+    var pressMoveArmed = false;
     var PRESS_CANCEL_SLOP_SQ = 64; // 8px drag slop cancels press scale immediately
+    var PRESS_DEFER_MS = 36;       // defer press class past initial scroll-slop window
+    var QUICK_TAP_FLASH_MS = 55;
+    var canHoverDevice = false;
+    var coarsePointerMql = null;
+    var reducedMotionMql = null;
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        canHoverDevice = Boolean(window.matchMedia('(hover: hover)').matches);
+        coarsePointerMql = window.matchMedia('(pointer: coarse)');
+        reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      }
+    } catch (_) {}
+
+    function isLitePerfMode() {
+      try {
+        if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-perf') === 'lite') return true;
+        if (typeof window !== 'undefined' && typeof window.__agLiteMotionEnabled === 'function' && window.__agLiteMotionEnabled()) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function isGestureDraggingNow() {
+      var rootCls = doc.documentElement && doc.documentElement.classList;
+      return Boolean(rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging')));
+    }
 
     function isEditableEl(el) {
       if (!el) return false;
@@ -551,20 +590,90 @@ function installTaps(doc) {
       return tag === 'textarea' || tag === 'input' || tag === 'select';
     }
 
+    function onPressTouchMove(ev) {
+      try {
+        if (!pressedState) {
+          disarmPressMove();
+          return;
+        }
+        if (!ev.touches || ev.touches.length !== 1) {
+          clearPressedFeedback(true);
+          return;
+        }
+        var touch = ev.touches[0];
+        var dx = touch.clientX - pressedState.x;
+        var dy = touch.clientY - pressedState.y;
+        if ((dx * dx + dy * dy) > PRESS_CANCEL_SLOP_SQ) {
+          clearPressedFeedback(true);
+        }
+      } catch (_) {}
+    }
+
+    function armPressMove() {
+      if (pressMoveArmed) return;
+      pressMoveArmed = true;
+      doc.addEventListener('touchmove', onPressTouchMove, { passive: true, capture: true });
+    }
+
+    function disarmPressMove() {
+      if (!pressMoveArmed) return;
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('touchmove', onPressTouchMove, true);
+        pressMoveArmed = false;
+      }
+    }
+
     function clearPressedFeedback(keepDragCanceled) {
+      disarmPressMove();
       if (!pressedState) return;
-      var el = pressedState.el;
+      var state = pressedState;
       pressedState = null;
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = 0;
+      }
+      var el = state.el;
       if (!el || !el.classList) return;
       try {
-        el.classList.remove('agy-touch-pressed');
-        if (keepDragCanceled) {
+        if (state.applied) {
+          el.classList.remove('agy-touch-pressed');
+        }
+        if (keepDragCanceled && canHoverDevice && !isWindowsDesktopHost()) {
           el.classList.add('agy-touch-drag-canceled');
           setTimeout(function () {
             try { if (el.classList) el.classList.remove('agy-touch-drag-canceled'); } catch (_) {}
           }, 180);
-        } else {
+        } else if (canHoverDevice) {
           el.classList.remove('agy-touch-drag-canceled');
+        }
+      } catch (_) {}
+    }
+
+    function releasePressedFeedback() {
+      disarmPressMove();
+      if (!pressedState) return;
+      var state = pressedState;
+      pressedState = null;
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = 0;
+      }
+      var el = state.el;
+      if (!el || !el.classList) return;
+      try {
+        if (state.applied) {
+          el.classList.remove('agy-touch-pressed');
+          if (canHoverDevice) el.classList.remove('agy-touch-drag-canceled');
+        } else if (!isLitePerfMode() && !isGestureDraggingNow() && el.isConnected !== false) {
+          // Crisp brief tactile feedback on fast taps (< PRESS_DEFER_MS) that did not scroll
+          el.classList.add('agy-touch-pressed');
+          setTimeout(function () {
+            try {
+              if (el.classList && (!pressedState || pressedState.el !== el)) {
+                el.classList.remove('agy-touch-pressed');
+              }
+            } catch (_) {}
+          }, QUICK_TAP_FLASH_MS);
         }
       } catch (_) {}
     }
@@ -618,8 +727,8 @@ function installTaps(doc) {
       } catch (_) {}
     }, { passive: true, capture: true });
 
-    // Immediate tactile press feedback (.agy-touch-pressed) that cancels if finger drags > 8px,
-    // plus composer menu IME guard.
+    // Deferred tactile press feedback (.agy-touch-pressed) that avoids class churn on taps
+    // that turn into scrolls (> 8px slop), plus composer menu IME guard.
     doc.addEventListener('touchstart', function (ev) {
       try {
         if (!ev.touches || ev.touches.length !== 1) {
@@ -631,19 +740,35 @@ function installTaps(doc) {
         var rawTarget = ev.target && ev.target.nodeType === 1 ? ev.target : (ev.target && ev.target.parentElement);
 
         clearPressedFeedback(false);
-        var rootCls = doc.documentElement && doc.documentElement.classList;
-        var gestureDragging = Boolean(rootCls && (rootCls.contains('agy-drawer-dragging') || rootCls.contains('agy-sheet-dragging')));
-        if (!gestureDragging && rawTarget && typeof rawTarget.closest === 'function') {
-          if (!rawTarget.closest('#agy-win-controls,#agy-desktop-statusbar,#agy-app-menu,[data-agy-desktop-native]')) {
+        if (!isGestureDraggingNow() && rawTarget && typeof rawTarget.closest === 'function') {
+          var skipDesktopChrome = isWindowsDesktopHost() &&
+            Boolean(rawTarget.closest('#agy-win-controls,#agy-desktop-statusbar,#agy-app-menu,[data-agy-desktop-native]'));
+          if (!skipDesktopChrome) {
             var pressable = rawTarget.closest('button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary');
-            if (pressable && !pressable.disabled && pressable.getAttribute('aria-disabled') !== 'true' && pressable.classList) {
-              pressable.classList.remove('agy-touch-drag-canceled');
-              pressable.classList.add('agy-touch-pressed');
-              pressedState = {
+            if (pressable && !pressable.disabled && pressable.getAttribute('aria-disabled') !== 'true' && pressable.classList &&
+                !pressable.closest('[data-agy-swipe-managed="1"],[data-agy-swipe-backdrop="1"],[data-bottom-sheet-popup],[data-popover-popup]')) {
+              var nextState = {
                 el: pressable,
                 x: touch.clientX,
-                y: touch.clientY
+                y: touch.clientY,
+                applied: false,
+                timer: 0
               };
+              pressedState = nextState;
+              armPressMove();
+              nextState.timer = setTimeout(function () {
+                nextState.timer = 0;
+                if (pressedState !== nextState) return;
+                if (nextState.el.isConnected === false || isGestureDraggingNow()) {
+                  clearPressedFeedback(false);
+                  return;
+                }
+                try {
+                  if (canHoverDevice) nextState.el.classList.remove('agy-touch-drag-canceled');
+                  nextState.el.classList.add('agy-touch-pressed');
+                  nextState.applied = true;
+                } catch (_) {}
+              }, PRESS_DEFER_MS);
             }
           }
         }
@@ -659,22 +784,6 @@ function installTaps(doc) {
           wasEditable: isEditableEl(doc.activeElement) || kbOpenAttr,
           clicked: false
         };
-      } catch (_) {}
-    }, { passive: true, capture: true });
-
-    doc.addEventListener('touchmove', function (ev) {
-      try {
-        if (!pressedState) return;
-        if (!ev.touches || ev.touches.length !== 1) {
-          clearPressedFeedback(true);
-          return;
-        }
-        var touch = ev.touches[0];
-        var dx = touch.clientX - pressedState.x;
-        var dy = touch.clientY - pressedState.y;
-        if ((dx * dx + dy * dy) > PRESS_CANCEL_SLOP_SQ) {
-          clearPressedFeedback(true);
-        }
       } catch (_) {}
     }, { passive: true, capture: true });
 
@@ -708,7 +817,7 @@ function installTaps(doc) {
 
     doc.addEventListener('touchend', function (ev) {
       try {
-        clearPressedFeedback(false);
+        releasePressedFeedback();
         var state = menuTouch;
         if (!state || !ev.changedTouches || ev.changedTouches.length === 0) return;
         var touch = ev.changedTouches[0];
@@ -762,7 +871,7 @@ function installTaps(doc) {
         if (isWindowsDesktopHost()) return;
         try {
           isCoarse = Boolean(
-            (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+            (coarsePointerMql && coarsePointerMql.matches) ||
             (doc.documentElement && doc.documentElement.getAttribute('data-agy-narrow') === 'true') ||
             ('ontouchstart' in window)
           );
@@ -778,7 +887,8 @@ function installTaps(doc) {
                   window.__agIsElementVisibleInViewport(el)) {
                 return;
               }
-              el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              var useInstant = isLitePerfMode() || Boolean(reducedMotionMql && reducedMotionMql.matches);
+              el.scrollIntoView({ block: 'nearest', behavior: useInstant ? 'auto' : 'smooth' });
             }
           } catch (_) {}
         }, 120);

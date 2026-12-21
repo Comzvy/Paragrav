@@ -18,11 +18,24 @@ function installViewport(global, doc) {
     var lastNarrow = null;
     var lastSafeBottom = -1;
     var viewportRaf = 0;
+    var metricsGeneration = 0;
 
     function isWindowsDesktopHost() {
       try {
         if (global.__AG_DESKTOP_PLATFORM__ === 'windows') return true;
         if (rootEl && rootEl.getAttribute('data-agy-desktop-platform') === 'windows') return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function isInstantScrollPreferred() {
+      try {
+        if (rootEl && rootEl.getAttribute('data-agy-perf') === 'lite') return true;
+        if (typeof global.__agLiteMotionEnabled === 'function' && global.__agLiteMotionEnabled()) return true;
+        if (typeof global.matchMedia === 'function') {
+          var mql = global.matchMedia('(prefers-reduced-motion: reduce)');
+          if (mql && mql.matches) return true;
+        }
       } catch (_) {}
       return false;
     }
@@ -78,7 +91,7 @@ function installViewport(global, doc) {
         var vv = global.visualViewport;
         var limitH = (typeof vvhHint === 'number' && vvhHint > 0)
           ? vvhHint
-          : (vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0));
+          : (lastVvh > 0 ? lastVvh : (vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0)));
         if (limitH <= 0) return false;
         if (r.top < 8 || r.bottom > limitH - 8) return false;
         var cur = el.parentElement;
@@ -106,7 +119,16 @@ function installViewport(global, doc) {
       var vvh = vv && vv.height ? Math.round(vv.height) : (global.innerHeight || 0);
       var vw = vv && vv.width ? Math.round(vv.width) : (global.innerWidth || 0);
       var winDesktop = isWindowsDesktopHost();
+      var winW = global.innerWidth || vw;
       var winH = Math.max(global.innerHeight || 0, vvh);
+      metricsGeneration++;
+      global.__agViewportMetrics = {
+        width: vw,
+        height: vvh,
+        winWidth: winW,
+        winHeight: winH,
+        generation: metricsGeneration
+      };
       if (winDesktop) {
         maxSeenHeight = winH;
       } else if (winH > maxSeenHeight) {
@@ -168,7 +190,7 @@ function installViewport(global, doc) {
               if (doc.activeElement === activeTarget &&
                   activeTarget.isConnected !== false &&
                   !isElementVisibleInViewport(activeTarget, lastVvh)) {
-                activeTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                activeTarget.scrollIntoView({ block: 'nearest', behavior: isInstantScrollPreferred() ? 'auto' : 'smooth' });
               }
             } catch (_) {}
           };

@@ -35,6 +35,7 @@ import com.paragrav.core.CoreServiceLauncher
 import com.paragrav.core.WakeLockHolder
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthManager
+import com.paragrav.remote.RemoteAuthClient
 import com.paragrav.remote.RemoteSessionHost
 import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.runtime.RuntimeManager
@@ -50,6 +51,11 @@ import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.lifecycle.AppLifecycle
 import com.paragrav.ui.lifecycle.BackNavigator
 import com.paragrav.ui.lifecycle.ThemeRefresher
+import com.paragrav.ui.sheets.NativeAiModelsSheet
+import com.paragrav.ui.sheets.NativeRemoteSheet
+import com.paragrav.ui.sheets.NativeSheetRouter
+import com.paragrav.ui.sheets.NativeSheetTheme
+import com.paragrav.ui.sheets.SheetHostContext
 import com.paragrav.ui.splash.SplashController
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.touch.TouchMotionHelper
@@ -88,6 +94,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private var webViewHost: WebViewHost? = null
     private var splash: SplashController? = null
     private var rootLayout: FrameLayout? = null
+    @Volatile
+    private var nativeSheetRouter: NativeSheetRouter? = null
+    private val sheetRouterLock = Any()
 
     // Exact private volatile fields retained for reflection parity (AgentNotificationManagerTest).
     @Volatile
@@ -1074,6 +1083,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             it.setActivity(null)
         }
         themeManager?.updateContext(applicationContext)
+        nativeSheetRouter?.dismissAll(animated = false)
+        nativeSheetRouter = null
         splash?.destroy()
         splash = null
         remoteSessionHost?.destroy()
@@ -1323,12 +1334,14 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
         remoteSessionHost?.applyTheme(tm)
+        nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
     }
 
     private fun refreshTheme(config: Configuration? = null) {
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
         remoteSessionHost?.applyTheme(tm)
+        nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
         LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherDark(this, config))
         val wv = webViewHost?.getWebView()
         if (wv != null) {
@@ -1363,12 +1376,99 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     @Deprecated("Deprecated in Java")
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onBackPressed() {
+        if (nativeSheetRouter?.handleBackPressed() == true) {
+            return
+        }
         if (remoteSessionHost?.onBackPressed() == true) {
             return
         }
         val wv = webViewHost?.getWebView()
         if (!BackNavigator.handle(this, wv) { moveTaskToBack(true) }) {
             super.onBackPressed()
+        }
+    }
+
+    private fun ensureNativeSheetRouter(): NativeSheetRouter {
+        nativeSheetRouter?.let { return it }
+        return synchronized(sheetRouterLock) {
+            nativeSheetRouter ?: NativeSheetRouter(registerBuiltins = true).apply {
+                register(NativeSheetRouter.SHEET_AI_MODELS) { host ->
+                    NativeAiModelsSheet.create(host)
+                }
+                register(NativeSheetRouter.SHEET_REMOTE_DESKTOP) { host ->
+                    NativeRemoteSheet.create(host)
+                }
+            }.also { nativeSheetRouter = it }
+        }
+    }
+
+    /** Thread-safe capability query called by [AndroidBridge.openNativeSheet] before UI dispatch. */
+    fun canOpenNativeSheet(sheetId: String?): Boolean {
+        if (isFinishing || isDestroyed) return false
+        return ensureNativeSheetRouter().isRegistered(sheetId)
+    }
+
+    /** Opens a registered native Android Framework bottom sheet on the UI thread. */
+    fun openNativeSheet(sheetId: String?): Boolean {
+        if (isFinishing || isDestroyed) return false
+        val canonical = NativeSheetRouter.normalizeSheetId(sheetId) ?: return false
+        val router = ensureNativeSheetRouter()
+        if (!router.isRegistered(canonical)) return false
+        val host = SheetHostContext(
+            activity = this,
+            themeManager = themeManager,
+            hostContainer = rootLayout,
+            onStateChanged = { changedSheetId, payloadJson ->
+                dispatchNativeSheetStateChangedToWeb(changedSheetId, payloadJson)
+            },
+            onOpenAnotherSheet = { nextSheetId ->
+                openNativeSheet(nextSheetId)
+            },
+        )
+        return router.open(canonical, host)
+    }
+
+    internal fun createRemoteAuthEndpointProvider(): RemoteAuthClient.CoreEndpointProvider =
+        object : RemoteAuthClient.CoreEndpointProvider {
+            override fun getCorePort(): Int = androidBridge?.getEnginePort() ?: getTrustedCorePort()
+            override fun getCsrfToken(): String = androidBridge?.getCsrfToken() ?: ""
+            override fun getHubAuthSecret(): String = androidBridge?.getHubAuthSecret() ?: ""
+        }
+
+    private fun dispatchNativeSheetStateChangedToWeb(sheetId: String, payloadJson: String?) {
+        val wv = webViewHost?.getWebView() ?: return
+        val safeId = AndroidBridge.escapeJsonForEvaluateJavascript(JSONObject.quote(sheetId))
+        val safePayload = if (!payloadJson.isNullOrBlank()) {
+            AndroidBridge.escapeJsonForEvaluateJavascript(payloadJson)
+        } else {
+            "null"
+        }
+        val refreshSnippet = when (sheetId) {
+            NativeSheetRouter.SHEET_APP_UPDATES ->
+                "if(window.__agAppUpdates&&typeof window.__agAppUpdates.refreshCard==='function'){window.__agAppUpdates.refreshCard();}"
+            NativeSheetRouter.SHEET_GOOGLE_ACCOUNTS ->
+                "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.refresh==='function'){window.__agGoogleAccounts.refresh(true);}" +
+                    "if(typeof window.__agUserStatusRefresh==='function'){window.__agUserStatusRefresh();}"
+            NativeSheetRouter.SHEET_CATALOGUE ->
+                "if(window.__agCatalogue&&typeof window.__agCatalogue.syncInstalled==='function'){window.__agCatalogue.syncInstalled();}" +
+                    "window.dispatchEvent(new Event('agy:catalogue-updated'));"
+            NativeSheetRouter.SHEET_REMOTE_DESKTOP ->
+                "window.dispatchEvent(new Event('agy:remote-workspace-changed'));"
+            NativeSheetRouter.SHEET_AI_MODELS ->
+                "window.dispatchEvent(new Event('agy:ai-config-changed'));" +
+                    "if(typeof window.__agUserStatusRefresh==='function'){window.__agUserStatusRefresh();}"
+            else -> ""
+        }
+        val script = "(function(){try{" +
+            refreshSnippet +
+            "window.dispatchEvent(new CustomEvent('agy:native-sheet-closed',{detail:{sheetId:$safeId,changed:true,payload:$safePayload}}));" +
+            "}catch(e){}})();"
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            try {
+                wv.evaluateJavascript(script, null)
+            } catch (_: Throwable) {
+            }
         }
     }
 

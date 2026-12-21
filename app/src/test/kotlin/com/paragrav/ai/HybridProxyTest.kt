@@ -698,6 +698,112 @@ class HybridProxyTest {
             CoreRuntimeState.restarting = false
             assertEq("override accepted while core running", true, CloudCodeHybridProxy.setSwitchedAccountOverrideIfCoreRunning("acct-live"))
             assertEq("hasSwitchedAccountOverride becomes true when running", true, CloudCodeHybridProxy.hasSwitchedAccountOverride())
+
+            // Direct->Proxy launch-pinning tests
+            assertEq("shouldRestartCoreForDirectToProxy(true, false) MUST restart", true, CloudCodeHybridProxy.shouldRestartCoreForDirectToProxy(true, false))
+            assertEq("shouldRestartCoreForDirectToProxy(true, true) does not restart", false, CloudCodeHybridProxy.shouldRestartCoreForDirectToProxy(true, true))
+            assertEq("shouldRestartCoreForDirectToProxy(false, false) does not restart", false, CloudCodeHybridProxy.shouldRestartCoreForDirectToProxy(false, false))
+            assertEq("shouldRestartCoreForDirectToProxy(false, true) does not restart", false, CloudCodeHybridProxy.shouldRestartCoreForDirectToProxy(false, true))
+
+            CloudCodeHybridProxy.clearSwitchedAccountOverride()
+            assertEq("clearSwitchedAccountOverride resets launched flag", false, CloudCodeHybridProxy.isCoreLaunchedWithProxy())
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(true)
+            assertEq("setCoreRoutedThroughProxy does not overwrite coreLaunchedWithProxy", false, CloudCodeHybridProxy.isCoreLaunchedWithProxy())
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(true)
+            assertEq("coreLaunchedWithProxy reflects set(true)", true, CloudCodeHybridProxy.isCoreLaunchedWithProxy())
+            CloudCodeHybridProxy.clearSwitchedAccountOverride()
+            assertEq("clearSwitchedAccountOverride clears launched flag after set(true)", false, CloudCodeHybridProxy.isCoreLaunchedWithProxy())
+
+            val hybridPostCount = AtomicInteger(0)
+            val hybridPostResult = AtomicBoolean(true)
+            val hybridWantProxy = AtomicBoolean(true)
+            val hybridState = object : CloudCodeHybridProxy.RuntimeTransitionStateProvider {
+                override fun shouldUseLocalProxy(): Boolean = hybridWantProxy.get()
+                override fun resolveGatewayPort(): Int = 45260
+            }
+            val hybridPoster = CloudCodeHybridProxy.CloudCodeUrlPoster { _, _, _, _ ->
+                hybridPostCount.incrementAndGet()
+                hybridPostResult.get()
+            }
+
+            // 1. Direct-launched core + BYOK enabled -> MUST restart without SetCloudCodeURL POST
+            CoreRuntimeState.serverUrl = "https://127.0.0.1:45257"
+            CoreRuntimeState.httpsPort = 45257
+            CoreRuntimeState.csrfToken = "csrf-hybrid"
+            CoreRuntimeState.restarting = false
+            CoreRuntimeState.readyGeneration = 10
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(false)
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(false)
+            hybridWantProxy.set(true)
+            hybridPostCount.set(0)
+            assertEq("Direct->Proxy on unpinned core restarts", true, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Direct->Proxy on unpinned core skips SetCloudCodeURL POST", 0, hybridPostCount.get())
+
+            // 2. Direct-launched core that was previously switched via SetCloudCodeURL (e.g. account switch) -> STILL MUST restart
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(false)
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(true)
+            hybridWantProxy.set(true)
+            hybridPostCount.set(0)
+            assertEq("Direct-launched core routed via runtime SetCloudCodeURL still restarts on BYOK save", true, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Direct-launched runtime-routed core skips SetCloudCodeURL POST", 0, hybridPostCount.get())
+
+            // 3. Direct-launched core + Direct->Direct -> no restart, no POST
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(false)
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(false)
+            hybridWantProxy.set(false)
+            hybridPostCount.set(0)
+            assertEq("Direct->Direct does not restart", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Direct->Direct sends no POST", 0, hybridPostCount.get())
+
+            // 4. Proxy-launched core + Proxy->Proxy -> live SetCloudCodeURL refresh, no restart
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(true)
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(true)
+            hybridWantProxy.set(true)
+            hybridPostResult.set(true)
+            hybridPostCount.set(0)
+            assertEq("Proxy->Proxy does live refresh without restart", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Proxy->Proxy sends SetCloudCodeURL POST", 1, hybridPostCount.get())
+
+            // 5. Proxy-launched core + Proxy->Proxy RPC failure -> still no restart
+            hybridPostResult.set(false)
+            hybridPostCount.set(0)
+            assertEq("Proxy->Proxy RPC failure does not force restart", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Proxy->Proxy RPC failure attempted POST", 1, hybridPostCount.get())
+
+            // 6. Proxy-launched core + Proxy->Direct ok -> live switch, no restart
+            hybridWantProxy.set(false)
+            hybridPostResult.set(true)
+            hybridPostCount.set(0)
+            assertEq("Proxy->Direct success does not restart", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Proxy->Direct sends POST", 1, hybridPostCount.get())
+            assertEq("Proxy->Direct updates routed flag to false", false, CloudCodeHybridProxy.isCoreRoutedThroughProxy())
+
+            // 7. Re-enable BYOK after Proxy->Direct on a proxy-launched core -> live switch, no restart
+            hybridWantProxy.set(true)
+            hybridPostResult.set(true)
+            hybridPostCount.set(0)
+            assertEq("Re-enable on proxy-launched core stays live", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Re-enable on proxy-launched core sends POST", 1, hybridPostCount.get())
+            assertEq("Re-enable updates routed flag to true", true, CloudCodeHybridProxy.isCoreRoutedThroughProxy())
+
+            // 8. Proxy-launched core + Proxy->Direct RPC failure -> restarts core
+            hybridWantProxy.set(false)
+            hybridPostResult.set(false)
+            hybridPostCount.set(0)
+            assertEq("Proxy->Direct RPC failure restarts core", true, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("Proxy->Direct RPC failure attempted POST", 1, hybridPostCount.get())
+
+            // 9. Stopped / restarting core -> never restarts and sends no POST
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(false)
+            CloudCodeHybridProxy.setCoreRoutedThroughProxy(false)
+            hybridWantProxy.set(true)
+            hybridPostCount.set(0)
+            CoreRuntimeState.restarting = true
+            assertEq("restarting core returns false for Direct->Proxy", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            CoreRuntimeState.restarting = false
+            CoreRuntimeState.serverUrl = null
+            assertEq("stopped core returns false for Direct->Proxy", false, CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(hybridState, hybridPoster))
+            assertEq("stopped/restarting core sends no POST", 0, hybridPostCount.get())
         } finally {
             CoreRuntimeState.serverUrl = prevUrl
             CoreRuntimeState.httpsPort = prevPort

@@ -41,6 +41,18 @@ function isReducedMotionPreferred(global) {
   return false;
 }
 
+function isLitePerfMode(global, doc) {
+  try {
+    if (doc && doc.documentElement && doc.documentElement.getAttribute('data-agy-perf') === 'lite') {
+      return true;
+    }
+    if (global && typeof global.__agLiteMotionEnabled === 'function' && global.__agLiteMotionEnabled()) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 function installSwipeSheetStyles(doc) {
   if (!doc || doc.querySelector('style[data-agy="swipe-sheet-styles"]')) return;
   var style = doc.createElement('style');
@@ -73,7 +85,7 @@ function installSwipeSheetStyles(doc) {
     '}',
     '.agy-swipe-scrim[data-agy-swipe-entering="1"] {',
     '  will-change: opacity;',
-    '  animation: agyBackdropFadeIn 220ms cubic-bezier(0.05, 0.7, 0.1, 1.0) both;',
+    '  animation: agyBackdropFadeIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;',
     '}',
     '.agy-swipe-scrim[data-agy-swipe-active="1"] {',
     '  will-change: opacity;',
@@ -143,7 +155,7 @@ function installSwipeSheetStyles(doc) {
     '.agy-sheet-handle-pill {',
     '  width: 40px; height: 4px; border-radius: 999px;',
     '  background: var(--border, rgba(128,128,128,0.45));',
-    '  transition: background-color 140ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);',
+    '  transition: background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);',
     '}',
     '.agy-sheet-handle:active .agy-sheet-handle-pill {',
     '  transform: scaleX(1.2);',
@@ -161,6 +173,12 @@ function installSwipeSheetStyles(doc) {
     '@media (prefers-reduced-motion: reduce) {',
     '  .agy-sheet-handle-pill { transition: none !important; }',
     '  .agy-swipe-scrim { animation: none !important; transition: none !important; }',
+    '}',
+    'html[data-agy-perf="lite"] .agy-swipe-scrim[data-agy-swipe-entering="1"] {',
+    '  animation-duration: 90ms;',
+    '}',
+    'html[data-agy-perf="lite"] .agy-sheet-handle-pill {',
+    '  transition: transform 70ms cubic-bezier(0.22, 1, 0.36, 1);',
     '}'
   ].join('\n');
   (doc.head || doc.documentElement).appendChild(style);
@@ -192,7 +210,7 @@ function installSwipeDismissHelper(global, doc) {
     var startX = 0;
     var startY = 0;
     var currentDy = 0;
-    var cachedHeight = 420;
+    var cachedHeight = 0;
     var cachedScrollEl = null;
     var crossedThreshold = false;
     var samples = [];
@@ -204,11 +222,66 @@ function installSwipeDismissHelper(global, doc) {
     var enterCleanupTimer = 0;
     var settleCleanupTimer = 0;
     var settleEndListener = null;
-    var SHEET_ENTER_MS = 260;
-    var SHEET_ENTER_EASE = 'cubic-bezier(0.05, 0.7, 0.1, 1.0)';
-    var SHEET_EXIT_MS = 190;
-    var SHEET_EXIT_EASE = 'cubic-bezier(0.3, 0, 0.8, 0.15)';
-    var SHEET_SPRING_EASE = 'cubic-bezier(0.2, 0, 0, 1)';
+    var sheetTouchMoveMode = 0; // 0 = disarmed, 1 = passive, 2 = active
+    var mouseDragArmed = false;
+    var SHEET_ENTER_MS = 220;
+    var SHEET_ENTER_LITE_MS = 90;
+    var SHEET_ENTER_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    var SHEET_EXIT_MS = 170;
+    var SHEET_EXIT_LITE_MS = 80;
+    var SHEET_EXIT_EASE = 'cubic-bezier(0.2, 0.9, 0.3, 1)';
+    var SHEET_SPRING_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+    function getSheetHeight() {
+      if (cachedHeight > 0) return cachedHeight;
+      var h = 0;
+      try { h = sheet && sheet.offsetHeight ? sheet.offsetHeight : 0; } catch (_) {}
+      cachedHeight = Math.max(200, h || 420);
+      return cachedHeight;
+    }
+
+    function onViewportResize() {
+      cachedHeight = 0;
+    }
+
+    function armSheetTouchMove(active) {
+      var want = active ? 2 : 1;
+      if (sheetTouchMoveMode === want) return;
+      if (sheetTouchMoveMode !== 0) {
+        if (typeof sheet.removeEventListener === 'function') {
+          sheet.removeEventListener('touchmove', onTouchMove);
+        } else {
+          sheetTouchMoveMode = want;
+          return;
+        }
+      }
+      sheetTouchMoveMode = want;
+      sheet.addEventListener('touchmove', onTouchMove, { passive: !active });
+    }
+
+    function disarmSheetTouchMove() {
+      if (sheetTouchMoveMode === 0) return;
+      if (typeof sheet.removeEventListener === 'function') {
+        sheet.removeEventListener('touchmove', onTouchMove);
+        sheetTouchMoveMode = 0;
+      }
+    }
+
+    function armMouseDrag() {
+      if (mouseDragArmed) return;
+      mouseDragArmed = true;
+      doc.addEventListener('mousemove', onMouseMove);
+      doc.addEventListener('mouseup', onMouseUp);
+    }
+
+    function disarmMouseDrag() {
+      if (!mouseDragArmed) return;
+      mouseDragArmed = false;
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('mousemove', onMouseMove);
+        doc.removeEventListener('mouseup', onMouseUp);
+      }
+    }
 
     function setSchedulerMotion(active, maxMs) {
       try {
@@ -455,11 +528,12 @@ function installSwipeDismissHelper(global, doc) {
       sheet.style.animation = 'none';
       sheet.style.transform = 'translate3d(0, 0px, 0)';
     } else {
+      var enterMs = isLitePerfMode(global, doc) ? SHEET_ENTER_LITE_MS : SHEET_ENTER_MS;
       setActiveWillChange(true);
       if (scrimEl) {
         try { scrimEl.setAttribute('data-agy-swipe-entering', '1'); } catch (_) {}
       }
-      sheet.style.animation = 'agySheetSlideUp ' + SHEET_ENTER_MS + 'ms ' + SHEET_ENTER_EASE + ' both';
+      sheet.style.animation = 'agySheetSlideUp ' + enterMs + 'ms ' + SHEET_ENTER_EASE + ' both';
       enterEndListener = function (ev) {
         if (ev && ev.target && ev.target !== sheet) return;
         clearBackdropEntering();
@@ -470,7 +544,7 @@ function installSwipeDismissHelper(global, doc) {
         }
       };
       try { sheet.addEventListener('animationend', enterEndListener); } catch (_) {}
-      enterCleanupTimer = setTimeout(enterEndListener, SHEET_ENTER_MS + 60);
+      enterCleanupTimer = setTimeout(enterEndListener, enterMs + 60);
     }
 
     function pushVelSample(y, now) {
@@ -496,15 +570,24 @@ function installSwipeDismissHelper(global, doc) {
 
     function computeSettleMs(remainingPx, vel) {
       if (isReducedMotionPreferred(global)) return 0;
-      var speed = Math.max(0.85, Math.abs(vel) * 1.2);
-      return Math.max(130, Math.min(280, Math.round(Math.abs(remainingPx) / speed)));
+      if (isLitePerfMode(global, doc)) {
+        var liteSpeed = Math.max(2.6, Math.abs(vel) * 1.8);
+        return Math.max(55, Math.min(90, Math.round(Math.abs(remainingPx) / liteSpeed)));
+      }
+      var speed = Math.max(1.15, Math.abs(vel) * 1.35);
+      return Math.max(100, Math.min(220, Math.round(Math.abs(remainingPx) / speed)));
     }
 
     function computeExitMs(remainingPx, vel) {
       if (isReducedMotionPreferred(global)) return 0;
+      if (isLitePerfMode(global, doc)) {
+        if (currentDy <= 0) return SHEET_EXIT_LITE_MS;
+        var liteExitSpeed = Math.max(2.9, Math.abs(vel) * 1.85);
+        return Math.max(50, Math.min(SHEET_EXIT_LITE_MS, Math.round(Math.abs(remainingPx) / liteExitSpeed)));
+      }
       if (currentDy <= 0) return SHEET_EXIT_MS;
-      var speed = Math.max(1.2, Math.abs(vel) * 1.3);
-      return Math.max(110, Math.min(SHEET_EXIT_MS, Math.round(Math.abs(remainingPx) / speed)));
+      var speed = Math.max(1.45, Math.abs(vel) * 1.4);
+      return Math.max(90, Math.min(SHEET_EXIT_MS, Math.round(Math.abs(remainingPx) / speed)));
     }
 
     function canDismiss() {
@@ -569,14 +652,21 @@ function installSwipeDismissHelper(global, doc) {
       }
       if (destroyed) return;
       destroyed = true;
-      sheet.removeEventListener('touchstart', onTouchStart);
-      sheet.removeEventListener('touchmove', onTouchMove);
-      sheet.removeEventListener('touchend', onTouchEnd);
-      sheet.removeEventListener('touchcancel', onTouchCancel);
-      sheet.removeEventListener('mousedown', onMouseDown);
-      doc.removeEventListener('mousemove', onMouseMove);
-      doc.removeEventListener('mouseup', onMouseUp);
-      doc.removeEventListener('keydown', onKeyDown);
+      disarmSheetTouchMove();
+      disarmMouseDrag();
+      try {
+        sheet.removeEventListener('touchstart', onTouchStart);
+        sheet.removeEventListener('touchend', onTouchEnd);
+        sheet.removeEventListener('touchcancel', onTouchCancel);
+        sheet.removeEventListener('mousedown', onMouseDown);
+      } catch (_) {}
+      try { doc.removeEventListener('keydown', onKeyDown); } catch (_) {}
+      try {
+        if (typeof global.removeEventListener === 'function') {
+          global.removeEventListener('resize', onViewportResize);
+          global.removeEventListener('orientationchange', onViewportResize);
+        }
+      } catch (_) {}
     }
 
     function flushDragFrame() {
@@ -596,6 +686,10 @@ function installSwipeDismissHelper(global, doc) {
     function scheduleDragFrame(dyVal, scrimOpacity) {
       pendingDy = dyVal;
       pendingScrimOpacity = scrimOpacity;
+      if (!hasPaintedDrag) {
+        flushDragFrame();
+        return;
+      }
       if (typeof global.requestAnimationFrame === 'function') {
         if (!dragRafId) {
           dragRafId = global.requestAnimationFrame(flushDragFrame);
@@ -624,15 +718,17 @@ function installSwipeDismissHelper(global, doc) {
         return;
       }
       setActiveWillChange(true);
-      setSchedulerMotion(true, SHEET_EXIT_MS + 60);
-      var h = cachedHeight || Math.max(200, sheet.offsetHeight || 420);
+      var h = getSheetHeight();
       var remaining = Math.max(60, h - Math.max(0, currentDy));
       var dur = computeExitMs(remaining, typeof releaseVelY === 'number' ? releaseVelY : 0.9);
-      // Pin current offset and force a reflow before switching to exit transition
-      // so programmatic/early dismisses always interpolate smoothly instead of snapping.
-      sheet.style.transition = 'none';
-      sheet.style.transform = 'translate3d(0, ' + Math.max(0, currentDy).toFixed(1) + 'px, 0)';
-      try { void sheet.offsetHeight; } catch (_) {}
+      setSchedulerMotion(true, dur + 60);
+      // Pin current offset and force a reflow ONLY if we haven't already painted a drag frame
+      // (programmatic/early dismisses interpolate smoothly without stalling active swipe releases).
+      if (!hasPaintedDrag) {
+        sheet.style.transition = 'none';
+        sheet.style.transform = 'translate3d(0, ' + Math.max(0, currentDy).toFixed(1) + 'px, 0)';
+        try { void sheet.offsetHeight; } catch (_) {}
+      }
       if (scrimEl && scrimEl.style) {
         scrimEl.style.transition = 'opacity ' + dur + 'ms ' + SHEET_EXIT_EASE;
         scrimEl.style.opacity = '0';
@@ -719,13 +815,12 @@ function installSwipeDismissHelper(global, doc) {
         fromHandle = true;
       } else {
         if (isMouse || isInteractiveTarget(target) || hasActiveTextSelection()) return false;
-        if (hasScrolledAncestor(target)) return false;
         if (scrollEl && scrollEl.scrollTop > 1) return false;
+        if (hasScrolledAncestor(target)) return false;
         fromHandle = false;
       }
 
-      // Measure height ONCE before any style write to eliminate forced layouts in touchmove.
-      cachedHeight = Math.max(200, sheet.offsetHeight || 420);
+      // Defer offsetHeight read until drag actually locks (zero forced layout on taps/scrolls).
       cachedScrollEl = scrollEl;
       cancelDragRaf();
       pendingDy = null;
@@ -741,6 +836,7 @@ function installSwipeDismissHelper(global, doc) {
       samples = [];
       pushVelSample(clientY, agyNowMs());
       if (activeDrag) {
+        getSheetHeight();
         clearSettleListener();
         setActiveWillChange(true);
         setSchedulerMotion(true, 2000);
@@ -755,22 +851,31 @@ function installSwipeDismissHelper(global, doc) {
       return true;
     }
 
-    function updateTracking(clientX, clientY, ev) {
+    function updateTracking(clientX, clientY, ev, isPassiveEv) {
       if (!tracking || destroyed || closed) return;
       var dx = clientX - startX;
       var dy = clientY - startY;
 
       if (!activeDrag) {
+        if (ev && ev.cancelable === false) {
+          tracking = false;
+          disarmSheetTouchMove();
+          return;
+        }
         if (hasActiveTextSelection()) {
           tracking = false;
+          disarmSheetTouchMove();
           return;
         }
-        if (hasScrolledAncestor(ev && ev.target) || (cachedScrollEl && cachedScrollEl.scrollTop > 1)) {
+        if ((cachedScrollEl && cachedScrollEl.scrollTop > 1) || hasScrolledAncestor(ev && ev.target)) {
           tracking = false;
+          disarmSheetTouchMove();
           return;
         }
-        if (dy > 8 && dy > Math.abs(dx) * 1.25) {
+        if (dy > 6 && dy > Math.abs(dx) * 1.25) {
+          getSheetHeight();
           activeDrag = true;
+          armSheetTouchMove(true);
           clearSettleListener();
           startY = clientY;
           dy = 0;
@@ -787,13 +892,14 @@ function installSwipeDismissHelper(global, doc) {
           pushVelSample(clientY, agyNowMs());
         } else if (dy < -8 || Math.abs(dx) > 10) {
           tracking = false;
+          disarmSheetTouchMove();
           return;
         } else {
           return;
         }
       }
 
-      if (ev && ev.cancelable) {
+      if (!isPassiveEv && ev && ev.cancelable) {
         ev.preventDefault();
       }
       pushVelSample(clientY, agyNowMs());
@@ -809,14 +915,14 @@ function installSwipeDismissHelper(global, doc) {
       }
       currentDy = effectiveDy;
 
-      var h = cachedHeight;
+      var h = getSheetHeight();
       var positiveDy = Math.max(0, effectiveDy);
       var progress = Math.min(1, positiveDy / h);
       // Scrub leaf scrim smoothly from 1.0 -> 0.25 (zero sheet subtree style invalidation)
       var scrimScale = 1 - progress * 0.75;
       scheduleDragFrame(effectiveDy, scrimScale);
 
-      var threshold = Math.min(96, h * 0.28);
+      var threshold = Math.min(80, h * 0.24);
       if (!crossedThreshold && canDismiss() && positiveDy >= threshold) {
         crossedThreshold = true;
         if (typeof triggerTouchHaptic === 'function') {
@@ -840,12 +946,12 @@ function installSwipeDismissHelper(global, doc) {
       }
 
       var velY = readVelocityY(agyNowMs());
-      var h = cachedHeight;
-      var canceledByUpFling = velY <= -0.45;
+      var h = getSheetHeight();
+      var canceledByUpFling = velY <= -0.36;
       var shouldDismiss = !isCancel && !canceledByUpFling && canDismiss() && (
-        currentDy > 96 ||
-        currentDy > h * 0.28 ||
-        (velY > 0.45 && currentDy > 20)
+        currentDy > 80 ||
+        currentDy > h * 0.24 ||
+        (velY > 0.36 && currentDy > 18)
       );
       if (shouldDismiss) {
         if (typeof triggerTouchHaptic === 'function') {
@@ -860,38 +966,55 @@ function installSwipeDismissHelper(global, doc) {
     function onTouchStart(ev) {
       if (!ev.touches || ev.touches.length !== 1) {
         if (tracking) finishTracking(true);
+        disarmSheetTouchMove();
         return;
       }
-      beginTracking(ev.touches[0].clientX, ev.touches[0].clientY, ev.target, false);
+      if (beginTracking(ev.touches[0].clientX, ev.touches[0].clientY, ev.target, false)) {
+        // Handle/header drag locks immediately; body touch probes passively so scrolling stays on GPU compositor.
+        armSheetTouchMove(Boolean(fromHandle));
+      } else {
+        disarmSheetTouchMove();
+      }
     }
 
     function onTouchMove(ev) {
-      if (!tracking || !ev.touches || ev.touches.length !== 1) return;
-      updateTracking(ev.touches[0].clientX, ev.touches[0].clientY, ev);
+      if (!tracking || !ev.touches || ev.touches.length !== 1) {
+        if (!tracking) disarmSheetTouchMove();
+        return;
+      }
+      var isPassiveEv = (sheetTouchMoveMode === 1);
+      updateTracking(ev.touches[0].clientX, ev.touches[0].clientY, ev, isPassiveEv);
     }
 
     function onTouchEnd() {
       finishTracking(false);
+      disarmSheetTouchMove();
     }
 
     function onTouchCancel() {
       finishTracking(true);
+      disarmSheetTouchMove();
     }
 
     function onMouseDown(ev) {
       if (ev.button !== 0) return;
       if (beginTracking(ev.clientX, ev.clientY, ev.target, true)) {
+        armMouseDrag();
         ev.preventDefault();
       }
     }
 
     function onMouseMove(ev) {
-      if (!tracking) return;
-      updateTracking(ev.clientX, ev.clientY, ev);
+      if (!tracking) {
+        disarmMouseDrag();
+        return;
+      }
+      updateTracking(ev.clientX, ev.clientY, ev, false);
     }
 
     function onMouseUp() {
       finishTracking(false);
+      disarmMouseDrag();
     }
 
     function onKeyDown(ev) {
@@ -918,13 +1041,14 @@ function installSwipeDismissHelper(global, doc) {
     }
 
     sheet.addEventListener('touchstart', onTouchStart, { passive: true });
-    sheet.addEventListener('touchmove', onTouchMove, { passive: false });
     sheet.addEventListener('touchend', onTouchEnd, { passive: true });
     sheet.addEventListener('touchcancel', onTouchCancel, { passive: true });
     sheet.addEventListener('mousedown', onMouseDown);
-    doc.addEventListener('mousemove', onMouseMove);
-    doc.addEventListener('mouseup', onMouseUp);
     doc.addEventListener('keydown', onKeyDown);
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('resize', onViewportResize, { passive: true });
+      global.addEventListener('orientationchange', onViewportResize, { passive: true });
+    }
 
     return {
       destroy: function () { cleanup(false); },

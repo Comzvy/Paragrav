@@ -261,6 +261,10 @@ function mountCatalogueEmbedded(container, opts) {
   return mountCatalogueUi(initialTab, { embedded: true, container: container });
 }
 
+// Always open the full-featured Catalogue UI on both Android and Desktop so all
+// curated plugins, skills, MCP servers, category filter sheets, custom GitHub
+// repo/MCP forms, and live ConnectRPC states remain 100% intact. Full Catalogue
+// CSS is lazily injected on first open inside mountCatalogueUi().
 function openCatalogueModal(initialTab) {
   return mountCatalogueUi(initialTab, { embedded: false });
 }

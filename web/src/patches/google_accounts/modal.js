@@ -21,7 +21,41 @@ function closeGoogleAccountsModal() {
   }
 }
 
+function isNativeGoogleAccountsSheetSupported() {
+  try {
+    if (typeof window === 'undefined') return false;
+    if (window.__AG_DESKTOP_PLATFORM__ === 'windows') return false;
+    if (typeof document !== 'undefined' && document.documentElement &&
+        document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows') {
+      return false;
+    }
+    if (window.__APP_CONFIG__ && window.__APP_CONFIG__.isRemoteControl) return false;
+    var a = window.Android;
+    if (!a || typeof a.openNativeSheet !== 'function') return false;
+    if (typeof a.isNativeSheetsSupported === 'function' && !a.isNativeSheetsSupported()) {
+      return false;
+    }
+    return Boolean(getBridgeToken());
+  } catch (_) {
+    return false;
+  }
+}
+
+function tryOpenNativeGoogleAccountsSheet() {
+  if (!isNativeGoogleAccountsSheetSupported()) return false;
+  try {
+    var a = window.Android;
+    var tok = getBridgeToken();
+    return Boolean(a && tok && a.openNativeSheet(tok, 'google_accounts'));
+  } catch (_) {
+    return false;
+  }
+}
+
 function openGoogleAccountsModal() {
+  if (tryOpenNativeGoogleAccountsSheet()) {
+    return true;
+  }
   ensureGaStyles();
   closeGoogleAccountsModal();
   try {

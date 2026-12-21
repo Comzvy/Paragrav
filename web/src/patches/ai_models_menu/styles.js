@@ -272,7 +272,7 @@ function ensureStyles() {
     '.agy-ai-prof-grip:focus-visible { opacity: 1; color: var(--foreground, inherit); outline: none; }',
     '@media (hover: hover) { .agy-ai-prof-grip:hover { opacity: 1; color: var(--foreground, inherit); outline: none; } }',
     '.agy-ai-profiles-list.is-reordering .agy-ai-profile-card:not(.dragging) {',
-    '  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);',
+    '  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);',
     '}',
     '.agy-ai-profile-card.dragging {',
     '  z-index: 20; cursor: grabbing; opacity: 0.96;',

@@ -184,6 +184,7 @@ object CloudCodeHybridProxy {
     @Volatile private var localModelLoader: LocalModelLoader? = null
     @Volatile private var switchedAccountOverrideId: String? = null
     @Volatile private var coreRoutedThroughProxy: Boolean = false
+    @Volatile private var coreLaunchedWithProxy: Boolean = false
     @Volatile private var loopbackSslFactory: SSLSocketFactory? = null
     @Volatile private var keepAliveSslFactory: SSLSocketFactory? = null
     @Volatile private var lastCatalogInvalidationMs: Long = 0L
@@ -716,6 +717,7 @@ object CloudCodeHybridProxy {
         synchronized(CLOUD_CODE_URL_LOCK) {
             switchedAccountOverrideId = null
             coreRoutedThroughProxy = false
+            coreLaunchedWithProxy = false
         }
         ACCOUNT_CACHE.clear()
     }
@@ -743,10 +745,27 @@ object CloudCodeHybridProxy {
         }
     }
 
+    /** Records whether the running `language_server` was launched with `--cloud_code_endpoint` / `CLOUD_CODE_URL`. */
+    @JvmStatic
+    fun setCoreLaunchedWithProxy(launchedWithProxy: Boolean) {
+        synchronized(CLOUD_CODE_URL_LOCK) {
+            coreLaunchedWithProxy = launchedWithProxy
+        }
+    }
+
+    /** True when the running `language_server` process was launched pointing at `/cloudcode`. */
+    @JvmStatic
+    fun isCoreLaunchedWithProxy(): Boolean {
+        synchronized(CLOUD_CODE_URL_LOCK) {
+            return coreLaunchedWithProxy
+        }
+    }
+
     /**
      * Atomically evaluates whether a newly launching `language_server` should route
-     * CloudCode traffic through the local proxy and records [coreRoutedThroughProxy]
-     * under [CLOUD_CODE_URL_LOCK], ensuring CLI args and env vars share one decision.
+     * CloudCode traffic through the local proxy and records both [coreRoutedThroughProxy]
+     * and [coreLaunchedWithProxy] under [CLOUD_CODE_URL_LOCK], ensuring CLI args and env
+     * vars share one decision.
      */
     @JvmStatic
     fun resolveAndRecordLaunchProxyMode(context: Context?): Boolean {
@@ -756,6 +775,7 @@ object CloudCodeHybridProxy {
                 hasSwitchedAccountOverride()
             )
             coreRoutedThroughProxy = useLocalProxy
+            coreLaunchedWithProxy = useLocalProxy
             return useLocalProxy
         }
     }
@@ -909,6 +929,109 @@ object CloudCodeHybridProxy {
         wantProxy,
         currentlyProxied
     )
+
+    /**
+     * Returns `true` when the desired state requires the local `/cloudcode` proxy (`wantProxy`)
+     * but the running `language_server` process was launched without `--cloud_code_endpoint` /
+     * `CLOUD_CODE_URL` (`!launchedWithProxy`).
+     *
+     * Because `language_server` periodically resets runtime `SetCloudCodeURL` overrides back to
+     * its startup default (`https://daily-cloudcode-pa.googleapis.com` when unpinned), a
+     * Direct->Proxy transition must restart the core so the proxy endpoint is pinned at launch.
+     */
+    @JvmStatic
+    fun shouldRestartCoreForDirectToProxy(
+        wantProxy: Boolean,
+        launchedWithProxy: Boolean
+    ): Boolean = wantProxy && !launchedWithProxy
+
+    /**
+     * Re-reads the latest desired proxy mode and launch-time proxy pinning under
+     * [CLOUD_CODE_URL_LOCK] to decide whether a running core must restart to switch from
+     * unpinned Direct mode to the local `/cloudcode` proxy.
+     */
+    @JvmStatic
+    fun shouldRestartCoreForDirectToProxy(context: Context?): Boolean {
+        if (context == null) return false
+        val app = context.applicationContext ?: context
+        synchronized(CLOUD_CODE_URL_LOCK) {
+            if (CoreRuntimeState.serverUrl == null || CoreRuntimeState.restarting) {
+                return false
+            }
+            val wantProxy = AiModelManager.shouldUseLocalCloudCodeProxy(
+                app,
+                hasSwitchedAccountOverride()
+            )
+            return shouldRestartCoreForDirectToProxy(wantProxy, coreLaunchedWithProxy)
+        }
+    }
+
+    /**
+     * Atomically evaluates a Hybrid routing update under [CLOUD_CODE_URL_LOCK] and returns
+     * `true` when the caller must restart the core:
+     * - Immediately (without calling `SetCloudCodeURL`) when the core was launched without
+     *   `--cloud_code_endpoint` / `CLOUD_CODE_URL` and now needs the local `/cloudcode` proxy.
+     * - After a live `SetCloudCodeURL` RPC fails ([TransitionResult.RPC_FAILED]) and leaves
+     *   the core on the wrong Direct/Proxy routing mode.
+     *
+     * Proxy->Proxy saves and Proxy->Direct switches on a proxy-launched core continue to use
+     * live in-place `SetCloudCodeURL` updates without restarting.
+     */
+    @JvmStatic
+    internal fun applyHybridTransitionOrNeedsRestart(
+        stateProvider: RuntimeTransitionStateProvider?,
+        poster: CloudCodeUrlPoster?
+    ): Boolean {
+        if (stateProvider == null || poster == null) {
+            return false
+        }
+        synchronized(CLOUD_CODE_URL_LOCK) {
+            if (CoreRuntimeState.serverUrl == null || CoreRuntimeState.restarting) {
+                return false
+            }
+            val wantProxy = stateProvider.shouldUseLocalProxy()
+            if (shouldRestartCoreForDirectToProxy(wantProxy, coreLaunchedWithProxy)) {
+                return true
+            }
+            val res = applyRuntimeCloudCodeTransition(stateProvider, poster)
+            if (res != TransitionResult.RPC_FAILED) {
+                return false
+            }
+            if (CoreRuntimeState.serverUrl == null || CoreRuntimeState.restarting) {
+                return false
+            }
+            return shouldRestartCoreAfterFailedTransition(
+                res,
+                stateProvider.shouldUseLocalProxy(),
+                coreRoutedThroughProxy
+            )
+        }
+    }
+
+    /** Public [Context] overload for [applyHybridTransitionOrNeedsRestart]. */
+    @JvmStatic
+    fun applyHybridTransitionOrNeedsRestart(context: Context?): Boolean {
+        if (context == null) return false
+        val app = context.applicationContext ?: context
+        val needsRestart = applyHybridTransitionOrNeedsRestart(
+            object : RuntimeTransitionStateProvider {
+                override fun shouldUseLocalProxy(): Boolean =
+                    AiModelManager.shouldUseLocalCloudCodeProxy(app, hasSwitchedAccountOverride())
+
+                override fun resolveGatewayPort(): Int = AiModelManager.resolveGatewayPort(app)
+
+                override fun resolveGatewayToken(): String? =
+                    AiModelManager.readPublishedGatewayToken(app.filesDir)
+            },
+            CloudCodeUrlPoster { port, csrf, cloudCodeUrl, wantProxy ->
+                postSetCloudCodeUrl(app, port, csrf, cloudCodeUrl, wantProxy)
+            }
+        )
+        if (needsRestart) {
+            logWarn("Hybrid Direct->Proxy or failed CloudCode transition requires core restart")
+        }
+        return needsRestart
+    }
 
     @JvmOverloads
     @JvmStatic

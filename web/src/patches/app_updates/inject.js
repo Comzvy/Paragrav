@@ -9,6 +9,70 @@
 var desktopUpdaterState = null;
 var desktopUpdaterBusy = false;
 var androidUpdaterInitialized = false;
+var APP_UPDATES_INLINE_STYLE_ID = 'agy-app-updates-inline-styles';
+
+function ensureAppUpdatesCardStyles() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(APP_UPDATES_STYLE_ID)) return;
+  if (typeof isNativeAppUpdatesSheetSupported !== 'function' || !isNativeAppUpdatesSheetSupported()) {
+    ensureAppUpdatesStyles();
+    return;
+  }
+  if (document.getElementById(APP_UPDATES_INLINE_STYLE_ID)) return;
+  var style = document.createElement('style');
+  style.id = APP_UPDATES_INLINE_STYLE_ID;
+  style.setAttribute('data-agy', 'app-updates-inline-styles');
+  style.textContent = [
+    '.agy-upd-card {',
+    '  background: var(--card, rgba(128, 128, 128, 0.08));',
+    '  border: 1px solid var(--border, rgba(128, 128, 128, 0.24));',
+    '  border-radius: 12px; padding: 14px 16px;',
+    '  display: flex; flex-direction: column; gap: 12px;',
+    '  color: var(--foreground, inherit);',
+    '}',
+    '.agy-upd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
+    '.agy-upd-title-wrap { min-width: 0; flex: 1 1 200px; }',
+    '.agy-upd-title { font-size: var(--text-sm, 13px); font-weight: 600; line-height: 1.35; }',
+    '.agy-upd-desc { font-size: var(--text-xs, 12px); color: var(--muted-foreground, #8e9299); line-height: 1.45; margin-top: 3px; }',
+    '.agy-upd-pill {',
+    '  display: inline-flex; align-items: center; gap: 5px;',
+    '  font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;',
+    '  background: var(--secondary, rgba(128, 128, 128, 0.16));',
+    '  border: 1px solid var(--border, rgba(128, 128, 128, 0.24));',
+    '  color: var(--foreground, inherit); white-space: nowrap; flex-shrink: 0;',
+    '}',
+    '.agy-upd-pill-new { background: rgba(49, 133, 255, 0.16); border-color: rgba(49, 133, 255, 0.45); color: var(--primary, #3185FF); }',
+    '.agy-upd-status {',
+    '  font-size: 12px; line-height: 1.45; padding: 8px 10px; border-radius: 8px;',
+    '  background: var(--secondary, rgba(128, 128, 128, 0.10));',
+    '  border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); word-break: break-word;',
+    '}',
+    '.agy-upd-status-err { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.10); }',
+    '.agy-upd-status-ok { border-color: rgba(34, 197, 94, 0.42); background: rgba(34, 197, 94, 0.10); }',
+    '.agy-upd-status-warn { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); }',
+    '.agy-upd-progress-wrap { display: flex; flex-direction: column; gap: 5px; }',
+    '.agy-upd-progress-track { width: 100%; height: 5px; border-radius: 999px; background: rgba(128, 128, 128, 0.22); overflow: hidden; position: relative; }',
+    '.agy-upd-progress-fill { height: 100%; border-radius: 999px; background: var(--primary, #3185FF); transition: width 140ms ease; }',
+    '.agy-upd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
+    '.agy-upd-btn {',
+    '  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;',
+    '  padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 500; line-height: 1.2;',
+    '  cursor: pointer; border: 1px solid var(--border, rgba(128, 128, 128, 0.28));',
+    '  background: var(--secondary, rgba(128, 128, 128, 0.14)); color: var(--foreground, inherit); font-family: inherit;',
+    '}',
+    '.agy-upd-btn:disabled { opacity: 0.55; cursor: default; }',
+    '.agy-upd-btn-primary { background: var(--primary, #3185FF); border-color: transparent; color: var(--primary-foreground, #FFFFFF); }',
+    '.agy-upd-btn-danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.36); color: #ef4444; }',
+    '.agy-upd-toggles { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border, rgba(128, 128, 128, 0.18)); }',
+    '.agy-upd-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; cursor: pointer; }',
+    '.agy-upd-toggle-text { min-width: 0; flex: 1; }',
+    '.agy-upd-toggle-label { font-weight: 500; }',
+    '.agy-upd-toggle-sub { font-size: 11px; color: var(--muted-foreground, #8e9299); }',
+    '.agy-upd-checkbox { width: 16px; height: 16px; flex-shrink: 0; cursor: pointer; accent-color: var(--primary, #3185FF); }',
+    '.agy-upd-nav-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--primary, #3185FF); flex-shrink: 0; margin-left: auto; }'
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
 
 function updaterApiHeaders() {
   var h = { 'Content-Type': 'application/json' };
@@ -534,7 +598,7 @@ function injectAppUpdatesSection() {
   var anchor = findGeneralSettingsAnchorSection();
   if (!anchor || !anchor.host || !anchor.afterNode) return false;
 
-  ensureAppUpdatesStyles();
+  ensureAppUpdatesCardStyles();
 
   var section = document.createElement('div');
   section.id = APP_UPDATES_SECTION_ID;
@@ -613,6 +677,14 @@ function initAndroidInAppUpdater() {
 }
 
 function installAppUpdatesInjector() {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:native-sheet-closed', function (ev) {
+      if (ev && ev.detail && ev.detail.sheetId === 'app_updates') {
+        refreshAppUpdatesCard();
+      }
+    });
+  }
+
   function start() {
     if (!document.body) return;
     initAndroidInAppUpdater();

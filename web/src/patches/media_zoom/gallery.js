@@ -35,6 +35,54 @@ function mzFilenameFromSrc(src, isSvg) {
   return 'image.png';
 }
 
+function mzResolveReactFullSrc(el) {
+  var cur = el;
+  var hops = 0;
+  while (cur && cur.nodeType === 1 && hops < 5) {
+    try {
+      var keys = Object.keys(cur);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k.indexOf('__reactFiber$') !== 0 && k.indexOf('__reactInternalInstance$') !== 0) continue;
+        var fiber = cur[k];
+        var depth = 0;
+        while (fiber && depth < 14) {
+          var props = fiber.memoizedProps;
+          if (props && typeof props === 'object' && typeof props.src === 'function' &&
+              (props.mediaType === 'image' || Object.prototype.hasOwnProperty.call(props, 'originalFilePath'))) {
+            try {
+              var resolved = props.src();
+              if (typeof resolved === 'string') {
+                var clean = resolved.trim();
+                if (clean && isSafeMediaSrc(clean)) return clean;
+              }
+            } catch (_) {}
+          }
+          fiber = fiber.return;
+          depth++;
+        }
+      }
+    } catch (_) {}
+    cur = cur.parentElement;
+    hops++;
+  }
+  return '';
+}
+
+function mzResolveGalleryTriggerEl(el) {
+  if (!el || el.nodeType !== 1) return null;
+  var openBtn = mzSafeClosest(el, '[data-testid="input-attachment-open"]');
+  if (openBtn) return openBtn;
+  var btn = mzSafeClosest(el, 'button, [role="button"]');
+  if (btn) {
+    var tid = typeof btn.getAttribute === 'function' ? (btn.getAttribute('data-testid') || '') : '';
+    if (tid !== 'input-attachment-remove' && tid !== 'chat-composer-attachment-remove') {
+      return btn;
+    }
+  }
+  return null;
+}
+
 function mzExtractGalleryItem(el, mode) {
   if (!el || !el.tagName) return null;
   var tag = el.tagName.toLowerCase();
@@ -56,18 +104,30 @@ function mzExtractGalleryItem(el, mode) {
         if (lbl) alt = lbl;
       }
     }
-    var isSvg = /^data:image\/svg\+xml[;,]/i.test(src) || /\.svg(?:$|[?#])/i.test(src);
+    var triggerEl = mode === 'modal' ? mzResolveGalleryTriggerEl(el) : null;
+    var resolvedFullSrc = '';
+    if (mode === 'modal') {
+      resolvedFullSrc = mzResolveReactFullSrc(triggerEl || el);
+      if (resolvedFullSrc && resolvedFullSrc === src) {
+        resolvedFullSrc = '';
+      }
+    }
+    var effectiveSrc = resolvedFullSrc || src;
+    var isSvg = /^data:image\/svg\+xml[;,]/i.test(effectiveSrc) || /\.svg(?:$|[?#])/i.test(effectiveSrc);
     var bg = '';
     try {
       if (el.style && el.style.backgroundColor) bg = el.style.backgroundColor;
     } catch (_) {}
     return {
-      src: src,
+      src: effectiveSrc,
+      thumbSrc: src,
+      resolvedSrc: resolvedFullSrc || '',
       alt: alt || (isSvg ? 'Diagram preview' : 'Image preview'),
-      filename: mzFilenameFromSrc(src, isSvg),
+      filename: mzFilenameFromSrc(effectiveSrc, isSvg),
       isSvg: isSvg,
       bg: bg,
-      element: el
+      element: el,
+      triggerEl: triggerEl
     };
   }
   if (tag === 'svg' && mode === 'inline') {
@@ -217,9 +277,10 @@ function collectGalleryForElement(triggerEl, mode) {
   }
 
   if (activeIndex < 0 && fallbackItem) {
-    // Match by src if mediaEl was detached/replaced, otherwise prepend cleanly
+    // Match by src or thumbSrc if mediaEl was detached/replaced, otherwise prepend cleanly
     for (var k = 0; k < items.length; k++) {
-      if (items[k].src === fallbackItem.src) {
+      if (items[k].src === fallbackItem.src ||
+          (fallbackItem.thumbSrc && items[k].thumbSrc === fallbackItem.thumbSrc)) {
         activeIndex = k;
         break;
       }
@@ -271,7 +332,8 @@ function findGalleryBySrcInDocument(doc, targetSrc) {
       if (!img) continue;
       if (mzSafeClosest(img, '[data-testid="media-modal"], .agy-mz-overlay')) continue;
       var candidateSrc = String(img.currentSrc || img.src || (typeof img.getAttribute === 'function' ? img.getAttribute('src') : '') || '').trim();
-      if (candidateSrc && candidateSrc === cleanTarget) {
+      var candidateFull = mzResolveReactFullSrc(mzResolveGalleryTriggerEl(img) || img);
+      if ((candidateSrc && candidateSrc === cleanTarget) || (candidateFull && candidateFull === cleanTarget)) {
         var collected = collectGalleryForElement(img, 'modal');
         if (collected.items.length > 1) return collected;
       }

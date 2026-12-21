@@ -31,6 +31,10 @@ function initGeminiUi() {
     return global.__agGeminiUi || null;
   }
 
+  if (typeof initGeminiLiteMotion === 'function') {
+    try { initGeminiLiteMotion(doc); } catch (_) {}
+  }
+
   if (doc && (doc.head || doc.documentElement)) {
     installAllGeminiStyles();
   }
@@ -68,6 +72,8 @@ function initGeminiUi() {
     syncCustomTheme: typeof syncGeminiCustomTheme === 'function' ? syncGeminiCustomTheme : function () { return false; },
     triggerNewChatWave: typeof triggerGeminiNewChatWave === 'function' ? triggerGeminiNewChatWave : function () { return false; },
     syncState: typeof syncGeminiDomState === 'function' ? syncGeminiDomState : function () { return false; },
+    isLiteMotion: typeof isGeminiLiteMotionEnabled === 'function' ? isGeminiLiteMotionEnabled : function () { return false; },
+    setLiteMotion: typeof setGeminiLiteMotionEnabled === 'function' ? setGeminiLiteMotionEnabled : function () { return false; },
     IDS: typeof GEMINI_IDS !== 'undefined' ? GEMINI_IDS : getGeminiIdsSafe(),
     CLASSES: typeof GEMINI_CLASSES !== 'undefined' ? GEMINI_CLASSES : getGeminiClassesSafe()
   };

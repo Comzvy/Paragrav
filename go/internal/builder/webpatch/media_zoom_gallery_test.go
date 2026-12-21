@@ -624,6 +624,7 @@ function createMockDom() {
   return {
     win,
     doc,
+    sandbox,
     api: win.__agMediaZoom,
     createEvent,
     dispatchEvent,
@@ -1156,6 +1157,270 @@ function swipe(env, target, x0, y0, x1, y1, stepMs) {
   assert.strictEqual(doc.querySelector('[data-testid="agy-mz-gallery-next"]').disabled, true);
   assert.strictEqual(doc.querySelector('[data-testid="agy-mz-gallery-prev"]').disabled, false);
   api.closeInlineLightbox();
+}
+
+// =========================================================================
+// 9. Thumbnail-Backed Composer input-attachment Gallery (Sync + Async React)
+//    Navigating 1/2 -> 2/2 -> 1/2 MUST load full-res URLs, NEVER thumbnails,
+//    and Copy/Download MUST always receive full-res URLs.
+// =========================================================================
+{
+  const env = createMockDom();
+  const { doc, win, sandbox, api } = env;
+
+  const copiedUrls = [];
+  const mockNav = {
+    clipboard: {
+      writeText(text) {
+        copiedUrls.push(text);
+        return Promise.resolve();
+      }
+    }
+  };
+  win.navigator = mockNav;
+  sandbox.navigator = mockNav;
+  const origAppend = doc.body.appendChild.bind(doc.body);
+  const downloadedHrefs = [];
+  doc.body.appendChild = (child) => {
+    if (child && child.tagName === "A" && child.download) {
+      downloadedHrefs.push({ href: child.href, download: child.download });
+    }
+    return origAppend(child);
+  };
+
+  // Build composer input-attachment strip with 2 images whose strip <img> tags
+  // render tiny 320px compressed thumbnails while clicking [data-testid="input-attachment-open"]
+  // causes React to update the shared [data-testid="media-modal-image"] to full-res.
+  const composerStrip = doc.createElement("div");
+  composerStrip.setAttribute("data-testid", "composer-attachments-strip");
+  const fullUrls = [
+    "data:image/png;base64,FULLRES_IMAGE_ONE_DATA",
+    "data:image/png;base64,FULLRES_IMAGE_TWO_DATA"
+  ];
+  const thumbUrls = [
+    "data:image/png;base64,TINY_THUMB_1",
+    "data:image/png;base64,TINY_THUMB_2"
+  ];
+
+  let activeModal = null;
+  let activeModalImg = null;
+  let openModalForIndex = null;
+  const openBtns = [];
+  const thumbImgs = [];
+  const triggerClickCounts = [0, 0];
+
+  for (let i = 0; i < 2; i++) {
+    const att = doc.createElement("div");
+    att.setAttribute("data-testid", "input-attachment");
+    const openBtn = doc.createElement("button");
+    openBtn.setAttribute("type", "button");
+    openBtn.setAttribute("data-testid", "input-attachment-open");
+    openBtn.setAttribute("aria-label", "Preview photo " + (i + 1));
+    const thumb = doc.createElement("img");
+    thumb.src = thumbUrls[i];
+    thumb.alt = "Image";
+    thumb.setRect({ width: 32, height: 32 });
+    openBtn.appendChild(thumb);
+
+    const removeBtn = doc.createElement("button");
+    removeBtn.setAttribute("type", "button");
+    removeBtn.setAttribute("data-testid", "input-attachment-remove");
+
+    openBtn.addEventListener("click", () => {
+      triggerClickCounts[i]++;
+      if (openModalForIndex) openModalForIndex(i);
+    });
+
+    att.appendChild(openBtn);
+    att.appendChild(removeBtn);
+    composerStrip.appendChild(att);
+    openBtns.push(openBtn);
+    thumbImgs.push(thumb);
+  }
+  doc.body.appendChild(composerStrip);
+
+  let upstreamCopySrc = "";
+  let upstreamDownloadSrc = "";
+  let currentReactSlot = 0;
+
+  openModalForIndex = (idx) => {
+    currentReactSlot = idx;
+    if (!activeModal) {
+      activeModal = doc.createElement("div");
+      activeModal.setAttribute("data-testid", "media-modal");
+      const header = doc.createElement("div");
+      header.setAttribute("data-testid", "media-modal-header");
+      const copyBtn = doc.createElement("button");
+      copyBtn.setAttribute("data-testid", "media-modal-copy");
+      copyBtn.addEventListener("click", () => { upstreamCopySrc = fullUrls[currentReactSlot]; });
+      const dlBtn = doc.createElement("button");
+      dlBtn.setAttribute("data-testid", "media-modal-download");
+      dlBtn.addEventListener("click", () => { upstreamDownloadSrc = fullUrls[currentReactSlot]; });
+      header.appendChild(copyBtn);
+      header.appendChild(dlBtn);
+
+      const stage = doc.createElement("div");
+      stage.setAttribute("data-testid", "media-modal-stage");
+      const txWrap = doc.createElement("div");
+      activeModalImg = doc.createElement("img");
+      activeModalImg.setAttribute("data-testid", "media-modal-image");
+      activeModalImg.src = fullUrls[idx];
+      txWrap.appendChild(activeModalImg);
+      stage.appendChild(txWrap);
+      activeModal.appendChild(header);
+      activeModal.appendChild(stage);
+      doc.body.appendChild(activeModal);
+    } else {
+      // Simulate React 18/19 async commit updating the shared modal image to full-res
+      sandbox.setTimeout(() => {
+        if (activeModalImg) activeModalImg.setAttribute("src", fullUrls[idx]);
+      }, 20);
+    }
+  };
+
+  // 9a. User taps attachment 1/2 -> React mounts modal with full-1
+  openBtns[0].click();
+  assert.strictEqual(triggerClickCounts[0], 1);
+  const entry = api.enhanceMediaModal(activeModal);
+  assert(entry, "enhanceMediaModal must enhance thumbnail-backed input-attachment modal");
+  assert.strictEqual(activeModalImg.src, fullUrls[0], "Slot 1/2 must show full-res image 1");
+  assert.strictEqual(activeModal.querySelector('[data-testid="agy-mz-gallery-counter"]').textContent, "1 / 2");
+
+  // 9b. Navigate 1/2 -> 2/2: MUST delegate to sibling input-attachment-open trigger (with re-entrancy guard)
+  //     and MUST NEVER assign TINY_THUMB_2 to media-modal-image!
+  const seenModalSrcs = [];
+  const origSetAttr = activeModalImg.setAttribute.bind(activeModalImg);
+  activeModalImg.setAttribute = (k, v) => {
+    if (k === "src") seenModalSrcs.push(String(v));
+    return origSetAttr(k, v);
+  };
+
+  activeModal.querySelector('[data-testid="agy-mz-gallery-next"]').click();
+  assert.strictEqual(triggerClickCounts[1], 1, "Next must synthetically click sibling [data-testid=input-attachment-open]");
+  // Before async React commit fires, img must NOT have been overwritten with TINY_THUMB_2
+  assert.strictEqual(seenModalSrcs.includes(thumbUrls[1]), false, "MUST NEVER write low-res thumbUrls[1] into media-modal-image");
+  env.advance(30); // Async React commit resolves full-2
+  assert.strictEqual(activeModalImg.src, fullUrls[1], "Slot 2/2 must display FULL-RES image 2");
+  assert.strictEqual(activeModal.querySelector('[data-testid="agy-mz-gallery-counter"]').textContent, "2 / 2");
+  assert.strictEqual(seenModalSrcs.includes(thumbUrls[1]), false, "Low-res thumbnail 2 must NEVER be set on modal img");
+
+  // Copy & Download on slot 2/2 (now React-managed at slot 1) get full-res image 2
+  activeModal.querySelector('[data-testid="media-modal-copy"]').click();
+  activeModal.querySelector('[data-testid="media-modal-download"]').click();
+  assert.strictEqual(upstreamCopySrc, fullUrls[1], "Copy on slot 2/2 must copy full-res image 2");
+  assert.strictEqual(upstreamDownloadSrc, fullUrls[1], "Download on slot 2/2 must download full-res image 2");
+
+  // 9c. Navigate 2/2 -> 1/2: uses cached full-res slot 1 immediately (no extra click needed, no thumbnail!)
+  activeModal.querySelector('[data-testid="agy-mz-gallery-prev"]').click();
+  env.advance(300);
+  assert.strictEqual(activeModalImg.src, fullUrls[0], "Returning to 1/2 must show FULL-RES image 1");
+  assert.strictEqual(activeModal.querySelector('[data-testid="agy-mz-gallery-counter"]').textContent, "1 / 2");
+  assert.strictEqual(seenModalSrcs.includes(thumbUrls[0]), false, "Low-res thumbnail 1 must NEVER be set on modal img");
+
+  // Copy & Download on slot 1/2 while React still points at slot 2/2 intercept and use FULL-RES image 1!
+  copiedUrls.length = 0;
+  downloadedHrefs.length = 0;
+  activeModal.querySelector('[data-testid="media-modal-copy"]').click();
+  activeModal.querySelector('[data-testid="media-modal-download"]').click();
+  assert.strictEqual(copiedUrls.length, 1, "Intercepted copy must trigger with cached full-res slot 1");
+  assert.strictEqual(copiedUrls[0], fullUrls[0], "Copied URL must be full-res image 1, never thumbnail");
+  assert.strictEqual(downloadedHrefs.length, 1, "Intercepted download must trigger with cached full-res slot 1");
+  assert.strictEqual(downloadedHrefs[0].href, fullUrls[0], "Downloaded URL must be full-res image 1, never thumbnail");
+
+  // React reconciliation guard: if React re-renders slot 2/2 onto img while user is viewing 1/2,
+  // imgObserver restores full-res image 1 (never thumbnail 1)!
+  activeModalImg.setAttribute("src", fullUrls[1]);
+  assert.strictEqual(activeModalImg.src, fullUrls[0], "Reconciliation must restore full-res image 1");
+
+  // 9d. Navigate 1/2 -> 2/2 again: cached full-res image 2 is reused without re-clicking trigger
+  activeModal.querySelector('[data-testid="agy-mz-gallery-next"]').click();
+  env.advance(300);
+  assert.strictEqual(activeModalImg.src, fullUrls[1], "Cached full-res image 2 restored on return to 2/2");
+  assert.strictEqual(triggerClickCounts[1], 1, "Cached full-res slot 2 must not re-click trigger");
+
+  entry.destroy();
+  doc.body.removeChild(activeModal);
+  doc.body.removeChild(composerStrip);
+}
+
+// =========================================================================
+// 10. Thumbnail-Backed user-message-media-scroll Gallery with React DH Fiber
+//     Each sent attachment has its own modal; DH fiber exposes full-res F3a()
+//     so navigating 1/2 -> 2/2 shows FULL-RES image 2 without spawning a 2nd modal.
+// =========================================================================
+{
+  const env = createMockDom();
+  const { doc, api } = env;
+
+  const strip = doc.createElement("div");
+  strip.setAttribute("data-testid", "user-message-media-scroll");
+  const thumbs = ["data:image/png;base64,SENT_THUMB_1", "data:image/png;base64,SENT_THUMB_2"];
+  const fulls = ["https://127.0.0.1:45257/artifacts/sent-full-1.png", "https://127.0.0.1:45257/artifacts/sent-full-2.png"];
+  const sentBtns = [];
+  let secondBtnClicks = 0;
+
+  for (let i = 0; i < 2; i++) {
+    const btn = doc.createElement("button");
+    btn.setAttribute("aria-label", "Sent Photo " + (i + 1));
+    // Simulate React DH/CH fiber ancestor exposing src: () => F3a(...)
+    btn["__reactFiber$test"] = {
+      memoizedProps: {},
+      return: {
+        memoizedProps: {
+          mediaType: "image",
+          originalFilePath: "photo-" + (i + 1) + ".png",
+          src: () => fulls[i]
+        },
+        return: null
+      }
+    };
+    if (i === 1) {
+      btn.addEventListener("click", () => { secondBtnClicks++; });
+    }
+    const im = doc.createElement("img");
+    im.src = thumbs[i];
+    im.setRect({ width: 64, height: 64 });
+    btn.appendChild(im);
+    strip.appendChild(btn);
+    sentBtns.push(btn);
+  }
+  doc.body.appendChild(strip);
+
+  // User taps sent attachment 1/2 -> React mounts EI modal with full-1 (or even initially thumb-1)
+  sentBtns[0].click();
+  const modal = doc.createElement("div");
+  modal.setAttribute("data-testid", "media-modal");
+  const stage = doc.createElement("div");
+  stage.setAttribute("data-testid", "media-modal-stage");
+  const tx = doc.createElement("div");
+  const modalImg = doc.createElement("img");
+  modalImg.setAttribute("data-testid", "media-modal-image");
+  modalImg.src = fulls[0];
+  tx.appendChild(modalImg);
+  stage.appendChild(tx);
+  modal.appendChild(stage);
+  doc.body.appendChild(modal);
+
+  const entry = api.enhanceMediaModal(modal);
+  assert(entry);
+  assert.strictEqual(modal.querySelector('[data-testid="agy-mz-gallery-counter"]').textContent, "1 / 2");
+  assert.strictEqual(modalImg.src, fulls[0]);
+
+  // Navigate 1/2 -> 2/2 -> MUST resolve fulls[1] from DH fiber (NOT thumbs[1], and MUST NOT click sentBtns[1] to spawn a 2nd modal!)
+  modal.querySelector('[data-testid="agy-mz-gallery-next"]').click();
+  env.advance(300);
+  assert.strictEqual(modalImg.src, fulls[1], "Sent message gallery 2/2 must display full-res artifact URL from DH fiber");
+  assert.strictEqual(secondBtnClicks, 0, "user-message-media-scroll must NOT click sibling button (avoids duplicate modal)");
+  assert.strictEqual(modal.querySelector('[data-testid="agy-mz-gallery-counter"]').textContent, "2 / 2");
+
+  // Navigate back 2/2 -> 1/2 -> displays fulls[0]
+  modal.querySelector('[data-testid="agy-mz-gallery-prev"]').click();
+  env.advance(300);
+  assert.strictEqual(modalImg.src, fulls[0], "Returning to sent message 1/2 must display full-res image 1");
+
+  entry.destroy();
+  doc.body.removeChild(modal);
+  doc.body.removeChild(strip);
 }
 
 console.log("ALL_MEDIA_ZOOM_GALLERY_TESTS_PASSED");

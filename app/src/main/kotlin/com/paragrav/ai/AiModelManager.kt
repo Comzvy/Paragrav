@@ -1059,6 +1059,7 @@ object AiModelManager {
             }
             // Record outside CONFIG_LOCK to preserve global lock order (CLOUD_CODE_URL_LOCK -> CONFIG_LOCK).
             CloudCodeHybridProxy.setCoreRoutedThroughProxy(resolvedUseLocalProxy)
+            CloudCodeHybridProxy.setCoreLaunchedWithProxy(resolvedUseLocalProxy)
         } catch (e: Exception) {
             logWarnSafe("Failed to apply AI environment: ${e.message}")
         }

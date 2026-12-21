@@ -8,8 +8,45 @@
  */
 
 var REMOTE_CARD_MARKER = 'data-agy-remote-card';
+var REMOTE_INLINE_STYLE_ID = 'agy-remote-desktop-inline-styles';
+
+function ensureRemoteInlineStyles() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(REMOTE_STYLE_ID)) return;
+  if (typeof isNativeRemoteSheetSupported !== 'function' || !isNativeRemoteSheetSupported()) {
+    ensureRemoteStyles();
+    return;
+  }
+  if (document.getElementById(REMOTE_INLINE_STYLE_ID)) return;
+  var style = document.createElement('style');
+  style.id = REMOTE_INLINE_STYLE_ID;
+  style.textContent = [
+    '.agy-remote-inline-card {',
+    '  width: 100%; box-sizing: border-box;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.22)));',
+    '  background: var(--card, #1e1f20); border-radius: 24px;',
+    '  padding: 14px 16px; margin-bottom: 12px;',
+    '}',
+    '.agy-remote-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }',
+    '.agy-remote-hint { font-size: var(--text-xs, 11px); color: var(--muted-foreground, #8e8e93); line-height: 1.4; }',
+    '.agy-remote-btn {',
+    '  appearance: none; border-radius: 9999px; height: 34px; padding: 0 14px;',
+    '  font-size: var(--text-sm, 12px); font-weight: 600; line-height: 1.25;',
+    '  font-family: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0;',
+    '  display: inline-flex; align-items: center; justify-content: center; gap: 5px;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.28)));',
+    '  background: var(--secondary, rgba(128,128,128,0.14)); color: var(--foreground, inherit); box-sizing: border-box;',
+    '}',
+    '.agy-remote-btn-primary { background: var(--primary, #007acc); border-color: var(--primary, #007acc); color: var(--primary-foreground, #ffffff); }',
+    '@media (pointer: coarse) { .agy-remote-btn { min-height: 36px; } }'
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
 
 function openRemoteFromSettings(opts) {
+  if (!(opts && opts.autoStartScanner) && typeof tryOpenNativeRemoteSheet === 'function' && tryOpenNativeRemoteSheet()) {
+    return;
+  }
   if (typeof window !== 'undefined' && typeof window.__agSettingsNavigateScreen === 'function') {
     window.__agSettingsNavigateScreen('Remote', opts || null);
     return;
@@ -32,7 +69,7 @@ function injectRemoteAppCard() {
     }
     return;
   }
-  ensureRemoteStyles();
+  ensureRemoteInlineStyles();
   var card = document.createElement('div');
   card.className = 'agy-remote-inline-card';
   card.setAttribute(REMOTE_CARD_MARKER, '1');
@@ -126,6 +163,17 @@ function registerRemoteSettingsNavInjector(fn) {
 
 function installRemoteDesktopInjector() {
   registerRemoteSettingsNavInjector(injectRemoteSettingsNavSync);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:native-sheet-closed', function (ev) {
+      if (ev && ev.detail && ev.detail.sheetId === 'remote_desktop') {
+        try {
+          currentWorkspaceState = getWorkspaceState();
+          injectRemoteAppCard();
+          updateRemoteNavIndicators();
+        } catch (_) {}
+      }
+    });
+  }
 
   function start() {
     if (!document.body) return;

@@ -115,6 +115,17 @@ class AndroidBridgeSecurityTest {
         assertMethodContract("getSystemTheme", String::class.java)
         assertMethodContract("isDesktopMode", Boolean::class.javaPrimitiveType!!)
         assertMethodContract("isVoiceRecognitionAvailable", Boolean::class.javaPrimitiveType!!)
+        assertMethodContract("isNativeSheetsSupported", Boolean::class.javaPrimitiveType!!)
+
+        // Native bottom sheet bridge contract (token-gated, non-overloaded)
+        assertMethodContract(
+            "openNativeSheet",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodAbsent("openNativeSheet")
+        assertMethodAbsent("openNativeSheet", String::class.java)
 
         // Local LLM bridge contracts (async JSON + no overloaded @JavascriptInterface names)
         assertMethodContract("startLocalLlmServer", String::class.java, String::class.java, String::class.java)
@@ -170,8 +181,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 92 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI + 6 In-App Updater)",
-            seenJsMethodNames.size == 92,
+            "exact 94 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets)",
+            seenJsMethodNames.size == 94,
         )
     }
 
@@ -339,6 +350,7 @@ class AndroidBridgeSecurityTest {
         for (bad in badTokens) {
             bridge.openDirectoryPicker(bad)
             assertFalse("openAgentBrowser rejected for bad token", bridge.openAgentBrowser(bad))
+            assertFalse("openNativeSheet rejected for bad token", bridge.openNativeSheet(bad, "ai_models"))
             assertFalse("setTheme rejected for bad token", bridge.setTheme(bad, "dark"))
             assertFalse("setThemeByUser rejected for bad token", bridge.setThemeByUser(bad, "dark"))
             bridge.onVisualThemeChanged(bad, "dark")
@@ -395,6 +407,8 @@ class AndroidBridgeSecurityTest {
 
         // Confirm notification & browser bridge methods fail safely when appContext is null
         assertFalse("openAgentBrowser safe with null appContext", bridge.openAgentBrowser(validToken))
+        assertFalse("isNativeSheetsSupported false with null appContext", bridge.isNativeSheetsSupported())
+        assertFalse("openNativeSheet safe with null appContext", bridge.openNativeSheet(validToken, "ai_models"))
         assertFalse("hasNotificationPermission safe with null appContext", bridge.hasNotificationPermission(validToken))
         assertFalse("requestNotificationPermission safe with null appContext", bridge.requestNotificationPermission(validToken))
         assertFalse(

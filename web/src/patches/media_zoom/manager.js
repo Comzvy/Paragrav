@@ -18,6 +18,7 @@ var MZ_SCAN_MAX_WAIT_MS = 150;
 var mzBackHookInstalled = false;
 var mzInlineTouchStart = null;
 var mzLastModalTrigger = null;
+var mzSyntheticTriggerDepth = 0;
 var mzInlineCleanups = [];
 
 var MZ_OBSERVER_MEDIA_SELECTOR = MZ_MODAL_SELECTOR + ', ' + MZ_VIEWPORT_SELECTOR + ', ' + MZ_VIEWPORT_CONTENT_SELECTOR;
@@ -127,38 +128,35 @@ function enhanceMediaModal(modalEl) {
   var injectedGallery = null;
   if (!hasUpstreamNav) {
     var candidateGallery = null;
+    var isThumbnailBacked = false;
     if (mzLastModalTrigger &&
         (nowMs() - mzLastModalTrigger.time) <= MZ_GALLERY_TRIGGER_MAX_AGE_MS &&
         mzLastModalTrigger.gallery &&
         mzLastModalTrigger.gallery.items.length > 1) {
       var g = mzLastModalTrigger.gallery;
       var clickedItem = g.items[g.index];
-      if (clickedItem && clickedItem.src === initialSrc) {
+      var clickedThumb = clickedItem ? (clickedItem.thumbSrc || clickedItem.src) : '';
+      if (clickedItem && (clickedItem.src === initialSrc || (clickedItem.resolvedSrc && clickedItem.resolvedSrc === initialSrc))) {
         candidateGallery = g;
+        if (clickedThumb && initialSrc && clickedThumb !== initialSrc) {
+          isThumbnailBacked = true;
+        }
       } else {
         for (var gi = 0; gi < g.items.length; gi++) {
-          if (g.items[gi] && g.items[gi].src === initialSrc) {
+          if (g.items[gi] && (g.items[gi].src === initialSrc || g.items[gi].thumbSrc === initialSrc)) {
             candidateGallery = { items: g.items, index: gi, container: g.container, kind: g.kind };
+            var matchedThumb = g.items[gi].thumbSrc || g.items[gi].src;
+            if (matchedThumb && initialSrc && matchedThumb !== initialSrc) {
+              isThumbnailBacked = true;
+            }
             break;
           }
         }
-        // When a thumbnail in a strict attachment strip opens a higher-res modal URL,
-        // keep the gallery intact and preserve the full-res initialSrc for the active slot.
+        // When a thumbnail in a strict/input-attachment strip opens a higher-res modal URL,
+        // mark the gallery thumbnail-backed and preserve the full-res initialSrc for the active slot.
         if (!candidateGallery && (g.kind === 'strict' || g.kind === 'input-attachment') && initialSrc && isSafeMediaSrc(initialSrc)) {
-          var clonedItems = g.items.map(function (it, idx) {
-            if (idx === g.index) {
-              return {
-                src: initialSrc,
-                alt: it.alt,
-                filename: it.filename,
-                isSvg: it.isSvg,
-                bg: it.bg,
-                element: it.element
-              };
-            }
-            return it;
-          });
-          candidateGallery = { items: clonedItems, index: g.index, container: g.container, kind: g.kind };
+          isThumbnailBacked = true;
+          candidateGallery = { items: g.items, index: g.index, container: g.container, kind: g.kind };
         }
       }
     }
@@ -168,16 +166,88 @@ function enhanceMediaModal(modalEl) {
       var matchedGallery = findGalleryBySrcInDocument(doc, initialSrc);
       if (matchedGallery && matchedGallery.items.length > 1) {
         candidateGallery = matchedGallery;
+        var mItem = matchedGallery.items[matchedGallery.index];
+        if (mItem && mItem.thumbSrc && mItem.thumbSrc !== initialSrc) {
+          isThumbnailBacked = true;
+        }
       }
     }
     if (candidateGallery && candidateGallery.items.length > 1) {
+      var clonedGalleryItems = candidateGallery.items.map(function (it, idx) {
+        var thumbSrc = it.thumbSrc || it.src || '';
+        var resolvedSrc = it.resolvedSrc || '';
+        var src = it.src || '';
+        if (idx === candidateGallery.index && initialSrc && isSafeMediaSrc(initialSrc)) {
+          src = initialSrc;
+          if (!isThumbnailBacked || !thumbSrc || initialSrc !== thumbSrc) {
+            resolvedSrc = initialSrc;
+          }
+        } else if (!isThumbnailBacked && src && !resolvedSrc) {
+          // Non-thumbnail-backed strip where inline/strip img src already matches full-res modal src.
+          resolvedSrc = src;
+        }
+        return {
+          src: src,
+          thumbSrc: thumbSrc,
+          resolvedSrc: resolvedSrc,
+          alt: it.alt,
+          filename: it.filename || mzFilenameFromSrc(src, it.isSvg),
+          isSvg: Boolean(it.isSvg),
+          bg: it.bg || '',
+          element: it.element || null,
+          triggerEl: it.triggerEl || null
+        };
+      });
+      // Detect thumbnail-backed galleries even if any sibling had a distinct resolvedSrc
+      // (e.g., first slot loaded async via readFile, or DH resolved full-res).
+      if (!isThumbnailBacked) {
+        for (var ti = 0; ti < clonedGalleryItems.length; ti++) {
+          if (clonedGalleryItems[ti].resolvedSrc &&
+              clonedGalleryItems[ti].thumbSrc &&
+              clonedGalleryItems[ti].resolvedSrc !== clonedGalleryItems[ti].thumbSrc) {
+            isThumbnailBacked = true;
+            break;
+          }
+        }
+      }
+      // For input-attachment strips, sibling clicks update the shared upstream EI modal in place.
+      var canDelegateSiblingTrigger = candidateGallery.kind === 'input-attachment';
       injectedGallery = {
-        items: candidateGallery.items.slice(),
+        items: clonedGalleryItems,
         index: candidateGallery.index,
         initialIndex: candidateGallery.index,
         initialSrc: initialSrc,
+        kind: candidateGallery.kind || 'none',
+        isThumbnailBacked: isThumbnailBacked,
+        canDelegateSiblingTrigger: canDelegateSiblingTrigger,
+        reactManagedIndex: candidateGallery.index,
+        reactManagedSrc: initialSrc,
+        pendingTriggerIndex: -1,
+        pendingTriggerTimer: 0,
         applyingSrc: false
       };
+      // If upstream EI initially rendered a low-res thumbnail while a full-res src is
+      // already resolvable synchronously (e.g. from DH fiber props), upgrade immediately.
+      var initialSlot = injectedGallery.items[injectedGallery.index];
+      if (initialSlot && initialSlot.thumbSrc && initialSrc === initialSlot.thumbSrc) {
+        var immediateFull = mzResolveReactFullSrc(initialSlot.triggerEl || initialSlot.element);
+        if (immediateFull && immediateFull !== initialSrc) {
+          initialSlot.resolvedSrc = immediateFull;
+          initialSlot.src = immediateFull;
+          initialSlot.filename = mzFilenameFromSrc(immediateFull, initialSlot.isSvg);
+          injectedGallery.isThumbnailBacked = true;
+          injectedGallery.applyingSrc = true;
+          try {
+            img.src = immediateFull;
+            if (typeof img.setAttribute === 'function') {
+              img.setAttribute('src', immediateFull);
+            }
+          } finally {
+            injectedGallery.applyingSrc = false;
+          }
+          initialSrc = immediateFull;
+        }
+      }
     }
   }
 
@@ -202,27 +272,128 @@ function enhanceMediaModal(modalEl) {
     }
   }
 
-  function applyInjectedGalleryIndex(nextIdx) {
-    if (!injectedGallery) return false;
-    if (nextIdx < 0 || nextIdx >= injectedGallery.items.length) return false;
-    injectedGallery.index = nextIdx;
-    var item = injectedGallery.items[nextIdx];
+  function clearPendingTriggerTimer() {
+    if (injectedGallery && injectedGallery.pendingTriggerTimer) {
+      clearTimeout(injectedGallery.pendingTriggerTimer);
+      injectedGallery.pendingTriggerTimer = 0;
+    }
+  }
+
+  function setModalImageFromItem(item, srcToUse) {
+    if (!injectedGallery || !item || !srcToUse) return;
     injectedGallery.applyingSrc = true;
     try {
-      img.src = item.src;
+      img.src = srcToUse;
       if (typeof img.setAttribute === 'function') {
-        img.setAttribute('src', item.src);
+        img.setAttribute('src', srcToUse);
         img.setAttribute('alt', item.alt || 'Image preview');
       } else {
         img.alt = item.alt || 'Image preview';
       }
-      lastSrc = item.src;
+      lastSrc = srcToUse;
       if (typeof modalEl.setAttribute === 'function') {
         modalEl.setAttribute('aria-label', item.alt || 'Image preview');
       }
     } finally {
       injectedGallery.applyingSrc = false;
     }
+  }
+
+  function tryResolveItemFullSrcNow(item) {
+    if (!item) return '';
+    if (item.resolvedSrc && (!item.thumbSrc || item.resolvedSrc !== item.thumbSrc)) {
+      return item.resolvedSrc;
+    }
+    var reactFull = mzResolveReactFullSrc(item.triggerEl || item.element);
+    if (reactFull && (!item.thumbSrc || reactFull !== item.thumbSrc)) {
+      item.resolvedSrc = reactFull;
+      item.src = reactFull;
+      item.filename = mzFilenameFromSrc(reactFull, item.isSvg);
+      return reactFull;
+    }
+    return item.resolvedSrc || '';
+  }
+
+  function triggerUpstreamSiblingLoad(item, targetIdx) {
+    if (!injectedGallery || !item || !item.triggerEl || typeof item.triggerEl.click !== 'function') {
+      return false;
+    }
+    if (item.triggerEl.isConnected === false) return false;
+    clearPendingTriggerTimer();
+    var beforeSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || '').trim();
+    injectedGallery.pendingTriggerIndex = targetIdx;
+    mzSyntheticTriggerDepth++;
+    try {
+      item.triggerEl.click();
+    } catch (_) {
+      injectedGallery.pendingTriggerIndex = -1;
+      return false;
+    } finally {
+      mzSyntheticTriggerDepth = Math.max(0, mzSyntheticTriggerDepth - 1);
+    }
+    // Check if click updated img.src synchronously (e.g., synchronous React / test handler)
+    var afterSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || '').trim();
+    if (afterSrc && afterSrc !== beforeSrc && isSafeMediaSrc(afterSrc)) {
+      item.resolvedSrc = afterSrc;
+      item.src = afterSrc;
+      item.filename = mzFilenameFromSrc(afterSrc, item.isSvg);
+      injectedGallery.reactManagedIndex = targetIdx;
+      injectedGallery.reactManagedSrc = afterSrc;
+      injectedGallery.pendingTriggerIndex = -1;
+      lastSrc = afterSrc;
+      if (typeof modalEl.setAttribute === 'function') {
+        modalEl.setAttribute('aria-label', item.alt || 'Image preview');
+      }
+      return true;
+    }
+    // Asynchronous React commit (React 18/19 batching): wait briefly for imgObserver
+    // to receive the upstream full-res src; only fall back to item.src if upstream
+    // never responds (e.g., static DOM without a React click handler).
+    injectedGallery.pendingTriggerTimer = setTimeout(function () {
+      if (!injectedGallery) return;
+      injectedGallery.pendingTriggerTimer = 0;
+      if (injectedGallery.pendingTriggerIndex !== targetIdx || injectedGallery.index !== targetIdx) return;
+      injectedGallery.pendingTriggerIndex = -1;
+      var curSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || '').trim();
+      var fallbackSrc = tryResolveItemFullSrcNow(item) || item.src;
+      if (fallbackSrc && curSrc !== fallbackSrc) {
+        setModalImageFromItem(item, fallbackSrc);
+        if (controller && !controller.isSlideAnimating()) {
+          controller.resetToFit(false);
+          controller.refreshMetrics();
+        }
+      }
+    }, 180);
+    return true;
+  }
+
+  function applyInjectedGalleryIndex(nextIdx) {
+    if (!injectedGallery) return false;
+    if (nextIdx < 0 || nextIdx >= injectedGallery.items.length) return false;
+    clearPendingTriggerTimer();
+    injectedGallery.pendingTriggerIndex = -1;
+    injectedGallery.index = nextIdx;
+    var item = injectedGallery.items[nextIdx];
+
+    var resolved = tryResolveItemFullSrcNow(item);
+    var needsUpstreamTrigger = Boolean(
+      injectedGallery.isThumbnailBacked &&
+      injectedGallery.canDelegateSiblingTrigger &&
+      (!resolved || (item.thumbSrc && resolved === item.thumbSrc)) &&
+      item.triggerEl &&
+      typeof item.triggerEl.click === 'function' &&
+      item.triggerEl.isConnected !== false
+    );
+
+    if (needsUpstreamTrigger) {
+      triggerUpstreamSiblingLoad(item, nextIdx);
+    } else {
+      var targetSrc = resolved || item.src;
+      if (targetSrc) {
+        setModalImageFromItem(item, targetSrc);
+      }
+    }
+
     if (galleryControls) {
       galleryControls.sync(injectedGallery.index, injectedGallery.items.length);
     }
@@ -290,17 +461,21 @@ function enhanceMediaModal(modalEl) {
   }
 
   var onModalActionClickCapture = function (ev) {
-    if (!injectedGallery || injectedGallery.index === injectedGallery.initialIndex) return;
+    if (!injectedGallery) return;
+    var cur = injectedGallery.items[injectedGallery.index];
+    var activeSrc = cur ? (cur.resolvedSrc || cur.src) : '';
+    if (!cur || !activeSrc) return;
+    var reactOutOfSync = injectedGallery.index !== injectedGallery.reactManagedIndex ||
+      (injectedGallery.reactManagedSrc && activeSrc !== injectedGallery.reactManagedSrc);
+    if (!reactOutOfSync) return;
     var targetEl = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
     if (!targetEl) return;
-    var cur = injectedGallery.items[injectedGallery.index];
-    if (!cur || !cur.src) return;
     if (mzSafeClosest(targetEl, MZ_MODAL_COPY_SELECTOR)) {
       ev.preventDefault();
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
       ev.stopPropagation();
       triggerMzHaptic('tap');
-      copyInlineMediaToClipboard(cur.src);
+      copyInlineMediaToClipboard(activeSrc);
       return;
     }
     if (mzSafeClosest(targetEl, MZ_MODAL_DOWNLOAD_SELECTOR)) {
@@ -308,7 +483,7 @@ function enhanceMediaModal(modalEl) {
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
       ev.stopPropagation();
       triggerMzHaptic('tap');
-      downloadInlineMedia(doc, cur.src, cur.filename || 'image.png');
+      downloadInlineMedia(doc, activeSrc, cur.filename || 'image.png');
     }
   };
   var onModalTouchBubble = function (ev) {
@@ -338,11 +513,55 @@ function enhanceMediaModal(modalEl) {
           return;
         }
         var nextSrc = String((img.getAttribute ? img.getAttribute('src') : img.src) || '').trim();
-        if (injectedGallery && !injectedGallery.applyingSrc &&
-            injectedGallery.index !== injectedGallery.initialIndex &&
-            nextSrc === injectedGallery.initialSrc) {
-          applyInjectedGalleryIndex(injectedGallery.index);
-          return;
+        if (injectedGallery && !injectedGallery.applyingSrc) {
+          var activeItem = injectedGallery.items[injectedGallery.index];
+          // 1. Upstream React finished loading the sibling full-res src triggered by us.
+          if (injectedGallery.pendingTriggerIndex === injectedGallery.index &&
+              activeItem && nextSrc && isSafeMediaSrc(nextSrc) &&
+              (!activeItem.thumbSrc || nextSrc !== activeItem.thumbSrc)) {
+            clearPendingTriggerTimer();
+            injectedGallery.pendingTriggerIndex = -1;
+            activeItem.resolvedSrc = nextSrc;
+            activeItem.src = nextSrc;
+            activeItem.filename = mzFilenameFromSrc(nextSrc, activeItem.isSvg);
+            injectedGallery.reactManagedIndex = injectedGallery.index;
+            injectedGallery.reactManagedSrc = nextSrc;
+            lastSrc = nextSrc;
+            if (typeof modalEl.setAttribute === 'function') {
+              modalEl.setAttribute('aria-label', activeItem.alt || 'Image preview');
+            }
+            if (!controller.isSlideAnimating()) {
+              controller.resetToFit(false);
+              controller.refreshMetrics();
+            }
+            return;
+          }
+          // 2. React async upgrade on its currently managed slot (e.g., readFile resolved
+          //    full-res after briefly painting thumbnail wa): capture & cache full-res src.
+          if (injectedGallery.index === injectedGallery.reactManagedIndex &&
+              activeItem && nextSrc && nextSrc !== lastSrc && isSafeMediaSrc(nextSrc)) {
+            var upgradedFromThumb = !activeItem.thumbSrc || nextSrc !== activeItem.thumbSrc;
+            if (upgradedFromThumb) {
+              activeItem.resolvedSrc = nextSrc;
+              activeItem.src = nextSrc;
+              activeItem.filename = mzFilenameFromSrc(nextSrc, activeItem.isSvg);
+              injectedGallery.reactManagedSrc = nextSrc;
+              if (injectedGallery.index === injectedGallery.initialIndex) {
+                injectedGallery.initialSrc = nextSrc;
+              }
+            }
+          }
+          // 3. React re-render reconciliation guard: if React resets img.src back to its
+          //    last managed slot (or a thumbnail) while user is viewing another slot, restore active slot.
+          if (injectedGallery.pendingTriggerIndex < 0 &&
+              injectedGallery.index !== injectedGallery.reactManagedIndex &&
+              (nextSrc === injectedGallery.reactManagedSrc || nextSrc === injectedGallery.initialSrc)) {
+            var expectedSrc = activeItem ? (activeItem.resolvedSrc || activeItem.src) : '';
+            if (expectedSrc && nextSrc !== expectedSrc) {
+              setModalImageFromItem(activeItem, expectedSrc);
+              return;
+            }
+          }
         }
         if (nextSrc !== lastSrc) {
           lastSrc = nextSrc;
@@ -371,6 +590,7 @@ function enhanceMediaModal(modalEl) {
     toolbar: toolbar,
     galleryControls: galleryControls,
     destroy: function () {
+      clearPendingTriggerTimer();
       try { if (imgObserver) imgObserver.disconnect(); } catch (_) {}
       try {
         if (typeof modalEl.removeEventListener === 'function') {
@@ -741,6 +961,7 @@ function installInlineTapInspector(doc) {
 
   var onClickCaptureRecordTrigger = function (ev) {
     try {
+      if (mzSyntheticTriggerDepth > 0) return;
       var tEl = ev && ev.target ? (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement) : null;
       if (!tEl) return;
       if (mzSafeClosest(tEl, '.agy-mz-overlay, ' + MZ_MODAL_SELECTOR + ':not([data-closed])')) return;

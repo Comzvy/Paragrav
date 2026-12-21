@@ -234,10 +234,41 @@ function closeAppUpdateModal() {
   syncFloatingUpdatePill(appUpdateLiveState);
 }
 
+function isNativeAppUpdatesSheetSupported() {
+  try {
+    if (typeof window === 'undefined' || isWindowsDesktopHost() || isRemoteControlWebHost()) {
+      return false;
+    }
+    var a = window.Android;
+    if (!a || typeof a.openNativeSheet !== 'function') return false;
+    if (typeof a.isNativeSheetsSupported === 'function' && !a.isNativeSheetsSupported()) {
+      return false;
+    }
+    return Boolean(getAppUpdatesBridgeToken());
+  } catch (_) {
+    return false;
+  }
+}
+
+function tryOpenNativeAppUpdatesSheet() {
+  if (!isNativeAppUpdatesSheetSupported()) return false;
+  try {
+    var a = window.Android;
+    var tok = getAppUpdatesBridgeToken();
+    return Boolean(a && tok && a.openNativeSheet(tok, 'app_updates'));
+  } catch (_) {
+    return false;
+  }
+}
+
 function openAppUpdateModal(stateOverride) {
   if (typeof document === 'undefined' || !document.body) return false;
   var st = stateOverride || appUpdateLiveState;
   if (!st || !st.latestRelease) return false;
+  if (tryOpenNativeAppUpdatesSheet()) {
+    removeFloatingUpdatePill();
+    return true;
+  }
   ensureAppUpdatesStyles();
   appUpdateModalOpen = true;
   removeFloatingUpdatePill();
@@ -595,7 +626,11 @@ function syncUpdateNavDots(st) {
     if (!el) continue;
     var existing = el.querySelector('.agy-upd-nav-dot');
     if (hasUpd && !existing) {
-      ensureAppUpdatesStyles();
+      if (typeof ensureAppUpdatesCardStyles === 'function') {
+        ensureAppUpdatesCardStyles();
+      } else {
+        ensureAppUpdatesStyles();
+      }
       var dot = document.createElement('span');
       dot.className = 'agy-upd-nav-dot';
       dot.setAttribute('data-agy', 'update-nav-dot');

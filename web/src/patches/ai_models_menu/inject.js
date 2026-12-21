@@ -4,6 +4,54 @@
 
 var CARD_MARKER = 'data-agy-ai-models-card';
 var LOGIN_BTN_MARKER = 'data-agy-ai-login-btn';
+var AI_INLINE_STYLE_ID = 'agy-ai-models-inline-styles';
+
+function ensureAiInlineStyles() {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(STYLE_ID)) return;
+  if (document.getElementById(AI_INLINE_STYLE_ID)) return;
+  var style = document.createElement('style');
+  style.id = AI_INLINE_STYLE_ID;
+  style.textContent = [
+    '.agy-ai-hint { font-size: var(--text-xs, 11.5px); color: var(--muted-foreground, #8e8e93); line-height: 1.4; }',
+    '.agy-ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; min-width: 0; }',
+    '.agy-ai-btn {',
+    '  height: 34px; padding: 0 14px; border-radius: 9999px;',
+    '  font-size: var(--text-sm, 12.5px); font-weight: 600; line-height: 1.25;',
+    '  font-family: inherit; cursor: pointer; box-sizing: border-box; flex-shrink: 0;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.22)));',
+    '  background: var(--secondary, rgba(128,128,128,0.14)); color: var(--foreground, inherit);',
+    '  display: inline-flex; align-items: center; justify-content: center; gap: 5px;',
+    '  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease; white-space: nowrap;',
+    '}',
+    '.agy-ai-btn:disabled { opacity: 0.48; cursor: not-allowed; }',
+    '.agy-ai-btn-primary { background: var(--primary, #3185ff); color: var(--primary-foreground, #ffffff); border-color: var(--primary, #3185ff); }',
+    '.agy-ai-btn-sm { height: 30px; padding: 0 12px; font-size: var(--text-xs, 11.5px); border-radius: 9999px; }',
+    '.agy-ai-inline-card {',
+    '  width: 100%; box-sizing: border-box;',
+    '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.22)));',
+    '  border-radius: 24px; padding: 14px 16px;',
+    '  background: var(--card, rgba(128,128,128,0.06));',
+    '  display: flex; flex-direction: column; gap: 8px;',
+    '}',
+    '@media (pointer: coarse) { .agy-ai-btn:not(.agy-ai-btn-sm) { min-height: 36px; } .agy-ai-btn-sm { min-height: 32px; } }'
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
+
+function refreshAiModelsInlineCards() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  try {
+    var summaries = document.querySelectorAll('[data-agy-ai-summary]');
+    if (!summaries || !summaries.length) return;
+    var nextText = getActiveSummaryText();
+    for (var i = 0; i < summaries.length; i++) {
+      if (summaries[i] && summaries[i].textContent !== nextText) {
+        summaries[i].textContent = nextText;
+      }
+    }
+  } catch (_) {}
+}
 
 function getActiveSummaryText() {
   if (typeof isRemoteControlMode === 'function' && isRemoteControlMode()) {
@@ -48,7 +96,7 @@ function getActiveSummaryText() {
 }
 
 function createInlineSettingsCard() {
-  ensureStyles();
+  ensureAiInlineStyles();
   var card = document.createElement('div');
   card.className = 'agy-ai-inline-card';
   card.setAttribute(CARD_MARKER, '1');
@@ -306,7 +354,7 @@ function scanAndInjectAiMenu() {
         txt === 'Sign in with Google' ||
         matchesAiI18nText(txt, ['139795762522346525', '6425575505542409783']);
       if (isWelcomeGoogle || isInlineSignIn) {
-        ensureStyles();
+        ensureAiInlineStyles();
         var apiBtn = document.createElement('button');
         apiBtn.type = 'button';
         apiBtn.setAttribute(LOGIN_BTN_MARKER, '1');
@@ -375,6 +423,14 @@ function registerAiSettingsNavInjector(fn) {
 
 function installAiModelsMenu() {
   registerAiSettingsNavInjector(injectAiModelsSettingsCard);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:ai-config-changed', refreshAiModelsInlineCards);
+    window.addEventListener('agy:native-sheet-closed', function (ev) {
+      if (ev && ev.detail && ev.detail.sheetId === 'ai_models') {
+        refreshAiModelsInlineCards();
+      }
+    });
+  }
 
   function start() {
     if (!document.body) return;

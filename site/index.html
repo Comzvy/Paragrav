@@ -59,7 +59,7 @@
         <img class="brand-mark brand-logo-light" src="./assets/logo-light.png" alt="" width="28" height="28" />
         <img class="brand-mark brand-logo-dark" src="./assets/logo-dark.png" alt="" width="28" height="28" />
         <span>Paragrav</span>
-        <span class="version-pill" data-release-version>v1.0.0</span>
+        <span class="version-pill" data-release-version>v1.1.0</span>
       </a>
 
       <nav class="site-nav" aria-label="Primary">
@@ -131,7 +131,7 @@
         <div class="hero-top">
           <div class="hero-badge">
             <span class="status-dot" aria-hidden="true"></span>
-            <span data-release-version>v1.0.0</span>
+            <span data-release-version>v1.1.0</span>
             <span>·</span>
             <span>Core v2.42.0</span>
             <span>·</span>
@@ -151,7 +151,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              Download v1.0.0
+              Download v1.1.0
             </a>
 
             <a class="btn btn-secondary btn-lg" href="https://github.com/Comzvy/Paragrav" target="_blank" rel="noopener noreferrer">
@@ -830,7 +830,7 @@
 
         <div class="release-banner reveal">
           <div class="release-banner-left">
-            <span class="release-tag" data-release-version>v1.0.0</span>
+            <span class="release-tag" data-release-version>v1.1.0</span>
             <span id="release-status-text">Official release channel · Upstream Core v2.42.0 · Android ARM64 &amp; Windows 11 x64</span>
           </div>
           <a class="btn btn-ghost btn-sm" id="release-notes-link" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
@@ -944,10 +944,10 @@ gradle :app:testStandardDebugUnitTest
 sha256sum -c SHA256SUMS.txt
 
 <span class="code-comment"># 2. Verify official RSA-4096 Android APK signature (v2 + v3)</span>
-apksigner verify --verbose --print-certs paragrav-v1.0.0-arm64.apk
+apksigner verify --verbose --print-certs Paragrav-v1.1.0-arm64.apk
 
 <span class="code-comment"># 3. Verify GitHub Actions SLSA build provenance attestation</span>
-gh attestation verify paragrav-v1.0.0-arm64.apk --repo Comzvy/Paragrav</code></pre>
+gh attestation verify Paragrav-v1.1.0-arm64.apk --repo Comzvy/Paragrav</code></pre>
         </div>
       </div>
     </section>
@@ -987,7 +987,7 @@ gh attestation verify paragrav-v1.0.0-arm64.apk --repo Comzvy/Paragrav</code></p
               <h3>Release Notes</h3>
               <span aria-hidden="true">↗</span>
             </div>
-            <p>Detailed changelog covering v1.0.0 Android + Windows 11 Desktop features, core v2.42.0 sync, and migration guides.</p>
+            <p>Detailed changelog covering v1.1.0 Android + Windows 11 Desktop features, core v2.42.0 sync, and migration guides.</p>
             <div class="doc-path">RELEASE_NOTES.md</div>
           </a>
 

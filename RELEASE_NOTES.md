@@ -1,8 +1,25 @@
 # Release Notes — Paragrav
 
-> **Paragrav `v1.0.0` (`versionCode 1`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav `v1.1.0` (`versionCode 2`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
+
+## v1.1.0
+
+Paragrav `v1.1.0` (`versionCode 2`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`). Upgrades seamlessly in place over `v1.0.0`.
+
+- **1-Click Official Windows Core Downloader (`desktop/internal/core/downloader.go`, `standalone.html`, `workbench/core_http.go`):**
+  - Added a built-in 1-click downloader & installer in Paragrav Desktop's Standalone UI to fetch, verify, and extract the official Windows `language_server` core directly from upstream without manual setup.
+  - Wired HTTP workbench endpoints and contracts with unit test coverage (`downloader_test.go`, `core_http_test.go`).
+- **Release Asset Naming & Desktop Updater Compatibility:**
+  - Capitalized published release asset filenames (`Paragrav-v<version>-arm64.apk`, `Paragrav-desktop-v<version>-windows-amd64.zip`) and made the desktop auto-updater's asset matching case-insensitive.
+- **CI, Upstream Watch & Release Notes Automation:**
+  - Added headless Chromium UI smoke checks (`.github/scripts/ui_smoke_check.mjs`) and an automated pre-release pipeline in `upstream-watch.yml`.
+  - Updated `.github/scripts/release_notes.sh` to include the official Antigravity Hub changelog in GitHub Releases.
+- **Documentation, Security & Site Sync:**
+  - Added `docs/assets/social-preview.png` and aligned `README.md`, `.github/SECURITY.md`, `docs/usage.md`, and the landing site (`site/`) with `v1.1.0` branding, bridge counts, i18n auto-locale wording, native sheets, and CLI previews.
+
+---
 
 ## v1.0.0
 

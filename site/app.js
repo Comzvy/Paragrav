@@ -437,7 +437,7 @@
         }
       })
       .catch(function () {
-        /* Silently keep default v1.0.0 links when offline or rate-limited */
+        /* Silently keep default v1.1.0 links when offline or rate-limited */
       });
   }
 

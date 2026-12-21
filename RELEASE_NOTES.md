@@ -1,8 +1,24 @@
 # Release Notes — Paragrav
 
-> **Paragrav `v1.1.1` (`versionCode 3`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav `v1.1.2` (`versionCode 4`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, standalone Android Core + Web bundle updates with **Slim APK** edition, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
+
+## v1.1.2
+
+Paragrav `v1.1.2` (`versionCode 4`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`). Upgrades seamlessly in place over `v1.1.1`, `v1.1.0`, and `v1.0.0`.
+
+- **Standalone Android Core + Web Bundle Updater (`CoreUpdateManager.kt`, `CoreInstaller.kt`, `RuntimeManager.kt`, `NativeUpdatesSheet.kt`):**
+  - Added a zero-dependency in-app updater for pre-patched `Paragrav-core-v<version>-arm64.tar.gz` bundles published on GitHub Releases with strict HTTPS host allowlisting, ETag caching, resumable HTTP `Range` downloads, SHA-256 verification, `core-manifest.json` checks, and atomic stage-and-swap into `filesDir/runtime` and `filesDir/web`.
+  - Added dynamic `--override_ide_version` resolution from the active standalone `core-manifest.json` and preserved newer standalone core/web installs across warm launches.
+  - Added a **Core & Web Bundle** card inside the native **Software Update** sheet with live progress, check/download/cancel controls, and restart prompt.
+- **Paragrav Slim APK Edition (`app/build.gradle.kts`, `NativeCoreSetupSheet.kt`, `MainActivity.kt`):**
+  - Added the `SLIM_APK` build option (`-PslimApk=true` / `AGY_SLIM_APK=1`) producing `Paragrav-slim-v<version>-arm64.apk` without bundled `assets/runtime` or `assets/web`.
+  - Added a 1-click **Download Core Bundle** first-launch setup sheet (`NativeCoreSetupSheet`) that downloads, verifies, and installs the core bundle before launching `CoreServerService`.
+- **Release CI Packaging & Verification (`.github/workflows/build-and-release.yml`, `CoreUpdateManagerTest.kt`):**
+  - Packaged and published `Paragrav-slim-v1.1.2-arm64.apk` and `Paragrav-core-v2.42.0-arm64.tar.gz` alongside `Paragrav-v1.1.2-arm64.apk` with `SHA256SUMS.txt` and SLSA provenance attestations.
+
+---
 
 ## v1.1.1
 

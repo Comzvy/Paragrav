@@ -1105,7 +1105,7 @@
               <h2 style="margin:0;">Auto-Updates (GitHub Releases)</h2>
               <div class="list-item-sub">Direct in-app updates from Comzvy/Paragrav GitHub Releases with SHA-256 verification</div>
             </div>
-            <span class="chip" id="upd-version-pill">v1.1.1 · Windows x64</span>
+            <span class="chip" id="upd-version-pill">v1.1.2 · Windows x64</span>
           </div>
           <div class="mono-box" id="upd-status-text" style="min-height:38px;max-height:90px;margin-bottom:10px;">Click Check for Updates to query official Paragrav GitHub Releases.</div>
           <div class="btn-row" style="margin-bottom:10px;flex-wrap:wrap;">
@@ -1293,7 +1293,7 @@
 
         function renderUpdState(st) {
           if (!st || typeof st !== 'object') return;
-          var cur = st.currentVersion || '1.1.1';
+          var cur = st.currentVersion || '1.1.2';
           var hasUpd = Boolean(st.updateAvailable && st.latestRelease);
           if (pillEl) {
             pillEl.textContent = hasUpd ? ('v' + cur + ' -> v' + st.latestRelease.version) : ('v' + cur + ' · Windows x64');

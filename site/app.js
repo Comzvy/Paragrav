@@ -428,6 +428,9 @@
             if (subText) {
               text = text + " " + subText;
             }
+            while (i + 1 < lines.length && /^\s+[-*]\s+/.test(lines[i + 1])) {
+              i++;
+            }
           }
         }
         items.push(text.replace(/:\s*$/, ""));

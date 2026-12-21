@@ -301,6 +301,13 @@ function renderRemoteStatusOverlay(mode, detailText) {
       remoteBootResolved = false;
       renderRemoteStatusOverlay('loading', '');
       watchRemoteRootUntilMounted();
+      try {
+        var a = window.Android;
+        var tok = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+        if (a && typeof a.reloadApp === 'function' && tok && a.reloadApp(tok)) {
+          return;
+        }
+      } catch (_) {}
       window.location.reload();
     });
 

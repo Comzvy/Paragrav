@@ -529,6 +529,8 @@ const (
 // identifiers, upstream .mp3 filenames, quota tier comparisons, and MCP protocol handshakes.
 func PatchParagravBranding(content string) (string, bool) {
 	if strings.Contains(content, "__agParagravBrandPatch") &&
+		strings.Contains(content, `antigravity-app`) &&
+		strings.Contains(content, `Android.reloadApp`) &&
 		!strings.Contains(content, "M144.248 149.062") &&
 		!strings.Contains(content, "M175.277 181.636") &&
 		!strings.Contains(content, "clip0_6153_71") &&
@@ -543,9 +545,22 @@ func PatchParagravBranding(content string) (string, bool) {
 	// 1. Product short/long display name resolver (drives document.title, header, settings, onboarding, notifications).
 	// Upstream web/main.js match anchor:
 	pgeTarget := `function JXe(){return FXe().split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
-	pgeRepl := `function JXe(){/*__agParagravBrandPatch*/var _p=FXe();if(/^antigravity$/i.test(_p))return"Paragrav";if(/^antigravity-cli$/i.test(_p))return"Paragrav CLI";return _p.split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
+	pgeRepl := `function JXe(){/*__agParagravBrandPatch*/var _p=FXe();if(/^antigravity(?:-app)?$/i.test(_p))return"Paragrav";if(/^antigravity-cli$/i.test(_p))return"Paragrav CLI";return _p.split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
+	pgePrev := `function JXe(){/*__agParagravBrandPatch*/var _p=FXe();if(/^antigravity$/i.test(_p))return"Paragrav";if(/^antigravity-cli$/i.test(_p))return"Paragrav CLI";return _p.split("-").map(a=>a.toLowerCase()==="cli"?"CLI":a.charAt(0).toUpperCase()+a.slice(1)).join(" ")}`
 	if strings.Contains(content, pgeTarget) {
 		content = strings.Replace(content, pgeTarget, pgeRepl, 1)
+		modified = true
+	} else if strings.Contains(content, pgePrev) {
+		content = strings.Replace(content, pgePrev, pgeRepl, 1)
+		modified = true
+	}
+
+	// 1b. Route auth session-generation reloadWindow through native Android.reloadApp so
+	// switching Google accounts never drops __APP_CONFIG__ or __AG_NATIVE_BRIDGE_TOKEN__.
+	reloadTarget := `d?.reloadWindow??(()=>{typeof window!=="undefined"&&window.location.reload()})`
+	reloadRepl := `d?.reloadWindow??(()=>{if(typeof window!=="undefined"){try{if(window.Android&&typeof window.Android.reloadApp==="function"&&window.__AG_NATIVE_BRIDGE_TOKEN__&&window.Android.reloadApp(window.__AG_NATIVE_BRIDGE_TOKEN__))return}catch{}window.location.reload()}})`
+	if strings.Contains(content, reloadTarget) {
+		content = strings.Replace(content, reloadTarget, reloadRepl, 1)
 		modified = true
 	}
 

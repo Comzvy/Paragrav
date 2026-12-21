@@ -299,6 +299,16 @@ class AndroidBridge {
         }
     }
 
+    /**
+     * Safely reloads the bundled WebView UI via `AppLoader.load()` so injected boot globals
+     * (`__APP_CONFIG__`, `__AG_NATIVE_BRIDGE_TOKEN__`, CSP) are preserved across reloads.
+     */
+    @JavascriptInterface
+    fun reloadApp(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        return ui.reloadApp()
+    }
+
     /** Read-only 0-arg capability check for Android native Framework bottom sheets. */
     @JavascriptInterface
     fun isNativeSheetsSupported(): Boolean {

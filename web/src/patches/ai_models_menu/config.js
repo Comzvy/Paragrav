@@ -1338,6 +1338,19 @@ function waitForCoreRestart(maxWaitMs) {
   });
 }
 
+function reloadHostApp() {
+  try {
+    var a = window.Android;
+    var tok = getBridgeToken();
+    if (a && typeof a.reloadApp === 'function' && tok) {
+      if (a.reloadApp(tok)) {
+        return;
+      }
+    }
+  } catch (_) {}
+  window.location.reload();
+}
+
 // ---------------------------------------------------------------------------
 // Portable & Encrypted BYOK Profile Bundle (agy-byok-bundle-v1)
 // Interoperates byte-for-byte with tools/desktop-byok-proxy/ (PBKDF2-SHA256

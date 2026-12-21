@@ -1032,6 +1032,14 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         remoteSessionHost?.setDesktopMode(enabled)
     }
 
+    /**
+     * Re-injects the bundled WebView UI with fresh boot globals and bridge token.
+     * Prefer this over `window.location.reload()`, which drops `loadDataWithBaseURL()` injections.
+     */
+    fun reloadApp() {
+        webViewHost?.loadApp()
+    }
+
     override fun onDestroy() {
         activityStarted = false
         activityResumed = false

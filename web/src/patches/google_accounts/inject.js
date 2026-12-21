@@ -60,6 +60,9 @@ function ensureGaInlineStyles() {
 }
 
 function getSummaryText(data) {
+  if (data && data.ok === false) {
+    return 'Unable to read Google accounts (bridge unavailable). Reopen the app to reconnect.';
+  }
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
   if (accounts.length === 0) {
     return 'Optional — App works without Google login via BYOK. Tap Manage Account to sign in.';

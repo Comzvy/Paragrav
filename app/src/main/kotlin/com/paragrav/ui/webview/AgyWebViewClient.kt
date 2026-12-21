@@ -15,17 +15,21 @@ import android.webkit.WebViewClient
 import com.paragrav.ai.AiModelManager
 import com.paragrav.bridge.AndroidBridge
 import com.paragrav.oauth.OAuthManager
+import com.paragrav.theme.ThemeManager
 import com.paragrav.util.SensitiveDataRedactor
 import com.paragrav.util.TrustedCoreOrigin
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 /** WebView client: OAuth interception, loopback TLS, and static asset serving. */
-class AgyWebViewClient(
+class AgyWebViewClient @JvmOverloads constructor(
     private val context: Context,
     private val oauth: OAuthManager,
     private val assetServer: LocalAssetServer,
     private val bridge: AndroidBridge?,
     private val listener: WebViewHost.Listener?,
+    private val theme: ThemeManager? = null,
 ) : WebViewClient() {
 
     private val sidecarProxy = SidecarAuthProxy()
@@ -146,6 +150,27 @@ class AgyWebViewClient(
             return null
         }
         val enginePort = bridge?.getEnginePort() ?: 0
+        if (bridge != null &&
+            request.isForMainFrame &&
+            "GET".equals(request.method, ignoreCase = true) &&
+            TrustedCoreOrigin.matches(request.url, enginePort)
+        ) {
+            val reqPath = request.url.path ?: "/"
+            if (reqPath.isEmpty() || reqPath == "/" || reqPath == "/index.html") {
+                val injected = AppLoader.buildInjectedHtml(context, theme, bridge)
+                if (injected != null) {
+                    val bytes = injected.toByteArray(StandardCharsets.UTF_8)
+                    val headers = LocalAssetServer.buildResponseHeaders(
+                        reqPath.ifEmpty { "/" },
+                        request.url.query,
+                        bytes.size.toLong(),
+                        enginePort,
+                    )
+                    Log.i(TAG, "Injected boot config on main-frame reload: ${SensitiveDataRedactor.safeUrl(request.url.toString())}")
+                    return WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, ByteArrayInputStream(bytes))
+                }
+            }
+        }
         val localAsset = assetServer.intercept(context, request.url, request.method, enginePort)
         if (localAsset != null) {
             return localAsset

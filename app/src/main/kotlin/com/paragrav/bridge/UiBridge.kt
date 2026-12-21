@@ -65,6 +65,25 @@ class UiBridge {
         }
     }
 
+    /**
+     * Reloads the local WebView UI via [MainActivity.reloadApp], re-injecting boot globals
+     * (`__APP_CONFIG__`, `__AG_NATIVE_BRIDGE_TOKEN__`, CSP) instead of calling `window.location.reload()`.
+     */
+    fun reloadApp(): Boolean {
+        val host = activityRef?.get() ?: return false
+        if (host.isFinishing || host.isDestroyed) return false
+        return try {
+            host.runOnUiThread {
+                if (!host.isFinishing && !host.isDestroyed) {
+                    host.reloadApp()
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     companion object {
         private const val TAG = "AndroidBridge"
     }

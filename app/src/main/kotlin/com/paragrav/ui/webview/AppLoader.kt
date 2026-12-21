@@ -103,10 +103,21 @@ object AppLoader {
         return built
     }
 
+    /**
+     * Builds the versioned, boot-injected HTML document for `assets/web/index.html`.
+     * Shared between [load] and main-frame reload interception so `window.location.reload()`
+     * never drops `__APP_CONFIG__`, `__AG_NATIVE_BRIDGE_TOKEN__`, or CSP.
+     */
+    @JvmStatic
+    fun buildInjectedHtml(context: Context, theme: ThemeManager?, bridge: AndroidBridge): String? {
+        val template = getValidCachedTemplate(context) ?: buildAndCacheTemplate(context) ?: return null
+        return AppHtmlInjector.injectPreversioned(template.versionedHtml, bridge, theme, template.assetVersion)
+    }
+
     @JvmStatic
     fun load(context: Context, webView: WebView, theme: ThemeManager?, bridge: AndroidBridge) {
-        val template = getValidCachedTemplate(context) ?: buildAndCacheTemplate(context)
-        if (template == null) {
+        val injectedHtml = buildInjectedHtml(context, theme, bridge)
+        if (injectedHtml == null) {
             Log.e(TAG, "cannot read $APP_ASSET; UI not loaded")
             return
         }
@@ -126,7 +137,7 @@ object AppLoader {
         webView.stopLoading()
         webView.loadDataWithBaseURL(
             appUrl,
-            AppHtmlInjector.injectPreversioned(template.versionedHtml, bridge, theme, template.assetVersion),
+            injectedHtml,
             "text/html",
             "UTF-8",
             appUrl,

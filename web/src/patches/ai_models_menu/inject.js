@@ -372,9 +372,14 @@ function scanAndInjectAiMenu() {
             var b = ev.currentTarget;
             b.disabled = true;
             b.textContent = 'Starting without account...';
-            enterLocalByokModeViaBridge();
+            var started = enterLocalByokModeViaBridge();
+            if (!started) {
+              b.disabled = false;
+              b.textContent = 'Without Account';
+              return;
+            }
             waitForCoreRestart(12000).then(function () {
-              window.location.reload();
+              reloadHostApp();
             });
           });
         } else {

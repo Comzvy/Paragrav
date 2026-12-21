@@ -1096,7 +1096,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     profilesDirty = false;
     if (needsLoginExitReload) {
       waitForCoreRestart(12000).then(function () {
-        window.location.reload();
+        reloadHostApp();
       });
     } else {
       isSaving = false;
@@ -1677,7 +1677,7 @@ function openAiModelsModal(initialProvider, initialTab) {
         if (needsImportLoginExitReload) {
           setStatus('ok', 'Imported ' + res.profileCount + ' profile(s) and entering BYOK mode...');
           waitForCoreRestart(12000).then(function () {
-            window.location.reload();
+            reloadHostApp();
           });
         } else {
           triggerLiveAiCatalogRefresh();

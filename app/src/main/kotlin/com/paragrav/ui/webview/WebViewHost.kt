@@ -63,6 +63,7 @@ class WebViewHost @JvmOverloads constructor(
                     listener?.onRenderProcessGone(didCrash)
                 }
             },
+            theme,
         )
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
             val act = MainActivity.activeActivity

@@ -132,6 +132,8 @@ function openGoogleAccountsModal() {
 function buildModalRenderSignature(data) {
   try {
     return JSON.stringify({
+      ok: !(data && data.ok === false),
+      error: (data && data.error) || '',
       statusKind: modalState.statusKind || '',
       statusMsg: modalState.statusMsg || '',
       pending: !!(data && data.pendingAddAccount),
@@ -192,7 +194,13 @@ function renderModalContent(body, footer, force) {
   var list = document.createElement('div');
   list.className = 'agy-ga-list';
 
-  if (accounts.length === 0) {
+  if (data && data.ok === false) {
+    var errCard = document.createElement('div');
+    errCard.className = 'agy-ga-status err';
+    errCard.textContent = (data.error ? (data.error + ' — ') : '') +
+      'Unable to read saved Google accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
+    list.appendChild(errCard);
+  } else if (accounts.length === 0) {
     var empty = document.createElement('div');
     empty.className = 'agy-ga-section agy-ga-hint';
     empty.textContent = 'No Google accounts signed in. Paragrav works without Google login using BYOK (Settings -> AI Models & API Keys), or tap "+ Add Account" below to sign in with Google.';
@@ -212,7 +220,7 @@ function renderModalContent(body, footer, force) {
   addBtn.type = 'button';
   addBtn.className = 'agy-ga-btn agy-ga-btn-primary';
   addBtn.textContent = '+ Add Account';
-  addBtn.disabled = !!data.pendingAddAccount;
+  addBtn.disabled = !!(data.pendingAddAccount || data.ok === false);
   addBtn.addEventListener('click', function () {
     modalState.isActionPending = true;
     addBtn.disabled = true;
@@ -241,7 +249,9 @@ function renderModalContent(body, footer, force) {
 
   var footerRight = document.createElement('div');
   footerRight.className = 'agy-ga-hint';
-  footerRight.textContent = accounts.length === 1 ? '1 account' : (accounts.length + ' accounts');
+  footerRight.textContent = (data && data.ok === false)
+    ? 'Bridge unavailable'
+    : (accounts.length === 1 ? '1 account' : (accounts.length + ' accounts'));
 
   footer.appendChild(footerLeft);
   footer.appendChild(footerRight);

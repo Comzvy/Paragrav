@@ -402,7 +402,9 @@ object CoreUpdateManager {
 
         val nowIso = formatIsoNow()
         val activeVer = resolveActiveCoreVersion(ctx.filesDir)
-        val latest = parseLatestCoreBundle(body, includePrereleases = false)
+        val includePre = ctx.getSharedPreferences("paragrav_app_updater", Context.MODE_PRIVATE)
+            .getBoolean("include_prereleases", false)
+        val latest = parseLatestCoreBundle(body, includePrereleases = includePre)
         if (latest == null) {
             return CoreStateSnapshot(
                 installedCoreVersion = activeVer,

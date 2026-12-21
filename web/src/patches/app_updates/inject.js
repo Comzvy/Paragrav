@@ -308,6 +308,19 @@ function renderAndroidUpdatesCard(card, stateOverride) {
     actions.appendChild(notesBtn);
   }
 
+  var coreBtn = document.createElement('button');
+  coreBtn.type = 'button';
+  coreBtn.className = 'agy-upd-btn';
+  coreBtn.setAttribute('data-testid', 'android-core-bundle-btn');
+  coreBtn.textContent = 'Core & Web Bundle';
+  coreBtn.addEventListener('click', function () {
+    if (typeof tryOpenNativeAppUpdatesSheet === 'function' && tryOpenNativeAppUpdatesSheet()) {
+      return;
+    }
+    openAppUpdateModal(getEffectiveUpdateState());
+  });
+  actions.appendChild(coreBtn);
+
   var relBtn = document.createElement('button');
   relBtn.type = 'button';
   relBtn.className = 'agy-upd-btn';

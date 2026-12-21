@@ -210,6 +210,100 @@ cat <<EOF
 ### What's Changed
 
 ${NOTES}
+EOF
+
+if [ -n "$CORE_VER" ] && [ "${SKIP_UPSTREAM_CHANGELOG:-0}" != "1" ]; then
+  CHANGELOG_URL="${UPSTREAM_CHANGELOG_URL:-https://antigravity.google/docs/changelog/?tab=hub}"
+  CHANGELOG_ANCHOR="${CHANGELOG_URL}#rel-hub-${CORE_VER}"
+  UPSTREAM_MD=""
+  CHANGELOG_HTML=""
+  if [ -n "${UPSTREAM_CHANGELOG_HTML_FILE:-}" ] && [ -f "${UPSTREAM_CHANGELOG_HTML_FILE}" ]; then
+    CHANGELOG_HTML="$(cat "$UPSTREAM_CHANGELOG_HTML_FILE")"
+  elif command -v curl >/dev/null 2>&1; then
+    CHANGELOG_HTML="$(curl -fsSL -m 15 "$CHANGELOG_URL" 2>/dev/null || true)"
+  fi
+
+  if [ -n "$CHANGELOG_HTML" ]; then
+    UPSTREAM_MD="$(printf '%s' "$CHANGELOG_HTML" | awk -v ver="$CORE_VER" -v link="$CHANGELOG_ANCHOR" '
+      function decode(s) {
+        gsub(/&amp;/, "\\&", s)
+        gsub(/&lt;/, "<", s)
+        gsub(/&gt;/, ">", s)
+        gsub(/&quot;/, "\"", s)
+        gsub(/&#39;|&#x27;/, "\x27", s)
+        gsub(/&nbsp;/, " ", s)
+        return s
+      }
+      function strip_tags(s) {
+        gsub(/<[^>]*>/, " ", s)
+        gsub(/[[:space:]]+/, " ", s)
+        sub(/^ /, "", s)
+        sub(/ $/, "", s)
+        return decode(s)
+      }
+      function between(src, start_pat, end_pat,    pos, rest, epos) {
+        if (!match(src, start_pat)) return ""
+        rest = substr(src, RSTART + RLENGTH)
+        epos = index(rest, end_pat)
+        if (epos == 0) return ""
+        return substr(rest, 1, epos - 1)
+      }
+      { buf = buf $0 " " }
+      END {
+        needle = "id=\"rel-hub-" ver "\""
+        start = index(buf, needle)
+        if (start == 0) exit 0
+        art = substr(buf, start)
+        end_pos = index(art, "</article>")
+        if (end_pos > 0) art = substr(art, 1, end_pos - 1)
+
+        date_txt = strip_tags(between(art, "<time class=\"rn-date-text\">", "</time>"))
+        headline = strip_tags(between(art, "<h3 class=\"rn-headline\">", "</h3>"))
+        summary  = strip_tags(between(art, "<div class=\"rn-summary\">", "</div>"))
+
+        # Collect category titles and counts (e.g. "Improvements (17) · Fixes (21)").
+        cats = ""
+        rest = art
+        while (match(rest, /<span class="rn-cat-title">[^<]*<span class="rn-count">\([0-9]+\)<\/span><\/span>/)) {
+          chunk = substr(rest, RSTART, RLENGTH)
+          label = strip_tags(chunk)
+          gsub(/ *\(/, " (", label)
+          if (cats != "") cats = cats " · "
+          cats = cats label
+          rest = substr(rest, RSTART + RLENGTH)
+        }
+
+        if (headline == "" && summary == "") exit 0
+
+        if (date_txt != "") {
+          printf "### Upstream Antigravity Hub `v%s` (%s)\n\n", ver, date_txt
+        } else {
+          printf "### Upstream Antigravity Hub `v%s`\n\n", ver
+        }
+        if (headline != "") {
+          printf "**%s**\n\n", headline
+        }
+        if (summary != "") {
+          printf "%s\n\n", summary
+        }
+        if (cats != "") {
+          printf "*%s · [Full official changelog →](%s)*\n", cats, link
+        } else {
+          printf "*[Full official changelog →](%s)*\n", link
+        }
+      }
+    ' || true)"
+  fi
+
+  echo ""
+  if [ -n "$UPSTREAM_MD" ]; then
+    printf '%s\n' "$UPSTREAM_MD"
+  else
+    printf '### Upstream Antigravity Hub `v%s`\n\n[View official Antigravity Hub changelog →](%s)\n' "$CORE_VER" "$CHANGELOG_ANCHOR"
+  fi
+fi
+
+cat <<EOF
 
 <details>
 <summary><strong>Verification, Checksums &amp; Upgrade Notes</strong></summary>

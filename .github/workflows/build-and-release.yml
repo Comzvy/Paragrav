@@ -423,8 +423,8 @@ jobs:
             exit 1
           fi
 
-          APK="paragrav-v${VERSION}-arm64.apk"
-          DESKTOP_ZIP="paragrav-desktop-v${VERSION}-windows-amd64.zip"
+          APK="Paragrav-v${VERSION}-arm64.apk"
+          DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
           mv dist/paragrav.apk "dist/$APK"
 
           # Package Paragrav for Desktop (Windows 11 x64 portable bundle + built web/)

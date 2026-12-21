@@ -27,8 +27,8 @@
 ## Download & Install
 
 **[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)** (`SHA256SUMS.txt` and cross-platform `agy-byok-proxy` binaries included):
-- **Android (ARM64):** `paragrav-vX.Y.Z-arm64.apk` (`com.paragrav`, port `45257`) — Android 7.0+ (ARMv8.0-A+) · All Files Access *(Microphone, Camera & [Shizuku](https://shizuku.rikka.app/) optional)*.
-- **Windows 11 Desktop (x64):** `paragrav-desktop-vX.Y.Z-windows-amd64.zip` (`paragrav-desktop.exe`) — Windows 11 x64 + Edge WebView2 Runtime · includes automatic **Standalone Mode** (`--no-core`).
+- **Android (ARM64):** `Paragrav-vX.Y.Z-arm64.apk` (`com.paragrav`, port `45257`) — Android 7.0+ (ARMv8.0-A+) · All Files Access *(Microphone, Camera & [Shizuku](https://shizuku.rikka.app/) optional)*.
+- **Windows 11 Desktop (x64):** `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` (`paragrav-desktop.exe`) — Windows 11 x64 + Edge WebView2 Runtime · includes automatic **Standalone Mode** (`--no-core`).
 
 > [!IMPORTANT]
 > **Upgrading Paragrav:** Official `v1.0.0+` Android APKs are signed with the production RSA-4096 key and upgrade in place via the built-in **Software Update** dialog (GitHub Releases). Migrating from an earlier pre-Paragrav build? Run `agy-upgrade backup`, uninstall the old build, clean-install `v1.0.0+`, then run `agy-upgrade restore`.
@@ -44,8 +44,8 @@
 
 ```bash
 sha256sum -c SHA256SUMS.txt
-gh attestation verify paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav
-apksigner verify --verbose --print-certs paragrav-vX.Y.Z-arm64.apk
+gh attestation verify Paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav
+apksigner verify --verbose --print-certs Paragrav-vX.Y.Z-arm64.apk
 ```
 
 Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE` — see [`.github/SECURITY.md`](.github/SECURITY.md#apk-signing--provenance).
@@ -72,7 +72,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 | **Native Integration** | Bionic `$PREFIX` terminal, `pkg`, event-driven `agy-daemon`, `agy-upgrade`, `:browser` CDP, Voice Mode, optional Shizuku (`rish`) | 38px DWM frameless titlebar (`--native-titlebar`), Per-Monitor V2 DPI, system tray, Explorer pickers, Action Center notifications, `--headless` |
 | **Remote Control** | Dual-WebView **Android ⇄ Desktop** switcher, QR/link pairing, Android BYOK bridge (Loopback / LAN) | Opt-in LAN **Remote Control Host** (`0.0.0.0:45263`) with 64-hex pairing token, QR/link sharing & `HttpOnly; SameSite=Strict` cookies |
 | **Isolated Data** | App-private sandbox (`/data/user/0/com.paragrav/files`) | `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`) with owner-only Windows ACLs |
-| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`paragrav-desktop-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
+| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`Paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`Paragrav-desktop-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
 
 </details>
 
@@ -89,7 +89,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
    ```
 
 **Windows 11 Desktop (x64):**
-1. Extract `paragrav-desktop-vX.Y.Z-windows-amd64.zip` and run `paragrav-desktop.exe` (opens immediately in **Standalone Mode** for BYOK & Local AI if no core binary is present).
+1. Extract `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` and run `paragrav-desktop.exe` (opens immediately in **Standalone Mode** for BYOK & Local AI if no core binary is present).
 2. *(Optional)* Extract `language_server.exe` once from an official installer into `%LOCALAPPDATA%\Paragrav\core\`:
    ```powershell
    .\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe

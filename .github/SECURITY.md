@@ -31,8 +31,8 @@ Official Paragrav Android release APKs (`v1.0.0+`) published via GitHub Actions 
 
 - **Signer DN:** `CN=Paragrav Release, O=Comzvy, C=ID`
 - **Certificate SHA-256:** `08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE` (`0806ecbcf5229565f3e30c0c556d9e4f84394d61c9fff51cc92828ed527ad3be`)
-- **Verify Signature:** `apksigner verify --verbose --print-certs paragrav-vX.Y.Z-arm64.apk`
-- **Verify SLSA Provenance:** `gh attestation verify paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav`
+- **Verify Signature:** `apksigner verify --verbose --print-certs Paragrav-vX.Y.Z-arm64.apk`
+- **Verify SLSA Provenance:** `gh attestation verify Paragrav-vX.Y.Z-arm64.apk --repo Comzvy/Paragrav`
 
 > **Loopback Core Transport & Bundled TLS Certificate (`agy_core_cert.pem`):** Starting in upstream `language_server` `v2.42.0`, Google replaced its static embedded localhost certificate with an ephemeral per-boot self-signed certificate while serving the identical ConnectRPC + `/connect-websocket` mux on `--http_server_port`. Paragrav binds `language_server` on loopback `http://127.0.0.1:<port>` (a W3C/Chromium Secure Context), gated by a per-boot random CSRF token (`ANTIGRAVITY_SERVER_CSRF_TOKEN`), 256-bit `hubAuthSecret`, and exact loopback `Origin` checks. `app/src/main/res/raw/agy_core_cert.pem` (`notAfter: 2027-03-26`) contains only a public certificate (no private key exists in this repository) and is retained for legacy TLS pin helper tests.
 

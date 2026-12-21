@@ -238,12 +238,12 @@
                         <span class="wb-latency" id="wb-meta">Gateway 127.0.0.1:45260 · OK</span>
                       </div>
                       <p class="wb-agent-text" id="wb-summary">
-                        Verified priority failover across 3 active BYOK profiles with automatic 429 fallback and 256k context preservation.
+                        Verified priority failover across 3 active BYOK profiles with automatic 429 fallback and full-context bypass beyond the 256k clamp.
                       </p>
                       <div class="wb-mini-terminal" id="wb-terminal">
 <span class="t-accent">$</span> (cd go &amp;&amp; go test ./pkg/byok/...)<br/>
-<span class="t-ok">ok</span>  agy/pkg/byok/router     0.14s  [10 provider presets · AES-256-GCM bundle]<br/>
-<span class="t-ok">ok</span>  agy/pkg/byok/failover   0.09s  [priority drag-order · zero secret leaks]
+<span class="t-ok">ok</span>  agy/pkg/byok  0.14s  [10 provider presets · AES-256-GCM bundle]<br/>
+<span class="t-ok">ok</span>  agy/internal/byok  0.22s  [priority failover · zero secret leaks]
                       </div>
                     </div>
                   </div>
@@ -322,8 +322,8 @@
 
                 <ul class="android-spec-list">
                   <li class="android-spec-item">
-                    <strong>1:1 Touch Ergonomics</strong>
-                    <span>100vw GPU-composited push-drawers with 1D parallax, pinch-zoom lightbox, Keep Screen On, and native Touch Vibration.</span>
+                    <strong>1:1 Touch &amp; Native Sheets</strong>
+                    <span>100vw GPU-composited push-drawers with 1D parallax, native bottom sheets (Updates, Accounts, Remote), pinch-zoom lightbox, Keep Screen On, and native Touch Vibration.</span>
                   </li>
                   <li class="android-spec-item">
                     <strong>On-Device NPU + GGUF</strong>
@@ -366,8 +366,8 @@
             <div class="metric-label">NPU · CUDA · Vulkan · CPU</div>
           </div>
           <div class="metric-item">
-            <div class="metric-value">30 Languages</div>
-            <div class="metric-label">Light · Dark · Custom Themes</div>
+            <div class="metric-value">OS Locale</div>
+            <div class="metric-label">30 Upstream Workbench Catalogs</div>
           </div>
           <div class="metric-item">
             <div class="metric-value">127.0.0.1</div>
@@ -625,7 +625,7 @@
             </div>
             <h3>Theme Parity, Touch Physics &amp; Desktop Chrome</h3>
             <p>
-              Synchronized Light (<code class="inline-code">#FBF9F7</code>), Dark (<code class="inline-code">#131314</code>), System, and custom themes across 30 locales with frame-0 splash screens. Android features 1:1 finger-tracking 100vw push-drawers, pinch-zoom lightbox, Keep Screen On, and native haptics; Windows 11 ships a 38px DWM frameless titlebar, Aero Snap, 24px status bar, and system tray.
+              Synchronized Light (<code class="inline-code">#FBF9F7</code>), Dark (<code class="inline-code">#131314</code>), System, and custom themes with 30 bundled upstream workbench locales (auto-detected from OS language; no manual in-app language picker yet) and frame-0 splash screens. Android features native bottom sheets (Updates, Google Accounts, Remote), 1:1 finger-tracking 100vw push-drawers, pinch-zoom lightbox, Keep Screen On, and native haptics; Windows 11 ships a 38px DWM frameless titlebar, Aero Snap, 24px status bar, and system tray.
             </p>
           </article>
 
@@ -663,7 +663,7 @@
               <div class="topo-node">
                 <div class="topo-node-head">
                   <strong>Android Host</strong>
-                  <span class="port-badge">92 Bridge APIs</span>
+                  <span class="port-badge">94 Bridge APIs</span>
                 </div>
                 <span>Kotlin WebView + TouchMotion + Native Updater + :browser CDP</span>
               </div>
@@ -788,7 +788,7 @@
         <div class="security-grid reveal">
           <div class="security-card">
             <h4>Constant-Time Token Bridges</h4>
-            <p>All mutating JS bridge methods (92 Android / 103 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
+            <p>All mutating JS bridge methods (94 Android / 103 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
           </div>
           <div class="security-card">
             <h4>Zero-Orphan &amp; ACL Isolation</h4>

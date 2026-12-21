@@ -126,11 +126,11 @@
         route: "Hybrid · Planner: Claude Sonnet → Executor: DeepSeek V3",
         meta: "Gateway 127.0.0.1:45260 · OK",
         summary:
-          "Verified priority failover across 3 active BYOK profiles with automatic 429 fallback and 256k context preservation.",
+          "Verified priority failover across 3 active BYOK profiles with automatic 429 fallback and full-context bypass beyond the 256k clamp.",
         terminal:
           '<span class="t-accent">$</span> (cd go &amp;&amp; go test ./pkg/byok/...)<br/>' +
-          '<span class="t-ok">ok</span>  agy/pkg/byok/router     0.14s  [10 provider presets · AES-256-GCM bundle]<br/>' +
-          '<span class="t-ok">ok</span>  agy/pkg/byok/failover   0.09s  [priority drag-order · zero secret leaks]',
+          '<span class="t-ok">ok</span>  agy/pkg/byok  0.14s  [10 provider presets · AES-256-GCM bundle]<br/>' +
+          '<span class="t-ok">ok</span>  agy/internal/byok  0.22s  [priority failover · zero secret leaks]',
         pillPrimary: "Hybrid Orchestrator",
         pillSecondary: "No Google Login Required",
         statusThird: "Local AI :45272"
@@ -143,8 +143,8 @@
         summary:
           "Priority failover active without Google login. Bundle encrypted with PBKDF2-SHA256 + AES-256-GCM.",
         terminal:
-          '<span class="t-accent">$</span> agy-byok-proxy status<br/>' +
-          '<span class="t-ok">ready</span>   127.0.0.1:45260 (3 healthy profiles)<br/>' +
+          '<span class="t-accent">$</span> agy-byok-proxy --host 127.0.0.1 --port 45269<br/>' +
+          '<span class="t-ok">ready</span>   127.0.0.1:45269 (3 healthy profiles)<br/>' +
           '<span class="t-ok">saved</span>   keys.agy-byok.json (0600 vault)'
       }
     },
@@ -186,7 +186,7 @@
         summary:
           "Generated one-time QR pairing link with HttpOnly session cookie. Android BYOK Mode A loopback bridge ready.",
         terminal:
-          '<span class="t-accent">$</span> paragrav-remote --status<br/>' +
+          '<span class="t-ok">listen</span>  0.0.0.0:45263 (opt-in LAN Remote Host)<br/>' +
           '<span class="t-ok">paired</span>  Pixel 9 Pro (Android ⇄ Desktop dual-WebView)<br/>' +
           '<span class="t-ok">bridge</span>  127.0.0.1:45269 (Mode A BYOK loopback tunnel)',
         pillPrimary: "LAN Remote Host",
@@ -201,9 +201,9 @@
         summary:
           "Dual-WebView switcher live. Desktop receives Android BYOK profiles with zero files written on host.",
         terminal:
-          '<span class="t-accent">$</span> remote-session status<br/>' +
           '<span class="t-ok">relay</span>   127.0.0.1:45262 → Desktop :45263<br/>' +
-          '<span class="t-ok">auth</span>    constant-time 64-hex token verified'
+          '<span class="t-ok">auth</span>    constant-time 64-hex token verified<br/>' +
+          '<span class="t-ok">cookie</span>  HttpOnly; SameSite=Strict active'
       }
     }
   };
@@ -437,7 +437,7 @@
         }
       })
       .catch(function () {
-        /* Silently keep default v1.0.0 links when repo is private or offline */
+        /* Silently keep default v1.0.0 links when offline or rate-limited */
       });
   }
 

@@ -560,7 +560,12 @@ function syncFloatingUpdatePill(st) {
   }
   var phase = String(st.state || '');
   var ver = st.latestRelease.version || '';
-  var activeProgress = (phase === 'downloading' || phase === 'verifying' || phase === 'ready');
+  // Never display the floating pill during background download/verify; progress stays in the sheet/notification.
+  if (phase === 'downloading' || phase === 'verifying') {
+    removeFloatingUpdatePill();
+    return;
+  }
+  var activeProgress = (phase === 'ready');
   if (!activeProgress && appUpdatePillDismissedVersion === ver) {
     removeFloatingUpdatePill();
     return;

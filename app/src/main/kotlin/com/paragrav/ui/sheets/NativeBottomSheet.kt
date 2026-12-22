@@ -705,14 +705,33 @@ open class NativeBottomSheet(
     }
 
     private fun applyInsetsToLayout(insets: SheetInsets) {
-        if (insets == lastAppliedInsets && overlayRoot.paddingLeft == insets.left &&
-            overlayRoot.paddingRight == insets.right
+        val cardLp = sheetCard.layoutParams as? FrameLayout.LayoutParams
+        val topMarginPx = insets.top + dp(28)
+        if (insets == lastAppliedInsets &&
+            overlayRoot.paddingLeft == 0 &&
+            overlayRoot.paddingTop == 0 &&
+            overlayRoot.paddingRight == 0 &&
+            cardLp != null &&
+            cardLp.leftMargin == insets.left &&
+            cardLp.topMargin == topMarginPx &&
+            cardLp.rightMargin == insets.right
         ) {
             return
         }
         lastAppliedInsets = insets
-        val topMarginPx = insets.top + dp(28)
-        overlayRoot.setPadding(insets.left, topMarginPx, insets.right, 0)
+        // Keep overlayRoot unpadded so scrimView covers the entire screen edge-to-edge to the very top.
+        overlayRoot.setPadding(0, 0, 0, 0)
+        if (cardLp != null) {
+            if (cardLp.leftMargin != insets.left ||
+                cardLp.topMargin != topMarginPx ||
+                cardLp.rightMargin != insets.right
+            ) {
+                cardLp.leftMargin = insets.left
+                cardLp.topMargin = topMarginPx
+                cardLp.rightMargin = insets.right
+                sheetCard.layoutParams = cardLp
+            }
+        }
         sheetCard.setPadding(0, 0, 0, baseSheetBottomPadPx + insets.bottom)
     }
 

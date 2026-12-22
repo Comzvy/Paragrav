@@ -75,7 +75,8 @@ import java.util.concurrent.atomic.AtomicReference
  * + 5 Local AI (LiteRT-LM NPU & local-storage) methods
  * + 6 In-App Updater methods
  * + 2 Native Bottom Sheet methods
- * + 1 Safe Reload method (reloadApp) (95 total, 0 overloads).
+ * + 2 Persistent Client Storage methods
+ * + 1 Safe Reload method (reloadApp) (97 total, 0 overloads).
  */
 class AndroidBridge {
 
@@ -350,6 +351,59 @@ class AndroidBridge {
                     act.openNativeSheet(canonical)
                 }
             }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Persistent Client Storage (port-independent sidebar & UI state)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getClientStorageItems(token: String?): String {
+        if (!matchesNativeBridgeToken(token)) return "{}"
+        val ctx = appContext ?: return "{}"
+        return try {
+            val prefs = ctx.getSharedPreferences(CLIENT_STORAGE_PREFS, Context.MODE_PRIVATE)
+            val out = JSONObject()
+            for ((k, v) in prefs.all) {
+                if (v is String) {
+                    out.put(k, v)
+                }
+            }
+            out.toString()
+        } catch (_: Throwable) {
+            "{}"
+        }
+    }
+
+    @JavascriptInterface
+    fun updateClientStorageItems(token: String?, jsonDelta: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        if (jsonDelta.isNullOrBlank() || jsonDelta.length > MAX_CLIENT_STORAGE_DELTA_CHARS) return false
+        val ctx = appContext ?: return false
+        return try {
+            val obj = JSONObject(jsonDelta)
+            val prefs = ctx.getSharedPreferences(CLIENT_STORAGE_PREFS, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val keys = obj.keys()
+            var count = 0
+            while (keys.hasNext() && count < MAX_CLIENT_STORAGE_BATCH_KEYS) {
+                val k = keys.next()
+                if (k.isEmpty() || k.length > MAX_CLIENT_STORAGE_KEY_CHARS) continue
+                if (obj.isNull(k)) {
+                    editor.remove(k)
+                } else {
+                    val raw = obj.opt(k)
+                    if (raw is String) {
+                        editor.putString(k, raw)
+                    }
+                }
+                count++
+            }
+            editor.apply()
             true
         } catch (_: Throwable) {
             false
@@ -1755,6 +1809,10 @@ class AndroidBridge {
 
     companion object {
         const val MAX_CLIPBOARD_CHARS: Int = 256_000
+        private const val CLIENT_STORAGE_PREFS = "paragrav_client_storage"
+        private const val MAX_CLIENT_STORAGE_DELTA_CHARS = 1024 * 1024
+        private const val MAX_CLIENT_STORAGE_BATCH_KEYS = 512
+        private const val MAX_CLIENT_STORAGE_KEY_CHARS = 256
 
         private const val UNAUTHORIZED_JSON = "{\"ok\":false,\"error\":\"Unauthorized bridge call\"}"
         private const val UNAUTHORIZED_SWITCH_JSON =

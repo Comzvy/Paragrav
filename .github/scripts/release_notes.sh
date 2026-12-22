@@ -197,16 +197,11 @@ if [ "$IS_LEGACY_SIGNING" -eq 1 ]; then
   cat <<EOF
 > [!IMPORTANT]
 > **Historical legacy release (\`<= v2.38.2\`):** This legacy release used the pre-rotation debug signing key. To move to the [latest Paragrav release](${REPO_URL}/releases/latest), run \`agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`, uninstall, install the latest APK, then \`agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`.
-EOF
-else
-  cat <<EOF
-> [!IMPORTANT]
-> **Upgrading Paragrav:** Official Paragrav \`v1.0.0+\` releases are signed with the production RSA-4096 key and upgrade seamlessly in place. If migrating from an earlier pre-Paragrav build (different package ID / \`versionCode\` or legacy debug key), run \`agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`, uninstall the old build, install \`v${V}\`, then \`agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz\`.
+
 EOF
 fi
 
 cat <<EOF
-
 ### What's Changed
 
 ${NOTES}

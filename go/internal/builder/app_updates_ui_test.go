@@ -322,7 +322,7 @@ assert.ok(dlBtn, 'Modal Download Now button present');
 dlBtn.click();
 assert.ok(bridgeCalls.some(c => c[0] === 'download'), 'downloadAppUpdate invoked');
 
-// 4. Push live downloading progress, close modal -> floating pill shows live %
+// 4. Push live downloading progress, close modal -> floating pill stays hidden during download
 sandbox.__onAgAppUpdateState({
   ...updateState,
   state: 'downloading',
@@ -335,8 +335,7 @@ assert.ok(hideBtn, 'Hide button visible while downloading');
 hideBtn.click();
 assert.strictEqual(doc.querySelector('[data-testid="app-update-modal"]'), null, 'Modal closed cleanly');
 const pill = doc.querySelector('[data-testid="app-update-floating-pill"]');
-assert.ok(pill, 'Floating pill appears while download runs in background');
-assert.ok(pill.textContent.includes('42%'), 'Floating pill shows live download percentage: ' + pill.textContent);
+assert.strictEqual(pill, null, 'Floating pill is hidden while download runs in background');
 
 // 5. Push ready state -> pill stays visible & does NOT re-auto-pop modal, clicking pill opens Install Now
 sandbox.__onAgAppUpdateState({

@@ -111,6 +111,12 @@ object AppHtmlInjector {
                 safeInsetsBoot +
                 "window.AndroidBridge=window.Android;" +
                 "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){window.__onDirectoryPicked=null;resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{window.__onDirectoryPicked=null;resolve(null);}});}};" +
+                "if(window.Android&&typeof window.Android.getClientStorageItems==='function'&&typeof window.Android.updateClientStorageItems==='function'){" +
+                "window.nativeStorage={" +
+                "getItems:function(){try{var t=window.__AG_NATIVE_BRIDGE_TOKEN__||'';var raw=window.Android.getClientStorageItems(t);var data=raw?JSON.parse(raw):{};if(!data||typeof data!=='object'){data={};}if(!data.__paragrav_ls_migrated__){var seed={__paragrav_ls_migrated__:'1'};try{if(window.localStorage){for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i);if(!k||k==='agy_session_csrf_token'||k.indexOf('ag_')===0||k.indexOf('paragrav.')===0){continue;}if(!Object.prototype.hasOwnProperty.call(data,k)){var v=window.localStorage.getItem(k);if(typeof v==='string'){data[k]=v;seed[k]=v;}}}}}catch(_){}try{window.Android.updateClientStorageItems(t,JSON.stringify(seed));}catch(_){}}delete data.__paragrav_ls_migrated__;return Promise.resolve(data);}catch(_){return Promise.resolve({});}}," +
+                "updateItems:function(changes){try{if(changes&&typeof changes==='object'){window.Android.updateClientStorageItems(window.__AG_NATIVE_BRIDGE_TOKEN__||'',JSON.stringify(changes));}}catch(_){}return Promise.resolve();}," +
+                "onChanged:function(){return function(){};}" +
+                "};}" +
                 "})();</script>" +
                 // Signals first paint back to native (AndroidBridge.onUiReady)
                 // so the splash is dismissed on real content, not a timer.

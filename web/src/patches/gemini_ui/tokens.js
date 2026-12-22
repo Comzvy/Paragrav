@@ -56,6 +56,9 @@ function pushGeminiAccentToNative(doc, isCustom) {
     var token = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
     if (!token) return;
     var directive = '__pref:theme_accent=' + (primary || 'default');
+    // Never echo 'default' to the native bridge on boot or host-driven Ambient Glass
+    // teardown unless a custom upstream accent was previously pushed.
+    if (!primary && !geminiLastSentAccentDirective) return;
     if (directive === geminiLastSentAccentDirective) return;
     geminiLastSentAccentDirective = directive;
     window.Android.performHapticFeedback(token, directive);

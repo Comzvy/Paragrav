@@ -177,6 +177,17 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("installAppUpdate")
         assertMethodAbsent("setAppUpdatePrefs", String::class.java)
 
+        // Persistent Client Storage bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("getClientStorageItems", String::class.java, String::class.java)
+        assertMethodContract(
+            "updateClientStorageItems",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodAbsent("getClientStorageItems")
+        assertMethodAbsent("updateClientStorageItems", String::class.java)
+
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
         for (m in AndroidBridge::class.java.methods) {
@@ -185,8 +196,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 95 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets)",
-            seenJsMethodNames.size == 95,
+            "exact 97 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage)",
+            seenJsMethodNames.size == 97,
         )
     }
 
@@ -407,6 +418,14 @@ class AndroidBridgeSecurityTest {
                 "setAppUpdatePrefs rejected for bad token",
                 bridge.setAppUpdatePrefs(bad, "{\"autoCheck\":false}").contains("Unauthorized"),
             )
+            assertTrue(
+                "getClientStorageItems rejected for bad token",
+                bridge.getClientStorageItems(bad) == "{}",
+            )
+            assertFalse(
+                "updateClientStorageItems rejected for bad token",
+                bridge.updateClientStorageItems(bad, "{\"k\":\"v\"}"),
+            )
             passed += 10
         }
 
@@ -414,6 +433,11 @@ class AndroidBridgeSecurityTest {
         assertFalse("openAgentBrowser safe with null appContext", bridge.openAgentBrowser(validToken))
         assertFalse("isNativeSheetsSupported false with null appContext", bridge.isNativeSheetsSupported())
         assertFalse("openNativeSheet safe with null appContext", bridge.openNativeSheet(validToken, "ai_models"))
+        assertTrue("getClientStorageItems safe with null appContext", bridge.getClientStorageItems(validToken) == "{}")
+        assertFalse(
+            "updateClientStorageItems safe with null appContext",
+            bridge.updateClientStorageItems(validToken, "{\"k\":\"v\"}"),
+        )
         assertFalse("hasNotificationPermission safe with null appContext", bridge.hasNotificationPermission(validToken))
         assertFalse("requestNotificationPermission safe with null appContext", bridge.requestNotificationPermission(validToken))
         assertFalse(

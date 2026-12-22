@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo_dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo.png" />
-    <img src="docs/assets/logo.png" alt="Paragrav" width="56" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo_dark.gif" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo.gif" />
+    <img src="docs/assets/logo.gif" alt="Paragrav" width="56" />
   </picture>
   <h1>Paragrav</h1>
   <p>Lightweight AI workspace for <strong>Android</strong> and <strong>Windows 11</strong> — use your own API keys, run offline AI models right on your device, switch between Google accounts, or connect your phone and PC together. No root required.</p>

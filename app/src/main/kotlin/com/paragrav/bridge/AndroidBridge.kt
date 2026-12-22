@@ -36,6 +36,7 @@ import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.LauncherIconSwitcher
 import com.paragrav.theme.ThemeController
 import com.paragrav.theme.ThemeManager
+import com.paragrav.theme.ThemePrefs
 import com.paragrav.ui.KeepScreenOnPrefs
 import com.paragrav.ui.MainActivity
 import com.paragrav.ui.download.FileDownloader
@@ -1414,10 +1415,10 @@ class AndroidBridge {
         val saved = AmbientThemePrefs.save(appContext, next)
         ambientTheme = saved
         val act = currentActivity()
-        val launcherDark = ThemeController.resolveLauncherDark(act ?: appContext)
-        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        val launcherVariant = ThemeController.resolveLauncherVariant(act ?: appContext)
+        LauncherIconSwitcher.scheduleSwitch(launcherVariant)
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
-            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
         if (act == null) return
         act.runOnUiThread {
@@ -1426,6 +1427,16 @@ class AndroidBridge {
                 act.applyNativeThemeColorsOnUiThread()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private fun applyThemeAccent(hexOrEmpty: String) {
+        ThemePrefs.saveAccent(appContext, hexOrEmpty)
+        val act = currentActivity()
+        val launcherVariant = ThemeController.resolveLauncherVariant(act ?: appContext)
+        LauncherIconSwitcher.scheduleSwitch(launcherVariant)
+        if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
     }
 
@@ -1465,6 +1476,11 @@ class AndroidBridge {
         val ambientDirective = AmbientThemePrefs.parseDirective(type)
         if (ambientDirective != null) {
             applyAmbientTheme(ambientDirective)
+            return
+        }
+        val accentDirective = ThemePrefs.parseAccentDirective(type)
+        if (accentDirective != null) {
+            applyThemeAccent(accentDirective)
             return
         }
         if (!touchHapticsEnabled) return

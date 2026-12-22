@@ -148,6 +148,245 @@
             </intent-filter>
         </activity>
 
+        <!-- Ambient Glass preset launcher trampolines (disabled by default) -->
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherCobaltDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_cobalt_dark"
+            android:roundIcon="@mipmap/ic_launcher_cobalt_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherCobaltLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_cobalt_light"
+            android:roundIcon="@mipmap/ic_launcher_cobalt_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherIndigoDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_indigo_dark"
+            android:roundIcon="@mipmap/ic_launcher_indigo_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherIndigoLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_indigo_light"
+            android:roundIcon="@mipmap/ic_launcher_indigo_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherOceanDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_ocean_dark"
+            android:roundIcon="@mipmap/ic_launcher_ocean_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherOceanLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_ocean_light"
+            android:roundIcon="@mipmap/ic_launcher_ocean_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherAuroraDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_aurora_dark"
+            android:roundIcon="@mipmap/ic_launcher_aurora_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherAuroraLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_aurora_light"
+            android:roundIcon="@mipmap/ic_launcher_aurora_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherCrimsonDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_crimson_dark"
+            android:roundIcon="@mipmap/ic_launcher_crimson_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherCrimsonLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_crimson_light"
+            android:roundIcon="@mipmap/ic_launcher_crimson_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherRoseDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_rose_dark"
+            android:roundIcon="@mipmap/ic_launcher_rose_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherRoseLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_rose_light"
+            android:roundIcon="@mipmap/ic_launcher_rose_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherAmberDarkActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeDark"
+            android:icon="@mipmap/ic_launcher_amber_dark"
+            android:roundIcon="@mipmap/ic_launcher_amber_dark_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.paragrav.ui.launcher.LauncherAmberLightActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/SplashThemeLight"
+            android:icon="@mipmap/ic_launcher_amber_light"
+            android:roundIcon="@mipmap/ic_launcher_amber_light_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name="com.paragrav.core.AgentNotificationTrampolineActivity"
             android:exported="false"

@@ -47,10 +47,10 @@ class ThemeController(context: Context) {
         // the main thread. Apply right away so status/nav bars and the window
         // background track the Web UI without waiting for a resume.
         val dark = isDark()
-        val launcherDark = isLauncherDark()
-        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        val launcherVariant = resolveLauncherVariant()
+        LauncherIconSwitcher.scheduleSwitch(launcherVariant)
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
-            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
         val activity = currentContext as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
@@ -78,7 +78,7 @@ class ThemeController(context: Context) {
      */
     fun setThemeByUser(theme: String?): Boolean {
         val changed = setTheme(theme)
-        LauncherIconSwitcher.scheduleSwitch(isLauncherDark())
+        LauncherIconSwitcher.scheduleSwitch(resolveLauncherVariant())
         return changed
     }
 
@@ -104,9 +104,15 @@ class ThemeController(context: Context) {
             }
         }
         val launcherDark = if (ambient.enabled) ambient.isDarkSurface else dark
-        LauncherIconSwitcher.scheduleSwitch(launcherDark)
+        val customAccent = if (ambient.enabled) ambient.color else ThemePrefs.loadAccent(appContext)
+        val launcherVariant = LauncherIconSwitcher.resolveVariant(
+            dark = launcherDark,
+            ambientEnabled = !customAccent.isNullOrBlank(),
+            ambientColorHex = customAccent,
+        )
+        LauncherIconSwitcher.scheduleSwitch(launcherVariant)
         if (!MainActivity.isForegroundActive() && MainActivity.canSyncLauncherIconInBackground(appContext)) {
-            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherDark)
+            LauncherIconSwitcher.applyPendingOrSync(appContext, launcherVariant)
         }
         val activity = currentContext as? Activity
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
@@ -156,8 +162,24 @@ class ThemeController(context: Context) {
         )
     }
 
+    fun resolveLauncherVariant(config: Configuration? = null): LauncherIconVariant {
+        val ambient = AmbientThemePrefs.load(appContext)
+        val dark = resolveLauncherDark(
+            mode = mode,
+            systemDark = ThemeResolver.isSystemDark(config, currentContext ?: appContext),
+            ambientEnabled = ambient.enabled,
+            ambientDark = ambient.isDarkSurface,
+        )
+        val customAccent = if (ambient.enabled) ambient.color else ThemePrefs.loadAccent(appContext)
+        return LauncherIconSwitcher.resolveVariant(
+            dark = dark,
+            ambientEnabled = !customAccent.isNullOrBlank(),
+            ambientColorHex = customAccent,
+        )
+    }
+
     fun applyLauncherIcon() {
-        LauncherIconSwitcher.apply(currentContext ?: appContext, isLauncherDark())
+        LauncherIconSwitcher.apply(currentContext ?: appContext, resolveLauncherVariant())
     }
 
     companion object {
@@ -202,6 +224,24 @@ class ThemeController(context: Context) {
             val persistedMode = ThemePrefs.load(appCtx)
             val systemDark = ThemeResolver.isSystemDark(config, context)
             return resolveLauncherDark(persistedMode, systemDark, ambientEnabled = false)
+        }
+
+        /**
+         * Resolves the authoritative launcher icon variant (polarity + theme color
+         * preset) directly from persisted [AmbientThemePrefs], [ThemePrefs], and
+         * live OS configuration.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun resolveLauncherVariant(context: Context?, config: Configuration? = null): LauncherIconVariant {
+            val ambient = AmbientThemePrefs.load(context)
+            val dark = resolveLauncherDark(context, config)
+            val customAccent = if (ambient.enabled) ambient.color else ThemePrefs.loadAccent(context)
+            return LauncherIconSwitcher.resolveVariant(
+                dark = dark,
+                ambientEnabled = !customAccent.isNullOrBlank(),
+                ambientColorHex = customAccent,
+            )
         }
 
         /**

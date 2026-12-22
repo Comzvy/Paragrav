@@ -1135,7 +1135,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val appCtx = applicationContext
         super.onDestroy()
         if (shouldFlushLauncherIcon) {
-            LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
+            LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherVariant(appCtx))
         }
     }
 
@@ -1161,7 +1161,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         super.onConfigurationChanged(newConfig)
         refreshTheme(newConfig)
         if (!activityStarted) {
-            val desiredDark = ThemeController.resolveLauncherDark(this, newConfig)
+            val desiredVariant = ThemeController.resolveLauncherVariant(this, newConfig)
             if (shouldApplyLauncherIconSwitchOnStop(
                     isChangingConfigurations = isChangingConfigurations,
                     suppressLauncherSwitchOnStop = suppressLauncherSwitchOnStop,
@@ -1171,10 +1171,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                     storagePermissionSettled = isStoragePermissionSettled(),
                     isFinishing = isFinishing,
                     liveActivityClassName = javaClass.name,
-                    pendingDark = desiredDark,
+                    pendingDark = desiredVariant.dark,
                 )
             ) {
-                LauncherIconSwitcher.applyPendingOrSync(this, desiredDark)
+                LauncherIconSwitcher.applyPendingOrSync(this, desiredVariant)
             }
         }
     }
@@ -1247,8 +1247,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         notifyHostForegroundState(false)
         CoreServerService.releaseWakeLease(WakeLockHolder.LEASE_FOREGROUND)
         maybeSuspendIdleWebView()
-        val desiredDark = ThemeController.resolveLauncherDark(this)
-        LauncherIconSwitcher.scheduleSwitch(desiredDark)
+        val desiredVariant = ThemeController.resolveLauncherVariant(this)
+        LauncherIconSwitcher.scheduleSwitch(desiredVariant)
         if (shouldApplyLauncherIconSwitchOnStop(
                 isChangingConfigurations = isChangingConfigurations,
                 suppressLauncherSwitchOnStop = suppressLauncherSwitchOnStop,
@@ -1258,10 +1258,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 storagePermissionSettled = isStoragePermissionSettled(),
                 isFinishing = isFinishing,
                 liveActivityClassName = javaClass.name,
-                pendingDark = desiredDark,
+                pendingDark = desiredVariant.dark,
             )
         ) {
-            LauncherIconSwitcher.applyPendingOrSync(this, desiredDark)
+            LauncherIconSwitcher.applyPendingOrSync(this, desiredVariant)
         }
     }
 
@@ -1315,7 +1315,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             refreshTheme()
         } else {
             initialResumeCompleted = true
-            LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherDark(this))
+            LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherVariant(this))
         }
         handler.removeCallbacks(pollServer)
         if (!awaitingStoragePermissionResult) {
@@ -1368,7 +1368,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
         remoteSessionHost?.applyTheme(tm)
         nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
-        LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherDark(this, config))
+        LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherVariant(this, config))
         val wv = webViewHost?.getWebView()
         if (wv != null) {
             val mode = tm?.mode() ?: ThemeColors.MODE_SYSTEM

@@ -456,6 +456,72 @@ class ThemeParityTest {
         AmbientThemePrefs.save(null, AmbientThemeConfig(enabled = true, mode = AmbientThemePrefs.MODE_LIGHT))
         assertFalse("resolveLauncherDark(null) resolves light when ambient Light on", ThemeController.resolveLauncherDark(null))
         AmbientThemePrefs.resetCacheForTests()
+
+        // Preset variant resolution (Default Blue + all 7 Ambient Glass presets + nearest-color fallback).
+        assertEq(
+            "ambient off + light -> LIGHT (default blue)",
+            LauncherIconVariant.LIGHT,
+            LauncherIconSwitcher.resolveVariant(dark = false, ambientEnabled = false, ambientColorHex = "#0F8A78"),
+        )
+        assertEq(
+            "ambient off + dark -> DARK (default blue)",
+            LauncherIconVariant.DARK,
+            LauncherIconSwitcher.resolveVariant(dark = true, ambientEnabled = false, ambientColorHex = "#B8254A"),
+        )
+        assertEq(
+            "cobalt dark preset exact match",
+            LauncherIconVariant.COBALT_DARK,
+            LauncherIconSwitcher.resolveVariant(dark = true, ambientEnabled = true, ambientColorHex = "#264AD9"),
+        )
+        assertEq(
+            "indigo light preset exact match",
+            LauncherIconVariant.INDIGO_LIGHT,
+            LauncherIconSwitcher.resolveVariant(dark = false, ambientEnabled = true, ambientColorHex = "#5B3CE6"),
+        )
+        assertEq(
+            "ocean dark preset exact match",
+            LauncherIconVariant.OCEAN_DARK,
+            LauncherIconSwitcher.resolveVariant(dark = true, ambientEnabled = true, ambientColorHex = "#0D74B8"),
+        )
+        assertEq(
+            "aurora light preset exact match",
+            LauncherIconVariant.AURORA_LIGHT,
+            LauncherIconSwitcher.resolveVariant(dark = false, ambientEnabled = true, ambientColorHex = "#0F8A78"),
+        )
+        assertEq(
+            "crimson dark preset exact match",
+            LauncherIconVariant.CRIMSON_DARK,
+            LauncherIconSwitcher.resolveVariant(dark = true, ambientEnabled = true, ambientColorHex = "#B8254A"),
+        )
+        assertEq(
+            "rose light preset exact match",
+            LauncherIconVariant.ROSE_LIGHT,
+            LauncherIconSwitcher.resolveVariant(dark = false, ambientEnabled = true, ambientColorHex = "#A62B7A"),
+        )
+        assertEq(
+            "amber dark preset exact match",
+            LauncherIconVariant.AMBER_DARK,
+            LauncherIconSwitcher.resolveVariant(dark = true, ambientEnabled = true, ambientColorHex = "#C26A18"),
+        )
+        assertEq(
+            "custom warm orange resolves to nearest preset (AMBER_LIGHT)",
+            LauncherIconVariant.AMBER_LIGHT,
+            LauncherIconSwitcher.resolveVariant(dark = false, ambientEnabled = true, ambientColorHex = "#D07020"),
+        )
+        assertFalse(
+            "cannot disable transiently launching preset trampoline when switching to DARK",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetVariant = LauncherIconVariant.DARK,
+                liveActivityClassName = LauncherIconVariant.COBALT_LIGHT.activityClass.name,
+            ),
+        )
+        assertTrue(
+            "can apply switch when live activity matches target variant",
+            LauncherIconSwitcher.canSafelyApplySwitch(
+                targetVariant = LauncherIconVariant.COBALT_LIGHT,
+                liveActivityClassName = LauncherIconVariant.COBALT_LIGHT.activityClass.name,
+            ),
+        )
     }
 
     @Test

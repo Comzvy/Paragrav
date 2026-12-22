@@ -273,6 +273,7 @@ class AmbientThemePrefsTest {
         assertEq("4-part directive defaults mode=dark", AmbientThemePrefs.MODE_DARK, AmbientThemePrefs.load(null).mode)
         assertFalse("4-part directive defaults breathe=false", AmbientThemePrefs.load(null).breathe)
         assertEq("enabling Ambient Night schedules dark launcher icon", true, LauncherIconSwitcher.getPendingDark())
+        assertEq("enabling Ambient Indigo Night schedules INDIGO_DARK variant", LauncherIconVariant.INDIGO_DARK, LauncherIconSwitcher.getPendingVariant())
         assertEq(
             "bridge JSON reflects updated Night config",
             "{\"enabled\":true,\"color\":\"#5B3CE6\",\"glass\":\"crystal\",\"glow\":\"vivid\",\"mode\":\"dark\",\"breathe\":false}",
@@ -285,6 +286,7 @@ class AmbientThemePrefsTest {
         assertEq("Ambient Light mode persisted", AmbientThemePrefs.MODE_LIGHT, AmbientThemePrefs.load(null).mode)
         assertTrue("Ambient Light breathe persisted", AmbientThemePrefs.load(null).breathe)
         assertEq("enabling Ambient Light schedules light launcher icon", false, LauncherIconSwitcher.getPendingDark())
+        assertEq("enabling Ambient Aurora Light schedules AURORA_LIGHT variant", LauncherIconVariant.AURORA_LIGHT, LauncherIconSwitcher.getPendingVariant())
         assertEq(
             "bridge JSON reflects Ambient Light + breathe config",
             "{\"enabled\":true,\"color\":\"#0F8A78\",\"glass\":\"balanced\",\"glow\":\"rich\",\"mode\":\"light\",\"breathe\":true}",
@@ -301,6 +303,7 @@ class AmbientThemePrefsTest {
         bridge.performHapticFeedback(validToken, "__pref:ambient_theme=0|#264AD9|balanced|rich|dark|0")
         assertFalse("valid token disables ambient", AmbientThemePrefs.load(null).enabled)
         assertEq("disabling ambient schedules light launcher icon on null/light context", false, LauncherIconSwitcher.getPendingDark())
+        assertEq("disabling ambient schedules default LIGHT variant", LauncherIconVariant.LIGHT, LauncherIconSwitcher.getPendingVariant())
         LauncherIconSwitcher.resetForTest()
         AmbientThemePrefs.resetCacheForTests()
     }

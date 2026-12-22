@@ -391,7 +391,7 @@ class CoreServerService : Service() {
                 try {
                     if (!reopened && shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
                         val appCtx = applicationContext ?: this@CoreServerService
-                        LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
+                        LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherVariant(appCtx))
                     }
                 } catch (_: Throwable) {
                 }
@@ -478,16 +478,16 @@ class CoreServerService : Service() {
         if (destroyed || stoppingByUser) return
         val appCtx = applicationContext ?: this
         try {
-            val desiredDark = ThemeController.resolveLauncherDark(appCtx, newConfig)
+            val desiredVariant = ThemeController.resolveLauncherVariant(appCtx, newConfig)
             val liveClass = LauncherTrampolineActivity.getActiveTrampolineClass()
                 ?: MainActivity.getActiveLauncherClass()
             if (shouldSyncLauncherIconOnConfigChanged(
                     isForegroundActive = MainActivity.isForegroundActive(),
                     liveLauncherClass = liveClass,
-                    targetDark = desiredDark,
+                    targetDark = desiredVariant.dark,
                 ) && MainActivity.canSyncLauncherIconInBackground(appCtx)
             ) {
-                LauncherIconSwitcher.applyPendingOrSync(appCtx, desiredDark)
+                LauncherIconSwitcher.applyPendingOrSync(appCtx, desiredVariant)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "onConfigurationChanged launcher icon sync failed: ${t.message}")
@@ -502,7 +502,7 @@ class CoreServerService : Service() {
             if (destroyed || stoppingByUser) return@postDelayed
             try {
                 if (shouldSyncLauncherIconOnTaskRemoved(MainActivity.getActiveLauncherClass())) {
-                    LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherDark(appCtx))
+                    LauncherIconSwitcher.applyPendingOrSync(appCtx, ThemeController.resolveLauncherVariant(appCtx))
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "onTaskRemoved launcher icon sync failed: ${t.message}")

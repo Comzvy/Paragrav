@@ -35,6 +35,32 @@ var GEMINI_UPSTREAM_FACTORY_DEFAULTS = {
 var geminiCustomThemeObserver = null;
 var geminiCustomThemeHtmlObserved = false;
 var geminiCustomThemeBodyObserved = false;
+var geminiLastSentAccentDirective = '';
+
+function pushGeminiAccentToNative(doc, isCustom) {
+  if (!doc || !doc.documentElement) return;
+  try {
+    // When Ambient Glass is active, Ambient Glass already owns the launcher icon color.
+    if (doc.documentElement.getAttribute('data-agy-ambient') === 'true') return;
+    if (typeof window === 'undefined' || !window.Android ||
+        typeof window.Android.performHapticFeedback !== 'function') {
+      return;
+    }
+    var primary = '';
+    if (isCustom && doc.documentElement.style) {
+      var raw = normalizeGeminiThemeColor(doc.documentElement.style.getPropertyValue('--primary'));
+      if (/^#[0-9a-f]{6}$/i.test(raw)) {
+        primary = raw.toUpperCase();
+      }
+    }
+    var token = window.__AG_NATIVE_BRIDGE_TOKEN__ || '';
+    if (!token) return;
+    var directive = '__pref:theme_accent=' + (primary || 'default');
+    if (directive === geminiLastSentAccentDirective) return;
+    geminiLastSentAccentDirective = directive;
+    window.Android.performHapticFeedback(token, directive);
+  } catch (_) {}
+}
 
 function normalizeGeminiThemeColor(value) {
   if (typeof value !== 'string') return '';
@@ -138,6 +164,8 @@ function syncGeminiCustomTheme(doc) {
       targetDoc.body.setAttribute(attr, val);
     }
   } catch (_) {}
+
+  pushGeminiAccentToNative(targetDoc, isCustom);
 
   return isCustom;
 }

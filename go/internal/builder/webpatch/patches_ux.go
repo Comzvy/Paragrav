@@ -962,6 +962,7 @@ func VerifyPatchedContent(content string) []string {
 	failed = append(failed, VerifyGroupByPersistence(content)...)
 	failed = append(failed, VerifyAmbientGlassTheme(content)...)
 	failed = append(failed, VerifyOverlayScrollbarClipping(content)...)
+	failed = append(failed, VerifyTokenRateIndicator(content)...)
 	return failed
 }
 

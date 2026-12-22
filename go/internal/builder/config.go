@@ -229,6 +229,11 @@ func GenConfig(opts ConfigOptions) (*ConfigResult, error) {
 	fmt.Fprintf(&bc, "    public static final int MIN_API = %s;\n", minAPI)
 	fmt.Fprintf(&bc, "    public static final int TARGET_SDK = %s;\n", targetSDK)
 	fmt.Fprintf(&bc, "    public static final boolean DEBUG = %s;\n", isDebug)
+	slimAPK := "false"
+	if os.Getenv("AGY_SLIM_APK") == "1" {
+		slimAPK = "true"
+	}
+	fmt.Fprintf(&bc, "    public static final boolean SLIM_APK = %s;\n", slimAPK)
 	bc.WriteString("}\n")
 	if err := os.WriteFile(buildConfigPath, []byte(bc.String()), 0o644); err != nil {
 		return nil, fmt.Errorf("write %s: %w", buildConfigPath, err)

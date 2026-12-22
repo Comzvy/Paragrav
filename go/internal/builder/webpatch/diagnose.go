@@ -53,6 +53,7 @@ func CanonicalMainPatches() []NamedPatch {
 		{Name: "PatchEmbeddedSettingsScreens", Apply: PatchEmbeddedSettingsScreens},
 		{Name: "PatchAmbientGlassTheme", Apply: PatchAmbientGlassTheme},
 		{Name: "PatchOverlayScrollbarClipping", Apply: PatchOverlayScrollbarClipping},
+		{Name: "PatchTokenRateIndicator", Apply: PatchTokenRateIndicator},
 	}
 }
 

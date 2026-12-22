@@ -3,7 +3,7 @@
   "version_code": 5,
   "core_version": "v2.42.0",
   "build_id": "2.42.0-6194469217894400",
-  "android_bridge_methods": 95,
+  "android_bridge_methods": 97,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [

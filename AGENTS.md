@@ -62,7 +62,29 @@ Only push after running the checks matching the areas you touched:
   ! grep -n ':has(' site/styles.css
   ```
 
-## 2. Commit & Push Hygiene
+### G. Upstream Lock, Generated Files & UI Smoke (`config/`, `modules/core/spec/`, `web/generated/`)
+- **Rules:**
+  - Never hand-edit generated files (`web/generated/*`, `site/release-meta.json`); regenerate them via `agy-build web build` or `.github/scripts/sync_meta.py`.
+  - Don't hand-edit `config/upstream.lock.json` or `modules/core/spec/checksums.json` without verifying against the lock check.
+  - Treat automated `upstream-watch.yml` releases as **Pre-release** candidates; test the APK on a physical Android device before promoting to `latest`.
+- **Verify:**
+  ```bash
+  (cd go && go run ./cmd/agy-build upstream check)
+  # Optional when Chromium is available and Web UI patches change significantly:
+  node .github/scripts/ui_smoke_check.mjs web /tmp/ui-smoke-out
+  ```
+
+### H. APK Variant Parity, TLS Cert, BYOK Proxy & ARMv8.0-A Baseline
+- **Standard vs Slim APK:** When touching `BuildConfig`, Gradle flavors, or core bundling/download logic, keep both `paragrav.apk` (`standard`) and `paragrav-slim.apk` (`slim`) compatible.
+- **Bundled TLS Cert (`app/src/main/res/raw/agy_core_cert.pem`):** CI fails if it expires within 30 days. Verify after any cert change:
+  ```bash
+  openssl x509 -in app/src/main/res/raw/agy_core_cert.pem -noout -checkend $((30 * 86400))
+  ```
+- **BYOK Proxy:** After modifying `go/cmd/agy-byok-proxy` or `app/src/main/assets/remote/byok-proxy.mjs`, run `node --check` and confirm the local health endpoint returns `{"ok": true}`.
+- **Native Compatibility:** Keep Rust/Go targets on the **ARMv8.0-A** baseline (`-lse` / `GOARM64=v8.0`) so older ARM64 devices don't crash.
+
+## 2. Commit, Push & Release Hygiene
 - **Don't skip failing tests or weaken assertions** to make CI pass; fix the regression or deliberately update the contract test in the same commit with a clear reason.
+- **Never commit secrets or signing material** (`.keystore`, `.jks`, tokens, credentials), and never overwrite an already published release tag.
 - **Auto-sync metadata awareness:** Pushes touching `config/app.env`, `config/upstream.lock.json`, `RELEASE_NOTES.md`, or bridge files trigger `sync-meta.yml`, which may push a `chore(sync): ... [skip ci]` commit to `main`. Run `git pull --rebase` before your next push.
 - **Batch related commits before pushing:** Rapid back-to-back pushes cancel in-flight `Build and Release Paragrav` runs.

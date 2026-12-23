@@ -3,7 +3,9 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -117,8 +119,9 @@ type Dispatcher struct {
 	// Fallback BYOK health tracker & lock when GatewayService is nil (e.g. unit tests).
 	byokMu         sync.Mutex
 	byokHealth     *byok.AiProfileHealth
-	cloudCodeEpoch atomic.Int64
-	coreConfigMu   sync.Mutex
+	cloudCodeEpoch             atomic.Int64
+	commandCodeLoginInProgress atomic.Bool
+	coreConfigMu               sync.Mutex
 	coreRestartMu  sync.Mutex
 	loopbackClient *http.Client
 
@@ -628,6 +631,15 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("reportGoogleQuotaExhausted", true, "json", UnauthorizedSwitchJSON, d.handleReportGoogleQuotaExhausted)
 	d.register("syncGoogleAccountMetadata", true, "void", nil, d.handleSyncGoogleAccountMetadata)
 	d.register("syncGoogleAccountQuotaDetails", true, "void", nil, d.handleSyncGoogleAccountQuotaDetails)
+
+	// ---------------------------------------------------------------------------
+	// 5b. CommandCode Multi-Account (4 methods)
+	// ---------------------------------------------------------------------------
+	d.register("openFullScreenAccount", true, "bool", false, d.handleOpenFullScreenAccount)
+	d.register("getCommandCodeAccounts", true, "json", UnauthorizedJSON, d.handleGetCommandCodeAccounts)
+	d.register("beginCommandCodeLogin", true, "bool", false, d.handleBeginCommandCodeLogin)
+	d.register("switchCommandCodeAccount", true, "bool", false, d.handleSwitchCommandCodeAccount)
+	d.register("removeCommandCodeAccount", true, "bool", false, d.handleRemoveCommandCodeAccount)
 
 	// -------------------------------------------------------------------------
 	// 6. Voice (7 methods)
@@ -1827,6 +1839,419 @@ func (d *Dispatcher) handleSyncGoogleAccountQuotaDetails(_ context.Context, args
 		d.googleVault.UpdateUserMetadata(email, displayName, planName, quotaSummary, quotaModelsJSON)
 	}
 	return okVoid()
+}
+
+// ---------------------------------------------------------------------------
+// 5b. CommandCode Multi-Account Handlers (4 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleOpenFullScreenAccount(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host != nil {
+		_ = d.host.EvalJS("if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}else if(typeof window.__agSettingsNavigateScreen==='function'){window.__agSettingsNavigateScreen('Account');}")
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleGetCommandCodeAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	cfg := d.currentAIConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeProvider, _ := cfg["activeProvider"].(string)
+	hybridActive := !strings.EqualFold(activeProvider, "commandcode") || strings.TrimSpace(activeID) == ""
+	profiles := byok.ExtractSpecs(cfg)
+	type ccAccount struct {
+		id        string
+		name      string
+		email     string
+		userId    string
+		keyName   string
+		authAt    string
+		active    bool
+		enabled   bool
+		priority  int
+	}
+	accounts := make([]ccAccount, 0)
+	for _, sp := range profiles {
+		if !strings.EqualFold(sp.ProviderID, "commandcode") || strings.TrimSpace(sp.APIKey) == "" {
+			continue
+		}
+		raw := sp.RawJSON
+		email := strings.TrimSpace(asStringValue(raw["commandCodeEmail"]))
+		if email == "" {
+			email = strings.TrimSpace(asStringValue(raw["email"]))
+		}
+		userID := strings.TrimSpace(asStringValue(raw["commandCodeUserId"]))
+		if userID == "" {
+			userID = strings.TrimSpace(asStringValue(raw["userId"]))
+		}
+		keyName := strings.TrimSpace(asStringValue(raw["commandCodeKeyName"]))
+		authAt := strings.TrimSpace(asStringValue(raw["commandCodeAuthenticatedAt"]))
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = "CommandCode Account"
+		}
+		accounts = append(accounts, ccAccount{
+			id:       sp.ID,
+			name:     name,
+			email:    email,
+			userId:   userID,
+			keyName:  keyName,
+			authAt:   authAt,
+			active:   sp.ID == activeID && !hybridActive,
+			enabled:  sp.Enabled,
+			priority: sp.Priority,
+		})
+	}
+	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+	arr := make([]map[string]any, 0, len(accounts))
+	activeAccountID := ""
+	activeAccountName := ""
+	for _, a := range accounts {
+		if a.active {
+			activeAccountID = a.id
+			activeAccountName = a.name
+		}
+		arr = append(arr, map[string]any{
+			"id":              a.id,
+			"name":            a.name,
+			"email":           a.email,
+			"userId":          a.userId,
+			"keyName":         a.keyName,
+			"authenticatedAt": a.authAt,
+			"active":          a.active,
+			"enabled":         a.enabled,
+			"priority":        a.priority,
+		})
+	}
+	hasLocalAuth := false
+	if d.paths != nil {
+		authPath := byok.ResolveCommandCodeAuthFilePath(d.paths.HomeDir)
+		if authPath != "" {
+			if info, err := os.Stat(authPath); err == nil && info != nil && !info.IsDir() && info.Size() > 0 {
+				hasLocalAuth = true
+			}
+		}
+	}
+	payload := map[string]any{
+		"ok":                true,
+		"activeAccountId":   activeAccountID,
+		"activeAccountName": activeAccountName,
+		"connected":         activeAccountID != "",
+		"signedIn":          activeAccountID != "",
+		"hasLocalAuthFile":  hasLocalAuth,
+		"loginInProgress":   d.commandCodeLoginInProgress.Load(),
+		"accounts":          arr,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize commandcode accounts"}`)
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleBeginCommandCodeLogin(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	if d.commandCodeLoginInProgress.CompareAndSwap(false, true) {
+		d.runAsync(func() {
+			defer d.commandCodeLoginInProgress.Store(false)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			creds, err := byok.RunCommandCodeBrowserLogin(ctx, byok.CommandCodeLoginOptions{
+				StudioBaseURL: byok.CommandCodeStudioURL,
+				APIBaseURL:    byok.CommandCodeAPIBaseURL,
+				OnLoginURL: func(loginURL string) {
+					if d.host != nil && strings.TrimSpace(loginURL) != "" {
+						_ = d.host.OpenExternalURL(loginURL)
+					}
+				},
+			})
+			if err != nil || creds == nil {
+				msg := "CommandCode sign-in failed"
+				if err != nil {
+					msg = err.Error()
+				}
+				d.publishEvent(CallbackCommandCodeLoginResult, map[string]any{
+					"ok":    false,
+					"error": msg,
+				})
+				return
+			}
+			ok := d.saveCommandCodeAccount(*creds)
+			d.publishEvent(CallbackCommandCodeLoginResult, map[string]any{
+				"ok":     ok,
+				"name":   creds.UserName,
+				"userId": creds.UserID,
+			})
+		})
+	}
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleSwitchCommandCodeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	ok := d.updateCommandCodeConfig(func(cfg map[string]any) bool {
+		id := strings.TrimSpace(accountID)
+		if id == "" {
+			return false
+		}
+		profiles, _ := cfg["profiles"].([]any)
+		found := false
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if asStringValue(p["id"]) == id &&
+				strings.EqualFold(asStringValue(p["providerId"]), "commandcode") &&
+				strings.TrimSpace(asStringValue(p["apiKey"])) != "" {
+				p["enabled"] = true
+				cfg["activeProfileId"] = id
+				cfg["activeProvider"] = "commandcode"
+				cfg["enabled"] = true
+				found = true
+				break
+			}
+		}
+		return found
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) handleRemoveCommandCodeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	ok := d.updateCommandCodeConfig(func(cfg map[string]any) bool {
+		id := strings.TrimSpace(accountID)
+		if id == "" {
+			return false
+		}
+		profiles, _ := cfg["profiles"].([]any)
+		kept := make([]any, 0, len(profiles))
+		removed := false
+		removedActive := false
+		activeID := asStringValue(cfg["activeProfileId"])
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			isCC := strings.EqualFold(asStringValue(p["providerId"]), "commandcode")
+			if isCC && asStringValue(p["id"]) == id {
+				removed = true
+				if asStringValue(p["id"]) == activeID {
+					removedActive = true
+				}
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removed {
+			return false
+		}
+		for i, raw := range kept {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = kept
+		if removedActive {
+			replacement := ""
+			if len(kept) > 0 {
+				if first, ok := kept[0].(map[string]any); ok {
+					replacement = asStringValue(first["id"])
+				}
+			}
+			cfg["activeProfileId"] = replacement
+		}
+		return true
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) saveCommandCodeAccount(creds byok.CommandCodeCredentials) bool {
+	return d.updateCommandCodeConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		email := strings.TrimSpace(creds.UserName)
+		identity := email
+		if identity == "" || !strings.Contains(identity, "@") {
+			if uid := strings.TrimSpace(creds.UserID); uid != "" {
+				identity = uid
+			} else if identity == "" {
+				identity = "cc-" + shortCommandCodeHash(creds.APIKey)
+			}
+		}
+		displayName := "CommandCode Account"
+		if strings.TrimSpace(creds.UserName) != "" {
+			displayName = "CommandCode (" + strings.TrimSpace(creds.UserName) + ")"
+		} else if strings.Contains(identity, "@") {
+			displayName = "CommandCode (" + identity + ")"
+		}
+		var target map[string]any
+		firstLegacyIdx := -1
+		for i, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "commandcode") {
+				continue
+			}
+			pUser := strings.TrimSpace(asStringValue(p["commandCodeUserId"]))
+			pEmail := strings.TrimSpace(asStringValue(p["commandCodeEmail"]))
+			if pUser != "" || pEmail != "" {
+				if (creds.UserID != "" && pUser == strings.TrimSpace(creds.UserID)) ||
+					(email != "" && strings.EqualFold(pEmail, email)) {
+					target = p
+					break
+				}
+			} else if firstLegacyIdx < 0 {
+				firstLegacyIdx = i
+				if strings.TrimSpace(asStringValue(p["apiKey"])) == strings.TrimSpace(creds.APIKey) {
+					target = p
+					break
+				}
+			}
+		}
+		if target == nil && firstLegacyIdx >= 0 {
+			target, _ = profiles[firstLegacyIdx].(map[string]any)
+		}
+		var defaultModels []any
+		if providers, ok := cfg["providers"].(map[string]any); ok {
+			if ccProv, ok := providers["commandcode"].(map[string]any); ok {
+				if dm, ok := ccProv["models"].([]any); ok {
+					defaultModels = dm
+				}
+			}
+		}
+		if defaultModels == nil {
+			defaultModels = []any{}
+		}
+		if target == nil {
+			base := "prof_commandcode_" + shortCommandCodeHash(identity)
+			unique := base
+			for suffix := 1; findProfileMapByID(profiles, unique) != nil; suffix++ {
+				unique = base + "_" + strconv.Itoa(suffix)
+			}
+			target = map[string]any{
+				"id":            unique,
+				"name":          displayName,
+				"providerId":    "commandcode",
+				"apiKey":        strings.TrimSpace(creds.APIKey),
+				"baseUrl":       byok.CommandCodeAPIBaseURL,
+				"wireProtocol":  "commandcode",
+				"enabled":       true,
+				"priority":      len(profiles),
+				"customHeaders": map[string]any{},
+				"models":        defaultModels,
+			}
+			profiles = append(profiles, target)
+		}
+		target["name"] = displayName
+		target["providerId"] = "commandcode"
+		target["apiKey"] = strings.TrimSpace(creds.APIKey)
+		target["baseUrl"] = byok.CommandCodeAPIBaseURL
+		target["wireProtocol"] = "commandcode"
+		target["enabled"] = true
+		if ms, ok := target["models"].([]any); !ok || len(ms) == 0 {
+			target["models"] = defaultModels
+		}
+		target["commandCodeEmail"] = identity
+		if strings.TrimSpace(creds.UserID) != "" {
+			target["commandCodeUserId"] = strings.TrimSpace(creds.UserID)
+		}
+		if strings.TrimSpace(creds.UserName) != "" {
+			target["commandCodeUserName"] = strings.TrimSpace(creds.UserName)
+		}
+		if strings.TrimSpace(creds.KeyName) != "" {
+			target["commandCodeKeyName"] = strings.TrimSpace(creds.KeyName)
+		}
+		authAt := strings.TrimSpace(creds.AuthenticatedAt)
+		if authAt == "" {
+			authAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		target["commandCodeAuthenticatedAt"] = authAt
+		for i, raw := range profiles {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = profiles
+		cfg["activeProfileId"] = asStringValue(target["id"])
+		cfg["activeProvider"] = "commandcode"
+		cfg["enabled"] = true
+		return true
+	})
+}
+
+func (d *Dispatcher) updateCommandCodeConfig(mutator func(cfg map[string]any) bool) bool {
+	cfg := d.currentAIConfig()
+	next := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		next[k] = v
+	}
+	if !mutator(next) {
+		return false
+	}
+	normalized := byok.MigrateAndNormalizeConfig(next)
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return false
+	}
+	if d.gateway != nil {
+		ok, err := d.gateway.SaveAIConfigJSON(string(raw))
+		if err != nil || !ok {
+			return false
+		}
+		if reloader, ok := d.gateway.(configReloader); ok {
+			_ = reloader.ReloadConfig()
+		}
+	} else if d.paths != nil && d.paths.BYOKConfigFile != "" {
+		d.byokMu.Lock()
+		var existingSlots map[string]int
+		if st, loadErr := byok.LoadStoredState(d.paths.BYOKConfigFile); loadErr == nil && st != nil {
+			existingSlots = st.SlotMap
+		}
+		_, saveErr := byok.SaveStoredState(d.paths.BYOKConfigFile, normalized, existingSlots)
+		d.byokMu.Unlock()
+		if saveErr != nil {
+			return false
+		}
+	}
+	d.syncCommandCodeRuntimeAsync(normalized)
+	return true
+}
+
+func (d *Dispatcher) syncCommandCodeRuntimeAsync(cfg map[string]any) {
+	if d.googleVault != nil && d.googleVault.HasDiskToken() {
+		d.runAsync(func() { _ = d.invalidateCoreCloudCodeCache(shouldUseLocalCloudCodeProxy(cfg)) })
+		return
+	}
+	if d.core != nil && d.core.IsReady() {
+		status := d.core.Status()
+		if isPureBYOKConfigCompatibleWithGateway(status.GatewayMode, status.GatewayWireProtocol, cfg) {
+			d.runAsync(func() { _ = d.invalidateCoreGatewayCache() })
+			return
+		}
+	}
+	d.restartCoreAndReloadAsync()
+}
+
+func shortCommandCodeHash(value string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
+	return hex.EncodeToString(sum[:4])
+}
+
+func findProfileMapByID(profiles []any, id string) map[string]any {
+	for _, raw := range profiles {
+		if p, ok := raw.(map[string]any); ok && asStringValue(p["id"]) == id {
+			return p
+		}
+	}
+	return nil
+}
+
+func asStringValue(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------

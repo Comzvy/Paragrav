@@ -15,7 +15,8 @@ Paragrav `v1.1.5-rc.7` (`versionCode 13`, upstream `language_server` `v2.43.0`) 
 - **Multi-Account CommandCode Support:**
   - Added multi-account CommandCode profile management (`CommandCodeAuthManager.getSavedAccounts`, `getAccountsStatusJson`, `switchToAccount`, `removeAccount`, `disconnect`) with per-account metadata (email, user ID, key name, authenticated timestamp) stored as `providerId="commandcode"` AI profiles.
   - Added CommandCode tab UI in `NativeAccountsSheet` and WebView patches with browser sign-in, `auth.json` import, `Use Now` switching, per-account removal, `Disconnect All`, and multi-account status counts.
-  - Added 7 token-gated `@JavascriptInterface` bridge methods (`openFullScreenAccount`, `getCommandCodeAccounts`, `beginCommandCodeLogin`, `importCommandCodeAuthFile`, `switchCommandCodeAccount`, `removeCommandCodeAccount`, `disconnectCommandCode`) with matching bridge security contract assertions (104 total methods).
+  - Added 7 token-gated `@JavascriptInterface` bridge methods (`openFullScreenAccount`, `getCommandCodeAccounts`, `beginCommandCodeLogin`, `importCommandCodeAuthFile`, `switchCommandCodeAccount`, `removeCommandCodeAccount`, `disconnectCommandCode`) with matching bridge security contract assertions (104 total methods), plus Windows Desktop bridge parity (`openFullScreenAccount` + 4 CommandCode handlers, 108 total registered methods).
+  - Preserved CommandCode multi-account metadata (`commandCodeEmail`, `commandCodeUserId`, `commandCodeUserName`, `commandCodeKeyName`, `commandCodeAuthenticatedAt`) across Kotlin and Go AI profile normalizers so multiple accounts survive config saves.
 - **Tests & Verification:**
   - Added CommandCode multi-account state parsing assertions in `NativeBottomSheetTest` and bridge method contract checks in `AndroidBridgeSecurityTest`.
 

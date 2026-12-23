@@ -24,9 +24,9 @@ func TestEventHubSSESubscribePublishAndScriptSink(t *testing.T) {
 		t.Fatalf("expected 2 subscribers, got %d", hub.SubscriberCount())
 	}
 
-	// Verify all 18 canonical callbacks are registered in AllCallbacks.
-	if len(AllCallbacks) != 18 {
-		t.Fatalf("expected 18 canonical callbacks, got %d", len(AllCallbacks))
+	// Verify all 19 canonical callbacks are registered in AllCallbacks.
+	if len(AllCallbacks) != 19 {
+		t.Fatalf("expected 19 canonical callbacks, got %d", len(AllCallbacks))
 	}
 	foundWinState, foundShortcut, foundAmbient := false, false, false
 	for _, cb := range AllCallbacks {

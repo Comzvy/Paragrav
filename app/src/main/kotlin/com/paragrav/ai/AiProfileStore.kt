@@ -941,8 +941,23 @@ object AiProfileStore {
             }
             out.put("maxLocalTools", maxLocalTools)
         }
+        // Preserve CommandCode multi-account identity metadata across config normalization.
+        for (metaKey in COMMANDCODE_PROFILE_META_KEYS) {
+            if (src.has(metaKey)) {
+                val value = src.optString(metaKey, "").trim()
+                if (value.isNotEmpty()) out.put(metaKey, value)
+            }
+        }
         return out
     }
+
+    private val COMMANDCODE_PROFILE_META_KEYS = arrayOf(
+        "commandCodeEmail",
+        "commandCodeUserId",
+        "commandCodeUserName",
+        "commandCodeKeyName",
+        "commandCodeAuthenticatedAt",
+    )
 
     private fun findProfileJsonInArray(arr: JSONArray?, profileId: String?): JSONObject? {
         if (arr == null || profileId.isNullOrEmpty()) {

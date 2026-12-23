@@ -74,7 +74,7 @@ func TestParagravICOFormatAndSizes(t *testing.T) {
 	}
 }
 
-func TestDesktopBridgeContainsAll103MethodsAnd17Callbacks(t *testing.T) {
+func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 	src := string(DesktopBridgeJS)
 	methods := []string{
 		"getTheme", "getSystemTheme", "isDesktopMode", "isVoiceRecognitionAvailable", "performTouchHaptic",
@@ -91,6 +91,8 @@ func TestDesktopBridgeContainsAll103MethodsAnd17Callbacks(t *testing.T) {
 		"switchGoogleAccount", "removeGoogleAccount", "setGoogleAccountEnabled", "moveGoogleAccountPriority",
 		"resetGoogleAccountCooldown", "saveGoogleAccountSettings", "reportGoogleQuotaExhausted",
 		"syncGoogleAccountMetadata", "syncGoogleAccountQuotaDetails",
+		"openFullScreenAccount", "getCommandCodeAccounts", "beginCommandCodeLogin",
+		"switchCommandCodeAccount", "removeCommandCodeAccount",
 		"checkEngineReady", "startVoiceRecognition", "stopVoiceRecognition", "cancelVoiceRecognition",
 		"transcribeAudio", "speakText", "stopSpeaking",
 		"listInstalledCatalogue", "installCatalogueItem", "uninstallCatalogueItem", "restartCoreForCatalogue",
@@ -107,8 +109,8 @@ func TestDesktopBridgeContainsAll103MethodsAnd17Callbacks(t *testing.T) {
 		"desktopGetRemoteHostState", "desktopSetRemoteHostEnabled", "desktopRotateRemoteHostToken",
 		"desktopShowNotification",
 	}
-	if len(methods) != 103 {
-		t.Fatalf("expected 103 methods in test list, got %d", len(methods))
+	if len(methods) != 108 {
+		t.Fatalf("expected 108 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {
@@ -130,6 +132,7 @@ func TestDesktopBridgeContainsAll103MethodsAnd17Callbacks(t *testing.T) {
 		"__agOnSystemThemeChanged",
 		"__onAgAiProfileTestResult",
 		"__onAgAiProfileSwitched",
+		"__onAgCommandCodeLoginResult",
 		"__onAgLocalLlmEvent",
 		"__onAgLocalLlmSearchResult",
 		"__onAgLocalLlmFilesResult",
@@ -144,8 +147,8 @@ func TestDesktopBridgeContainsAll103MethodsAnd17Callbacks(t *testing.T) {
 		"__onAgWindowStateChanged",
 		"__agDesktopShortcut",
 	}
-	if len(callbacks) != 17 {
-		t.Fatalf("expected 17 callbacks in test list, got %d", len(callbacks))
+	if len(callbacks) != 18 {
+		t.Fatalf("expected 18 callbacks in test list, got %d", len(callbacks))
 	}
 	for _, cb := range callbacks {
 		if !strings.Contains(src, cb+": true") {

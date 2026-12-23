@@ -356,6 +356,12 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"reportGoogleQuotaExhausted":    {"json", UnauthorizedSwitchJSON},
 		"syncGoogleAccountMetadata":     {"void", nil},
 		"syncGoogleAccountQuotaDetails": {"void", nil},
+		// Full-screen Account & CommandCode Multi-Account (5 token-gated)
+		"openFullScreenAccount":     {"bool", false},
+		"getCommandCodeAccounts":    {"json", UnauthorizedJSON},
+		"beginCommandCodeLogin":     {"bool", false},
+		"switchCommandCodeAccount":  {"bool", false},
+		"removeCommandCodeAccount":  {"bool", false},
 		// Voice (6 token-gated)
 		"startVoiceRecognition":  {"bool", false},
 		"stopVoiceRecognition":   {"void", nil},
@@ -412,10 +418,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 103 {
-		t.Fatalf("expected exactly 103 registered methods (88 Android + 15 Desktop), got %d", len(registered))
+	if len(registered) != 108 {
+		t.Fatalf("expected exactly 108 registered methods (93 Android + 15 Desktop), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 103 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 108 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 

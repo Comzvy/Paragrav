@@ -108,6 +108,13 @@
     reportGoogleQuotaExhausted: { kind: 'json', fallback: UNAUTHORIZED_SWITCH_JSON, unauth: UNAUTHORIZED_SWITCH_JSON },
     syncGoogleAccountMetadata: { kind: 'void' },
     syncGoogleAccountQuotaDetails: { kind: 'void' },
+    openFullScreenAccount: { kind: 'bool', fallback: false },
+
+    // --- CommandCode Multi-Account ---
+    getCommandCodeAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    beginCommandCodeLogin: { kind: 'bool', fallback: false },
+    switchCommandCodeAccount: { kind: 'bool', fallback: false },
+    removeCommandCodeAccount: { kind: 'bool', fallback: false },
 
     // --- Engine & Voice ---
     checkEngineReady: { kind: 'bool', fallback: false },
@@ -179,6 +186,7 @@
     __agOnSystemThemeChanged: true,
     __onAgAiProfileTestResult: true,
     __onAgAiProfileSwitched: true,
+    __onAgCommandCodeLoginResult: true,
     __onAgLocalLlmEvent: true,
     __onAgLocalLlmSearchResult: true,
     __onAgLocalLlmFilesResult: true,

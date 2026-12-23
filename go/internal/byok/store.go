@@ -1084,6 +1084,18 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 	if n, ok := asInt(src["maxLocalTools"]); ok && n > 0 {
 		out["maxLocalTools"] = n
 	}
+	// Preserve CommandCode multi-account identity metadata across config normalization.
+	for _, metaKey := range []string{
+		"commandCodeEmail",
+		"commandCodeUserId",
+		"commandCodeUserName",
+		"commandCodeKeyName",
+		"commandCodeAuthenticatedAt",
+	} {
+		if v := strings.TrimSpace(asString(src[metaKey])); v != "" {
+			out[metaKey] = v
+		}
+	}
 	return out
 }
 

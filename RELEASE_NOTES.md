@@ -4,6 +4,23 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.7
+
+Paragrav `v1.1.5-rc.7` (`versionCode 13`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.6`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Unified Account Menu (Android + WebView UI):**
+  - Renamed the `Google Account` / `Google Accounts` labels to `Account` across the Settings card, account sheet header, WebView fallback modal, and empty-state copy.
+  - Account menu now opens as a full-screen embedded Settings screen (matching Catalogue and Remote) instead of a bottom sheet or modal via `window.__agGoogleAccounts.openFullScreen()` and the embedded `_AgAccountSettingsScreen` route.
+  - Separated `Google (N)` and `CommandCode (N)` tabs/sections inside the Account menu while keeping each provider's credentials and switching controls independent.
+- **Multi-Account CommandCode Support:**
+  - Added multi-account CommandCode profile management (`CommandCodeAuthManager.getSavedAccounts`, `getAccountsStatusJson`, `switchToAccount`, `removeAccount`, `disconnect`) with per-account metadata (email, user ID, key name, authenticated timestamp) stored as `providerId="commandcode"` AI profiles.
+  - Added CommandCode tab UI in `NativeAccountsSheet` and WebView patches with browser sign-in, `auth.json` import, `Use Now` switching, per-account removal, `Disconnect All`, and multi-account status counts.
+  - Added 7 token-gated `@JavascriptInterface` bridge methods (`openFullScreenAccount`, `getCommandCodeAccounts`, `beginCommandCodeLogin`, `importCommandCodeAuthFile`, `switchCommandCodeAccount`, `removeCommandCodeAccount`, `disconnectCommandCode`) with matching bridge security contract assertions (104 total methods).
+- **Tests & Verification:**
+  - Added CommandCode multi-account state parsing assertions in `NativeBottomSheetTest` and bridge method contract checks in `AndroidBridgeSecurityTest`.
+
+---
+
 ## v1.1.5-rc.6
 
 Paragrav `v1.1.5-rc.6` (`versionCode 12`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.5`, `v1.1.4`, and earlier `v1.x` releases.

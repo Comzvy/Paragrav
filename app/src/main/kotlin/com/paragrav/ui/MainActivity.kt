@@ -1414,6 +1414,19 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
     }
 
+    /** Opens the Account menu as a full-screen embedded Settings screen (same as Catalogue/Remote). */
+    fun openFullScreenAccountFromWeb() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val wv = webViewHost?.getWebView() ?: return@runOnUiThread
+            val js = "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}else if(typeof window.__agSettingsNavigateScreen==='function'){window.__agSettingsNavigateScreen('Account');}else if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openModal==='function'){window.__agGoogleAccounts.openModal();}"
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun ensureNativeSheetRouter(): NativeSheetRouter {
         nativeSheetRouter?.let { return it }
         return synchronized(sheetRouterLock) {
@@ -1440,6 +1453,16 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val canonical = NativeSheetRouter.normalizeSheetId(sheetId) ?: return false
         val router = ensureNativeSheetRouter()
         if (!router.isRegistered(canonical)) return false
+        if (canonical == NativeSheetRouter.SHEET_GOOGLE_ACCOUNTS) {
+            val wv = webViewHost?.getWebView()
+            if (wv != null) {
+                wv.evaluateJavascript(
+                    "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}",
+                    null,
+                )
+                return true
+            }
+        }
         val host = SheetHostContext(
             activity = this,
             themeManager = themeManager,
@@ -1449,6 +1472,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             },
             onOpenAnotherSheet = { nextSheetId ->
                 openNativeSheet(nextSheetId)
+            },
+            onOpenFullScreenAccount = {
+                openFullScreenAccountFromWeb()
+                true
             },
         )
         return router.open(canonical, host)

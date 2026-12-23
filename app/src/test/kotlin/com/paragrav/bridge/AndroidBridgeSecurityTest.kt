@@ -188,6 +188,32 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("getClientStorageItems")
         assertMethodAbsent("updateClientStorageItems", String::class.java)
 
+        // Full-screen Account & CommandCode multi-account bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("openFullScreenAccount", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("getCommandCodeAccounts", String::class.java, String::class.java)
+        assertMethodContract("beginCommandCodeLogin", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("importCommandCodeAuthFile", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract(
+            "switchCommandCodeAccount",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract(
+            "removeCommandCodeAccount",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract("disconnectCommandCode", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodAbsent("openFullScreenAccount")
+        assertMethodAbsent("getCommandCodeAccounts")
+        assertMethodAbsent("beginCommandCodeLogin")
+        assertMethodAbsent("importCommandCodeAuthFile")
+        assertMethodAbsent("switchCommandCodeAccount", String::class.java)
+        assertMethodAbsent("removeCommandCodeAccount", String::class.java)
+        assertMethodAbsent("disconnectCommandCode")
+
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
         for (m in AndroidBridge::class.java.methods) {
@@ -196,8 +222,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 97 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage)",
-            seenJsMethodNames.size == 97,
+            "exact 104 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account)",
+            seenJsMethodNames.size == 104,
         )
     }
 

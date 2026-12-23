@@ -1212,10 +1212,10 @@ func PatchDisableOpenInNewTab(content string) (string, bool) {
 	return content, modified
 }
 
-// PatchEmbeddedSettingsScreens promotes Catalogue (under Agent) and Remote (under System)
-// into native Settings screens rendered inline via Q1 inside settings-main-scroller and
-// mobile Settings drill-down (Dzd), instead of opening swipe-up/down modal sheets from
-// Settings navigation. The Marketplace/Plugins Catalogue card keeps its modal behavior.
+// PatchEmbeddedSettingsScreens promotes Account (under Preferences), Catalogue (under Agent)
+// and Remote (under System) into native Settings screens rendered inline via Q1 inside
+// settings-main-scroller and mobile Settings drill-down (Dzd), instead of opening modals.
+// The Marketplace/Plugins Catalogue card keeps its modal behavior.
 func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	if strings.Contains(content, "__agEmbeddedSettingsScreensPatch") {
 		fmt.Println("[web-patch] Embedded Settings screens patch already present in main.js")
@@ -1226,35 +1226,37 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	pairs := [][2]string{
 		{
 			"{screen:\"Customizations\",section:\"agent\"},\n{screen:\"Environments\",section:\"system\"},{screen:\"Devices\",section:\"system\"},{screen:\"Credentials\",section:\"system\"}",
-			"{screen:\"Customizations\",section:\"agent\"},{screen:\"Catalogue\",section:\"agent\"},\n{screen:\"Environments\",section:\"system\"},{screen:\"Devices\",section:\"system\"},{screen:\"Credentials\",section:\"system\"},{screen:\"Remote\",section:\"system\"}",
+			"{screen:\"Account\",section:\"preferences\"},{screen:\"Customizations\",section:\"agent\"},{screen:\"Catalogue\",section:\"agent\"},\n{screen:\"Environments\",section:\"system\"},{screen:\"Devices\",section:\"system\"},{screen:\"Credentials\",section:\"system\"},{screen:\"Remote\",section:\"system\"}",
 		},
 		{
 			"{screen:\"Customizations\",section:\"agent\"},{screen:\"Environments\",\nsection:\"system\"},{screen:\"Credentials\",section:\"system\"}",
-			"{screen:\"Customizations\",section:\"agent\"},{screen:\"Catalogue\",section:\"agent\"},{screen:\"Environments\",\nsection:\"system\"},{screen:\"Credentials\",section:\"system\"},{screen:\"Remote\",section:\"system\"}",
+			"{screen:\"Account\",section:\"preferences\"},{screen:\"Customizations\",section:\"agent\"},{screen:\"Catalogue\",section:\"agent\"},{screen:\"Environments\",\nsection:\"system\"},{screen:\"Credentials\",section:\"system\"},{screen:\"Remote\",section:\"system\"}",
 		},
 		{
 			`case "Customizations":return"extension";case "Environments":case "Credentials":return"terminal";`,
-			`case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
+			`case "Account":return"account_circle";case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
 		},
 		{
 			`Voice:["speech","audio"]};function K0c(a){`,
-			`Voice:["speech","audio"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]};function K0c(a){`,
+			`Voice:["speech","audio"],Account:["account","google","commandcode","credentials","plan"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]};function K0c(a){`,
 		},
 		{
 			`Voice:["speech","audio"]};function eBd(a){`,
-			`Voice:["speech","audio"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]};function eBd(a){`,
+			`Voice:["speech","audio"],Account:["account","google","commandcode","credentials","plan"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]};function eBd(a){`,
 		},
 		{
 			`case "Provide Feedback":return I.createElement(PNc,null);default:return null}}`,
-			`case "Provide Feedback":return I.createElement(PNc,null);case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return I.createElement(_AgRemoteSettingsScreen,{isActive:b});default:return null}}` +
+			`case "Provide Feedback":return I.createElement(PNc,null);case "Account":return I.createElement(_AgAccountSettingsScreen,{isActive:b});case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return I.createElement(_AgRemoteSettingsScreen,{isActive:b});default:return null}}` +
 				`/*__agEmbeddedSettingsScreensPatch*/` +
+				`function _AgAccountSettingsScreen({isActive:a=!0}){var r=(0,I.useRef)(null);(0,I.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agGoogleAccounts;if(m&&typeof m.mountEmbedded==="function"){return m.mountEmbedded(r.current)}},[a]);return I.createElement(OW,{title:"Account",description:"Manage your plan, credentials, and account connections."},I.createElement("div",{ref:r,"data-testid":"settings-account-screen",className:"w-full min-w-0"}))}` +
 				`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,I.useRef)(null);(0,I.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return I.createElement(OW,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},I.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}` +
 				`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,I.useRef)(null);(0,I.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return I.createElement(OW,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},I.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`,
 		},
 		{
 			`case "Provide Feedback":return H.createElement(Ktd,null);default:return null}}`,
-			`case "Provide Feedback":return H.createElement(Ktd,null);case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return H.createElement(_AgRemoteSettingsScreen,{isActive:b});default:return null}}` +
+			`case "Provide Feedback":return H.createElement(Ktd,null);case "Account":return H.createElement(_AgAccountSettingsScreen,{isActive:b});case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return H.createElement(_AgRemoteSettingsScreen,{isActive:b});default:return null}}` +
 				`/*__agEmbeddedSettingsScreensPatch*/` +
+				`function _AgAccountSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agGoogleAccounts;if(m&&typeof m.mountEmbedded==="function"){return m.mountEmbedded(r.current)}},[a]);return H.createElement(Q1,{title:"Account",description:"Manage your plan, credentials, and account connections."},H.createElement("div",{ref:r,"data-testid":"settings-account-screen",className:"w-full min-w-0"}))}` +
 				`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return H.createElement(Q1,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},H.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}` +
 				`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return H.createElement(Q1,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},H.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`,
 		},
@@ -1284,11 +1286,11 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 		},
 		{
 			`d==="Running"&&I.createElement(URc,null),p&&H==="Credentials"&&I.createElement($Mc,null)),I.createElement(m1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
-			`d==="Running"&&I.createElement(URc,null),p&&H==="Credentials"&&I.createElement($Mc,null),d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,{isActive:a&&d==="Catalogue"}),d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,{isActive:a&&d==="Remote"})),I.createElement(m1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
+			`d==="Running"&&I.createElement(URc,null),p&&H==="Credentials"&&I.createElement($Mc,null),d==="Account"&&I.createElement(_AgAccountSettingsScreen,{isActive:a&&d==="Account"}),d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,{isActive:a&&d==="Catalogue"}),d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,{isActive:a&&d==="Remote"})),I.createElement(m1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
 		},
 		{
 			`c==="Running"&&H.createElement(txd,null),n&&A==="Credentials"&&H.createElement(Wsd,null)),H.createElement(zBd,{shownScreen:A,screenStatus:m,isOpen:a}))`,
-			`c==="Running"&&H.createElement(txd,null),n&&A==="Credentials"&&H.createElement(Wsd,null),c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,{isActive:a&&c==="Catalogue"}),c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,{isActive:a&&c==="Remote"})),H.createElement(zBd,{shownScreen:A,screenStatus:m,isOpen:a}))`,
+			`c==="Running"&&H.createElement(txd,null),n&&A==="Credentials"&&H.createElement(Wsd,null),c==="Account"&&H.createElement(_AgAccountSettingsScreen,{isActive:a&&c==="Account"}),c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,{isActive:a&&c==="Catalogue"}),c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,{isActive:a&&c==="Remote"})),H.createElement(zBd,{shownScreen:A,screenStatus:m,isOpen:a}))`,
 		},
 	}
 
@@ -1309,7 +1311,7 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	}
 	if !strings.Contains(content, `Catalogue:["catalogue","plugins","skills","mcp","extensions"]`) {
 		if loc := reEmbedKeywords.FindStringIndex(content); loc != nil {
-			sub := reEmbedKeywords.ReplaceAllString(content[loc[0]:loc[1]], `${1},Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]${2}`)
+			sub := reEmbedKeywords.ReplaceAllString(content[loc[0]:loc[1]], `${1},Account:["account","google","commandcode","credentials","plan"],Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]${2}`)
 			content = content[:loc[0]] + sub + content[loc[1]:]
 			modified = true
 		}
@@ -1322,9 +1324,10 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 				secComp = "OW"
 			}
 			repl := submatchGroup(content, idx, 1) +
-				fmt.Sprintf(`case "Catalogue":return %s.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return %s.createElement(_AgRemoteSettingsScreen,{isActive:b});`, rLib, rLib) +
+				fmt.Sprintf(`case "Account":return %s.createElement(_AgAccountSettingsScreen,{isActive:b});case "Catalogue":return %s.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return %s.createElement(_AgRemoteSettingsScreen,{isActive:b});`, rLib, rLib, rLib) +
 				submatchGroup(content, idx, 3) +
 				`/*__agEmbeddedSettingsScreensPatch*/` +
+				fmt.Sprintf(`function _AgAccountSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agGoogleAccounts;if(m&&typeof m.mountEmbedded==="function"){return m.mountEmbedded(r.current)}},[a]);return %s.createElement(%s,{title:"Account",description:"Manage your plan, credentials, and account connections."},%s.createElement("div",{ref:r,"data-testid":"settings-account-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
 				fmt.Sprintf(`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return %s.createElement(%s,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},%s.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
 				fmt.Sprintf(`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return %s.createElement(%s,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},%s.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib)
 			content = content[:idx[0]] + repl + content[idx[1]:]
@@ -1358,7 +1361,7 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 			stVar := submatchGroup(content, idx, 2)
 			rLib := submatchGroup(content, idx, 3)
 			repl := submatchGroup(content, idx, 1) +
-				fmt.Sprintf(`,%s==="Catalogue"&&%s.createElement(_AgCatalogueSettingsScreen,{isActive:a&&%s==="Catalogue"}),%s==="Remote"&&%s.createElement(_AgRemoteSettingsScreen,{isActive:a&&%s==="Remote"})`, stVar, rLib, stVar, stVar, rLib, stVar) +
+				fmt.Sprintf(`,%s==="Account"&&%s.createElement(_AgAccountSettingsScreen,{isActive:a&&%s==="Account"}),%s==="Catalogue"&&%s.createElement(_AgCatalogueSettingsScreen,{isActive:a&&%s==="Catalogue"}),%s==="Remote"&&%s.createElement(_AgRemoteSettingsScreen,{isActive:a&&%s==="Remote"})`, stVar, rLib, stVar, stVar, rLib, stVar, stVar, rLib, stVar) +
 				submatchGroup(content, idx, 5)
 			content = content[:idx[0]] + repl + content[idx[1]:]
 			modified = true
@@ -1557,7 +1560,7 @@ func VerifyPatchedContent(content string) []string {
 		{"embedded_settings:marker", strings.Contains(content, "__agEmbeddedSettingsScreensPatch")},
 		{"embedded_settings:registry", strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) && strings.Contains(content, `{screen:"Remote",section:"system"}`)},
 		{"embedded_settings:icons", strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
-		{"embedded_settings:screens", strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
+		{"embedded_settings:screens", strings.Contains(content, `function _AgAccountSettingsScreen(`) && strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-account-screen"`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
 		{"embedded_settings:desktop_and_mobile", (strings.Contains(content, `c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return H.createElement(_AgRemoteSettingsScreen,`)) || (strings.Contains(content, `d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return I.createElement(_AgRemoteSettingsScreen,`))},
 		{"embedded_settings:nav_bridge", strings.Count(content, `window.__agSettingsNavigateScreen=_fn;`) == 2},
 		{"embedded_settings:hook_safe", (strings.Contains(content, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(VL())return;`)) || (strings.Contains(content, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(DM())return;`))},

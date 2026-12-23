@@ -53,6 +53,9 @@ function tryOpenNativeGoogleAccountsSheet() {
 }
 
 function openGoogleAccountsModal() {
+  if (typeof openFullScreenAccountMenu === 'function' && openFullScreenAccountMenu()) {
+    return true;
+  }
   if (tryOpenNativeGoogleAccountsSheet()) {
     return true;
   }
@@ -95,10 +98,10 @@ function openGoogleAccountsModal() {
   var titleWrap = document.createElement('div');
   var title = document.createElement('div');
   title.className = 'agy-ga-title';
-  title.textContent = 'Google Accounts';
+  title.textContent = 'Account';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Manage saved Google accounts & per-model quota.';
+  sub.textContent = 'Manage Google & CommandCode accounts, credentials, and quota.';
   titleWrap.appendChild(title);
   titleWrap.appendChild(sub);
 
@@ -198,12 +201,12 @@ function renderModalContent(body, footer, force) {
     var errCard = document.createElement('div');
     errCard.className = 'agy-ga-status err';
     errCard.textContent = (data.error ? (data.error + ' — ') : '') +
-      'Unable to read saved Google accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
+      'Unable to read saved accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
     list.appendChild(errCard);
   } else if (accounts.length === 0) {
     var empty = document.createElement('div');
     empty.className = 'agy-ga-section agy-ga-hint';
-    empty.textContent = 'No Google accounts signed in. Paragrav works without Google login using BYOK (Settings -> AI Models & API Keys), or tap "+ Add Account" below to sign in with Google.';
+    empty.textContent = 'No accounts signed in. Paragrav works without Google login using BYOK (Settings -> AI Models & API Keys), or tap "+ Add Account" below to sign in.';
     list.appendChild(empty);
   } else {
     for (var i = 0; i < accounts.length; i++) {
@@ -424,4 +427,119 @@ function buildAccountCard(acct, idx, total, body, footer) {
 
   card.appendChild(actions);
   return card;
+}
+
+var activeCommandCodeModal = null;
+window.__agCommandCodeAccountsCache = window.__agCommandCodeAccountsCache || null;
+
+function closeCommandCodeModal() {
+  if (activeCommandCodeModal && activeCommandCodeModal.parentNode) {
+    activeCommandCodeModal.parentNode.removeChild(activeCommandCodeModal);
+  }
+  activeCommandCodeModal = null;
+}
+
+function openCommandCodeModal() {
+  closeCommandCodeModal();
+  var backdrop = document.createElement('div');
+  backdrop.className = 'agy-ga-backdrop';
+  backdrop.id = 'agy-commandcode-accounts-modal';
+  var modal = document.createElement('div');
+  modal.className = 'agy-ga-modal';
+  var header = document.createElement('div');
+  header.className = 'agy-ga-header';
+  var tw = document.createElement('div');
+  var title = document.createElement('div');
+  title.className = 'agy-ga-title';
+  title.textContent = 'CommandCode Accounts';
+  var sub = document.createElement('div');
+  sub.className = 'agy-ga-subtitle';
+  sub.textContent = 'Sign in or switch between multiple CommandCode accounts.';
+  tw.appendChild(title);
+  tw.appendChild(sub);
+  header.appendChild(tw);
+  modal.appendChild(header);
+  var body = document.createElement('div');
+  body.className = 'agy-ga-body';
+  var footer = document.createElement('div');
+  footer.className = 'agy-ga-footer';
+  modal.appendChild(body);
+  modal.appendChild(footer);
+  backdrop.appendChild(modal);
+  backdrop.addEventListener('click', function (ev) { if (ev.target === backdrop) closeCommandCodeModal(); });
+  document.body.appendChild(backdrop);
+  activeCommandCodeModal = backdrop;
+
+  function render() {
+    var st = fetchCommandCodeState(true);
+    var list = normalizeCommandCodeAccounts(st);
+    body.innerHTML = '';
+    footer.innerHTML = '';
+    if (list.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'agy-ga-section agy-ga-hint';
+      empty.textContent = 'No CommandCode accounts saved. Tap "Sign in with Browser" to add an account.';
+      body.appendChild(empty);
+    } else {
+      list.forEach(function (a) {
+        var card = document.createElement('div');
+        card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
+        var top = document.createElement('div');
+        top.className = 'agy-ga-row';
+        var info = document.createElement('div');
+        var nameEl = document.createElement('div');
+        nameEl.className = 'agy-ga-email';
+        nameEl.textContent = a.name || a.email || a.id;
+        var metaEl = document.createElement('div');
+        metaEl.className = 'agy-ga-meta';
+        metaEl.textContent = (a.email ? a.email : '') + (a.active ? ' • Active' : '');
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
+        top.appendChild(info);
+        var actions = document.createElement('div');
+        actions.className = 'agy-ga-actions';
+        if (!a.active) {
+          var useBtn = document.createElement('button');
+          useBtn.type = 'button';
+          useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+          useBtn.textContent = 'Use Now';
+          useBtn.addEventListener('click', function () {
+            try {
+              window.Android.switchCommandCodeAccount(getBridgeToken(), a.id);
+              render();
+            } catch (_) {}
+          });
+          actions.appendChild(useBtn);
+        }
+        var rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
+        rmBtn.textContent = 'Remove';
+        rmBtn.addEventListener('click', function () {
+          try {
+            window.Android.removeCommandCodeAccount(getBridgeToken(), a.id);
+            render();
+          } catch (_) {}
+        });
+        actions.appendChild(rmBtn);
+        top.appendChild(actions);
+        card.appendChild(top);
+        body.appendChild(card);
+      });
+    }
+    var addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'agy-ga-btn agy-ga-btn-primary';
+    addBtn.textContent = '+ Sign in CommandCode';
+    addBtn.addEventListener('click', function () {
+      try {
+        if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
+          window.Android.beginCommandCodeLogin(getBridgeToken());
+          closeCommandCodeModal();
+        }
+      } catch (_) {}
+    });
+    footer.appendChild(addBtn);
+  }
+  render();
 }

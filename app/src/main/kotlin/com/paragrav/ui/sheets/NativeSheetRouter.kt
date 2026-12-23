@@ -16,6 +16,7 @@ class SheetHostContext(
     val hostContainer: ViewGroup? = null,
     val onStateChanged: ((sheetId: String, payloadJson: String?) -> Unit)? = null,
     val onOpenAnotherSheet: ((sheetId: String) -> Boolean)? = null,
+    val onOpenFullScreenAccount: (() -> Boolean)? = null,
 ) {
     /** Resolves the current Light/Dark/Ambient palette for the host Activity. */
     fun resolvePalette(): NativeSheetPalette = NativeSheetTheme.resolve(activity, themeManager)

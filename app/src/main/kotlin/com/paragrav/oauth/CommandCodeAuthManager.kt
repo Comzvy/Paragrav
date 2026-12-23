@@ -5,6 +5,9 @@ import android.content.Context
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
+import com.paragrav.ai.CloudCodeHybridProxy
+import com.paragrav.core.CoreRuntimeState
+import com.paragrav.core.CoreServerService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -25,6 +28,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -64,11 +68,26 @@ object CommandCodeAuthManager {
         val error: String = "",
     )
 
+    data class Account(
+        val id: String,
+        val name: String,
+        val email: String = "",
+        val userId: String = "",
+        val keyName: String = "",
+        val authenticatedAt: String = "",
+        val active: Boolean = false,
+        val enabled: Boolean = true,
+        val priority: Int = 0,
+    )
+
     @Volatile
     private var activeServer: ServerSocket? = null
 
     @Volatile
     private var activeCancelled = AtomicBoolean(false)
+
+    @Volatile
+    private var browserLoginInProgress: AtomicBoolean = AtomicBoolean(false)
 
     @JvmStatic
     fun findLocalAuthFile(context: Context?): File? {
@@ -109,12 +128,336 @@ object CommandCodeAuthManager {
         }
     }
 
+    /** Returns the currently active CommandCode profile (or first connected profile). */
     @JvmStatic
     fun getConnectedProfile(context: Context?): AiProfileStore.ProfileSpec? {
         if (context == null) return null
-        val specs = AiProfileStore.extractSpecs(AiModelManager.getConfig(context))
-        return specs.firstOrNull {
+        val cfg = AiModelManager.getConfig(context)
+        val specs = AiProfileStore.extractSpecs(cfg).filter {
             "commandcode".equals(it.providerId, ignoreCase = true) && it.apiKey.isNotEmpty()
+        }
+        if (specs.isEmpty()) return null
+        val activeId = cfg.optString("activeProfileId", "")
+        return specs.firstOrNull { it.id == activeId } ?: specs.first()
+    }
+
+    /** Returns all saved CommandCode accounts, ordered by priority. */
+    @JvmStatic
+    fun getSavedAccounts(context: Context?): List<Account> {
+        if (context == null) return emptyList()
+        val cfg = AiModelManager.getConfig(context)
+        val activeId = cfg.optString("activeProfileId", "")
+        val activeProvider = cfg.optString("activeProvider", "")
+        val hybridActive = !"commandcode".equals(activeProvider, ignoreCase = true) ||
+            activeId.isEmpty()
+        val out = ArrayList<Account>()
+        for (spec in AiProfileStore.extractSpecs(cfg)) {
+            if (!"commandcode".equals(spec.providerId, ignoreCase = true) || spec.apiKey.isEmpty()) continue
+            val raw = spec.rawJson ?: JSONObject()
+            val userId = raw.optString("commandCodeUserId", raw.optString("userId", "")).trim()
+            val email = raw.optString("commandCodeEmail", raw.optString("email", "")).trim()
+            val keyName = raw.optString("commandCodeKeyName", "").trim()
+            val authAt = raw.optString("commandCodeAuthenticatedAt", "").trim()
+            out.add(
+                Account(
+                    id = spec.id,
+                    name = spec.name.ifBlank { "CommandCode Account" },
+                    email = email,
+                    userId = userId,
+                    keyName = keyName,
+                    authenticatedAt = authAt,
+                    active = spec.id == activeId && !hybridActive,
+                    enabled = spec.enabled,
+                    priority = spec.priority,
+                ),
+            )
+        }
+        out.sortBy { it.priority }
+        return out
+    }
+
+    @JvmStatic
+    fun getAccountsStatusJson(context: Context?): String {
+        val root = JSONObject()
+        try {
+            val accounts = getSavedAccounts(context)
+            val active = accounts.firstOrNull { it.active }
+            root.put("ok", true)
+            root.put("activeAccountId", active?.id ?: "")
+            root.put("activeAccountName", active?.name ?: "")
+            root.put("connected", active != null)
+            root.put("signedIn", active != null)
+            root.put("hasLocalAuthFile", findLocalAuthFile(context) != null)
+            root.put("loginInProgress", browserLoginInProgress.get())
+            val arr = JSONArray()
+            for (a in accounts) {
+                arr.put(
+                    JSONObject()
+                        .put("id", a.id)
+                        .put("name", a.name)
+                        .put("email", a.email)
+                        .put("userId", a.userId)
+                        .put("keyName", a.keyName)
+                        .put("authenticatedAt", a.authenticatedAt)
+                        .put("active", a.active)
+                        .put("enabled", a.enabled)
+                        .put("priority", a.priority),
+                )
+            }
+            root.put("accounts", arr)
+        } catch (e: Exception) {
+            try {
+                root.put("ok", false)
+                root.put("error", e.message ?: "Failed to load CommandCode accounts")
+            } catch (_: Exception) {
+            }
+        }
+        return root.toString()
+    }
+
+    private fun ensureCommandCodeModels(cfg: JSONObject): JSONArray {
+        return cfg.optJSONObject("providers")
+            ?.optJSONObject("commandcode")
+            ?.optJSONArray("models")
+            ?: buildDefaultModelsArray()
+    }
+
+    private fun normalizeCommandCodeEmail(rawEmail: String?, userName: String?, userId: String?, apiKey: String): String {
+        val email = rawEmail?.trim().orEmpty()
+        if (email.isNotEmpty()) return email
+        val name = userName?.trim().orEmpty()
+        if (name.contains("@")) return name
+        val snapshot = if (apiKey.isNotBlank()) {
+            val bytes = MessageDigest.getInstance("SHA-256")
+                .digest(apiKey.trim().toByteArray(StandardCharsets.UTF_8))
+            bytes.take(6).joinToString("") { String.format(Locale.US, "%02x", it) }
+        } else {
+            userId?.trim().orEmpty().ifEmpty { "account" }
+        }
+        return "cc-$snapshot"
+    }
+
+    private fun findMatchingCommandCodeProfile(
+        profiles: JSONArray,
+        creds: Credentials,
+        email: String,
+        userId: String,
+    ): JSONObject? {
+        val apiKey = creds.apiKey.trim()
+        var firstLegacy: JSONObject? = null
+        for (i in 0 until profiles.length()) {
+            val p = profiles.optJSONObject(i) ?: continue
+            if (!"commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) continue
+            if (p.has("commandCodeUserId") || p.has("commandCodeEmail")) {
+                val pUser = p.optString("commandCodeUserId", "").trim()
+                val pEmail = p.optString("commandCodeEmail", "").trim()
+                if ((userId.isNotEmpty() && pUser == userId) ||
+                    (email.isNotEmpty() && pEmail.equals(email, ignoreCase = true))
+                ) {
+                    return p
+                }
+            } else {
+                if (firstLegacy == null) firstLegacy = p
+                if (p.optString("apiKey", "").trim() == apiKey) return p
+            }
+        }
+        return firstLegacy
+    }
+
+    /** Saves or updates a CommandCode account profile and makes it active. */
+    @JvmStatic
+    fun saveCredentialsAsProfile(
+        context: Context,
+        creds: Credentials,
+        enableByok: Boolean = true,
+        emailOverride: String? = null,
+        userIdOverride: String? = null,
+        keyNameOverride: String? = null,
+    ): Boolean {
+        val resolvedUserId = userIdOverride?.trim().orEmpty().ifBlank { creds.userId.trim() }
+        val resolvedEmail = emailOverride?.trim().orEmpty().ifBlank { creds.userName.trim() }
+        val identityKey = normalizeCommandCodeEmail(resolvedEmail, creds.userName, resolvedUserId, creds.apiKey)
+        val resolvedUserName = creds.userName.trim().ifBlank {
+            if (identityKey.isNotEmpty() && !identityKey.startsWith("cc-")) identityKey else ""
+        }
+        val displayName = if (resolvedUserName.isNotBlank()) {
+            "CommandCode ($resolvedUserName)"
+        } else if (identityKey.isNotBlank() && !identityKey.startsWith("cc-")) {
+            "CommandCode ($identityKey)"
+        } else {
+            "CommandCode Account"
+        }
+        val resolvedKeyName = keyNameOverride?.trim().orEmpty().ifBlank { creds.keyName.trim() }
+        val authAt = creds.authenticatedAt.trim().ifBlank { nowIsoUtc() }
+
+        return AiModelManager.updateConfigLocked(context) { cfg ->
+            val profiles = cfg.optJSONArray("profiles") ?: JSONArray().also { cfg.put("profiles", it) }
+            val defaultModels = ensureCommandCodeModels(cfg)
+            val matched = findMatchingCommandCodeProfile(profiles, creds, identityKey, resolvedUserId)
+            val target: JSONObject
+            if (matched != null) {
+                target = matched
+            } else {
+                val profileId = "prof_commandcode_" + Integer.toHexString(identityKey.hashCode())
+                var uniqueId = profileId
+                var suffix = 1
+                while (findProfileById(profiles, uniqueId) != null) {
+                    uniqueId = "${profileId}_$suffix"
+                    suffix += 1
+                }
+                target = JSONObject().apply {
+                    put("id", uniqueId)
+                    put("priority", profiles.length())
+                    put("customHeaders", JSONObject())
+                    put("models", defaultModels)
+                    put("enabled", true)
+                }
+                profiles.put(target)
+            }
+            target.put("name", displayName)
+            target.put("providerId", "commandcode")
+            target.put("apiKey", creds.apiKey.trim())
+            target.put("baseUrl", DEFAULT_API_BASE_URL)
+            target.put("wireProtocol", "commandcode")
+            target.put("enabled", true)
+            if ((target.optJSONArray("models")?.length() ?: 0) == 0) {
+                target.put("models", defaultModels)
+            }
+            target.put("commandCodeEmail", identityKey)
+            if (resolvedUserId.isNotEmpty()) target.put("commandCodeUserId", resolvedUserId)
+            if (resolvedUserName.isNotEmpty()) target.put("commandCodeUserName", resolvedUserName)
+            if (resolvedKeyName.isNotEmpty()) target.put("commandCodeKeyName", resolvedKeyName)
+            target.put("commandCodeAuthenticatedAt", authAt)
+            for (i in 0 until profiles.length()) {
+                profiles.optJSONObject(i)?.put("priority", i)
+            }
+            cfg.put("activeProfileId", target.optString("id", ""))
+            cfg.put("activeProvider", "commandcode")
+            if (enableByok) cfg.put("enabled", true)
+            cfg
+        }
+    }
+
+    /** Persists a CommandCode config mutation and refreshes the running core cleanly. */
+    @JvmStatic
+    fun applyCommandCodeConfigChange(context: Context?): Boolean {
+        if (context == null) return false
+        val app = context.applicationContext ?: context
+        return try {
+            val hasOAuth = try {
+                OAuthTokenStore.hasToken(app)
+            } catch (_: Throwable) {
+                false
+            }
+            if (AiModelManager.isHybridModeActive(app) && CoreRuntimeState.serverUrl != null) {
+                if (CloudCodeHybridProxy.applyHybridTransitionOrNeedsRestart(app)) {
+                    CoreServerService.restartCore(app)
+                }
+            } else if (AiModelManager.shouldLiveRefreshPureByokSave(
+                    hasOAuth,
+                    false,
+                    CoreRuntimeState.serverUrl != null,
+                    CoreRuntimeState.restarting,
+                    AiModelManager.isCoreRunningInGatewayMode(),
+                    AiModelManager.getCoreGatewayWireProtocol(),
+                    AiModelManager.getConfig(app),
+                )
+            ) {
+                CloudCodeHybridProxy.invalidateGatewayModelCacheAsync(app)
+            } else {
+                CoreServerService.restartCore(app)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun findProfileById(profiles: JSONArray, id: String): JSONObject? {
+        for (i in 0 until profiles.length()) {
+            val p = profiles.optJSONObject(i) ?: continue
+            if (p.optString("id", "") == id) return p
+        }
+        return null
+    }
+
+    @JvmStatic
+    fun switchToAccount(context: Context?, accountId: String?, enableByok: Boolean = true): Boolean {
+        if (context == null || accountId.isNullOrBlank()) return false
+        val id = accountId.trim()
+        return AiModelManager.updateConfigLocked(context) { cfg ->
+            val profiles = cfg.optJSONArray("profiles") ?: return@updateConfigLocked cfg
+            val target = findProfileById(profiles, id)
+            if (target == null ||
+                !"commandcode".equals(target.optString("providerId", ""), ignoreCase = true) ||
+                target.optString("apiKey", "").trim().isEmpty()
+            ) {
+                return@updateConfigLocked cfg
+            }
+            target.put("enabled", true)
+            cfg.put("activeProfileId", id)
+            cfg.put("activeProvider", "commandcode")
+            if (enableByok) cfg.put("enabled", true)
+            cfg
+        }
+    }
+
+    @JvmStatic
+    fun removeAccount(context: Context?, accountId: String?): Boolean {
+        if (context == null || accountId.isNullOrBlank()) return false
+        val id = accountId.trim()
+        return AiModelManager.updateConfigLocked(context) { cfg ->
+            val profiles = cfg.optJSONArray("profiles") ?: return@updateConfigLocked cfg
+            val kept = JSONArray()
+            var removedActive = false
+            val activeId = cfg.optString("activeProfileId", "")
+            for (i in 0 until profiles.length()) {
+                val p = profiles.optJSONObject(i) ?: continue
+                val pId = p.optString("id", "")
+                val isCommandCode = "commandcode".equals(p.optString("providerId", ""), ignoreCase = true)
+                if (isCommandCode && pId == id) {
+                    if (pId == activeId) removedActive = true
+                    continue
+                }
+                kept.put(p)
+            }
+            for (i in 0 until kept.length()) {
+                kept.optJSONObject(i)?.put("priority", i)
+            }
+            cfg.put("profiles", kept)
+            if (removedActive) {
+                val replacement = kept.optJSONObject(0)?.optString("id", "").orEmpty()
+                cfg.put("activeProfileId", replacement)
+            }
+            cfg
+        }
+    }
+
+    /** Disconnects CommandCode accounts (all, or a single account when accountId is provided). */
+    @JvmStatic
+    fun disconnect(context: Context, accountId: String? = null): Boolean {
+        val targetId = accountId?.trim().orEmpty()
+        if (targetId.isNotEmpty()) {
+            return removeAccount(context, targetId)
+        }
+        return AiModelManager.updateConfigLocked(context) { cfg ->
+            val profiles = cfg.optJSONArray("profiles") ?: return@updateConfigLocked cfg
+            val kept = JSONArray()
+            var removedActive = false
+            val activeId = cfg.optString("activeProfileId", "")
+            for (i in 0 until profiles.length()) {
+                val p = profiles.optJSONObject(i) ?: continue
+                if ("commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) {
+                    if (p.optString("id", "") == activeId) removedActive = true
+                    continue
+                }
+                kept.put(p)
+            }
+            cfg.put("profiles", kept)
+            if (removedActive) {
+                cfg.put("activeProfileId", kept.optJSONObject(0)?.optString("id", "").orEmpty())
+            }
+            cfg
         }
     }
 
@@ -187,88 +530,6 @@ object CommandCodeAuthManager {
     }
 
     @JvmStatic
-    fun saveCredentialsAsProfile(
-        context: Context,
-        creds: Credentials,
-        enableByok: Boolean = true,
-    ): Boolean {
-        val displayName = if (creds.userName.isNotBlank()) {
-            "CommandCode (${creds.userName})"
-        } else {
-            "CommandCode Account"
-        }
-        return AiModelManager.updateConfigLocked(context) { cfg ->
-            val profiles = cfg.optJSONArray("profiles") ?: JSONArray().also { cfg.put("profiles", it) }
-            val defaultModels = cfg.optJSONObject("providers")
-                ?.optJSONObject("commandcode")
-                ?.optJSONArray("models")
-                ?: buildDefaultModelsArray()
-
-            var updated = false
-            for (i in 0 until profiles.length()) {
-                val p = profiles.optJSONObject(i) ?: continue
-                if ("commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) {
-                    p.put("name", displayName)
-                    p.put("apiKey", creds.apiKey.trim())
-                    p.put("baseUrl", DEFAULT_API_BASE_URL)
-                    p.put("wireProtocol", "commandcode")
-                    p.put("enabled", true)
-                    if ((p.optJSONArray("models")?.length() ?: 0) == 0) {
-                        p.put("models", defaultModels)
-                    }
-                    cfg.put("activeProfileId", p.optString("id", "prof_commandcode"))
-                    updated = true
-                    break
-                }
-            }
-            if (!updated) {
-                val newId = "prof_commandcode"
-                val obj = JSONObject()
-                obj.put("id", newId)
-                obj.put("name", displayName)
-                obj.put("providerId", "commandcode")
-                obj.put("apiKey", creds.apiKey.trim())
-                obj.put("baseUrl", DEFAULT_API_BASE_URL)
-                obj.put("wireProtocol", "commandcode")
-                obj.put("enabled", true)
-                obj.put("priority", profiles.length())
-                obj.put("customHeaders", JSONObject())
-                obj.put("models", defaultModels)
-                profiles.put(obj)
-                cfg.put("activeProfileId", newId)
-            }
-            cfg.put("activeProvider", "commandcode")
-            if (enableByok) {
-                cfg.put("enabled", true)
-            }
-            cfg
-        }
-    }
-
-    @JvmStatic
-    fun disconnect(context: Context): Boolean {
-        return AiModelManager.updateConfigLocked(context) { cfg ->
-            val profiles = cfg.optJSONArray("profiles") ?: return@updateConfigLocked cfg
-            val kept = JSONArray()
-            var removedActive = false
-            val activeId = cfg.optString("activeProfileId", "")
-            for (i in 0 until profiles.length()) {
-                val p = profiles.optJSONObject(i) ?: continue
-                if ("commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) {
-                    if (p.optString("id", "") == activeId) removedActive = true
-                    continue
-                }
-                kept.put(p)
-            }
-            cfg.put("profiles", kept)
-            if (removedActive) {
-                cfg.put("activeProfileId", if (kept.length() > 0) kept.optJSONObject(0)?.optString("id", "") ?: "" else "")
-            }
-            cfg
-        }
-    }
-
-    @JvmStatic
     fun importFromLocalAuthFile(
         context: Context,
         validateOnline: Boolean = true,
@@ -285,7 +546,14 @@ object CommandCodeAuthManager {
                 userName = creds.userName.ifBlank { res.userName.ifBlank { res.email } },
                 authenticatedAt = creds.authenticatedAt.ifBlank { nowIsoUtc() },
             )
-            saveCredentialsAsProfile(context, enriched, enableByok = true)
+            saveCredentialsAsProfile(
+                context,
+                enriched,
+                enableByok = true,
+                emailOverride = res.email,
+                userIdOverride = res.userId,
+                keyNameOverride = enriched.keyName,
+            )
             return Pair(enriched, null)
         }
         saveCredentialsAsProfile(context, creds, enableByok = true)
@@ -315,6 +583,7 @@ object CommandCodeAuthManager {
         cancelBrowserLogin()
         val cancelled = AtomicBoolean(false)
         activeCancelled = cancelled
+        browserLoginInProgress.set(true)
         val appCtx = activity.applicationContext ?: activity
 
         val worker = Thread({
@@ -377,7 +646,14 @@ object CommandCodeAuthManager {
                         userId = resultCreds.userId.ifBlank { validated.userId },
                         userName = resultCreds.userName.ifBlank { validated.userName.ifBlank { validated.email } },
                     )
-                    saveCredentialsAsProfile(appCtx, finalCreds, enableByok = true)
+                    saveCredentialsAsProfile(
+                        appCtx,
+                        finalCreds,
+                        enableByok = true,
+                        emailOverride = validated.email,
+                        userIdOverride = validated.userId,
+                        keyNameOverride = resultCreds.keyName,
+                    )
                     onComplete(finalCreds, null)
                 } else {
                     onComplete(null, resultError ?: "CommandCode sign-in failed.")
@@ -394,6 +670,7 @@ object CommandCodeAuthManager {
                 if (activeServer === server) {
                     activeServer = null
                 }
+                browserLoginInProgress.set(false)
             }
         }, "CommandCodeLoginLoopback")
         worker.isDaemon = true

@@ -25,6 +25,7 @@ import com.paragrav.core.AgentNotificationManager
 import com.paragrav.core.CoreRuntimeState
 import com.paragrav.core.CoreServerService
 import com.paragrav.core.WakeLockHolder
+import com.paragrav.oauth.CommandCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthTokenStore
 import com.paragrav.plugins.CatalogueManager
@@ -1091,6 +1092,102 @@ class AndroidBridge {
         GoogleAccountManager.updateUserMetadata(
             ctx, email, displayName, planName, quotaSummary, quotaModelsJson,
         )
+    }
+
+    @JavascriptInterface
+    fun openFullScreenAccount(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.openFullScreenAccountFromWeb()
+            }
+        }
+        return true
+    }
+
+    // -------------------------------------------------------------------------
+    // CommandCode Multi-Account (6 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getCommandCodeAccounts(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return CommandCodeAuthManager.getAccountsStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun beginCommandCodeLogin(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                CommandCodeAuthManager.beginBrowserLogin(act) { creds, err ->
+                    val ctx = appContext ?: act.applicationContext
+                    if (creds != null && ctx != null) {
+                        CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+                    }
+                    val payload = JSONObject().apply {
+                        put("ok", creds != null)
+                        put("name", creds?.userName ?: "")
+                        put("userId", creds?.userId ?: "")
+                        if (err != null) put("error", err)
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgCommandCodeLoginResult && window.__onAgCommandCodeLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun importCommandCodeAuthFile(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val ctx = appContext ?: return false
+        Thread({
+            val (creds, err) = CommandCodeAuthManager.importFromLocalAuthFile(ctx, validateOnline = true)
+            if (creds != null) {
+                CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("name", creds?.userName ?: "")
+                put("userId", creds?.userId ?: "")
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgCommandCodeLoginResult && window.__onAgCommandCodeLoginResult($safeJson);")
+        }, "CommandCodeImportBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun switchCommandCodeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = CommandCodeAuthManager.switchToAccount(ctx, accountId, enableByok = true)
+        if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun removeCommandCodeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = CommandCodeAuthManager.removeAccount(ctx, accountId)
+        if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun disconnectCommandCode(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = CommandCodeAuthManager.disconnect(ctx)
+        if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+        return ok
     }
 
     // -------------------------------------------------------------------------

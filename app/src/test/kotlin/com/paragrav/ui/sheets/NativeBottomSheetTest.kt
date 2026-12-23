@@ -518,6 +518,25 @@ class NativeBottomSheetTest {
             assertEq("account email", "dev@example.com", parsedAcct.accounts[0].email)
             assertEq("1 parsed quota model", 1, parsedAcct.accounts[0].quotaModels.size)
 
+            val ccJson = """
+                {
+                  "ok": true,
+                  "connected": true,
+                  "hasLocalAuthFile": true,
+                  "activeAccountId": "prof_commandcode_1",
+                  "accounts": [
+                    {"id": "prof_commandcode_1", "name": "CommandCode (Alice)", "email": "alice@example.com", "userId": "u1", "active": true, "enabled": true, "priority": 0},
+                    {"id": "prof_commandcode_2", "name": "CommandCode (Bob)", "email": "bob@example.com", "userId": "u2", "active": false, "enabled": true, "priority": 1}
+                  ]
+                }
+            """.trimIndent()
+            val parsedCc = NativeAccountsSheet.parseCommandCodeState(ccJson)
+            assertTrue("commandcode parsed ok", parsedCc.ok)
+            assertTrue("commandcode connected", parsedCc.connected)
+            assertEq("2 commandcode accounts", 2, parsedCc.accounts.size)
+            assertEq("active commandcode account", "prof_commandcode_1", parsedCc.activeAccountId)
+            assertTrue("second commandcode not active", !parsedCc.accounts[1].active)
+
             val catJson = """
                 {
                   "ok": true,

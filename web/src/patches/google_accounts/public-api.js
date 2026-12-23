@@ -4,6 +4,12 @@
 window.__agGoogleAccounts = {
   __installed: true,
   openModal: openGoogleAccountsModal,
+  openFullScreen: function () {
+    if (openFullScreenAccountMenu && openFullScreenAccountMenu()) return true;
+    return openGoogleAccountsModal();
+  },
+  mountEmbedded: mountEmbeddedAccount,
+  openCommandCodeModal: function () { return typeof openCommandCodeModal === 'function' ? openCommandCodeModal() : false; },
   closeModal: closeGoogleAccountsModal,
   refresh: function (forceRefresh) { return refreshGoogleAccountsUi(forceRefresh !== false); },
   invalidateCache: invalidateAccountsCache,

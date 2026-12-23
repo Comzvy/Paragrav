@@ -14,6 +14,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO_URL="https://github.com/Comzvy/Paragrav"
 APK="Paragrav-v${V}-arm64.apk"
 DESKTOP_ZIP="Paragrav-desktop-v${V}-windows-amd64.zip"
+DESKTOP_INSTALLER="Paragrav-setup-v${V}-windows-amd64.exe"
 CERT_SHA256="08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE"
 
 APP_VER="$(grep '^APP_VERSION_NAME=' "$REPO_ROOT/config/app.env" 2>/dev/null | cut -d= -f2 || true)"
@@ -58,6 +59,21 @@ if [ -n "$DIST_DIR" ] && [ -f "$DIST_DIR/SHA256SUMS.txt" ]; then
 fi
 if [ -z "$DESKTOP_SHA" ] && [ -n "$DIST_DIR" ] && [ -f "$DIST_DIR/$DESKTOP_ZIP" ] && command -v sha256sum >/dev/null 2>&1; then
   DESKTOP_SHA="$(sha256sum "$DIST_DIR/$DESKTOP_ZIP" | awk '{print $1}')"
+fi
+
+DESKTOP_INSTALLER_SHA=""
+if [ -n "$DIST_DIR" ] && [ -f "$DIST_DIR/SHA256SUMS.txt" ]; then
+  DESKTOP_INSTALLER_SHA="$(awk -v f="$DESKTOP_INSTALLER" '
+    {
+      name = $2
+      sub(/^\*/, "", name)
+      sub(/^\.\//, "", name)
+      if (name == f) { print $1; exit }
+    }
+  ' "$DIST_DIR/SHA256SUMS.txt")"
+fi
+if [ -z "$DESKTOP_INSTALLER_SHA" ] && [ -n "$DIST_DIR" ] && [ -f "$DIST_DIR/$DESKTOP_INSTALLER" ] && command -v sha256sum >/dev/null 2>&1; then
+  DESKTOP_INSTALLER_SHA="$(sha256sum "$DIST_DIR/$DESKTOP_INSTALLER" | awk '{print $1}')"
 fi
 
 if ! [[ "$SIZE_BYTES" =~ ^[0-9]+$ ]] || [ "$SIZE_BYTES" -le 0 ]; then
@@ -184,7 +200,7 @@ HEADER="${HEADER} · Android 7.0+ ARM64 (\`${APK}\`"
 if [ -n "$SIZE_LABEL" ]; then
   HEADER="${HEADER}, ${SIZE_LABEL}"
 fi
-HEADER="${HEADER}) & Windows 11 x64 (\`${DESKTOP_ZIP}\`)"
+HEADER="${HEADER}) & Windows 11 x64 (\`${DESKTOP_INSTALLER}\` / \`${DESKTOP_ZIP}\`)"
 
 cat <<EOF
 ${HEADER}
@@ -309,6 +325,9 @@ if [ -n "$SHA" ]; then
   echo "- **Android APK SHA-256 (\`${APK}\`):** \`${SHA}\`"
 else
   echo "- **Android APK SHA-256:** See \`SHA256SUMS.txt\` in the release assets."
+fi
+if [ -n "$DESKTOP_INSTALLER_SHA" ]; then
+  echo "- **Windows Desktop Installer SHA-256 (\`${DESKTOP_INSTALLER}\`):** \`${DESKTOP_INSTALLER_SHA}\`"
 fi
 if [ -n "$DESKTOP_SHA" ]; then
   echo "- **Windows Desktop ZIP SHA-256 (\`${DESKTOP_ZIP}\`):** \`${DESKTOP_SHA}\`"

@@ -211,6 +211,7 @@ jobs:
       slim_apk: ${{ steps.version.outputs.slim_apk }}
       core_bundle: ${{ steps.version.outputs.core_bundle }}
       desktop_zip: ${{ steps.version.outputs.desktop_zip }}
+      desktop_installer: ${{ steps.version.outputs.desktop_installer }}
       artifact_name: ${{ steps.version.outputs.artifact_name }}
 
     steps:
@@ -254,7 +255,7 @@ jobs:
       - name: Install Android Build Tools & Cross-Compilers
         run: |
           sudo apt-get update
-          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs gcc-aarch64-linux-gnu
+          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip nodejs gcc-aarch64-linux-gnu nsis
 
       - name: Hydrate Pinned Vendor Inputs & Tool Jars
         run: |
@@ -471,6 +472,12 @@ jobs:
           SLIM_APK="Paragrav-slim-v${VERSION}-arm64.apk"
           CORE_BUNDLE="Paragrav-core-v${CORE_VER}-arm64.tar.gz"
           DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
+          DESKTOP_INSTALLER="Paragrav-setup-v${VERSION}-windows-amd64.exe"
+          VI_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[-+].*$//').0"
+          if ! [[ "$VI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not derive 4-part numeric VI_VERSION from $VERSION (got $VI_VERSION)" >&2
+            exit 1
+          fi
           mv dist/paragrav.apk "dist/$APK"
           mv dist/paragrav-slim.apk "dist/$SLIM_APK"
 
@@ -503,9 +510,16 @@ jobs:
           rm -rf dist/desktop-stage/web/src dist/desktop-stage/web/src.manifest dist/desktop-stage/web/main.js
           cp -a LICENSE NOTICE dist/desktop-stage/
           (cd dist/desktop-stage && zip -r -q "../$DESKTOP_ZIP" .)
+          makensis -V2 \
+            -DAPP_VERSION="$VERSION" \
+            -DVI_VERSION="$VI_VERSION" \
+            -DSTAGE_DIR="$PWD/dist/desktop-stage" \
+            -DICON_FILE="$PWD/desktop/assets/paragrav.ico" \
+            -DOUT_FILE="$PWD/dist/$DESKTOP_INSTALLER" \
+            desktop/installer/paragrav.nsi
           rm -rf dist/desktop-stage
 
-          (cd dist && sha256sum "$APK" "$SLIM_APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum "$APK" "$SLIM_APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
@@ -514,6 +528,7 @@ jobs:
             echo "slim_apk=$SLIM_APK"
             echo "core_bundle=$CORE_BUNDLE"
             echo "desktop_zip=$DESKTOP_ZIP"
+            echo "desktop_installer=$DESKTOP_INSTALLER"
             echo "artifact_name=paragrav-${VERSION}"
           } >> "$GITHUB_OUTPUT"
 
@@ -526,6 +541,7 @@ jobs:
             dist/${{ steps.version.outputs.slim_apk }}
             dist/${{ steps.version.outputs.core_bundle }}
             dist/${{ steps.version.outputs.desktop_zip }}
+            dist/${{ steps.version.outputs.desktop_installer }}
             dist/SHA256SUMS.txt
             dist/RELEASE_BODY.md
             dist/companion/*
@@ -584,12 +600,14 @@ jobs:
           SLIM_APK: ${{ needs.build.outputs.slim_apk }}
           CORE_BUNDLE: ${{ needs.build.outputs.core_bundle }}
           DESKTOP_ZIP: ${{ needs.build.outputs.desktop_zip }}
+          DESKTOP_INSTALLER: ${{ needs.build.outputs.desktop_installer }}
         run: |
           set -euo pipefail
           test -f "dist/$APK"
           test -f "dist/$SLIM_APK"
           test -f "dist/$CORE_BUNDLE"
           test -f "dist/$DESKTOP_ZIP"
+          test -f "dist/$DESKTOP_INSTALLER"
           test -f "dist/SHA256SUMS.txt"
           test -f "dist/RELEASE_BODY.md"
           (cd dist && sha256sum -c SHA256SUMS.txt)
@@ -619,6 +637,7 @@ jobs:
             dist/${{ needs.build.outputs.slim_apk }}
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
+            dist/${{ needs.build.outputs.desktop_installer }}
             dist/companion/*
 
       - name: Publish GitHub Release
@@ -634,6 +653,7 @@ jobs:
             dist/${{ needs.build.outputs.slim_apk }}
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
+            dist/${{ needs.build.outputs.desktop_installer }}
             dist/SHA256SUMS.txt
             dist/companion/*
           body_path: dist/RELEASE_BODY.md

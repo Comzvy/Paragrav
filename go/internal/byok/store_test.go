@@ -12,8 +12,8 @@ func TestDefaultProvidersCatalog(t *testing.T) {
 	if !ok {
 		t.Fatalf("providers missing")
 	}
-	if len(providers) != len(ProviderOrder) || len(ProviderOrder) != 10 {
-		t.Fatalf("expected 10 default providers, got %d", len(providers))
+	if len(providers) != len(ProviderOrder) || len(ProviderOrder) != 11 {
+		t.Fatalf("expected 11 default providers, got %d", len(providers))
 	}
 	for _, pid := range ProviderOrder {
 		p, ok := providers[pid].(map[string]any)

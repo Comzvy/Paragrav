@@ -1009,7 +1009,7 @@ object AiProfileStore {
         return s
     }
 
-    private fun trimTrailingSlashes(url: String?): String {
+    internal fun trimTrailingSlashes(url: String?): String {
         var s = url?.trim() ?: ""
         while (s.endsWith("/")) {
             s = s.substring(0, s.length - 1)

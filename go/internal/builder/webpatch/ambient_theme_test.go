@@ -3327,6 +3327,18 @@ func TestTerminalActiveSpinnerGatedWhenOpened(t *testing.T) {
 	// Extract the exact createElement argument list for the first two children.
 	argsExpr := patched[idx : idx+endRel+len(endAnchor)-1]
 
+	// Extract minified identifiers dynamically so the Node harness works across upstream versions.
+	mCtx := regexp.MustCompile(`onContextMenu:([A-Za-z0-9_$]+),onFocus:([A-Za-z0-9_$]+)`).FindStringSubmatch(argsExpr)
+	mCond := regexp.MustCompile(`!\(([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\)&&([A-Za-z0-9_$]+)\.createElement`).FindStringSubmatch(argsExpr)
+	mSpin := regexp.MustCompile(`\.createElement\(([A-Za-z0-9_$]+),\{size:40\}\)`).FindStringSubmatch(argsExpr)
+	mRef := regexp.MustCompile(`ref:([A-Za-z0-9_$]+)\}`).FindStringSubmatch(argsExpr)
+	if mCtx == nil || mCond == nil || mSpin == nil || mRef == nil {
+		t.Fatalf("failed to parse minified identifiers from terminal-active argsExpr: %s", argsExpr)
+	}
+	ctxVar, focVar := mCtx[1], mCtx[2]
+	readyVar, xtermVar, reactVar := mCond[1], mCond[2], mCond[3]
+	spinVar, refVar := mSpin[1], mRef[1]
+
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skipf("node not found: %v", err)
@@ -3334,39 +3346,39 @@ func TestTerminalActiveSpinnerGatedWhenOpened(t *testing.T) {
 
 	script := `
 const assert = require('assert');
-const nE = function Spinner(props) { return props; };
-const H = {
+const ` + spinVar + ` = function Spinner(props) { return props; };
+const ` + reactVar + ` = {
   createElement(type, props, ...children) {
     return { type, props, children };
   }
 };
-function renderTerminalActive(E, y) {
-  const c = () => {};
-  const N = () => {};
-  const t = { current: null };
-  return H.createElement("div", ` + argsExpr + `);
+function renderTerminalActive(` + readyVar + `, ` + xtermVar + `) {
+  const ` + ctxVar + ` = () => {};
+  const ` + focVar + ` = () => {};
+  const ` + refVar + ` = { current: null };
+  return ` + reactVar + `.createElement("div", ` + argsExpr + `);
 }
 
-// 1. Before xterm loads (E=false, y=null): spinner renders at child slot 0, container at slot 1.
+// 1. Before xterm loads (ready=false, xterm=null): spinner renders at child slot 0, container at slot 1.
 const loadingTree = renderTerminalActive(false, null);
 assert.strictEqual(loadingTree.props['data-testid'], 'terminal-active');
 assert.strictEqual(loadingTree.children.length, 2);
-assert.ok(loadingTree.children[0] && loadingTree.children[0].children[0].type === nE, 'spinner renders while xterm is loading');
+assert.ok(loadingTree.children[0] && loadingTree.children[0].children[0].type === ` + spinVar + `, 'spinner renders while xterm is loading');
 assert.strictEqual(loadingTree.children[0].children[0].props.size, 40);
 assert.ok(loadingTree.children[1] && loadingTree.children[1].props.ref, 'terminal container ref stays at child slot 1');
 
-// 2. Xterm instantiated but not yet opened (E=false, y={}): spinner still renders briefly.
+// 2. Xterm instantiated but not yet opened (ready=false, xterm={}): spinner still renders briefly.
 const openingTree = renderTerminalActive(false, { open() {} });
-assert.ok(openingTree.children[0] && openingTree.children[0].children[0].type === nE, 'spinner renders until y.open() completes');
+assert.ok(openingTree.children[0] && openingTree.children[0].children[0].type === ` + spinVar + `, 'spinner renders until xterm.open() completes');
 
-// 3. Xterm disposed / null even if E=true (E=true, y=null): spinner stays safe.
+// 3. Xterm disposed / null even if ready=true (ready=true, xterm=null): spinner stays safe.
 const reinitTree = renderTerminalActive(true, null);
-assert.ok(reinitTree.children[0] && reinitTree.children[0].children[0].type === nE, 'spinner renders if xterm is null');
+assert.ok(reinitTree.children[0] && reinitTree.children[0].children[0].type === ` + spinVar + `, 'spinner renders if xterm is null');
 
-// 4. Xterm opened and active (E=true, y={}): spinner is UNMOUNTED (false at slot 0),
-//    while <div ref={t}> remains stably at child slot 1 without remounting.
+// 4. Xterm opened and active (ready=true, xterm={}): spinner is UNMOUNTED (false at slot 0),
+//    while <div ref> remains stably at child slot 1 without remounting.
 const activeTree = renderTerminalActive(true, { open() {} });
-assert.strictEqual(activeTree.children.length, 2, 'positional child slots stay stable so <div ref={t}> never remounts');
+assert.strictEqual(activeTree.children.length, 2, 'positional child slots stay stable so <div ref> never remounts');
 assert.strictEqual(activeTree.children[0], false, 'spinner is unmounted once xterm opens');
 assert.ok(activeTree.children[1] && activeTree.children[1].props.ref, 'terminal container stays mounted at slot 1');
 `

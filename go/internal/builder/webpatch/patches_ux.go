@@ -1234,7 +1234,7 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 		},
 		{
 			`case "Customizations":return"extension";case "Environments":case "Credentials":return"terminal";`,
-			`case "Account":return"account_circle";case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
+			`case "Account":return"person";case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
 		},
 		{
 			`Voice:["speech","audio"]};function K0c(a){`,
@@ -1559,7 +1559,7 @@ func VerifyPatchedContent(content string) []string {
 		// Embedded Settings screens for Catalogue & Remote
 		{"embedded_settings:marker", strings.Contains(content, "__agEmbeddedSettingsScreensPatch")},
 		{"embedded_settings:registry", strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) && strings.Contains(content, `{screen:"Remote",section:"system"}`)},
-		{"embedded_settings:icons", strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
+		{"embedded_settings:icons", strings.Contains(content, `case "Account":return"person";`) && strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
 		{"embedded_settings:screens", strings.Contains(content, `function _AgAccountSettingsScreen(`) && strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-account-screen"`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
 		{"embedded_settings:desktop_and_mobile", (strings.Contains(content, `c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return H.createElement(_AgRemoteSettingsScreen,`)) || (strings.Contains(content, `d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return I.createElement(_AgRemoteSettingsScreen,`))},
 		{"embedded_settings:nav_bridge", strings.Count(content, `window.__agSettingsNavigateScreen=_fn;`) == 2},

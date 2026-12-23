@@ -4,6 +4,18 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.8
+
+Paragrav `v1.1.5-rc.8` (`versionCode 14`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.7`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Unified Account Menu & Full-Screen Settings UI:**
+  - Fixed the `Manage Account` button self-referential loop by removing the `SHEET_GOOGLE_ACCOUNTS` intercept in `MainActivity.openNativeSheet` and the redirect guard in `openGoogleAccountsModal`, so the summary card opens the full-screen `Settings > Account` screen and native sheet fallback works cleanly.
+  - Replaced stub launcher cards inside `mountEmbeddedAccount` with the unified full-screen Account manager containing separated **`Google (N)`** and **`CommandCode (N)`** pill tabs, inline account cards, per-model quota bars, switching, removal, browser sign-in, and `auth.json` import.
+  - Removed duplicate `CommandCode Accounts` card injection in Settings so only one clean `Account` summary card appears in Settings.
+  - Fixed the Settings sidebar `Account` icon (`account_circle` → `person`) so it renders as a proper icon instead of raw ligature text, and added a verification check in `VerifyPatchedContent`.
+
+---
+
 ## v1.1.5-rc.7
 
 Paragrav `v1.1.5-rc.7` (`versionCode 13`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.6`, `v1.1.4`, and earlier `v1.x` releases.

@@ -6,6 +6,7 @@
 var MODAL_ID = 'agy-google-accounts-modal';
 var activeGaSwipeCtrl = null;
 var lastRenderedModalSig = '';
+var lastRenderedCcSig = '';
 
 function closeGoogleAccountsModal() {
   modalState.isOpen = false;
@@ -53,9 +54,6 @@ function tryOpenNativeGoogleAccountsSheet() {
 }
 
 function openGoogleAccountsModal() {
-  if (typeof openFullScreenAccountMenu === 'function' && openFullScreenAccountMenu()) {
-    return true;
-  }
   if (tryOpenNativeGoogleAccountsSheet()) {
     return true;
   }
@@ -157,6 +155,7 @@ function renderModalContent(body, footer, force) {
   lastRenderedModalSig = sig;
   var prevScrollTop = body.scrollTop || 0;
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  var isEmbedded = !!(body.closest && body.closest('[data-agy-account-embedded]'));
 
   body.innerHTML = '';
   footer.innerHTML = '';
@@ -229,7 +228,9 @@ function renderModalContent(body, footer, force) {
     addBtn.disabled = true;
     addBtn.textContent = 'Starting...';
     callBridge('beginAddGoogleAccount');
-    closeGoogleAccountsModal();
+    if (!isEmbedded) {
+      closeGoogleAccountsModal();
+    }
   });
 
   footerLeft.appendChild(addBtn);
@@ -245,7 +246,12 @@ function renderModalContent(body, footer, force) {
       byokBtn.disabled = true;
       byokBtn.textContent = 'Switching...';
       callBridge('enterLocalByokMode');
-      closeGoogleAccountsModal();
+      if (!isEmbedded) {
+        closeGoogleAccountsModal();
+      } else {
+        invalidateAccountsCache();
+        renderModalContent(body, footer, true);
+      }
     });
     footerLeft.appendChild(byokBtn);
   }
@@ -377,6 +383,8 @@ function buildAccountCard(acct, idx, total, body, footer) {
   var actions = document.createElement('div');
   actions.className = 'agy-ga-actions';
 
+  var isEmbedded = !!(body && body.closest && body.closest('[data-agy-account-embedded]'));
+
   if (!acct.active) {
     var useBtn = document.createElement('button');
     useBtn.type = 'button';
@@ -390,7 +398,7 @@ function buildAccountCard(acct, idx, total, body, footer) {
         var raw = callBridge('switchGoogleAccount', acct.id);
         var res = parseJsonSafe(raw, {});
         modalState.isActionPending = false;
-        if (!modalState.isOpen) {
+        if (!modalState.isOpen && !isEmbedded) {
           if (res && res.switched && res.seamless) {
             refreshAfterSwitch(res.activeEmail || acct.email || '', res.activeDisplayName || acct.displayName || '');
           }
@@ -402,7 +410,12 @@ function buildAccountCard(acct, idx, total, body, footer) {
           refreshAfterSwitch(res.activeEmail || acct.email || '', res.activeDisplayName || acct.displayName || '');
           renderModalContent(body, footer, true);
         } else if (res && res.switched) {
-          closeGoogleAccountsModal();
+          if (!isEmbedded) {
+            closeGoogleAccountsModal();
+          } else {
+            invalidateAccountsCache();
+            renderModalContent(body, footer, true);
+          }
         } else {
           modalState.statusMsg = (res && res.error) ? res.error : 'Failed to switch Google account';
           modalState.statusKind = 'err';
@@ -419,6 +432,7 @@ function buildAccountCard(acct, idx, total, body, footer) {
   rmBtn.textContent = 'Remove';
   rmBtn.addEventListener('click', function () {
     callBridge('removeGoogleAccount', acct.id);
+    invalidateAccountsCache();
     modalState.statusMsg = 'Removed account ' + (acct.email || acct.id);
     modalState.statusKind = 'ok';
     renderModalContent(body, footer, true);
@@ -439,8 +453,177 @@ function closeCommandCodeModal() {
   activeCommandCodeModal = null;
 }
 
+function buildCommandCodeRenderSignature(st) {
+  try {
+    return JSON.stringify({
+      ok: !(st && st.ok === false),
+      error: (st && st.error) || '',
+      connected: !!(st && st.connected),
+      hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
+      loginInProgress: !!(st && st.loginInProgress),
+      accounts: normalizeCommandCodeAccounts(st)
+    });
+  } catch (_) {
+    return '';
+  }
+}
+
+function renderCommandCodeContent(body, footer, onAfterChange, force) {
+  if (!body || !footer) return;
+  var st = fetchCommandCodeState(true);
+  if (!force) {
+    var sig = buildCommandCodeRenderSignature(st);
+    if (sig && sig === lastRenderedCcSig) return;
+    lastRenderedCcSig = sig;
+  } else {
+    lastRenderedCcSig = buildCommandCodeRenderSignature(st);
+  }
+  var list = normalizeCommandCodeAccounts(st);
+  body.innerHTML = '';
+  footer.innerHTML = '';
+
+  if (st && st.ok === false) {
+    var errCard = document.createElement('div');
+    errCard.className = 'agy-ga-status err';
+    errCard.textContent = (st.error ? (st.error + ' — ') : '') +
+      'Unable to read CommandCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
+    body.appendChild(errCard);
+  } else if (list.length === 0) {
+    var empty = document.createElement('div');
+    empty.className = 'agy-ga-section agy-ga-hint';
+    empty.textContent = 'No CommandCode accounts saved. Tap "+ Add CommandCode" below to sign in with browser or import ~/.commandcode/auth.json.';
+    body.appendChild(empty);
+  } else {
+    var listEl = document.createElement('div');
+    listEl.className = 'agy-ga-list';
+    list.forEach(function (a) {
+      var card = document.createElement('div');
+      card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
+
+      var top = document.createElement('div');
+      top.className = 'agy-ga-row';
+
+      var info = document.createElement('div');
+      info.style.minWidth = '0';
+      info.style.flex = '1 1 200px';
+      var nameEl = document.createElement('div');
+      nameEl.className = 'agy-ga-email';
+      nameEl.textContent = a.name || a.email || a.id;
+      var metaEl = document.createElement('div');
+      metaEl.className = 'agy-ga-meta';
+      metaEl.textContent = a.email || (a.userId ? ('ID: ' + a.userId) : 'CommandCode account');
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+      top.appendChild(info);
+
+      var pills = document.createElement('div');
+      pills.className = 'agy-ga-pills';
+      var pill = document.createElement('span');
+      if (a.active) {
+        pill.className = 'agy-ga-pill active';
+        pill.textContent = 'Active';
+      } else {
+        pill.className = 'agy-ga-pill ok';
+        pill.textContent = 'Saved';
+      }
+      pills.appendChild(pill);
+      top.appendChild(pills);
+      card.appendChild(top);
+
+      var actions = document.createElement('div');
+      actions.className = 'agy-ga-actions';
+      if (!a.active) {
+        var useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+        useBtn.textContent = 'Use Now';
+        useBtn.addEventListener('click', function () {
+          useBtn.disabled = true;
+          useBtn.textContent = 'Switching...';
+          try {
+            if (window.Android && typeof window.Android.switchCommandCodeAccount === 'function') {
+              window.Android.switchCommandCodeAccount(getBridgeToken(), a.id);
+            }
+          } catch (_) {}
+          lastRenderedCcSig = '';
+          if (typeof onAfterChange === 'function') onAfterChange();
+        });
+        actions.appendChild(useBtn);
+      }
+      var rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
+      rmBtn.textContent = 'Remove';
+      rmBtn.addEventListener('click', function () {
+        rmBtn.disabled = true;
+        try {
+          if (window.Android && typeof window.Android.removeCommandCodeAccount === 'function') {
+            window.Android.removeCommandCodeAccount(getBridgeToken(), a.id);
+          }
+        } catch (_) {}
+        lastRenderedCcSig = '';
+        if (typeof onAfterChange === 'function') onAfterChange();
+      });
+      actions.appendChild(rmBtn);
+      card.appendChild(actions);
+      listEl.appendChild(card);
+    });
+    body.appendChild(listEl);
+  }
+
+  var footerLeft = document.createElement('div');
+  footerLeft.className = 'agy-ga-actions';
+
+  var addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'agy-ga-btn agy-ga-btn-primary';
+  addBtn.textContent = st && st.loginInProgress ? 'Signing in...' : '+ Add CommandCode';
+  addBtn.disabled = !!(st && st.loginInProgress);
+  addBtn.addEventListener('click', function () {
+    addBtn.disabled = true;
+    addBtn.textContent = 'Starting...';
+    try {
+      if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
+        window.Android.beginCommandCodeLogin(getBridgeToken());
+        if (activeCommandCodeModal) closeCommandCodeModal();
+        if (typeof onAfterChange === 'function') onAfterChange();
+      }
+    } catch (_) {}
+  });
+  footerLeft.appendChild(addBtn);
+
+  if (window.Android && typeof window.Android.importCommandCodeAuthFile === 'function') {
+    var importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'agy-ga-btn';
+    importBtn.textContent = 'Import auth.json';
+    importBtn.addEventListener('click', function () {
+      importBtn.disabled = true;
+      importBtn.textContent = 'Importing...';
+      try {
+        window.Android.importCommandCodeAuthFile(getBridgeToken());
+      } catch (_) {}
+      lastRenderedCcSig = '';
+      setTimeout(function () {
+        if (typeof onAfterChange === 'function') onAfterChange();
+      }, 300);
+    });
+    footerLeft.appendChild(importBtn);
+  }
+
+  var footerRight = document.createElement('div');
+  footerRight.className = 'agy-ga-hint';
+  footerRight.textContent = (st && st.ok === false)
+    ? 'Bridge unavailable'
+    : (list.length === 1 ? '1 account' : (list.length + ' accounts'));
+
+  footer.appendChild(footerLeft);
+  footer.appendChild(footerRight);
+}
+
 function openCommandCodeModal() {
   closeCommandCodeModal();
+  ensureGaStyles();
   var backdrop = document.createElement('div');
   backdrop.className = 'agy-ga-backdrop';
   backdrop.id = 'agy-commandcode-accounts-modal';
@@ -458,6 +641,12 @@ function openCommandCodeModal() {
   tw.appendChild(title);
   tw.appendChild(sub);
   header.appendChild(tw);
+  var closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+  closeBtn.textContent = 'Close';
+  closeBtn.addEventListener('click', closeCommandCodeModal);
+  header.appendChild(closeBtn);
   modal.appendChild(header);
   var body = document.createElement('div');
   body.className = 'agy-ga-body';
@@ -471,75 +660,8 @@ function openCommandCodeModal() {
   activeCommandCodeModal = backdrop;
 
   function render() {
-    var st = fetchCommandCodeState(true);
-    var list = normalizeCommandCodeAccounts(st);
-    body.innerHTML = '';
-    footer.innerHTML = '';
-    if (list.length === 0) {
-      var empty = document.createElement('div');
-      empty.className = 'agy-ga-section agy-ga-hint';
-      empty.textContent = 'No CommandCode accounts saved. Tap "Sign in with Browser" to add an account.';
-      body.appendChild(empty);
-    } else {
-      list.forEach(function (a) {
-        var card = document.createElement('div');
-        card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
-        var top = document.createElement('div');
-        top.className = 'agy-ga-row';
-        var info = document.createElement('div');
-        var nameEl = document.createElement('div');
-        nameEl.className = 'agy-ga-email';
-        nameEl.textContent = a.name || a.email || a.id;
-        var metaEl = document.createElement('div');
-        metaEl.className = 'agy-ga-meta';
-        metaEl.textContent = (a.email ? a.email : '') + (a.active ? ' • Active' : '');
-        info.appendChild(nameEl);
-        info.appendChild(metaEl);
-        top.appendChild(info);
-        var actions = document.createElement('div');
-        actions.className = 'agy-ga-actions';
-        if (!a.active) {
-          var useBtn = document.createElement('button');
-          useBtn.type = 'button';
-          useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-          useBtn.textContent = 'Use Now';
-          useBtn.addEventListener('click', function () {
-            try {
-              window.Android.switchCommandCodeAccount(getBridgeToken(), a.id);
-              render();
-            } catch (_) {}
-          });
-          actions.appendChild(useBtn);
-        }
-        var rmBtn = document.createElement('button');
-        rmBtn.type = 'button';
-        rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
-        rmBtn.textContent = 'Remove';
-        rmBtn.addEventListener('click', function () {
-          try {
-            window.Android.removeCommandCodeAccount(getBridgeToken(), a.id);
-            render();
-          } catch (_) {}
-        });
-        actions.appendChild(rmBtn);
-        top.appendChild(actions);
-        card.appendChild(top);
-        body.appendChild(card);
-      });
-    }
-    var addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'agy-ga-btn agy-ga-btn-primary';
-    addBtn.textContent = '+ Sign in CommandCode';
-    addBtn.addEventListener('click', function () {
-      try {
-        if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
-          window.Android.beginCommandCodeLogin(getBridgeToken());
-          closeCommandCodeModal();
-        }
-      } catch (_) {}
-    });
-    footer.appendChild(addBtn);
+    lastRenderedCcSig = '';
+    renderCommandCodeContent(body, footer, render, true);
   }
   render();
 }

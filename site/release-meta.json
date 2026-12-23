@@ -1,14 +1,12 @@
 {
-  "version": "v1.1.5-rc.7",
-  "version_code": 13,
+  "version": "v1.1.5-rc.8",
+  "version_code": 14,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 104,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Unified Account Menu (Android + WebView UI): Renamed the Google Account / Google Accounts labels to Account across the Settings card, account sheet header, WebView fallback modal, and empty-state copy.",
-    "Multi-Account CommandCode Support: Added multi-account CommandCode profile management (CommandCodeAuthManager.getSavedAccounts, getAccountsStatusJson, switchToAccount, removeAccount, disconnect) with per-account metadata (email, user ID, key name, authenticated timestamp) stored as providerId=\"commandcode\" AI profiles.",
-    "Tests & Verification: Added CommandCode multi-account state parsing assertions in NativeBottomSheetTest and bridge method contract checks in AndroidBridgeSecurityTest."
+    "Fixed Unified Account Menu & Full-Screen Settings UI: Fixed the Manage Account button self-referential loop by removing the SHEET_GOOGLE_ACCOUNTS intercept in MainActivity.openNativeSheet and the redirect guard in openGoogleAccountsModal, so the summary card opens the full-screen Settings > Account screen and native sheet fallback works cleanly."
   ]
 }

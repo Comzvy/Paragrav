@@ -1453,16 +1453,6 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         val canonical = NativeSheetRouter.normalizeSheetId(sheetId) ?: return false
         val router = ensureNativeSheetRouter()
         if (!router.isRegistered(canonical)) return false
-        if (canonical == NativeSheetRouter.SHEET_GOOGLE_ACCOUNTS) {
-            val wv = webViewHost?.getWebView()
-            if (wv != null) {
-                wv.evaluateJavascript(
-                    "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}",
-                    null,
-                )
-                return true
-            }
-        }
         val host = SheetHostContext(
             activity = this,
             themeManager = themeManager,

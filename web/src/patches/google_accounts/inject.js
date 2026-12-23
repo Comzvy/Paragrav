@@ -8,6 +8,7 @@ var GA_LOGIN_BTN_MARKER = 'data-agy-google-accounts-login-btn';
 var GA_BANNER_ID = 'agy-google-accounts-banner';
 var GA_INLINE_STYLE_ID = 'agy-google-accounts-inline-styles';
 var pendingBannerPollTimer = 0;
+var embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null };
 
 function ensureGaInlineStyles() {
   if (typeof document === 'undefined') return;
@@ -59,23 +60,34 @@ function ensureGaInlineStyles() {
   (document.head || document.documentElement).appendChild(style);
 }
 
+function getCommandCodeCount() {
+  try {
+    if (typeof normalizeCommandCodeAccounts === 'function' && typeof fetchCommandCodeState === 'function') {
+      return normalizeCommandCodeAccounts(fetchCommandCodeState()).length;
+    }
+  } catch (_) {}
+  return 0;
+}
+
 function getSummaryText(data) {
   if (data && data.ok === false) {
     return 'Unable to read Account (bridge unavailable). Reopen the app to reconnect.';
   }
   var accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  var ccCount = getCommandCodeCount();
+  var ccSuffix = ccCount > 0 ? (' • CommandCode: ' + ccCount) : '';
   if (accounts.length === 0) {
-    return 'Optional — App works without Google login via BYOK. Tap Manage Account to sign in.';
+    return 'Optional — App works without Google login via BYOK. Tap Manage Account to sign in.' + ccSuffix;
   }
   var active = null;
   for (var i = 0; i < accounts.length; i++) {
     if (accounts[i].active) active = accounts[i];
   }
   if (!active) {
-    return 'No account active (BYOK mode) — ' + accounts.length + ' saved';
+    return 'No account active (BYOK mode) — ' + accounts.length + ' saved' + ccSuffix;
   }
   var activeLabel = active.email || active.id;
-  return 'Active: ' + activeLabel + ' (' + accounts.length + (accounts.length === 1 ? ' account)' : ' accounts)');
+  return 'Active: ' + activeLabel + ' (' + accounts.length + (accounts.length === 1 ? ' account)' : ' accounts)') + ccSuffix;
 }
 
 function createInlineGoogleAccountsCard() {
@@ -115,7 +127,7 @@ function createInlineGoogleAccountsCard() {
   manageBtn.className = 'agy-ga-btn agy-ga-btn-primary';
   manageBtn.textContent = 'Manage Account';
   manageBtn.addEventListener('click', function () {
-    if (isNativeAccountFullScreenSupported() && openFullScreenAccountMenu()) return;
+    if (typeof openFullScreenAccountMenu === 'function' && openFullScreenAccountMenu()) return;
     openGoogleAccountsModal();
   });
 
@@ -228,6 +240,42 @@ function syncLoginAccountButtons(data) {
   }
 }
 
+function updateEmbeddedAccountTabs() {
+  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected) return;
+  var data = fetchAccountsState();
+  var gCount = Array.isArray(data && data.accounts) ? data.accounts.length : 0;
+  var cCount = getCommandCodeCount();
+  if (embeddedAccountState.tabGoogle) {
+    embeddedAccountState.tabGoogle.textContent = 'Google (' + gCount + ')';
+    embeddedAccountState.tabGoogle.className = embeddedAccountState.tab === 'google' ? 'agy-ga-tab active' : 'agy-ga-tab';
+    embeddedAccountState.tabGoogle.setAttribute('aria-selected', embeddedAccountState.tab === 'google' ? 'true' : 'false');
+  }
+  if (embeddedAccountState.tabCc) {
+    embeddedAccountState.tabCc.textContent = 'CommandCode (' + cCount + ')';
+    embeddedAccountState.tabCc.className = embeddedAccountState.tab === 'commandcode' ? 'agy-ga-tab active' : 'agy-ga-tab';
+    embeddedAccountState.tabCc.setAttribute('aria-selected', embeddedAccountState.tab === 'commandcode' ? 'true' : 'false');
+  }
+}
+
+function renderEmbeddedAccountActive(forceQuota) {
+  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected) return;
+  updateEmbeddedAccountTabs();
+  var body = embeddedAccountState.body;
+  var footer = embeddedAccountState.footer;
+  if (!body || !footer) return;
+  if (embeddedAccountState.tab === 'commandcode') {
+    renderCommandCodeContent(body, footer, function () {
+      invalidateAccountsCache();
+      renderEmbeddedAccountActive(false);
+    }, true);
+  } else {
+    renderModalContent(body, footer, true);
+    if (forceQuota && typeof refreshLiveQuota === 'function') {
+      refreshLiveQuota(true);
+    }
+  }
+}
+
 function refreshGoogleAccountsUi(forceRefresh) {
   try {
     var data = fetchAccountsState(!!forceRefresh);
@@ -246,6 +294,21 @@ function refreshGoogleAccountsUi(forceRefresh) {
         var b = modalEl.querySelector('.agy-ga-body');
         var f = modalEl.querySelector('.agy-ga-footer');
         if (b && f) renderModalContent(b, f, false);
+      }
+    }
+    if (embeddedAccountState.root && embeddedAccountState.root.isConnected && !modalState.isActionPending) {
+      updateEmbeddedAccountTabs();
+      var eb = embeddedAccountState.body;
+      var ef = embeddedAccountState.footer;
+      if (eb && ef) {
+        if (embeddedAccountState.tab === 'commandcode') {
+          renderCommandCodeContent(eb, ef, function () {
+            invalidateAccountsCache();
+            renderEmbeddedAccountActive(false);
+          }, false);
+        } else {
+          renderModalContent(eb, ef, false);
+        }
       }
     }
   } catch (_) {}
@@ -368,6 +431,10 @@ function findGaAccountDescriptions() {
 
 function ensureGaSettingsCardInColumn(pageCol, data) {
   if (!pageCol) return;
+  if (pageCol.querySelector('[data-testid="settings-account-screen"]') ||
+      pageCol.querySelector('[data-agy-account-embedded]')) {
+    return;
+  }
   var sectionsStack = pageCol.querySelector('.gap-8') || pageCol;
   var existing = pageCol.querySelector('[' + GA_CARD_MARKER + ']');
   if (existing) {
@@ -398,7 +465,6 @@ function injectGoogleAccountsSettingsCard() {
   for (var i = 0; i < descriptions.length; i++) {
     var col = findSettingsStack(descriptions[i]);
     ensureGaSettingsCardInColumn(col, data);
-    ensureCommandCodeSectionInColumn(col);
   }
 }
 
@@ -423,95 +489,17 @@ function fetchCommandCodeState(forceRefresh) {
   return window.__agCommandCodeAccountsCache || { ok: true, accounts: [], connected: false };
 }
 
-function createCommandCodeSection() {
-  var section = document.createElement('div');
-  section.className = 'agy-ga-inline-card';
-  section.setAttribute('data-agy-commandcode-card', '1');
-  section.style.marginTop = '10px';
-  var state = fetchCommandCodeState(true);
-  var accounts = normalizeCommandCodeAccounts(state);
-  var active = accounts.filter(function (a) { return a.active; })[0];
-
-  var top = document.createElement('div');
-  top.className = 'agy-ga-row';
-  var info = document.createElement('div');
-  info.style.flex = '1 1 220px';
-  info.style.minWidth = '0';
-  var title = document.createElement('div');
-  title.style.fontSize = 'var(--text-sm, 12px)';
-  title.style.fontWeight = '600';
-  title.textContent = 'CommandCode Accounts';
-  var desc = document.createElement('div');
-  desc.className = 'agy-ga-hint';
-  desc.style.marginTop = '2px';
-  desc.textContent = active
-    ? ('Active: ' + (active.name || active.email || 'CommandCode') + ' (' + accounts.length + ' account' + (accounts.length === 1 ? '' : 's') + ')')
-    : 'Optional — Sign in with CommandCode browser or import ~/.commandcode/auth.json.';
-  info.appendChild(title);
-  info.appendChild(desc);
-  top.appendChild(info);
-
-  var actions = document.createElement('div');
-  actions.className = 'agy-ga-actions';
-  var loginBtn = document.createElement('button');
-  loginBtn.type = 'button';
-  loginBtn.className = 'agy-ga-btn agy-ga-btn-primary';
-  loginBtn.textContent = '+ Add CommandCode';
-  loginBtn.addEventListener('click', function () {
-    try {
-      if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
-        window.Android.beginCommandCodeLogin(getBridgeToken());
-      } else if (typeof openCommandCodeModal === 'function') {
-        openCommandCodeModal();
-      }
-    } catch (_) {}
-  });
-  actions.appendChild(loginBtn);
-  var manageBtn = document.createElement('button');
-  manageBtn.type = 'button';
-  manageBtn.className = 'agy-ga-btn';
-  manageBtn.textContent = 'Manage CommandCode';
-  manageBtn.addEventListener('click', function () {
-    if (typeof openCommandCodeModal === 'function') openCommandCodeModal();
-  });
-  actions.appendChild(manageBtn);
-  top.appendChild(actions);
-  section.appendChild(top);
-  return section;
-}
-
-function ensureCommandCodeSectionInColumn(pageCol) {
-  if (!pageCol) return;
-  var stack = pageCol.querySelector('.gap-8') || pageCol;
-  var existing = stack.querySelector('[data-agy-commandcode-card]');
-  if (existing) {
-    var hint = existing.querySelector('.agy-ga-hint');
-    var st = fetchCommandCodeState(true);
-    var list = normalizeCommandCodeAccounts(st);
-    var act = list.filter(function (a) { return a.active; })[0];
-    if (hint) {
-      hint.textContent = act
-        ? ('Active: ' + (act.name || act.email || 'CommandCode') + ' (' + list.length + ' account' + (list.length === 1 ? '' : 's') + ')')
-        : 'Optional — Sign in with CommandCode browser or import ~/.commandcode/auth.json.';
-    }
-    return;
-  }
-  var section = createCommandCodeSection();
-  stack.appendChild(section);
-}
-
 function scanAndInjectGoogleAccounts() {
   try {
     var data = fetchAccountsState();
     updateFloatingBanner(data);
     syncLoginAccountButtons(data);
 
-    // 1. Inject inline card into Settings -> Account
+    // 1. Inject inline card into Settings -> General/Settings
     var descriptions = findGaAccountDescriptions();
     for (var i = 0; i < descriptions.length; i++) {
       var pageCol = findSettingsStack(descriptions[i]);
       ensureGaSettingsCardInColumn(pageCol, data);
-      ensureCommandCodeSectionInColumn(pageCol);
     }
 
     // 2. Inject "Saved Accounts (N)" button on Login / Welcome screen (hidden while pendingAddAccount)
@@ -617,9 +605,9 @@ function openFullScreenAccountMenu() {
 
 function mountEmbeddedAccount(container) {
   if (!container) return function () {};
-  ensureGaInlineStyles();
+  ensureGaStyles();
   container.innerHTML = '';
-  // Build a combined Account panel with Google Accounts + CommandCode Accounts.
+
   var shell = document.createElement('div');
   shell.className = 'agy-ga-embedded';
   shell.setAttribute('data-agy-account-embedded', '1');
@@ -627,13 +615,89 @@ function mountEmbeddedAccount(container) {
   shell.style.flexDirection = 'column';
   shell.style.gap = '12px';
   shell.style.width = '100%';
-  var googleCard = createInlineGoogleAccountsCard();
-  shell.appendChild(googleCard);
-  var ccCard = createCommandCodeSection();
-  shell.appendChild(ccCard);
+
+  var tabs = document.createElement('div');
+  tabs.className = 'agy-ga-tabs';
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Account providers');
+
+  var tabGoogle = document.createElement('button');
+  tabGoogle.type = 'button';
+  tabGoogle.className = 'agy-ga-tab active';
+  tabGoogle.setAttribute('role', 'tab');
+  tabGoogle.addEventListener('click', function () {
+    embeddedAccountState.tab = 'google';
+    renderEmbeddedAccountActive(true);
+  });
+
+  var tabCc = document.createElement('button');
+  tabCc.type = 'button';
+  tabCc.className = 'agy-ga-tab';
+  tabCc.setAttribute('role', 'tab');
+  tabCc.addEventListener('click', function () {
+    embeddedAccountState.tab = 'commandcode';
+    renderEmbeddedAccountActive(false);
+  });
+
+  tabs.appendChild(tabGoogle);
+  tabs.appendChild(tabCc);
+
+  var body = document.createElement('div');
+  body.className = 'agy-ga-embedded-body';
+  var footer = document.createElement('div');
+  footer.className = 'agy-ga-embedded-footer';
+
+  shell.appendChild(tabs);
+  shell.appendChild(body);
+  shell.appendChild(footer);
   container.appendChild(shell);
+
+  embeddedAccountState = {
+    root: shell,
+    tab: 'google',
+    body: body,
+    footer: footer,
+    tabGoogle: tabGoogle,
+    tabCc: tabCc
+  };
+
+  invalidateAccountsCache();
+  updateEmbeddedAccountTabs();
+  renderEmbeddedAccountActive(true);
+
+  function onSheetClosed(ev) {
+    if (ev && ev.detail && (ev.detail.sheetId === 'google_accounts' || ev.detail.sheetId === 'commandcode_accounts')) {
+      invalidateAccountsCache();
+      refreshGoogleAccountsUi(true);
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:native-sheet-closed', onSheetClosed);
+  }
+
+  var prevCcLoginCb = (typeof window !== 'undefined' && typeof window.__onAgCommandCodeLoginResult === 'function')
+    ? window.__onAgCommandCodeLoginResult
+    : null;
+  if (typeof window !== 'undefined') {
+    window.__onAgCommandCodeLoginResult = function (result) {
+      try { if (typeof prevCcLoginCb === 'function') prevCcLoginCb(result); } catch (_) {}
+      invalidateAccountsCache();
+      lastRenderedCcSig = '';
+      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
+        renderEmbeddedAccountActive(false);
+      }
+      refreshGoogleAccountsUi(true);
+    };
+  }
+
   return function () {
     try { if (shell.parentNode) shell.parentNode.removeChild(shell); } catch (_) {}
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:native-sheet-closed', onSheetClosed);
+    }
+    if (embeddedAccountState.root === shell) {
+      embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null };
+    }
   };
 }
 

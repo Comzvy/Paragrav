@@ -491,7 +491,7 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
   } else if (list.length === 0) {
     var empty = document.createElement('div');
     empty.className = 'agy-ga-section agy-ga-hint';
-    empty.textContent = 'No CommandCode accounts saved. Tap "+ Add CommandCode" below to sign in with browser or import ~/.commandcode/auth.json.';
+    empty.textContent = 'No CommandCode accounts saved. Tap "+ Add CommandCode" below to sign in with browser.';
     body.appendChild(empty);
   } else {
     var listEl = document.createElement('div');
@@ -591,25 +591,6 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
     } catch (_) {}
   });
   footerLeft.appendChild(addBtn);
-
-  if (window.Android && typeof window.Android.importCommandCodeAuthFile === 'function') {
-    var importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'agy-ga-btn';
-    importBtn.textContent = 'Import auth.json';
-    importBtn.addEventListener('click', function () {
-      importBtn.disabled = true;
-      importBtn.textContent = 'Importing...';
-      try {
-        window.Android.importCommandCodeAuthFile(getBridgeToken());
-      } catch (_) {}
-      lastRenderedCcSig = '';
-      setTimeout(function () {
-        if (typeof onAfterChange === 'function') onAfterChange();
-      }, 300);
-    });
-    footerLeft.appendChild(importBtn);
-  }
 
   var footerRight = document.createElement('div');
   footerRight.className = 'agy-ga-hint';

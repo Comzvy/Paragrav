@@ -10,7 +10,7 @@ Paragrav `v1.1.5-rc.8` (`versionCode 14`, upstream `language_server` `v2.43.0`) 
 
 - **Fixed Unified Account Menu & Full-Screen Settings UI:**
   - Fixed the `Manage Account` button self-referential loop by removing the `SHEET_GOOGLE_ACCOUNTS` intercept in `MainActivity.openNativeSheet` and the redirect guard in `openGoogleAccountsModal`, so the summary card opens the full-screen `Settings > Account` screen and native sheet fallback works cleanly.
-  - Replaced stub launcher cards inside `mountEmbeddedAccount` with the unified full-screen Account manager containing separated **`Google (N)`** and **`CommandCode (N)`** pill tabs, inline account cards, per-model quota bars, switching, removal, browser sign-in, and `auth.json` import.
+  - Replaced stub launcher cards inside `mountEmbeddedAccount` with the unified full-screen Account manager containing separated **`Google (N)`** and **`CommandCode (N)`** pill tabs, inline account cards, per-model quota bars, switching, removal, and browser sign-in.
   - Removed duplicate `CommandCode Accounts` card injection in Settings so only one clean `Account` summary card appears in Settings.
   - Fixed the Settings sidebar `Account` icon (`account_circle` → `person`) so it renders as a proper icon instead of raw ligature text, and added a verification check in `VerifyPatchedContent`.
 

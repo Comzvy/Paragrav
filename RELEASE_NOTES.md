@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.5
+
+Paragrav `v1.1.5-rc.5` (`versionCode 11`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.4`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **CommandCode Tool-Call Turn & Stream Error Fix (Android + Go/Desktop):**
+  - Preserved `functionResponse` / `function_response` parts even when CloudCode labels the turn as `role: "model"`, and paired missing `toolCallId` values via per-tool FIFO queues so follow-up turns after tool execution no longer send unmatched `tool-call` blocks.
+  - Deferred SSE `200 OK` header commitment in `streamCommandCodeNdjsonToCloudCode` until the first output/finish event and handled mid-stream `"error"` events with a proper SSE error frame + chunk terminator, preventing `stream reading error: unexpected EOF` retry loops.
+
+---
+
 ## v1.1.5-rc.4
 
 Paragrav `v1.1.5-rc.4` (`versionCode 10`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.3`, `v1.1.4`, and earlier `v1.x` releases.

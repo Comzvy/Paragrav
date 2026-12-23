@@ -181,3 +181,37 @@ func TestStreamAndConvertCommandCodeNDJSON(t *testing.T) {
 		t.Fatalf("expected merged text 'Hello world', got %+v", parts[1])
 	}
 }
+
+func TestGeminiToCommandCodeRequestModelRoleToolResponseAndIdPairing(t *testing.T) {
+	req := map[string]any{
+		"contents": []any{
+			map[string]any{
+				"role":  "user",
+				"parts": []any{map[string]any{"text": "List projects"}},
+			},
+			map[string]any{
+				"role": "model",
+				"parts": []any{
+					map[string]any{"functionCall": map[string]any{"name": "run_command", "args": map[string]any{"cmd": "ls"}}},
+					map[string]any{"functionResponse": map[string]any{"name": "run_command", "response": map[string]any{"out": "Paragrav"}}},
+				},
+			},
+		},
+	}
+
+	out := GeminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "")
+	params := out["params"].(map[string]any)
+	msgs := params["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, assistant, tool), got %d: %+v", len(msgs), msgs)
+	}
+	asstPart := msgs[1].(map[string]any)["content"].([]any)[0].(map[string]any)
+	toolMsg := msgs[2].(map[string]any)
+	if toolMsg["role"] != "tool" {
+		t.Fatalf("expected role=tool, got %+v", toolMsg)
+	}
+	toolPart := toolMsg["content"].([]any)[0].(map[string]any)
+	if asstPart["toolCallId"] == "" || toolPart["toolCallId"] != asstPart["toolCallId"] {
+		t.Fatalf("toolCallId mismatch: assistant=%v tool=%v", asstPart["toolCallId"], toolPart["toolCallId"])
+	}
+}

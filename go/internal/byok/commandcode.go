@@ -504,6 +504,63 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 		if contents, ok := geminiReq["contents"].([]any); ok {
 			callSeq := 0
 			toolNameByID := make(map[string]string)
+			pendingCallIDsByName := make(map[string][]string)
+			lastSeenCallIDByName := make(map[string]string)
+
+			buildToolResult := func(fr map[string]any) map[string]any {
+				name := strings.TrimSpace(asString(fr["name"]))
+				callID := strings.TrimSpace(asString(fr["id"]))
+				if callID == "" {
+					if q := pendingCallIDsByName[name]; len(q) > 0 {
+						callID = q[0]
+						pendingCallIDsByName[name] = q[1:]
+					} else if last := lastSeenCallIDByName[name]; last != "" {
+						callID = last
+					} else {
+						callSeq++
+						prefix := name
+						if prefix == "" {
+							prefix = "tool"
+						}
+						callID = fmt.Sprintf("call_%s_%d", prefix, callSeq)
+					}
+				} else if q := pendingCallIDsByName[name]; len(q) > 0 {
+					filtered := q[:0]
+					removed := false
+					for _, id := range q {
+						if !removed && id == callID {
+							removed = true
+							continue
+						}
+						filtered = append(filtered, id)
+					}
+					pendingCallIDsByName[name] = filtered
+				}
+				if name == "" && callID != "" {
+					name = toolNameByID[callID]
+				}
+				if name == "" {
+					name = "unknown"
+				}
+				var valStr string
+				if respObj := fr["response"]; respObj != nil {
+					if s, ok := respObj.(string); ok {
+						valStr = s
+					} else if b, err := json.Marshal(respObj); err == nil {
+						valStr = string(b)
+					}
+				}
+				return map[string]any{
+					"type":       "tool-result",
+					"toolCallId": callID,
+					"toolName":   name,
+					"output": map[string]any{
+						"type":  "text",
+						"value": valStr,
+					},
+				}
+			}
+
 			for _, item := range contents {
 				c, ok := item.(map[string]any)
 				if !ok {
@@ -514,6 +571,7 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 
 				if role == "model" || role == "assistant" {
 					outParts := make([]any, 0, len(parts))
+					toolParts := make([]any, 0)
 					for _, rawPart := range parts {
 						part, ok := rawPart.(map[string]any)
 						if !ok {
@@ -528,23 +586,37 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 							}
 							continue
 						}
+						fr, ok := part["functionResponse"].(map[string]any)
+						if !ok {
+							fr, ok = part["function_response"].(map[string]any)
+						}
+						if ok {
+							toolParts = append(toolParts, buildToolResult(fr))
+							continue
+						}
 						if txt, hasText := part["text"].(string); hasText && txt != "" {
 							outParts = append(outParts, map[string]any{
 								"type": "text",
 								"text": txt,
 							})
 						}
-						if fc, ok := part["functionCall"].(map[string]any); ok {
-							name := asString(fc["name"])
+						fc, ok := part["functionCall"].(map[string]any)
+						if !ok {
+							fc, ok = part["function_call"].(map[string]any)
+						}
+						if ok {
+							name := strings.TrimSpace(asString(fc["name"]))
 							if name == "" {
 								continue
 							}
-							callID := asString(fc["id"])
+							callID := strings.TrimSpace(asString(fc["id"]))
 							if callID == "" {
 								callSeq++
-								callID = fmt.Sprintf("call_%d", callSeq)
+								callID = fmt.Sprintf("call_%s_%d", name, callSeq)
 							}
 							toolNameByID[callID] = name
+							pendingCallIDsByName[name] = append(pendingCallIDsByName[name], callID)
+							lastSeenCallIDByName[name] = callID
 							input := fc["args"]
 							if input == nil {
 								input = map[string]any{}
@@ -563,6 +635,12 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 							"content": outParts,
 						})
 					}
+					if len(toolParts) > 0 {
+						wireMessages = append(wireMessages, map[string]any{
+							"role":    "tool",
+							"content": toolParts,
+						})
+					}
 					continue
 				}
 
@@ -573,14 +651,29 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 					if !ok {
 						continue
 					}
+					fr, ok := part["functionResponse"].(map[string]any)
+					if !ok {
+						fr, ok = part["function_response"].(map[string]any)
+					}
+					if ok {
+						toolParts = append(toolParts, buildToolResult(fr))
+						continue
+					}
 					if txt, hasText := part["text"].(string); hasText && txt != "" {
 						userParts = append(userParts, map[string]any{
 							"type": "text",
 							"text": txt,
 						})
 					}
-					if inline, ok := part["inlineData"].(map[string]any); ok {
+					inline, ok := part["inlineData"].(map[string]any)
+					if !ok {
+						inline, ok = part["inline_data"].(map[string]any)
+					}
+					if ok {
 						mime := asString(inline["mimeType"])
+						if mime == "" {
+							mime = asString(inline["mime_type"])
+						}
 						data := asString(inline["data"])
 						if mime != "" && data != "" {
 							userParts = append(userParts, map[string]any{
@@ -589,33 +682,6 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 								"mimeType": mime,
 							})
 						}
-					}
-					if fr, ok := part["functionResponse"].(map[string]any); ok {
-						callID := asString(fr["id"])
-						name := asString(fr["name"])
-						if name == "" && callID != "" {
-							name = toolNameByID[callID]
-						}
-						if name == "" {
-							name = "unknown"
-						}
-						var valStr string
-						if respObj := fr["response"]; respObj != nil {
-							if s, ok := respObj.(string); ok {
-								valStr = s
-							} else if b, err := json.Marshal(respObj); err == nil {
-								valStr = string(b)
-							}
-						}
-						toolParts = append(toolParts, map[string]any{
-							"type":       "tool-result",
-							"toolCallId": callID,
-							"toolName":   name,
-							"output": map[string]any{
-								"type":  "text",
-								"value": valStr,
-							},
-						})
 					}
 				}
 				if len(toolParts) > 0 {

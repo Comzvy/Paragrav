@@ -3182,7 +3182,34 @@ object GeminiWireTranslator {
         val wireMessages = JSONArray()
         val contents = geminiReq.optJSONArray("contents")
         val toolNameById = HashMap<String, String>()
+        val pendingCallIdsByName = HashMap<String, ArrayDeque<String>>()
+        val lastSeenCallIdByName = HashMap<String, String>()
         var callSeq = 0
+
+        fun buildToolResult(fr: JSONObject): JSONObject {
+            var name = optNonNullString(fr, "name").trim()
+            var callId = optNonNullString(fr, "id").trim()
+            if (callId.isEmpty()) {
+                val q = pendingCallIdsByName[name]
+                val pulled = if (q != null && q.isNotEmpty()) q.pollFirst() else lastSeenCallIdByName[name]
+                callId = sanitizeToolCallId(pulled, "call_${name.ifEmpty { "tool" }}", ++callSeq)
+            } else {
+                callId = sanitizeToolCallId(callId, "call_${name.ifEmpty { "tool" }}", ++callSeq)
+                pendingCallIdsByName[name]?.remove(callId)
+            }
+            if (name.isEmpty()) {
+                name = toolNameById[callId].orEmpty()
+            }
+            if (name.isEmpty()) name = "unknown"
+            val respObj = fr.opt("response")
+            val respStr = if (respObj != null && respObj !== JSONObject.NULL) respObj.toString() else ""
+            return JSONObject()
+                .put("type", "tool-result")
+                .put("toolCallId", callId)
+                .put("toolName", name)
+                .put("output", JSONObject().put("type", "text").put("value", respStr))
+        }
+
         if (contents != null) {
             for (i in 0 until contents.length()) {
                 val c = contents.optJSONObject(i) ?: continue
@@ -3190,43 +3217,53 @@ object GeminiWireTranslator {
                 val parts = c.optJSONArray("parts") ?: continue
                 if ("model" == role || "assistant" == role) {
                     val outParts = JSONArray()
+                    val toolParts = JSONArray()
                     for (j in 0 until parts.length()) {
                         val p = parts.optJSONObject(j) ?: continue
                         if (p.optBoolean("thought", false)) {
-                            val txt = p.optString("text", "")
+                            val txt = optNonNullString(p, "text")
                             if (txt.isNotEmpty()) {
                                 outParts.put(JSONObject().put("type", "reasoning").put("text", txt))
                             }
                             continue
                         }
+                        val fr = p.optJSONObject("functionResponse") ?: p.optJSONObject("function_response")
+                        if (fr != null) {
+                            toolParts.put(buildToolResult(fr))
+                            continue
+                        }
                         if (p.has("text")) {
-                            val txt = p.optString("text", "")
+                            val txt = optNonNullString(p, "text")
                             if (txt.isNotEmpty()) {
                                 outParts.put(JSONObject().put("type", "text").put("text", txt))
                             }
                         }
-                        val fc = p.optJSONObject("functionCall")
+                        val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
                         if (fc != null) {
-                            val name = fc.optString("name", "")
+                            val name = optNonNullString(fc, "name").trim()
                             if (name.isEmpty()) continue
-                            var callId = fc.optString("id", "")
-                            if (callId.isEmpty()) {
-                                callSeq++
-                                callId = "call_$callSeq"
-                            }
+                            val callId = sanitizeToolCallId(optNonNullString(fc, "id"), "call_$name", ++callSeq)
                             toolNameById[callId] = name
-                            val input = fc.optJSONObject("args") ?: JSONObject()
+                            pendingCallIdsByName.getOrPut(name) { ArrayDeque() }.addLast(callId)
+                            lastSeenCallIdByName[name] = callId
+                            var input = fc.optJSONObject("args")
+                            if (input == null && fc.opt("args") is String) {
+                                input = parseStrictToolArgs(fc.opt("args") as String)
+                            }
                             outParts.put(
                                 JSONObject()
                                     .put("type", "tool-call")
                                     .put("toolCallId", callId)
                                     .put("toolName", name)
-                                    .put("input", input)
+                                    .put("input", input ?: JSONObject())
                             )
                         }
                     }
                     if (outParts.length() > 0) {
                         wireMessages.put(JSONObject().put("role", "assistant").put("content", outParts))
+                    }
+                    if (toolParts.length() > 0) {
+                        wireMessages.put(JSONObject().put("role", "tool").put("content", toolParts))
                     }
                     continue
                 }
@@ -3235,16 +3272,22 @@ object GeminiWireTranslator {
                 val userParts = JSONArray()
                 for (j in 0 until parts.length()) {
                     val p = parts.optJSONObject(j) ?: continue
+                    val fr = p.optJSONObject("functionResponse") ?: p.optJSONObject("function_response")
+                    if (fr != null) {
+                        toolParts.put(buildToolResult(fr))
+                        continue
+                    }
                     if (p.has("text")) {
-                        val txt = p.optString("text", "")
+                        val txt = optNonNullString(p, "text")
                         if (txt.isNotEmpty()) {
                             userParts.put(JSONObject().put("type", "text").put("text", txt))
                         }
                     }
-                    val inline = p.optJSONObject("inlineData")
+                    val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
                     if (inline != null) {
-                        val mime = inline.optString("mimeType", "")
-                        val data = inline.optString("data", "")
+                        var mime = optNonNullString(inline, "mimeType")
+                        if (mime.isEmpty()) mime = optNonNullString(inline, "mime_type")
+                        val data = optNonNullString(inline, "data")
                         if (mime.isNotEmpty() && data.isNotEmpty()) {
                             userParts.put(
                                 JSONObject()
@@ -3253,23 +3296,6 @@ object GeminiWireTranslator {
                                     .put("mimeType", mime)
                             )
                         }
-                    }
-                    val fr = p.optJSONObject("functionResponse")
-                    if (fr != null) {
-                        val callId = fr.optString("id", "")
-                        var name = fr.optString("name", "")
-                        if (name.isEmpty() && callId.isNotEmpty()) {
-                            name = toolNameById[callId].orEmpty()
-                        }
-                        if (name.isEmpty()) name = "unknown"
-                        val resp = fr.opt("response")?.toString().orEmpty()
-                        toolParts.put(
-                            JSONObject()
-                                .put("type", "tool-result")
-                                .put("toolCallId", callId)
-                                .put("toolName", name)
-                                .put("output", JSONObject().put("type", "text").put("value", resp))
-                        )
                     }
                 }
                 if (toolParts.length() > 0) {
@@ -3362,18 +3388,26 @@ object GeminiWireTranslator {
         metrics: CloudCodeHybridProxy.StreamMetrics?,
         approxPromptTokens: Int
     ) {
-        writeSseHeaders(clientOut, metrics)
         val reader = BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), 16 * 1024)
         var promptTokens = approxPromptTokens
         var outputTokens = 0
         var finishReason = "STOP"
         var sawFinish = false
         var hasOutput = false
+        var headersWritten = false
+
+        fun ensureHeaders() {
+            if (!headersWritten) {
+                writeSseHeaders(clientOut, metrics)
+                headersWritten = true
+            }
+        }
 
         fun emitWrapper(obj: JSONObject) {
+            ensureHeaders()
             val line = "data: $obj\n\n".toByteArray(StandardCharsets.UTF_8)
             CloudCodeHybridProxy.writeHttpChunk(clientOut, line)
-            metrics?.markActivity()
+            metrics?.recordChunk(line.size)
         }
 
         while (true) {
@@ -3481,7 +3515,16 @@ object GeminiWireTranslator {
                     val errObj = ev.optJSONObject("error")
                     val msg = errObj?.optString("message", "").orEmpty()
                         .ifBlank { ev.optString("error", "CommandCode stream error") }
-                    throw IOException(msg)
+                    if (!headersWritten) {
+                        throw IOException(msg)
+                    }
+                    val errPayload = JSONObject().put(
+                        "error",
+                        JSONObject().put("code", 502).put("message", msg)
+                    )
+                    emitWrapper(errPayload)
+                    CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+                    return
                 }
                 "abort" -> {
                     sawFinish = true
@@ -3490,6 +3533,9 @@ object GeminiWireTranslator {
             }
         }
 
+        if (!headersWritten && !sawFinish && !hasOutput) {
+            throw IOException("CommandCode returned an empty response stream")
+        }
         if (sawFinish || hasOutput) {
             emitWrapper(
                 JSONObject().put(
@@ -3511,8 +3557,7 @@ object GeminiWireTranslator {
                 )
             )
         }
-        clientOut.write("0\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
-        clientOut.flush()
+        CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
     }
 
     @JvmStatic

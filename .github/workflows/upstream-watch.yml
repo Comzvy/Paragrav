@@ -36,7 +36,7 @@ env:
   TERMUX_BOOTSTRAP_SHA256: 'ec8a753279a52b2499a60eaf9845aba34c1e079726ebd5eab0ce6287312b94ba'
   PLATFORM_34_URL: 'https://dl.google.com/android/repository/platform-34-ext7_r03.zip'
   PLATFORM_34_SHA1: '1f2e9478d6a7601425ceaa553311dc43191f103d'
-  ANDROID_JAR_SHA256: '6cea1df3efb77103ac3e2beb9bf4718964b0e869ab16d39d29d5cbae1c147ad'
+  ANDROID_JAR_SHA256: '6cea1df3efb77103ac3e2beb9bf4718964b0e0869ab16d39d29d5cbae1c147ad'
   R8_JAR_URL: 'https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.42/r8-8.2.42.jar'
   R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
 

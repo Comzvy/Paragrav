@@ -1,6 +1,6 @@
 # Paragrav Architecture & Contracts
 
-This document is the authoritative architectural contract for **Paragrav** (`v1.1.3` / `versionCode 5`, upstream `language_server` `v2.42.0` / `2.42.0-6194469217894400`), covering both **Paragrav for Android** (`com.paragrav`, ARM64 v8.0-A+) and **Paragrav for Desktop** (`paragrav-desktop.exe`, Windows 11 x64 WebView2) — sharing dedicated loopback ports (`45257..45272`), security invariants, BYOK/Hybrid routing, on-device Local AI, custom theme parity, and the `web/` workbench layer.
+This document is the authoritative architectural contract for **Paragrav** (`v1.1.4` / `versionCode 6`, upstream `language_server` `v2.43.0` / `2.43.0-5263520628080640`), covering both **Paragrav for Android** (`com.paragrav`, ARM64 v8.0-A+) and **Paragrav for Desktop** (`paragrav-desktop.exe`, Windows 11 x64 WebView2) — sharing dedicated loopback ports (`45257..45272`), security invariants, BYOK/Hybrid routing, on-device Local AI, custom theme parity, and the `web/` workbench layer.
 
 ---
 

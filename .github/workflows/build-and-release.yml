@@ -215,6 +215,7 @@ jobs:
       core_bundle: ${{ steps.version.outputs.core_bundle }}
       desktop_zip: ${{ steps.version.outputs.desktop_zip }}
       desktop_installer: ${{ steps.version.outputs.desktop_installer }}
+      byok_proxy_zip: ${{ steps.version.outputs.byok_proxy_zip }}
       artifact_name: ${{ steps.version.outputs.artifact_name }}
 
     steps:
@@ -440,6 +441,7 @@ jobs:
           CORE_BUNDLE="Paragrav-core-v${CORE_VER}-arm64.tar.gz"
           DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
           DESKTOP_INSTALLER="Paragrav-setup-v${VERSION}-windows-amd64.exe"
+          BYOK_PROXY_ZIP="agy-byok-proxy-v${VERSION}.zip"
           VI_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[-+].*$//').0"
           if ! [[ "$VI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Could not derive 4-part numeric VI_VERSION from $VERSION (got $VI_VERSION)" >&2
@@ -485,7 +487,11 @@ jobs:
             desktop/installer/paragrav.nsi
           rm -rf dist/desktop-stage
 
-          (cd dist && sha256sum "$APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # Package all agy-byok-proxy companion binaries into a single zip archive
+          (cd dist/companion && zip -r -q "../$BYOK_PROXY_ZIP" .)
+          rm -rf dist/companion
+
+          (cd dist && sha256sum "$APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" "$BYOK_PROXY_ZIP" > SHA256SUMS.txt && cat SHA256SUMS.txt)
           bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
@@ -494,6 +500,7 @@ jobs:
             echo "core_bundle=$CORE_BUNDLE"
             echo "desktop_zip=$DESKTOP_ZIP"
             echo "desktop_installer=$DESKTOP_INSTALLER"
+            echo "byok_proxy_zip=$BYOK_PROXY_ZIP"
             echo "artifact_name=paragrav-${VERSION}"
           } >> "$GITHUB_OUTPUT"
 
@@ -506,9 +513,9 @@ jobs:
             dist/${{ steps.version.outputs.core_bundle }}
             dist/${{ steps.version.outputs.desktop_zip }}
             dist/${{ steps.version.outputs.desktop_installer }}
+            dist/${{ steps.version.outputs.byok_proxy_zip }}
             dist/SHA256SUMS.txt
             dist/RELEASE_BODY.md
-            dist/companion/*
           if-no-files-found: error
 
   release:
@@ -564,12 +571,14 @@ jobs:
           CORE_BUNDLE: ${{ needs.build.outputs.core_bundle }}
           DESKTOP_ZIP: ${{ needs.build.outputs.desktop_zip }}
           DESKTOP_INSTALLER: ${{ needs.build.outputs.desktop_installer }}
+          BYOK_PROXY_ZIP: ${{ needs.build.outputs.byok_proxy_zip }}
         run: |
           set -euo pipefail
           test -f "dist/$APK"
           test -f "dist/$CORE_BUNDLE"
           test -f "dist/$DESKTOP_ZIP"
           test -f "dist/$DESKTOP_INSTALLER"
+          test -f "dist/$BYOK_PROXY_ZIP"
           test -f "dist/SHA256SUMS.txt"
           test -f "dist/RELEASE_BODY.md"
           (cd dist && sha256sum -c SHA256SUMS.txt)
@@ -599,7 +608,7 @@ jobs:
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/${{ needs.build.outputs.desktop_installer }}
-            dist/companion/*
+            dist/${{ needs.build.outputs.byok_proxy_zip }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
@@ -614,6 +623,6 @@ jobs:
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/${{ needs.build.outputs.desktop_installer }}
+            dist/${{ needs.build.outputs.byok_proxy_zip }}
             dist/SHA256SUMS.txt
-            dist/companion/*
           body_path: dist/RELEASE_BODY.md

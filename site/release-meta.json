@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.3",
-  "version_code": 9,
+  "version": "v1.1.5-rc.4",
+  "version_code": 10,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 97,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "CommandCode API Version Gate Fix (Android + Go/Desktop): Added the required CommandCode client headers (User-Agent: cli, x-command-code-version: 1.99.0, x-cli-environment: production, x-cli-surface: desktop, x-cli-surface-version: 0.2.8) to /v1/generate, /v1/whoami, and /provider/v1/models?view=client requests, resolving the HTTP 403: Your Command Code CLI is out of date error."
+    "CommandCode /v1/generate Config Envelope Fix (Android + Go/Desktop): Populated the required config fields (workingDir, date, environment, structure, isGitRepo, currentBranch, mainBranch, gitStatus, recentCommits) in GeminiWireTranslator.geminiToCommandCodeRequest and GeminiToCommandCodeRequest, resolving the HTTP 400 BAD_REQUEST schema validation error on CommandCode inference requests."
   ]
 }

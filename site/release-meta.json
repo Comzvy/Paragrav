@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.5-rc.1",
-  "version_code": 7,
+  "version": "v1.1.5-rc.2",
+  "version_code": 8,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 97,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Right Side Pane Full-Width Popover Fix (patches_hybrid.go, patches_ux.go): Replaced the brittle newline-sensitive auxPaneComponent string match in PatchDesktopPortraitUX with a whitespace-tolerant regex (rePortraitAuxPane) and explicit __agPortraitAuxPanePatch marker so Antigravity v2.43.0 again injects {runtimeGating:{host:[ej.Web.Desktop]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}} into the primary platform config.",
-    "Narrow Viewport Top Bar Cleanup (web/src/patches/gemini_ui/surfaces.js): On viewports <= 639px, hides the floating outer-shell left header cluster (sidebar toggle + search icon) while the right side pane drawer is open or being dragged so those icons never overlap the right pane header/search bar."
+    "CommandCode Account Login & Model Support (Android + Go/Desktop): Added browser loopback redirect sign-in (https://commandcode.ai/studio/auth/cli?callback=...&mode=redirect) with constant-time state verification and /v1/whoami validation in both CommandCodeAuthManager.kt and go/internal/byok/commandcode.go."
   ]
 }

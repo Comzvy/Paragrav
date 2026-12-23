@@ -1419,7 +1419,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val wv = webViewHost?.getWebView() ?: return@runOnUiThread
-            val js = "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}else if(typeof window.__agSettingsNavigateScreen==='function'){window.__agSettingsNavigateScreen('Account');}else if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openModal==='function'){window.__agGoogleAccounts.openModal();}"
+            val js = "if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openFullScreen==='function'){window.__agGoogleAccounts.openFullScreen();}else if(typeof window.__agSettingsNavigateScreen==='function'){window.__agSettingsNavigateScreen('ManageAccount');}else if(window.__agGoogleAccounts&&typeof window.__agGoogleAccounts.openModal==='function'){window.__agGoogleAccounts.openModal();}"
             try {
                 wv.evaluateJavascript(js, null)
             } catch (_: Throwable) {

@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.8",
-  "version_code": 14,
+  "version": "v1.1.5-rc.9",
+  "version_code": 15,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 104,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Unified Account Menu & Full-Screen Settings UI: Fixed the Manage Account button self-referential loop by removing the SHEET_GOOGLE_ACCOUNTS intercept in MainActivity.openNativeSheet and the redirect guard in openGoogleAccountsModal, so the summary card opens the full-screen Settings > Account screen and native sheet fallback works cleanly."
+    "Fixed Account Navigation & Removed Duplicate Sidebar Entry: Removed the duplicate Account item from Settings PREFERENCES navigation so Account is accessed solely from the bottom profile footer."
   ]
 }

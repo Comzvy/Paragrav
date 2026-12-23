@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.9
+
+Paragrav `v1.1.5-rc.9` (`versionCode 15`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.8`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Account Navigation & Removed Duplicate Sidebar Entry:**
+  - Removed the duplicate `Account` item from Settings `PREFERENCES` navigation so Account is accessed solely from the bottom profile footer.
+  - Restored the standard `Settings > Account` screen (plan, telemetry, and the `Account` summary card with **Manage Account**).
+  - Moved the unified full-screen account manager (`Google (N)` | `CommandCode (N)` tabs, quota bars, `+ Add Account`, `Use BYOK Only`) onto the dedicated hidden **`ManageAccount`** route so tapping **Manage Account** opens it cleanly on both mobile and desktop.
+
+---
+
 ## v1.1.5-rc.8
 
 Paragrav `v1.1.5-rc.8` (`versionCode 14`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.7`, `v1.1.4`, and earlier `v1.x` releases.

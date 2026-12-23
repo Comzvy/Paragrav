@@ -596,7 +596,7 @@ function isNativeAccountFullScreenSupported() {
 function openFullScreenAccountMenu() {
   if (typeof window.__agSettingsNavigateScreen === 'function') {
     try {
-      window.__agSettingsNavigateScreen('Account');
+      window.__agSettingsNavigateScreen('ManageAccount');
       return true;
     } catch (_) {}
   }

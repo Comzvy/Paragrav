@@ -626,3 +626,23 @@ jobs:
             dist/${{ needs.build.outputs.byok_proxy_zip }}
             dist/SHA256SUMS.txt
           body_path: dist/RELEASE_BODY.md
+
+      - name: Replace Previous Pre-releases
+        if: steps.flags.outputs.prerelease == 'true' && steps.flags.outputs.draft != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          OLD_TAGS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease,isDraft \
+            | jq -r --arg current "$CURRENT_TAG" '.[] | select(.isPrerelease == true and .isDraft == false and .tagName != $current) | .tagName')"
+          if [ -z "$OLD_TAGS" ]; then
+            echo "[OK] No older pre-releases to clean up."
+            exit 0
+          fi
+          while IFS= read -r OLD_TAG; do
+            [ -n "$OLD_TAG" ] || continue
+            echo "Deleting superseded pre-release and tag: $OLD_TAG"
+            gh release delete "$OLD_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done <<< "$OLD_TAGS"
+

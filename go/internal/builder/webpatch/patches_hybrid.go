@@ -53,6 +53,43 @@ var (
 		`([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{testId:"overview-panel-row-browser",icon:"language",label:\2\.paneTitle,onClick:([A-Za-z0-9_$]+)\}\),`,
 		false,
 	)
+
+	// Structural regexes for Hybrid Models & Orchestrator (immune to minifier renames / newlines)
+	reHybIceTop  = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{placement:a,conversationId:b,fallbackConversationId:c,isSideQuestion:d=!1,canStartSideQuestion:f=!d,bestOfNConfig:g,footerExtra:h,orchestratorPickable:k=!0\}\)\{)(var l=[A-Za-z0-9_$]+\(\),\{cascadeContext:m\}=[A-Za-z0-9_$]+\(\),n=m\.state\?\.agentStateProvider,p=[A-Za-z0-9_$]+\(\),q=[A-Za-z0-9_$]+\(b,c\),r=[A-Za-z0-9_$]+\(b,c\),)`)
+	reHybIceSeed = MustCompileBackref(`(\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{b===void 0\|\|B\|\|A\|\|r===void 0&&y\|\|!S\|\|)(p\(([A-Za-z0-9_$]+)\(\{conversationId:b,model:S\.value,customLabel:S\.isCustom\?S\.label:void 0,\.\.\.\(r!==void 0&&\{scope:r\}\),scopeResolved:!0\}\)\)\},\[b,B,A,y,S,p,r\]\);)`, false)
+	reHybIceW    = MustCompileBackref(`([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.useCallback\)\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\{if\(!L\)\{(l\([A-Za-z0-9_$]+\.MODEL_CHANGED,"model_selector_button",\{extra:\{name:\3\.label,\.\.\.\(\4&&\{context_window:\4\}\)\}\}\);var wa=\3\.isCustom\?\3:[A-Za-z0-9_$]+\(v,t,\3\.label\);if\(wa\)\{[\s\S]*?console\.error\(\x60\[Model Select\] Invalid model label: \$\{\3\.label\}\x60\);)(T\(\)\?\.focus\(\))\}\},\[L,p,v,t,b,c,T,l,n,([A-Za-z0-9_$]+),r\]\)`, true)
+	reHybIceIdd  = regexp.MustCompile(`([A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{placement:a,selectedModel:k,setSelectedModel:[A-Za-z0-9_$]+,)`)
+
+	reHybCmd = MustCompileBackref(
+		`var\s+([A-Za-z0-9_$]+)=\(\{upgrade:a\}=\{\}\)=>\{var \{groups:b,refreshModels:c,customModels:d,onAddCustomModel:f,onEditCustomModel:g,showCustomModelHeader:h,bestOfNConfig:k,isModelListLoading:l,emptyMessage:m\}=([A-Za-z0-9_$]+)\(\),`+
+			`n=k\?\.isBestOfNEnabled\?\?!1,p=a!==void 0&&!n,\{available:q,locked:r\}=([A-Za-z0-9_$]+)\.useMemo\(\(\)=>p\?([A-Za-z0-9_$]+)\(b\):\{available:b,locked:\[\]\},\[p,b\]\);`+
+			`if\(l\)return\s+\3\.createElement\(([A-Za-z0-9_$]+),\{refreshModels:c\}\);var t=b\.some\(y=>y\.options\.length>0\),u=chrome\.i18n\.getMessage\("8895648895441360863"\),v=chrome\.i18n\.getMessage\("8494656798977736743"\),x=chrome\.i18n\.getMessage\("5939862093425408963"\);\s*`+
+			`a=\3\.createElement\(\3\.Fragment,null,\3\.createElement\("div",\{"data-testid":"model-selector-header",className:"flex items-center justify-between gap-2 text-sm px-2 pb-1 text-muted-foreground font-medium"\},\3\.createElement\("span",null,n\?u:v\),t&&\3\.createElement\(([A-Za-z0-9_$]+),\{deferMenuFocus:!0\}\)\),`+
+			`t\?q\.map\(y=>y\.options\.length>0&&\3\.createElement\(([A-Za-z0-9_$]+),\{key:y\.groupName,group:y\}\)\):`+
+			`\3\.createElement\("div",\{"data-testid":"model-selector-empty",className:"flex flex-col items-center gap-3 px-2 py-4"\},\3\.createElement\("span",\{className:"text-sm opacity-50 text-center"\},\s*m\?\?x\),\3\.createElement\(([A-Za-z0-9_$]+),\{refreshModels:c\}\)\),`,
+		true,
+	)
+	reHybLocked = MustCompileBackref(
+		`function\s+([A-Za-z0-9_$]+)\(a\)\{var b=\[\];return\{available:a\.map\(c=>\(\{\.\.\.c,options:c\.options\.filter\(d=>d\.disabled!==!0\|\|!d\.tagTitle\?\.trim\(\)\|\|d\.isCustom\|\|([A-Za-z0-9_$]+)\(d\)\?!0:\(b\.push\(d\),!1\)\)\}\)\),locked:b\}\}`,
+		false,
+	)
+	reHybRowLabel = regexp.MustCompile(
+		`([A-Za-z0-9_$]+)\.createElement\("span",\{"data-testid":"model-selector-row-label-text",className:"min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-\[text-box:trim-both_cap_alphabetic\]:\[text-box:trim-both_cap_alphabetic\] supports-\[text-box:trim-both_cap_alphabetic\]:my-\[max\(0px,calc\(\(1lh-1cap\)/2\)\)\] text-sm text-left"\},\s*ba\)`,
+	)
+
+	reOrchRb = MustCompileBackref(
+		`(for\(let \[r,t\]of d\)c\.byOption\.set\(t,\{groupKey:b,effort:r\}\)\})(([A-Za-z0-9_$]+)\.set\(a,c\);return a\}\})`,
+		false,
+	)
+	reOrchSb = MustCompileBackref(
+		`(var\s+[A-Za-z0-9_$]+=\(a,b\)=>\{if\(a\.length===0\)return new Map;if\()(b&&Object\.keys\(b\)\.length>0&&\(b=([A-Za-z0-9_$]+)\(a,b\)\))(\)return b;)`,
+		false,
+	)
+	reOrchIsVisible = regexp.MustCompile(`isVisible\(a\)\{var b=this\.config\[a\];return b\?([A-Za-z0-9_$]+)\(b,this\.variantSettings\.map\(c=>c\[a\]\)\.filter\(c=>c!==void 0\),this\.env\)\?\.visible===!0:!1\}`)
+	reOrchO         = MustCompileBackref(`(function\s+[A-Za-z0-9_$]+\(a,b,c=[A-Za-z0-9_$]+\)\{var d=f=>\(f\.modelId\?([A-Za-z0-9_$]+)\.exec\(f\.modelId\)\?\.\[1\]:void 0\)\?\?[A-Za-z0-9_$]+\(f\)\?\.effort\?\?"";)(for\(let f of b==="orchestrator"\?c\.orchestrators:c\.executors\)if\(b=a\.filter\(g=>g\.modelId!==void 0&&g\.modelId\.replace\(\2,""\)===f\),b\.length>0\)return b\.find\(g=>d\(g\)==="high"\)\?\?b\.reduce\(\(g,h\)=>([A-Za-z0-9_$]+)\.indexOf\(d\(h\)\)>([A-Za-z0-9_$]+)\.indexOf\(d\(g\)\)\?h:g\))(\})`, false)
+	reOrchT         = MustCompileBackref(`(function\s+[A-Za-z0-9_$]+\(a,b,c=[A-Za-z0-9_$]+\)\{)(var d=new Set\(b==="orchestrator"\?c\.orchestrators:c\.executors\);return a\.filter\(f=>!f\.disabled&&!f\.isCustom&&f\.value!==J\.Model\.UNSPECIFIED&&!([A-Za-z0-9_$]+)\(f\)&&f\.modelId!==void 0&&d\.has\(f\.modelId\.replace\(([A-Za-z0-9_$]+),""\)\)\)\})`, false)
+	reOrchRldCtx    = regexp.MustCompile(`(orchestratorDefaultPlanner:[A-Za-z0-9_$]+,)(orchestratorPick:[A-Za-z0-9_$]+,contextWindow:[A-Za-z0-9_$]+,hidePlanAndUsage:[A-Za-z0-9_$]+,showModelQuota:[A-Za-z0-9_$]+)`)
+	reOrchYldCtx    = regexp.MustCompile(`(orchestratorDefaultPlanner:[A-Za-z0-9_$]+,)(orchestratorPick:[A-Za-z0-9_$]+,hasModelIcons:[A-Za-z0-9_$]+,contextWindow:[A-Za-z0-9_$]+)`)
 )
 
 // PatchHybridModels (13/26) separates Custom API Key / Local models into their own
@@ -130,6 +167,50 @@ func PatchHybridModels(content string) (string, bool) {
 		content = strings.Replace(content, mddWTargetV243, mddWReplV243, 1)
 		content = strings.Replace(content, mddIddTargetV243, mddIddReplV243, 1)
 		modified = true
+	} else if topIdx := reHybIceTop.FindStringSubmatchIndex(content); topIdx != nil {
+		seedIdx := reHybIceSeed.FindStringSubmatchIndex(content)
+		wIdx := reHybIceW.FindStringSubmatchIndex(content)
+		iddIdx := reHybIceIdd.FindStringSubmatchIndex(content)
+		if seedIdx != nil && wIdx != nil && iddIdx != nil {
+			topRepl := submatchGroup(content, topIdx, 1) +
+				`/*__agCloudRemoteByokFilterPatch*/` +
+				submatchGroup(content, topIdx, 2) +
+				`_agIsByokOpt=fa=>!!(fa&&((typeof fa.modelId==="string"&&(fa.modelId.indexOf("agy-byok::")===0||fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"||(typeof fa.value==="number"&&fa.value>=2500&&fa.value<=2650))),` +
+				`_agIsCloudRemote=q===void 0&&r==="remote-agent",`
+			sReact := submatchGroup(content, seedIdx, 2)
+			sAction := submatchGroup(content, seedIdx, 4)
+			seedRepl := submatchGroup(content, seedIdx, 1) + `(_agIsCloudRemote&&_agIsByokOpt(S))||` +
+				submatchGroup(content, seedIdx, 3)[:len(submatchGroup(content, seedIdx, 3))-2] + `,_agIsCloudRemote]);` +
+				fmt.Sprintf(`(0,%s.useEffect)(()=>{if(typeof window!=="undefined"&&S&&typeof S.modelId==="string"){window.__agActiveModelId=S.modelId;if(b)(window.__agConvModelIds=window.__agConvModelIds||{})[b]=S.modelId}},[b,S]);`, sReact) +
+				fmt.Sprintf(`(0,%s.useEffect)(()=>{if(_agIsCloudRemote&&!L&&!A&&!(r===void 0&&y)&&S&&_agIsByokOpt(S)&&(b!==void 0||r==="remote-agent")){var _gf=(v||[]).find(fa=>fa&&!fa.disabled&&!_agIsByokOpt(fa)&&fa.value!==J.Model.UNSPECIFIED);_gf&&p(%s({conversationId:b,...(c!==void 0&&{fallbackConversationId:c}),model:_gf.value,...(r!==void 0&&{scope:r}),scopeResolved:!0}))}},[_agIsCloudRemote,L,A,y,S,v,b,c,r,p]);`, sReact, sAction)
+			wFn := submatchGroup(content, wIdx, 1)
+			wReact := submatchGroup(content, wIdx, 2)
+			wA1 := submatchGroup(content, wIdx, 3)
+			wA2 := submatchGroup(content, wIdx, 4)
+			wBody := strings.Replace(submatchGroup(content, wIdx, 5), "if(wa){", "if(wa&&!(_agIsCloudRemote&&_agIsByokOpt(wa))){", 1)
+			wBody = strings.Replace(wBody, "}else console.error(", "}else if(!wa)console.error(", 1)
+			wDep := submatchGroup(content, wIdx, 7)
+			wRepl := fmt.Sprintf(`%s=(0,%s.useCallback)((%s,%s)=>{if(!L&&!(_agIsCloudRemote&&_agIsByokOpt(%s))){%s!(typeof window!=="undefined"&&window.__agSuppressModelSelectFocus)&&!(typeof document!=="undefined"&&typeof document.querySelector==="function"&&document.querySelector(".agy-ai-backdrop,.agy-picker-backdrop"))&&%s}},[L,p,v,t,b,c,T,l,n,%s,r,_agIsCloudRemote])`,
+				wFn, wReact, wA1, wA2, wA1, wBody, submatchGroup(content, wIdx, 6), wDep)
+			iddRepl := submatchGroup(content, iddIdx, 1) + `isCloudRemote:_agIsCloudRemote,`
+			type sp struct {
+				s, e int
+				r    string
+			}
+			spans := []sp{{topIdx[0], topIdx[1], topRepl}, {seedIdx[0], seedIdx[1], seedRepl}, {wIdx[0], wIdx[1], wRepl}, {iddIdx[0], iddIdx[1], iddRepl}}
+			for i := 1; i < len(spans); i++ {
+				for j := i; j > 0 && spans[j].s > spans[j-1].s; j-- {
+					spans[j], spans[j-1] = spans[j-1], spans[j]
+				}
+			}
+			for _, x := range spans {
+				content = content[:x.s] + x.r + content[x.e:]
+			}
+			modified = true
+		} else {
+			fmt.Fprintf(os.Stderr, "[web-patch] WARNING: ice Cloud Remote BYOK filter structural patterns did not match (top=true, seed=%v, w=%v, idd=%v)\n",
+				seedIdx != nil, wIdx != nil, iddIdx != nil)
+		}
 	} else {
 		fmt.Fprintf(os.Stderr,
 			"[web-patch] WARNING: ice Cloud Remote BYOK filter patterns did not match (top=%v, seed=%v, w=%v, idd=%v)\n",
@@ -206,6 +287,19 @@ func PatchHybridModels(content string) (string, bool) {
 	} else if strings.Contains(content, cmdTargetV243) {
 		content = strings.Replace(content, cmdTargetV243, cmdReplV243, 1)
 		modified = true
+	} else if idx := reHybCmd.FindStringSubmatchIndex(content); idx != nil {
+		sRepl := strings.ReplaceAll(cmdRepl, "var Xbe=", "var "+submatchGroup(content, idx, 1)+"=")
+		sRepl = strings.ReplaceAll(sRepl, "=p2(),", "="+submatchGroup(content, idx, 2)+"(),")
+		sRepl = strings.ReplaceAll(sRepl, "H.useMemo", submatchGroup(content, idx, 3)+".useMemo")
+		sRepl = strings.ReplaceAll(sRepl, "Ube(b)", submatchGroup(content, idx, 4)+"(b)")
+		sRepl = strings.ReplaceAll(sRepl, "H.createElement", submatchGroup(content, idx, 3)+".createElement")
+		sRepl = strings.ReplaceAll(sRepl, "H.Fragment", submatchGroup(content, idx, 3)+".Fragment")
+		sRepl = strings.ReplaceAll(sRepl, "(vbe,", "("+submatchGroup(content, idx, 5)+",")
+		sRepl = strings.ReplaceAll(sRepl, "(Obe,", "("+submatchGroup(content, idx, 6)+",")
+		sRepl = strings.ReplaceAll(sRepl, "(Tbe,", "("+submatchGroup(content, idx, 7)+",")
+		sRepl = strings.ReplaceAll(sRepl, "(ube,", "("+submatchGroup(content, idx, 8)+",")
+		content = content[:idx[0]] + sRepl + content[idx[1]:]
+		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Xbe pattern did not match in main.js")
 	}
@@ -224,6 +318,13 @@ func PatchHybridModels(content string) (string, bool) {
 	} else if strings.Contains(content, lockedTargetV243) {
 		content = strings.Replace(content, lockedTargetV243, lockedReplV243, 1)
 		modified = true
+	} else if idx := reHybLocked.FindStringSubmatchIndex(content); idx != nil {
+		fn := submatchGroup(content, idx, 1)
+		isOrch := submatchGroup(content, idx, 2)
+		sRepl := fmt.Sprintf(`function %s(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||%s(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)||%s?!0:(b.push(d),!1))})),locked:b}}`,
+			fn, isOrch, byokValueRangeJS("d"))
+		content = content[:idx[0]] + sRepl + content[idx[1]:]
+		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Ube locked pattern did not match in main.js")
 	}
@@ -238,6 +339,11 @@ func PatchHybridModels(content string) (string, bool) {
 		modified = true
 	} else if strings.Contains(content, rowLabelTargetV243) {
 		content = strings.Replace(content, rowLabelTargetV243, rowLabelReplV243, 1)
+		modified = true
+	} else if idx := reHybRowLabel.FindStringSubmatchIndex(content); idx != nil {
+		rLib := submatchGroup(content, idx, 1)
+		sRepl := fmt.Sprintf(`%s.createElement("span",{"data-testid":"model-selector-row-label-text",className:"min-w-0 flex-1 text-sm text-left",title:ba,style:{display:"block",whiteSpace:"normal",overflow:"visible",overflowWrap:"anywhere",wordBreak:"break-word"}},_agFmtModel(ba,a))`, rLib)
+		content = content[:idx[0]] + sRepl + content[idx[1]:]
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Sbe row label pattern did not match in main.js")
@@ -370,6 +476,26 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		content = strings.Replace(content, rbTargetV243, rbReplV243, 1)
 		content = strings.Replace(content, sbTargetV243, sbReplV243, 1)
 		modified = true
+	} else if rbIdx := reOrchRb.FindStringSubmatchIndex(content); rbIdx != nil {
+		if sbIdx := reOrchSb.FindStringSubmatchIndex(content); sbIdx != nil {
+			mapVar := submatchGroup(content, rbIdx, 3)
+			groupFn := submatchGroup(content, sbIdx, 3)
+			sRbRepl := submatchGroup(content, rbIdx, 1) +
+				strings.ReplaceAll(strings.TrimPrefix(rbRepl, `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}`), `c_.set(a,c);return a}}`, mapVar+`.set(a,c);return a}}`)
+			sSbRepl := submatchGroup(content, sbIdx, 1) +
+				fmt.Sprintf(`((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=%s(a,b||{}))`, groupFn) +
+				submatchGroup(content, sbIdx, 4)
+			if sbIdx[0] > rbIdx[0] {
+				content = content[:sbIdx[0]] + sSbRepl + content[sbIdx[1]:]
+				content = content[:rbIdx[0]] + sRbRepl + content[rbIdx[1]:]
+			} else {
+				content = content[:rbIdx[0]] + sRbRepl + content[rbIdx[1]:]
+				content = content[:sbIdx[0]] + sSbRepl + content[sbIdx[1]:]
+			}
+			modified = true
+		} else {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: d_ structural pattern did not match in main.js")
+		}
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: sYc/d_ pattern did not match in main.js")
 	}
@@ -384,6 +510,10 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		modified = true
 	} else if strings.Contains(content, visTargetV243) {
 		content = strings.Replace(content, visTargetV243, visReplV243, 1)
+		modified = true
+	} else if loc := reOrchIsVisible.FindStringIndex(content); loc != nil {
+		sub := reOrchIsVisible.ReplaceAllString(content[loc[0]:loc[1]], `isVisible(a){if(a==="orchestratorModel"||a==="orchestratorExecutorModel")return!0;var b=this.config[a];return b?${1}(b,this.variantSettings.map(c=>c[a]).filter(c=>c!==void 0),this.env)?.visible===!0:!1}`)
+		content = content[:loc[0]] + sub + content[loc[1]:]
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: isVisible pattern did not match in main.js")
@@ -405,6 +535,28 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		content = strings.Replace(content, xwTargetV243, xwReplV243, 1)
 		content = strings.Replace(content, zwTargetV243, zwReplV243, 1)
 		modified = true
+	} else if oIdx := reOrchO.FindStringSubmatchIndex(content); oIdx != nil {
+		if tIdx := reOrchT.FindStringSubmatchIndex(content); tIdx != nil {
+			effOrd := submatchGroup(content, oIdx, 4)
+			sORepl := strings.Replace(submatchGroup(content, oIdx, 1), `;`, `,`, 1) +
+				fmt.Sprintf(`_pb=l=>l.find(g=>d(g)==="high")??l.find(g=>d(g)==="medium")??l.reduce((g,h)=>%s.indexOf(d(h))>%s.indexOf(d(g))?h:g);`, effOrd, effOrd) +
+				submatchGroup(content, oIdx, 3) +
+				`;var _go=a.filter(g=>g&&g.modelId&&g.modelId.indexOf("agy-byok::")!==0);return _go.length>0?_pb(_go):(a.length>0?_pb(a):void 0)}`
+			tIsOrch := submatchGroup(content, tIdx, 3)
+			tRegex := submatchGroup(content, tIdx, 4)
+			sTRepl := submatchGroup(content, tIdx, 1) +
+				fmt.Sprintf(`/*__agHybridOrchestratorPatch*/var d=new Set(b==="orchestrator"?c.orchestrators:c.executors),_isB=f=>f.modelId.indexOf("agy-byok::")===0,_ok=a.filter(f=>!f.disabled&&f.value!==J.Model.UNSPECIFIED&&!%s(f)&&f.modelId!==void 0&&(_isB(f)||!f.isCustom)),_gm=[],_ge=[],_bm=[];for(let f of _ok){if(_isB(f))_bm.push(f);else if(d.size===0||d.has(f.modelId.replace(%s,"")))_gm.push(f);else _ge.push(f)}return[..._gm,..._ge,..._bm]}`, tIsOrch, tRegex)
+			if tIdx[0] > oIdx[0] {
+				content = content[:tIdx[0]] + sTRepl + content[tIdx[1]:]
+				content = content[:oIdx[0]] + sORepl + content[oIdx[1]:]
+			} else {
+				content = content[:oIdx[0]] + sORepl + content[oIdx[1]:]
+				content = content[:tIdx[0]] + sTRepl + content[tIdx[1]:]
+			}
+			modified = true
+		} else {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: t_ structural pattern did not match in main.js")
+		}
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: o_/t_ pattern did not match in main.js")
 	}
@@ -638,6 +790,10 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		content = strings.Replace(content, rldCtxTargetV243, rldCtxReplV243, 1)
 		content = strings.Replace(content, rldMemoTargetV243, rldMemoReplV243, 1)
 		modified = true
+	} else if loc := reOrchRldCtx.FindStringIndex(content); loc != nil {
+		sub := reOrchRldCtx.ReplaceAllString(content[loc[0]:loc[1]], `${1}orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,${2}`)
+		content = content[:loc[0]] + sub + content[loc[1]:]
+		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: tbe pattern did not match in main.js (ctx=%v, memo=%v)\n",
 			strings.Contains(content, rldCtxTarget), strings.Contains(content, rldMemoTarget))
@@ -665,6 +821,10 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 	} else if strings.Contains(content, yldCtxTargetV243) && strings.Contains(content, yldRowTargetV243) {
 		content = strings.Replace(content, yldCtxTargetV243, yldCtxReplV243, 1)
 		content = strings.Replace(content, yldRowTargetV243, yldRowReplV243, 1)
+		modified = true
+	} else if loc := reOrchYldCtx.FindStringIndex(content); loc != nil {
+		sub := reOrchYldCtx.ReplaceAllString(content[loc[0]:loc[1]], `${1}orchestratorExecutorValue:_agExecVal,orchestratorExecutorOpt:_agDefExecOpt,hybridOrchEnabled:_agHybOn,isCloudRemote:_agIsCloud,${2}`)
+		content = content[:loc[0]] + sub + content[loc[1]:]
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Sbe pattern did not match in main.js (ctx=%v, row=%v)\n",

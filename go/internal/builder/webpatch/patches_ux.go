@@ -53,6 +53,62 @@ var (
 	reDisableTabMenu     = MustCompileBackref(`([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\?\{id:"open-in-new-tab",label:\1,icon:[A-Za-z0-9_$]+\("open_in_new"\),testId:"conversation-open-in-new-tab-menu-item",onClick:[A-Za-z0-9_$]+\}:void 0;`, false)
 	reDisableTabShortcut = regexp.MustCompile(`var\s+([A-Za-z0-9_$]+)=\[\{id:"conversation\.openInNewTab",category:"navigation",getLabel:\(\)=>chrome\.i18n\.getMessage\("2143449858711759930"\),gesturesFor:[A-Za-z0-9_$]+=>\{[^}]+\}\}\]`)
 	reDisableTabMedia    = MustCompileBackref(`([A-Za-z0-9_$]+)=\1\.runtimeEnvironment\?\.host;var\s+([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+&&\1!==void 0&&fj\(ej\.Web,\1\)&&!gj\(\1\),`, false)
+
+	// Structural regexes for Desktop swipe, Settings menu swipe, Context/Quota indicator, and Embedded Settings screens
+	reDeskSwipeDef = MustCompileBackref(
+		`var\s+([A-Za-z0-9_$]+)=1/3;function\s+([A-Za-z0-9_$]+)\(a,b\)\{if\(!\(a<b\.left\+24\|\|a>b\.right-24\)\)\{var c=b\.width\*\1;if\(a<=b\.left\+c\)return"left";if\(a>=b\.right-c\)return"right"\}\}\n?`+
+			`function\s+([A-Za-z0-9_$]+)\(a\)\{var b=([A-Za-z0-9_$]+)\(a\),c=\(0,([A-Za-z0-9_$]+)\.useRef\)\(null\),d=\(0,\5\.useRef\)\(null\),[\s\S]*?return a\.left\|\|a\.right\?h:void 0\};`,
+		true,
+	)
+	reDeskSwipeCall = MustCompileBackref(
+		`([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\{left:!([A-Za-z0-9_$]+)\|\|([A-Za-z0-9_$]+)\|\|([A-Za-z0-9_$]+)&&!([A-Za-z0-9_$]+)\?void 0:\{isOpen:\6,setOpen:([A-Za-z0-9_$]+)\},right:!\(\3&&([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\)\|\|([A-Za-z0-9_$]+)\|\|([A-Za-z0-9_$]+)&&\6\?void 0:\{isOpen:([A-Za-z0-9_$]+),setOpen:([A-Za-z0-9_$]+)\}\}\)`,
+		false,
+	)
+	reDeskSwipeBackdrop = regexp.MustCompile(
+		`([A-Za-z0-9_$]+\.createElement\("div",\{)(className:"absolute inset-0 bg-black/25 z-\[5999\] transition-opacity duration-300 motion-reduce:transition-none",style:\{opacity:[A-Za-z0-9_$]+\?0:1,pointerEvents:[A-Za-z0-9_$]+\?"none":"auto"\},onClick:\(\)=>\{var [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\(\);[A-Za-z0-9_$]+&&[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\(\{panelScope:[A-Za-z0-9_$]+,isOpen:!1\}\)\)\}\})`,
+	)
+
+	reSettingsMenuDef = MustCompileBackref(
+		`function\s+([A-Za-z0-9_$]+)\(\)\{var a=([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\),b=\2\(([A-Za-z0-9_$]+)\),c=\2\(([A-Za-z0-9_$]+)\),d=\2\(([A-Za-z0-9_$]+)\),f=JSON\.stringify\(\[a,b,c,d\]\),\[g,h\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(null\);`+
+			`a=g===f;b=([A-Za-z0-9_$]+)\(\);c=chrome\.i18n\.getMessage\("4443708753465469855"\);return\s+([A-Za-z0-9_$]+)\.createElement\(\9\.Fragment,null,`+
+			`\9\.createElement\("div",\{className:"h-12 w-full bg-background flex items-center px-16 shrink-0 z-20"\},`+
+			`\9\.createElement\("div",\{className:"flex items-center gap-1\.5 select-none"(?:,"data-testid":"settings-fullscreen-breadcrumbs")?\},`+
+			`b\.map\(\(k,l,m\)=>\9\.createElement\(\9\.Fragment,\{key:\x60\$\{l\}-\$\{k\}\x60\},\9\.createElement\("span",\s*\{className:"text-sm font-medium text-muted-foreground"\},\s*k\),`+
+			`l<m\.length-1&&\9\.createElement\(([A-Za-z0-9_$]+),\{name:"chevron_right",size:14,className:"text-muted-foreground/60 shrink-0"\}\)\)\)\)\),`+
+			`\9\.createElement\("button",\{onClick:\(\)=>\{h\(f\)\},className:"absolute top-2 left-4 z-30 p-1\.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors","aria-label":c\},`+
+			`\9\.createElement\(\10,\{name:"menu",size:20\}\)\),`+
+			`a&&\9\.createElement\(\9\.Fragment,null,`+
+			`\9\.createElement\("div",\{className:"absolute inset-0 bg-black/45 z-40 transition-opacity animate-in fade-in",\s*onClick:\(\)=>\s*\{h\(null\)\}\}\),`+
+			`\9\.createElement\("div",\{className:"surface-opaque absolute left-0 top-0 bottom-0 w-\[240px\] bg-sidebar z-50 shadow-2xl flex flex-col animate-in slide-in-from-left duration-200"\},`+
+			`\9\.createElement\("div",\{className:"flex justify-end items-center px-4 py-2"\},`+
+			`\9\.createElement\("button",\{onClick:\(\)=>\{h\(null\)\},className:"p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"\},`+
+			`\9\.createElement\(\10,\{name:"close",size:16\}\)\)\),`+
+			`\9\.createElement\("div",\{className:"flex-1 overflow-hidden min-h-0"\},\s*\9\.createElement\(([A-Za-z0-9_$]+),null\)\)\)\)\)\};`,
+		true,
+	)
+
+	reCtxIndicatorEhd = MustCompileBackref(`contextUsageIndicator:([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\?([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{conversationId:\2\}\):void 0,`, false)
+	reCtxIndicatorAt  = MustCompileBackref(`function\s+([A-Za-z0-9_$]+)\(\{open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1\}\)\{var \[n,p\]=([A-Za-z0-9_$]+)\.useState\(b\),q=a!==void 0,r=q\?a:n,t=([A-Za-z0-9_$]+)\(\)&&!m,`, false)
+	reCtxIndicatorVwe = regexp.MustCompile(`(b\?\.store\("contextUsageIndicatorEnabled",\s*String\(c\)\)),(f\(await d\([A-Za-z0-9_$]+\(a,\{contextUsageIndicatorEnabled:c\}\)\)\))`)
+	reCtxIndicatorJyd = regexp.MustCompile(`function\s+([A-Za-z0-9_$]+)\(a\)\{a=([A-Za-z0-9_$]+)\(a\);return\s+([A-Za-z0-9_$]+)\(a,\{selector:([A-Za-z0-9_$]+),equalityFn:([A-Za-z0-9_$]+)\}\)\};`)
+	reCtxIndicatorLyd = MustCompileBackref(
+		`function\s+([A-Za-z0-9_$]+)\(\{conversationId:a\}\)\{var b=([A-Za-z0-9_$]+)\(a\),c=([A-Za-z0-9_$]+)\(\);a=([A-Za-z0-9_$]+)\(a\);c=c\?a:void 0;a=([A-Za-z0-9_$]+)\(\)\.get\("inputComponent"\)\?\.showModelUsage===!0;`+
+			`var \[d,f\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(!1\),g=([A-Za-z0-9_$]+)\(\),h=\(0,\6\.useCallback\)\(p=>\{p&&g\(\);f\(p\)\},\[g\]\);if\(!b\)return null;`+
+			`var k=Math\.round\(b\.usedFraction\*100\),l=String\(k\),m=b\.usedFraction>=\.8,n=chrome\.i18n\.getMessage\("4258947925331040149",\[l\]\);`+
+			`l=chrome\.i18n\.getMessage\("3770515900952177614",\[l\]\);return\s+\6\.createElement\(([A-Za-z0-9_$]+),\{open:d,onOpenChange:h,placement:"top-end"\},`+
+			`\6\.createElement\(([A-Za-z0-9_$]+),\{asChild:!0\},\6\.createElement\(([A-Za-z0-9_$]+),\s*\{variant:"ghost",size:"icon-lg","data-testid":"context-usage-indicator","aria-label":b\.compactedSinceLastCall\?n:l,className:([A-Za-z0-9_$]+)\("rounded-full",m\?"text-warning":"text-muted-foreground"\)\},`+
+			`\6\.createElement\(([A-Za-z0-9_$]+),\{fraction:b\.usedFraction\}\)\)\),\6\.createElement\(([A-Za-z0-9_$]+),\{className:"w-80 !p-0",scrollable:!0,"data-testid":"context-usage-popover"\},`+
+			`\6\.createElement\(([A-Za-z0-9_$]+),\{summary:b,percent:k\}\),a&&\6\.createElement\(([A-Za-z0-9_$]+),\{quotaScope:c\}\)\)\)\}\n`+
+			`function\s+\15\(\{quotaScope:a\}\)\{return\s+([A-Za-z0-9_$]+)\(a\)\?null:\6\.createElement\("div",\{className:"border-t border-border px-1 py-2"\},\6\.createElement\(([A-Za-z0-9_$]+)\.Provider,\{value:a\},\6\.createElement\(([A-Za-z0-9_$]+),null\)\)\}`,
+		true,
+	)
+
+	reEmbedRegistry = regexp.MustCompile(`(\{screen:"Customizations",section:"agent"\},(\s*))(\{screen:"Environments",\s*section:"system"\},(?:\{screen:"Devices",section:"system"\},)?\{screen:"Credentials",section:"system"\})`)
+	reEmbedKeywords = regexp.MustCompile(`(Voice:\["speech","audio"\])(\};function\s+[A-Za-z0-9_$]+\(a\)\{)`)
+	reEmbedSwitch   = MustCompileBackref(`(case "Provide Feedback":return\s+([A-Za-z0-9_$]+)\.createElement\([A-Za-z0-9_$]+,null\);)(default:return null\}\})`, false)
+	reEmbedDesktop1 = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{isOpen:a=!0(?:,suppressInitialAnnouncement:b=!1)?\}=\{\}\)\{var \{redirectScreen:([A-Za-z0-9_$]+)\}=([A-Za-z0-9_$]+)\(\),)`)
+	reEmbedDesktop2 = MustCompileBackref(`(\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{[^}]*fireEvent\("settings_page_viewed",\{extra:\{screen:([A-Za-z0-9_$]+)\}\}\)\},\[[^\]]+\]\);)(return\s+([A-Za-z0-9_$]+)\(\)\?|[A-Za-z0-9_$]+=\5\(\);)`, false)
+	reEmbedDeskRend = MustCompileBackref(`(([A-Za-z0-9_$]+)==="Running"&&([A-Za-z0-9_$]+)\.createElement\([A-Za-z0-9_$]+,null\),[A-Za-z0-9_$]+&&([A-Za-z0-9_$]+)==="Credentials"&&\3\.createElement\([A-Za-z0-9_$]+,null\)\))(,\3\.createElement\([A-Za-z0-9_$]+,\{shownScreen:\4,screenStatus:[A-Za-z0-9_$]+,isOpen:a\}\))`, false)
 )
 
 // PatchSideQuestionInsert (21/26) fixes Side Question 'Insert into main conversation'
@@ -237,8 +293,48 @@ func PatchDesktopSwipe(content string) (string, bool) {
 		fmt.Println("[web-patch] Successfully patched Desktop Mode full-screen horizontal swipe (v2.43.0 __agDesktopSwipePatch)")
 		return content, true
 	}
-	fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Desktop swipe patterns did not match in main.js (RBe=%v, Jb=%v, kd=%v)\n",
-		strings.Contains(content, wzdTarget), strings.Contains(content, cdTarget), strings.Contains(content, kdTarget))
+	// Structural regex fallback (immune to minifier identifier renames / newlines)
+	defIdx := reDeskSwipeDef.FindStringSubmatchIndex(content)
+	callIdx := reDeskSwipeCall.FindStringSubmatchIndex(content)
+	bdIdx := reDeskSwipeBackdrop.FindStringSubmatchIndex(content)
+	if defIdx != nil && callIdx != nil && bdIdx != nil {
+		cVar := submatchGroup(content, defIdx, 1)
+		hitFn := submatchGroup(content, defIdx, 2)
+		hookFn := submatchGroup(content, defIdx, 3)
+		tkFn := submatchGroup(content, defIdx, 4)
+		react := submatchGroup(content, defIdx, 5)
+		sDefRepl := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(wzdRepl, "PBe", cVar), "QBe", hitFn), "RBe", hookFn)
+		sDefRepl = strings.ReplaceAll(sDefRepl, "var b=tk(a),", "var b="+tkFn+"(a),")
+		sDefRepl = strings.ReplaceAll(sDefRepl, "(0,H.", "(0,"+react+".")
+		sCallRepl := fmt.Sprintf(
+			`%s=%s({left:!%s||%s||(%s||%s&&%s)&&!%s?void 0:{isOpen:%s,setOpen:%s},right:!(%s&&%s&&%s)||%s&&%s?void 0:{isOpen:%s,setOpen:%s}})`,
+			submatchGroup(content, callIdx, 1), submatchGroup(content, callIdx, 2),
+			submatchGroup(content, callIdx, 3), submatchGroup(content, callIdx, 4),
+			submatchGroup(content, callIdx, 5), submatchGroup(content, callIdx, 10), submatchGroup(content, callIdx, 12), submatchGroup(content, callIdx, 6),
+			submatchGroup(content, callIdx, 6), submatchGroup(content, callIdx, 7),
+			submatchGroup(content, callIdx, 3), submatchGroup(content, callIdx, 8), submatchGroup(content, callIdx, 9),
+			submatchGroup(content, callIdx, 11), submatchGroup(content, callIdx, 6),
+			submatchGroup(content, callIdx, 12), submatchGroup(content, callIdx, 13),
+		)
+		sBdRepl := submatchGroup(content, bdIdx, 1) + `"data-testid":"side-panel-popover-backdrop",` + submatchGroup(content, bdIdx, 2)
+		type sp struct {
+			s, e int
+			r    string
+		}
+		spans := []sp{{defIdx[0], defIdx[1], sDefRepl}, {callIdx[0], callIdx[1], sCallRepl}, {bdIdx[0], bdIdx[1], sBdRepl}}
+		for i := 1; i < len(spans); i++ {
+			for j := i; j > 0 && spans[j].s > spans[j-1].s; j-- {
+				spans[j], spans[j-1] = spans[j-1], spans[j]
+			}
+		}
+		for _, x := range spans {
+			content = content[:x.s] + x.r + content[x.e:]
+		}
+		fmt.Println("[web-patch] Successfully patched Desktop Mode full-screen horizontal swipe (structural __agDesktopSwipePatch)")
+		return content, true
+	}
+	fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Desktop swipe patterns did not match in main.js (def=%v, call=%v, bd=%v)\n",
+		defIdx != nil, callIdx != nil, bdIdx != nil)
 	return content, false
 }
 
@@ -368,7 +464,36 @@ func PatchSettingsMenuSwipe(content string) (string, bool) {
 		fmt.Println("[web-patch] Successfully patched Settings menu drawer swipe (v2.43.0 __agSettingsMenuSwipePatch)")
 		return content, true
 	}
-	fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Settings menu pattern (vBd) did not match in main.js")
+	// Structural regex fallback (immune to minifier identifier renames / newlines)
+	if idx := reSettingsMenuDef.FindStringSubmatchIndex(content); idx != nil {
+		fn := submatchGroup(content, idx, 1)
+		sel := submatchGroup(content, idx, 2)
+		s1 := submatchGroup(content, idx, 3)
+		s2 := submatchGroup(content, idx, 4)
+		s3 := submatchGroup(content, idx, 5)
+		s4 := submatchGroup(content, idx, 6)
+		reactHook := submatchGroup(content, idx, 7)
+		crumbFn := submatchGroup(content, idx, 8)
+		reactEl := submatchGroup(content, idx, 9)
+		iconComp := submatchGroup(content, idx, 10)
+		drawerComp := submatchGroup(content, idx, 11)
+		hasCrumbsTid := strings.Contains(content[idx[0]:idx[1]], `"data-testid":"settings-fullscreen-breadcrumbs"`)
+		sRepl := strings.ReplaceAll(dtcRepl, "function vBd()", "function "+fn+"()")
+		sRepl = strings.ReplaceAll(sRepl, "Fl(XD),b=Fl(YD),c=Fl(ZD),d=Fl(aE)", fmt.Sprintf("%s(%s),b=%s(%s),c=%s(%s),d=%s(%s)", sel, s1, sel, s2, sel, s3, sel, s4))
+		sRepl = strings.ReplaceAll(sRepl, "b=Ezd();", "b="+crumbFn+"();")
+		sRepl = strings.ReplaceAll(sRepl, "H.createElement", reactEl+".createElement")
+		sRepl = strings.ReplaceAll(sRepl, "H.Fragment", reactEl+".Fragment")
+		sRepl = strings.ReplaceAll(sRepl, "(0,H.", "(0,"+reactHook+".")
+		sRepl = strings.ReplaceAll(sRepl, reactEl+".createElement(Ix,", reactEl+".createElement("+iconComp+",")
+		sRepl = strings.ReplaceAll(sRepl, reactEl+".createElement(uBd,null)", reactEl+".createElement("+drawerComp+",null)")
+		if hasCrumbsTid {
+			sRepl = strings.Replace(sRepl, `{className:"flex items-center gap-1.5 select-none"}`, `{className:"flex items-center gap-1.5 select-none","data-testid":"settings-fullscreen-breadcrumbs"}`, 1)
+		}
+		content = content[:idx[0]] + sRepl + content[idx[1]:]
+		fmt.Println("[web-patch] Successfully patched Settings menu drawer swipe (structural __agSettingsMenuSwipePatch)")
+		return content, true
+	}
+	fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Settings menu pattern did not match in main.js")
 	return content, false
 }
 
@@ -585,13 +710,109 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 		return content, true
 	}
 
+	// Structural regex fallback for future Antigravity versions
+	jydIdx := reCtxIndicatorJyd.FindStringSubmatchIndex(content)
+	ehdIdx := reCtxIndicatorEhd.FindStringSubmatchIndex(content)
+	lydIdx := reCtxIndicatorLyd.FindStringSubmatchIndex(content)
+	atIdx := reCtxIndicatorAt.FindStringSubmatchIndex(content)
+	vweIdx := reCtxIndicatorVwe.FindStringSubmatchIndex(content)
+	if jydIdx != nil && ehdIdx != nil && lydIdx != nil && atIdx != nil && vweIdx != nil {
+		// Derive sibling optional-provider helper (WI/AJ) & fallback atom (TI/yJ) adjacent to K8d/X8d.
+		jFn := submatchGroup(content, jydIdx, 1)
+		jUse := submatchGroup(content, jydIdx, 2)
+		jSel := submatchGroup(content, jydIdx, 3)
+		jSelector := submatchGroup(content, jydIdx, 4)
+		jEq := submatchGroup(content, jydIdx, 5)
+		jOpt := jUse
+		jFallback := ""
+		if m := regexp.MustCompile(`function\s+([A-Za-z0-9_$]+)\(a\)\{return\s+([A-Za-z0-9_$]+)\.get\(a\)\}`).FindStringSubmatch(content[maxInt(0, jydIdx[0]-600):jydIdx[0]]); m != nil {
+			jOpt = m[1]
+		}
+		if m := regexp.MustCompile(`var\s+([A-Za-z0-9_$]+)=` + regexp.QuoteMeta(jSel) + `\(`).FindStringSubmatch(content[maxInt(0, jydIdx[0]-1200):jydIdx[0]]); m != nil {
+			jFallback = m[1]
+		}
+		jRepl := fmt.Sprintf(`function %s(a){/*__agContextIndicatorPatch*/var b=%s(a);return %s(b%s,{selector:%s,equalityFn:%s})};`,
+			jFn, jOpt, jSel, func() string {
+				if jFallback != "" {
+					return "??" + jFallback
+				}
+				return ""
+			}(), jSelector, jEq)
+		eRepl := fmt.Sprintf(`contextUsageIndicator:%s?%s.createElement(%s,{conversationId:%s,currentModelConfig:typeof Ba!=="undefined"?Ba:void 0,quotaScope:typeof Da!=="undefined"?Da:void 0}):void 0,`,
+			submatchGroup(content, ehdIdx, 1), submatchGroup(content, ehdIdx, 3), submatchGroup(content, ehdIdx, 4), submatchGroup(content, ehdIdx, 2))
+		lP := submatchGroup(content, lydIdx, 1)
+		lK := submatchGroup(content, lydIdx, 2)
+		lSI := submatchGroup(content, lydIdx, 3)
+		lBS := submatchGroup(content, lydIdx, 4)
+		lQK := submatchGroup(content, lydIdx, 5)
+		lR := submatchGroup(content, lydIdx, 6)
+		lJ := submatchGroup(content, lydIdx, 7)
+		lDQ := submatchGroup(content, lydIdx, 8)
+		lJQ := submatchGroup(content, lydIdx, 9)
+		lTH := submatchGroup(content, lydIdx, 10)
+		lSJ := submatchGroup(content, lydIdx, 11)
+		lQ := submatchGroup(content, lydIdx, 12)
+		lKQ := submatchGroup(content, lydIdx, 13)
+		lRd := submatchGroup(content, lydIdx, 14)
+		lS := submatchGroup(content, lydIdx, 15)
+		lN := submatchGroup(content, lydIdx, 16)
+		lO2 := submatchGroup(content, lydIdx, 17)
+		lNud := submatchGroup(content, lydIdx, 18)
+		lIsMob := submatchGroup(content, atIdx, 3)
+		lRepl := fmt.Sprintf(
+			`function %s({conversationId:a,currentModelConfig:_mc,quotaScope:_qs}){`+
+				`var _cid=a,b=%s(a),c=%s();var _bs=%s(a);c=_qs!==void 0?_qs:(c?_bs:void 0);a=%s().get("inputComponent")?.showModelUsage===!0;`+
+				`var [d,f]=(0,%s.useState)(!1),g=%s(),h=(0,%s.useCallback)(p=>{p&&g();f(p)},[g]);`+
+				`var _isMobSheet=%s(),_agByokOnly=typeof window!=="undefined"&&!window.__APP_CONFIG__?.isRemoteControl&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,`+
+				`_isLocalHf=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::local-huggingface::")===0||/^(?:models\/)?local-huggingface::/.test(_mc.modelId)))||(typeof _mc.label==="string"&&/^(?:models\/)?local-huggingface::/.test(_mc.label))||(_agByokOnly&&typeof window.__agIsLocalHfModel==="function"&&window.__agIsLocalHfModel(_mc.label,_mc.modelId)))),`+
+				`_isByok=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.modelId)||_mc.modelId==="byok-setup-required"))||(typeof _mc.label==="string"&&(/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.label)||_mc.label==="byok-setup-required"))||`+byokValueRangeJS("_mc")+`||_agByokOnly)),`+
+				`_frac=b?b.usedFraction:0,k=b?Math.round(b.usedFraction*100):0,l=String(k),m=!!(b&&b.usedFraction>=.8),`+
+				`n=chrome.i18n.getMessage("4258947925331040149",[l]),_l2=chrome.i18n.getMessage("3770515900952177614",[l]),_aria=b?(b.compactedSinceLastCall?n:_l2):"Context window and model quota";`+
+				`if(typeof window!=="undefined"&&_mc&&typeof _mc.modelId==="string"){window.__agActiveModelId=_mc.modelId;if(_cid)(window.__agConvModelIds=window.__agConvModelIds||{})[_cid]=_mc.modelId}`+
+				`return %s.createElement(%s,{open:d,onOpenChange:h,placement:"top-end"},`+
+				`%s.createElement(%s,{asChild:!0},%s.createElement(%s,{type:"button",variant:"ghost",size:"icon-lg","data-testid":"context-usage-indicator","aria-label":_aria,className:%s("rounded-full agy-ctx-indicator-btn",m?"text-warning":"text-muted-foreground")},%s.createElement(%s,{fraction:_frac}))),`+
+				`%s.createElement(%s,{className:"w-80 max-w-[calc(100vw-16px)] !p-0 agy-ctx-popover",scrollable:!0,finalFocus:!1,"data-testid":"context-usage-popover"},`+
+				`b?%s.createElement(%s,{summary:b,percent:k}):%s.createElement("div",{className:"flex flex-col gap-2 p-3 text-sm","data-testid":"context-usage-panel"},%s.createElement("div",{className:"font-medium text-muted-foreground"},"Context Window"),%s.createElement("div",{className:"flex items-center justify-between text-foreground tabular-nums"},%s.createElement("span",null,"0%% used")," ",%s.createElement("span",{className:"text-muted-foreground"},"Waiting for first response")),%s.createElement("div",{className:"flex h-1.5 w-full overflow-hidden rounded-full bg-muted",role:"img","aria-label":"0%% of the context window used"})),`+
+				`_isByok&&%s.createElement("div",{className:"px-3 pb-2"},%s.createElement("div",{"data-testid":"context-usage-byok-note"},%s.createElement("span",null,_isLocalHf?"Local":"Custom API Key"),%s.createElement("span",{className:"agy-ctx-byok-model"},typeof _agFmtModel==="function"?_agFmtModel(_mc.label,_mc):(_mc.label||(_isLocalHf?"Local":"BYOK"))))),`+
+				`a&&%s.createElement(%s,{quotaScope:c,isMobSheet:_isMobSheet})))}\n`+
+				`function %s({quotaScope:a,isMobSheet:_ms}){return %s(a)?null:%s.createElement("div",{className:"border-t border-border px-1 py-2"},_ms&&%s.createElement("div",{"data-testid":"context-quota-mobile-header",className:"px-2 pb-1 text-sm font-medium text-muted-foreground"},"Model Quota"),%s.createElement(%s.Provider,{value:a},%s.createElement(%s,null)))}`,
+			lP, lK, lSI, lBS, lQK, lR, lJ, lR, lIsMob,
+			lR, lDQ, lR, lJQ, lR, lTH, lSJ, lR, lQ,
+			lR, lKQ, lR, lRd, lR, lR, lR, lR, lR, lR,
+			lR, lR, lR, lR, lR, lS,
+			lS, lN, lR, lR, lR, lO2, lR, lNud,
+		)
+		atRepl := fmt.Sprintf(
+			`function %s({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=%s.useState(b),q=a!==void 0,r=q?a:n,_agNarrowPop=typeof window!=="undefined"&&window.innerWidth<640,t=(%s()||_agNarrowPop)&&!m,`,
+			submatchGroup(content, atIdx, 1), submatchGroup(content, atIdx, 2), submatchGroup(content, atIdx, 3),
+		)
+		vweRepl := submatchGroup(content, vweIdx, 1) + `;try{` + submatchGroup(content, vweIdx, 2) + `}catch(_){f()}`
+		type sp struct {
+			s, e int
+			r    string
+		}
+		spans := []sp{
+			{jydIdx[0], jydIdx[1], jRepl},
+			{ehdIdx[0], ehdIdx[1], eRepl},
+			{lydIdx[0], lydIdx[1], lRepl},
+			{atIdx[0], atIdx[1], atRepl},
+			{vweIdx[0], vweIdx[1], vweRepl},
+		}
+		for i := 1; i < len(spans); i++ {
+			for j := i; j > 0 && spans[j].s > spans[j-1].s; j-- {
+				spans[j], spans[j-1] = spans[j-1], spans[j]
+			}
+		}
+		for _, x := range spans {
+			content = content[:x.s] + x.r + content[x.e:]
+		}
+		fmt.Println("[web-patch] Successfully patched Context & quota indicator (structural __agContextIndicatorPatch)")
+		return content, true
+	}
+
 	fmt.Fprintf(os.Stderr,
-		"[web-patch] WARNING: Context & quota indicator patterns did not match (K8d=%v, ehd=%v, P8d=%v, DQ=%v, H9=%v)\n",
-		strings.Contains(content, jydTarget),
-		strings.Contains(content, ehdTarget),
-		strings.Contains(content, lydTarget),
-		strings.Contains(content, atTarget),
-		strings.Contains(content, vweTarget),
+		"[web-patch] WARNING: Context & quota indicator patterns did not match (jyd=%v, ehd=%v, lyd=%v, at=%v, vwe=%v)\n",
+		jydIdx != nil, ehdIdx != nil, lydIdx != nil, atIdx != nil, vweIdx != nil,
 	)
 	return content, false
 }
@@ -1060,6 +1281,72 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	for _, pair := range pairs {
 		if strings.Contains(content, pair[0]) {
 			content = strings.Replace(content, pair[0], pair[1], 1)
+			modified = true
+		}
+	}
+
+	// Structural regex fallbacks for future Antigravity versions (only run when literal didn't match)
+	if !strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) {
+		if loc := reEmbedRegistry.FindStringIndex(content); loc != nil {
+			sub := reEmbedRegistry.ReplaceAllString(content[loc[0]:loc[1]], `${1}{screen:"Catalogue",section:"agent"},${2}${3},{screen:"Remote",section:"system"}`)
+			content = content[:loc[0]] + sub + content[loc[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, `Catalogue:["catalogue","plugins","skills","mcp","extensions"]`) {
+		if loc := reEmbedKeywords.FindStringIndex(content); loc != nil {
+			sub := reEmbedKeywords.ReplaceAllString(content[loc[0]:loc[1]], `${1},Catalogue:["catalogue","plugins","skills","mcp","extensions"],Remote:["remote","desktop","qr","pair","workspace","byok"]${2}`)
+			content = content[:loc[0]] + sub + content[loc[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, `__agEmbeddedSettingsScreensPatch`) {
+		if idx := reEmbedSwitch.FindStringSubmatchIndex(content); idx != nil {
+			rLib := submatchGroup(content, idx, 2)
+			secComp := "Q1"
+			if rLib == "I" && strings.Contains(content, "I.createElement(OW,") {
+				secComp = "OW"
+			}
+			repl := submatchGroup(content, idx, 1) +
+				fmt.Sprintf(`case "Catalogue":return %s.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return %s.createElement(_AgRemoteSettingsScreen,{isActive:b});`, rLib, rLib) +
+				submatchGroup(content, idx, 3) +
+				`/*__agEmbeddedSettingsScreensPatch*/` +
+				fmt.Sprintf(`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return %s.createElement(%s,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},%s.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
+				fmt.Sprintf(`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return %s.createElement(%s,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},%s.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib)
+			content = content[:idx[0]] + repl + content[idx[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, `navigateToScreen:_agNavScreen`) {
+		if idx := reEmbedDesktop1.FindStringSubmatchIndex(content); idx != nil {
+			red := submatchGroup(content, idx, 2)
+			hook := submatchGroup(content, idx, 3)
+			repl := strings.Replace(submatchGroup(content, idx, 1), fmt.Sprintf(`{redirectScreen:%s}=%s()`, red, hook), fmt.Sprintf(`{redirectScreen:%s,navigateToScreen:_agNavScreen}=%s()`, red, hook), 1)
+			content = content[:idx[0]] + repl + content[idx[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, `var _agIsMob=`) {
+		if idx := reEmbedDesktop2.FindStringSubmatchIndex(content); idx != nil {
+			rLib := submatchGroup(content, idx, 2)
+			mobFn := submatchGroup(content, idx, 5)
+			tail := submatchGroup(content, idx, 4)
+			newTail := strings.Replace(tail, mobFn+"()", "_agIsMob", 1)
+			repl := submatchGroup(content, idx, 1) +
+				fmt.Sprintf(`var _agIsMob=%s();(0,%s.useEffect)(()=>{if(_agIsMob)return;var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;_agNavScreen(_scr);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[_agIsMob,_agNavScreen]);`, mobFn, rLib) +
+				newTail
+			content = content[:idx[0]] + repl + content[idx[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, `==="Catalogue"&&`) {
+		if idx := reEmbedDeskRend.FindStringSubmatchIndex(content); idx != nil {
+			stVar := submatchGroup(content, idx, 2)
+			rLib := submatchGroup(content, idx, 3)
+			repl := submatchGroup(content, idx, 1) +
+				fmt.Sprintf(`,%s==="Catalogue"&&%s.createElement(_AgCatalogueSettingsScreen,{isActive:a&&%s==="Catalogue"}),%s==="Remote"&&%s.createElement(_AgRemoteSettingsScreen,{isActive:a&&%s==="Remote"})`, stVar, rLib, stVar, stVar, rLib, stVar) +
+				submatchGroup(content, idx, 5)
+			content = content[:idx[0]] + repl + content[idx[1]:]
 			modified = true
 		}
 	}

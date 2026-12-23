@@ -576,7 +576,7 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 	}
 
 	jydTargetV243 := `function X8d(a){a=zJ(a);return Nl(a,{selector:S8d,equalityFn:T8d})};`
-	jydReplV243 := `function X8d(a){/*__agContextIndicatorPatch*/var b=AJ(a);return Nl(b??yJ,{selector:S8d,equalityFn:T8d})};`
+	jydReplV243 := `function X8d(a){/*__agContextIndicatorPatch*/var b=(0,I.useContext)(yJ),c=(0,I.useCallback)(f=>b?b.listen(a,f):zGb,[b,a]),d=(0,I.useCallback)(()=>(b?b.peek(a):void 0)??BGb,[b,a]);return Nl((0,I.useSyncExternalStore)(c,d),{selector:S8d,equalityFn:T8d})};`
 	ehdTargetV243 := `contextUsageIndicator:seb&&d?I.createElement(Z8d,{conversationId:d}):void 0,`
 	ehdReplV243 := `contextUsageIndicator:seb?I.createElement(Z8d,{conversationId:d,currentModelConfig:typeof Ba!=="undefined"?Ba:void 0,quotaScope:typeof Da!=="undefined"?Da:void 0}):void 0,`
 	lydTargetV243 := `function Z8d({conversationId:a}){var b=X8d(a),c=BE();a=HX(a);c=c?a:void 0;a=wk().get("inputComponent")?.showModelUsage===!0;` +

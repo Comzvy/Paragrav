@@ -398,3 +398,26 @@ func TestHybridOrchestratorV243UsesSettingsContextAndPrefHook(t *testing.T) {
 		}
 	}
 }
+
+func TestContextIndicatorV243UsesSafeAgentStateProvider(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	patched, mod, err := PatchMainContent(string(raw))
+	if err != nil {
+		t.Fatalf("PatchMainContent failed: %v", err)
+	}
+	if !mod {
+		t.Fatal("expected PatchMainContent to modify web/main.js")
+	}
+	if strings.Contains(patched, `var b=AJ(a);return Nl(b??yJ,{selector:S8d,equalityFn:T8d})`) {
+		t.Fatal("v2.43.0 X8d patch must not pass selected state AJ(a) or React context yJ into Nl")
+	}
+	want := `function X8d(a){/*__agContextIndicatorPatch*/var b=(0,I.useContext)(yJ),c=(0,I.useCallback)(f=>b?b.listen(a,f):zGb,[b,a]),d=(0,I.useCallback)(()=>(b?b.peek(a):void 0)??BGb,[b,a]);return Nl((0,I.useSyncExternalStore)(c,d),{selector:S8d,equalityFn:T8d})};`
+	if !strings.Contains(patched, want) {
+		t.Fatalf("expected v2.43.0 patched main.js to contain %q", want)
+	}
+}
+

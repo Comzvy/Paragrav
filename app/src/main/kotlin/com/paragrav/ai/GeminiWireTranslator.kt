@@ -10,12 +10,15 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.ArrayList
+import java.util.Date
 import java.util.HashMap
 import java.util.HashSet
 import java.util.LinkedHashSet
 import java.util.Locale
+import java.util.TimeZone
 import java.util.TreeMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -3322,8 +3325,22 @@ object GeminiWireTranslator {
             params.put("reasoning_effort", if (eff == "none") "off" else eff)
         }
 
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date())
+        val config = JSONObject()
+            .put("workingDir", "")
+            .put("date", dateStr)
+            .put("environment", "android")
+            .put("structure", JSONArray())
+            .put("isGitRepo", false)
+            .put("currentBranch", "")
+            .put("mainBranch", "")
+            .put("gitStatus", "")
+            .put("recentCommits", JSONArray())
+
         return JSONObject()
-            .put("config", JSONObject())
+            .put("config", config)
             .put("memory", JSONObject.NULL)
             .put("taste", JSONObject.NULL)
             .put("skills", JSONObject.NULL)

@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.4
+
+Paragrav `v1.1.5-rc.4` (`versionCode 10`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.3`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **CommandCode `/v1/generate` Config Envelope Fix (Android + Go/Desktop):**
+  - Populated the required `config` fields (`workingDir`, `date`, `environment`, `structure`, `isGitRepo`, `currentBranch`, `mainBranch`, `gitStatus`, `recentCommits`) in `GeminiWireTranslator.geminiToCommandCodeRequest` and `GeminiToCommandCodeRequest`, resolving the `HTTP 400 BAD_REQUEST` schema validation error on CommandCode inference requests.
+
+---
+
 ## v1.1.5-rc.3
 
 Paragrav `v1.1.5-rc.3` (`versionCode 9`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.2`, `v1.1.4`, and earlier `v1.x` releases.

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -700,8 +701,24 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 		}
 	}
 
+	env := runtime.GOOS
+	if env == "" {
+		env = "linux"
+	}
+	config := map[string]any{
+		"workingDir":    "",
+		"date":          time.Now().UTC().Format("2006-01-02"),
+		"environment":   env,
+		"structure":     []string{},
+		"isGitRepo":     false,
+		"currentBranch": "",
+		"mainBranch":    "",
+		"gitStatus":     "",
+		"recentCommits": []string{},
+	}
+
 	return map[string]any{
-		"config":         map[string]any{},
+		"config":         config,
 		"memory":         nil,
 		"taste":          nil,
 		"skills":         nil,

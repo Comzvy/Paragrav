@@ -98,6 +98,27 @@ func TestGeminiToCommandCodeRequest(t *testing.T) {
 	}
 
 	out := GeminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "high")
+	cfg, ok := out["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing config envelope: %+v", out)
+	}
+	for _, key := range []string{"workingDir", "date", "environment", "currentBranch", "mainBranch", "gitStatus"} {
+		if _, ok := cfg[key].(string); !ok {
+			t.Fatalf("config.%s must be string, got %T (%v)", key, cfg[key], cfg[key])
+		}
+	}
+	if cfg["date"] == "" || cfg["environment"] == "" {
+		t.Fatalf("config.date and config.environment must be non-empty: %+v", cfg)
+	}
+	if _, ok := cfg["isGitRepo"].(bool); !ok {
+		t.Fatalf("config.isGitRepo must be bool, got %T", cfg["isGitRepo"])
+	}
+	if _, ok := cfg["structure"].([]string); !ok {
+		t.Fatalf("config.structure must be []string, got %T", cfg["structure"])
+	}
+	if _, ok := cfg["recentCommits"].([]string); !ok {
+		t.Fatalf("config.recentCommits must be []string, got %T", cfg["recentCommits"])
+	}
 	params, ok := out["params"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing params envelope: %+v", out)

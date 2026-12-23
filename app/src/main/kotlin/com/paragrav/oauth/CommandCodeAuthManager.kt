@@ -144,7 +144,11 @@ object CommandCodeAuthManager {
             conn.readTimeout = 10000
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Authorization", "Bearer $key")
-            conn.setRequestProperty("User-Agent", "Paragrav-Android/1.0")
+            conn.setRequestProperty("User-Agent", "cli")
+            conn.setRequestProperty("x-command-code-version", "1.99.0")
+            conn.setRequestProperty("x-cli-environment", "production")
+            conn.setRequestProperty("x-cli-surface", "desktop")
+            conn.setRequestProperty("x-cli-surface-version", "0.2.8")
 
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream

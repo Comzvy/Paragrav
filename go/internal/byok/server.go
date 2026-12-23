@@ -2101,7 +2101,11 @@ func (s *HybridProxyServer) executeByokAttempt(
 			if cand.APIKey != "" {
 				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
 			}
-			setHTTPHeaderCaseInsensitive(reqHeaders, "User-Agent", "Paragrav-Desktop/1.0")
+			setHTTPHeaderCaseInsensitive(reqHeaders, "User-Agent", "cli")
+			setHTTPHeaderCaseInsensitive(reqHeaders, "x-command-code-version", CommandCodeCLIVersion)
+			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-environment", "production")
+			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-surface", "desktop")
+			setHTTPHeaderCaseInsensitive(reqHeaders, "x-cli-surface-version", CommandCodeSurfaceVersion)
 		}
 	case "genai":
 		var safeGenAIModel string

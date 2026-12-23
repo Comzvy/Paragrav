@@ -33,6 +33,10 @@ const (
 	CommandCodeWhoamiPath = "/v1/whoami"
 	// CommandCodeModelsPath is the CommandCode live model catalog endpoint.
 	CommandCodeModelsPath = "/provider/v1/models?view=client"
+	// CommandCodeCLIVersion is the embedded CLI version checked by CommandCode API gates.
+	CommandCodeCLIVersion = "1.99.0"
+	// CommandCodeSurfaceVersion is the matching CommandCode desktop surface version.
+	CommandCodeSurfaceVersion = "0.2.8"
 
 	commandCodeAuthTimeout       = 10 * time.Second
 	maxCommandCodeCallbackBytes  = 64 * 1024
@@ -148,7 +152,11 @@ func ValidateCommandCodeAPIKey(ctx context.Context, baseURL, apiKey string) (*Co
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("User-Agent", "Paragrav-Desktop/1.0")
+	req.Header.Set("User-Agent", "cli")
+	req.Header.Set("x-command-code-version", CommandCodeCLIVersion)
+	req.Header.Set("x-cli-environment", "production")
+	req.Header.Set("x-cli-surface", "desktop")
+	req.Header.Set("x-cli-surface-version", CommandCodeSurfaceVersion)
 
 	resp, err := commandCodeHTTPClient.Do(req)
 	if err != nil {

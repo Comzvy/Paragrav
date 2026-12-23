@@ -2670,6 +2670,11 @@ object CloudCodeHybridProxy {
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
 
                 if ("commandcode" == proto) {
+                    c.setRequestProperty("User-Agent", "cli")
+                    c.setRequestProperty("x-command-code-version", "1.99.0")
+                    c.setRequestProperty("x-cli-environment", "production")
+                    c.setRequestProperty("x-cli-surface", "desktop")
+                    c.setRequestProperty("x-cli-surface-version", "0.2.8")
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
                     }

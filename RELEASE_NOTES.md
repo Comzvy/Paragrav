@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.3
+
+Paragrav `v1.1.5-rc.3` (`versionCode 9`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.2`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **CommandCode API Version Gate Fix (Android + Go/Desktop):**
+  - Added the required CommandCode client headers (`User-Agent: cli`, `x-command-code-version: 1.99.0`, `x-cli-environment: production`, `x-cli-surface: desktop`, `x-cli-surface-version: 0.2.8`) to `/v1/generate`, `/v1/whoami`, and `/provider/v1/models?view=client` requests, resolving the `HTTP 403: Your Command Code CLI is out of date` error.
+
+---
+
 ## v1.1.5-rc.2
 
 Paragrav `v1.1.5-rc.2` (`versionCode 8`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.1`, `v1.1.4`, and earlier `v1.x` releases.

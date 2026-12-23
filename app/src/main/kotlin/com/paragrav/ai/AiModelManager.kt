@@ -1426,7 +1426,15 @@ object AiModelManager {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                if ("commandcode" == proto) {
+                    setRequestProperty("User-Agent", "cli")
+                    setRequestProperty("x-command-code-version", "1.99.0")
+                    setRequestProperty("x-cli-environment", "production")
+                    setRequestProperty("x-cli-surface", "desktop")
+                    setRequestProperty("x-cli-surface-version", "0.2.8")
+                } else {
+                    setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                }
             }
 
             val key = apiKey?.trim() ?: ""

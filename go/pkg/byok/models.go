@@ -173,7 +173,15 @@ func FetchModelsFromProvider(
 		return FetchModelsResult{OK: false, Error: RedactSecrets(err.Error(), apiKey)}
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Paragrav-Desktop/1.0")
+	if proto == "commandcode" {
+		req.Header.Set("User-Agent", "cli")
+		req.Header.Set("x-command-code-version", ib.CommandCodeCLIVersion)
+		req.Header.Set("x-cli-environment", "production")
+		req.Header.Set("x-cli-surface", "desktop")
+		req.Header.Set("x-cli-surface-version", ib.CommandCodeSurfaceVersion)
+	} else {
+		req.Header.Set("User-Agent", "Paragrav-Desktop/1.0")
+	}
 
 	key := strings.TrimSpace(apiKey)
 	switch {

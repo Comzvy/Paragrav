@@ -1294,6 +1294,16 @@ object AiModelManager {
             return cleanUrl
         }
         val proto = normalizeWireProtocol(wireProtocol, providerId)
+        if ("commandcode" == proto) {
+            if (cleanUrl.endsWith("/generate")) {
+                cleanUrl = cleanUrl.removeSuffix("/v1/generate").removeSuffix("/generate").trimEnd('/')
+            }
+            return if (cleanUrl.endsWith("/provider/v1/models")) {
+                "$cleanUrl?view=client"
+            } else {
+                "$cleanUrl/provider/v1/models?view=client"
+            }
+        }
         if ("genai" == proto && !cleanUrl.endsWith("/openai")) {
             return if (cleanUrl.endsWith("/v1beta")) {
                 "$cleanUrl/models?pageSize=100"
@@ -4268,7 +4278,26 @@ object AiModelManager {
                 )
             )
 
-            // 10. Custom OpenAI / Anthropic / Gemini Compatible Endpoint
+            // 10. CommandCode Account
+            providers.put(
+                "commandcode",
+                makeProvider(
+                    "CommandCode Account",
+                    "Sign in with your CommandCode account (commandcode.ai) to use included AI models",
+                    "https://api.commandcode.ai",
+                    "commandcode",
+                    arrayOf(
+                        makeModel("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576L, 32768L),
+                        makeModel("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576L, 32768L),
+                        makeModel("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576L, 32768L),
+                        makeModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576L, 32768L),
+                        makeModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576L, 32768L),
+                        makeModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576L, 32768L)
+                    )
+                )
+            )
+
+            // 11. Custom OpenAI / Anthropic / Gemini Compatible Endpoint
             providers.put(
                 "custom",
                 makeProvider(

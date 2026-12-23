@@ -27,6 +27,7 @@ var (
 		"help":       true,
 		"version":    true,
 		"proxy-only": true,
+		"import":     true,
 	}
 	cliValueFlags = map[string]bool{
 		"passphrase": true,
@@ -36,6 +37,8 @@ var (
 		"upstream":   true,
 		"app":        true,
 		"pid-file":   true,
+		"api-key":    true,
+		"auth-file":  true,
 	}
 )
 
@@ -655,9 +658,154 @@ func RunCLI(ctx context.Context, argv []string, env CLIEnv) error {
 		return cmdLaunch(ctx, parsed, env)
 	case "remote":
 		return cmdRemote(ctx, parsed, env)
+	case "commandcode-login":
+		return cmdCommandCodeLogin(ctx, parsed, env)
 	default:
 		return fmt.Errorf(`Unknown command %q. Run "agy-byok-proxy help" for usage.`, cmd)
 	}
+}
+
+func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
+	var creds *CommandCodeCredentials
+	var err error
+
+	if rawKey, hasKey := parsed.ValueFlag("api-key"); hasKey {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			return errors.New("Option --api-key cannot be empty")
+		}
+		user, valErr := ValidateCommandCodeAPIKey(ctx, CommandCodeAPIBaseURL, key)
+		if valErr != nil {
+			return valErr
+		}
+		creds = &CommandCodeCredentials{
+			APIKey:          key,
+			UserID:          user.UserID,
+			UserName:        user.UserName,
+			AuthenticatedAt: time.Now().UTC().Format(time.RFC3339),
+		}
+		if creds.UserName == "" {
+			creds.UserName = user.Email
+		}
+	} else if parsed.BoolFlag("import") {
+		authPath, hasPath := parsed.ValueFlag("auth-file")
+		if !hasPath || strings.TrimSpace(authPath) == "" {
+			authPath = ResolveCommandCodeAuthFilePath(env.Getenv("HOME"))
+		}
+		creds, err = ReadCommandCodeAuthFile(authPath)
+		if err != nil {
+			return err
+		}
+		if user, valErr := ValidateCommandCodeAPIKey(ctx, CommandCodeAPIBaseURL, creds.APIKey); valErr == nil {
+			if creds.UserID == "" {
+				creds.UserID = user.UserID
+			}
+			if creds.UserName == "" {
+				if user.UserName != "" {
+					creds.UserName = user.UserName
+				} else {
+					creds.UserName = user.Email
+				}
+			}
+		}
+	} else {
+		creds, err = RunCommandCodeBrowserLogin(ctx, CommandCodeLoginOptions{
+			StudioBaseURL: CommandCodeStudioURL,
+			APIBaseURL:    CommandCodeAPIBaseURL,
+			OnLoginURL: func(loginURL string) {
+				fmt.Fprintf(env.Stderr, "Open this URL to sign in with CommandCode:\n  %s\n", loginURL)
+			},
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	destPath := resolveCLIConfigPath(parsed, env)
+	cfg := BuildDefaultConfig()
+	slotMap := map[string]int{}
+	if existing, loadErr := LoadStoredState(destPath); loadErr == nil && existing != nil {
+		if existing.Config != nil {
+			cfg = existing.Config
+		}
+		if existing.SlotMap != nil {
+			slotMap = existing.SlotMap
+		}
+	}
+	cfg = MigrateAndNormalizeConfig(BuildDefaultConfig(), cfg)
+
+	displayName := "CommandCode Account"
+	if creds.UserName != "" {
+		displayName = "CommandCode (" + creds.UserName + ")"
+	}
+	defaultModels := []any{}
+	if defProvs, ok := BuildDefaultConfig()["providers"].(map[string]any); ok {
+		if ccProv, ok := defProvs["commandcode"].(map[string]any); ok {
+			if dm, ok := ccProv["models"].([]any); ok {
+				defaultModels = dm
+			}
+		}
+	}
+
+	profiles, _ := cfg["profiles"].([]any)
+	updated := false
+	for i, raw := range profiles {
+		p, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(asString(p["providerId"]), "commandcode") {
+			p["name"] = displayName
+			p["apiKey"] = creds.APIKey
+			p["baseUrl"] = CommandCodeAPIBaseURL
+			p["wireProtocol"] = "commandcode"
+			p["enabled"] = true
+			profiles[i] = p
+			cfg["activeProfileId"] = asString(p["id"])
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		newID := "prof_commandcode"
+		profiles = append(profiles, map[string]any{
+			"id":            newID,
+			"name":          displayName,
+			"providerId":    "commandcode",
+			"apiKey":        creds.APIKey,
+			"baseUrl":       CommandCodeAPIBaseURL,
+			"wireProtocol":  "commandcode",
+			"enabled":       true,
+			"priority":      len(profiles),
+			"customHeaders": map[string]any{},
+			"models":        defaultModels,
+		})
+		cfg["activeProfileId"] = newID
+	}
+	cfg["profiles"] = profiles
+	cfg["activeProvider"] = "commandcode"
+	if parsed.BoolFlag("enable") {
+		cfg["enabled"] = true
+	}
+
+	saved, err := SaveStoredState(destPath, cfg, slotMap)
+	if err != nil {
+		return err
+	}
+	if parsed.BoolFlag("json") {
+		out := map[string]any{
+			"ok":         true,
+			"configPath": saved,
+			"userName":   creds.UserName,
+			"userId":     creds.UserID,
+			"keyName":    creds.KeyName,
+		}
+		b, _ := json.Marshal(out)
+		fmt.Fprintln(env.Stdout, string(b))
+		return nil
+	}
+	fmt.Fprintf(env.Stdout, "Connected CommandCode account: %s\nSaved to: %s\n", displayName, saved)
+	return nil
 }
 
 func cmdImport(positionals []string, parsed *ParsedCLI, env CLIEnv) error {

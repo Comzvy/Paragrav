@@ -2552,7 +2552,20 @@ object CloudCodeHybridProxy {
             var outBytes: ByteArray
             var liveLocalCtx = 8192
 
-            if ("genai" == proto) {
+            if ("commandcode" == proto) {
+                val rawBase = if (cand.baseUrl.isEmpty()) "https://api.commandcode.ai" else cand.baseUrl
+                val cleanBase = AiProfileStore.trimTrailingSlashes(rawBase)
+                targetUrl = if (cleanBase.lowercase(Locale.US).endsWith("/v1/generate")) {
+                    cleanBase
+                } else {
+                    "$cleanBase/v1/generate"
+                }
+                val ccReq = GeminiWireTranslator.geminiToCommandCodeRequest(
+                    innerGeminiReq, actualModelId, effectiveEffort
+                )
+                outboundReq = ccReq
+                outBytes = ccReq.toString().toByteArray(StandardCharsets.UTF_8)
+            } else if ("genai" == proto) {
                 var baseUrl = if (cand.baseUrl.isEmpty()) {
                     "https://generativelanguage.googleapis.com"
                 } else {
@@ -2636,7 +2649,7 @@ object CloudCodeHybridProxy {
                 outBytes = oaiReq.toString().toByteArray(StandardCharsets.UTF_8)
             }
 
-            val canAdaptiveLocalRetry = "genai" != proto && "anthropic" != proto && isLocal
+            val canAdaptiveLocalRetry = "genai" != proto && "anthropic" != proto && "commandcode" != proto && isLocal
             val maxLocalAttempts = if (canAdaptiveLocalRetry) 2 else 1
             var currentLocalCtxBudget = liveLocalCtx
             for (localAttempt in 0 until maxLocalAttempts) {
@@ -2656,7 +2669,11 @@ object CloudCodeHybridProxy {
                 c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
 
-                if ("genai" == proto) {
+                if ("commandcode" == proto) {
+                    if (cand.apiKey.isNotEmpty()) {
+                        c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                    }
+                } else if ("genai" == proto) {
                     if (cand.apiKey.isNotEmpty()) {
                         c.setRequestProperty("x-goog-api-key", cand.apiKey)
                     }
@@ -2742,7 +2759,22 @@ object CloudCodeHybridProxy {
 
             val activeConn = conn!!
             val approxPromptTokens = GeminiWireTranslator.estimatePromptTokens(outboundReq)
-            if ("genai" == proto) {
+            if ("commandcode" == proto) {
+                if (isStream) {
+                    GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
+                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens
+                    )
+                } else {
+                    val body = readUtf8(activeConn.inputStream)
+                    val cc = GeminiWireTranslator.convertCommandCodeNdjsonToCloudCode(body, approxPromptTokens)
+                    writeRawResponse(
+                        clientOut,
+                        200,
+                        "application/json; charset=utf-8",
+                        cc.toString().toByteArray(StandardCharsets.UTF_8)
+                    )
+                }
+            } else if ("genai" == proto) {
                 if (isStream) {
                     GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics)
                 } else {

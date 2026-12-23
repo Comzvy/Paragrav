@@ -3147,4 +3147,452 @@ object GeminiWireTranslator {
     private fun mapAnthropicStopReason(reason: String): String {
         return if ("max_tokens" == reason) "MAX_TOKENS" else "STOP"
     }
+
+    // -------------------------------------------------------------------------
+    // CommandCode (/v1/generate NDJSON) <-> Gemini / CloudCode Translation
+    // -------------------------------------------------------------------------
+
+    @JvmStatic
+    fun geminiToCommandCodeRequest(
+        geminiReq: JSONObject,
+        actualModelId: String,
+        reasoningEffort: String?
+    ): JSONObject {
+        var systemText = ""
+        val sysInst = geminiReq.optJSONObject("systemInstruction")
+            ?: geminiReq.optJSONObject("system_instruction")
+        if (sysInst != null) {
+            val sb = StringBuilder()
+            val parts = sysInst.optJSONArray("parts")
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val t = parts.optJSONObject(i)?.optString("text", "") ?: ""
+                    if (t.isNotEmpty()) {
+                        if (sb.isNotEmpty()) sb.append('\n')
+                        sb.append(t)
+                    }
+                }
+            }
+            systemText = sb.toString()
+        }
+
+        val wireMessages = JSONArray()
+        val contents = geminiReq.optJSONArray("contents")
+        val toolNameById = HashMap<String, String>()
+        var callSeq = 0
+        if (contents != null) {
+            for (i in 0 until contents.length()) {
+                val c = contents.optJSONObject(i) ?: continue
+                val role = c.optString("role", "user").lowercase(Locale.US)
+                val parts = c.optJSONArray("parts") ?: continue
+                if ("model" == role || "assistant" == role) {
+                    val outParts = JSONArray()
+                    for (j in 0 until parts.length()) {
+                        val p = parts.optJSONObject(j) ?: continue
+                        if (p.optBoolean("thought", false)) {
+                            val txt = p.optString("text", "")
+                            if (txt.isNotEmpty()) {
+                                outParts.put(JSONObject().put("type", "reasoning").put("text", txt))
+                            }
+                            continue
+                        }
+                        if (p.has("text")) {
+                            val txt = p.optString("text", "")
+                            if (txt.isNotEmpty()) {
+                                outParts.put(JSONObject().put("type", "text").put("text", txt))
+                            }
+                        }
+                        val fc = p.optJSONObject("functionCall")
+                        if (fc != null) {
+                            val name = fc.optString("name", "")
+                            if (name.isEmpty()) continue
+                            var callId = fc.optString("id", "")
+                            if (callId.isEmpty()) {
+                                callSeq++
+                                callId = "call_$callSeq"
+                            }
+                            toolNameById[callId] = name
+                            val input = fc.optJSONObject("args") ?: JSONObject()
+                            outParts.put(
+                                JSONObject()
+                                    .put("type", "tool-call")
+                                    .put("toolCallId", callId)
+                                    .put("toolName", name)
+                                    .put("input", input)
+                            )
+                        }
+                    }
+                    if (outParts.length() > 0) {
+                        wireMessages.put(JSONObject().put("role", "assistant").put("content", outParts))
+                    }
+                    continue
+                }
+
+                val toolParts = JSONArray()
+                val userParts = JSONArray()
+                for (j in 0 until parts.length()) {
+                    val p = parts.optJSONObject(j) ?: continue
+                    if (p.has("text")) {
+                        val txt = p.optString("text", "")
+                        if (txt.isNotEmpty()) {
+                            userParts.put(JSONObject().put("type", "text").put("text", txt))
+                        }
+                    }
+                    val inline = p.optJSONObject("inlineData")
+                    if (inline != null) {
+                        val mime = inline.optString("mimeType", "")
+                        val data = inline.optString("data", "")
+                        if (mime.isNotEmpty() && data.isNotEmpty()) {
+                            userParts.put(
+                                JSONObject()
+                                    .put("type", "image")
+                                    .put("image", "data:$mime;base64,$data")
+                                    .put("mimeType", mime)
+                            )
+                        }
+                    }
+                    val fr = p.optJSONObject("functionResponse")
+                    if (fr != null) {
+                        val callId = fr.optString("id", "")
+                        var name = fr.optString("name", "")
+                        if (name.isEmpty() && callId.isNotEmpty()) {
+                            name = toolNameById[callId].orEmpty()
+                        }
+                        if (name.isEmpty()) name = "unknown"
+                        val resp = fr.opt("response")?.toString().orEmpty()
+                        toolParts.put(
+                            JSONObject()
+                                .put("type", "tool-result")
+                                .put("toolCallId", callId)
+                                .put("toolName", name)
+                                .put("output", JSONObject().put("type", "text").put("value", resp))
+                        )
+                    }
+                }
+                if (toolParts.length() > 0) {
+                    wireMessages.put(JSONObject().put("role", "tool").put("content", toolParts))
+                }
+                if (userParts.length() > 0) {
+                    wireMessages.put(JSONObject().put("role", "user").put("content", userParts))
+                }
+            }
+        }
+
+        val wireTools = JSONArray()
+        val tools = geminiReq.optJSONArray("tools")
+        if (tools != null) {
+            for (i in 0 until tools.length()) {
+                val decls = tools.optJSONObject(i)?.optJSONArray("functionDeclarations") ?: continue
+                for (j in 0 until decls.length()) {
+                    val d = decls.optJSONObject(j) ?: continue
+                    val name = d.optString("name", "")
+                    if (name.isEmpty()) continue
+                    val schema = d.optJSONObject("parameters")
+                        ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                    wireTools.put(
+                        JSONObject()
+                            .put("name", name)
+                            .put("description", d.optString("description", ""))
+                            .put("input_schema", schema)
+                    )
+                }
+            }
+        }
+
+        val genCfg = geminiReq.optJSONObject("generationConfig")
+            ?: geminiReq.optJSONObject("generation_config")
+        var maxTokens = 64000
+        if (genCfg != null && genCfg.has("maxOutputTokens")) {
+            val mt = genCfg.optInt("maxOutputTokens", 0)
+            if (mt > 0) maxTokens = mt.coerceAtMost(65536)
+        }
+
+        val params = JSONObject()
+            .put("model", actualModelId)
+            .put("messages", wireMessages)
+            .put("tools", wireTools)
+            .put("system", systemText)
+            .put("max_tokens", maxTokens)
+            .put("stream", true)
+        if (genCfg != null && genCfg.has("temperature")) {
+            params.put("temperature", genCfg.optDouble("temperature"))
+        }
+        val eff = reasoningEffort?.trim()?.lowercase(Locale.US).orEmpty()
+        if (eff.isNotEmpty()) {
+            params.put("reasoning_effort", if (eff == "none") "off" else eff)
+        }
+
+        return JSONObject()
+            .put("config", JSONObject())
+            .put("memory", JSONObject.NULL)
+            .put("taste", JSONObject.NULL)
+            .put("skills", JSONObject.NULL)
+            .put("permissionMode", "standard")
+            .put("params", params)
+    }
+
+    private fun mapCommandCodeFinishReason(raw: String): String {
+        return when (raw.trim().lowercase(Locale.US)) {
+            "length", "max_tokens" -> "MAX_TOKENS"
+            "refusal", "content_filter" -> "SAFETY"
+            else -> "STOP"
+        }
+    }
+
+    internal fun streamCommandCodeNdjsonToCloudCode(
+        upstream: InputStream,
+        clientOut: OutputStream,
+        metrics: CloudCodeHybridProxy.StreamMetrics?,
+        approxPromptTokens: Int
+    ) {
+        writeSseHeaders(clientOut, metrics)
+        val reader = BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), 16 * 1024)
+        var promptTokens = approxPromptTokens
+        var outputTokens = 0
+        var finishReason = "STOP"
+        var sawFinish = false
+        var hasOutput = false
+
+        fun emitWrapper(obj: JSONObject) {
+            val line = "data: $obj\n\n".toByteArray(StandardCharsets.UTF_8)
+            CloudCodeHybridProxy.writeHttpChunk(clientOut, line)
+            metrics?.markActivity()
+        }
+
+        while (true) {
+            val rawLine = reader.readLine() ?: break
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val ev = try {
+                JSONObject(line)
+            } catch (_: Exception) {
+                continue
+            }
+            when (ev.optString("type", "")) {
+                "text-delta" -> {
+                    val txt = ev.optString("text", "")
+                    if (txt.isEmpty()) continue
+                    hasOutput = true
+                    emitWrapper(
+                        JSONObject().put(
+                            "response",
+                            JSONObject().put(
+                                "candidates",
+                                JSONArray().put(
+                                    JSONObject().put("index", 0).put(
+                                        "content",
+                                        JSONObject().put("role", "model").put(
+                                            "parts",
+                                            JSONArray().put(JSONObject().put("text", txt))
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                }
+                "reasoning-delta" -> {
+                    val txt = ev.optString("text", "")
+                    if (txt.isEmpty()) continue
+                    hasOutput = true
+                    emitWrapper(
+                        JSONObject().put(
+                            "response",
+                            JSONObject().put(
+                                "candidates",
+                                JSONArray().put(
+                                    JSONObject().put("index", 0).put(
+                                        "content",
+                                        JSONObject().put("role", "model").put(
+                                            "parts",
+                                            JSONArray().put(JSONObject().put("text", txt).put("thought", true))
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                }
+                "tool-call" -> {
+                    val toolName = ev.optString("toolName", "")
+                    if (toolName.isEmpty()) continue
+                    val callId = ev.optString("toolCallId", "")
+                    val rawArgs = ev.opt("input") ?: ev.opt("args")
+                    val argsObj = when (rawArgs) {
+                        is JSONObject -> rawArgs
+                        is String -> try {
+                            JSONObject(rawArgs)
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        else -> JSONObject()
+                    }
+                    val fc = JSONObject().put("name", toolName).put("args", argsObj)
+                    if (callId.isNotEmpty()) fc.put("id", callId)
+                    hasOutput = true
+                    emitWrapper(
+                        JSONObject().put(
+                            "response",
+                            JSONObject().put(
+                                "candidates",
+                                JSONArray().put(
+                                    JSONObject().put("index", 0).put(
+                                        "content",
+                                        JSONObject().put("role", "model").put(
+                                            "parts",
+                                            JSONArray().put(JSONObject().put("functionCall", fc))
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                }
+                "finish" -> {
+                    sawFinish = true
+                    val rawReason = ev.optString("rawFinishReason", "").ifBlank { ev.optString("finishReason", "") }
+                    finishReason = mapCommandCodeFinishReason(rawReason)
+                    val total = ev.optJSONObject("totalUsage")
+                    if (total != null) {
+                        val inTok = total.optInt("inputTokens", 0)
+                        val outTok = total.optInt("outputTokens", 0)
+                        if (inTok > 0) promptTokens = inTok
+                        if (outTok > 0) outputTokens = outTok
+                    }
+                }
+                "error" -> {
+                    val errObj = ev.optJSONObject("error")
+                    val msg = errObj?.optString("message", "").orEmpty()
+                        .ifBlank { ev.optString("error", "CommandCode stream error") }
+                    throw IOException(msg)
+                }
+                "abort" -> {
+                    sawFinish = true
+                    finishReason = "STOP"
+                }
+            }
+        }
+
+        if (sawFinish || hasOutput) {
+            emitWrapper(
+                JSONObject().put(
+                    "response",
+                    JSONObject()
+                        .put(
+                            "candidates",
+                            JSONArray().put(
+                                JSONObject().put("index", 0).put("finishReason", finishReason)
+                            )
+                        )
+                        .put(
+                            "usageMetadata",
+                            JSONObject()
+                                .put("promptTokenCount", promptTokens)
+                                .put("candidatesTokenCount", outputTokens)
+                                .put("totalTokenCount", promptTokens + outputTokens)
+                        )
+                )
+            )
+        }
+        clientOut.write("0\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+        clientOut.flush()
+    }
+
+    @JvmStatic
+    fun convertCommandCodeNdjsonToCloudCode(ndjson: String, approxPromptTokens: Int): JSONObject {
+        val parts = JSONArray()
+        val textBuf = StringBuilder()
+        val thoughtBuf = StringBuilder()
+        var promptTokens = approxPromptTokens
+        var outputTokens = 0
+        var finishReason = "STOP"
+
+        fun flushThought() {
+            if (thoughtBuf.isNotEmpty()) {
+                parts.put(JSONObject().put("text", thoughtBuf.toString()).put("thought", true))
+                thoughtBuf.setLength(0)
+            }
+        }
+        fun flushText() {
+            if (textBuf.isNotEmpty()) {
+                parts.put(JSONObject().put("text", textBuf.toString()))
+                textBuf.setLength(0)
+            }
+        }
+
+        for (rawLine in ndjson.split("\n")) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val ev = try {
+                JSONObject(line)
+            } catch (_: Exception) {
+                continue
+            }
+            when (ev.optString("type", "")) {
+                "reasoning-delta" -> {
+                    flushText()
+                    thoughtBuf.append(ev.optString("text", ""))
+                }
+                "text-delta" -> {
+                    flushThought()
+                    textBuf.append(ev.optString("text", ""))
+                }
+                "tool-call" -> {
+                    flushThought()
+                    flushText()
+                    val toolName = ev.optString("toolName", "")
+                    if (toolName.isNotEmpty()) {
+                        val rawArgs = ev.opt("input") ?: ev.opt("args")
+                        val argsObj = when (rawArgs) {
+                            is JSONObject -> rawArgs
+                            is String -> try {
+                                JSONObject(rawArgs)
+                            } catch (_: Exception) {
+                                JSONObject()
+                            }
+                            else -> JSONObject()
+                        }
+                        val fc = JSONObject().put("name", toolName).put("args", argsObj)
+                        val callId = ev.optString("toolCallId", "")
+                        if (callId.isNotEmpty()) fc.put("id", callId)
+                        parts.put(JSONObject().put("functionCall", fc))
+                    }
+                }
+                "finish" -> {
+                    val rawReason = ev.optString("rawFinishReason", "").ifBlank { ev.optString("finishReason", "") }
+                    finishReason = mapCommandCodeFinishReason(rawReason)
+                    val total = ev.optJSONObject("totalUsage")
+                    if (total != null) {
+                        val inTok = total.optInt("inputTokens", 0)
+                        val outTok = total.optInt("outputTokens", 0)
+                        if (inTok > 0) promptTokens = inTok
+                        if (outTok > 0) outputTokens = outTok
+                    }
+                }
+            }
+        }
+        flushThought()
+        flushText()
+
+        return JSONObject().put(
+            "response",
+            JSONObject()
+                .put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("index", 0)
+                            .put("finishReason", finishReason)
+                            .put("content", JSONObject().put("role", "model").put("parts", parts))
+                    )
+                )
+                .put(
+                    "usageMetadata",
+                    JSONObject()
+                        .put("promptTokenCount", promptTokens)
+                        .put("candidatesTokenCount", outputTokens)
+                        .put("totalTokenCount", promptTokens + outputTokens)
+                )
+        )
+    }
 }

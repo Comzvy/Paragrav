@@ -2094,6 +2094,15 @@ func (s *HybridProxyServer) executeByokAttempt(
 	currentLocalCtxBudget := 0
 
 	switch proto {
+	case "commandcode":
+		targetURL, buildErr = ResolveCommandCodeGenerateURL(cand.BaseURL)
+		if buildErr == nil {
+			outPayload = GeminiToCommandCodeRequest(innerGeminiReq, actualModelID, effectiveEffort)
+			if cand.APIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+			}
+			setHTTPHeaderCaseInsensitive(reqHeaders, "User-Agent", "Paragrav-Desktop/1.0")
+		}
 	case "genai":
 		var safeGenAIModel string
 		safeGenAIModel, buildErr = ValidateGenAIModelID(actualModelID)
@@ -2384,6 +2393,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 		var streamErr error
 		switch proto {
+		case "commandcode":
+			streamErr = StreamCommandCodeNDJSONToCloudCode(decodedStream, emit, streamOpts)
 		case "genai":
 			streamErr = WrapGenAISSEToCloudCode(decodedStream, emit, streamOpts)
 		case "anthropic":
@@ -2434,6 +2445,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 
 	var ccObj map[string]any
 	switch proto {
+	case "commandcode":
+		ccObj = ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
 	case "genai":
 		ccObj = map[string]any{"response": parsed}
 	case "anthropic":

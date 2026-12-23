@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.paragrav.oauth.CommandCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.GoogleAccountPool
 import com.paragrav.oauth.OAuthManager
@@ -285,6 +286,133 @@ object NativeAccountsSheet {
                 )
             }
             sheet.addBodyView(modeCard)
+
+            // 1b. CommandCode Account Card (Browser Login / auth.json Import)
+            val ccProfile = CommandCodeAuthManager.getConnectedProfile(appCtx)
+            val ccLocalFile = CommandCodeAuthManager.findLocalAuthFile(appCtx)
+            val ccCard = sheet.createCard(elevated = false, accented = ccProfile != null)
+            val ccHeader = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val ccTitle = TextView(sheet.activity).apply {
+                text = "CommandCode Account"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            ccHeader.addView(
+                ccTitle,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            ccHeader.addView(
+                sheet.createBadge(
+                    if (ccProfile != null) "Connected" else "Not Signed In",
+                    if (ccProfile != null) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                ),
+            )
+            ccCard.addView(ccHeader)
+
+            val ccDesc = TextView(sheet.activity).apply {
+                text = if (ccProfile != null) {
+                    "Signed in as ${ccProfile.name}. Use CommandCode models from Settings -> AI Models & API Keys."
+                } else {
+                    "Sign in via browser (commandcode.ai) or import ~/.commandcode/auth.json to use CommandCode AI models."
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setLineSpacing(0f, 1.25f)
+                setTextColor(p.textMuted)
+            }
+            ccCard.addView(
+                ccDesc,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(5) },
+            )
+
+            val ccActions = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val ccLoginBtn = sheet.createCompactButton(
+                if (ccProfile != null) "Re-login Browser" else "Sign in with Browser",
+                NativeBottomSheet.ButtonStyle.PRIMARY,
+            ) {
+                actionBusy = true
+                statusMessage = "Waiting for CommandCode sign-in in browser..."
+                statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                render()
+                CommandCodeAuthManager.beginBrowserLogin(sheet.activity) { creds, err ->
+                    sheet.postOnUi {
+                        actionBusy = false
+                        if (creds != null) {
+                            statusMessage = "Connected CommandCode${if (creds.userName.isNotBlank()) " (${creds.userName})" else ""}"
+                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                        } else {
+                            statusMessage = err ?: "CommandCode sign-in failed"
+                            statusTone = NativeBottomSheet.BadgeTone.DANGER
+                        }
+                        render()
+                    }
+                }
+            }.apply { isEnabled = !actionBusy }
+            ccActions.addView(ccLoginBtn)
+
+            if (ccLocalFile != null) {
+                val ccImportBtn = sheet.createCompactButton(
+                    "Import auth.json",
+                    NativeBottomSheet.ButtonStyle.SECONDARY,
+                ) {
+                    actionBusy = true
+                    statusMessage = "Importing ~/.commandcode/auth.json..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val (creds, err) = CommandCodeAuthManager.importFromLocalAuthFile(appCtx, validateOnline = true)
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (creds != null) {
+                                statusMessage = "Imported CommandCode${if (creds.userName.isNotBlank()) " (${creds.userName})" else ""}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                            } else {
+                                statusMessage = err ?: "Failed to import auth.json"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                            }
+                            render()
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                ccActions.addView(
+                    ccImportBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = sheet.dp(8) },
+                )
+            }
+
+            if (ccProfile != null) {
+                val ccDisconnectBtn = sheet.createCompactButton(
+                    "Disconnect",
+                    NativeBottomSheet.ButtonStyle.DANGER,
+                ) {
+                    CommandCodeAuthManager.disconnect(appCtx)
+                    statusMessage = "Disconnected CommandCode account"
+                    statusTone = NativeBottomSheet.BadgeTone.NEUTRAL
+                    render()
+                }.apply { isEnabled = !actionBusy }
+                ccActions.addView(
+                    ccDisconnectBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = sheet.dp(8) },
+                )
+            }
+
+            ccCard.addView(
+                ccActions,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(10) },
+            )
+            sheet.addBodyView(ccCard)
 
             // 2. Pending Add-Account Notice
             if (state.pendingAddAccount) {

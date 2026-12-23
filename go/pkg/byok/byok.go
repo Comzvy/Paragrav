@@ -319,6 +319,47 @@ func WrapGenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamO
 }
 
 // ---------------------------------------------------------------------------
+// CommandCode Auth & Wire Adapter
+// ---------------------------------------------------------------------------
+
+type CommandCodeCredentials = ib.CommandCodeCredentials
+type CommandCodeUser = ib.CommandCodeUser
+type CommandCodeLoginOptions = ib.CommandCodeLoginOptions
+
+const (
+	CommandCodeAPIBaseURL = ib.CommandCodeAPIBaseURL
+	CommandCodeStudioURL  = ib.CommandCodeStudioURL
+)
+
+func ResolveCommandCodeAuthFilePath(homeDir string) string {
+	return ib.ResolveCommandCodeAuthFilePath(homeDir)
+}
+func ReadCommandCodeAuthFile(path string) (*CommandCodeCredentials, error) {
+	return ib.ReadCommandCodeAuthFile(path)
+}
+func BuildCommandCodeLoginURL(studioBaseURL string, port int, state string) string {
+	return ib.BuildCommandCodeLoginURL(studioBaseURL, port, state)
+}
+func ValidateCommandCodeAPIKey(ctx context.Context, baseURL, apiKey string) (*CommandCodeUser, error) {
+	return ib.ValidateCommandCodeAPIKey(ctx, baseURL, apiKey)
+}
+func RunCommandCodeBrowserLogin(ctx context.Context, opts CommandCodeLoginOptions) (*CommandCodeCredentials, error) {
+	return ib.RunCommandCodeBrowserLogin(ctx, opts)
+}
+func ResolveCommandCodeGenerateURL(rawBaseURL string) (string, error) {
+	return ib.ResolveCommandCodeGenerateURL(rawBaseURL)
+}
+func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, reasoningEffort string) map[string]any {
+	return ib.GeminiToCommandCodeRequest(geminiReq, actualModelID, reasoningEffort)
+}
+func StreamCommandCodeNDJSONToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
+	return ib.StreamCommandCodeNDJSONToCloudCode(upstream, emit, opts)
+}
+func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens int) map[string]any {
+	return ib.ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes, approxPromptTokens)
+}
+
+// ---------------------------------------------------------------------------
 // Crypto, Bundle Import/Export, State Persistence & Windows ACLs
 // ---------------------------------------------------------------------------
 

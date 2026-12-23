@@ -4,6 +4,19 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.2
+
+Paragrav `v1.1.5-rc.2` (`versionCode 8`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.1`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **CommandCode Account Login & Model Support (Android + Go/Desktop):**
+  - Added browser loopback redirect sign-in (`https://commandcode.ai/studio/auth/cli?callback=...&mode=redirect`) with constant-time `state` verification and `/v1/whoami` validation in both `CommandCodeAuthManager.kt` and `go/internal/byok/commandcode.go`.
+  - Added automatic import from `~/.commandcode/auth.json` and manual API key entry via the `commandcode` provider preset.
+  - Added `commandcode` wire protocol adapter (`Gemini/CloudCode SSE <-> CommandCode /v1/generate NDJSON`) in `GeminiWireTranslator.kt`, `CloudCodeHybridProxy.kt`, and `go/internal/byok/server.go`.
+  - Added live model catalog discovery (`/provider/v1/models?view=client`) in `AiModelManager.kt` and `go/pkg/byok/models.go`, plus `agy-byok-proxy commandcode-login [--import|--api-key]` CLI support.
+  - Added **CommandCode Account** card in `NativeAccountsSheet.kt` (Sign in with Browser, Import `auth.json`, Disconnect) and `CommandCode` preset in `NativeAiModelsSheet.kt`.
+
+---
+
 ## v1.1.5-rc.1
 
 Paragrav `v1.1.5-rc.1` (`versionCode 7`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.4` and earlier `v1.x` releases.

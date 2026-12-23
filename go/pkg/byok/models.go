@@ -65,6 +65,15 @@ func trimSuffixFold(s, suffix string) string {
 func resolveModelsURLPath(p, proto string) string {
 	p = strings.TrimRight(p, "/")
 	switch proto {
+	case "commandcode":
+		if hasSuffixFold(p, "/provider/v1/models") {
+			return p + "?view=client"
+		}
+		if hasSuffixFold(p, "/generate") {
+			p = strings.TrimRight(trimSuffixFold(p, "/v1/generate"), "/")
+			p = strings.TrimRight(trimSuffixFold(p, "/generate"), "/")
+		}
+		return p + "/provider/v1/models?view=client"
 	case "genai":
 		if hasSuffixFold(p, "/openai") {
 			return p + "/models"
@@ -114,7 +123,13 @@ func ResolveModelsEndpointURL(rawBaseURL, providerID, wireProtocol string) (stri
 		cloned := *parsed
 		cloned.Fragment = ""
 		cloned.RawPath = ""
-		cloned.Path = resolveModelsURLPath(parsed.Path, proto)
+		resolvedPath := resolveModelsURLPath(parsed.Path, proto)
+		if u, uErr := url.Parse(resolvedPath); uErr == nil && u.RawQuery != "" {
+			cloned.Path = u.Path
+			cloned.RawQuery = u.RawQuery
+		} else {
+			cloned.Path = resolvedPath
+		}
 		return cloned.String(), nil
 	}
 	return resolveModelsURLPath(clean, proto), nil

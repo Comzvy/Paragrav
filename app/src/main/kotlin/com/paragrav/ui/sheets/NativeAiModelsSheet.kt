@@ -54,11 +54,12 @@ object NativeAiModelsSheet {
         ProviderPreset("groq", "Groq", "https://api.groq.com/openai/v1", "openai"),
         ProviderPreset("xai", "xAI", "https://api.x.ai/v1", "openai"),
         ProviderPreset("mistral", "Mistral", "https://api.mistral.ai/v1", "openai"),
+        ProviderPreset("commandcode", "CommandCode", "https://api.commandcode.ai", "commandcode"),
         ProviderPreset("custom", "Custom OpenAI", "", "openai"),
         ProviderPreset("custom_anthropic", "Custom Anthropic", "", "anthropic"),
     )
 
-    private val WIRE_PROTOCOLS: List<String> = listOf("openai", "genai", "anthropic")
+    private val WIRE_PROTOCOLS: List<String> = listOf("openai", "genai", "anthropic", "commandcode")
     private val LOCAL_BACKENDS: List<String> = listOf("cpu", "gpu", "vulkan", "npu")
     private val LOCAL_CTX_PRESETS: List<Int> = listOf(4096, 8192, 16384, 32768)
 

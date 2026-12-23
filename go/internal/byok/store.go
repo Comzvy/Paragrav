@@ -51,6 +51,7 @@ var ProviderOrder = []string{
 	"groq",
 	"xai",
 	"mistral",
+	"commandcode",
 	"custom",
 }
 
@@ -214,6 +215,20 @@ func BuildDefaultConfig() map[string]any {
 					makeDefaultModel("mistral-large-latest", "Mistral Large", false, true, 128000, 16384),
 				},
 			),
+			"commandcode": makeDefaultProvider(
+				"CommandCode Account",
+				"Sign in with your CommandCode account (commandcode.ai) to use included AI models",
+				CommandCodeAPIBaseURL,
+				"commandcode",
+				[]any{
+					makeDefaultModel("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576, 32768),
+					makeDefaultModel("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576, 32768),
+					makeDefaultModel("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576, 32768),
+					makeDefaultModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576, 32768),
+					makeDefaultModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576, 32768),
+					makeDefaultModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576, 32768),
+				},
+			),
 			"custom": makeDefaultProvider(
 				"Custom Endpoint / Local LLM",
 				"Any OpenAI-, Anthropic-, or Gemini-compatible endpoint (Ollama, vLLM, LiteLLM, Together, Fireworks, etc.)",
@@ -250,10 +265,16 @@ func NormalizeWireProtocol(rawProtocol, providerID string) string {
 	if p == "anthropic" || p == "messages" {
 		return "anthropic"
 	}
+	if p == "commandcode" || p == "command-code" {
+		return "commandcode"
+	}
 	if p == "openai" {
 		return "openai"
 	}
 	pid := strings.ToLower(strings.TrimSpace(providerID))
+	if pid == "commandcode" || pid == "command-code" {
+		return "commandcode"
+	}
 	if pid == "gemini" {
 		return "genai"
 	}

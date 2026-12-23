@@ -31,7 +31,7 @@ object AiProfileStore {
 
     private val PROVIDER_ORDER = arrayOf(
         "gemini", "openrouter", "openai", "anthropic", "custom_anthropic",
-        "deepseek", "groq", "xai", "mistral", "custom"
+        "deepseek", "groq", "xai", "mistral", "commandcode", "custom"
     )
 
     private val DATE_SUFFIX_PATTERN: Pattern = Pattern.compile("-20\\d{6}$")
@@ -76,8 +76,16 @@ object AiProfileStore {
         if ("anthropic" == p || "messages" == p) {
             return "anthropic"
         }
+        if ("commandcode" == p || "command-code" == p) {
+            return "commandcode"
+        }
         if ("openai" == p) {
             return "openai"
+        }
+        if ("commandcode".equals(providerId, ignoreCase = true) ||
+            "command-code".equals(providerId, ignoreCase = true)
+        ) {
+            return "commandcode"
         }
         if ("gemini".equals(providerId, ignoreCase = true)) {
             return "genai"

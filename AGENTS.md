@@ -75,7 +75,7 @@ Only push after running the checks matching the areas you touched:
   ```
 
 ### H. APK Variant Parity, TLS Cert, BYOK Proxy & ARMv8.0-A Baseline
-- **Standard vs Slim APK:** When touching `BuildConfig`, Gradle flavors, or core bundling/download logic, keep both `paragrav.apk` (`standard`) and `paragrav-slim.apk` (`slim`) compatible.
+- **APK Release Variant:** Only `paragrav.apk` (`standard`) is built and released (`paragrav-slim.apk` releases have been discontinued). Keep `BuildConfig.SLIM_APK` / core download compatibility intact for users upgrading from older Slim installs.
 - **Bundled TLS Cert (`app/src/main/res/raw/agy_core_cert.pem`):** CI fails if it expires within 30 days. Verify after any cert change:
   ```bash
   openssl x509 -in app/src/main/res/raw/agy_core_cert.pem -noout -checkend $((30 * 86400))

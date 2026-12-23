@@ -212,7 +212,6 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       apk: ${{ steps.version.outputs.apk }}
-      slim_apk: ${{ steps.version.outputs.slim_apk }}
       core_bundle: ${{ steps.version.outputs.core_bundle }}
       desktop_zip: ${{ steps.version.outputs.desktop_zip }}
       desktop_installer: ${{ steps.version.outputs.desktop_installer }}
@@ -405,46 +404,6 @@ jobs:
             (cd go && go run ./cmd/agy-build apk --gradle)
           fi
 
-      - name: Build Slim APK (dist/paragrav-slim.apk)
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-          USE_RELEASE_KEYSTORE: ${{ steps.signing.outputs.use_release }}
-          RELEASE_KS_PATH: ${{ steps.signing.outputs.keystore_path }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          rm -rf build/staging/assets-slim
-          mkdir -p build/staging/assets-slim
-          if [ -d build/staging/assets ]; then
-            cp -a build/staging/assets/. build/staging/assets-slim/
-          else
-            mkdir -p "$RUNNER_TEMP/slim-extract"
-            unzip -q dist/paragrav.apk 'assets/*' -d "$RUNNER_TEMP/slim-extract"
-            if [ -d "$RUNNER_TEMP/slim-extract/assets" ]; then
-              cp -a "$RUNNER_TEMP/slim-extract/assets/." build/staging/assets-slim/
-            fi
-            rm -rf "$RUNNER_TEMP/slim-extract"
-          fi
-          rm -rf build/staging/assets-slim/runtime build/staging/assets-slim/web
-          if [ "$USE_RELEASE_KEYSTORE" = "true" ]; then
-            AGY_KEYSTORE_PATH="$RELEASE_KS_PATH" \
-            AGY_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
-            AGY_STORE_PASS="$RELEASE_KEYSTORE_PASSWORD" \
-            AGY_KEY_PASS="$RELEASE_KEY_PASSWORD" \
-            AGY_SIGN_MODE=release \
-            AGY_REQUIRE_RELEASE_KEYSTORE=1 \
-            AGY_SLIM_APK=1 \
-            gradle :app:assembleStandardRelease --stacktrace
-            cp app/build/outputs/apk/standard/release/app-standard-release.apk dist/paragrav-slim.apk
-          else
-            AGY_SLIM_APK=1 \
-            gradle :app:assembleStandardDebug --stacktrace
-            cp app/build/outputs/apk/standard/debug/app-standard-debug.apk dist/paragrav-slim.apk
-          fi
-          rm -rf build/staging/assets-slim
-
       - name: Clean Up Temporary Keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
@@ -478,7 +437,6 @@ jobs:
           CORE_VER="$(grep '^CORE_VERSION=' config/app.env | cut -d= -f2)"
           APP_CODE="$(grep '^APP_VERSION_CODE=' config/app.env | cut -d= -f2)"
           APK="Paragrav-v${VERSION}-arm64.apk"
-          SLIM_APK="Paragrav-slim-v${VERSION}-arm64.apk"
           CORE_BUNDLE="Paragrav-core-v${CORE_VER}-arm64.tar.gz"
           DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
           DESKTOP_INSTALLER="Paragrav-setup-v${VERSION}-windows-amd64.exe"
@@ -488,7 +446,6 @@ jobs:
             exit 1
           fi
           mv dist/paragrav.apk "dist/$APK"
-          mv dist/paragrav-slim.apk "dist/$SLIM_APK"
 
           # Package standalone pre-patched Android Core + Web bundle for in-app updates
           rm -rf dist/core-stage
@@ -528,13 +485,12 @@ jobs:
             desktop/installer/paragrav.nsi
           rm -rf dist/desktop-stage
 
-          (cd dist && sha256sum "$APK" "$SLIM_APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && sha256sum "$APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" companion/* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
             echo "apk=$APK"
-            echo "slim_apk=$SLIM_APK"
             echo "core_bundle=$CORE_BUNDLE"
             echo "desktop_zip=$DESKTOP_ZIP"
             echo "desktop_installer=$DESKTOP_INSTALLER"
@@ -547,7 +503,6 @@ jobs:
           name: ${{ steps.version.outputs.artifact_name }}
           path: |
             dist/${{ steps.version.outputs.apk }}
-            dist/${{ steps.version.outputs.slim_apk }}
             dist/${{ steps.version.outputs.core_bundle }}
             dist/${{ steps.version.outputs.desktop_zip }}
             dist/${{ steps.version.outputs.desktop_installer }}
@@ -606,14 +561,12 @@ jobs:
           INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           TAG: ${{ needs.build.outputs.tag }}
           APK: ${{ needs.build.outputs.apk }}
-          SLIM_APK: ${{ needs.build.outputs.slim_apk }}
           CORE_BUNDLE: ${{ needs.build.outputs.core_bundle }}
           DESKTOP_ZIP: ${{ needs.build.outputs.desktop_zip }}
           DESKTOP_INSTALLER: ${{ needs.build.outputs.desktop_installer }}
         run: |
           set -euo pipefail
           test -f "dist/$APK"
-          test -f "dist/$SLIM_APK"
           test -f "dist/$CORE_BUNDLE"
           test -f "dist/$DESKTOP_ZIP"
           test -f "dist/$DESKTOP_INSTALLER"
@@ -643,7 +596,6 @@ jobs:
         with:
           subject-path: |
             dist/${{ needs.build.outputs.apk }}
-            dist/${{ needs.build.outputs.slim_apk }}
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/${{ needs.build.outputs.desktop_installer }}
@@ -659,7 +611,6 @@ jobs:
           make_latest: ${{ steps.flags.outputs.make_latest }}
           files: |
             dist/${{ needs.build.outputs.apk }}
-            dist/${{ needs.build.outputs.slim_apk }}
             dist/${{ needs.build.outputs.core_bundle }}
             dist/${{ needs.build.outputs.desktop_zip }}
             dist/${{ needs.build.outputs.desktop_installer }}

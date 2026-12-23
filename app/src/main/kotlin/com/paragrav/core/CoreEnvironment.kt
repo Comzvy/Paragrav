@@ -20,6 +20,12 @@ object CoreEnvironment {
     internal const val GIB = 1024L * 1024L * 1024L
     internal const val ENV_GOMEMLIMIT = "GOMEMLIMIT"
     internal const val DEFAULT_UNKNOWN_GOMEMLIMIT = "1024MiB"
+    internal const val ENV_GOMAXPROCS = "GOMAXPROCS"
+    internal const val ENV_CARGO_BUILD_JOBS = "CARGO_BUILD_JOBS"
+    internal const val ENV_MAKEFLAGS = "MAKEFLAGS"
+    internal const val ENV_CMAKE_BUILD_PARALLEL_LEVEL = "CMAKE_BUILD_PARALLEL_LEVEL"
+    internal const val DEFAULT_BUILD_PARALLELISM = "2"
+    internal const val DEFAULT_MAKEFLAGS = "-j2"
 
     @JvmStatic
     fun apply(rm: RuntimeManager, pb: ProcessBuilder) {
@@ -69,6 +75,9 @@ object CoreEnvironment {
         // LMK kills the app on 4-8 GB devices, while respecting explicit overrides.
         val totalRamBytes = detectTotalRamBytes(appCtx)
         applyGoMemLimit(env, totalRamBytes)
+        // Conservative default build parallelism keeps parallel toolchains (go/clang/cargo/make)
+        // below Android 12+'s default 32-process Phantom Process Killer cap.
+        applyBuildParallelismDefaults(env)
         Log.i(
             TAG,
             "core env: HOME=${files.absolutePath}" +
@@ -76,6 +85,7 @@ object CoreEnvironment {
                 " projectsDir=${rm.getProjectsDir().absolutePath}" +
                 " TMPDIR=${appCtx.cacheDir.absolutePath}" +
                 " GOMEMLIMIT=${env[ENV_GOMEMLIMIT]}" +
+                " GOMAXPROCS=${env[ENV_GOMAXPROCS]}" +
                 " totalRamMiB=${if (totalRamBytes > 0L) totalRamBytes / (1024L * 1024L) else -1L}"
         )
 
@@ -121,6 +131,27 @@ object CoreEnvironment {
         val existing = env[ENV_GOMEMLIMIT]
         if (existing != null && existing.trim().isNotEmpty()) return
         env[ENV_GOMEMLIMIT] = computeGoMemLimit(totalRamBytes)
+    }
+
+    /**
+     * Sets conservative default parallelism limits for Go, Rust, Make, and CMake
+     * child builds so toolchains do not trip Android 12+'s 32-process Phantom
+     * Process Killer limit. Explicit non-blank overrides are always preserved.
+     */
+    @JvmStatic
+    internal fun applyBuildParallelismDefaults(env: MutableMap<String, String>?) {
+        if (env == null) return
+        setIfBlank(env, ENV_GOMAXPROCS, DEFAULT_BUILD_PARALLELISM)
+        setIfBlank(env, ENV_CARGO_BUILD_JOBS, DEFAULT_BUILD_PARALLELISM)
+        setIfBlank(env, ENV_MAKEFLAGS, DEFAULT_MAKEFLAGS)
+        setIfBlank(env, ENV_CMAKE_BUILD_PARALLEL_LEVEL, DEFAULT_BUILD_PARALLELISM)
+    }
+
+    private fun setIfBlank(env: MutableMap<String, String>, key: String, defaultValue: String) {
+        val existing = env[key]
+        if (existing == null || existing.trim().isEmpty()) {
+            env[key] = defaultValue
+        }
     }
 
     /**

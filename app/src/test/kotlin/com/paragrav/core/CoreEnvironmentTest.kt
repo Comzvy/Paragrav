@@ -66,6 +66,36 @@ class CoreEnvironmentTest {
         passed++
     }
 
+    private fun testApplyBuildParallelismDefaults() {
+        val env = HashMap<String, String>()
+        CoreEnvironment.applyBuildParallelismDefaults(env)
+        assertEq("sets GOMAXPROCS default", "2", env["GOMAXPROCS"])
+        assertEq("sets CARGO_BUILD_JOBS default", "2", env["CARGO_BUILD_JOBS"])
+        assertEq("sets MAKEFLAGS default", "-j2", env["MAKEFLAGS"])
+        assertEq("sets CMAKE_BUILD_PARALLEL_LEVEL default", "2", env["CMAKE_BUILD_PARALLEL_LEVEL"])
+
+        val blankEnv = HashMap<String, String>()
+        blankEnv["GOMAXPROCS"] = "  "
+        blankEnv["MAKEFLAGS"] = ""
+        CoreEnvironment.applyBuildParallelismDefaults(blankEnv)
+        assertEq("blank GOMAXPROCS replaced", "2", blankEnv["GOMAXPROCS"])
+        assertEq("blank MAKEFLAGS replaced", "-j2", blankEnv["MAKEFLAGS"])
+
+        val userEnv = HashMap<String, String>()
+        userEnv["GOMAXPROCS"] = "8"
+        userEnv["CARGO_BUILD_JOBS"] = "4"
+        userEnv["MAKEFLAGS"] = "-j4"
+        userEnv["CMAKE_BUILD_PARALLEL_LEVEL"] = "6"
+        CoreEnvironment.applyBuildParallelismDefaults(userEnv)
+        assertEq("preserves GOMAXPROCS override", "8", userEnv["GOMAXPROCS"])
+        assertEq("preserves CARGO_BUILD_JOBS override", "4", userEnv["CARGO_BUILD_JOBS"])
+        assertEq("preserves MAKEFLAGS override", "-j4", userEnv["MAKEFLAGS"])
+        assertEq("preserves CMAKE_BUILD_PARALLEL_LEVEL override", "6", userEnv["CMAKE_BUILD_PARALLEL_LEVEL"])
+
+        CoreEnvironment.applyBuildParallelismDefaults(null)
+        passed++
+    }
+
     private fun testProcMemInfoParsing() {
         val sample = "MemTotal:        7812400 kB\n" +
             "MemFree:          512000 kB\n" +
@@ -136,6 +166,7 @@ class CoreEnvironmentTest {
         passed = 0
         testComputeGoMemLimitTiers()
         testApplyRespectsUserOverride()
+        testApplyBuildParallelismDefaults()
         testProcMemInfoParsing()
         println("CoreEnvironmentTest: ALL $passed ASSERTIONS PASSED")
     }

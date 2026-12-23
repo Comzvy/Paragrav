@@ -212,6 +212,7 @@ class CoreServerService : Service() {
             }
             if (isShuttingDown()) return@Thread
             scheduleBackgroundDaemonAfterFirstPaint()
+            PhantomProcessGuard.ensureDisabledAsync(this@CoreServerService)
         }, "AgyCoreStartup")
         starter.isDaemon = true
         starter.start()

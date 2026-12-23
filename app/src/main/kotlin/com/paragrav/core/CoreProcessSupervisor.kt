@@ -194,6 +194,10 @@ class CoreProcessSupervisor(
                 }
 
                 val code = ProcessUtils.exitCode(proc)
+                val exitHint = PhantomProcessGuard.exitHint(code)
+                if (code == PhantomProcessGuard.EXIT_CODE_SIGKILL) {
+                    PhantomProcessGuard.ensureDisabledAsync(appContext, forceRetry = true)
+                }
                 if (System.currentTimeMillis() - readyAt >= CoreRestartPolicy.SUSTAINED_READY_MS) {
                     attempt = 0
                 }
@@ -203,6 +207,7 @@ class CoreProcessSupervisor(
                 if (attempt > CoreRestartPolicy.MAX_RESTARTS) {
                     val fatalMsg = "core crashed ${CoreRestartPolicy.MAX_RESTARTS}" +
                         " times; giving up (last exit code $code)" +
+                        exitHint +
                         if (tail.isEmpty()) "" else "\n--- core.log tail ---\n$tail"
                     CoreRuntimeState.markCoreError(fatalMsg, false)
                     CoreLogWriter.writeLine(log, fatalMsg)
@@ -215,6 +220,7 @@ class CoreProcessSupervisor(
                 val delay = CoreRestartPolicy.delayFor(attempt)
                 val transientMsg = "core exited unexpectedly (code $code)" +
                     "; restarting in ${delay / 1000}s (attempt $attempt/${CoreRestartPolicy.MAX_RESTARTS})" +
+                    exitHint +
                     if (tail.isEmpty()) "" else "\n--- core.log tail ---\n$tail"
                 CoreRuntimeState.markCoreError(transientMsg, true)
                 Log.w(TAG, transientMsg)
@@ -276,9 +282,14 @@ class CoreProcessSupervisor(
 
     private fun recordPrematureExitBeforeReady(proc: Process, log: Writer?): Boolean {
         val code = ProcessUtils.exitCode(proc)
+        val exitHint = PhantomProcessGuard.exitHint(code)
+        if (code == PhantomProcessGuard.EXIT_CODE_SIGKILL) {
+            PhantomProcessGuard.ensureDisabledAsync(appContext, forceRetry = true)
+        }
         ProcessUtils.sleep(200)
         val lastLogs = getLastLinesFromLog(appContext.filesDir, 10)
         val err = "core process exited before it became ready (exit code $code)" +
+            exitHint +
             if (lastLogs.isEmpty()) "" else "\n--- core.log tail ---\n$lastLogs"
         CoreRuntimeState.markCoreError(err, false)
         CoreLogWriter.writeLine(log, err)

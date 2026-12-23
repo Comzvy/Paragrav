@@ -106,6 +106,7 @@ flowchart LR
 
 #### A. Core & Runtime Subsystem (`com.paragrav.{core,runtime,shell,install,log,net,plugins,voice,util}`)
 - **`CoreRuntimeState`**: `@Volatile @JvmField` `serverUrl`, `httpsPort`, `csrfToken`, `hubAuthSecret`, `lastError`, `restarting`, `readyGeneration`.
+- **`CoreEnvironment` & `PhantomProcessGuard`**: Adaptive `GOMEMLIMIT`, conservative default build parallelism (`GOMAXPROCS=2`, `CARGO_BUILD_JOBS=2`, `MAKEFLAGS=-j2`, `CMAKE_BUILD_PARALLEL_LEVEL=2`, preserving explicit user overrides), best-effort Android 12+ Phantom Process Killer override via Shizuku `rish` (when `rish` and `rish_shizuku.dex` are present), and actionable `exit code 137` (`SIGKILL`) recovery hints in `CoreProcessSupervisor`.
 - **`CoreServerService`**: `ACTION_STOP_APP`, `ACTION_REPOST_NOTIFICATION`, `restartCore`, `cancelPendingProcessExit`, `ensureNotificationVisible`, `getBrowserCdpRouter`, `getWakeLockHolder`, `acquireWakeLease`, `pulseWakeLease`, `releaseWakeLease`, `hasActiveBackgroundWork`, `hasActiveStreamingWork`.
 - **`CoreServiceLauncher`**: `start(Context)`, `stop(Context)`.
 - **`WakeLockHolder`**: Lease constants (`LEASE_CORE_STARTUP`, `LEASE_FOREGROUND`, `LEASE_AI_STREAM`, `LEASE_TUNNEL_ACTIVITY`, `LEASE_GATEWAY_REQUEST`, `LEASE_DAEMON_TASK`, `LEASE_VOICE*`, `LEASE_REMOTE_DESKTOP`, `LEASE_SIDECAR_SSE`), clamped timeout constants, `acquireLease`/`pulseLease`/`releaseLease`/`releaseAll`/`shutdown`/`pruneExpired`.

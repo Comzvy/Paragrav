@@ -19,4 +19,24 @@ class RishLocator(context: Context) {
         if (bin.exists()) return bin
         return primary
     }
+
+    /** Locates `rish_shizuku.dex` in the standard directories checked by the `rish` script. */
+    fun rishDex(): File? = findRishDex(appContext.filesDir)
+
+    companion object {
+        @JvmStatic
+        fun findRishDex(filesDir: File?): File? {
+            if (filesDir == null) return null
+            val candidates = arrayOf(
+                File(filesDir, "usr/bin/rish_shizuku.dex"),
+                File(filesDir, "usr/share/rish/rish_shizuku.dex"),
+                File(filesDir, "runtime/bin/rish_shizuku.dex"),
+                File(filesDir, "bin/rish_shizuku.dex")
+            )
+            for (candidate in candidates) {
+                if (candidate.isFile) return candidate
+            }
+            return null
+        }
+    }
 }

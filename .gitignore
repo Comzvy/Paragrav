@@ -10,6 +10,7 @@ local.properties
 *.aab
 *.ap_
 *.dex
+!modules/core/shims/privilege/rish_shizuku.dex
 *.class
 *.idsig
 *.keystore

@@ -44,7 +44,6 @@ env:
   R8_JAR_SHA256: 'a1d7f902d56cfa8d1e8cd64aa250e63549359fcd096eb793286787b1a1e76db1'
   ANDROID_JSON_URL: 'https://maven-central.storage-download.googleapis.com/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar'
   ANDROID_JSON_SHA256: 'dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79'
-  LANGUAGE_SERVER_URL: 'https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/unsigned/language_server-linux-arm64'
   EXPECTED_RELEASE_CERT_SHA256: '0806ecbcf5229565f3e30c0c556d9e4f84394d61c9fff51cc92828ed527ad3be'
 
 jobs:
@@ -119,6 +118,11 @@ jobs:
           fi
 
           if [ ! -f "modules/core/pristine/language_server.tar.gz" ]; then
+            LANGUAGE_SERVER_URL="$(jq -r '.linux_arm64.url' config/upstream.lock.json)"
+            if ! [[ "$LANGUAGE_SERVER_URL" =~ ^https:// ]]; then
+              echo "::error::Invalid linux_arm64.url in config/upstream.lock.json" >&2
+              exit 1
+            fi
             LANGUAGE_SERVER_SHA256="$(jq -r '.binary.sha256' modules/core/spec/checksums.json)"
             if ! [[ "$LANGUAGE_SERVER_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::Invalid language_server sha256 in modules/core/spec/checksums.json" >&2
@@ -268,6 +272,11 @@ jobs:
           echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
 
           if [ ! -f "modules/core/pristine/language_server.tar.gz" ]; then
+            LANGUAGE_SERVER_URL="$(jq -r '.linux_arm64.url' config/upstream.lock.json)"
+            if ! [[ "$LANGUAGE_SERVER_URL" =~ ^https:// ]]; then
+              echo "::error::Invalid linux_arm64.url in config/upstream.lock.json" >&2
+              exit 1
+            fi
             LANGUAGE_SERVER_SHA256="$(jq -r '.binary.sha256' modules/core/spec/checksums.json)"
             if ! [[ "$LANGUAGE_SERVER_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::Invalid language_server sha256 in modules/core/spec/checksums.json" >&2

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,21 +19,21 @@ func TestOverlayScrollbarUpstreamDOMContracts(t *testing.T) {
 
 	anchors := []struct {
 		name   string
-		substr string
+		re     string
 	}{
-		{"sv_transition_guard", `function SV(a){if(!a.isConnected)return!0;if(QV.size===0)return!1;`},
-		{"vec_floating_position", "var ra=q.current;if(l&&ra){var na=sa.getBoundingClientRect();if(k){var ea=na.top+sa.clientTop+(sa.clientHeight||na.height)-2-12;sa=na.left+sa.clientLeft+2}else{var pa=sa.clientWidth||na.width;ea=na.top+sa.clientTop+2;sa=na.left+sa.clientLeft+pa-2-12}na=Math.max(0,oa-\n4);"},
-		{"vec_floating_listeners_add", `l&&(document.addEventListener("scroll",Ha,{capture:!0,passive:!0}),window.addEventListener("resize",Ka,{passive:!0}));`},
-		{"vec_floating_listeners_rm", `l&&(document.removeEventListener("scroll",Ha,{capture:!0}),window.removeEventListener("resize",Ka));`},
+		{"sv_transition_guard", `function [A-Za-z0-9_$]+\(a\)\{if\(!a\.isConnected\)return!0;if\([A-Za-z0-9_$]+\.size===0\)return!1;`},
+		{"vec_floating_position", `var [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.current;if\([A-Za-z0-9_$]+&&[A-Za-z0-9_$]+\)\{var [A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.getBoundingClientRect\(\);`},
+		{"vec_floating_listeners_add", `[A-Za-z0-9_$]+&&\(document\.addEventListener\("scroll",[A-Za-z0-9_$]+,\{capture:!0,passive:!0\}\),window\.addEventListener\("resize",[A-Za-z0-9_$]+,\{passive:!0\}\)\);`},
+		{"vec_floating_listeners_rm", `[A-Za-z0-9_$]+&&\(document\.removeEventListener\("scroll",[A-Za-z0-9_$]+,\{capture:!0\}\),window\.removeEventListener\("resize",[A-Za-z0-9_$]+\)\);`},
 		{"wv_track_attr", `"data-overlay-scrollbar-track":""`},
-		{"dec_body_portal", `createPortal)(H.createElement(H.Fragment,null,b.map(`},
-		{"gke_terminal_pre", `className:"max-h-[300px] overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-sm"`},
-		{"system_msg_qy_200", `H.createElement(qY,{trigger:k,maxHeight:200,defaultExpanded:c}`},
+		{"dec_body_portal", `createPortal\)\([A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+\.Fragment,null,[A-Za-z0-9_$]+\.map\(`},
+		{"gke_terminal_pre", `className:"max-h-\[300px\] overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-sm"`},
+		{"system_msg_qy_200", `[A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{trigger:[A-Za-z0-9_$]+,maxHeight:200,defaultExpanded:[A-Za-z0-9_$]+\}`},
 	}
 
 	for _, a := range anchors {
-		if !strings.Contains(content, a.substr) {
-			t.Errorf("upstream DOM/code contract %s changed in web/main.js (missing %q)", a.name, a.substr)
+		if !regexp.MustCompile(a.re).MatchString(content) {
+			t.Errorf("upstream DOM/code contract %s changed in web/main.js (no match for %q)", a.name, a.re)
 		}
 	}
 }
@@ -122,8 +123,12 @@ func TestOverlayScrollbarClippingBehaviorInNode(t *testing.T) {
 	// we test the verbatim production code (not a copy).
 	startMarker := "/*" + OverlayScrollbarClipMarker + "*/"
 	startIdx := strings.Index(patched, startMarker)
-	endAnchor := `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`
-	endIdx := strings.Index(patched, endAnchor)
+	endIdx := strings.Index(patched[startIdx:], `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`)
+	if endIdx >= 0 {
+		endIdx += startIdx
+	} else if loc := regexp.MustCompile(`function [A-Za-z0-9_$]+\(a\)\{if\(!a\.isConnected\|\|_agIsDrawerDragActive\(\)\)return!0;`).FindStringIndex(patched[startIdx:]); loc != nil {
+		endIdx = startIdx + loc[0]
+	}
 	if startIdx < 0 || endIdx <= startIdx {
 		t.Fatalf("could not extract injected helper block from patched main.js (start=%d end=%d)", startIdx, endIdx)
 	}

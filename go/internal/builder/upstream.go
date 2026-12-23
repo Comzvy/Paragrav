@@ -259,15 +259,12 @@ func VerifyUpstreamConsistency(projectRoot string) (*UpstreamLock, []UpstreamDri
 		checkEq("desktop/assets/desktop-ergonomics.js", "CoreVersion display", lock.WindowsX64.CoreVersion, got)
 	}
 
-	// 6. .github/workflows/build-and-release.yml
+	// 6. .github/workflows/build-and-release.yml (optional: skipped when workflow reads linux_arm64.url dynamically from upstream.lock.json)
 	workflowPath := filepath.Join(projectRoot, ".github", "workflows", "build-and-release.yml")
 	if raw, rErr := os.ReadFile(workflowPath); rErr == nil {
-		m := reWorkflowLSURL.FindSubmatch(raw)
-		got := ""
-		if len(m) == 4 {
-			got = string(m[2])
+		if m := reWorkflowLSURL.FindSubmatch(raw); len(m) == 4 {
+			checkEq(".github/workflows/build-and-release.yml", "LANGUAGE_SERVER_URL", lock.LinuxArm64.URL, string(m[2]))
 		}
-		checkEq(".github/workflows/build-and-release.yml", "LANGUAGE_SERVER_URL", lock.LinuxArm64.URL, got)
 	}
 
 	// 7. Fallback compiled constants in go/internal/builder/apk.go (prefer on-disk file when present)
@@ -403,10 +400,10 @@ func SyncUpstreamMetadata(projectRoot string, lock *UpstreamLock) ([]string, err
 		return updated, err
 	}
 
-	// 6. .github/workflows/build-and-release.yml
+	// 6. .github/workflows/build-and-release.yml (skipped when workflow reads linux_arm64.url dynamically from upstream.lock.json)
 	if err := updateRegexFile(".github/workflows/build-and-release.yml", func(s string) (string, error) {
 		if !reWorkflowLSURL.MatchString(s) {
-			return "", errors.New("LANGUAGE_SERVER_URL entry not found")
+			return s, nil
 		}
 		return reWorkflowLSURL.ReplaceAllString(s, "${1}"+lock.LinuxArm64.URL+"${3}"), nil
 	}); err != nil {

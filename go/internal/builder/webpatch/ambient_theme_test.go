@@ -3306,10 +3306,15 @@ func TestTerminalActiveSpinnerGatedWhenOpened(t *testing.T) {
 
 	anchor := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},`
 	idx := strings.Index(patched, anchor)
+	endAnchor := `H.createElement("div",{className:"w-full h-full relative",ref:t}),`
+	if idx == -1 {
+		anchor = `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onContextMenu:p,onFocus:q},`
+		idx = strings.Index(patched, anchor)
+		endAnchor = `I.createElement("div",{className:"w-full h-full relative",ref:u}),`
+	}
 	if idx == -1 {
 		t.Fatalf("patched terminal-active anchor not found in patched web/main.js")
 	}
-	endAnchor := `H.createElement("div",{className:"w-full h-full relative",ref:t}),`
 	endRel := strings.Index(patched[idx:], endAnchor)
 	if endRel == -1 {
 		t.Fatalf("terminal container div not found after terminal-active anchor")

@@ -300,9 +300,13 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 	if !strings.Contains(patched, "__agKeepScreenOnSettingPatch") || !strings.Contains(patched, `"Keep Screen On"`) {
 		t.Fatalf("patched web/main.js missing Keep Screen On setting")
 	}
-	if !strings.Contains(patched, `className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) ||
-		!strings.Contains(patched, `H.createElement(X8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) ||
-		!strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:20}):`) {
+	v242Logos := strings.Contains(patched, `className:"w-16 h-16 text-foreground"},H.createElement("div",{"data-testid":"onboarding-logo",`) &&
+		strings.Contains(patched, `H.createElement(X8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
+		strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:20}):`)
+	v243Logos := strings.Contains(patched, `className:"w-16 h-16 text-foreground"},I.createElement("div",{"data-testid":"onboarding-logo",`) &&
+		strings.Contains(patched, `I.createElement(M$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
+		strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:20}):`)
+	if !v242Logos && !v243Logos {
 		t.Fatalf("patched web/main.js missing upscaled initial-interface Paragrav logos")
 	}
 	// Verify Open in New Tab is fully disabled

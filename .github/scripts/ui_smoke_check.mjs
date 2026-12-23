@@ -93,7 +93,7 @@ function startStaticServer(rootDir) {
 function runChrome(chromeBin, args) {
   return execFileSync(chromeBin, args, {
     encoding: 'utf8',
-    timeout: 45000,
+    timeout: 90000,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -13,7 +13,7 @@ ARG_SHA="${4:-}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO_URL="https://github.com/Comzvy/Paragrav"
 APK="Paragrav-v${V}-arm64.apk"
-DESKTOP_ZIP="Paragrav-desktop-v${V}-windows-amd64.zip"
+DESKTOP_ZIP="Paragrav-desktop-portable-v${V}-windows-amd64.zip"
 DESKTOP_INSTALLER="Paragrav-setup-v${V}-windows-amd64.exe"
 CERT_SHA256="08:06:EC:BC:F5:22:95:65:F3:E3:0C:0C:55:6D:9E:4F:84:39:4D:61:C9:FF:F5:1C:C9:28:28:ED:52:7A:D3:BE"
 

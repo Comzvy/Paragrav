@@ -439,7 +439,7 @@ jobs:
           APP_CODE="$(grep '^APP_VERSION_CODE=' config/app.env | cut -d= -f2)"
           APK="Paragrav-v${VERSION}-arm64.apk"
           CORE_BUNDLE="Paragrav-core-v${CORE_VER}-arm64.tar.gz"
-          DESKTOP_ZIP="Paragrav-desktop-v${VERSION}-windows-amd64.zip"
+          DESKTOP_ZIP="Paragrav-desktop-portable-v${VERSION}-windows-amd64.zip"
           DESKTOP_INSTALLER="Paragrav-setup-v${VERSION}-windows-amd64.exe"
           BYOK_PROXY_ZIP="agy-byok-proxy-v${VERSION}.zip"
           VI_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[-+].*$//').0"

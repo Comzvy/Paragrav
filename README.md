@@ -35,7 +35,7 @@
 
 **[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)**:
 - **Android:** `Paragrav-vX.Y.Z-arm64.apk` — Android 7.0 or newer (64-bit). Installs like a normal app, no root needed.
-- **Windows 11:** `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` — 64-bit PC. Just extract the ZIP and open `paragrav-desktop.exe`.
+- **Windows 11:** `Paragrav-desktop-portable-vX.Y.Z-windows-amd64.zip` — 64-bit PC. Just extract the ZIP and open `paragrav-desktop.exe`.
 
 <details><summary>Auto-Updates — Android &amp; Windows 11 Desktop</summary>
 
@@ -77,7 +77,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 | **Native Integration** | Bionic `$PREFIX` terminal, `pkg`, event-driven `agy-daemon`, `agy-upgrade`, `:browser` CDP, Voice Mode, optional Shizuku (`rish`) | 38px DWM frameless titlebar (`--native-titlebar`), Per-Monitor V2 DPI, system tray, Explorer pickers, Action Center notifications, `--headless` |
 | **Remote Control** | Dual-WebView **Android ⇄ Desktop** switcher, QR/link pairing, Android BYOK bridge (Loopback / LAN) | Opt-in LAN **Remote Control Host** (`0.0.0.0:45263`) with 64-hex pairing token, QR/link sharing & `HttpOnly; SameSite=Strict` cookies |
 | **Isolated Data** | App-private sandbox (`/data/user/0/com.paragrav/files`) | `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`) with owner-only Windows ACLs |
-| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`Paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`Paragrav-desktop-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
+| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`Paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`Paragrav-desktop-portable-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
 
 </details>
 
@@ -89,7 +89,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 2. Tap **Without Account** to add your own AI key or load an offline model — or sign in with Google anytime.
 
 **Windows 11:**
-1. Extract `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` and double-click `paragrav-desktop.exe`.
+1. Extract `Paragrav-desktop-portable-vX.Y.Z-windows-amd64.zip` and double-click `paragrav-desktop.exe`.
 2. Start right away with your own AI keys or offline models (you can also install the optional full desktop core later from the app).
 
 <details><summary>Full Usage Guide &amp; Advanced CLI Setup (Android terminal, <code>pkg</code>, Windows flags &amp; troubleshooting)</summary>

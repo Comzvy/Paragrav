@@ -31,7 +31,7 @@ const (
 	DefaultAPIBase   = "https://api.github.com"
 
 	// GitHub Releases regex asset filter matching .github/workflows/build-and-release.yml.
-	DefaultDesktopAssetFilterRegEx = `(?i)^paragrav-desktop-v.*-windows-amd64\.(zip|exe)$`
+	DefaultDesktopAssetFilterRegEx = `(?i)^paragrav-desktop-(?:portable-)?v.*-windows-amd64\.(zip|exe)$`
 
 	DefaultCheckInterval = 6 * time.Hour
 	DefaultStartupDelay  = 25 * time.Second

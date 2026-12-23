@@ -116,7 +116,7 @@ object NativeUpdatesSheet {
             sheet.addOnDismissListener {
                 AppUpdateManager.removeStateListener(appCtx, stateListener)
                 CoreUpdateManager.removeStateListener(coreStateListener)
-                // Always notify WebView on sheet close so floating pill & Settings card re-sync
+                // Always notify WebView on sheet close so Settings card & nav indicator re-sync
                 // even when user taps "Remind Me Later" / "Continue in Background" without mutating state.
                 host.notifyStateChanged(
                     NativeSheetRouter.SHEET_APP_UPDATES,

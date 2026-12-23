@@ -12,7 +12,6 @@ var APP_UPDATES_RELEASES_URL = 'https://github.com/Comzvy/Paragrav/releases';
 var APP_UPDATES_SECTION_ID = 'agy-app-updates-section';
 var APP_UPDATES_STYLE_ID = 'agy-app-updates-styles';
 var APP_UPDATES_MODAL_BACKDROP_ID = 'agy-app-updates-modal-backdrop';
-var APP_UPDATES_PILL_ID = 'agy-app-updates-floating-pill';
 var APP_UPDATES_DEFAULT_VERSION = '1.0.0';
 
 function isWindowsDesktopHost() {

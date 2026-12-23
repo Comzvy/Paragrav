@@ -1,13 +1,12 @@
 /**
- * patches/app_updates/modal.js - Once-per-launch in-app Software Update dialog,
- * XSS-safe Markdown release notes renderer, and quiet persistent update pill.
+ * patches/app_updates/modal.js - Once-per-launch in-app Software Update dialog
+ * and XSS-safe Markdown release notes renderer.
  */
 'use strict';
 
 var appUpdateLiveState = null;
 var appUpdateModalOpen = false;
 var appUpdateAutoShownVersion = '';
-var appUpdatePillDismissedVersion = '';
 var appUpdateModalKeyHandler = null;
 var appUpdateLastRenderedNotesKey = '';
 
@@ -231,7 +230,6 @@ function closeAppUpdateModal() {
       existing.parentNode.removeChild(existing);
     }
   }
-  syncFloatingUpdatePill(appUpdateLiveState);
 }
 
 function isNativeAppUpdatesSheetSupported() {
@@ -266,12 +264,10 @@ function openAppUpdateModal(stateOverride) {
   var st = stateOverride || appUpdateLiveState;
   if (!st || !st.latestRelease) return false;
   if (tryOpenNativeAppUpdatesSheet()) {
-    removeFloatingUpdatePill();
     return true;
   }
   ensureAppUpdatesStyles();
   appUpdateModalOpen = true;
-  removeFloatingUpdatePill();
   renderAppUpdateModal(st);
   if (!appUpdateModalKeyHandler) {
     appUpdateModalKeyHandler = function (ev) {
@@ -540,88 +536,6 @@ function renderAppUpdateModal(st) {
   modal.appendChild(actions);
 }
 
-function removeFloatingUpdatePill() {
-  if (typeof document === 'undefined') return;
-  var existing = document.getElementById(APP_UPDATES_PILL_ID);
-  if (existing && existing.parentNode) {
-    existing.parentNode.removeChild(existing);
-  }
-}
-
-function syncFloatingUpdatePill(st) {
-  if (typeof document === 'undefined' || !document.body) return;
-  if (isRemoteControlWebHost()) {
-    removeFloatingUpdatePill();
-    return;
-  }
-  if (appUpdateModalOpen || !st || !st.updateAvailable || !st.latestRelease) {
-    removeFloatingUpdatePill();
-    return;
-  }
-  var phase = String(st.state || '');
-  var ver = st.latestRelease.version || '';
-  // Never display the floating pill during background download/verify; progress stays in the sheet/notification.
-  if (phase === 'downloading' || phase === 'verifying') {
-    removeFloatingUpdatePill();
-    return;
-  }
-  var activeProgress = (phase === 'ready');
-  if (!activeProgress && appUpdatePillDismissedVersion === ver) {
-    removeFloatingUpdatePill();
-    return;
-  }
-
-  ensureAppUpdatesStyles();
-  var pill = document.getElementById(APP_UPDATES_PILL_ID);
-  if (!pill) {
-    pill = document.createElement('div');
-    pill.id = APP_UPDATES_PILL_ID;
-    pill.className = 'agy-upd-floating-pill';
-    pill.setAttribute('role', 'button');
-    pill.setAttribute('tabindex', '0');
-    pill.setAttribute('data-testid', 'app-update-floating-pill');
-    pill.addEventListener('click', function () {
-      openAppUpdateModal(appUpdateLiveState);
-    });
-    document.body.appendChild(pill);
-  }
-
-  while (pill.firstChild) {
-    pill.removeChild(pill.firstChild);
-  }
-
-  var dot = document.createElement('span');
-  dot.className = 'agy-upd-floating-pill-dot' + (phase === 'ready' ? ' agy-upd-floating-pill-dot-ready' : '');
-  pill.appendChild(dot);
-
-  var label = document.createElement('span');
-  label.className = 'agy-upd-floating-pill-label';
-  if (phase === 'downloading') {
-    label.textContent = 'Downloading v' + ver + ' · ' + Math.max(0, Math.min(100, Number(st.progressPercent || 0))) + '%';
-  } else if (phase === 'verifying') {
-    label.textContent = 'Verifying v' + ver + '...';
-  } else if (phase === 'ready') {
-    label.textContent = 'Paragrav v' + ver + ' ready · Install';
-  } else {
-    label.textContent = 'Update v' + ver + ' available';
-  }
-  pill.appendChild(label);
-
-  if (!activeProgress) {
-    var closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'agy-upd-floating-pill-close';
-    closeBtn.setAttribute('aria-label', 'Dismiss update banner');
-    closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', function (ev) {
-      ev.stopPropagation();
-      appUpdatePillDismissedVersion = ver;
-      removeFloatingUpdatePill();
-    });
-    pill.appendChild(closeBtn);
-  }
-}
-
 function syncUpdateNavDots(st) {
   if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
   var hasUpd = Boolean(st && st.updateAvailable && st.latestRelease && !isRemoteControlWebHost());
@@ -681,7 +595,5 @@ function applyLiveUpdateState(st, opts) {
     if (openAppUpdateModal(st)) {
       appUpdateAutoShownVersion = st.latestRelease.version;
     }
-  } else {
-    syncFloatingUpdatePill(st);
   }
 }

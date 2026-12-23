@@ -11,7 +11,7 @@ import (
 // bundle in Node with a lightweight DOM harness to verify:
 //  1. Once-per-launch auto-popup modal on updateAvailable push
 //  2. XSS-safe Markdown release notes rendering (zero <script>, zero javascript: links)
-//  3. Live download progress -> dismiss modal -> floating pill -> ready install flow
+//  3. Live download progress -> dismiss modal -> no floating pill -> ready install flow
 //  4. Android Settings -> General -> Updates card token-gated bridge wiring (GitHub Releases only)
 func repoRootForAppUpdatesTest(t *testing.T) string {
 	t.Helper()
@@ -322,7 +322,7 @@ assert.ok(dlBtn, 'Modal Download Now button present');
 dlBtn.click();
 assert.ok(bridgeCalls.some(c => c[0] === 'download'), 'downloadAppUpdate invoked');
 
-// 4. Push live downloading progress, close modal -> floating pill stays hidden during download
+// 4. Push live downloading progress, close modal -> no floating pill during download
 sandbox.__onAgAppUpdateState({
   ...updateState,
   state: 'downloading',
@@ -335,9 +335,9 @@ assert.ok(hideBtn, 'Hide button visible while downloading');
 hideBtn.click();
 assert.strictEqual(doc.querySelector('[data-testid="app-update-modal"]'), null, 'Modal closed cleanly');
 const pill = doc.querySelector('[data-testid="app-update-floating-pill"]');
-assert.strictEqual(pill, null, 'Floating pill is hidden while download runs in background');
+assert.strictEqual(pill, null, 'No floating pill is shown while download runs in background');
 
-// 5. Push ready state -> pill stays visible & does NOT re-auto-pop modal, clicking pill opens Install Now
+// 5. Push ready state -> no floating pill & does NOT re-auto-pop modal; reopening modal opens Install Now
 sandbox.__onAgAppUpdateState({
   ...updateState,
   state: 'ready',
@@ -346,9 +346,8 @@ sandbox.__onAgAppUpdateState({
   downloadedPath: '/cache/updates/paragrav-v1.2.0-arm64.apk'
 });
 assert.strictEqual(doc.querySelector('[data-testid="app-update-modal"]'), null, 'Modal does not re-auto-pop for same version');
-const readyPill = doc.querySelector('[data-testid="app-update-floating-pill"]');
-assert.ok(readyPill && readyPill.textContent.includes('ready'), 'Ready pill visible: ' + (readyPill && readyPill.textContent));
-readyPill.click();
+assert.strictEqual(doc.querySelector('[data-testid="app-update-floating-pill"]'), null, 'Floating pill must not be rendered in ready state');
+sandbox.__agAppUpdates.openModal();
 
 const installBtn = doc.querySelector('[data-testid="app-update-modal-install-btn"]');
 assert.ok(installBtn, 'Install Now button shown in reopened modal');

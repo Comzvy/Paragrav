@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.5",
-  "version_code": 11,
+  "version": "v1.1.5-rc.6",
+  "version_code": 12,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 97,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "CommandCode Tool-Call Turn & Stream Error Fix (Android + Go/Desktop): Preserved functionResponse / function_response parts even when CloudCode labels the turn as role: \"model\", and paired missing toolCallId values via per-tool FIFO queues so follow-up turns after tool execution no longer send unmatched tool-call blocks."
+    "Removed Floating Update Pill (WebView UI): Removed the persistent top floating update pill (Paragrav v\u2026 ready \u00b7 Install / update banner) from patches/app_updates (modal.js, styles.js, config.js) so it no longer overlaps the top bar; the once-per-launch update dialog, Settings \u2192 General \u2192 Updates card, and General nav indicator remain intact."
   ]
 }

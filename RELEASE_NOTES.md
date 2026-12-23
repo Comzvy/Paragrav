@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.6
+
+Paragrav `v1.1.5-rc.6` (`versionCode 12`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.5`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Removed Floating Update Pill (WebView UI):**
+  - Removed the persistent top floating update pill (`Paragrav v… ready · Install` / update banner) from `patches/app_updates` (`modal.js`, `styles.js`, `config.js`) so it no longer overlaps the top bar; the once-per-launch update dialog, Settings → General → Updates card, and General nav indicator remain intact.
+
+---
+
 ## v1.1.5-rc.5
 
 Paragrav `v1.1.5-rc.5` (`versionCode 11`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.4`, `v1.1.4`, and earlier `v1.x` releases.

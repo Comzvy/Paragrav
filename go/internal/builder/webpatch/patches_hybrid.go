@@ -715,7 +715,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 
 	qqdQuotaTargetV243 := "Y=B&&O?kBd(S,\nS?rX(S,q):void 0,F):void 0,ba=O?B?Y&&Y.remainingFraction<=0?T(S,Y):void 0:T(S):void 0;ba=(T=O&&(B?Y!==void 0&&Y.remainingFraction<=0:!!ba))?ba:void 0;O=O&&(B?!T&&Y!==void 0&&Y.remainingFraction<.25:S?.quotaInfo!=void 0&&S.quotaInfo.remainingFraction>0&&S.quotaInfo.remainingFraction<.2);"
 	qqdQuotaReplV243 := `_agQS=S;if(_agHybOn&&L){var _agIsB=o=>!!(o&&((typeof o.modelId==="string"&&o.modelId.indexOf("agy-byok::")===0)||(typeof o.value==="number"&&o.value>=2500&&o.value<=2650))),_agP=t.find(ma=>ma.value===Q)??x,_agQ=[_agP,_agExecOpt].filter(Boolean);if(_agQ.length){var _agG=_agQ.find(o=>!_agIsB(o));_agQS=_agG||_agQ[0]||S}}` +
-		"Y=B&&O?kBd(_agQS,\n_agQS?rX(_agQS,q):void 0,F):void 0,ba=O?B?Y&&Y.remainingFraction<=0?T(_agQS,Y):void 0:T(_agQS):void 0;ba=(T=O&&(B?Y!==void 0&&Y.remainingFraction<=0:!!ba))?ba:void 0;O=O&&(B?!T&&Y!==void 0&&Y.remainingFraction<.25:_agQS?.quotaInfo!=void 0&&_agQS.quotaInfo.remainingFraction>0&&_agQS.quotaInfo.remainingFraction<.2);"
+		"var Y=B&&O?kBd(_agQS,\n_agQS?rX(_agQS,q):void 0,F):void 0,ba=O?B?Y&&Y.remainingFraction<=0?T(_agQS,Y):void 0:T(_agQS):void 0;ba=(T=O&&(B?Y!==void 0&&Y.remainingFraction<=0:!!ba))?ba:void 0;O=O&&(B?!T&&Y!==void 0&&Y.remainingFraction<.25:_agQS?.quotaInfo!=void 0&&_agQS.quotaInfo.remainingFraction>0&&_agQS.quotaInfo.remainingFraction<.2);"
 	if strings.Contains(content, qqdQuotaTarget) {
 		content = strings.Replace(content, qqdQuotaTarget, qqdQuotaRepl, 1)
 		modified = true

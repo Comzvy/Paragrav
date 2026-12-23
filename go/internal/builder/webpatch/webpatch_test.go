@@ -421,3 +421,26 @@ func TestContextIndicatorV243UsesSafeAgentStateProvider(t *testing.T) {
 	}
 }
 
+func TestV243StrictModeVarDeclarations(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	patched, mod, err := PatchMainContent(string(raw))
+	if err != nil {
+		t.Fatalf("PatchMainContent failed: %v", err)
+	}
+	if !mod {
+		t.Fatal("expected PatchMainContent to modify web/main.js")
+	}
+	if strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}Y=B&&O?kBd(`) {
+		t.Fatal("oBd hybrid quota patch must declare Y with var after if block")
+	}
+	if !strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}var Y=B&&O?kBd(`) {
+		t.Fatal("expected oBd hybrid quota patch to emit var Y=B&&O?kBd(")
+	}
+	if !strings.Contains(patched, `var h;if(!g){try{return f(await d(navigator.mediaDevices.getUserMedia({audio:a})))}`) {
+		t.Fatal("expected voice Ibb patch to preserve hoisted var h; declaration")
+	}
+}

@@ -58,7 +58,7 @@ var (
 	reVoiceGumV239 = MustCompileBackref(
 		`(async function [A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{var ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+;try\{)`+
 			`(var ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\3\);)`+
-			`if\(!\8\)\{\8=\{\.\.\.\2,deviceId:\{exact:"default"\}\};try\{return await \5\(navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\)\}catch\([A-Za-z0-9_$]+\)\{\6\(\);var [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;if\([A-Za-z0-9_$]+==="OverconstrainedError"\|\|[A-Za-z0-9_$]+==="NotFoundError"\)return navigator\.mediaDevices\.getUserMedia\(\{audio:\2\}\);if\([A-Za-z0-9_$]+!=="NotReadableError"&&[A-Za-z0-9_$]+!=="AbortError"\)throw [A-Za-z0-9_$]+;\6\(await \5\(new Promise\([A-Za-z0-9_$]+=>\{window\.setTimeout\([A-Za-z0-9_$]+,150\)\}\)\)\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;return navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\}\}`,
+			`if\(!\8\)\{\8=\{\.\.\.\2,deviceId:\{exact:"default"\}\};try\{return await \5\(navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\)\}catch\([A-Za-z0-9_$]+\)\{\6\(\);var ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;if\([A-Za-z0-9_$]+==="OverconstrainedError"\|\|[A-Za-z0-9_$]+==="NotFoundError"\)return navigator\.mediaDevices\.getUserMedia\(\{audio:\2\}\);if\([A-Za-z0-9_$]+!=="NotReadableError"&&[A-Za-z0-9_$]+!=="AbortError"\)throw [A-Za-z0-9_$]+;\6\(await \5\(new Promise\([A-Za-z0-9_$]+=>\{window\.setTimeout\([A-Za-z0-9_$]+,150\)\}\)\)\);if\(\4\?\.\(\)\)throw [A-Za-z0-9_$]+;return navigator\.mediaDevices\.getUserMedia\(\{audio:\8\}\)\}\}`,
 		false,
 	)
 	reVoiceGumOld = MustCompileBackref(
@@ -726,10 +726,11 @@ func PatchVoiceModeWorklet(content string) (string, bool) {
 			fVar := submatchGroup(gWin, m, 6)
 			varG := submatchGroup(gWin, m, 7)
 			gVar := submatchGroup(gWin, m, 8)
-			errNameFn := submatchGroup(gWin, m, 9)
+			hoistedErrVar := submatchGroup(gWin, m, 9)
+			errNameFn := submatchGroup(gWin, m, 10)
 			repl := fmt.Sprintf(
-				`%stry{window.Android?.cancelVoiceRecognition?.(window.__AG_NATIVE_BRIDGE_TOKEN__||"","")}catch(_){}%sif(!%s){try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:%s})))}catch(_e1){%s();var _n1=%s(_e1);if(%s?.()||_n1==="NotAllowedError"||_n1==="SecurityError")throw _e1;%s(await %s(new Promise(_r=>{window.setTimeout(_r,150)})));if(%s?.())throw _e1;try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:{echoCancellation:!0,noiseSuppression:!0}})))}catch(_e2){%s();var _n2=%s(_e2);if(%s?.()||_n2==="NotAllowedError"||_n2==="SecurityError")throw _e2;return navigator.mediaDevices.getUserMedia({audio:!0})}}}`,
-				hdr, varG, gVar, fVar, dVar, aArg, fVar, errNameFn, cArg, fVar, dVar, cArg, fVar, dVar, fVar, errNameFn, cArg,
+				`%stry{window.Android?.cancelVoiceRecognition?.(window.__AG_NATIVE_BRIDGE_TOKEN__||"","")}catch(_){}%svar %s;if(!%s){try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:%s})))}catch(_e1){%s();var _n1=%s(_e1);if(%s?.()||_n1==="NotAllowedError"||_n1==="SecurityError")throw _e1;%s(await %s(new Promise(_r=>{window.setTimeout(_r,150)})));if(%s?.())throw _e1;try{return %s(await %s(navigator.mediaDevices.getUserMedia({audio:{echoCancellation:!0,noiseSuppression:!0}})))}catch(_e2){%s();var _n2=%s(_e2);if(%s?.()||_n2==="NotAllowedError"||_n2==="SecurityError")throw _e2;return navigator.mediaDevices.getUserMedia({audio:!0})}}}`,
+				hdr, varG, hoistedErrVar, gVar, fVar, dVar, aArg, fVar, errNameFn, cArg, fVar, dVar, cArg, fVar, dVar, fVar, errNameFn, cArg,
 			)
 			content = content[:gStart+m[0]] + repl + content[gStart+m[1]:]
 			modified = true

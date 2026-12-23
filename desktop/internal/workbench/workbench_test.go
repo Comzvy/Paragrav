@@ -1195,7 +1195,7 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 	// Verify native Antigravity Desktop Remote Control unlocks (Workstream D #100)
 	// and background-only Agent-finished gating (never unlocked in foreground):
 	for _, rcNeedle := range []string{
-		`b==="remote-control-setting-enabled"`,
+		`==="remote-control-setting-enabled"`,
 		`"remote-control-setting-enabled"]`,
 		`host:[ej.Electron,ej.Web.Desktop,ej.Web.Desktop.RemoteControl,ej.Web.Mobile.RemoteControl]`,
 		`showEnvironmentsScreen:b||c||a||d`,

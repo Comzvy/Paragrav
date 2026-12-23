@@ -72,6 +72,7 @@ var (
 
 	// Structural regex fallbacks so TransformMainJSForWindowsDesktop continues
 	// working across upstream Antigravity minifier renames (v2.43.0+).
+	reMainJSRemoteFlagCheck = regexp.MustCompile(`([A-Za-z0-9_$]+)==="enable-audio-transcription"\|\|[A-Za-z0-9_$]+==="enable-remote-ai"\|\|[A-Za-z0-9_$]+==="enable-github-decorator"\|\|[A-Za-z0-9_$]+==="enable-voice-relay"\|\|[A-Za-z0-9_$]+==="enable-i18n"`)
 	reMainJSSidecar         = regexp.MustCompile(`let ([A-Za-z0-9_$]+)=document\.createElement\("iframe"\);try\{([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),2,([A-Za-z0-9_$]+)\)\}catch`)
 	reMainJSOpenNewTab      = regexp.MustCompile(`([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\?\{id:"open-in-new-tab",label:[A-Za-z0-9_$]+,icon:[A-Za-z0-9_$]+\("open_in_new"\),testId:"conversation-open-in-new-tab-menu-item",onClick:[A-Za-z0-9_$]+\}:void 0;`)
 	reMainJSIncludeAdminFn  = regexp.MustCompile(`([A-Za-z0-9_$]+)\(\{includeAdminDisabled:!0\}\)`)
@@ -136,6 +137,8 @@ func TransformMainJSForWindowsDesktop(raw []byte) []byte {
 	}
 	if bytes.Contains(out, mainJSRemoteFlagCheckOld) && !bytes.Contains(out, mainJSRemoteFlagCheckNew) {
 		out = bytes.ReplaceAll(out, mainJSRemoteFlagCheckOld, mainJSRemoteFlagCheckNew)
+	} else if !bytes.Contains(out, []byte(`==="remote-control-setting-enabled"`)) {
+		out = reMainJSRemoteFlagCheck.ReplaceAll(out, []byte(`${0}||${1}==="remote-control-setting-enabled"`))
 	}
 	if bytes.Contains(out, mainJSRemoteFlagListOld) && !bytes.Contains(out, mainJSRemoteFlagListNew) {
 		out = bytes.ReplaceAll(out, mainJSRemoteFlagListOld, mainJSRemoteFlagListNew)
@@ -184,7 +187,7 @@ func TransformMainJSForWindowsDesktop(raw []byte) []byte {
 			unpairMsg = string(mUnp[2])
 		}
 		hook := `try{if(typeof window!=="undefined"){window.__agNativeRemoteRpc={getRemoteControlInfo:A,mintRemoteControlPairingSecret:async z=>n(B=>B.mintRemoteControlPairingSecret(` + encFn + `(` + mintMsg + `,{}),z?.signal?{timeoutMs:1E4,signal:z.signal}:{timeoutMs:1E4})),unpairRemoteControlDevice:async z=>n(async B=>{var D=e,E=e;try{E(await D(B.unpairRemoteControlDevice(` + encFn + `(` + unpairMsg + `,{clientInstanceId:z}),{timeoutMs:15E3})))}finally{D()}})};}}catch(_){}`
-		out = reMainJSRemoteRpcHook.ReplaceAll(out, []byte(`$1`+hook+`$2`))
+		out = reMainJSRemoteRpcHook.ReplaceAll(out, []byte(`${1}`+hook+`${2}`))
 	}
 	if bytes.Contains(out, mainJSAgentFinishedGateOld) && !bytes.Contains(out, mainJSAgentFinishedGateNew) {
 		out = bytes.ReplaceAll(out, mainJSAgentFinishedGateOld, mainJSAgentFinishedGateNew)

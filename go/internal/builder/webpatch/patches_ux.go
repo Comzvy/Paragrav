@@ -731,13 +731,27 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 		if m := regexp.MustCompile(`var\s+([A-Za-z0-9_$]+)=` + regexp.QuoteMeta(jSel) + `\(`).FindStringSubmatch(content[maxInt(0, jydIdx[0]-1200):jydIdx[0]]); m != nil {
 			jFallback = m[1]
 		}
-		jRepl := fmt.Sprintf(`function %s(a){/*__agContextIndicatorPatch*/var b=%s(a);return %s(b%s,{selector:%s,equalityFn:%s})};`,
-			jFn, jOpt, jSel, func() string {
+		jRepl := fmt.Sprintf(`function %s(a){/*__agContextIndicatorPatch*/var b=%s(a),_agEmpty={getState:()=>void 0,onDidChange:()=>({dispose:()=>{}}),dispose:()=>{}};return %s(b&&typeof b.getState==="function"?b:(%s&&typeof %s.getState==="function"?%s:_agEmpty),{selector:%s,equalityFn:%s})};`,
+			jFn, jOpt, jSel,
+			func() string {
 				if jFallback != "" {
-					return "??" + jFallback
+					return jFallback
 				}
-				return ""
-			}(), jSelector, jEq)
+				return "null"
+			}(),
+			func() string {
+				if jFallback != "" {
+					return jFallback
+				}
+				return "null"
+			}(),
+			func() string {
+				if jFallback != "" {
+					return jFallback
+				}
+				return "_agEmpty"
+			}(),
+			jSelector, jEq)
 		eRepl := fmt.Sprintf(`contextUsageIndicator:%s?%s.createElement(%s,{conversationId:%s,currentModelConfig:typeof Ba!=="undefined"?Ba:void 0,quotaScope:typeof Da!=="undefined"?Da:void 0}):void 0,`,
 			submatchGroup(content, ehdIdx, 1), submatchGroup(content, ehdIdx, 3), submatchGroup(content, ehdIdx, 4), submatchGroup(content, ehdIdx, 2))
 		lP := submatchGroup(content, lydIdx, 1)

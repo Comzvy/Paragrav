@@ -160,9 +160,13 @@ async function main() {
       ]);
 
       const bodyMatch = dom.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-      const bodyLen = bodyMatch ? bodyMatch[1].trim().length : 0;
+      const bodyRaw = bodyMatch ? bodyMatch[1].trim() : '';
+      const bodyLen = bodyRaw.length;
       const hasRoot = /<div[^>]+id=["']?(root|app)["']?/i.test(dom) || bodyLen > 100;
-      const ok = screenshotOk && hasRoot;
+      const bodyText = bodyRaw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ');
+      const fatalMatch = bodyText.match(/Something went wrong!|ReferenceError:|TypeError:|is not a function|is not defined/i);
+      const hasFatalError = Boolean(fatalMatch);
+      const ok = screenshotOk && hasRoot && !hasFatalError;
 
       report.checks.push({
         viewport: vp.name,
@@ -170,6 +174,7 @@ async function main() {
         screenshot: path.basename(vp.screenshot),
         screenshot_bytes: stat ? stat.size : 0,
         body_chars: bodyLen,
+        fatal_error: fatalMatch ? fatalMatch[0] : null,
         ok,
       });
 

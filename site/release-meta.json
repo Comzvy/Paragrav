@@ -1,15 +1,13 @@
 {
-  "version": "v1.1.4",
-  "version_code": 6,
+  "version": "v1.1.5-rc.1",
+  "version_code": 7,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 97,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Upstream Antigravity Core & Web UI v2.43.0: Synced core runtime and web workbench patches to Antigravity v2.43.0.",
-    "WebView Boot & Strict-Mode Crash Fixes (patches_ux.go, patches_hybrid.go, patches_core.go): Fixed TypeError: a.getState is not a function in the v2.43.0 X8d context usage indicator hook by safely reading agentStateProvider via useContext(yJ) with listen/peek and BGb fallback.",
-    "Automated Regression Guardrails (strict_invariants_test.go, ui_smoke_check.mjs): Added automated Go invariant checks for node --check, dropped var/let/const declarations, and broken comma-separated var chains on patched web/main.js.",
-    "Release Asset Cleanup (.github/workflows/build-and-release.yml, desktop/internal/updater/updater.go): Discontinued Paragrav-slim-v*-arm64.apk releases (existing Slim installs remain compatible for upgrading to Standard)."
+    "Right Side Pane Full-Width Popover Fix (patches_hybrid.go, patches_ux.go): Replaced the brittle newline-sensitive auxPaneComponent string match in PatchDesktopPortraitUX with a whitespace-tolerant regex (rePortraitAuxPane) and explicit __agPortraitAuxPanePatch marker so Antigravity v2.43.0 again injects {runtimeGating:{host:[ej.Web.Desktop]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}} into the primary platform config.",
+    "Narrow Viewport Top Bar Cleanup (web/src/patches/gemini_ui/surfaces.js): On viewports <= 639px, hides the floating outer-shell left header cluster (sidebar toggle + search icon) while the right side pane drawer is open or being dragged so those icons never overlap the right pane header/search bar."
   ]
 }

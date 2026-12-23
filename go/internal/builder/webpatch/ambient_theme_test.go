@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -3315,7 +3316,11 @@ func TestTerminalActiveSpinnerGatedWhenOpened(t *testing.T) {
 	if idx == -1 {
 		t.Fatalf("patched terminal-active anchor not found in patched web/main.js")
 	}
-	endRel := strings.Index(patched[idx:], endAnchor)
+	endRel := -1
+	if loc := regexp.MustCompile(`[A-Za-z0-9_$]+\.createElement\("div",\{className:"w-full h-full relative",ref:[A-Za-z0-9_$]+\}\),`).FindStringIndex(patched[idx:]); loc != nil {
+		endRel = loc[0]
+		endAnchor = patched[idx+loc[0] : idx+loc[1]]
+	}
 	if endRel == -1 {
 		t.Fatalf("terminal container div not found after terminal-active anchor")
 	}

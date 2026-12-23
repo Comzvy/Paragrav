@@ -90,15 +90,35 @@ func PatchOverlayScrollbarClipping(content string) (string, bool) {
 
 	svTarget := `function SV(a){if(!a.isConnected)return!0;if(QV.size===0)return!1;`
 	svRepl := overlayScrollbarHelpersJS + `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;if(QV.size===0)return!1;`
+	svTargetV243 := `function DY(a){if(!a.isConnected)return!0;if(CY.size===0)return!1;`
+	svReplV243 := overlayScrollbarHelpersJS + `function DY(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;if(CY.size===0)return!1;`
+	if !strings.Contains(content, svTarget) && strings.Contains(content, svTargetV243) {
+		svTarget, svRepl = svTargetV243, svReplV243
+	}
 
 	vFloatTarget := "var ra=q.current;if(l&&ra){var na=sa.getBoundingClientRect();if(k){var ea=na.top+sa.clientTop+(sa.clientHeight||na.height)-2-12;sa=na.left+sa.clientLeft+2}else{var pa=sa.clientWidth||na.width;ea=na.top+sa.clientTop+2;sa=na.left+sa.clientLeft+pa-2-12}na=Math.max(0,oa-\n4);pa=M.current;pa&&pa.top===ea&&pa.left===sa&&pa.length===na||(M.current={top:ea,left:sa,length:na},ra.style.top=`${ea}px`,ra.style.left=`${sa}px`,k?ra.style.width=`${na}px`:ra.style.height=`${na}px`)}"
 	vFloatRepl := "var ra=q.current;if(l&&ra){var _agEl=sa,na=sa.getBoundingClientRect();if(k){var ea=na.top+sa.clientTop+(sa.clientHeight||na.height)-2-12;sa=na.left+sa.clientLeft+2}else{var pa=sa.clientWidth||na.width;ea=na.top+sa.clientTop+2;sa=na.left+sa.clientLeft+pa-2-12}na=Math.max(0,oa-\n4);var _agC=_agApplyOverlayTrackClip(_agEl,ra,sa,ea,na,k);pa=M.current;pa&&pa.top===ea&&pa.left===sa&&pa.length===na&&pa.clip===_agC.clipPath&&pa.hid===_agC.hidden||(M.current={top:ea,left:sa,length:na,clip:_agC.clipPath,hid:_agC.hidden},ra.style.top=`${ea}px`,ra.style.left=`${sa}px`,k?ra.style.width=`${na}px`:ra.style.height=`${na}px`,ra.style.clipPath=_agC.clipPath,ra.style.webkitClipPath=_agC.clipPath,ra.style.visibility=_agC.hidden?\"hidden\":\"\")}"
+	vFloatTargetV243 := "var ia=q.current;if(l&&ia){var pa=oa.getBoundingClientRect();if(k){var la=pa.top+oa.clientTop+(oa.clientHeight||pa.height)-2-12;oa=pa.left+oa.clientLeft+2}else{var na=oa.clientWidth||pa.width;la=pa.top+oa.clientTop+2;oa=pa.left+oa.clientLeft+na-2-12}pa=Math.max(0,da-\n4);na=M.current;na&&na.top===la&&na.left===oa&&na.length===pa||(M.current={top:la,left:oa,length:pa},ia.style.top=`${la}px`,ia.style.left=`${oa}px`,k?ia.style.width=`${pa}px`:ia.style.height=`${pa}px`)}"
+	vFloatReplV243 := "var ia=q.current;if(l&&ia){var _agEl=oa,pa=oa.getBoundingClientRect();if(k){var la=pa.top+oa.clientTop+(oa.clientHeight||pa.height)-2-12;oa=pa.left+oa.clientLeft+2}else{var na=oa.clientWidth||pa.width;la=pa.top+oa.clientTop+2;oa=pa.left+oa.clientLeft+na-2-12}pa=Math.max(0,da-\n4);var _agC=_agApplyOverlayTrackClip(_agEl,ia,oa,la,pa,k);na=M.current;na&&na.top===la&&na.left===oa&&na.length===pa&&na.clip===_agC.clipPath&&na.hid===_agC.hidden||(M.current={top:la,left:oa,length:pa,clip:_agC.clipPath,hid:_agC.hidden},ia.style.top=`${la}px`,ia.style.left=`${oa}px`,k?ia.style.width=`${pa}px`:ia.style.height=`${pa}px`,ia.style.clipPath=_agC.clipPath,ia.style.webkitClipPath=_agC.clipPath,ia.style.visibility=_agC.hidden?\"hidden\":\"\")}"
+	if !strings.Contains(content, vFloatTarget) && strings.Contains(content, vFloatTargetV243) {
+		vFloatTarget, vFloatRepl = vFloatTargetV243, vFloatReplV243
+	}
 
 	addListenersTarget := `l&&(document.addEventListener("scroll",Ha,{capture:!0,passive:!0}),window.addEventListener("resize",Ka,{passive:!0}));`
 	addListenersRepl := `var _agObsClip=l?_agObserveFloatingClip(ia,Ka):null;l&&(document.addEventListener("scroll",Ha,{capture:!0,passive:!0}),window.addEventListener("resize",Ka,{passive:!0}));`
+	addListenersTargetV243 := `l&&(document.addEventListener("scroll",Ia,{capture:!0,passive:!0}),window.addEventListener("resize",Ra,{passive:!0}));`
+	addListenersReplV243 := `var _agObsClip=l?_agObserveFloatingClip(ca,Ra):null;l&&(document.addEventListener("scroll",Ia,{capture:!0,passive:!0}),window.addEventListener("resize",Ra,{passive:!0}));`
+	if !strings.Contains(content, addListenersTarget) && strings.Contains(content, addListenersTargetV243) {
+		addListenersTarget, addListenersRepl = addListenersTargetV243, addListenersReplV243
+	}
 
 	rmListenersTarget := `l&&(document.removeEventListener("scroll",Ha,{capture:!0}),window.removeEventListener("resize",Ka));`
 	rmListenersRepl := `_agObsClip&&_agObsClip();l&&(document.removeEventListener("scroll",Ha,{capture:!0}),window.removeEventListener("resize",Ka));`
+	rmListenersTargetV243 := `l&&(document.removeEventListener("scroll",Ia,{capture:!0}),window.removeEventListener("resize",Ra));`
+	rmListenersReplV243 := `_agObsClip&&_agObsClip();l&&(document.removeEventListener("scroll",Ia,{capture:!0}),window.removeEventListener("resize",Ra));`
+	if !strings.Contains(content, rmListenersTarget) && strings.Contains(content, rmListenersTargetV243) {
+		rmListenersTarget, rmListenersRepl = rmListenersTargetV243, rmListenersReplV243
+	}
 
 	if !strings.Contains(content, svTarget) ||
 		!strings.Contains(content, vFloatTarget) ||
@@ -131,10 +151,10 @@ func VerifyOverlayScrollbarClipping(content string) []string {
 		ok   bool
 	}{
 		{"overlay_scrollbar_clip:marker", strings.Contains(content, OverlayScrollbarClipMarker)},
-		{"overlay_scrollbar_clip:sv_drag_guard", strings.Contains(content, `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`)},
-		{"overlay_scrollbar_clip:clip_apply", strings.Contains(content, `var _agC=_agApplyOverlayTrackClip(_agEl,ra,sa,ea,na,k);`)},
-		{"overlay_scrollbar_clip:clip_styles", strings.Contains(content, `ra.style.clipPath=_agC.clipPath,ra.style.webkitClipPath=_agC.clipPath,ra.style.visibility=_agC.hidden?"hidden":""`)},
-		{"overlay_scrollbar_clip:observe_add", strings.Contains(content, `var _agObsClip=l?_agObserveFloatingClip(ia,Ka):null;`)},
+		{"overlay_scrollbar_clip:sv_drag_guard", strings.Contains(content, `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`) || strings.Contains(content, `function DY(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`)},
+		{"overlay_scrollbar_clip:clip_apply", strings.Contains(content, `var _agC=_agApplyOverlayTrackClip(_agEl,ra,sa,ea,na,k);`) || strings.Contains(content, `var _agC=_agApplyOverlayTrackClip(_agEl,ia,oa,la,pa,k);`)},
+		{"overlay_scrollbar_clip:clip_styles", strings.Contains(content, `ra.style.clipPath=_agC.clipPath,ra.style.webkitClipPath=_agC.clipPath,ra.style.visibility=_agC.hidden?"hidden":""`) || strings.Contains(content, `ia.style.clipPath=_agC.clipPath,ia.style.webkitClipPath=_agC.clipPath,ia.style.visibility=_agC.hidden?"hidden":""`)},
+		{"overlay_scrollbar_clip:observe_add", strings.Contains(content, `var _agObsClip=l?_agObserveFloatingClip(ia,Ka):null;`) || strings.Contains(content, `var _agObsClip=l?_agObserveFloatingClip(ca,Ra):null;`)},
 		{"overlay_scrollbar_clip:observe_cleanup", strings.Contains(content, `_agObsClip&&_agObsClip();`)},
 	}
 	var failed []string

@@ -118,7 +118,7 @@ var (
 		false,
 	)
 	reOlderVisEffect = MustCompileBackref(
-		`\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{if\(typeof document!=="undefined"\)\{var ([A-Za-z0-9_$]+)=\(\)=>\{document\.visibilityState==="hidden"\?\(([A-Za-z0-9_$]+)\.current!==void 0&&\(cancelAnimationFrame\(\3\.current\),\3\.current=void 0\),clearTimeout\(([A-Za-z0-9_$]+)\.current\),\4\.current=void 0,([A-Za-z0-9_$]+)\.current=([A-Za-z0-9_$]+)\.current\):\(\5\.current=void 0,([A-Za-z0-9_$]+)\.current\|\|([A-Za-z0-9_$]+)\.current!==void 0\|\|([A-Za-z0-9_$]+)\(\)\)\};document\.addEventListener\("visibilitychange",\s*\2\);return\(\)=>\{document\.removeEventListener\("visibilitychange",\2\)\}\}\},\[\7,\9,\6\]\)`,
+		`\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{if\(typeof document!=="undefined"\)\{var ([A-Za-z0-9_$]+)=\(\)=>\{document\.visibilityState==="hidden"\?\s*\(([A-Za-z0-9_$]+)\.current!==void 0&&\(cancelAnimationFrame\(\3\.current\),\3\.current=void 0\),clearTimeout\(([A-Za-z0-9_$]+)\.current\),\4\.current=void 0,([A-Za-z0-9_$]+)\.current=([A-Za-z0-9_$]+)\.current\):\(\5\.current=void 0,([A-Za-z0-9_$]+)\.current\|\|([A-Za-z0-9_$]+)\.current!==void 0\|\|([A-Za-z0-9_$]+)\(\)\)\};document\.addEventListener\("visibilitychange",\s*\2\);return\(\)=>\{document\.removeEventListener\("visibilitychange",\2\)\}\}\},\[\7,\9,\6\]\)`,
 		false,
 	)
 
@@ -169,6 +169,25 @@ func PatchAppearance(content string) (string, bool) {
 	if strings.Contains(content, "Desktop Mode") || strings.Contains(content, "ag_desktop_mode") {
 		fmt.Println("[web-patch] Desktop Mode toggle already present in main.js")
 		return content, false
+	}
+
+	v243HookTarget := `P=g!==3;var Q=g!==2,R=chrome.i18n.getMessage("8886642965462916654"),`
+	v243ThemeTarget := `a(ij.THEME_MODE)&&I.createElement("div",{ref:b},I.createElement(XJc,{label:S,value:g,options:f,resolveOptionToDescription:Y5e,resolveOptionToIconName:Z5e,onSelect:m}))`
+	if strings.Contains(content, v243HookTarget) && strings.Contains(content, v243ThemeTarget) {
+		injectedHook := "var [isDesktop,setIsDesktop]=(0,I.useState)(()=>{" +
+			"try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();" +
+			"var s=localStorage.getItem('ag_desktop_mode');return s===null?!0:s==='true'}catch(_){return !0}});" +
+			"var onDesktopToggle=(0,I.useCallback)(v=>{" +
+			"setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));" +
+			"if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);" +
+			v243HookTarget
+		injectedTheme := v243ThemeTarget +
+			`,I.createElement("div",{id:"appearance-desktop-mode",className:"w-full"},` +
+			`I.createElement(xW,{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",rightElement:I.createElement(MW,{checked:isDesktop,onCheckedChange:onDesktopToggle})}))`
+		content = strings.Replace(content, v243HookTarget, injectedHook, 1)
+		content = strings.Replace(content, v243ThemeTarget, injectedTheme, 1)
+		fmt.Println("[web-patch] Successfully patched Desktop Mode into Appearance (v2.43.0 react=I, row=xW/MW)")
+		return content, true
 	}
 
 	v242HookTarget := `P=g!==3;var Q=g!==2,R=chrome.i18n.getMessage("8886642965462916654"),`
@@ -291,6 +310,23 @@ func PatchTouchHapticsSetting(content string) (string, bool) {
 		return content, false
 	}
 
+	// v2.43.0 unified Settings -> General (hXc)
+	v243HookTarget := `var x=!!d.get("settings")?.collapseAdvancedGeneralSettings;d=l(ij.PROJECT_4K_MODE);`
+	v243JsxTarget := "g&&I.createElement(g,null),k&&I.createElement(k,null),I.createElement(YWc,"
+	if strings.Contains(content, v243HookTarget) && strings.Contains(content, v243JsxTarget) {
+		hookRepl := `/*__agTouchHapticsSettingPatch*/` +
+			`var [_agHapticsOn,_setAgHapticsOn]=(0,I.useState)(()=>{try{if(typeof window.__agTouchHapticsEnabled==="function")return !!window.__agTouchHapticsEnabled();var s=localStorage.getItem("paragrav.touchVibrationEnabled");return s===null?!0:(s!=="false"&&s!=="0")}catch(_){return !0}});` +
+			`(0,I.useEffect)(()=>{var h=ev=>{try{if(ev&&ev.detail&&typeof ev.detail.enabled==="boolean"){_setAgHapticsOn(ev.detail.enabled);return}if(typeof window.__agTouchHapticsEnabled==="function")_setAgHapticsOn(!!window.__agTouchHapticsEnabled())}catch(_){}};window.addEventListener("ag-touch-haptics-changed",h);return()=>{window.removeEventListener("ag-touch-haptics-changed",h)}},[]);` +
+			`var _onAgHapticsToggle=(0,I.useCallback)(v=>{_setAgHapticsOn(!!v);try{if(typeof window.__agSetTouchHapticsEnabled==="function"){window.__agSetTouchHapticsEnabled(!!v,{pulse:!0})}else{localStorage.setItem("paragrav.touchVibrationEnabled",v?"true":"false")}}catch(_){}},[]);` +
+			`var _agHapticsSection=I.createElement(yW,{title:"Touch & Haptics",id:"touch-haptics"},I.createElement(wW,null,I.createElement("div",{id:"agy-touch-vibration-row","data-agy-haptics-setting":"1","data-testid":"touch-vibration-setting-row",className:"w-full"},I.createElement(xW,{label:"Touch Vibration",description:"Vibrate lightly when tapping buttons, menus, and gestures",rightElement:I.createElement(MW,{checked:_agHapticsOn,onCheckedChange:_onAgHapticsToggle})}))));` +
+			v243HookTarget
+		jsxRepl := "g&&I.createElement(g,null),k&&I.createElement(k,null),_agHapticsSection,I.createElement(YWc,"
+		content = strings.Replace(content, v243HookTarget, hookRepl, 1)
+		content = strings.Replace(content, v243JsxTarget, jsxRepl, 1)
+		fmt.Println("[web-patch] Successfully patched Touch Vibration natively into Settings -> General (v2.43.0 hXc)")
+		return content, true
+	}
+
 	// v2.42.0 unified Settings -> General (Vyd)
 	v242HookTarget := `var z=(0,H.useRef)(null),B=(0,H.useRef)(null),D=(0,H.useCallback)(()=>{},[]),`
 	v242JsxTarget := ",g&&H.createElement(g,null),k&&H.createElement(k,null),m&&\nH.createElement(uqd,"
@@ -346,6 +382,31 @@ func PatchKeepScreenOnSetting(content string) (string, bool) {
 	if strings.Contains(content, "__agKeepScreenOnSettingPatch") {
 		fmt.Println("[web-patch] Native Keep Screen On setting already present in main.js")
 		return content, false
+	}
+
+	// v2.43.0 unified Settings -> General (hXc)
+	v243HookTarget := `var x=!!d.get("settings")?.collapseAdvancedGeneralSettings;d=l(ij.PROJECT_4K_MODE);`
+	if strings.Contains(content, v243HookTarget) {
+		v243HapticsAnchor := ",_agHapticsSection,I.createElement(YWc,"
+		v243RawAnchor := "g&&I.createElement(g,null),k&&I.createElement(k,null),I.createElement(YWc,"
+		hookRepl := `/*__agKeepScreenOnSettingPatch*/` +
+			`var [_agKeepScreenOn,_setAgKeepScreenOn]=(0,I.useState)(()=>{try{if(typeof window.__agKeepScreenOnEnabled==="function")return !!window.__agKeepScreenOnEnabled();if(typeof window.__AG_KEEP_SCREEN_ON__==="boolean")return window.__AG_KEEP_SCREEN_ON__;var s=localStorage.getItem("paragrav.keepScreenOn");return s==="true"||s==="1"}catch(_){return !1}});` +
+			`(0,I.useEffect)(()=>{var h=ev=>{try{if(ev&&ev.detail&&typeof ev.detail.enabled==="boolean"){_setAgKeepScreenOn(ev.detail.enabled);return}if(typeof window.__agKeepScreenOnEnabled==="function")_setAgKeepScreenOn(!!window.__agKeepScreenOnEnabled())}catch(_){}};window.addEventListener("ag-keep-screen-on-changed",h);return()=>{window.removeEventListener("ag-keep-screen-on-changed",h)}},[]);` +
+			`var _onAgKeepScreenOnToggle=(0,I.useCallback)(v=>{_setAgKeepScreenOn(!!v);try{if(typeof window.__agSetKeepScreenOnEnabled==="function"){window.__agSetKeepScreenOnEnabled(!!v)}else{localStorage.setItem("paragrav.keepScreenOn",v?"true":"false")}}catch(_){}},[]);` +
+			`var _agScreenSection=I.createElement(yW,{title:"Screen",id:"screen-keep-awake"},I.createElement(wW,null,I.createElement("div",{id:"agy-keep-screen-on-row","data-agy-keep-screen-on-setting":"1","data-testid":"keep-screen-on-setting-row",className:"w-full"},I.createElement(xW,{label:"Keep Screen On",description:"Prevent the screen from sleeping while Paragrav is open",rightElement:I.createElement(MW,{checked:_agKeepScreenOn,onCheckedChange:_onAgKeepScreenOnToggle})}))));` +
+			v243HookTarget
+		switch {
+		case strings.Contains(content, v243HapticsAnchor):
+			content = strings.Replace(content, v243HookTarget, hookRepl, 1)
+			content = strings.Replace(content, v243HapticsAnchor, ",_agHapticsSection,_agScreenSection,I.createElement(YWc,", 1)
+			fmt.Println("[web-patch] Successfully patched Keep Screen On natively into Settings -> General (v2.43.0 hXc)")
+			return content, true
+		case strings.Contains(content, v243RawAnchor):
+			content = strings.Replace(content, v243HookTarget, hookRepl, 1)
+			content = strings.Replace(content, v243RawAnchor, "g&&I.createElement(g,null),k&&I.createElement(k,null),_agScreenSection,I.createElement(YWc,", 1)
+			fmt.Println("[web-patch] Successfully patched Keep Screen On natively into Settings -> General (v2.43.0 hXc)")
+			return content, true
+		}
 	}
 
 	// v2.42.0 unified Settings -> General (Vyd)
@@ -721,6 +782,14 @@ func PatchRemoteProjectsStartup(content string) (string, bool) {
 				hdr, aVar, bVar, bVar, bVar, bVar, bVar, bVar,
 			)
 			content = content[:uiStart+m[0]] + repl + content[uiStart+m[1]:]
+			modified = true
+		}
+	}
+	if !strings.Contains(content, "__agRemoteStartupPatch") {
+		v243GetExp := "getExperimentEnabled(a){return(a=\nthis.experiments[a])?!a.disabled:!1}"
+		v243GetExpRepl := `getExperimentEnabled(a){/*__agRemoteStartupPatch*/var _x=this.experiments[a];return _x?!_x.disabled:(a==="enable-audio-transcription"||a==="enable-remote-ai"||a==="enable-github-decorator"||a==="enable-voice-relay"||a==="enable-i18n")}`
+		if strings.Contains(content, v243GetExp) {
+			content = strings.Replace(content, v243GetExp, v243GetExpRepl, 1)
 			modified = true
 		}
 	}
@@ -1421,6 +1490,30 @@ func PatchMobileProjectSettings(content string) (string, bool) {
 		modified = true
 	}
 
+	v243XecHdr := `t=r.path.length;q=t===0;var y=r.path[0]??r.exiting[0],A=y?.startsWith("workspace:"),{navigateToScreen:C}=tW(),z=()=>{u!==void 0&&d(ZE(void 0));r.pop()},B=`
+	v243XecWs := `p.map(H=>I.createElement(I.Fragment,{key:H.section},I.createElement(jYc,{text:cHc(H.section)}),H.screens.map(M=>I.createElement(iYc,{key:M,text:M,label:c(M),onClick:()=>{C(M);r.push(M)}})))),`
+	if !strings.Contains(content, "_agPid=") && strings.Contains(content, v243XecHdr) && strings.Contains(content, v243XecWs) {
+		projHook := `var _agCtxPid=Ml(cF);var _agSelPid=Ml(bF);var _agPid=_agCtxPid||_agSelPid;` +
+			`var _agHideProjs=!!f.get("settings")?.hideProjects;` +
+			`var _agApIds=Ml(Uo);` +
+			`var _agProjRaw=Pl(Wn().projectsStateProvider);` +
+			`var _agArchived=U0c();` +
+			`var _agSidecars=S0c();` +
+			`var [_agShowAll,_agSetShowAll]=(0,I.useState)(!1);` +
+			`var _agProjMap=(0,I.useMemo)(function(){var _m=new Map();for(var _i=0,_arr=_agProjRaw||[];_i<_arr.length;_i++){var _it=_arr[_i];if(_it&&_it.project&&_it.project.id)_m.set(_it.project.id,_it.project)}return _m},[_agProjRaw]);` +
+			`var _agProjs=(0,I.useMemo)(function(){var _ids=_agApIds||[],_out=[];for(var _i=0;_i<_ids.length;_i++){var _id=_ids[_i];if(!_id||_id==="outside-of-project")continue;if(_agArchived&&_agArchived.has(_id))continue;if(_id!==_agPid&&_agSidecars&&_agSidecars.has(_id))continue;var _pr=_agProjMap.get(_id);if(_pr&&(_pr.isWorkspaceOnly||_pr.archived||(_id!==_agPid&&_pr.sidecar)))continue;_out.push({id:_id,name:(_pr&&_pr.name)||_id})}return _out},[_agApIds,_agArchived,_agSidecars,_agProjMap,_agPid]);` +
+			`var _agVisProjs=_agShowAll||_agProjs.length<=3?_agProjs:_agProjs.slice(0,3);` +
+			`var _agIsProjScreen=t==="Project General"||t==="Project Folders"||t==="Project Agent";` +
+			`(0,I.useEffect)(function(){if(_agPid&&_agIsProjScreen){var _pk="project:"+_agPid;if(r.path[0]!==_pk)r.replace([_pk])}},[_agPid,_agIsProjScreen]);`
+		vNew := `t=r.path.length;q=t===0;var y=r.path[0]??r.exiting[0],A=y?.startsWith("workspace:"),{navigateToScreen:C}=tW(),z=()=>{u!==void 0&&d(ZE(void 0));if(y&&y.startsWith("project:"))d(XE("General"));r.pop()},B=`
+		projSection := `!_agHideProjs&&_agProjs.length>0&&I.createElement(I.Fragment,null,I.createElement(jYc,{text:"Projects"}),` +
+			`_agVisProjs.map(function(it){var pid=it.id,pname=it.name;return I.createElement(iYc,{key:pid,text:"project-"+pid,label:pname,onClick:function(){d(ftb(pid));d(etb({projectId:pid}));r.push("project:"+pid)}})}),` +
+			`_agProjs.length>3&&I.createElement("button",{type:"button",className:"mx-1 px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground border-none bg-transparent text-left cursor-pointer outline-none select-none",onClick:function(){_agSetShowAll(function(s){return !s})}},_agShowAll?"Show Less":"Show All ("+_agProjs.length+")")),`
+		content = strings.Replace(content, v243XecHdr, projHook+vNew, 1)
+		content = strings.Replace(content, v243XecWs, projSection+v243XecWs, 1)
+		modified = true
+	}
+
 	if modified {
 		fmt.Println("[web-patch] Successfully patched mobile Project Settings (__agMobileProjectSettingsPatch)")
 	} else {
@@ -1579,6 +1672,12 @@ func PatchGoogleAccountsHooks(content string) (string, bool) {
 		modified = true
 	}
 
+	pucTargetV243 := `function LJc(){var a=Ll(),b=Kl(),c=(0,I.useContext)(eA),d=Ml(Hl),f=Od()?.core.authService,`
+	pucReplV243 := `function LJc(){var a=Ll(),b=Kl(),c=(0,I.useContext)(eA),d=Ml(Hl),f=Od()?.core.authService,` +
+		`_agCc=Od()?.core.cloudCodeService;` +
+		`(0,I.useEffect)(()=>{if(_agCc&&typeof _agCc.retrieveUserQuotaSummary==="function")` +
+		`try{window.__agGoogleAccounts?.setQuotaFetcher?.(_agCc.retrieveUserQuotaSummary.bind(_agCc))}catch(_){}},[_agCc]);` +
+		`var `
 	pucTargetV242 := `function Upd(){var a=El(),b=Dl(),c=(0,H.useContext)(Iz),d=Fl(Al),f=Md()?.core.authService,`
 	pucReplV242 := `function Upd(){var a=El(),b=Dl(),c=(0,H.useContext)(Iz),d=Fl(Al),f=Md()?.core.authService,` +
 		`_agCc=Md()?.core.cloudCodeService;` +
@@ -1591,7 +1690,10 @@ func PatchGoogleAccountsHooks(content string) (string, bool) {
 		`(0,H.useEffect)(()=>{if(_agCc&&typeof _agCc.retrieveUserQuotaSummary==="function")` +
 		`try{window.__agGoogleAccounts?.setQuotaFetcher?.(_agCc.retrieveUserQuotaSummary.bind(_agCc))}catch(_){}},[_agCc]);` +
 		`var `
-	if strings.Contains(content, pucTargetV242) {
+	if strings.Contains(content, pucTargetV243) {
+		content = strings.Replace(content, pucTargetV243, pucReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, pucTargetV242) {
 		content = strings.Replace(content, pucTargetV242, pucReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, pucTarget) {
@@ -1599,6 +1701,12 @@ func PatchGoogleAccountsHooks(content string) (string, bool) {
 		modified = true
 	}
 
+	bmbTargetV243 := `if(!a)return ZD;try{let {response:h,overageInfo:k,fromBusinessAiCode:l}=g(await f(d===void 0?a(c):a(c,d)));return Qnb(h,k?.enabled,l)}`
+	bmbReplV243 := `if(!a)return ZD;` +
+		`if(d===void 0)try{window.__agGoogleAccounts?.setQuotaFetcher?.(a)}catch(_){}` +
+		`try{let {response:h,overageInfo:k,fromBusinessAiCode:l}=g(await f(d===void 0?a(c):a(c,d)));` +
+		`if(d===void 0)try{window.__agGoogleAccounts?.onQuotaSummary?.(h)}catch(_){}` +
+		`return Qnb(h,k?.enabled,l)}`
 	bmbTargetV242 := `if(!a)return zD;try{let {response:h,overageInfo:k,fromBusinessAiCode:l}=g(await f(d===void 0?a(c):a(c,d)));return amb(h,k?.enabled,l)}`
 	bmbReplV242 := `if(!a)return zD;` +
 		`if(d===void 0)try{window.__agGoogleAccounts?.setQuotaFetcher?.(a)}catch(_){}` +
@@ -1613,7 +1721,10 @@ func PatchGoogleAccountsHooks(content string) (string, bool) {
 		`return clb(h,k?.enabled)}`
 	h9aTarget := `let {response:g}=f(await d(a(c)));return{groups:g?.groups??[],description:g?.description,isInitialized:!0}`
 	h9aRepl := `let {response:g}=f(await d(a(c)));try{window.__agGoogleAccounts?.onQuotaSummary?.(g)}catch(_){}return{groups:g?.groups??[],description:g?.description,isInitialized:!0}`
-	if strings.Contains(content, bmbTargetV242) {
+	if strings.Contains(content, bmbTargetV243) {
+		content = strings.Replace(content, bmbTargetV243, bmbReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, bmbTargetV242) {
 		content = strings.Replace(content, bmbTargetV242, bmbReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, ifbTarget) {
@@ -1669,6 +1780,9 @@ func PatchGroupByPersistence(content string) (string, bool) {
 		`function _agGBRead(key,svc){var recKey="__pg_groupby_v1_"+key,ckKey="pg_groupby_"+key,ls=null;try{if(typeof window!=="undefined"&&window.localStorage)ls=window.localStorage}catch(_){}var lsRec=null,lsRaw=null,svcRaw=null,ckRec=null;try{lsRec=_agGBParseRec(ls&&ls.getItem(recKey))}catch(_){}try{lsRaw=_agGBNorm(ls&&ls.getItem(key))}catch(_){}try{svcRaw=_agGBNorm(svc&&typeof svc.get==="function"?svc.get(key):null)}catch(_){}try{ckRec=_agGBParseRec(_agGBReadCookie(ckKey))}catch(_){}var best=null;if(lsRec&&ckRec){best=ckRec.ts>lsRec.ts?ckRec:lsRec}else if(ckRec){best=ckRec}else if(lsRec){best=lsRec}else if(svcRaw){best={v:svcRaw,ts:0}}else if(lsRaw){best={v:lsRaw,ts:0}}if(!best)return null;if(best.ts>_agGBLastTs)_agGBLastTs=best.ts;var rec=best.v+"|"+best.ts;if(ls){try{var needLs=!lsRaw||(ckRec&&(!lsRec||ckRec.ts>lsRec.ts));if(needLs&&ls.getItem(key)!==best.v)ls.setItem(key,best.v);if(!lsRec||lsRec.v!==best.v||lsRec.ts<best.ts)ls.setItem(recKey,rec)}catch(_){}}if(!ckRec||ckRec.v!==best.v||ckRec.ts<best.ts){_agGBWriteCookie(ckKey,rec)}return best.v}` +
 		`function _agGBWrite(key,val){var norm=_agGBNorm(val);if(!norm)return null;var ts=Math.max(Date.now(),_agGBLastTs+1);_agGBLastTs=ts;var recKey="__pg_groupby_v1_"+key,ckKey="pg_groupby_"+key,rec=norm+"|"+ts;try{if(typeof window!=="undefined"&&window.localStorage){window.localStorage.setItem(key,norm);window.localStorage.setItem(recKey,rec)}}catch(_){}_agGBWriteCookie(ckKey,rec);return norm}`
 
+	qhdTarget := `function qhd(a,b){a=nhd(a);var c=(0,I.useCallback)(d=>d==="recency"?"none":d==="environment"?"project":typeof d==="string"&&["project","repo","location","status","none"].includes(d)?d:b,[b]);return Bk(a,dhd,c,b)}`
+	qhdRepl := gbHelperJS +
+		`function qhd(a,b){a=nhd(a);var s=Od()?.core.storageService,saved=_agGBRead(a,s),d0=saved??b,c=(0,I.useCallback)(d=>_agGBNorm(d)??d0,[d0]),[v,setV]=Bk(a,dhd,c,d0),vRef=(0,I.useRef)(v);vRef.current=v;(0,I.useEffect)(()=>{if(saved&&s&&_agGBNorm(s.get(a))!==saved){try{s.store(a,saved)}catch(_){}}},[a,s,saved]);var setP=(0,I.useCallback)(next=>{var nv=typeof next==="function"?next(vRef.current):next,norm=_agGBNorm(nv);if(!norm)return;vRef.current=norm;_agGBWrite(a,norm);setV(norm)},[a,setV]);return[v,setP]}`
 	d6cTarget := `function d6c(a,b){a=a6c(a);var c=(0,H.useCallback)(d=>d==="recency"?"none":d==="environment"?"project":typeof d==="string"&&["project","repo","location","status","none"].includes(d)?d:b,[b]);return uk(a,N5c,c,b)}`
 	d6cRepl := gbHelperJS +
 		`function d6c(a,b){a=a6c(a);var s=Md()?.core.storageService,saved=_agGBRead(a,s),d0=saved??b,c=(0,H.useCallback)(d=>_agGBNorm(d)??d0,[d0]),[v,setV]=uk(a,N5c,c,d0),vRef=(0,H.useRef)(v);vRef.current=v;(0,H.useEffect)(()=>{if(saved&&s&&_agGBNorm(s.get(a))!==saved){try{s.store(a,saved)}catch(_){}}},[a,s,saved]);var setP=(0,H.useCallback)(next=>{var nv=typeof next==="function"?next(vRef.current):next,norm=_agGBNorm(nv);if(!norm)return;vRef.current=norm;_agGBWrite(a,norm);setV(norm)},[a,setV]);return[v,setP]}`
@@ -1676,7 +1790,10 @@ func PatchGroupByPersistence(content string) (string, bool) {
 	ucdRepl := gbHelperJS +
 		`function tcd(a){return a?"projectsGroupByInternal":"projectsGroupBy"}` +
 		`function ucd(a,b){a=tcd(a);var s=Ld()?.core.storageService,saved=_agGBRead(a,s),d0=saved??b,c=(0,H.useCallback)(d=>_agGBNorm(d)??d0,[d0]),[v,setV]=tk(a,fcd,c,d0),vRef=(0,H.useRef)(v);vRef.current=v;(0,H.useEffect)(()=>{if(saved&&s&&_agGBNorm(s.get(a))!==saved){try{s.store(a,saved)}catch(_){}}},[a,s,saved]);var setP=(0,H.useCallback)(next=>{var nv=typeof next==="function"?next(vRef.current):next,norm=_agGBNorm(nv);if(!norm)return;vRef.current=norm;_agGBWrite(a,norm);setV(norm)},[a,setV]);return[v,setP]}`
-	if strings.Contains(content, d6cTarget) {
+	if strings.Contains(content, qhdTarget) {
+		content = strings.Replace(content, qhdTarget, qhdRepl, 1)
+		modified = true
+	} else if strings.Contains(content, d6cTarget) {
 		content = strings.Replace(content, d6cTarget, d6cRepl, 1)
 		modified = true
 	} else if strings.Contains(content, ucdTarget) {
@@ -1684,12 +1801,17 @@ func PatchGroupByPersistence(content string) (string, bool) {
 		modified = true
 	}
 
-	// 2. Replace iHd (v2.42.0) / pdd (v2.41.1) so default is deterministic.
+	// 2. Replace u0d (v2.43.0) / iHd (v2.42.0) / pdd (v2.41.1) so default is deterministic.
+	u0dTarget := `var u0d=()=>{var {product:a}=wL(),b=P_(),c=Od()?.core.storageService,d=nhd(a.isGoogleInternal),[f]=(0,I.useState)(()=>Wqa()?"none":ohd(c).some(t0d)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=qhd(a.isGoogleInternal,g),l=(0,I.useRef)(!1);(0,I.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`
+	u0dRepl := `var u0d=()=>{var {product:a}=wL(),g=Wqa()?"none":"project";return qhd(a.isGoogleInternal,g)};`
 	ihdTarget := `var iHd=()=>{var {product:a}=SK(),b=g0(),c=Md()?.core.storageService,d=a6c(a.isGoogleInternal),[f]=(0,H.useState)(()=>Lqa()?"none":b6c(c).some(hHd)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=d6c(a.isGoogleInternal,g),l=(0,H.useRef)(!1);(0,H.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`
 	ihdRepl := `var iHd=()=>{var {product:a}=SK(),g=Lqa()?"none":"project";return d6c(a.isGoogleInternal,g)};`
 	pddTarget := `var pdd=()=>{var {product:a}=uJ(),b=g0(),c=Ld()?.core.storageService,d=tcd(a.isGoogleInternal),[f]=(0,H.useState)(()=>rqa()?"none":i0(c?.get("sidebar_collapsed_sections")).some(odd)?"project":"status"),g=b||f==="none"?f:"project",[h,k]=ucd(a.isGoogleInternal,g),l=(0,H.useRef)(!1);(0,H.useEffect)(()=>{b&&!l.current&&(l.current=!0,c&&!c.get(d)&&k(g))},[b,c,d,g,k]);return[h,k]};`
 	pddRepl := `var pdd=()=>{var {product:a}=uJ(),g=rqa()?"none":"project";return ucd(a.isGoogleInternal,g)};`
-	if strings.Contains(content, ihdTarget) {
+	if strings.Contains(content, u0dTarget) {
+		content = strings.Replace(content, u0dTarget, u0dRepl, 1)
+		modified = true
+	} else if strings.Contains(content, ihdTarget) {
 		content = strings.Replace(content, ihdTarget, ihdRepl, 1)
 		modified = true
 	} else if strings.Contains(content, pddTarget) {
@@ -1698,19 +1820,29 @@ func PatchGroupByPersistence(content string) (string, bool) {
 	}
 
 	// 3. Prevent Ied() one-time NUX rollout from auto-enabling sidebar_inbox_mode and hijacking Group By to "status".
+	iedTargetV243 := `return a.get("sidebar_inbox_mode_default_override_v1")!=="1"?(a.store("sidebar_inbox_mode_default_override_v1","1"),a.get("sidebar_inbox_mode")!=="true"&&a.store("sidebar_inbox_mode","true"),!0):f`
+	iedReplV243 := `return a.get("sidebar_inbox_mode_default_override_v1")!=="1"?(a.store("sidebar_inbox_mode_default_override_v1","1"),f):f`
 	iedTarget := `if(h&&(k=g,c.get("sidebar_inbox_mode_default_override_v1")!=="1"))try{c.store("sidebar_inbox_mode_default_override_v1","1"),c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true"),k=!0}catch{k=g}`
 	iedRepl := `if(h&&(k=g,c.get("sidebar_inbox_mode_default_override_v1")!=="1"))try{c.store("sidebar_inbox_mode_default_override_v1","1")}catch{}`
-	if strings.Contains(content, iedTarget) {
+	if strings.Contains(content, iedTargetV243) {
+		content = strings.Replace(content, iedTargetV243, iedReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, iedTarget) {
 		content = strings.Replace(content, iedTarget, iedRepl, 1)
 		modified = true
 	}
 
 	// 4. Prevent fje() from downgrading saved "repo"/"location" to "project" when cloudEnabledProvider is false.
+	fjeJTargetV243 := `{logEvent:D}=zL(),E=BK(rK),[F,G]=u0d(),H=h||E||F!=="repo"&&F!=="location"?F:"project",M=P_(),`
+	fjeJReplV243 := `{logEvent:D}=zL(),E=BK(rK),[F,G]=u0d(),H=F,M=P_(),`
 	fjeJTargetV242 := `{logEvent:B}=VK(),D=WJ(NJ),[E,F]=iHd(),G=g||D||E!=="repo"&&E!=="location"?E:"project",I=g0(),`
 	fjeJReplV242 := `{logEvent:B}=VK(),D=WJ(NJ),[E,F]=iHd(),G=E,I=g0(),`
 	fjeJTarget := `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=g||E||G!=="repo"&&G!=="location"?G:"project",L=g0(),`
 	fjeJRepl := `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=G,L=g0(),`
-	if strings.Contains(content, fjeJTargetV242) {
+	if strings.Contains(content, fjeJTargetV243) {
+		content = strings.Replace(content, fjeJTargetV243, fjeJReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, fjeJTargetV242) {
 		content = strings.Replace(content, fjeJTargetV242, fjeJReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, fjeJTarget) {
@@ -1718,12 +1850,17 @@ func PatchGroupByPersistence(content string) (string, bool) {
 		modified = true
 	}
 
-	// 5. Commit persistence F(Nb) before telemetry B(...) so logging errors can never block saving.
+	// 5. Commit persistence G(Lb) / F(Nb) before telemetry so logging errors can never block saving.
+	fjeAaTargetV243 := `ja=I.useCallback(Lb=>{D(ah.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Lb,previousGroupBy:F}});G(Lb)},[G,F,D])`
+	fjeAaReplV243 := `ja=I.useCallback(Lb=>{G(Lb);try{D(ah.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Lb,previousGroupBy:F}})}catch(_){}},[G,F,D])`
 	fjeAaTargetV242 := `aa=H.useCallback(Nb=>{B(bh.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Nb,previousGroupBy:E}});F(Nb)},[F,E,B])`
 	fjeAaReplV242 := `aa=H.useCallback(Nb=>{F(Nb);try{B(bh.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Nb,previousGroupBy:E}})}catch(_){}},[F,E,B])`
 	fjeAaTarget := `aa=H.useCallback(Hb=>{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}});F(Hb)},[F,G,D])`
 	fjeAaRepl := `aa=H.useCallback(Hb=>{F(Hb);try{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}})}catch(_){}},[F,G,D])`
-	if strings.Contains(content, fjeAaTargetV242) {
+	if strings.Contains(content, fjeAaTargetV243) {
+		content = strings.Replace(content, fjeAaTargetV243, fjeAaReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, fjeAaTargetV242) {
 		content = strings.Replace(content, fjeAaTargetV242, fjeAaReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, fjeAaTarget) {
@@ -1732,22 +1869,32 @@ func PatchGroupByPersistence(content string) (string, bool) {
 	}
 
 	// 6. Prevent Rhe() from coercing "repo"/"location" display value to "project" or hiding those options.
+	rheLTargetV243 := `p=Cxe()??(p?M:void 0);var K=a?.enabled&&!q?"status":p||b!=="repo"&&b!=="location"?b:"project";`
+	rheLReplV243 := `p=Cxe()??(p?M:void 0);var K=a?.enabled&&!q?"status":b;`
 	rheLTargetV242 := `K=mne()??(p?M:void 0),L=a?.enabled&&!q?"status":K||b!=="repo"&&b!=="location"?b:"project";`
 	rheLReplV242 := `K=mne()??(p?M:void 0),L=a?.enabled&&!q?"status":b;`
 	rheMTarget := `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":K||b!=="repo"&&b!=="location"?b:"project";`
 	rheMRepl := `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":b;`
-	if strings.Contains(content, rheLTargetV242) {
+	if strings.Contains(content, rheLTargetV243) {
+		content = strings.Replace(content, rheLTargetV243, rheLReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, rheLTargetV242) {
 		content = strings.Replace(content, rheLTargetV242, rheLReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, rheMTarget) {
 		content = strings.Replace(content, rheMTarget, rheMRepl, 1)
 		modified = true
 	}
+	rhePTargetV243 := `L=[{value:"project",label:t},...(p?[{value:"repo",label:L},{value:"location",label:O}]:[]),{value:"status",label:P},{value:"none",label:Q}];`
+	rhePReplV243 := `L=[{value:"project",label:t},{value:"repo",label:L},{value:"location",label:O},{value:"status",label:P},{value:"none",label:Q}];`
 	rhePTargetV242 := `P=[{value:"project",label:t},...(K?[{value:"repo",label:P},{value:"location",label:Q}]:[]),{value:"status",label:R},{value:"none",label:S}];`
 	rhePReplV242 := `P=[{value:"project",label:t},{value:"repo",label:P},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`
 	rheNTarget := `N=[{value:"project",label:t},...(K?[{value:"repo",label:N},{value:"location",label:Q}]:[]),{value:"status",label:R},{value:"none",label:S}];`
 	rheNRepl := `N=[{value:"project",label:t},{value:"repo",label:N},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`
-	if strings.Contains(content, rhePTargetV242) {
+	if strings.Contains(content, rhePTargetV243) {
+		content = strings.Replace(content, rhePTargetV243, rhePReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, rhePTargetV242) {
 		content = strings.Replace(content, rhePTargetV242, rhePReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, rheNTarget) {
@@ -1756,11 +1903,16 @@ func PatchGroupByPersistence(content string) (string, bool) {
 	}
 
 	// 7. Keep all 5 Group By options consistently present in Xge() as well.
+	xgeOTargetV243 := `O=["project",...(t||K?["repo","location"]:[]),"status","none"];`
+	xgeOReplV243 := `O=["project","repo","location","status","none"];`
 	xgeNTargetV242 := `N=["project",...(t||K?["repo","location"]:[]),"status","none"];`
 	xgeNReplV242 := `N=["project","repo","location","status","none"];`
 	xgePTarget := `P=["project",...(t||K?["repo","location"]:[]),"status","none"];`
 	xgePRepl := `P=["project","repo","location","status","none"];`
-	if strings.Contains(content, xgeNTargetV242) {
+	if strings.Contains(content, xgeOTargetV243) {
+		content = strings.Replace(content, xgeOTargetV243, xgeOReplV243, 1)
+		modified = true
+	} else if strings.Contains(content, xgeNTargetV242) {
 		content = strings.Replace(content, xgeNTargetV242, xgeNReplV242, 1)
 		modified = true
 	} else if strings.Contains(content, xgePTarget) {
@@ -1785,12 +1937,12 @@ func VerifyGroupByPersistence(content string) []string {
 	}{
 		{"groupby_persist:marker", strings.Contains(content, "__agGroupByPersistPatch")},
 		{"groupby_persist:ucd_sync_cookie", strings.Contains(content, `function _agGBRead(key,svc)`) && strings.Contains(content, `function _agGBWrite(key,val)`) && strings.Contains(content, `pg_groupby_`)},
-		{"groupby_persist:pdd_deterministic", strings.Contains(content, `var iHd=()=>{var {product:a}=SK(),g=Lqa()?"none":"project";return d6c(a.isGoogleInternal,g)};`) || strings.Contains(content, `var pdd=()=>{var {product:a}=uJ(),g=rqa()?"none":"project";return ucd(a.isGoogleInternal,g)};`)},
-		{"groupby_persist:ied_no_force_inbox", !strings.Contains(content, `c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true")`)},
-		{"groupby_persist:fje_no_cloud_downgrade", strings.Contains(content, `{logEvent:B}=VK(),D=WJ(NJ),[E,F]=iHd(),G=E,I=g0(),`) || strings.Contains(content, `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=G,L=g0(),`)},
-		{"groupby_persist:fje_persist_before_log", strings.Contains(content, `aa=H.useCallback(Nb=>{F(Nb);try{B(bh.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Nb,previousGroupBy:E}})}catch(_){}},[F,E,B])`) || strings.Contains(content, `aa=H.useCallback(Hb=>{F(Hb);try{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}})}catch(_){}},[F,G,D])`)},
-		{"groupby_persist:rhe_no_downgrade", (strings.Contains(content, `K=mne()??(p?M:void 0),L=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `P=[{value:"project",label:t},{value:"repo",label:P},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`)) || (strings.Contains(content, `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `N=[{value:"project",label:t},{value:"repo",label:N},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`))},
-		{"groupby_persist:xge_all_options", strings.Contains(content, `N=["project","repo","location","status","none"];`) || strings.Contains(content, `P=["project","repo","location","status","none"];`)},
+		{"groupby_persist:pdd_deterministic", strings.Contains(content, `var u0d=()=>{var {product:a}=wL(),g=Wqa()?"none":"project";return qhd(a.isGoogleInternal,g)};`) || strings.Contains(content, `var iHd=()=>{var {product:a}=SK(),g=Lqa()?"none":"project";return d6c(a.isGoogleInternal,g)};`) || strings.Contains(content, `var pdd=()=>{var {product:a}=uJ(),g=rqa()?"none":"project";return ucd(a.isGoogleInternal,g)};`)},
+		{"groupby_persist:ied_no_force_inbox", !strings.Contains(content, `c.get("sidebar_inbox_mode")!=="true"&&c.store("sidebar_inbox_mode","true")`) && !strings.Contains(content, `a.get("sidebar_inbox_mode")!=="true"&&a.store("sidebar_inbox_mode","true")`)},
+		{"groupby_persist:fje_no_cloud_downgrade", strings.Contains(content, `{logEvent:D}=zL(),E=BK(rK),[F,G]=u0d(),H=F,M=P_(),`) || strings.Contains(content, `{logEvent:B}=VK(),D=WJ(NJ),[E,F]=iHd(),G=E,I=g0(),`) || strings.Contains(content, `{logEvent:D}=xJ(),E=II(AI),[G,F]=pdd(),J=G,L=g0(),`)},
+		{"groupby_persist:fje_persist_before_log", strings.Contains(content, `ja=I.useCallback(Lb=>{G(Lb);try{D(ah.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Lb,previousGroupBy:F}})}catch(_){}},[G,F,D])`) || strings.Contains(content, `aa=H.useCallback(Nb=>{F(Nb);try{B(bh.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Nb,previousGroupBy:E}})}catch(_){}},[F,E,B])`) || strings.Contains(content, `aa=H.useCallback(Hb=>{F(Hb);try{D(ch.SIDEBAR_GROUP_BY_CHANGE,{extra:{groupBy:Hb,previousGroupBy:G}})}catch(_){}},[F,G,D])`)},
+		{"groupby_persist:rhe_no_downgrade", (strings.Contains(content, `p=Cxe()??(p?M:void 0);var K=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `L=[{value:"project",label:t},{value:"repo",label:L},{value:"location",label:O},{value:"status",label:P},{value:"none",label:Q}];`)) || (strings.Contains(content, `K=mne()??(p?M:void 0),L=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `P=[{value:"project",label:t},{value:"repo",label:P},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`)) || (strings.Contains(content, `K=Sge()??(p?L:void 0),M=a?.enabled&&!q?"status":b;`) && strings.Contains(content, `N=[{value:"project",label:t},{value:"repo",label:N},{value:"location",label:Q},{value:"status",label:R},{value:"none",label:S}];`))},
+		{"groupby_persist:xge_all_options", strings.Contains(content, `O=["project","repo","location","status","none"];`) || strings.Contains(content, `N=["project","repo","location","status","none"];`) || strings.Contains(content, `P=["project","repo","location","status","none"];`)},
 	}
 	var failed []string
 	for _, c := range checks {

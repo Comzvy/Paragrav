@@ -52,12 +52,37 @@ func PatchHybridModels(content string) (string, bool) {
 	mddIddTarget := `H.createElement(ece,{placement:a,selectedModel:k,setSelectedModel:V,`
 	mddIddRepl := `H.createElement(ece,{placement:a,selectedModel:k,setSelectedModel:V,isCloudRemote:_agIsCloudRemote,`
 
+	mddTopTargetV243 := `function Xbe({placement:a,conversationId:b,fallbackConversationId:c,isSideQuestion:d=!1,canStartSideQuestion:f=!d,bestOfNConfig:g,footerExtra:h,orchestratorPickable:k=!0}){` +
+		`var l=BL(),{cascadeContext:m}=kK(),n=m.state?.agentStateProvider,p=Ll(),q=HX(b,c),r=IX(b,c),`
+	mddTopReplV243 := `function Xbe({placement:a,conversationId:b,fallbackConversationId:c,isSideQuestion:d=!1,canStartSideQuestion:f=!d,bestOfNConfig:g,footerExtra:h,orchestratorPickable:k=!0}){` +
+		`/*__agCloudRemoteByokFilterPatch*/` +
+		`var l=BL(),{cascadeContext:m}=kK(),n=m.state?.agentStateProvider,p=Ll(),q=HX(b,c),r=IX(b,c),` +
+		`_agIsByokOpt=fa=>!!(fa&&((typeof fa.modelId==="string"&&(fa.modelId.indexOf("agy-byok::")===0||fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"||(typeof fa.value==="number"&&fa.value>=2500&&fa.value<=2650))),` +
+		`_agPms=Od()?.core.projectManagementService,` +
+		`_agClEn=Pl(_agPms?.cloudEnabledProvider)??!0,` +
+		`_agIsCloudRemote=q===void 0&&r==="remote-agent",`
+	mddSeedTargetV243 := `(0,I.useEffect)(()=>{b===void 0||B||A||r===void 0&&y||!S||p(nhb({conversationId:b,model:S.value,customLabel:S.isCustom?S.label:void 0,...(r!==void 0&&{scope:r}),scopeResolved:!0}))},[b,B,A,y,S,p,r]);`
+	mddSeedReplV243 := `(0,I.useEffect)(()=>{b===void 0||B||A||r===void 0&&y||!S||(_agIsCloudRemote&&_agIsByokOpt(S))||p(nhb({conversationId:b,model:S.value,customLabel:S.isCustom?S.label:void 0,...(r!==void 0&&{scope:r}),scopeResolved:!0}))},[b,B,A,y,S,p,r,_agIsCloudRemote]);` +
+		`(0,I.useEffect)(()=>{if(typeof window!=="undefined"&&S&&typeof S.modelId==="string"){window.__agActiveModelId=S.modelId;if(b)(window.__agConvModelIds=window.__agConvModelIds||{})[b]=S.modelId}},[b,S]);` +
+		`(0,I.useEffect)(()=>{if(_agIsCloudRemote&&!L&&!A&&!(r===void 0&&y)&&S&&_agIsByokOpt(S)&&(b!==void 0||r==="remote-agent")){var _gf=(v||[]).find(fa=>fa&&!fa.disabled&&!_agIsByokOpt(fa)&&!uX(fa)&&fa.value!==J.Model.UNSPECIFIED);_gf&&p(lhb({conversationId:b,...(c!==void 0&&{fallbackConversationId:c}),model:_gf.value,...(r!==void 0&&{scope:r}),scopeResolved:!0}))}},[_agIsCloudRemote,L,A,y,S,v,b,c,r,p]);`
+	mddWTargetV243 := "W=(0,I.useCallback)((la,na)=>{if(!L){l(ah.MODEL_CHANGED,\"model_selector_button\",{extra:{name:la.label,...(na&&{context_window:na})}});var wa=la.isCustom?la:Vbe(v,t,la.label);if(wa){la=n?.getState();let sa=la?.trajectorySlice;p(lhb({conversationId:b,...(c!==void 0&&{fallbackConversationId:c}),model:wa.value,customLabel:wa.isCustom?wa.label:void 0,contextWindow:na,pick:{atStep:sa?.totalStepsLength||\nsa?.stepsInSlice.length||0,queuedMessageIds:gYd(la)},...(r!==void 0&&{scope:r}),scopeResolved:!0}));X(wa)}else console.error(`[Model Select] Invalid model label: ${la.label}`);T()?.focus()}},[L,p,v,t,b,c,T,l,n,X,r])"
+	mddWReplV243 := "W=(0,I.useCallback)((la,na)=>{if(!L&&!(_agIsCloudRemote&&_agIsByokOpt(la))){l(ah.MODEL_CHANGED,\"model_selector_button\",{extra:{name:la.label,...(na&&{context_window:na})}});var wa=la.isCustom?la:Vbe(v,t,la.label);if(wa&&!(_agIsCloudRemote&&_agIsByokOpt(wa))){la=n?.getState();let sa=la?.trajectorySlice;p(lhb({conversationId:b,...(c!==void 0&&{fallbackConversationId:c}),model:wa.value,customLabel:wa.isCustom?wa.label:void 0,contextWindow:na,pick:{atStep:sa?.totalStepsLength||\nsa?.stepsInSlice.length||0,queuedMessageIds:gYd(la)},...(r!==void 0&&{scope:r}),scopeResolved:!0}));X(wa)}else if(!wa)console.error(`[Model Select] Invalid model label: ${la.label}`);!(typeof window!==\"undefined\"&&window.__agSuppressModelSelectFocus)&&!(typeof document!==\"undefined\"&&typeof document.querySelector===\"function\"&&document.querySelector(\".agy-ai-backdrop,.agy-picker-backdrop\"))&&T()?.focus()}},[L,p,v,t,b,c,T,l,n,X,r,_agIsCloudRemote])"
+	mddIddTargetV243 := `I.createElement(dCd,{placement:a,selectedModel:k,setSelectedModel:W,`
+	mddIddReplV243 := `I.createElement(dCd,{placement:a,selectedModel:k,setSelectedModel:W,isCloudRemote:_agIsCloudRemote,`
+
 	if strings.Contains(content, mddTopTarget) && strings.Contains(content, mddSeedTarget) &&
 		strings.Contains(content, mddWTarget) && strings.Contains(content, mddIddTarget) {
 		content = strings.Replace(content, mddTopTarget, mddTopRepl, 1)
 		content = strings.Replace(content, mddSeedTarget, mddSeedRepl, 1)
 		content = strings.Replace(content, mddWTarget, mddWRepl, 1)
 		content = strings.Replace(content, mddIddTarget, mddIddRepl, 1)
+		modified = true
+	} else if strings.Contains(content, mddTopTargetV243) && strings.Contains(content, mddSeedTargetV243) &&
+		strings.Contains(content, mddWTargetV243) && strings.Contains(content, mddIddTargetV243) {
+		content = strings.Replace(content, mddTopTargetV243, mddTopReplV243, 1)
+		content = strings.Replace(content, mddSeedTargetV243, mddSeedReplV243, 1)
+		content = strings.Replace(content, mddWTargetV243, mddWReplV243, 1)
+		content = strings.Replace(content, mddIddTargetV243, mddIddReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr,
@@ -110,8 +135,30 @@ func PatchHybridModels(content string) (string, bool) {
 		`(_agRemote?(window.__agOpenAiModelsModal&&H.createElement(kM,{"data-testid":"byok-remote-configure-row",onClick:()=>{window.__agOpenAiModelsModal?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Configure Desktop API Keys..."))):` +
 		`H.createElement(kM,{onClick:()=>{window.__agOpenAiModelsModal?.()}},H.createElement("span",{className:"text-xs text-muted-foreground"},"+ Configure API Key models..."))))),`
 
+	cmdTargetV243 := `var TBd=({upgrade:a}={})=>{var {groups:b,refreshModels:c,customModels:d,onAddCustomModel:f,onEditCustomModel:g,showCustomModelHeader:h,bestOfNConfig:k,isModelListLoading:l,emptyMessage:m}=BX(),` +
+		`n=k?.isBestOfNEnabled??!1,p=a!==void 0&&!n,{available:q,locked:r}=I.useMemo(()=>p?QBd(b):{available:b,locked:[]},[p,b]);` +
+		"if(l)return I.createElement(qBd,{refreshModels:c});var t=b.some(y=>y.options.length>0),u=chrome.i18n.getMessage(\"8895648895441360863\"),v=chrome.i18n.getMessage(\"8494656798977736743\"),x=chrome.i18n.getMessage(\"5939862093425408963\");\n" +
+		`a=I.createElement(I.Fragment,null,I.createElement("div",{"data-testid":"model-selector-header",className:"flex items-center justify-between gap-2 text-sm px-2 pb-1 text-muted-foreground font-medium"},I.createElement("span",null,n?u:v),t&&I.createElement(JBd,{deferMenuFocus:!0})),` +
+		`t?q.map(y=>y.options.length>0&&I.createElement(PBd,{key:y.groupName,group:y})):` +
+		"I.createElement(\"div\",{\"data-testid\":\"model-selector-empty\",className:\"flex flex-col items-center gap-3 px-2 py-4\"},I.createElement(\"span\",{className:\"text-sm opacity-50 text-center\"},\nm??x),I.createElement(pBd,{refreshModels:c})),"
+	cmdReplV243 := strings.ReplaceAll(cmdRepl, "var Xbe=", "var TBd=")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "=p2(),", "=BX(),")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "H.useMemo", "I.useMemo")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "Ube(b)", "QBd(b)")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "H.createElement", "I.createElement")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "H.Fragment", "I.Fragment")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(vbe,", "(qBd,")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(Obe,", "(JBd,")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(Tbe,", "(PBd,")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(ube,", "(pBd,")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(oM,", "(XM,")
+	cmdReplV243 = strings.ReplaceAll(cmdReplV243, "(kM,", "(TM,")
+
 	if strings.Contains(content, cmdTarget) {
 		content = strings.Replace(content, cmdTarget, cmdRepl, 1)
+		modified = true
+	} else if strings.Contains(content, cmdTargetV243) {
+		content = strings.Replace(content, cmdTargetV243, cmdReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Xbe pattern did not match in main.js")
@@ -121,18 +168,30 @@ func PatchHybridModels(content string) (string, bool) {
 	lockedRepl := `function Ube(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||n_(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)||` +
 		byokValueRangeJS("d") +
 		`?!0:(b.push(d),!1))})),locked:b}}`
+	lockedTargetV243 := `function QBd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||uX(d)?!0:(b.push(d),!1))})),locked:b}}`
+	lockedReplV243 := `function QBd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||uX(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)||` +
+		byokValueRangeJS("d") +
+		`?!0:(b.push(d),!1))})),locked:b}}`
 	if strings.Contains(content, lockedTarget) {
 		content = strings.Replace(content, lockedTarget, lockedRepl, 1)
+		modified = true
+	} else if strings.Contains(content, lockedTargetV243) {
+		content = strings.Replace(content, lockedTargetV243, lockedReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Ube locked pattern did not match in main.js")
 	}
 
-	// 3. Model picker row label (Sbe): full natural wrapping + _agFmtModel (zero clipping).
+	// 3. Model picker row label (Sbe/OBd): full natural wrapping + _agFmtModel (zero clipping).
 	rowLabelTarget := "H.createElement(\"span\",{\"data-testid\":\"model-selector-row-label-text\",className:\"min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] text-sm text-left\"},\nba)"
 	rowLabelRepl := `H.createElement("span",{"data-testid":"model-selector-row-label-text",className:"min-w-0 flex-1 text-sm text-left",title:ba,style:{display:"block",whiteSpace:"normal",overflow:"visible",overflowWrap:"anywhere",wordBreak:"break-word"}},_agFmtModel(ba,a))`
+	rowLabelTargetV243 := strings.ReplaceAll(rowLabelTarget, "H.createElement", "I.createElement")
+	rowLabelReplV243 := strings.ReplaceAll(rowLabelRepl, "H.createElement", "I.createElement")
 	if strings.Contains(content, rowLabelTarget) {
 		content = strings.Replace(content, rowLabelTarget, rowLabelRepl, 1)
+		modified = true
+	} else if strings.Contains(content, rowLabelTargetV243) {
+		content = strings.Replace(content, rowLabelTargetV243, rowLabelReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Sbe row label pattern did not match in main.js")
@@ -163,6 +222,20 @@ func PatchHybridModels(content string) (string, bool) {
 	mzdDzdTarget := "H.createElement(Dbe,{title:g,iconDetails:d,reserveIconSlot:f,quotaWarning:M,effortRangeHint:P})),L&&K&&H.createElement(Ibe,{baseTitle:g,effortGroup:I?\nA:void 0,"
 	mzdDzdRepl := "H.createElement(Dbe,{title:_agFmtModel(g,F),iconDetails:d,reserveIconSlot:f,quotaWarning:M,effortRangeHint:P})),L&&K&&H.createElement(Ibe,{baseTitle:_agFmtModel(g,F),effortGroup:I?\nA:void 0,"
 
+	xgcTargetV243 := "xOc=(a,b)=>{var c=mX.get(b);if(c)return c=(b=nX(c,a))?c.groupsByKey.get(b.groupKey):void 0,b&&c&&c.byEffort.size>=2?{name:c.displayName,effort:b.effort}:{name:a.label};b=(c=pX(a,b))?lX(a):void 0;return c&&b?{name:c.base,effort:b.effort}:{name:a.label}};\n" +
+		`function yOc(a,b){b=(a=(b=mX.get(b))?nX(b,a):void 0)?b?.groupsByKey.get(a.groupKey):void 0;return a&&b?{name:b.displayName,effort:a.effort}:void 0}function qX(a,b){if(!a.isCustom)return(b=mX.get(b))?nX(b,a)?.groupKey??(a.modelId?b.disabledFamiliesByModelId.get(a.modelId)?.groupKey:void 0):lX(a)?.base}function rX(a,b){var c=mX.get(b);return c?yOc(a,b)?.name??(a.modelId&&!a.isCustom?c.disabledFamiliesByModelId.get(a.modelId)?.displayName:void 0)??a.label:lX(a)?.base??a.label}`
+	xgcReplV243 := `_agFmtModel=(s,o)=>{var r=s==null?"":String(s);if(!r)return r;try{if(typeof window!=="undefined"&&typeof window.__agFormatModelLabel==="function"){var w=window.__agFormatModelLabel(r,o&&typeof o==="object"?o.modelId:o);if(typeof w==="string"&&w)return w}}catch(_){}if(r==="byok-setup-required")return"Configure API Key (BYOK)";if(r==="gemini-pro-orchestrator-hybrid")return"Hybrid Orchestrator";return r.replace(/^prof_[A-Za-z0-9_-]+::/,"").replace(/^(?:agy-byok::)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/,"")||r},` +
+		"xOc=(a,b)=>{var c=mX.get(b);if(c)return c=(b=nX(c,a))?c.groupsByKey.get(b.groupKey):void 0,b&&c&&c.byEffort.size>=2?{name:_agFmtModel(c.displayName,a),effort:b.effort}:{name:_agFmtModel(a.label,a)};b=(c=pX(a,b))?lX(a):void 0;return c&&b?{name:_agFmtModel(c.base,a),effort:b.effort}:{name:_agFmtModel(a.label,a)}};\n" +
+		`function yOc(a,b){b=(a=(b=mX.get(b))?nX(b,a):void 0)?b?.groupsByKey.get(a.groupKey):void 0;return a&&b?{name:b.displayName,effort:a.effort}:void 0}function qX(a,b){if(!a.isCustom)return(b=mX.get(b))?nX(b,a)?.groupKey??(a.modelId?b.disabledFamiliesByModelId.get(a.modelId)?.groupKey:void 0):lX(a)?.base}function rX(a,b){var c=mX.get(b);return _agFmtModel(c?yOc(a,b)?.name??(a.modelId&&!a.isCustom?c.disabledFamiliesByModelId.get(a.modelId)?.displayName:void 0)??a.label:lX(a)?.base??a.label,a)}`
+	fvTargetV243 := `function uX(a){return tX(a?.modelId)}`
+	fvReplV243 := `function uX(a){return tX(a?.modelId||a?.label)}`
+	tzdInitTargetV243 := "ra=M?.label??ra;var da=\"\",ia=\"\",pa=!1,la=\"\",\nna=p?.selectedBestOfNModels??[]"
+	tzdInitReplV243 := "ra=M?_agFmtModel(M.label,M):ra;var da=\"\",ia=\"\",pa=!1,la=\"\",\nna=p?.selectedBestOfNModels??[]"
+	szdEgTargetV243 := "I.createElement(\"span\",{ref:U,\"data-testid\":\"model-selector-effort-group\",\"data-model-base\":x.effortGroup.base,className:\"min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] text-sm text-left\"},\nx.effortGroup.base),"
+	szdEgReplV243 := "I.createElement(\"span\",{ref:U,\"data-testid\":\"model-selector-effort-group\",\"data-model-base\":x.effortGroup.base,className:\"min-w-0 flex-1 text-sm text-left\",style:{display:\"block\",whiteSpace:\"normal\",overflow:\"visible\",overflowWrap:\"anywhere\",wordBreak:\"break-word\"}},\n_agFmtModel(x.effortGroup.base,a)),"
+	mzdDzdTargetV243 := "zBd,{title:g,iconDetails:d,reserveIconSlot:f,quotaWarning:u})"
+	mzdDzdReplV243 := "zBd,{title:_agFmtModel(g,a),iconDetails:d,reserveIconSlot:f,quotaWarning:u})"
+
 	if strings.Contains(content, xgcTarget) && strings.Contains(content, fvTarget) &&
 		strings.Contains(content, tzdInitTarget) && strings.Contains(content, szdEgTarget) &&
 		strings.Contains(content, mzdDzdTarget) {
@@ -171,6 +244,15 @@ func PatchHybridModels(content string) (string, bool) {
 		content = strings.Replace(content, tzdInitTarget, tzdInitRepl, 1)
 		content = strings.Replace(content, szdEgTarget, szdEgRepl, 1)
 		content = strings.Replace(content, mzdDzdTarget, mzdDzdRepl, 1)
+		modified = true
+	} else if strings.Contains(content, xgcTargetV243) && strings.Contains(content, fvTargetV243) &&
+		strings.Contains(content, tzdInitTargetV243) && strings.Contains(content, szdEgTargetV243) &&
+		strings.Contains(content, mzdDzdTargetV243) {
+		content = strings.Replace(content, xgcTargetV243, xgcReplV243, 1)
+		content = strings.Replace(content, fvTargetV243, fvReplV243, 1)
+		content = strings.Replace(content, tzdInitTargetV243, tzdInitReplV243, 1)
+		content = strings.Replace(content, szdEgTargetV243, szdEgReplV243, 1)
+		content = strings.Replace(content, mzdDzdTargetV243, mzdDzdReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr,
@@ -217,9 +299,30 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		`c_.set(a,c);return a}}`
 	sbTarget := `var d_=(a,b)=>{if(a.length===0)return new Map;if(b&&Object.keys(b).length>0&&(b=sYc(a,b)))return b;`
 	sbRepl := `var d_=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=sYc(a,b||{})))return b;`
+	rbTargetV243 := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}mX.set(a,c);return a}}`
+	rbReplV243 := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}` +
+		`var _eo=["none","minimal","low","medium","high","xhigh","max"],` +
+		`_el={none:"Off",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"Extra High",max:"Max"},` +
+		`_bm=new Map;` +
+		`for(let [mid,opt]of f){var _m=/^(agy-byok::.+?)::effort=(none|minimal|low|medium|high|xhigh|max)$/.exec(mid);if(!_m)continue;var _gk=_m[1],_ef=_m[2],_be=_bm.get(_gk);_be||(_be=new Map,_bm.set(_gk,_be));_be.has(_ef)||_be.set(_ef,[mid,opt])}` +
+		`for(let [_gk,_be]of _bm){if(_be.size<2)continue;var _d=new Map,_l=[],_q=new Map;` +
+		`for(let _ef of _eo){var _hit=_be.get(_ef);if(!_hit)continue;_d.set(_ef,_hit[1]);_l.push(_ef);_q.set(_ef,_el[_ef]||_ef)}` +
+		`if(_d.size<2)continue;var _f0=_d.get(_l[0]),` +
+		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)\s*$/i,"").trim()||_gk,` +
+		`_de=_d.has("medium")?"medium":_d.has("high")?"high":(_l.find(e=>e!=="none")??_l[0]);` +
+		`a.set(_gk,_d);sOc.set(_d,_l);c.groupsByKey.set(_gk,{displayName:_dn,byEffort:_d,labels:_q,defaultEffort:_de});` +
+		`c.groupsByDisplayName.set(_dn,c.groupsByDisplayName.has(_dn)?null:_gk);` +
+		`for(let [_ef,_hit]of _be){c.byModelId.has(_hit[0])||c.byModelId.set(_hit[0],{groupKey:_gk,effort:_ef});c.byOption.set(_hit[1],{groupKey:_gk,effort:_ef})}}` +
+		`mX.set(a,c);return a}}`
+	sbTargetV243 := `var uOc=(a,b)=>{if(a.length===0)return new Map;if(b&&Object.keys(b).length>0&&(b=tOc(a,b)))return b;`
+	sbReplV243 := `var uOc=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=tOc(a,b||{})))return b;`
 	if strings.Contains(content, rbTarget) && strings.Contains(content, sbTarget) {
 		content = strings.Replace(content, rbTarget, rbRepl, 1)
 		content = strings.Replace(content, sbTarget, sbRepl, 1)
+		modified = true
+	} else if strings.Contains(content, rbTargetV243) && strings.Contains(content, sbTargetV243) {
+		content = strings.Replace(content, rbTargetV243, rbReplV243, 1)
+		content = strings.Replace(content, sbTargetV243, sbReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: sYc/d_ pattern did not match in main.js")
@@ -228,8 +331,13 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 	// 1. Unlock orchestrator visibility + include all unlocked Google & BYOK models in t_/o_.
 	visTarget := `isVisible(a){var b=this.config[a];return b?Fpa(b,this.variantSettings.map(c=>c[a]).filter(c=>c!==void 0),this.env)?.visible===!0:!1}`
 	visRepl := `isVisible(a){if(a==="orchestratorModel"||a==="orchestratorExecutorModel")return!0;var b=this.config[a];return b?Fpa(b,this.variantSettings.map(c=>c[a]).filter(c=>c!==void 0),this.env)?.visible===!0:!1}`
+	visTargetV243 := `isVisible(a){var b=this.config[a];return b?Spa(b,this.variantSettings.map(c=>c[a]).filter(c=>c!==void 0),this.env)?.visible===!0:!1}`
+	visReplV243 := `isVisible(a){if(a==="orchestratorModel"||a==="orchestratorExecutorModel")return!0;var b=this.config[a];return b?Spa(b,this.variantSettings.map(c=>c[a]).filter(c=>c!==void 0),this.env)?.visible===!0:!1}`
 	if strings.Contains(content, visTarget) {
 		content = strings.Replace(content, visTarget, visRepl, 1)
+		modified = true
+	} else if strings.Contains(content, visTargetV243) {
+		content = strings.Replace(content, visTargetV243, visReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: isVisible pattern did not match in main.js")
@@ -239,9 +347,17 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 	xwRepl := `function o_(a,b,c=s_){var d=f=>(f.modelId?yYc.exec(f.modelId)?.[1]:void 0)??b_(f)?.effort??"",_pb=l=>l.find(g=>d(g)==="high")??l.find(g=>d(g)==="medium")??l.reduce((g,h)=>BYc.indexOf(d(h))>BYc.indexOf(d(g))?h:g);for(let f of b==="orchestrator"?c.orchestrators:c.executors)if(b=a.filter(g=>g.modelId!==void 0&&g.modelId.replace(yYc,"")===f),b.length>0)return b.find(g=>d(g)==="high")??b.reduce((g,h)=>BYc.indexOf(d(h))>BYc.indexOf(d(g))?h:g);var _go=a.filter(g=>g&&g.modelId&&g.modelId.indexOf("agy-byok::")!==0);return _go.length>0?_pb(_go):(a.length>0?_pb(a):void 0)}`
 	zwTarget := `function t_(a,b,c=s_){var d=new Set(b==="orchestrator"?c.orchestrators:c.executors);return a.filter(f=>!f.disabled&&!f.isCustom&&f.value!==J.Model.UNSPECIFIED&&!n_(f)&&f.modelId!==void 0&&d.has(f.modelId.replace(yYc,"")))}`
 	zwRepl := `function t_(a,b,c=s_){/*__agHybridOrchestratorPatch*/var d=new Set(b==="orchestrator"?c.orchestrators:c.executors),_isB=f=>f.modelId.indexOf("agy-byok::")===0,_ok=a.filter(f=>!f.disabled&&f.value!==J.Model.UNSPECIFIED&&!n_(f)&&f.modelId!==void 0&&(_isB(f)||!f.isCustom)),_gm=[],_ge=[],_bm=[];for(let f of _ok){if(_isB(f))_bm.push(f);else if(d.size===0||d.has(f.modelId.replace(yYc,"")))_gm.push(f);else _ge.push(f)}return[..._gm,..._ge,..._bm]}`
+	xwTargetV243 := `function GOc(a,b,c=HOc){var d=f=>(f.modelId?COc.exec(f.modelId)?.[1]:void 0)??lX(f)?.effort??"";for(let f of b==="orchestrator"?c.orchestrators:c.executors)if(b=a.filter(g=>g.modelId!==void 0&&g.modelId.replace(COc,"")===f),b.length>0)return b.find(g=>d(g)==="high")??b.reduce((g,h)=>FOc.indexOf(d(h))>FOc.indexOf(d(g))?h:g)}`
+	xwReplV243 := `function GOc(a,b,c=HOc){var d=f=>(f.modelId?COc.exec(f.modelId)?.[1]:void 0)??lX(f)?.effort??"",_pb=l=>l.find(g=>d(g)==="high")??l.find(g=>d(g)==="medium")??l.reduce((g,h)=>FOc.indexOf(d(h))>FOc.indexOf(d(g))?h:g);for(let f of b==="orchestrator"?c.orchestrators:c.executors)if(b=a.filter(g=>g.modelId!==void 0&&g.modelId.replace(COc,"")===f),b.length>0)return b.find(g=>d(g)==="high")??b.reduce((g,h)=>FOc.indexOf(d(h))>FOc.indexOf(d(g))?h:g);var _go=a.filter(g=>g&&g.modelId&&g.modelId.indexOf("agy-byok::")!==0);return _go.length>0?_pb(_go):(a.length>0?_pb(a):void 0)}`
+	zwTargetV243 := `function vX(a,b,c=HOc){var d=new Set(b==="orchestrator"?c.orchestrators:c.executors);return a.filter(f=>!f.disabled&&!f.isCustom&&f.value!==J.Model.UNSPECIFIED&&!uX(f)&&f.modelId!==void 0&&d.has(f.modelId.replace(COc,"")))}`
+	zwReplV243 := `function vX(a,b,c=HOc){/*__agHybridOrchestratorPatch*/var d=new Set(b==="orchestrator"?c.orchestrators:c.executors),_isB=f=>f.modelId.indexOf("agy-byok::")===0,_ok=a.filter(f=>!f.disabled&&f.value!==J.Model.UNSPECIFIED&&!uX(f)&&f.modelId!==void 0&&(_isB(f)||!f.isCustom)),_gm=[],_ge=[],_bm=[];for(let f of _ok){if(_isB(f))_bm.push(f);else if(d.size===0||d.has(f.modelId.replace(COc,"")))_gm.push(f);else _ge.push(f)}return[..._gm,..._ge,..._bm]}`
 	if strings.Contains(content, xwTarget) && strings.Contains(content, zwTarget) {
 		content = strings.Replace(content, xwTarget, xwRepl, 1)
 		content = strings.Replace(content, zwTarget, zwRepl, 1)
+		modified = true
+	} else if strings.Contains(content, xwTargetV243) && strings.Contains(content, zwTargetV243) {
+		content = strings.Replace(content, xwTargetV243, xwReplV243, 1)
+		content = strings.Replace(content, zwTargetV243, zwReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: o_/t_ pattern did not match in main.js")
@@ -277,6 +393,34 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 	if strings.Contains(content, xbTarget) {
 		content = strings.Replace(content, xbTarget, xbRepl, 1)
 		modified = true
+	} else if spcStart := strings.Index(content, `var SPc=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l})=>{`); spcStart != -1 {
+		if spcRelEnd := strings.Index(content[spcStart:], `)))}))};`); spcRelEnd > 0 && spcRelEnd < 5000 {
+			spcEnd := spcStart + spcRelEnd + len(`)))}))};`)
+			spcRepl := strings.ReplaceAll(xbRepl, "var Avd=", "var SPc=")
+			spcRepl = strings.ReplaceAll(spcRepl, "wQb()", "gTb()")
+			spcRepl = strings.ReplaceAll(spcRepl, "(vvd)", "(MPc)")
+			spcRepl = strings.ReplaceAll(spcRepl, "H.useContext", "I.useContext")
+			spcRepl = strings.ReplaceAll(spcRepl, "H.useMemo", "I.useMemo")
+			spcRepl = strings.ReplaceAll(spcRepl, "H.createElement", "I.createElement")
+			spcRepl = strings.ReplaceAll(spcRepl, "H.Fragment", "I.Fragment")
+			spcRepl = strings.ReplaceAll(spcRepl, "Bud(", "SOc(")
+			spcRepl = strings.ReplaceAll(spcRepl, "m2(", "yX(")
+			spcRepl = strings.ReplaceAll(spcRepl, "f_(", "oX(")
+			spcRepl = strings.ReplaceAll(spcRepl, "g_(", "pX(")
+			spcRepl = strings.ReplaceAll(spcRepl, "h_(", "rX(")
+			spcRepl = strings.ReplaceAll(spcRepl, "k_(", "sX(")
+			spcRepl = strings.ReplaceAll(spcRepl, "zYc(", "DOc(")
+			spcRepl = strings.ReplaceAll(spcRepl, "(kM,", "(TM,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(n2,", "(zX,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(oM,", "(XM,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(rM,", "($M,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(sM,", "(aN,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(jM,", "(SM,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(mM,", "(VM,")
+			spcRepl = strings.ReplaceAll(spcRepl, "(nM,", "(WM,")
+			content = content[:spcStart] + spcRepl + content[spcEnd:]
+			modified = true
+		}
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Avd pattern did not match in main.js")
 	}
@@ -324,7 +468,34 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		content = strings.Replace(content, wbTarget, wbRepl, 1)
 		modified = true
 	} else {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: zvd pattern did not match in main.js")
+		rpcMid1 := `D=(0,I.useMemo)(()=>A.length>0?uOc(A,u):JPc,[A,u]),`
+		rpcMid2 := `d=(0,I.useMemo)(()=>({groups:E,modelOptions:a.modelOptions,selectedModel:a.selectedModel,setSelectedModel:b,effortIndex:v,hideThinkingEffort:l,orchestratorPlanners:A,orchestratorExecutors:C,orchestratorPlannerIndex:D,orchestratorDefaultPlanner:B,orchestratorPick:a.orchestratorPick,`
+		if strings.Contains(content, rpcMid1) && strings.Contains(content, rpcMid2) {
+			rpcHyb := rpcMid1 +
+				`[_agHybTick,_setAgHybTick]=(0,I.useState)(0),` +
+				`_agMl=(0,I.useContext)(Zl),_agPVal=Ml("orchestratorModel",!0)??J.Model.UNSPECIFIED,_agEVal=Ml("orchestratorExecutorModel",!0)??J.Model.UNSPECIFIED,` +
+				`_agPlanners=(A&&A.length>0)?A:(a.modelOptions||[]).filter(o=>!o.disabled&&o.value!==J.Model.UNSPECIFIED&&!uX(o)&&o.modelId),` +
+				`_agExecutors=(C&&C.length>0)?C:_agPlanners,_agOrchOpt=IOc(a.modelOptions||[]),` +
+				`_agEffP=(_agPVal!==J.Model.UNSPECIFIED?_agPlanners.find(o=>o.value===_agPVal):void 0)||B||_agPlanners[0],` +
+				`_agEffE=(_agEVal!==J.Model.UNSPECIFIED?_agExecutors.find(o=>o.value===_agEVal):void 0)||GOc(_agExecutors,"executor",y)||_agExecutors[0],` +
+				`_agHybCfg=(()=>{try{var _r=localStorage.getItem("agy_hybrid_orchestrator_v1");return _r?JSON.parse(_r):null}catch(_){return null}})(),` +
+				`_agIsBOpt=o=>!!(o&&((typeof o.modelId==="string"&&o.modelId.indexOf("agy-byok::")===0)||` + byokValueRangeJS("o") + `)),` +
+				`_agHybOn=(_agHybCfg&&typeof _agHybCfg.enabled==="boolean")?_agHybCfg.enabled:((_agPVal!==J.Model.UNSPECIFIED&&_agIsBOpt(_agEffP))||(_agEVal!==J.Model.UNSPECIFIED&&_agIsBOpt(_agEffE))),` +
+				`_agOrchOpt=(function(){if(_agHybOn){var _ho=(a.modelOptions||[]).find(o=>!o.disabled&&uX(o)&&(o.modelId==="gemini-pro-orchestrator-hybrid"||o.tagTitle==="Hybrid"||o.value===2650));if(_ho&&!(a.isCloudRemote&&(_ho.modelId==="gemini-pro-orchestrator-hybrid"||_ho.tagTitle==="Hybrid"||_ho.value===2650)))return _ho}return _agOrchOpt})(),`
+			rpcBridge := `(0,I.useEffect)(()=>{var _h=()=>_setAgHybTick(K=>K+1);window.addEventListener("agy:hybrid-orch-changed",_h);return()=>window.removeEventListener("agy:hybrid-orch-changed",_h)},[]);` +
+				`(0,I.useEffect)(()=>{var _br={getState:()=>{var _byokOnly=typeof window!=="undefined"&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,fmt=o=>{var _gk=oX(o,v)||"",_tw=pX(o,v),_vb=xOc(o,v),_ef=_vb&&_vb.effort?_vb.effort:"",_efL=_ef?sX(_ef,v,o):"",_def=_gk?(rX(v,void 0,_gk)||""):"",_rawLbl=o.label||o.modelId||String(o.value),_fmtLbl=_agFmtModel(_rawLbl,o),_isB=!!((o.modelId&&(o.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(o.modelId)))||(o.label&&/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(o.label))||_agIsBOpt(o)||_byokOnly);return{value:o.value,modelId:o.modelId||"",label:_fmtLbl,isByok:_isB,tagTitle:o.tagTitle||"",disabled:!!o.disabled,groupKey:_gk,baseName:_tw?_agFmtModel(_tw.base,o):(_vb?_vb.name:_fmtLbl),effort:_ef,effortLabel:_efL,defaultEffort:_def}};return{available:!!_agOrchOpt,isCloudRemote:!!a.isCloudRemote,isOrchestratorSelected:!!uX(a.selectedModel),hybridEnabled:!!_agHybOn,savedHybrid:_agHybCfg,selectedModelLabel:a.selectedModel?_agFmtModel(a.selectedModel.label,a.selectedModel):"",selectedModelId:a.selectedModel?.modelId||"",orchestratorOption:_agOrchOpt?fmt(_agOrchOpt):null,plannerValue:_agPVal,executorValue:_agEVal,effectivePlanner:_agEffP?fmt(_agEffP):null,effectiveExecutor:_agEffE?fmt(_agEffE):null,planners:_agPlanners.map(fmt),executors:_agExecutors.map(fmt)}},` +
+				`setModels:async(pv,ev)=>{var st=_agMl?.getState?.();if(!st)return!1;pv=typeof pv==="number"?pv:J.Model.UNSPECIFIED;ev=typeof ev==="number"?ev:J.Model.UNSPECIFIED;if(typeof st.setPrefValues==="function"){await st.setPrefValues({orchestratorModel:pv,orchestratorExecutorModel:ev});return!0}if(typeof st.setPrefValue==="function"){await st.setPrefValue("orchestratorModel",pv);await st.setPrefValue("orchestratorExecutorModel",ev);return!0}return!1},` +
+				`setDefault:async()=>{var st=_agMl?.getState?.();if(!st)return!1;if(typeof st.setPrefValues==="function"){await st.setPrefValues({orchestratorModel:J.Model.UNSPECIFIED,orchestratorExecutorModel:J.Model.UNSPECIFIED});return!0}if(typeof st.setPrefValue==="function"){await st.setPrefValue("orchestratorModel",J.Model.UNSPECIFIED);await st.setPrefValue("orchestratorExecutorModel",J.Model.UNSPECIFIED);return!0}return!1},` +
+				`selectOrchestrator:()=>{if(_agOrchOpt&&!(a.isCloudRemote&&(_agOrchOpt.modelId==="gemini-pro-orchestrator-hybrid"||_agOrchOpt.tagTitle==="Hybrid"||_agOrchOpt.value===2650))&&typeof b==="function"){if(typeof window!=="undefined")window.__agSuppressModelSelectFocus=(Number(window.__agSuppressModelSelectFocus)||0)+1;try{b(_agOrchOpt)}finally{if(typeof window!=="undefined")window.__agSuppressModelSelectFocus=Math.max(0,(Number(window.__agSuppressModelSelectFocus)||1)-1)}try{a.orchestratorPick?.select?.(J.Model.UNSPECIFIED)}catch(_){}return!0}return!1},` +
+				`setHybridEnabled:async(en,pv,ev)=>{var cur=null;try{var r0=localStorage.getItem("agy_hybrid_orchestrator_v1");cur=r0?JSON.parse(r0):null}catch(_){}var ok=!1;if(en){var np=typeof pv==="number"?pv:(_agPVal!==J.Model.UNSPECIFIED?_agPVal:(cur&&typeof cur.plannerValue==="number"?cur.plannerValue:0));var ne=typeof ev==="number"?ev:(_agEVal!==J.Model.UNSPECIFIED?_agEVal:(cur&&typeof cur.executorValue==="number"?cur.executorValue:0));try{localStorage.setItem("agy_hybrid_orchestrator_v1",JSON.stringify({enabled:!0,plannerValue:np,executorValue:ne}))}catch(_){}ok=await _br.setModels(np,ne);_br.selectOrchestrator()}else{var sp=_agPVal!==J.Model.UNSPECIFIED?_agPVal:(cur&&typeof cur.plannerValue==="number"?cur.plannerValue:0);var se=_agEVal!==J.Model.UNSPECIFIED?_agEVal:(cur&&typeof cur.executorValue==="number"?cur.executorValue:0);try{localStorage.setItem("agy_hybrid_orchestrator_v1",JSON.stringify({enabled:!1,plannerValue:sp,executorValue:se}))}catch(_){}ok=await _br.setDefault()}try{window.dispatchEvent(new CustomEvent("agy:hybrid-orch-changed"))}catch(_){}return ok}};window.__agOrchestratorBridge=_br;` +
+				`try{window.dispatchEvent(new CustomEvent("agy:orchestrator-bridge-ready"))}catch(_){}return()=>{if(window.__agOrchestratorBridge===_br)delete window.__agOrchestratorBridge}},[a.selectedModel,a.isCloudRemote,_agOrchOpt,_agPVal,_agEVal,_agPlanners,_agExecutors,_agEffP,_agEffE,_agHybOn,B,y,_agMl,b,v,_agHybTick]);`
+			rpcMid2Repl := rpcBridge + `d=(0,I.useMemo)(()=>({isCloudRemote:!!a.isCloudRemote,groups:E,modelOptions:a.modelOptions,selectedModel:a.selectedModel,setSelectedModel:b,effortIndex:v,hideThinkingEffort:l,orchestratorPlanners:A,orchestratorExecutors:C,orchestratorPlannerIndex:D,orchestratorDefaultPlanner:B,orchestratorExecutorValue:_agEVal,orchestratorExecutorOpt:_agEffE,hybridOrchEnabled:!!_agHybOn,orchestratorPick:a.orchestratorPick,`
+			content = strings.Replace(content, rpcMid1, rpcHyb, 1)
+			content = strings.Replace(content, rpcMid2, rpcMid2Repl, 1)
+			modified = true
+		} else {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: zvd pattern did not match in main.js")
+		}
 	}
 
 	// 3a2. tbe quota indicator uses effective Hybrid planner/executor options.
@@ -344,14 +515,20 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		`I=I&&(y?!W&&V!==void 0&&V.remainingFraction<.25:` +
 		`_agQS?.quotaInfo!=void 0&&_agQS.quotaInfo.remainingFraction>0&&_agQS.quotaInfo.remainingFraction<.2);`
 
+	qqdQuotaTargetV243 := "Y=B&&O?kBd(S,\nS?rX(S,q):void 0,F):void 0,ba=O?B?Y&&Y.remainingFraction<=0?T(S,Y):void 0:T(S):void 0;ba=(T=O&&(B?Y!==void 0&&Y.remainingFraction<=0:!!ba))?ba:void 0;O=O&&(B?!T&&Y!==void 0&&Y.remainingFraction<.25:S?.quotaInfo!=void 0&&S.quotaInfo.remainingFraction>0&&S.quotaInfo.remainingFraction<.2);"
+	qqdQuotaReplV243 := `_agQS=S;if(_agHybOn&&L){var _agIsB=o=>!!(o&&((typeof o.modelId==="string"&&o.modelId.indexOf("agy-byok::")===0)||(typeof o.value==="number"&&o.value>=2500&&o.value<=2650))),_agP=t.find(ma=>ma.value===Q)??x,_agQ=[_agP,_agExecOpt].filter(Boolean);if(_agQ.length){var _agG=_agQ.find(o=>!_agIsB(o));_agQS=_agG||_agQ[0]||S}}` +
+		"Y=B&&O?kBd(_agQS,\n_agQS?rX(_agQS,q):void 0,F):void 0,ba=O?B?Y&&Y.remainingFraction<=0?T(_agQS,Y):void 0:T(_agQS):void 0;ba=(T=O&&(B?Y!==void 0&&Y.remainingFraction<=0:!!ba))?ba:void 0;O=O&&(B?!T&&Y!==void 0&&Y.remainingFraction<.25:_agQS?.quotaInfo!=void 0&&_agQS.quotaInfo.remainingFraction>0&&_agQS.quotaInfo.remainingFraction<.2);"
 	if strings.Contains(content, qqdQuotaTarget) {
 		content = strings.Replace(content, qqdQuotaTarget, qqdQuotaRepl, 1)
+		modified = true
+	} else if strings.Contains(content, qqdQuotaTargetV243) {
+		content = strings.Replace(content, qqdQuotaTargetV243, qqdQuotaReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: tbe hybrid quota pattern did not match (target=%q)\n", qqdQuotaTarget[:minInt(80, len(qqdQuotaTarget))])
 	}
 
-	// 3a3. Composer send-guard (Ecb) evaluates effective Hybrid planner/executor pair.
+	// 3a3. Composer send-guard (Ecb/bf) evaluates effective Hybrid planner/executor pair.
 	pwdPrefTarget := `Ka=Nl(mj.USE_AI_CREDITS),Ia=N.get("currentWorkspace")?.workspaceUri,`
 	pwdPrefRepl := `Ka=Nl(mj.USE_AI_CREDITS),` +
 		`_agPm=Ml(mj.ORCHESTRATOR_MODEL,!0)??0,_agEm=Ml(mj.ORCHESTRATOR_EXECUTOR_MODEL,!0)??0,_agMo=Fl(JB),` +
@@ -378,45 +555,70 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		`}` +
 		`}catch(_){}return!(Ica?J9b(Ica,Da===void 0?pa.useAICredits:Ka,pa.availableCredits,pa.minimumCreditAmountForUsage):void 0)?.code},` +
 		`[q,dg,r,Ica,Ba,Da,Ka,pa.useAICredits,pa.availableCredits,pa.minimumCreditAmountForUsage,tc,_agPm,_agEm,_agMo])`
+	pwdPrefTargetV243 := "Ra=\nUl(ij.USE_AI_CREDITS),Ha=O.get(\"currentWorkspace\")?.workspaceUri,"
+	pwdPrefReplV243 := "Ra=\nUl(ij.USE_AI_CREDITS),_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)??0,_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)??0,_agMo=Ml(WB),Ha=O.get(\"currentWorkspace\")?.workspaceUri,"
+	pwdWkeTargetV243 := "bf=(0,I.useMemo)(()=>q&&(Ih||r)?!0:!(le?Rbc(le,ya===void 0?na.useAICredits:Ra,na.availableCredits,na.minimumCreditAmountForUsage):void 0)?.code,[q,Ih,r,le,ya,Ra,na.useAICredits,na.availableCredits,\nna.minimumCreditAmountForUsage])"
+	pwdWkeReplV243 := "bf=(0,I.useMemo)(()=>{if(q&&(Ih||r))return!0;try{var _hc=null;try{var _r=localStorage.getItem(\"agy_hybrid_orchestrator_v1\");_hc=_r?JSON.parse(_r):null}catch(_){}" +
+		`var _byokOnly=typeof window!=="undefined"&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,_isB=v=>typeof v==="number"&&v>=2500&&v<=2650,_isBO=o=>!!(o&&(_byokOnly||(typeof o.modelId==="string"&&(o.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(o.modelId)))||_isB(o.value))),_hv=(_hc&&typeof _hc.enabled==="boolean")?_hc.enabled:((_agPm!==0&&_isB(_agPm))||(_agEm!==0&&_isB(_agEm))),_pm=_agPm,_em=_agEm||_pm;` +
+		`if(_hv&&uX(le)){var _mo=Array.isArray(_agMo)?_agMo:[],_pO=_pm?_mo.find(o=>o&&o.value===_pm):void 0,_eO=_em?_mo.find(o=>o&&o.value===_em):void 0,_pB=(_pm!==0&&_isB(_pm))||_isBO(_pO),_eB=(_em!==0&&_isB(_em))||_isBO(_eO);if(_pB&&_eB)return!0;var _gOpts=[_pO,_eO].filter(o=>o&&!_isBO(o)&&!uX(o));if(_gOpts.length>0)return _gOpts.every(o=>!Rbc(o,ya===void 0?na.useAICredits:Ra,na.availableCredits,na.minimumCreditAmountForUsage)?.code);if(le&&(le.modelId==="gemini-pro-orchestrator-hybrid"||le.tagTitle==="Hybrid"))return!0}` +
+		"}catch(_){}return!(le?Rbc(le,ya===void 0?na.useAICredits:Ra,na.availableCredits,na.minimumCreditAmountForUsage):void 0)?.code},[q,Ih,r,le,ya,Ra,na.useAICredits,na.availableCredits,\nna.minimumCreditAmountForUsage,_agPm,_agEm,_agMo])"
 	if strings.Contains(content, pwdPrefTarget) && strings.Contains(content, pwdWkeTarget) {
 		content = strings.Replace(content, pwdPrefTarget, pwdPrefRepl, 1)
 		content = strings.Replace(content, pwdWkeTarget, pwdWkeRepl, 1)
+		modified = true
+	} else if strings.Contains(content, pwdPrefTargetV243) && strings.Contains(content, pwdWkeTargetV243) {
+		content = strings.Replace(content, pwdPrefTargetV243, pwdPrefReplV243, 1)
+		content = strings.Replace(content, pwdWkeTargetV243, pwdWkeReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: pWd hybrid send-guard pattern did not match (pref=%v, wke=%v)\n",
 			strings.Contains(content, pwdPrefTarget), strings.Contains(content, pwdWkeTarget))
 	}
 
-	// 3b. Patch tbe composer model pill to show Hybrid Planner -> Executor when active.
+	// 3b. Patch tbe (oBd) composer model pill to show Hybrid Planner -> Executor when active.
 	rldCtxTarget := `var tbe=H.forwardRef(({suppressShortcutTooltip:a,tooltipNote:b,locked:c,...d},f)=>{var {groups:g,selectedModel:h,bestOfNConfig:k,effortIndex:l,hideThinkingEffort:m,orchestratorPlanners:n,orchestratorExecutors:p,orchestratorPlannerIndex:q,orchestratorDefaultPlanner:r,orchestratorPick:t,contextWindow:u,hidePlanAndUsage:v,showModelQuota:x,isModePresetsActive:y}=p2()`
 	rldCtxRepl := `var tbe=H.forwardRef(({suppressShortcutTooltip:a,tooltipNote:b,locked:c,...d},f)=>{var {groups:g,selectedModel:h,bestOfNConfig:k,effortIndex:l,hideThinkingEffort:m,orchestratorPlanners:n,orchestratorExecutors:p,orchestratorPlannerIndex:q,orchestratorDefaultPlanner:r,orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,orchestratorPick:t,contextWindow:u,hidePlanAndUsage:v,showModelQuota:x,isModePresetsActive:y}=p2()`
 	rldMemoTarget := `else h&&(G?(xa="Orchestrator",na=K?"Default (Gemini Pro)":N?zYc(N,q,m):""):(ea=uYc(h,l),xa=m?j_(h,l):ea.name,ea.effort&&(ra=!0,m||(oa=k_(ea.effort,l,h)))));return{label:xa,tooltipContent:qa,effortLabel:oa,hasEffort:ra,plannerLabel:na,triggerIconDetails:pa}},[g,E,h,k,B,D,A.activeModeDefinition,l,m,F,G,q,K,N])`
 	rldMemoRepl := "else h&&(G?(xa=_agHybOn?\"Hybrid\":\"Orchestrator\",na=_agHybOn?(K?r:(N??r)):void 0,na=_agHybOn?((na?zYc(na,q,m):\"Default\")+(_agExecOpt?(\" \u2192 \"+zYc(_agExecOpt,l,m)):\"\")):(K?\"Default (Gemini Pro)\":N?zYc(N,q,m):\"\")):(ea=uYc(h,l),xa=m?j_(h,l):ea.name,ea.effort&&(ra=!0,m||(oa=k_(ea.effort,l,h)))));return{label:xa,tooltipContent:qa,effortLabel:oa,hasEffort:ra,plannerLabel:na,triggerIconDetails:pa}},[g,E,h,k,B,D,A.activeModeDefinition,l,m,F,G,q,K,N,r,_agExecOpt,_agHybOn])"
+	rldCtxTargetV243 := `orchestratorDefaultPlanner:x,orchestratorPick:y,contextWindow:A,hidePlanAndUsage:C,showModelQuota:z,`
+	rldCtxReplV243 := `orchestratorDefaultPlanner:x,orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,orchestratorPick:y,contextWindow:A,hidePlanAndUsage:C,showModelQuota:z,`
+	rldMemoTargetV243 := ":n&&(L?(ra=\"Orchestrator\",la=P?\"Default (Gemini Pro)\":R?DOc(R,v,r):\"\"):(na=xOc(n,q),\nra=r?rX(n,q):na.name,na.effort&&(pa=!0,r||(ia=sX(na.effort,q,n)))));"
+	rldMemoReplV243 := ":n&&(L?(ra=_agHybOn?\"Hybrid\":\"Orchestrator\",la=_agHybOn?(P?x:(R??x)):void 0,la=_agHybOn?((la?DOc(la,v,r):\"Default\")+(_agExecOpt?(\" \u2192 \"+DOc(_agExecOpt,q,r)):\"\")):(P?\"Default (Gemini Pro)\":R?DOc(R,v,r):\"\")):(na=xOc(n,q),\nra=r?rX(n,q):na.name,na.effort&&(pa=!0,r||(ia=sX(na.effort,q,n)))));"
 	if strings.Contains(content, rldCtxTarget) && strings.Contains(content, rldMemoTarget) {
 		content = strings.Replace(content, rldCtxTarget, rldCtxRepl, 1)
 		content = strings.Replace(content, rldMemoTarget, rldMemoRepl, 1)
+		modified = true
+	} else if strings.Contains(content, rldCtxTargetV243) && strings.Contains(content, rldMemoTargetV243) {
+		content = strings.Replace(content, rldCtxTargetV243, rldCtxReplV243, 1)
+		content = strings.Replace(content, rldMemoTargetV243, rldMemoReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: tbe pattern did not match in main.js (ctx=%v, memo=%v)\n",
 			strings.Contains(content, rldCtxTarget), strings.Contains(content, rldMemoTarget))
 	}
 
-	// 4. Update Sbe Orchestrator row to reflect Hybrid ON/OFF and pass hybridMeta to Avd.
+	// 4. Update Sbe (OBd) Orchestrator row to reflect Hybrid ON/OFF and pass hybridMeta to Avd/SPc.
 	yldCtxTarget := `var Sbe=({model:a})=>{var {setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorPick:n,hasModelIcons:p,contextWindow:q}=p2()`
 	yldCtxRepl := `var Sbe=({model:a})=>{var {setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorExecutorValue:_agExecVal,orchestratorExecutorOpt:_agDefExecOpt,hybridOrchEnabled:_agHybOn,isCloudRemote:_agIsCloud,orchestratorPick:n,hasModelIcons:p,contextWindow:q}=p2()`
 	yldRowTarget := "if(u.kind===\"orchestrator\"&&E){L=u.orchestratorActive;let aa=\n" +
 		"u.keptRow;R=chrome.i18n.getMessage(\"8115180886332208306\");R=B?\"Default (Gemini Pro)\":M?zYc(M,l,g):R;X=()=>{E(z?\"default\":J.Model.UNSPECIFIED);b(aa)};return H.createElement(rM,{title:\"Orchestrator\"},H.createElement(sM,{selected:L,disabled:T,\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Orchestrator\",onDesktopClick:()=>{b(aa)}},H.createElement(n2,{iconDetails:v,reserveSlot:p}),H.createElement(\"span\",{ref:U,className:\"shrink-0 text-sm text-left supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]\"},\n" +
 		"\"Orchestrator\"),H.createElement(\"span\",{\"data-testid\":\"model-selector-orchestrator-model\",className:\"min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] opacity-70 text-sm\"},R),A&&H.createElement(Cbe,{modelWarning:A}),H.createElement(q4,{option:T?a:Rbe()})),H.createElement(jM,{side:\"right\",align:\"start\",className:\"min-w-56\"},H.createElement(Avd,\n" +
 		`{rows:F,index:l,selected:L?M:void 0,defaultOption:y?{selected:L&&B,onPick:X}:void 0,defaultModelOption:S,onPick:fa=>{fa=fa.value;E((y?z&&fa===S?.value:fa===S?.value)?J.Model.UNSPECIFIED:fa);b(aa)},submenuCollisionBoundary:"viewport",hideThinkingEffort:g,veKey:"v211"})))}`
-
 	yldRowRepl := "if(u.kind===\"orchestrator\"&&E){L=u.orchestratorActive;let aa=\n" +
 		"u.keptRow;let _agSynth=aa.modelId===\"gemini-pro-orchestrator-hybrid\"||aa.tagTitle===\"Hybrid\";if(_agSynth&&_agIsCloud)return H.createElement(kM,{\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Hybrid Orchestrator\",disabled:!0,className:\"justify-between gap-2\"},H.createElement(\"span\",{className:\"flex-1 min-w-0 text-sm text-left\"},\"Hybrid Orchestrator\"),H.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap\"},H.createElement(q4,{option:{tagTitle:\"Local / Desktop only\",tagDescription:\"Hybrid Orchestrator using Custom API Key models is unavailable on Cloud Remote.\"}})));if(_agSynth&&!_agHybOn)return H.createElement(kM,{\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Hybrid Orchestrator\",className:\"justify-between gap-2\",onClick:()=>{window.__agOpenAiModelsModal?.(null,\"orchestrator\")}},H.createElement(\"span\",{className:\"flex-1 min-w-0 text-sm text-left\"},\"Hybrid Orchestrator\"),H.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap opacity-60 text-xs\"},\"Off \u2014 tap to enable\"),H.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap\"},H.createElement(q4,{option:{tagTitle:\"Off\",tagDescription:\"Enable Hybrid Orchestrator to pair Google Account & Custom API Key models\"}})));let _agPlanOpt=M??S;let _agExecShown=_agHybOn?((_agExecVal&&_agExecVal!==J.Model.UNSPECIFIED?k.find(qa=>qa.value===_agExecVal):void 0)||_agDefExecOpt):void 0;R=chrome.i18n.getMessage(\"8115180886332208306\");R=_agHybOn&&_agExecShown?((_agPlanOpt?zYc(_agPlanOpt,l,g):\"Default\")+\" \u2192 \"+zYc(_agExecShown,f,g)):(B?\"Default (Gemini Pro)\":M?zYc(M,l,g):R);let _agOrchBadge=T?a:(_agHybOn?{tagTitle:\"Hybrid\",tagDescription:\"Hybrid Orchestrator pairing Google Account & Custom API Key\"}:Rbe());let _agHybMeta={enabled:!!_agHybOn,isCloudRemote:!!_agIsCloud,plannerOpt:_agPlanOpt,executorOpt:_agExecShown,plannerLabel:_agPlanOpt?zYc(_agPlanOpt,l,g):\"Default (Gemini Pro)\",executorLabel:_agExecShown?zYc(_agExecShown,f,g):\"Auto\",executorGroupKey:_agExecShown?(f_(_agExecShown,f)??g_(_agExecShown,f)?.base):void 0};X=()=>{E(z?\"default\":J.Model.UNSPECIFIED);b(aa)};return H.createElement(rM,{title:_agHybOn?\"Hybrid Orchestrator\":\"Orchestrator\"},H.createElement(sM,{selected:L,disabled:T,\n" +
 		"\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Orchestrator\",onDesktopClick:()=>{b(aa)}},H.createElement(n2,{iconDetails:v,reserveSlot:p}),H.createElement(\"span\",{ref:U,className:\"shrink-0 text-sm text-left\"},_agHybOn?\"Hybrid\":\"Orchestrator\"),H.createElement(\"span\",{\"data-testid\":\"model-selector-orchestrator-model\",className:\"min-w-0 flex-1 opacity-70 text-sm\",title:R,style:{display:\"block\",whiteSpace:\"normal\",overflow:\"visible\",overflowWrap:\"anywhere\",wordBreak:\"break-word\"}},_agFmtModel(R,aa)),A&&H.createElement(Cbe,{modelWarning:A}),H.createElement(q4,{option:_agOrchBadge})),\n" +
 		"H.createElement(jM,{side:\"right\",align:\"start\",className:\"min-w-56\"},H.createElement(Avd,{rows:F,index:l,selected:L?M:void 0,defaultOption:y?{selected:L&&B,onPick:X}:void 0,defaultModelOption:S,hybridMeta:_agHybMeta,onPick:fa=>{fa=fa.value;E((y?z&&fa===S?.value:fa===S?.value)?J.Model.UNSPECIFIED:fa);b(aa)},submenuCollisionBoundary:\"viewport\",hideThinkingEffort:g,veKey:\"v211\"}),H.createElement(oM,null),H.createElement(kM,{onClick:()=>{window.__agOpenAiModelsModal?.(null,\"orchestrator\")}},H.createElement(\"span\",{className:\"text-xs text-primary\"},_agHybOn?\"Configure / Disable Hybrid Orchestrator\u2026\":\"Enable Hybrid Orchestrator\u2026\"))))}"
-
+	yldCtxTargetV243 := `var OBd=({model:a})=>{var {setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorPick:n,hasModelIcons:p,contextWindow:q,`
+	yldCtxReplV243 := `var OBd=({model:a})=>{var {setSelectedModel:b,selectedModel:c,bestOfNConfig:d,effortIndex:f,hideThinkingEffort:g,orchestratorPlanners:h,orchestratorExecutors:k,orchestratorPlannerIndex:l,orchestratorDefaultPlanner:m,orchestratorExecutorValue:_agExecVal,orchestratorExecutorOpt:_agDefExecOpt,hybridOrchEnabled:_agHybOn,isCloudRemote:_agIsCloud,orchestratorPick:n,hasModelIcons:p,contextWindow:q,`
+	yldRowTargetV243 := "if(x.kind===\"orchestrator\"&&G){O=x.orchestratorActive;let aa=\nx.keptRow;S=chrome.i18n.getMessage(\"8115180886332208306\");S=E?\"Default (Gemini Pro)\":K?DOc(K,l,g):S;V=()=>{G(D?\"default\":J.Model.UNSPECIFIED);b(aa)};return I.createElement($M,{title:\"Orchestrator\"},I.createElement(aN,{selected:O,disabled:z,\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Orchestrator\",onDesktopClick:()=>{t(\"v210\",{anchor:U.current});b(aa)}},I.createElement(zX,{iconDetails:y,reserveSlot:p}),I.createElement(\"span\",{ref:U,className:\"shrink-0 text-sm text-left supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]\"},\n\"Orchestrator\"),I.createElement(\"span\",{\"data-testid\":\"model-selector-orchestrator-model\",className:\"min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] opacity-70 text-sm\"},S),M&&I.createElement(yBd,{modelWarning:M}),I.createElement(n1,{option:z?a:NBd()})),I.createElement(SM,{side:\"right\",align:\"start\",className:\"min-w-56\"},I.createElement(SPc,\n{rows:H,index:l,selected:O?K:void 0,defaultOption:C?{selected:O&&E,onPick:V}:void 0,defaultModelOption:T,onPick:ja=>{ja=ja.value;G((C?D&&ja===T?.value:ja===T?.value)?J.Model.UNSPECIFIED:ja);b(aa)},submenuCollisionBoundary:\"viewport\",hideThinkingEffort:g,veKey:r?\"v211\":void 0})))"
+	yldRowReplV243 := "if(x.kind===\"orchestrator\"&&G){O=x.orchestratorActive;let aa=\nx.keptRow;let _agSynth=aa.modelId===\"gemini-pro-orchestrator-hybrid\"||aa.tagTitle===\"Hybrid\";if(_agSynth&&_agIsCloud)return I.createElement(TM,{\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Hybrid Orchestrator\",disabled:!0,className:\"justify-between gap-2\"},I.createElement(\"span\",{className:\"flex-1 min-w-0 text-sm text-left\"},\"Hybrid Orchestrator\"),I.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap\"},I.createElement(n1,{option:{tagTitle:\"Local / Desktop only\",tagDescription:\"Hybrid Orchestrator using Custom API Key models is unavailable on Cloud Remote.\"}})));if(_agSynth&&!_agHybOn)return I.createElement(TM,{\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Hybrid Orchestrator\",className:\"justify-between gap-2\",onClick:()=>{window.__agOpenAiModelsModal?.(null,\"orchestrator\")}},I.createElement(\"span\",{className:\"flex-1 min-w-0 text-sm text-left\"},\"Hybrid Orchestrator\"),I.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap opacity-60 text-xs\"},\"Off \u2014 tap to enable\"),I.createElement(\"span\",{className:\"shrink-0 whitespace-nowrap\"},I.createElement(n1,{option:{tagTitle:\"Off\",tagDescription:\"Enable Hybrid Orchestrator to pair Google Account & Custom API Key models\"}})));let _agPlanOpt=K??T;let _agExecShown=_agHybOn?((_agExecVal&&_agExecVal!==J.Model.UNSPECIFIED?k.find(qa=>qa.value===_agExecVal):void 0)||_agDefExecOpt):void 0;S=chrome.i18n.getMessage(\"8115180886332208306\");S=_agHybOn&&_agExecShown?((_agPlanOpt?DOc(_agPlanOpt,l,g):\"Default\")+\" \u2192 \"+DOc(_agExecShown,f,g)):(E?\"Default (Gemini Pro)\":K?DOc(K,l,g):S);let _agOrchBadge=z?a:(_agHybOn?{tagTitle:\"Hybrid\",tagDescription:\"Hybrid Orchestrator pairing Google Account & Custom API Key\"}:NBd());let _agHybMeta={enabled:!!_agHybOn,isCloudRemote:!!_agIsCloud,plannerOpt:_agPlanOpt,executorOpt:_agExecShown,plannerLabel:_agPlanOpt?DOc(_agPlanOpt,l,g):\"Default (Gemini Pro)\",executorLabel:_agExecShown?DOc(_agExecShown,f,g):\"Auto\",executorGroupKey:_agExecShown?(oX(_agExecShown,f)??pX(_agExecShown,f)?.base):void 0};V=()=>{G(D?\"default\":J.Model.UNSPECIFIED);b(aa)};return I.createElement($M,{title:_agHybOn?\"Hybrid Orchestrator\":\"Orchestrator\"},I.createElement(aN,{selected:O,disabled:z,\"data-testid\":\"model-selector-orchestrator\",\"data-model-label\":\"Orchestrator\",onDesktopClick:()=>{t(\"v210\",{anchor:U.current});b(aa)}},I.createElement(zX,{iconDetails:y,reserveSlot:p}),I.createElement(\"span\",{ref:U,className:\"shrink-0 text-sm text-left\"},_agHybOn?\"Hybrid\":\"Orchestrator\"),I.createElement(\"span\",{\"data-testid\":\"model-selector-orchestrator-model\",className:\"min-w-0 flex-1 opacity-70 text-sm\",title:S,style:{display:\"block\",whiteSpace:\"normal\",overflow:\"visible\",overflowWrap:\"anywhere\",wordBreak:\"break-word\"}},_agFmtModel(S,aa)),M&&I.createElement(yBd,{modelWarning:M}),I.createElement(n1,{option:_agOrchBadge})),I.createElement(SM,{side:\"right\",align:\"start\",className:\"min-w-56\"},I.createElement(SPc,{rows:H,index:l,selected:O?K:void 0,defaultOption:C?{selected:O&&E,onPick:V}:void 0,defaultModelOption:T,hybridMeta:_agHybMeta,onPick:ja=>{ja=ja.value;G((C?D&&ja===T?.value:ja===T?.value)?J.Model.UNSPECIFIED:ja);b(aa)},submenuCollisionBoundary:\"viewport\",hideThinkingEffort:g,veKey:r?\"v211\":void 0}),I.createElement(XM,null),I.createElement(TM,{onClick:()=>{window.__agOpenAiModelsModal?.(null,\"orchestrator\")}},I.createElement(\"span\",{className:\"text-xs text-primary\"},_agHybOn?\"Configure / Disable Hybrid Orchestrator\u2026\":\"Enable Hybrid Orchestrator\u2026\"))))"
 	if strings.Contains(content, yldCtxTarget) && strings.Contains(content, yldRowTarget) {
 		content = strings.Replace(content, yldCtxTarget, yldCtxRepl, 1)
 		content = strings.Replace(content, yldRowTarget, yldRowRepl, 1)
+		modified = true
+	} else if strings.Contains(content, yldCtxTargetV243) && strings.Contains(content, yldRowTargetV243) {
+		content = strings.Replace(content, yldCtxTargetV243, yldCtxReplV243, 1)
+		content = strings.Replace(content, yldRowTargetV243, yldRowReplV243, 1)
 		modified = true
 	} else {
 		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Sbe pattern did not match in main.js (ctx=%v, row=%v)\n",
@@ -447,28 +649,56 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 			"auxPaneComponent:{feature:{location:\"sidebar\",\nbottomTerminalPanelEnabled:!1,overviewPanelMode:\"full\",overviewPanelHeader:a.overviewPanelHeader},applyAll:[{runtimeGating:{host:[ej.Extension]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},",
 		},
 		{
+			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:h$e},feature:{enabled:!0}}]}`,
+			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:h$e},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`,
+		},
+		{
 			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:aFc},feature:{enabled:!0}}]}`,
 			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:aFc},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`,
+		},
+		{
+			"F=k.get(\"settingsNavigation\")?.modalFullScreen===\n!0,",
+			"_agNarrow=typeof window!==\"undefined\"&&window.innerWidth<640,F=k.get(\"settingsNavigation\")?.modalFullScreen===\n!0||_agNarrow,",
 		},
 		{
 			`y=h.get("settingsNavigation")?.modalFullScreen===!0,`,
 			`_agNarrow=Kfc()<1,y=h.get("settingsNavigation")?.modalFullScreen===!0||_agNarrow,`,
 		},
 		{
+			`function QM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var m=DM(),`,
+			`function QM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,m=DM()||_agNarrowMenu,`,
+		},
+		{
 			`function hM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var m=VL(),`,
 			`function hM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var _agNarrowMenu=Kfc()<2,m=VL()||(_agNarrowMenu&&UL()),`,
+		},
+		{
+			`function RM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=I.useContext(OM),k=DM();`,
+			`function RM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=I.useContext(OM),_agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,k=DM()||_agNarrowMenu;`,
 		},
 		{
 			`function iM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=H.useContext(fM),k=VL();`,
 			`function iM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=H.useContext(fM),_agNarrowMenu=Kfc()<2,k=VL()||(_agNarrowMenu&&UL());`,
 		},
 		{
+			`var $Bd=["impression"],aCd=({modelListFootnote:a,footerExtra:b})=>{var c=DM(),`,
+			`var $Bd=["impression"],aCd=({modelListFootnote:a,footerExtra:b})=>{var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,c=DM()||_agNarrowMenu,`,
+		},
+		{
 			`var ace=["impression"],bce=({modelListFootnote:a,footerExtra:b})=>{var c=VL(),`,
 			`var ace=["impression"],bce=({modelListFootnote:a,footerExtra:b})=>{var _agNarrowMenu=Kfc()<2,c=VL()||(_agNarrowMenu&&UL()),`,
 		},
 		{
+			`isModelListLoading:A,finalFocus:O?H:void 0,modelListFootnote:`,
+			`isModelListLoading:A,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:`,
+		},
+		{
 			`isModelListLoading:A,finalFocus:N?I:void 0,modelListFootnote:xa,`,
 			`isModelListLoading:A,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:xa,`,
+		},
+		{
+			`I.createElement(SM,{side:b,align:"end",offset:6,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
+			`I.createElement(SM,{side:b,align:"end",offset:6,finalFocus:!1,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
 		},
 		{
 			`H.createElement(jM,{side:b,align:"end",offset:6,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
@@ -513,14 +743,34 @@ func PatchCustomizationsStoreBridge(content string) (string, bool) {
 		`navigateToPlugin:id=>{try{if(!id)return!1;_agNav({to:"/customizations/plugins/$pluginId",params:{pluginId:String(id)}});return!0}catch(_){return!1}}};` +
 		`window.__agCustomizationsStore=_api;try{window.dispatchEvent(new CustomEvent("agy:customizations-store-ready"))}catch(_){}` +
 		`return()=>{if(window.__agCustomizationsStore===_api)delete window.__agCustomizationsStore}},[r,_agNav]);`
+	vucTargetV243 := `var [p]=(0,I.useState)(()=>new RVc(()=>n.current));Odd(p,b,f,c);`
+	vucReplV243 := `var [p]=(0,I.useState)(()=>new RVc(()=>n.current));Odd(p,b,f,c);` +
+		`(0,I.useEffect)(()=>{var _api={/*__agCustomizationsStorePatch*/` +
+		`getState:()=>p.state.getState(),` +
+		`subscribe:fn=>{if(typeof fn!=="function")return()=>{};var d=p.state.onDidChange(fn);return()=>{try{d&&d.dispose&&d.dispose()}catch(_){}}},` +
+		`refresh:async()=>{try{n.current?.onMutationSuccess?.()}catch(_){}try{await p.refresh()}catch(_){}try{await p.refreshSkills()}catch(_){}},` +
+		`togglePlugin:(pl,en)=>p.togglePlugin(pl,en),` +
+		`uninstallPlugin:id=>p.uninstallPlugin(id),` +
+		`uninstallSkill:id=>p.uninstallSkill(id),` +
+		`getPluginId:pl=>{try{return pl?.id||pl?.name||""}catch(_){return pl?.name||""}},` +
+		`getSkillId:sk=>{try{return sk?.id||sk?.name||""}catch(_){return""}},` +
+		`navigateToInstalled:()=>{try{window.location.hash="#/customizations/installed";return!0}catch(_){return!1}},` +
+		`navigateToPlugin:id=>{try{if(!id)return!1;window.location.hash="#/customizations/plugins/"+encodeURIComponent(String(id));return!0}catch(_){return!1}}};` +
+		`window.__agCustomizationsStore=_api;try{window.dispatchEvent(new CustomEvent("agy:customizations-store-ready"))}catch(_){}` +
+		`return()=>{if(window.__agCustomizationsStore===_api)delete window.__agCustomizationsStore}},[p]);`
 
-	if !strings.Contains(content, vucTarget) {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Customizations store bridge pattern did not match in main.js")
-		return content, false
+	if strings.Contains(content, vucTarget) {
+		content = strings.Replace(content, vucTarget, vucRepl, 1)
+		fmt.Println("[web-patch] Successfully patched Customizations store bridge (__agCustomizationsStorePatch)")
+		return content, true
 	}
-	content = strings.Replace(content, vucTarget, vucRepl, 1)
-	fmt.Println("[web-patch] Successfully patched Customizations store bridge (__agCustomizationsStorePatch)")
-	return content, true
+	if strings.Contains(content, vucTargetV243) {
+		content = strings.Replace(content, vucTargetV243, vucReplV243, 1)
+		fmt.Println("[web-patch] Successfully patched Customizations store bridge (v2.43.0 __agCustomizationsStorePatch)")
+		return content, true
+	}
+	fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Customizations store bridge pattern did not match in main.js")
+	return content, false
 }
 
 // PatchExternalFileOpen (17/26) adds native Android 'Install .apk' / 'Open with App' button
@@ -556,8 +806,33 @@ func PatchExternalFileOpen(content string) (string, bool) {
 			"b?H.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
 			"H.createElement(\"span\",null,f)," +
 			"d&&H.createElement(TH,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:H.createElement(NXd,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
+		targetV243 := "var Jod=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
+			"f=f?.split(\"/\").pop()??\"file\";" +
+			"return I.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2 opacity-80\"}," +
+			"I.createElement(\"span\",null,a)," +
+			"I.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3\"}," +
+			"c?I.createElement(Iod,{onDownload:c,fileName:f}):" +
+			"b?I.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
+			"I.createElement(\"span\",null,f)," +
+			"d&&I.createElement(XI,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:I.createElement(Cod,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
+		replV243 := "var Jod=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
+			"/*__agOpenExternalFilePatch*/" +
+			"var _raw=f;f=f?.split(\"/\").pop()??\"file\";try{f=decodeURIComponent(f)}catch(_){}" +
+			"var _canOpen=typeof window!==\"undefined\"&&window.Android&&typeof window.Android.openLocalFile===\"function\"&&typeof _raw===\"string\"&&(_raw.startsWith(\"file://\")||_raw.startsWith(\"/\"))," +
+			"_isApk=/\\.apk$/i.test(f);" +
+			"return I.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2\"}," +
+			"I.createElement(\"span\",{className:\"opacity-80\"},a)," +
+			"_canOpen?I.createElement(\"button\",{type:\"button\",className:\"px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer\",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||\"\",_raw)}},_isApk?\"Install \"+f:\"Open \"+f+\" with App\"):null," +
+			"I.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3 opacity-80\"}," +
+			"c?I.createElement(Iod,{onDownload:c,fileName:f}):" +
+			"b?I.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
+			"I.createElement(\"span\",null,f)," +
+			"d&&I.createElement(XI,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:I.createElement(Cod,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
 		if strings.Contains(content, target) {
 			content = strings.Replace(content, target, repl, 1)
+			modified = true
+		} else if strings.Contains(content, targetV243) {
+			content = strings.Replace(content, targetV243, replV243, 1)
 			modified = true
 		} else {
 			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: External file open pattern (UXd) did not match in main.js")
@@ -580,12 +855,34 @@ func PatchExternalFileOpen(content string) (string, bool) {
 			`_canOpen&&H.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_u)}},_isApk?"Install "+_fn:"Open "+_fn+" with App"),` +
 			`c&&H.createElement(TH,{variant:"secondary",size:"sm",icon:H.createElement(NXd,{size:16}),onClick:c,className:"mt-4"},d)`
 
+		c1TargetV243 := `I.createElement(wLd,{fileContents:t,customNotFoundView:f,onReveal:Z?.reveal,revealLabel:Z?.label,onResumeVm:()=>{z()},resumingVm:A})`
+		c1ReplV243 := `I.createElement(wLd,{fileContents:t,fileUri:a,customNotFoundView:f,onReveal:Z?.reveal,revealLabel:Z?.label,onResumeVm:()=>{z()},resumingVm:A})`
+		c2TargetV243 := "I.createElement(wLd,{fileContents:{type:\"error\",\nerror:m,vmNotRunning:n===\"VmNotRunning\"},onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})"
+		c2ReplV243 := "I.createElement(wLd,{fileContents:{type:\"error\",\nerror:m,vmNotRunning:n===\"VmNotRunning\"},fileUri:a,onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})"
+		zSigTargetV243 := `var wLd=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1})=>{`
+		zSigReplV243 := `var wLd=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1,fileUri:_u})=>{` +
+			`/*__agOpenLargeFilePatch*/` +
+			`var _fn=_u?.split("/").pop()??"file";try{_fn=decodeURIComponent(_fn)}catch(_){}` +
+			`var _canOpen=typeof window!=="undefined"&&window.Android&&typeof window.Android.openLocalFile==="function"&&typeof _u==="string"&&(_u.startsWith("file://")||_u.startsWith("/")),` +
+			`_isApk=/\.apk$/i.test(_fn);`
+		zBodyTargetV243 := `a.type==="error"&&a.error&&I.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),c&&I.createElement(XI,{variant:"secondary",size:"sm",icon:I.createElement(Cod,{size:16}),onClick:c,className:"mt-4"},d)`
+		zBodyReplV243 := `a.type==="error"&&a.error&&I.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),` +
+			`_canOpen&&I.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_u)}},_isApk?"Install "+_fn:"Open "+_fn+" with App"),` +
+			`c&&I.createElement(XI,{variant:"secondary",size:"sm",icon:I.createElement(Cod,{size:16}),onClick:c,className:"mt-4"},d)`
+
 		if strings.Contains(content, zSigTarget) && strings.Contains(content, zBodyTarget) &&
 			strings.Contains(content, c1Target) && strings.Contains(content, c2Target) {
 			content = strings.Replace(content, zSigTarget, zSigRepl, 1)
 			content = strings.Replace(content, zBodyTarget, zBodyRepl, 1)
 			content = strings.Replace(content, c1Target, c1Repl, 1)
 			content = strings.Replace(content, c2Target, c2Repl, 1)
+			modified = true
+		} else if strings.Contains(content, zSigTargetV243) && strings.Contains(content, zBodyTargetV243) &&
+			strings.Contains(content, c1TargetV243) && strings.Contains(content, c2TargetV243) {
+			content = strings.Replace(content, zSigTargetV243, zSigReplV243, 1)
+			content = strings.Replace(content, zBodyTargetV243, zBodyReplV243, 1)
+			content = strings.Replace(content, c1TargetV243, c1ReplV243, 1)
+			content = strings.Replace(content, c2TargetV243, c2ReplV243, 1)
 			modified = true
 		} else {
 			fmt.Fprintf(os.Stderr,
@@ -620,16 +917,30 @@ func PatchOverviewBrowserLauncher(content string) (string, bool) {
 		`(_agBrw?H.createElement(I0,{testId:"overview-panel-row-browser",icon:"language",label:/*__agOverviewBrowserPatch*/MBc(),` +
 		`onClick:()=>{l("overview_panel_new_browser_click");try{window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")}catch(_){}c?.()}}):null),`
 
-	if !strings.Contains(content, visTarget) || !strings.Contains(content, rowTarget) {
-		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Overview Browser launcher patterns did not match (vis=%v, row=%v)\n",
-			strings.Contains(content, visTarget), strings.Contains(content, rowTarget))
-		return content, false
-	}
+	visTargetV243 := "K=Ur(\"customView\",K)&&!(!k||!k.showInOverviewPanel);var R=L&&(M||O.length>\n0);M=u||E||P||Q||K||R;"
+	visReplV243 := `K=Ur("customView",K)&&!(!k||!k.showInOverviewPanel);` +
+		`var _agBrw=!k&&typeof window!=="undefined"&&typeof window.Android?.openAgentBrowser==="function",` +
+		"R=L&&(M||O.length>\n0);M=u||E||P||Q||K||R||_agBrw;"
+	rowTargetV243 := `K&&k&&I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:V}),`
+	rowReplV243 := `K&&k?I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:V}):` +
+		`(_agBrw?I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:/*__agOverviewBrowserPatch*/"Browser",` +
+		`onClick:()=>{l("overview_panel_new_browser_click");try{window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")}catch(_){}c?.()}}):null),`
 
-	content = strings.Replace(content, visTarget, visRepl, 1)
-	content = strings.Replace(content, rowTarget, rowRepl, 1)
-	fmt.Println("[web-patch] Successfully patched Overview Browser launcher (__agOverviewBrowserPatch)")
-	return content, true
+	if strings.Contains(content, visTarget) && strings.Contains(content, rowTarget) {
+		content = strings.Replace(content, visTarget, visRepl, 1)
+		content = strings.Replace(content, rowTarget, rowRepl, 1)
+		fmt.Println("[web-patch] Successfully patched Overview Browser launcher (__agOverviewBrowserPatch)")
+		return content, true
+	}
+	if strings.Contains(content, visTargetV243) && strings.Contains(content, rowTargetV243) {
+		content = strings.Replace(content, visTargetV243, visReplV243, 1)
+		content = strings.Replace(content, rowTargetV243, rowReplV243, 1)
+		fmt.Println("[web-patch] Successfully patched Overview Browser launcher (v2.43.0 __agOverviewBrowserPatch)")
+		return content, true
+	}
+	fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Overview Browser launcher patterns did not match (vis=%v, row=%v)\n",
+		strings.Contains(content, visTarget), strings.Contains(content, rowTarget))
+	return content, false
 }
 
 // PatchI18nCatalogPath (19/26) strips /generated from aRe() basePrefix so /i18n/<locale>.json resolves.

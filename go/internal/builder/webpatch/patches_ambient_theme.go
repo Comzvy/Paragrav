@@ -28,9 +28,19 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 
 	n0cTarget := "document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&(Q_c(),\nl0c())}}"
 	n0cRepl := "/*__agAmbientGlassThemePatch*/document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";try{document.documentElement.setAttribute(\"data-agy-preset\",L_[l]||\"\");window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||\"\",Q_?.customSeeds)}catch(_){}c&&(Q_c(),\nl0c())}}"
+	n0cTargetV243 := "document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&($9c(),\nx$c())}}"
+	n0cReplV243 := "/*__agAmbientGlassThemePatch*/document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";try{document.documentElement.setAttribute(\"data-agy-preset\",j_[l]||\"\");window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,j_[l]||\"\",m_?.customSeeds)}catch(_){}c&&($9c(),\nx$c())}}"
+	if !strings.Contains(content, n0cTarget) && strings.Contains(content, n0cTargetV243) {
+		n0cTarget, n0cRepl = n0cTargetV243, n0cReplV243
+	}
 
 	k6eTarget := `m=(0,H.useCallback)(W=>{W!==g&&d(W)},[d,g])`
 	k6eRepl := `m=(0,H.useCallback)(W=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)}catch(_){}W!==g&&d(W)},[d,g])`
+	k6eTargetV243 := `m=(0,I.useCallback)(Y=>{Y!==g&&d(Y)},[d,g])`
+	k6eReplV243 := `m=(0,I.useCallback)(Y=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(Y)}catch(_){}Y!==g&&d(Y)},[d,g])`
+	if !strings.Contains(content, k6eTarget) && strings.Contains(content, k6eTargetV243) {
+		k6eTarget, k6eRepl = k6eTargetV243, k6eReplV243
+	}
 
 	xtermOptsTarget := `cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
 	xtermOptsRepl := `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
@@ -43,9 +53,19 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	// React unmounts the spinner as soon as `y.open(S)` completes (`F(!0)`).
 	termSpinnerTarget := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
 	termSpinnerRepl := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
+	termSpinnerTargetV243 := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onContextMenu:p,onFocus:q},I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40})),I.createElement("div",{className:"w-full h-full relative",ref:y}),`
+	termSpinnerReplV243 := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onContextMenu:p,onFocus:q},!(L&&D)&&I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40})),I.createElement("div",{className:"w-full h-full relative",ref:y}),`
+	if !strings.Contains(content, termSpinnerTarget) && strings.Contains(content, termSpinnerTargetV243) {
+		termSpinnerTarget, termSpinnerRepl = termSpinnerTargetV243, termSpinnerReplV243
+	}
 
 	wKcTarget := "function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
 	wKcRepl := "function wKc(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
+	wKcTargetV243 := "function Hef(){var a=Gef(\"--foreground\",\"#333333\"),b=Gef(\"--background\",\"#FFFFFE\"),c=Gef(\"--selection\",Gef(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar Ief={useTerminalTheme(){var [a,b]=(0,I.useState)(()=>Hef());(0,I.useEffect)(()=>{var c=new MutationObserver(()=>{b(Hef())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
+	wKcReplV243 := "function Hef(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=Gef(\"--foreground\",\"#333333\"),b=Gef(\"--background\",\"#FFFFFE\"),c=Gef(\"--selection\",Gef(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar Ief={useTerminalTheme(){var [a,b]=(0,I.useState)(()=>Hef());(0,I.useEffect)(()=>{var c=new MutationObserver(()=>{b(Hef())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
+	if !strings.Contains(content, wKcTarget) && strings.Contains(content, wKcTargetV243) {
+		wKcTarget, wKcRepl = wKcTargetV243, wKcReplV243
+	}
 
 	wSdTarget := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
 	wSdRepl := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:window.__agAmbientTheme?.getSidecarThemePayload?.({theme:c.label,themeType:c.type,cssVariables:k})||{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
@@ -99,10 +119,10 @@ func VerifyAmbientGlassTheme(content string) []string {
 		{"ambient_glass:preset_set", strings.Contains(content, `"Default Dark;Ambient Glass;Catppuccin;`)},
 		{"ambient_glass:preset_seeds", strings.Contains(content, `"Ambient Glass":{background:"#04060D",foregroundOverride:"#F5F7FF",primary:"#4F7CFF"}`)},
 		{"ambient_glass:syntax_palette", strings.Contains(content, `"Ambient Glass":{comment:"#7E92BE",punctuation:"#9EB1DA"`)},
-		{"ambient_glass:n0c_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||"",Q_?.customSeeds)`)},
-		{"ambient_glass:k6e_mode_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)`)},
+		{"ambient_glass:n0c_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||"",Q_?.customSeeds)`) || strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,j_[l]||"",m_?.customSeeds)`)},
+		{"ambient_glass:k6e_mode_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)`) || strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(Y)`)},
 		{"ambient_glass:xterm_transparency", strings.Contains(content, `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13`)},
-		{"ambient_glass:xterm_spinner_gate", strings.Contains(content, `!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40}))`)},
+		{"ambient_glass:xterm_spinner_gate", strings.Contains(content, `!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40}))`) || strings.Contains(content, `!(L&&D)&&I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40}))`)},
 		{"ambient_glass:xterm_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getTerminalTheme?.()`)},
 		{"ambient_glass:sidecar_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getSidecarThemePayload?.(`)},
 	}

@@ -1176,8 +1176,8 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 	if strings.Contains(mainBody, "Paragrav Android desktop app.") {
 		t.Errorf("served real /generated/main.js still contains 'Paragrav Android desktop app.'")
 	}
-	wantSidecarRewrite := `window.__agRewriteSidecarUrl?window.__agRewriteSidecarUrl(Y):Y`
-	if !strings.Contains(mainBody, wantSidecarRewrite) {
+	wantSidecarRewriteRe := regexp.MustCompile(`window\.__agRewriteSidecarUrl\?window\.__agRewriteSidecarUrl\([A-Za-z0-9_$]+\):[A-Za-z0-9_$]+`)
+	if !wantSidecarRewriteRe.MatchString(mainBody) {
 		t.Fatalf("served real /generated/main.js missing sidecar iframe URL rewrite")
 	}
 	if strings.Contains(mainBody, "/storage/emulated/0") {
@@ -1199,14 +1199,18 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 		`"remote-control-setting-enabled"]`,
 		`host:[ej.Electron,ej.Web.Desktop,ej.Web.Desktop.RemoteControl,ej.Web.Mobile.RemoteControl]`,
 		`showEnvironmentsScreen:b||c||a||d`,
-		`(b||f)&&H.createElement(psd,null)`,
 		`window.__agNativeRemotePrefs=`,
 		`window.__agNativeRemoteRpc=`,
-		`if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`,
 	} {
 		if !strings.Contains(mainBody, rcNeedle) {
 			t.Fatalf("served real /generated/main.js missing v7 desktop unlock %q", rcNeedle)
 		}
+	}
+	if matched, _ := regexp.MatchString(`\(b\|\|f\)&&[A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,null\)`, mainBody); !matched {
+		t.Fatalf("served real /generated/main.js missing v7 desktop unlock (b||f)&&React.createElement(RemoteControl,null)")
+	}
+	if matched, _ := regexp.MatchString(`if\(\(window\.__agAgentNotifications\?\.isHostForeground\?window\.__agAgentNotifications\.isHostForeground\(\):\(typeof document!=="undefined"&&document\.visibilityState==="visible"&&document\.hasFocus\(\)\)\)\|\|l\(p,[A-Za-z0-9_$]+\(t\)\?\?void 0\)\)continue;f\.cascadeDone&&g\?\.\(\{soundFile:f\.cascadeDone\}\);`, mainBody); !matched {
+		t.Fatalf("served real /generated/main.js missing v7 desktop foreground Agent-finished gate")
 	}
 	if strings.Contains(mainBody, `window.__agAllowForegroundAgentFinished`) {
 		t.Fatalf("served real /generated/main.js must NOT bypass foreground suppression for Agent finished")

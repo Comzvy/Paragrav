@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -68,6 +69,19 @@ var (
 	// notifications reliable and approval prompts gated on unfocused/other-chat state.
 	mainJSAgentFinishedGateOld = []byte(`if(l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`)
 	mainJSAgentFinishedGateNew = []byte(`if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`)
+
+	// Structural regex fallbacks so TransformMainJSForWindowsDesktop continues
+	// working across upstream Antigravity minifier renames (v2.43.0+).
+	reMainJSSidecar         = regexp.MustCompile(`let ([A-Za-z0-9_$]+)=document\.createElement\("iframe"\);try\{([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),2,([A-Za-z0-9_$]+)\)\}catch`)
+	reMainJSOpenNewTab      = regexp.MustCompile(`([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\?\{id:"open-in-new-tab",label:[A-Za-z0-9_$]+,icon:[A-Za-z0-9_$]+\("open_in_new"\),testId:"conversation-open-in-new-tab-menu-item",onClick:[A-Za-z0-9_$]+\}:void 0;`)
+	reMainJSIncludeAdminFn  = regexp.MustCompile(`([A-Za-z0-9_$]+)\(\{includeAdminDisabled:!0\}\)`)
+	reMainJSTsd             = regexp.MustCompile(`function ([A-Za-z0-9_$]+)\(\)\{var a=([A-Za-z0-9_$]+)\(\),b=!!\(0,([A-Za-z0-9_$]+)\.useContext\)\(([A-Za-z0-9_$]+)\)\?\.userCredentials,c=a\.settings\.isScreenVisible\("App"\);a=!!a\.get\("commandSetupScript"\)\?\.enabled&&a\.settings\.isVisible\(([A-Za-z0-9_$]+)\.COMMAND_SETUP_SCRIPT\);return\{hasCredentials:b,isAppScreenVisible:c,hasCommandSetupScript:a,showEnvironmentsScreen:b\|\|c\|\|a\}\}`)
+	reMainJSWsd             = regexp.MustCompile(`function ([A-Za-z0-9_$]+)\(\)\{var \{hasCredentials:a,isAppScreenVisible:b,showEnvironmentsScreen:c\}=([A-Za-z0-9_$]+)\(\),d=([A-Za-z0-9_$]+)\(\);if\(!c\)return null;d=chrome\.i18n\.getMessage\("4628739333107730901",\[d\.surfaceLower\]\);return ([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{title:([A-Za-z0-9_$]+)\("Credentials"\),description:d\},b&&([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),null\),a&&([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),null\),([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{screen:"Credentials"\}\),b&&([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),null\)\)\}`)
+	reMainJSRemotePrefsHook = regexp.MustCompile(`(return\{getState:\(\)=>([A-Za-z0-9_$]+),onDidChange:([A-Za-z0-9_$]+)\.event\}\};function [A-Za-z0-9_$]+\(a\)\{)`)
+	reMainJSMintProto       = regexp.MustCompile(`mintRemoteControlPairingSecret\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\{\}\)`)
+	reMainJSUnpairProto     = regexp.MustCompile(`unpairRemoteControlDevice\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\{clientInstanceId:`)
+	reMainJSRemoteRpcHook   = regexp.MustCompile(`(hostPairingEnabled:[A-Za-z0-9_$]+\.hostPairingEnabled\}\}finally\{[A-Za-z0-9_$]+\(\)\}\}\),[A-Za-z0-9_$]+;)((?:[A-Za-z0-9_$]+=|return)\{handleCascadeUserInteraction:)`)
+	reMainJSAgentFinished   = regexp.MustCompile(`if\(l\(p,([A-Za-z0-9_$]+)\(t\)\?\?void 0\)\)continue;f\.cascadeDone&&g\?\.\(\{soundFile:f\.cascadeDone\}\);\s*let u=t\.annotations\?\.coordinator\?`)
 )
 
 // TransformMainJSForWindowsDesktop applies an in-memory Windows desktop runtime
@@ -97,9 +111,13 @@ func TransformMainJSForWindowsDesktop(raw []byte) []byte {
 	}
 	if bytes.Contains(out, mainJSSidecarOld) && !bytes.Contains(out, mainJSSidecarNew) {
 		out = bytes.ReplaceAll(out, mainJSSidecarOld, mainJSSidecarNew)
+	} else if !bytes.Contains(out, []byte("window.__agRewriteSidecarUrl")) {
+		out = reMainJSSidecar.ReplaceAll(out, []byte(`let $1=document.createElement("iframe");try{$2($3,2,window.__agRewriteSidecarUrl?window.__agRewriteSidecarUrl($4):$4)}catch`))
 	}
 	if bytes.Contains(out, mainJSOpenNewTabOld) {
 		out = bytes.ReplaceAll(out, mainJSOpenNewTabOld, mainJSOpenNewTabNew)
+	} else {
+		out = reMainJSOpenNewTab.ReplaceAll(out, []byte(`$1=void 0;`))
 	}
 	if bytes.Contains(out, mainJSAddFolderOld) {
 		out = bytes.ReplaceAll(out, mainJSAddFolderOld, mainJSAddFolderNew)
@@ -127,21 +145,51 @@ func TransformMainJSForWindowsDesktop(raw []byte) []byte {
 	}
 	if bytes.Contains(out, mainJSTsdOld) {
 		out = bytes.ReplaceAll(out, mainJSTsdOld, mainJSTsdNew)
+	} else if !bytes.Contains(out, []byte("showEnvironmentsScreen:b||c||a||d")) {
+		if mInc := reMainJSIncludeAdminFn.FindSubmatch(out); mInc != nil {
+			incFn := string(mInc[1])
+			out = reMainJSTsd.ReplaceAll(out, []byte(`function $1(){var a=$2(),b=!!(0,$3.useContext)($4)?.userCredentials,c=a.settings.isScreenVisible("App"),d=`+incFn+`({includeAdminDisabled:!0});a=!!a.get("commandSetupScript")?.enabled&&a.settings.isVisible($5.COMMAND_SETUP_SCRIPT);return{hasCredentials:b,isAppScreenVisible:c,hasCommandSetupScript:a,showEnvironmentsScreen:b||c||a||d}}`))
+		}
 	}
 	if bytes.Contains(out, mainJSWsdOld) {
 		out = bytes.ReplaceAll(out, mainJSWsdOld, mainJSWsdNew)
+	} else if reMainJSWsd.Match(out) {
+		if mInc := reMainJSIncludeAdminFn.FindSubmatch(out); mInc != nil {
+			incFn := string(mInc[1])
+			out = reMainJSWsd.ReplaceAll(out, []byte(`function $1(){var {hasCredentials:a,isAppScreenVisible:b,showEnvironmentsScreen:c}=$2(),d=$3(),f=`+incFn+`({includeAdminDisabled:!0});if(!c)return null;d=chrome.i18n.getMessage("4628739333107730901",[d.surfaceLower]);return $4.createElement($5,{title:$6("Credentials"),description:d},(b||f)&&$7.createElement($8,null),a&&$9.createElement($10,null),$11.createElement($12,{screen:"Credentials"}),b&&$13.createElement($14,null))}`))
+		}
 	}
 	if bytes.Contains(out, mainJSRemoteSearchOld) {
 		out = bytes.ReplaceAll(out, mainJSRemoteSearchOld, mainJSRemoteSearchNew)
 	}
 	if bytes.Contains(out, mainJSRemotePrefsHookOld) && !bytes.Contains(out, mainJSRemotePrefsHookNew) {
 		out = bytes.ReplaceAll(out, mainJSRemotePrefsHookOld, mainJSRemotePrefsHookNew)
+	} else if !bytes.Contains(out, []byte("window.__agNativeRemotePrefs=")) {
+		const prefsPrefix = `try{if(typeof window!=="undefined"){window.__agNativeRemotePrefs={getEnabled:()=>!!$2.getPrefValue(mj.REMOTE_CONTROL_ENABLED),setEnabled:v=>$2.setPrefValue(mj.REMOTE_CONTROL_ENABLED,!!v),getHostname:()=>String($2.getPrefValue(mj.REMOTE_CONTROL_HOSTNAME)||""),setHostname:v=>$2.setPrefValue(mj.REMOTE_CONTROL_HOSTNAME,String(v||"")),onDidChange:$3.event};}}catch(_){}`
+		prefEnum := `mj`
+		if bytes.Contains(out, []byte(`ij.REMOTE_CONTROL_ENABLED`)) && !bytes.Contains(out, []byte(`mj.REMOTE_CONTROL_ENABLED`)) {
+			prefEnum = `ij`
+		}
+		repl := strings.ReplaceAll(prefsPrefix, "mj.", prefEnum+".") + `$1`
+		out = reMainJSRemotePrefsHook.ReplaceAll(out, []byte(repl))
 	}
 	if bytes.Contains(out, mainJSRemoteRpcHookOld) && !bytes.Contains(out, mainJSRemoteRpcHookNew) {
 		out = bytes.ReplaceAll(out, mainJSRemoteRpcHookOld, mainJSRemoteRpcHookNew)
+	} else if !bytes.Contains(out, []byte("window.__agNativeRemoteRpc=")) {
+		encFn, mintMsg, unpairMsg := "Ec", "oga", "nga"
+		if mMint := reMainJSMintProto.FindSubmatch(out); mMint != nil {
+			encFn, mintMsg = string(mMint[1]), string(mMint[2])
+		}
+		if mUnp := reMainJSUnpairProto.FindSubmatch(out); mUnp != nil {
+			unpairMsg = string(mUnp[2])
+		}
+		hook := `try{if(typeof window!=="undefined"){window.__agNativeRemoteRpc={getRemoteControlInfo:A,mintRemoteControlPairingSecret:async z=>n(B=>B.mintRemoteControlPairingSecret(` + encFn + `(` + mintMsg + `,{}),z?.signal?{timeoutMs:1E4,signal:z.signal}:{timeoutMs:1E4})),unpairRemoteControlDevice:async z=>n(async B=>{var D=e,E=e;try{E(await D(B.unpairRemoteControlDevice(` + encFn + `(` + unpairMsg + `,{clientInstanceId:z}),{timeoutMs:15E3})))}finally{D()}})};}}catch(_){}`
+		out = reMainJSRemoteRpcHook.ReplaceAll(out, []byte(`$1`+hook+`$2`))
 	}
 	if bytes.Contains(out, mainJSAgentFinishedGateOld) && !bytes.Contains(out, mainJSAgentFinishedGateNew) {
 		out = bytes.ReplaceAll(out, mainJSAgentFinishedGateOld, mainJSAgentFinishedGateNew)
+	} else if !bytes.Contains(out, []byte("window.__agAgentNotifications?.isHostForeground")) {
+		out = reMainJSAgentFinished.ReplaceAll(out, []byte(`if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,$1(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});let u=t.annotations?.coordinator?`))
 	}
 	return out
 }

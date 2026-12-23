@@ -361,3 +361,40 @@ func TestPatchRemoteControlBootUnit(t *testing.T) {
 		t.Fatal("PatchRemoteControlBoot must be idempotent")
 	}
 }
+
+func TestHybridOrchestratorV243UsesSettingsContextAndPrefHook(t *testing.T) {
+	mainPath := filepath.Join("..", "..", "..", "..", "web", "main.js")
+	raw, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Skipf("web/main.js not found at %s: %v", mainPath, err)
+	}
+	patched, mod, err := PatchMainContent(string(raw))
+	if err != nil {
+		t.Fatalf("PatchMainContent failed: %v", err)
+	}
+	if !mod {
+		t.Fatal("expected PatchMainContent to modify web/main.js")
+	}
+	for _, bad := range []string{
+		`_agMl=(0,I.useContext)(Zl)`,
+		`_agPVal=Ml("orchestratorModel",!0)`,
+		`_agEVal=Ml("orchestratorExecutorModel",!0)`,
+		`_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)`,
+		`_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
+	} {
+		if strings.Contains(patched, bad) {
+			t.Fatalf("v2.43.0 patch must not emit Redux/wrong-context hook %q", bad)
+		}
+	}
+	for _, good := range []string{
+		`_agMl=(0,I.useContext)(Ql)`,
+		`_agPVal=Ul("orchestratorModel",!0)`,
+		`_agEVal=Ul("orchestratorExecutorModel",!0)`,
+		`_agPm=Ul(ij.ORCHESTRATOR_MODEL,!0)`,
+		`_agEm=Ul(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
+	} {
+		if !strings.Contains(patched, good) {
+			t.Fatalf("expected v2.43.0 patched main.js to contain %q", good)
+		}
+	}
+}

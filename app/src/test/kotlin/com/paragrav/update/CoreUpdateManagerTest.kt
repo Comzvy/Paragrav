@@ -43,6 +43,24 @@ class CoreUpdateManagerTest {
         assertEq("2.42.0 == v2.42.0", 0, CoreUpdateManager.compareVersions("2.42.0", "v2.42.0"))
         assertTrue("2.41.9 < 2.42.0", CoreUpdateManager.compareVersions("2.41.9", "2.42.0") < 0)
 
+        // 2b. Slim initial-install vs normal update eligibility
+        assertTrue(
+            "slim missing core allows matching version",
+            CoreUpdateManager.isCoreBundleInstallable("2.42.0", "2.42.0", requiresInitialCoreInstall = true),
+        )
+        assertTrue(
+            "slim missing core allows older compatible bundle",
+            CoreUpdateManager.isCoreBundleInstallable("2.42.0", "2.43.0", requiresInitialCoreInstall = true),
+        )
+        assertFalse(
+            "installed core skips matching version",
+            CoreUpdateManager.isCoreBundleInstallable("2.43.0", "2.43.0", requiresInitialCoreInstall = false),
+        )
+        assertTrue(
+            "installed core offers newer version",
+            CoreUpdateManager.isCoreBundleInstallable("2.44.0", "2.43.0", requiresInitialCoreInstall = false),
+        )
+
         // 3. SHA256SUMS.txt parsing
         val sampleHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val sums = """

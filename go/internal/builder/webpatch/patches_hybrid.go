@@ -671,7 +671,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		if strings.Contains(content, rpcMid1) && strings.Contains(content, rpcMid2) {
 			rpcHyb := rpcMid1 +
 				`[_agHybTick,_setAgHybTick]=(0,I.useState)(0),` +
-				`_agMl=(0,I.useContext)(Zl),_agPVal=Ml("orchestratorModel",!0)??J.Model.UNSPECIFIED,_agEVal=Ml("orchestratorExecutorModel",!0)??J.Model.UNSPECIFIED,` +
+				`_agMl=(0,I.useContext)(Ql),_agPVal=Ul("orchestratorModel",!0)??J.Model.UNSPECIFIED,_agEVal=Ul("orchestratorExecutorModel",!0)??J.Model.UNSPECIFIED,` +
 				`_agPlanners=(A&&A.length>0)?A:(a.modelOptions||[]).filter(o=>!o.disabled&&o.value!==J.Model.UNSPECIFIED&&!uX(o)&&o.modelId),` +
 				`_agExecutors=(C&&C.length>0)?C:_agPlanners,_agOrchOpt=IOc(a.modelOptions||[]),` +
 				`_agEffP=(_agPVal!==J.Model.UNSPECIFIED?_agPlanners.find(o=>o.value===_agPVal):void 0)||B||_agPlanners[0],` +
@@ -754,7 +754,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		`}catch(_){}return!(Ica?J9b(Ica,Da===void 0?pa.useAICredits:Ka,pa.availableCredits,pa.minimumCreditAmountForUsage):void 0)?.code},` +
 		`[q,dg,r,Ica,Ba,Da,Ka,pa.useAICredits,pa.availableCredits,pa.minimumCreditAmountForUsage,tc,_agPm,_agEm,_agMo])`
 	pwdPrefTargetV243 := "Ra=\nUl(ij.USE_AI_CREDITS),Ha=O.get(\"currentWorkspace\")?.workspaceUri,"
-	pwdPrefReplV243 := "Ra=\nUl(ij.USE_AI_CREDITS),_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)??0,_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)??0,_agMo=Ml(WB),Ha=O.get(\"currentWorkspace\")?.workspaceUri,"
+	pwdPrefReplV243 := "Ra=\nUl(ij.USE_AI_CREDITS),_agPm=Ul(ij.ORCHESTRATOR_MODEL,!0)??0,_agEm=Ul(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)??0,_agMo=Ml(WB),Ha=O.get(\"currentWorkspace\")?.workspaceUri,"
 	pwdWkeTargetV243 := "bf=(0,I.useMemo)(()=>q&&(Ih||r)?!0:!(le?Rbc(le,ya===void 0?na.useAICredits:Ra,na.availableCredits,na.minimumCreditAmountForUsage):void 0)?.code,[q,Ih,r,le,ya,Ra,na.useAICredits,na.availableCredits,\nna.minimumCreditAmountForUsage])"
 	pwdWkeReplV243 := "bf=(0,I.useMemo)(()=>{if(q&&(Ih||r))return!0;try{var _hc=null;try{var _r=localStorage.getItem(\"agy_hybrid_orchestrator_v1\");_hc=_r?JSON.parse(_r):null}catch(_){}" +
 		`var _byokOnly=typeof window!=="undefined"&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,_isB=v=>typeof v==="number"&&v>=2500&&v<=2650,_isBO=o=>!!(o&&(_byokOnly||(typeof o.modelId==="string"&&(o.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(o.modelId)))||_isB(o.value))),_hv=(_hc&&typeof _hc.enabled==="boolean")?_hc.enabled:((_agPm!==0&&_isB(_agPm))||(_agEm!==0&&_isB(_agEm))),_pm=_agPm,_em=_agEm||_pm;` +

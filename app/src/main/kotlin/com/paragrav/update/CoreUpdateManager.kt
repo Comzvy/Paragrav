@@ -3,6 +3,7 @@ package com.paragrav.update
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.paragrav.BuildConfig
 import com.paragrav.install.TarExtractor
 import com.paragrav.runtime.CoreInstaller
 import com.paragrav.runtime.ManifestVerifier
@@ -417,7 +418,8 @@ object CoreUpdateManager {
                 message = "No separate core bundle published yet.",
             )
         }
-        val isNewer = compareVersions(latest.coreVersion, activeVer) > 0
+        val requiresInitialInstall = BuildConfig.SLIM_APK && !CoreInstaller.isCoreInstalled(ctx.filesDir)
+        val isNewer = isCoreBundleInstallable(latest.coreVersion, activeVer, requiresInitialInstall)
         return CoreStateSnapshot(
             installedCoreVersion = activeVer,
             bundledCoreVersion = RuntimeConfig.CORE_VERSION,
@@ -426,14 +428,20 @@ object CoreUpdateManager {
             checking = false,
             updateAvailable = isNewer,
             lastCheckAt = nowIso,
-            message = if (isNewer) {
-                "Core v${latest.coreVersion} is available."
-            } else {
-                "Core v$activeVer is up to date."
+            message = when {
+                requiresInitialInstall -> "Core v${latest.coreVersion} is ready to download."
+                isNewer -> "Core v${latest.coreVersion} is available."
+                else -> "Core v$activeVer is up to date."
             },
             latestBundle = latest,
         )
     }
+
+    internal fun isCoreBundleInstallable(
+        latestCoreVersion: String,
+        activeCoreVersion: String,
+        requiresInitialCoreInstall: Boolean,
+    ): Boolean = requiresInitialCoreInstall || compareVersions(latestCoreVersion, activeCoreVersion) > 0
 
     internal fun parseLatestCoreBundle(jsonBody: String, includePrereleases: Boolean): CoreBundleRelease? {
         val arr = JSONArray(jsonBody)

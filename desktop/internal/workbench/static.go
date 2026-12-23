@@ -73,6 +73,7 @@ var (
 	// Structural regex fallbacks so TransformMainJSForWindowsDesktop continues
 	// working across upstream Antigravity minifier renames (v2.43.0+).
 	reMainJSRemoteFlagCheck = regexp.MustCompile(`([A-Za-z0-9_$]+)==="enable-audio-transcription"\|\|[A-Za-z0-9_$]+==="enable-remote-ai"\|\|[A-Za-z0-9_$]+==="enable-github-decorator"\|\|[A-Za-z0-9_$]+==="enable-voice-relay"\|\|[A-Za-z0-9_$]+==="enable-i18n"`)
+	reMainJSRemoteFeature   = regexp.MustCompile(`remoteControl:\{feature:\{available:!1,sessionVisibilityEnabled:!1\},applyAll:\[\{runtimeGating:\{customFlag:"remote-control-setting-enabled",host:\[ej\.Electron,ej\.Web\.Desktop\.RemoteControl,ej\.Web\.Mobile\.RemoteControl\]\},feature:\{available:!0\}\},\{runtimeGating:\{customFlag:"remote-control-session-visibility",\s*host:\[ej\.Electron\]\},feature:\{sessionVisibilityEnabled:!0\}\},\{runtimeGating:\{userCohort:\["enterprise"\],host:\[ej\.Electron\]\},feature:\{sessionVisibilityEnabled:!0\}\}\]\}`)
 	reMainJSSidecar         = regexp.MustCompile(`let ([A-Za-z0-9_$]+)=document\.createElement\("iframe"\);try\{([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),2,([A-Za-z0-9_$]+)\)\}catch`)
 	reMainJSOpenNewTab      = regexp.MustCompile(`([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\?\{id:"open-in-new-tab",label:[A-Za-z0-9_$]+,icon:[A-Za-z0-9_$]+\("open_in_new"\),testId:"conversation-open-in-new-tab-menu-item",onClick:[A-Za-z0-9_$]+\}:void 0;`)
 	reMainJSIncludeAdminFn  = regexp.MustCompile(`([A-Za-z0-9_$]+)\(\{includeAdminDisabled:!0\}\)`)
@@ -145,6 +146,8 @@ func TransformMainJSForWindowsDesktop(raw []byte) []byte {
 	}
 	if bytes.Contains(out, mainJSRemoteFeatureOld) {
 		out = bytes.ReplaceAll(out, mainJSRemoteFeatureOld, mainJSRemoteFeatureNew)
+	} else {
+		out = reMainJSRemoteFeature.ReplaceAll(out, mainJSRemoteFeatureNew)
 	}
 	if bytes.Contains(out, mainJSTsdOld) {
 		out = bytes.ReplaceAll(out, mainJSTsdOld, mainJSTsdNew)

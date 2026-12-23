@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.1
+
+Paragrav `v1.1.5-rc.1` (`versionCode 7`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.4` and earlier `v1.x` releases.
+
+- **Right Side Pane Full-Width Popover Fix (`patches_hybrid.go`, `patches_ux.go`):**
+  - Replaced the brittle newline-sensitive `auxPaneComponent` string match in `PatchDesktopPortraitUX` with a whitespace-tolerant regex (`rePortraitAuxPane`) and explicit `__agPortraitAuxPanePatch` marker so Antigravity `v2.43.0` again injects `{runtimeGating:{host:[ej.Web.Desktop]},feature:{location:"responsive",closeSidePanelPopoverOnNavigation:!0}}` into the primary platform config.
+  - Restores the full-width (100%) right popover drawer by default on narrow viewports (`< 640px`) instead of falling back to a 50/50 split-pane view.
+  - Tightened the `desktop_portrait:aux` verification check to match `__agPortraitAuxPanePatch` directly and prevent false positives from the secondary remote config block.
+- **Narrow Viewport Top Bar Cleanup (`web/src/patches/gemini_ui/surfaces.js`):**
+  - On viewports `<= 639px`, hides the floating outer-shell left header cluster (sidebar toggle + search icon) while the right side pane drawer is open or being dragged so those icons never overlap the right pane header/search bar.
+  - Explicitly centers the right header cluster buttons (`toggle-aux-sidebar`, `toggle-maximize-pane`) with `inline-flex` alignment.
+
+---
+
 ## v1.1.4
 
 Paragrav `v1.1.4` (`versionCode 6`, upstream `language_server` `v2.43.0`). Upgrades seamlessly in place over `v1.1.3`, `v1.1.2`, `v1.1.1`, `v1.1.0`, and `v1.0.0`.

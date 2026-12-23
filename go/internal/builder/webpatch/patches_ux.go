@@ -1446,7 +1446,7 @@ func VerifyPatchedContent(content string) []string {
 		{"google_accounts_hooks:force_refresh", strings.Contains(content, "forceRefresh:!0")},
 		// Desktop portrait UX (all 9 v2.42.0 sub-patches)
 		{"desktop_portrait:sb", strings.Contains(content, "__agDesktopPortraitPatch")},
-		{"desktop_portrait:aux", strings.Contains(content, `{runtimeGating:{host:[ej.Web.Desktop]},feature:{location:"responsive",closeSidePanelPopoverOnNavigation:!0}}`)},
+		{"desktop_portrait:aux", strings.Contains(content, `{runtimeGating:{host:[ej.Web.Desktop]},feature:{/*__agPortraitAuxPanePatch*/location:"responsive",closeSidePanelPopoverOnNavigation:!0}}`)},
 		{"desktop_portrait:touch", strings.Contains(content, `{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}`)},
 		{"desktop_portrait:modal_fullscreen", regexp.MustCompile(`_agNarrow=[^,]+,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.get\("settingsNavigation"\)\?\.modalFullScreen===\s*!0\|\|_agNarrow,`).MatchString(content)},
 		{"desktop_portrait:hM", regexp.MustCompile(`function\s+[A-Za-z0-9_$]+\(\{children:[A-Za-z0-9_$]+,open:[A-Za-z0-9_$]+,onOpenChange:[A-Za-z0-9_$]+,onOpenChangeComplete:[A-Za-z0-9_$]+,handle:[A-Za-z0-9_$]+,ownsHighlight:[A-Za-z0-9_$]+=!1,onHighlightExit:[A-Za-z0-9_$]+,searchQuery:[A-Za-z0-9_$]+,onSearchQueryChange:[A-Za-z0-9_$]+\}\)\{var _agNarrowMenu=`).MatchString(content)},

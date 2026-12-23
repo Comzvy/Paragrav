@@ -11,6 +11,7 @@ var (
 	reTerminalNotFound = regexp.MustCompile(`if\(([A-Za-z0-9_$]+)\(h\)===9\)\{a\.onDataEmitter\.fire\("\\r\\n\\u001b\[33mThis chat's environment is paused\. Open a new terminal to resume it\.\\u001b\[0m\\r\\n"\);\n?a\.vmStopped=!0;a\.onVmStoppedEmitter\.fire\(\);a\.dispose\(\);break\}`)
 
 	// Structural regexes for Desktop portrait UX (immune to minifier renames / newlines)
+	rePortraitAuxPane    = regexp.MustCompile(`(auxPaneComponent:\{feature:\{location:"sidebar",\s*bottomTerminalPanelEnabled:!1,\s*overviewPanelMode:"full",\s*overviewPanelHeader:[A-Za-z0-9_$]+\.overviewPanelHeader\},\s*applyAll:\[\{runtimeGating:\{host:\[ej\.Extension\]\},\s*feature:\{location:"responsive",\s*closeSidePanelPopoverOnNavigation:!0\}\},)`)
 	rePortraitTouchInput = regexp.MustCompile(`touchInput:\{feature:\{enabled:!1\},applyFirst:\[\{runtimeGating:\{host:([A-Za-z0-9_$]+)\},feature:\{enabled:!0\}\}\]\}`)
 	rePortraitModalFS    = regexp.MustCompile(`([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.get\("settingsNavigation"\)\?\.modalFullScreen===\s*!0,`)
 	rePortraitMenuRoot1  = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{children:[A-Za-z0-9_$]+,open:[A-Za-z0-9_$]+,onOpenChange:[A-Za-z0-9_$]+,onOpenChangeComplete:[A-Za-z0-9_$]+,handle:[A-Za-z0-9_$]+,ownsHighlight:[A-Za-z0-9_$]+=!1,onHighlightExit:[A-Za-z0-9_$]+,searchQuery:[A-Za-z0-9_$]+,onSearchQueryChange:[A-Za-z0-9_$]+\}\)\{)var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),`)
@@ -839,7 +840,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 
 // PatchDesktopPortraitUX (15/26) makes Desktop Mode responsive & touch-friendly in portrait orientation.
 func PatchDesktopPortraitUX(content string) (string, bool) {
-	if strings.Contains(content, "__agDesktopPortraitPatch") {
+	if strings.Contains(content, "__agDesktopPortraitPatch") && strings.Contains(content, "__agPortraitAuxPanePatch") {
 		fmt.Println("[web-patch] Desktop portrait UX patch already present in main.js")
 		return content, false
 	}
@@ -849,10 +850,6 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 		{
 			`sidebarComponent:{feature:{layout:"SIDEBAR",defaultCollapsed:!1,peekOnHover:!1,showWslLabel:!1},applyFirst:[{runtimeGating:{host:[ej.Extension]},feature:{layout:"RESPONSIVE",hideSidebar:!1,defaultCollapsed:!0}}],`,
 			`sidebarComponent:{feature:{layout:"SIDEBAR",defaultCollapsed:!1,peekOnHover:!1,showWslLabel:!1},applyFirst:[{runtimeGating:{host:[ej.Extension]},feature:{layout:"RESPONSIVE",hideSidebar:!1,defaultCollapsed:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{/*__agDesktopPortraitPatch*/layout:"RESPONSIVE",hideSidebar:!1,defaultCollapsed:typeof window!=="undefined"&&window.innerWidth<768}}],`,
-		},
-		{
-			"auxPaneComponent:{feature:{location:\"sidebar\",\nbottomTerminalPanelEnabled:!1,overviewPanelMode:\"full\",overviewPanelHeader:a.overviewPanelHeader},applyAll:[{runtimeGating:{host:[ej.Extension]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},",
-			"auxPaneComponent:{feature:{location:\"sidebar\",\nbottomTerminalPanelEnabled:!1,overviewPanelMode:\"full\",overviewPanelHeader:a.overviewPanelHeader},applyAll:[{runtimeGating:{host:[ej.Extension]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},",
 		},
 	}
 
@@ -871,6 +868,9 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 		}
 	}
 
+	if !strings.Contains(content, "__agPortraitAuxPanePatch") {
+		replaceFirst(rePortraitAuxPane, `${1}{runtimeGating:{host:[ej.Web.Desktop]},feature:{/*__agPortraitAuxPanePatch*/location:"responsive",closeSidePanelPopoverOnNavigation:!0}},`)
+	}
 	replaceFirst(rePortraitTouchInput, `touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:$1},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`)
 	replaceFirst(rePortraitModalFS, `_agNarrow=typeof window!=="undefined"&&window.innerWidth<640,$1=$2.get("settingsNavigation")?.modalFullScreen===!0||_agNarrow,`)
 	replaceFirst(rePortraitMenuRoot1, `${1}var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,$2=$3()||_agNarrowMenu,`)
@@ -879,7 +879,7 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 	replaceFirst(rePortraitFinalFocus, `isModelListLoading:$1,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:`)
 	replaceFirst(rePortraitPermMenu, `${1}finalFocus:!1,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`)
 
-	if modified && strings.Contains(content, "__agDesktopPortraitPatch") && strings.Contains(content, "__agComposerMenusPatch") {
+	if modified && strings.Contains(content, "__agDesktopPortraitPatch") && strings.Contains(content, "__agPortraitAuxPanePatch") && strings.Contains(content, "__agComposerMenusPatch") {
 		fmt.Println("[web-patch] Successfully patched Desktop portrait UX (__agDesktopPortraitPatch)")
 	} else {
 		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Desktop portrait UX patterns did not match in main.js")

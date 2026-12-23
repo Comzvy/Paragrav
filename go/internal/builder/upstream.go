@@ -487,12 +487,15 @@ func SyncUpstreamMetadata(projectRoot string, lock *UpstreamLock) ([]string, err
 		return updated, err
 	}
 
-	// 12. site/app.js live release status banner core version
+	// 12. site/app.js live release status banner core version (dynamic via coreTag in current site/app.js)
 	if err := updateRegexFile("site/app.js", func(s string) (string, error) {
-		if !reSiteStatusCoreVer.MatchString(s) {
-			return "", errors.New("site/app.js Upstream Core version not found")
+		if reSiteStatusCoreVer.MatchString(s) {
+			return reSiteStatusCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion), nil
 		}
-		return reSiteStatusCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion), nil
+		if strings.Contains(s, `" · Upstream Core " + coreTag`) {
+			return s, nil
+		}
+		return "", errors.New("site/app.js Upstream Core version not found")
 	}); err != nil {
 		return updated, err
 	}

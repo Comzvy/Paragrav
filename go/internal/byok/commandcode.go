@@ -661,7 +661,7 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 	var temperature any
 	if geminiReq != nil {
 		if gc, ok := geminiReq["generationConfig"].(map[string]any); ok {
-			if mt := asInt(gc["maxOutputTokens"]); mt > 0 {
+			if mt := ccAsInt(gc["maxOutputTokens"]); mt > 0 {
 				if mt > commandCodeMaxResponseTokens {
 					mt = commandCodeMaxResponseTokens
 				}
@@ -723,7 +723,7 @@ func extractGeminiTextParts(node map[string]any) string {
 	return b.String()
 }
 
-func asInt(v any) int {
+func ccAsInt(v any) int {
 	switch x := v.(type) {
 	case int:
 		return x
@@ -882,10 +882,10 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			}
 			finishReason = mapCommandCodeFinishReason(rawReason)
 			if total, ok := ev["totalUsage"].(map[string]any); ok {
-				if inTok := asInt(total["inputTokens"]); inTok > 0 {
+				if inTok := ccAsInt(total["inputTokens"]); inTok > 0 {
 					promptTokens = inTok
 				}
-				if outTok := asInt(total["outputTokens"]); outTok > 0 {
+				if outTok := ccAsInt(total["outputTokens"]); outTok > 0 {
 					outputTokens = outTok
 				}
 			}
@@ -956,10 +956,10 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 			return nil
 		}
 		if um, ok := resp["usageMetadata"].(map[string]any); ok {
-			if pt := asInt(um["promptTokenCount"]); pt > 0 {
+			if pt := ccAsInt(um["promptTokenCount"]); pt > 0 {
 				promptTokens = pt
 			}
-			if ot := asInt(um["candidatesTokenCount"]); ot > 0 {
+			if ot := ccAsInt(um["candidatesTokenCount"]); ot > 0 {
 				outputTokens = ot
 			}
 		}

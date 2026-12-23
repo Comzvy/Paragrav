@@ -732,7 +732,7 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 			slotMap = existing.SlotMap
 		}
 	}
-	cfg = MigrateAndNormalizeConfig(BuildDefaultConfig(), cfg)
+	cfg = MigrateAndNormalizeConfig(cfg)
 
 	displayName := "CommandCode Account"
 	if creds.UserName != "" {

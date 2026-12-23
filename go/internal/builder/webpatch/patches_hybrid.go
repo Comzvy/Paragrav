@@ -7,7 +7,53 @@ import (
 	"strings"
 )
 
-var reTerminalNotFound = regexp.MustCompile(`if\(([A-Za-z0-9_$]+)\(h\)===9\)\{a\.onDataEmitter\.fire\("\\r\\n\\u001b\[33mThis chat's environment is paused\. Open a new terminal to resume it\.\\u001b\[0m\\r\\n"\);\n?a\.vmStopped=!0;a\.onVmStoppedEmitter\.fire\(\);a\.dispose\(\);break\}`)
+var (
+	reTerminalNotFound = regexp.MustCompile(`if\(([A-Za-z0-9_$]+)\(h\)===9\)\{a\.onDataEmitter\.fire\("\\r\\n\\u001b\[33mThis chat's environment is paused\. Open a new terminal to resume it\.\\u001b\[0m\\r\\n"\);\n?a\.vmStopped=!0;a\.onVmStoppedEmitter\.fire\(\);a\.dispose\(\);break\}`)
+
+	// Structural regexes for Desktop portrait UX (immune to minifier renames / newlines)
+	rePortraitTouchInput = regexp.MustCompile(`touchInput:\{feature:\{enabled:!1\},applyFirst:\[\{runtimeGating:\{host:([A-Za-z0-9_$]+)\},feature:\{enabled:!0\}\}\]\}`)
+	rePortraitModalFS    = regexp.MustCompile(`([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.get\("settingsNavigation"\)\?\.modalFullScreen===\s*!0,`)
+	rePortraitMenuRoot1  = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{children:[A-Za-z0-9_$]+,open:[A-Za-z0-9_$]+,onOpenChange:[A-Za-z0-9_$]+,onOpenChangeComplete:[A-Za-z0-9_$]+,handle:[A-Za-z0-9_$]+,ownsHighlight:[A-Za-z0-9_$]+=!1,onHighlightExit:[A-Za-z0-9_$]+,searchQuery:[A-Za-z0-9_$]+,onSearchQueryChange:[A-Za-z0-9_$]+\}\)\{)var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),`)
+	rePortraitMenuRoot2  = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{asChild:[A-Za-z0-9_$]+,children:[A-Za-z0-9_$]+,openOnHover:[A-Za-z0-9_$]+,delay:[A-Za-z0-9_$]+,closeDelay:[A-Za-z0-9_$]+,handle:[A-Za-z0-9_$]+\}\)\{var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.useContext\([A-Za-z0-9_$]+\),)([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\);`)
+	rePortraitModelFoot  = regexp.MustCompile(`(var\s+[A-Za-z0-9_$]+=\["impression"\],[A-Za-z0-9_$]+=\(\{modelListFootnote:[A-Za-z0-9_$]+,footerExtra:[A-Za-z0-9_$]+\}\)=>\{)var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),`)
+	rePortraitFinalFocus = regexp.MustCompile(`isModelListLoading:([A-Za-z0-9_$]+),finalFocus:[A-Za-z0-9_$]+\?[A-Za-z0-9_$]+:void 0,modelListFootnote:`)
+	rePortraitPermMenu   = regexp.MustCompile(`([A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{side:[A-Za-z0-9_$]+,align:"end",offset:6,)className:"max-w-\[calc\(100vw-16px\)\]","data-testid":"permissions-menu",`)
+
+	// Structural regex for CustomizationsStore bridge
+	reCustomizationsStore = MustCompileBackref(
+		`(?:var\s+)?\[([A-Za-z0-9_$]+)\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(\(\)=>new\s+([A-Za-z0-9_$]+)\(\(\)=>([A-Za-z0-9_$]+)\.current\)\);[A-Za-z0-9_$]+\(\1,[^;]+\);`,
+		false,
+	)
+
+	// Structural regexes for unpreviewable & large file open views
+	reUnpreviewableView = MustCompileBackref(
+		`var\s+([A-Za-z0-9_$]+)=\(\{message:([A-Za-z0-9_$]+),url:([A-Za-z0-9_$]+),onDownload:([A-Za-z0-9_$]+),revealAction:([A-Za-z0-9_$]+),fileUri:([A-Za-z0-9_$]+),testId:([A-Za-z0-9_$]+)\}\)=>\{`+
+			`\6=\6\?\.split\("/"\)\.pop\(\)\?\?"file";`+
+			`return\s+([A-Za-z0-9_$]+)\.createElement\("div",\{"data-testid":\7,className:"flex h-full w-full flex-col items-center justify-center gap-2 opacity-80"\},`+
+			`\8\.createElement\("span",null,\2\),`+
+			`\8\.createElement\("div",\{className:"flex flex-wrap items-center justify-center gap-3"\},`+
+			`\4\?\8\.createElement\(([A-Za-z0-9_$]+),\{onDownload:\4,fileName:\6\}\):`+
+			`\3\?\8\.createElement\("a",\{href:\3,download:\6,className:"underline",target:"_blank",rel:"noreferrer",onClick:\(\)=>\s*\{\}\},chrome\.i18n\.getMessage\("2405174773912280523",\[\6\]\)\):`+
+			`\8\.createElement\("span",null,\6\),`+
+			`\5&&\8\.createElement\(([A-Za-z0-9_$]+),\{type:"button",variant:"secondary",size:"sm",icon:\8\.createElement\(([A-Za-z0-9_$]+),\{size:16\}\),onClick:\5\.reveal,"data-testid":\x60\$\{\7\}-reveal\x60\},\5\.label\)\)\)\}`,
+		true,
+	)
+	reLargeFileSig  = regexp.MustCompile(`var\s+([A-Za-z0-9_$]+)=\(\{fileContents:([A-Za-z0-9_$]+),customNotFoundView:([A-Za-z0-9_$]+),onReveal:([A-Za-z0-9_$]+),revealLabel:([A-Za-z0-9_$]+),onResumeVm:([A-Za-z0-9_$]+),resumingVm:([A-Za-z0-9_$]+)=!1\}\)=>\{`)
+	reLargeFileBody = MustCompileBackref(
+		`([A-Za-z0-9_$]+)\.type==="error"&&\1\.error&&([A-Za-z0-9_$]+)\.createElement\("p",\{className:" text-secondary-foreground mt-4 max-w-full px-16"\},\1\.error\),([A-Za-z0-9_$]+)&&\2\.createElement\(([A-Za-z0-9_$]+),\{variant:"secondary",size:"sm",icon:\2\.createElement\(([A-Za-z0-9_$]+),\{size:16\}\),onClick:\3,className:"mt-4"\},([A-Za-z0-9_$]+)\)`,
+		false,
+	)
+
+	// Structural regexes for Overview Browser launcher
+	reOverviewVis = MustCompileBackref(
+		`([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\("customView",\1\)&&!\(!([A-Za-z0-9_$]+)\|\|!\3\.showInOverviewPanel\);var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)&&\(([A-Za-z0-9_$]+)\|\|[A-Za-z0-9_$]+\.length>\s*0\);\6=([^;]+);`,
+		true,
+	)
+	reOverviewRow = MustCompileBackref(
+		`([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{testId:"overview-panel-row-browser",icon:"language",label:\2\.paneTitle,onClick:([A-Za-z0-9_$]+)\}\),`,
+		false,
+	)
+)
 
 // PatchHybridModels (13/26) separates Custom API Key / Local models into their own
 // Model Picker sections and disables BYOK on Cloud Remote (keeping Local and Paired Remote Desktop enabled).
@@ -648,62 +694,6 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 			"auxPaneComponent:{feature:{location:\"sidebar\",\nbottomTerminalPanelEnabled:!1,overviewPanelMode:\"full\",overviewPanelHeader:a.overviewPanelHeader},applyAll:[{runtimeGating:{host:[ej.Extension]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},",
 			"auxPaneComponent:{feature:{location:\"sidebar\",\nbottomTerminalPanelEnabled:!1,overviewPanelMode:\"full\",overviewPanelHeader:a.overviewPanelHeader},applyAll:[{runtimeGating:{host:[ej.Extension]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{location:\"responsive\",closeSidePanelPopoverOnNavigation:!0}},",
 		},
-		{
-			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:h$e},feature:{enabled:!0}}]}`,
-			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:h$e},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`,
-		},
-		{
-			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:aFc},feature:{enabled:!0}}]}`,
-			`touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:aFc},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`,
-		},
-		{
-			"F=k.get(\"settingsNavigation\")?.modalFullScreen===\n!0,",
-			"_agNarrow=typeof window!==\"undefined\"&&window.innerWidth<640,F=k.get(\"settingsNavigation\")?.modalFullScreen===\n!0||_agNarrow,",
-		},
-		{
-			`y=h.get("settingsNavigation")?.modalFullScreen===!0,`,
-			`_agNarrow=Kfc()<1,y=h.get("settingsNavigation")?.modalFullScreen===!0||_agNarrow,`,
-		},
-		{
-			`function QM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var m=DM(),`,
-			`function QM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,m=DM()||_agNarrowMenu,`,
-		},
-		{
-			`function hM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var m=VL(),`,
-			`function hM({children:a,open:b,onOpenChange:c,onOpenChangeComplete:d,handle:f,ownsHighlight:g=!1,onHighlightExit:h,searchQuery:k,onSearchQueryChange:l}){var _agNarrowMenu=Kfc()<2,m=VL()||(_agNarrowMenu&&UL()),`,
-		},
-		{
-			`function RM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=I.useContext(OM),k=DM();`,
-			`function RM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=I.useContext(OM),_agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,k=DM()||_agNarrowMenu;`,
-		},
-		{
-			`function iM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=H.useContext(fM),k=VL();`,
-			`function iM({asChild:a,children:b,openOnHover:c,delay:d,closeDelay:f,handle:g}){var h=H.useContext(fM),_agNarrowMenu=Kfc()<2,k=VL()||(_agNarrowMenu&&UL());`,
-		},
-		{
-			`var $Bd=["impression"],aCd=({modelListFootnote:a,footerExtra:b})=>{var c=DM(),`,
-			`var $Bd=["impression"],aCd=({modelListFootnote:a,footerExtra:b})=>{var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,c=DM()||_agNarrowMenu,`,
-		},
-		{
-			`var ace=["impression"],bce=({modelListFootnote:a,footerExtra:b})=>{var c=VL(),`,
-			`var ace=["impression"],bce=({modelListFootnote:a,footerExtra:b})=>{var _agNarrowMenu=Kfc()<2,c=VL()||(_agNarrowMenu&&UL()),`,
-		},
-		{
-			`isModelListLoading:A,finalFocus:O?H:void 0,modelListFootnote:`,
-			`isModelListLoading:A,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:`,
-		},
-		{
-			`isModelListLoading:A,finalFocus:N?I:void 0,modelListFootnote:xa,`,
-			`isModelListLoading:A,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:xa,`,
-		},
-		{
-			`I.createElement(SM,{side:b,align:"end",offset:6,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
-			`I.createElement(SM,{side:b,align:"end",offset:6,finalFocus:!1,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
-		},
-		{
-			`H.createElement(jM,{side:b,align:"end",offset:6,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
-			`H.createElement(jM,{side:b,align:"end",offset:6,finalFocus:!1,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`,
-		},
 	}
 
 	for _, pair := range pairs {
@@ -713,6 +703,22 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 		}
 	}
 
+	replaceFirst := func(re *regexp.Regexp, repl string) {
+		if loc := re.FindStringIndex(content); loc != nil {
+			sub := re.ReplaceAllString(content[loc[0]:loc[1]], repl)
+			content = content[:loc[0]] + sub + content[loc[1]:]
+			modified = true
+		}
+	}
+
+	replaceFirst(rePortraitTouchInput, `touchInput:{feature:{enabled:!1},applyFirst:[{runtimeGating:{host:$1},feature:{enabled:!0}},{runtimeGating:{host:[ej.Web.Desktop]},feature:{enabled:typeof window!=="undefined"&&(!!window.Android||navigator.maxTouchPoints>0)}}]}`)
+	replaceFirst(rePortraitModalFS, `_agNarrow=typeof window!=="undefined"&&window.innerWidth<640,$1=$2.get("settingsNavigation")?.modalFullScreen===!0||_agNarrow,`)
+	replaceFirst(rePortraitMenuRoot1, `${1}var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,$2=$3()||_agNarrowMenu,`)
+	replaceFirst(rePortraitMenuRoot2, `${1}_agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,$2=$3()||_agNarrowMenu;`)
+	replaceFirst(rePortraitModelFoot, `${1}var _agNarrowMenu=typeof window!=="undefined"&&window.innerWidth<640,$2=$3()||_agNarrowMenu,`)
+	replaceFirst(rePortraitFinalFocus, `isModelListLoading:$1,/*__agComposerMenusPatch*/finalFocus:!1,modelListFootnote:`)
+	replaceFirst(rePortraitPermMenu, `${1}finalFocus:!1,className:"max-w-[calc(100vw-16px)]","data-testid":"permissions-menu",`)
+
 	if modified && strings.Contains(content, "__agDesktopPortraitPatch") && strings.Contains(content, "__agComposerMenusPatch") {
 		fmt.Println("[web-patch] Successfully patched Desktop portrait UX (__agDesktopPortraitPatch)")
 	} else {
@@ -721,60 +727,47 @@ func PatchDesktopPortraitUX(content string) (string, bool) {
 	return content, modified
 }
 
-// PatchCustomizationsStoreBridge (16/26) exposes live CustomizationsStore (uQc) on window.__agCustomizationsStore.
+// PatchCustomizationsStoreBridge (16/26) exposes live CustomizationsStore on window.__agCustomizationsStore.
 func PatchCustomizationsStoreBridge(content string) (string, bool) {
 	if strings.Contains(content, "__agCustomizationsStorePatch") {
 		fmt.Println("[web-patch] Customizations store bridge already present in main.js")
 		return content, false
 	}
 
-	vucTarget := `[r]=(0,H.useState)(()=>new uQc(()=>q.current));DQc(r,b,g,c,void 0,k);`
-	vucRepl := `[r]=(0,H.useState)(()=>new uQc(()=>q.current));DQc(r,b,g,c,void 0,k);` +
-		`var _agNav=zn();(0,H.useEffect)(()=>{var _api={/*__agCustomizationsStorePatch*/` +
-		`getState:()=>r.state.getState(),` +
-		`subscribe:fn=>{if(typeof fn!=="function")return()=>{};var d=r.state.onDidChange(fn);return()=>{try{d&&d.dispose&&d.dispose()}catch(_){}}},` +
-		`refresh:async()=>{try{q.current?.onMutationSuccess?.()}catch(_){}try{await r.refresh()}catch(_){}try{await r.refreshSkills()}catch(_){}},` +
-		`togglePlugin:(pl,en)=>r.togglePlugin(pl,en),` +
-		`uninstallPlugin:id=>r.uninstallPlugin(id),` +
-		`uninstallSkill:id=>r.uninstallSkill(id),` +
-		`getPluginId:pl=>{try{return FY(pl)}catch(_){return pl?.name||""}},` +
-		`getSkillId:sk=>{try{return SY(sk)}catch(_){return""}},` +
-		`navigateToInstalled:()=>{try{_agNav({to:"/customizations/installed"});return!0}catch(_){return!1}},` +
-		`navigateToPlugin:id=>{try{if(!id)return!1;_agNav({to:"/customizations/plugins/$pluginId",params:{pluginId:String(id)}});return!0}catch(_){return!1}}};` +
-		`window.__agCustomizationsStore=_api;try{window.dispatchEvent(new CustomEvent("agy:customizations-store-ready"))}catch(_){}` +
-		`return()=>{if(window.__agCustomizationsStore===_api)delete window.__agCustomizationsStore}},[r,_agNav]);`
-	vucTargetV243 := `var [p]=(0,I.useState)(()=>new RVc(()=>n.current));Odd(p,b,f,c);`
-	vucReplV243 := `var [p]=(0,I.useState)(()=>new RVc(()=>n.current));Odd(p,b,f,c);` +
-		`(0,I.useEffect)(()=>{var _api={/*__agCustomizationsStorePatch*/` +
-		`getState:()=>p.state.getState(),` +
-		`subscribe:fn=>{if(typeof fn!=="function")return()=>{};var d=p.state.onDidChange(fn);return()=>{try{d&&d.dispose&&d.dispose()}catch(_){}}},` +
-		`refresh:async()=>{try{n.current?.onMutationSuccess?.()}catch(_){}try{await p.refresh()}catch(_){}try{await p.refreshSkills()}catch(_){}},` +
-		`togglePlugin:(pl,en)=>p.togglePlugin(pl,en),` +
-		`uninstallPlugin:id=>p.uninstallPlugin(id),` +
-		`uninstallSkill:id=>p.uninstallSkill(id),` +
-		`getPluginId:pl=>{try{return pl?.id||pl?.name||""}catch(_){return pl?.name||""}},` +
-		`getSkillId:sk=>{try{return sk?.id||sk?.name||""}catch(_){return""}},` +
-		`navigateToInstalled:()=>{try{window.location.hash="#/customizations/installed";return!0}catch(_){return!1}},` +
-		`navigateToPlugin:id=>{try{if(!id)return!1;window.location.hash="#/customizations/plugins/"+encodeURIComponent(String(id));return!0}catch(_){return!1}}};` +
-		`window.__agCustomizationsStore=_api;try{window.dispatchEvent(new CustomEvent("agy:customizations-store-ready"))}catch(_){}` +
-		`return()=>{if(window.__agCustomizationsStore===_api)delete window.__agCustomizationsStore}},[p]);`
+	idx := reCustomizationsStore.FindStringSubmatchIndex(content)
+	if idx == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Customizations store bridge pattern did not match in main.js")
+		return content, false
+	}
 
-	if strings.Contains(content, vucTarget) {
-		content = strings.Replace(content, vucTarget, vucRepl, 1)
-		fmt.Println("[web-patch] Successfully patched Customizations store bridge (__agCustomizationsStorePatch)")
-		return content, true
-	}
-	if strings.Contains(content, vucTargetV243) {
-		content = strings.Replace(content, vucTargetV243, vucReplV243, 1)
-		fmt.Println("[web-patch] Successfully patched Customizations store bridge (v2.43.0 __agCustomizationsStorePatch)")
-		return content, true
-	}
-	fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Customizations store bridge pattern did not match in main.js")
-	return content, false
+	storeVar := submatchGroup(content, idx, 1)
+	reactID := submatchGroup(content, idx, 2)
+	refVar := submatchGroup(content, idx, 4)
+
+	inj := fmt.Sprintf(
+		`(0,%s.useEffect)(()=>{var _api={/*__agCustomizationsStorePatch*/`+
+			`getState:()=>%s.state.getState(),`+
+			`subscribe:fn=>{if(typeof fn!=="function")return()=>{};var d=%s.state.onDidChange(fn);return()=>{try{d&&d.dispose&&d.dispose()}catch(_){}}},`+
+			`refresh:async()=>{try{%s.current?.onMutationSuccess?.()}catch(_){}try{await %s.refresh()}catch(_){}try{await %s.refreshSkills()}catch(_){}},`+
+			`togglePlugin:(pl,en)=>%s.togglePlugin(pl,en),`+
+			`uninstallPlugin:id=>%s.uninstallPlugin(id),`+
+			`uninstallSkill:id=>%s.uninstallSkill(id),`+
+			`getPluginId:pl=>{try{return pl?.id||pl?.name||""}catch(_){return pl?.name||""}},`+
+			`getSkillId:sk=>{try{return sk?.id||sk?.name||""}catch(_){return""}},`+
+			`navigateToInstalled:()=>{try{window.location.hash="#/customizations/installed";return!0}catch(_){return!1}},`+
+			`navigateToPlugin:id=>{try{if(!id)return!1;window.location.hash="#/customizations/plugins/"+encodeURIComponent(String(id));return!0}catch(_){return!1}}};`+
+			`window.__agCustomizationsStore=_api;try{window.dispatchEvent(new CustomEvent("agy:customizations-store-ready"))}catch(_){}`+
+			`return()=>{if(window.__agCustomizationsStore===_api)delete window.__agCustomizationsStore}},[%s]);`,
+		reactID, storeVar, storeVar, refVar, storeVar, storeVar, storeVar, storeVar, storeVar, storeVar,
+	)
+
+	content = content[:idx[1]] + inj + content[idx[1]:]
+	fmt.Println("[web-patch] Successfully patched Customizations store bridge (__agCustomizationsStorePatch)")
+	return content, true
 }
 
 // PatchExternalFileOpen (17/26) adds native Android 'Install .apk' / 'Open with App' button
-// to unpreviewable (UXd) and >20MB (wve) file views while preserving Reveal.
+// to unpreviewable and >20MB file views while preserving Reveal.
 func PatchExternalFileOpen(content string) (string, bool) {
 	if strings.Contains(content, "__agOpenExternalFilePatch") && strings.Contains(content, "__agOpenLargeFilePatch") {
 		fmt.Println("[web-patch] External file open patch already present in main.js")
@@ -784,114 +777,104 @@ func PatchExternalFileOpen(content string) (string, bool) {
 	modified := false
 
 	if !strings.Contains(content, "__agOpenExternalFilePatch") {
-		target := "var UXd=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
-			"f=f?.split(\"/\").pop()??\"file\";" +
-			"return H.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2 opacity-80\"}," +
-			"H.createElement(\"span\",null,a)," +
-			"H.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3\"}," +
-			"c?H.createElement(TXd,{onDownload:c,fileName:f}):" +
-			"b?H.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
-			"H.createElement(\"span\",null,f)," +
-			"d&&H.createElement(TH,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:H.createElement(NXd,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
-		repl := "var UXd=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
-			"/*__agOpenExternalFilePatch*/" +
-			"var _raw=f;f=f?.split(\"/\").pop()??\"file\";try{f=decodeURIComponent(f)}catch(_){}" +
-			"var _canOpen=typeof window!==\"undefined\"&&window.Android&&typeof window.Android.openLocalFile===\"function\"&&typeof _raw===\"string\"&&(_raw.startsWith(\"file://\")||_raw.startsWith(\"/\"))," +
-			"_isApk=/\\.apk$/i.test(f);" +
-			"return H.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2\"}," +
-			"H.createElement(\"span\",{className:\"opacity-80\"},a)," +
-			"_canOpen?H.createElement(\"button\",{type:\"button\",className:\"px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer\",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||\"\",_raw)}},_isApk?\"Install \"+f:\"Open \"+f+\" with App\"):null," +
-			"H.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3 opacity-80\"}," +
-			"c?H.createElement(TXd,{onDownload:c,fileName:f}):" +
-			"b?H.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
-			"H.createElement(\"span\",null,f)," +
-			"d&&H.createElement(TH,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:H.createElement(NXd,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
-		targetV243 := "var Jod=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
-			"f=f?.split(\"/\").pop()??\"file\";" +
-			"return I.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2 opacity-80\"}," +
-			"I.createElement(\"span\",null,a)," +
-			"I.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3\"}," +
-			"c?I.createElement(Iod,{onDownload:c,fileName:f}):" +
-			"b?I.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
-			"I.createElement(\"span\",null,f)," +
-			"d&&I.createElement(XI,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:I.createElement(Cod,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
-		replV243 := "var Jod=({message:a,url:b,onDownload:c,revealAction:d,fileUri:f,testId:g})=>{" +
-			"/*__agOpenExternalFilePatch*/" +
-			"var _raw=f;f=f?.split(\"/\").pop()??\"file\";try{f=decodeURIComponent(f)}catch(_){}" +
-			"var _canOpen=typeof window!==\"undefined\"&&window.Android&&typeof window.Android.openLocalFile===\"function\"&&typeof _raw===\"string\"&&(_raw.startsWith(\"file://\")||_raw.startsWith(\"/\"))," +
-			"_isApk=/\\.apk$/i.test(f);" +
-			"return I.createElement(\"div\",{\"data-testid\":g,className:\"flex h-full w-full flex-col items-center justify-center gap-2\"}," +
-			"I.createElement(\"span\",{className:\"opacity-80\"},a)," +
-			"_canOpen?I.createElement(\"button\",{type:\"button\",className:\"px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer\",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||\"\",_raw)}},_isApk?\"Install \"+f:\"Open \"+f+\" with App\"):null," +
-			"I.createElement(\"div\",{className:\"flex flex-wrap items-center justify-center gap-3 opacity-80\"}," +
-			"c?I.createElement(Iod,{onDownload:c,fileName:f}):" +
-			"b?I.createElement(\"a\",{href:b,download:f,className:\"underline\",target:\"_blank\",rel:\"noreferrer\",onClick:()=>\n{}},chrome.i18n.getMessage(\"2405174773912280523\",[f])):" +
-			"I.createElement(\"span\",null,f)," +
-			"d&&I.createElement(XI,{type:\"button\",variant:\"secondary\",size:\"sm\",icon:I.createElement(Cod,{size:16}),onClick:d.reveal,\"data-testid\":`${g}-reveal`},d.label)))}"
-		if strings.Contains(content, target) {
-			content = strings.Replace(content, target, repl, 1)
-			modified = true
-		} else if strings.Contains(content, targetV243) {
-			content = strings.Replace(content, targetV243, replV243, 1)
+		if idx := reUnpreviewableView.FindStringSubmatchIndex(content); idx != nil {
+			fn := submatchGroup(content, idx, 1)
+			msg := submatchGroup(content, idx, 2)
+			url := submatchGroup(content, idx, 3)
+			onDl := submatchGroup(content, idx, 4)
+			rev := submatchGroup(content, idx, 5)
+			uri := submatchGroup(content, idx, 6)
+			tid := submatchGroup(content, idx, 7)
+			react := submatchGroup(content, idx, 8)
+			dlComp := submatchGroup(content, idx, 9)
+			btnComp := submatchGroup(content, idx, 10)
+			icoComp := submatchGroup(content, idx, 11)
+
+			repl := fmt.Sprintf(
+				`var %s=({message:%s,url:%s,onDownload:%s,revealAction:%s,fileUri:%s,testId:%s})=>{`+
+					`/*__agOpenExternalFilePatch*/`+
+					`var _raw=%s;%s=%s?.split("/").pop()??"file";try{%s=decodeURIComponent(%s)}catch(_){}`+
+					`var _canOpen=typeof window!=="undefined"&&window.Android&&typeof window.Android.openLocalFile==="function"&&typeof _raw==="string"&&(_raw.startsWith("file://")||_raw.startsWith("/")),`+
+					`_isApk=/\.apk$/i.test(%s);`+
+					`return %s.createElement("div",{"data-testid":%s,className:"flex h-full w-full flex-col items-center justify-center gap-2"},`+
+					`%s.createElement("span",{className:"opacity-80"},%s),`+
+					`_canOpen?%s.createElement("button",{type:"button",className:"px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_raw)}},_isApk?"Install "+%s:"Open "+%s+" with App"):null,`+
+					`%s.createElement("div",{className:"flex flex-wrap items-center justify-center gap-3 opacity-80"},`+
+					`%s?%s.createElement(%s,{onDownload:%s,fileName:%s}):`+
+					`%s?%s.createElement("a",{href:%s,download:%s,className:"underline",target:"_blank",rel:"noreferrer",onClick:()=>{}},chrome.i18n.getMessage("2405174773912280523",[%s])):`+
+					`%s.createElement("span",null,%s),`+
+					`%s&&%s.createElement(%s,{type:"button",variant:"secondary",size:"sm",icon:%s.createElement(%s,{size:16}),onClick:%s.reveal,"data-testid":`+"`${%s}-reveal`"+`},%s.label)))}`,
+				fn, msg, url, onDl, rev, uri, tid,
+				uri, uri, uri, uri, uri,
+				uri,
+				react, tid,
+				react, msg,
+				react, uri, uri,
+				react,
+				onDl, react, dlComp, onDl, uri,
+				url, react, url, uri, uri,
+				react, uri,
+				rev, react, btnComp, react, icoComp, rev, tid, rev,
+			)
+			content = content[:idx[0]] + repl + content[idx[1]:]
 			modified = true
 		} else {
-			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: External file open pattern (UXd) did not match in main.js")
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: External file open pattern did not match in main.js")
 		}
 	}
 
 	if !strings.Contains(content, "__agOpenLargeFilePatch") {
-		c1Target := "H.createElement(wve,{fileContents:t,\ncustomNotFoundView:f,onReveal:Y?.reveal,revealLabel:Y?.label,onResumeVm:()=>{z()},resumingVm:A})"
-		c1Repl := "H.createElement(wve,{fileContents:t,fileUri:a,\ncustomNotFoundView:f,onReveal:Y?.reveal,revealLabel:Y?.label,onResumeVm:()=>{z()},resumingVm:A})"
-		c2Target := `H.createElement(wve,{fileContents:{type:"error",error:m,vmNotRunning:n==="VmNotRunning"},onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})`
-		c2Repl := `H.createElement(wve,{fileContents:{type:"error",error:m,vmNotRunning:n==="VmNotRunning"},fileUri:a,onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})`
-		zSigTarget := `var wve=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1})=>{`
-		zSigRepl := `var wve=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1,fileUri:_u})=>{` +
-			`/*__agOpenLargeFilePatch*/` +
-			`var _fn=_u?.split("/").pop()??"file";try{_fn=decodeURIComponent(_fn)}catch(_){}` +
-			`var _canOpen=typeof window!=="undefined"&&window.Android&&typeof window.Android.openLocalFile==="function"&&typeof _u==="string"&&(_u.startsWith("file://")||_u.startsWith("/")),` +
-			`_isApk=/\.apk$/i.test(_fn);`
-		zBodyTarget := `a.type==="error"&&a.error&&H.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),c&&H.createElement(TH,{variant:"secondary",size:"sm",icon:H.createElement(NXd,{size:16}),onClick:c,className:"mt-4"},d)`
-		zBodyRepl := `a.type==="error"&&a.error&&H.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),` +
-			`_canOpen&&H.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_u)}},_isApk?"Install "+_fn:"Open "+_fn+" with App"),` +
-			`c&&H.createElement(TH,{variant:"secondary",size:"sm",icon:H.createElement(NXd,{size:16}),onClick:c,className:"mt-4"},d)`
+		sigIdx := reLargeFileSig.FindStringSubmatchIndex(content)
+		bodyIdx := reLargeFileBody.FindStringSubmatchIndex(content)
+		if sigIdx != nil && bodyIdx != nil {
+			comp := submatchGroup(content, sigIdx, 1)
+			fc := submatchGroup(content, sigIdx, 2)
+			cnf := submatchGroup(content, sigIdx, 3)
+			onRev := submatchGroup(content, sigIdx, 4)
+			revLbl := submatchGroup(content, sigIdx, 5)
+			onRes := submatchGroup(content, sigIdx, 6)
+			resVm := submatchGroup(content, sigIdx, 7)
+			sigRepl := fmt.Sprintf(
+				`var %s=({fileContents:%s,customNotFoundView:%s,onReveal:%s,revealLabel:%s,onResumeVm:%s,resumingVm:%s=!1,fileUri:_u})=>{`+
+					`/*__agOpenLargeFilePatch*/`+
+					`var _fn=_u?.split("/").pop()??"file";try{_fn=decodeURIComponent(_fn)}catch(_){}`+
+					`var _canOpen=typeof window!=="undefined"&&window.Android&&typeof window.Android.openLocalFile==="function"&&typeof _u==="string"&&(_u.startsWith("file://")||_u.startsWith("/")),`+
+					`_isApk=/\.apk$/i.test(_fn);`,
+				comp, fc, cnf, onRev, revLbl, onRes, resVm,
+			)
 
-		c1TargetV243 := `I.createElement(wLd,{fileContents:t,customNotFoundView:f,onReveal:Z?.reveal,revealLabel:Z?.label,onResumeVm:()=>{z()},resumingVm:A})`
-		c1ReplV243 := `I.createElement(wLd,{fileContents:t,fileUri:a,customNotFoundView:f,onReveal:Z?.reveal,revealLabel:Z?.label,onResumeVm:()=>{z()},resumingVm:A})`
-		c2TargetV243 := "I.createElement(wLd,{fileContents:{type:\"error\",\nerror:m,vmNotRunning:n===\"VmNotRunning\"},onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})"
-		c2ReplV243 := "I.createElement(wLd,{fileContents:{type:\"error\",\nerror:m,vmNotRunning:n===\"VmNotRunning\"},fileUri:a,onReveal:f,revealLabel:g,onResumeVm:p,resumingVm:l})"
-		zSigTargetV243 := `var wLd=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1})=>{`
-		zSigReplV243 := `var wLd=({fileContents:a,customNotFoundView:b,onReveal:c,revealLabel:d,onResumeVm:f,resumingVm:g=!1,fileUri:_u})=>{` +
-			`/*__agOpenLargeFilePatch*/` +
-			`var _fn=_u?.split("/").pop()??"file";try{_fn=decodeURIComponent(_fn)}catch(_){}` +
-			`var _canOpen=typeof window!=="undefined"&&window.Android&&typeof window.Android.openLocalFile==="function"&&typeof _u==="string"&&(_u.startsWith("file://")||_u.startsWith("/")),` +
-			`_isApk=/\.apk$/i.test(_fn);`
-		zBodyTargetV243 := `a.type==="error"&&a.error&&I.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),c&&I.createElement(XI,{variant:"secondary",size:"sm",icon:I.createElement(Cod,{size:16}),onClick:c,className:"mt-4"},d)`
-		zBodyReplV243 := `a.type==="error"&&a.error&&I.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},a.error),` +
-			`_canOpen&&I.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_u)}},_isApk?"Install "+_fn:"Open "+_fn+" with App"),` +
-			`c&&I.createElement(XI,{variant:"secondary",size:"sm",icon:I.createElement(Cod,{size:16}),onClick:c,className:"mt-4"},d)`
+			bReact := submatchGroup(content, bodyIdx, 2)
+			bRev := submatchGroup(content, bodyIdx, 3)
+			bBtn := submatchGroup(content, bodyIdx, 4)
+			bIco := submatchGroup(content, bodyIdx, 5)
+			bLbl := submatchGroup(content, bodyIdx, 6)
+			bFc := submatchGroup(content, bodyIdx, 1)
+			bodyRepl := fmt.Sprintf(
+				`%s.type==="error"&&%s.error&&%s.createElement("p",{className:" text-secondary-foreground mt-4 max-w-full px-16"},%s.error),`+
+					`_canOpen&&%s.createElement("button",{type:"button",className:"mt-4 px-3.5 py-1.5 rounded-md bg-primary text-primary-foreground text-sm font-medium cursor-pointer",onClick:()=>{window.Android.openLocalFile(window.__AG_NATIVE_BRIDGE_TOKEN__||"",_u)}},_isApk?"Install "+_fn:"Open "+_fn+" with App"),`+
+					`%s&&%s.createElement(%s,{variant:"secondary",size:"sm",icon:%s.createElement(%s,{size:16}),onClick:%s,className:"mt-4"},%s)`,
+				bFc, bFc, bReact, bFc,
+				bReact,
+				bRev, bReact, bBtn, bReact, bIco, bRev, bLbl,
+			)
 
-		if strings.Contains(content, zSigTarget) && strings.Contains(content, zBodyTarget) &&
-			strings.Contains(content, c1Target) && strings.Contains(content, c2Target) {
-			content = strings.Replace(content, zSigTarget, zSigRepl, 1)
-			content = strings.Replace(content, zBodyTarget, zBodyRepl, 1)
-			content = strings.Replace(content, c1Target, c1Repl, 1)
-			content = strings.Replace(content, c2Target, c2Repl, 1)
-			modified = true
-		} else if strings.Contains(content, zSigTargetV243) && strings.Contains(content, zBodyTargetV243) &&
-			strings.Contains(content, c1TargetV243) && strings.Contains(content, c2TargetV243) {
-			content = strings.Replace(content, zSigTargetV243, zSigReplV243, 1)
-			content = strings.Replace(content, zBodyTargetV243, zBodyReplV243, 1)
-			content = strings.Replace(content, c1TargetV243, c1ReplV243, 1)
-			content = strings.Replace(content, c2TargetV243, c2ReplV243, 1)
+			// Apply body and sig replacements descending by offset.
+			if bodyIdx[0] > sigIdx[0] {
+				content = content[:bodyIdx[0]] + bodyRepl + content[bodyIdx[1]:]
+				content = content[:sigIdx[0]] + sigRepl + content[sigIdx[1]:]
+			} else {
+				content = content[:sigIdx[0]] + sigRepl + content[sigIdx[1]:]
+				content = content[:bodyIdx[0]] + bodyRepl + content[bodyIdx[1]:]
+			}
+
+			// Inject fileUri:a into all call sites of this component.
+			reCall1 := regexp.MustCompile(fmt.Sprintf(`([A-Za-z0-9_$]+\.createElement\(%s,\{fileContents:[A-Za-z0-9_$]+,\s*)(customNotFoundView:)`, regexp.QuoteMeta(comp)))
+			reCall2 := regexp.MustCompile(fmt.Sprintf(`([A-Za-z0-9_$]+\.createElement\(%s,\{fileContents:\{type:"error",\s*error:[A-Za-z0-9_$]+,vmNotRunning:[A-Za-z0-9_$]+==="VmNotRunning"\},)(onReveal:)`, regexp.QuoteMeta(comp)))
+			content = reCall1.ReplaceAllString(content, `${1}fileUri:a,${2}`)
+			content = reCall2.ReplaceAllString(content, `${1}fileUri:a,${2}`)
 			modified = true
 		} else {
-			fmt.Fprintf(os.Stderr,
-				"[web-patch] WARNING: Large file open patterns (wve) did not match in main.js (sig=%v, body=%v, c1=%v, c2=%v)\n",
-				strings.Contains(content, zSigTarget),
-				strings.Contains(content, zBodyTarget),
-				strings.Contains(content, c1Target),
-				strings.Contains(content, c2Target),
-			)
+			fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Large file open patterns did not match in main.js (sig=%v, body=%v)\n", sigIdx != nil, bodyIdx != nil)
 		}
 	}
 
@@ -908,39 +891,49 @@ func PatchOverviewBrowserLauncher(content string) (string, bool) {
 		return content, false
 	}
 
-	visTarget := "K=xr(\"customView\",K)&&!(!k||!k.showInOverviewPanel);var R=L&&(M||N.length>\n0);M=t||E||P||Q||K||R;"
-	visRepl := `K=xr("customView",K)&&!(!k||!k.showInOverviewPanel);` +
-		`var _agBrw=!k&&typeof window!=="undefined"&&typeof window.Android?.openAgentBrowser==="function",` +
-		"R=L&&(M||N.length>\n0);M=t||E||P||Q||K||R||_agBrw;"
-	rowTarget := `K&&k&&H.createElement(I0,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:X}),`
-	rowRepl := `K&&k?H.createElement(I0,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:X}):` +
-		`(_agBrw?H.createElement(I0,{testId:"overview-panel-row-browser",icon:"language",label:/*__agOverviewBrowserPatch*/MBc(),` +
-		`onClick:()=>{l("overview_panel_new_browser_click");try{window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")}catch(_){}c?.()}}):null),`
-
-	visTargetV243 := "K=Ur(\"customView\",K)&&!(!k||!k.showInOverviewPanel);var R=L&&(M||O.length>\n0);M=u||E||P||Q||K||R;"
-	visReplV243 := `K=Ur("customView",K)&&!(!k||!k.showInOverviewPanel);` +
-		`var _agBrw=!k&&typeof window!=="undefined"&&typeof window.Android?.openAgentBrowser==="function",` +
-		"R=L&&(M||O.length>\n0);M=u||E||P||Q||K||R||_agBrw;"
-	rowTargetV243 := `K&&k&&I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:V}),`
-	rowReplV243 := `K&&k?I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:k.paneTitle,onClick:V}):` +
-		`(_agBrw?I.createElement(Q3,{testId:"overview-panel-row-browser",icon:"language",label:/*__agOverviewBrowserPatch*/"Browser",` +
-		`onClick:()=>{l("overview_panel_new_browser_click");try{window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")}catch(_){}c?.()}}):null),`
-
-	if strings.Contains(content, visTarget) && strings.Contains(content, rowTarget) {
-		content = strings.Replace(content, visTarget, visRepl, 1)
-		content = strings.Replace(content, rowTarget, rowRepl, 1)
-		fmt.Println("[web-patch] Successfully patched Overview Browser launcher (__agOverviewBrowserPatch)")
-		return content, true
+	visIdx := reOverviewVis.FindStringSubmatchIndex(content)
+	rowIdx := reOverviewRow.FindStringSubmatchIndex(content)
+	if visIdx == nil || rowIdx == nil {
+		fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Overview Browser launcher patterns did not match (vis=%v, row=%v)\n", visIdx != nil, rowIdx != nil)
+		return content, false
 	}
-	if strings.Contains(content, visTargetV243) && strings.Contains(content, rowTargetV243) {
-		content = strings.Replace(content, visTargetV243, visReplV243, 1)
-		content = strings.Replace(content, rowTargetV243, rowReplV243, 1)
-		fmt.Println("[web-patch] Successfully patched Overview Browser launcher (v2.43.0 __agOverviewBrowserPatch)")
-		return content, true
+
+	vObj := submatchGroup(content, visIdx, 3)
+	vM := submatchGroup(content, visIdx, 6)
+	vExpr := submatchGroup(content, visIdx, 7)
+	origVis := content[visIdx[0]:visIdx[1]]
+	visRepl := origVis
+	splitIdx := strings.Index(origVis, ";var ")
+	semi2 := strings.LastIndex(origVis, ";"+vM+"=")
+	if splitIdx >= 0 && semi2 > splitIdx {
+		visRepl = origVis[:splitIdx+1] +
+			fmt.Sprintf(`var _agBrw=!%s&&typeof window!=="undefined"&&typeof window.Android?.openAgentBrowser==="function",`, vObj) +
+			origVis[splitIdx+5:semi2+1] +
+			fmt.Sprintf(`%s=%s||_agBrw;`, vM, vExpr)
 	}
-	fmt.Fprintf(os.Stderr, "[web-patch] WARNING: Overview Browser launcher patterns did not match (vis=%v, row=%v)\n",
-		strings.Contains(content, visTarget), strings.Contains(content, rowTarget))
-	return content, false
+
+	rFlag := submatchGroup(content, rowIdx, 1)
+	rObj := submatchGroup(content, rowIdx, 2)
+	rReact := submatchGroup(content, rowIdx, 3)
+	rComp := submatchGroup(content, rowIdx, 4)
+	rClick := submatchGroup(content, rowIdx, 5)
+	rowRepl := fmt.Sprintf(
+		`%s&&%s?%s.createElement(%s,{testId:"overview-panel-row-browser",icon:"language",label:%s.paneTitle,onClick:%s}):`+
+			`(_agBrw?%s.createElement(%s,{testId:"overview-panel-row-browser",icon:"language",label:/*__agOverviewBrowserPatch*/"Browser",`+
+			`onClick:()=>{try{window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")}catch(_){}try{c?.()}catch(_){}}}):null),`,
+		rFlag, rObj, rReact, rComp, rObj, rClick,
+		rReact, rComp,
+	)
+
+	if rowIdx[0] > visIdx[0] {
+		content = content[:rowIdx[0]] + rowRepl + content[rowIdx[1]:]
+		content = content[:visIdx[0]] + visRepl + content[visIdx[1]:]
+	} else {
+		content = content[:visIdx[0]] + visRepl + content[visIdx[1]:]
+		content = content[:rowIdx[0]] + rowRepl + content[rowIdx[1]:]
+	}
+	fmt.Println("[web-patch] Successfully patched Overview Browser launcher (__agOverviewBrowserPatch)")
+	return content, true
 }
 
 // PatchI18nCatalogPath (19/26) strips /generated from aRe() basePrefix so /i18n/<locale>.json resolves.

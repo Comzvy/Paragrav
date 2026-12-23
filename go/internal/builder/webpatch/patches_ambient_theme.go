@@ -3,7 +3,35 @@ package webpatch
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+)
+
+var (
+	reAmbientE3   = MustCompileBackref(`className:"#FFC799",regex:"#A0A0A0"\}\}\};([A-Za-z0-9_$]+)\.light\["Legacy Light"\]=\1\.light\["Default Light"\];`, false)
+	reAmbientN0c  = MustCompileBackref(`document\.documentElement\.style\.colorScheme=([A-Za-z0-9_$]+)===3\?"dark":"light";document\.body\.style\.color="var\(--foreground\)";document\.body\.style\.backgroundColor="var\(--body-background, var\(--background\)\)";document\.documentElement\.style\.fontSize="16px";([A-Za-z0-9_$]+)&&\(([A-Za-z0-9_$]+)\(\),\s*([A-Za-z0-9_$]+)\(\)\)\}\}`, true)
+	reAmbientMap  = regexp.MustCompile(`([A-Za-z0-9_$]+)\[([A-Za-z0-9_$]+)\]\s*\|\|\s*""|([A-Za-z0-9_$]+)\[([A-Za-z0-9_$]+)\]`)
+	reAmbientSeed = regexp.MustCompile(`([A-Za-z0-9_$]+)\?\.customSeeds|([A-Za-z0-9_$]+)\.customSeeds`)
+	reAmbientK6e  = MustCompileBackref(`([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.useCallback\)\(([A-Za-z0-9_$]+)=>\{\3!==([A-Za-z0-9_$]+)&&([A-Za-z0-9_$]+)\(\3\)\},\[\5,\4\]\)`, false)
+	reAmbientXt   = regexp.MustCompile(`cursorBlink:!0,theme:([A-Za-z0-9_$]+),fontSize:13,minimumContrastRatio:4\.5`)
+	reAmbientSpin = MustCompileBackref(
+		`\{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",[^}]+\},([A-Za-z0-9_$]+)\.createElement\("div",\{className:"pointer-events-none absolute inset-0 flex items-center justify-center"\},\1\.createElement\(([A-Za-z0-9_$]+),\{size:40\}\)\),\1\.createElement\("div",\{className:"w-full h-full relative",ref:([A-Za-z0-9_$]+)\}\),`,
+		false,
+	)
+	reAmbientWKc = MustCompileBackref(
+		`function\s+([A-Za-z0-9_$]+)\(\)\{var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\("--foreground","#333333"\),([A-Za-z0-9_$]+)=\3\("--background","#FFFFFE"\),([A-Za-z0-9_$]+)=\3\("--selection",\3\("--editor-selection-background","#00000040"\)\);return\{foreground:\2,background:\4,cursor:\2,cursorAccent:\4,selectionBackground:\5\}\}\s*`+
+			`var\s+([A-Za-z0-9_$]+)=\{useTerminalTheme\(\)\{var\s+\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(\(\)=>\1\(\)\);\(0,\9\.useEffect\)\(\(\)=>\{var\s+([A-Za-z0-9_$]+)=new MutationObserver\(\(\)=>\{\8\(\1\(\)\)\}\);\10\.observe\(document\.documentElement,\{attributes:!0,attributeFilter:\["class","style"\]\}\);return\(\)=>\10\.disconnect\(\)\},\[\]\);return\s+\7\}`,
+		true,
+	)
+	reAmbientWSd = MustCompileBackref(
+		`([A-Za-z0-9_$]+)\.current\.contentWindow\?\.postMessage\(\{type:"theme-change",payload:\{theme:([A-Za-z0-9_$]+)\.label,\s*themeType:\2\.type,cssVariables:([A-Za-z0-9_$]+)\}\},"\*"\)`,
+		true,
+	)
+
+	reVerifyAmbientN0c  = regexp.MustCompile(`window\.__agAmbientTheme\?\.onUpstreamThemeApplied\?\.\(`)
+	reVerifyAmbientK6e  = regexp.MustCompile(`window\.__agAmbientTheme\?\.onUpstreamThemeModeSelected\?\.\(`)
+	reVerifyAmbientXt   = regexp.MustCompile(`cursorBlink:!0,allowTransparency:!0,theme:[A-Za-z0-9_$]+,fontSize:13`)
+	reVerifyAmbientSpin = regexp.MustCompile(`!\([A-Za-z0-9_$]+&&[A-Za-z0-9_$]+\)&&[A-Za-z0-9_$]+\.createElement\("div",\{className:"pointer-events-none absolute inset-0 flex items-center justify-center"\},[A-Za-z0-9_$]+\.createElement\([A-Za-z0-9_$]+,\{size:40\}\)\)`)
 )
 
 // PatchAmbientGlassTheme registers the built-in "Ambient Glass" dark preset
@@ -20,89 +48,181 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	icTarget := `dark:new Set("Default Dark;Catppuccin;Dracula;Everforest;Gruvbox Material;Monokai;Nord;One Dark Pro;Tokyo Night;Solarized Dark;Vesper".split(";"))`
 	icRepl := `dark:new Set("Default Dark;Ambient Glass;Catppuccin;Dracula;Everforest;Gruvbox Material;Monokai;Nord;One Dark Pro;Tokyo Night;Solarized Dark;Vesper".split(";"))`
 
-	e3Target := `className:"#FFC799",regex:"#A0A0A0"}}};e3.light["Legacy Light"]=e3.light["Default Light"];`
-	e3Repl := `className:"#FFC799",regex:"#A0A0A0"},"Ambient Glass":{comment:"#7E92BE",punctuation:"#9EB1DA",property:"#93C5FD",deleted:"#FF7B93",inserted:"#6EE7B7",tag:"#7AA2FF",constant:"#A5B4FC",number:"#F9A8D4",string:"#7DD3FC",variable:"#F5F7FF",attrValue:"#6EE7B7",keyword:"#C084FC",function:"#60A5FA",className:"#93C5FD",regex:"#A5B4FC"}}};e3.light["Legacy Light"]=e3.light["Default Light"];`
-
 	uhdTarget := `dark:{"Default Dark":{background:"#101010",foregroundOverride:"#cccccc",primary:"#007acc"},Catppuccin:`
 	uhdRepl := `dark:{"Default Dark":{background:"#101010",foregroundOverride:"#cccccc",primary:"#007acc"},"Ambient Glass":{background:"#04060D",foregroundOverride:"#F5F7FF",primary:"#4F7CFF"},Catppuccin:`
 
-	n0cTarget := "document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&(Q_c(),\nl0c())}}"
-	n0cRepl := "/*__agAmbientGlassThemePatch*/document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";try{document.documentElement.setAttribute(\"data-agy-preset\",L_[l]||\"\");window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||\"\",Q_?.customSeeds)}catch(_){}c&&(Q_c(),\nl0c())}}"
-	n0cTargetV243 := "document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";c&&($9c(),\nx$c())}}"
-	n0cReplV243 := "/*__agAmbientGlassThemePatch*/document.documentElement.style.colorScheme=g===3?\"dark\":\"light\";document.body.style.color=\"var(--foreground)\";document.body.style.backgroundColor=\"var(--body-background, var(--background))\";document.documentElement.style.fontSize=\"16px\";try{document.documentElement.setAttribute(\"data-agy-preset\",j_[l]||\"\");window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,j_[l]||\"\",m_?.customSeeds)}catch(_){}c&&($9c(),\nx$c())}}"
-	if !strings.Contains(content, n0cTarget) && strings.Contains(content, n0cTargetV243) {
-		n0cTarget, n0cRepl = n0cTargetV243, n0cReplV243
-	}
-
-	k6eTarget := `m=(0,H.useCallback)(W=>{W!==g&&d(W)},[d,g])`
-	k6eRepl := `m=(0,H.useCallback)(W=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)}catch(_){}W!==g&&d(W)},[d,g])`
-	k6eTargetV243 := `m=(0,I.useCallback)(Y=>{Y!==g&&d(Y)},[d,g])`
-	k6eReplV243 := `m=(0,I.useCallback)(Y=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(Y)}catch(_){}Y!==g&&d(Y)},[d,g])`
-	if !strings.Contains(content, k6eTarget) && strings.Contains(content, k6eTargetV243) {
-		k6eTarget, k6eRepl = k6eTargetV243, k6eReplV243
-	}
-
-	xtermOptsTarget := `cursorBlink:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
-	xtermOptsRepl := `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13,minimumContrastRatio:4.5`
-
-	// Upstream `$se` renders `<nE size={40} />` unconditionally behind `<div ref={t}>`,
-	// relying on xterm's opaque background to occlude it. With `allowTransparency:!0`
-	// and Ambient Glass's transparent xterm viewport (`#04071200` / `#F6F8FC00`), that
-	// hidden spinner bleeds through and spins indefinitely over the active terminal
-	// (and wastes 60fps CSS animations in opaque themes too). Gate it on `!(E&&y)` so
-	// React unmounts the spinner as soon as `y.open(S)` completes (`F(!0)`).
-	termSpinnerTarget := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
-	termSpinnerRepl := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onFocus:c,onMouseUp:N},!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40})),H.createElement("div",{className:"w-full h-full relative",ref:t}),`
-	termSpinnerTargetV243 := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onContextMenu:p,onFocus:q},I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40})),I.createElement("div",{className:"w-full h-full relative",ref:y}),`
-	termSpinnerReplV243 := `{"data-testid":"terminal-active",className:"w-full h-full relative px-3 py-2",onContextMenu:p,onFocus:q},!(L&&D)&&I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40})),I.createElement("div",{className:"w-full h-full relative",ref:y}),`
-	if !strings.Contains(content, termSpinnerTarget) && strings.Contains(content, termSpinnerTargetV243) {
-		termSpinnerTarget, termSpinnerRepl = termSpinnerTargetV243, termSpinnerReplV243
-	}
-
-	wKcTarget := "function wKc(){var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
-	wKcRepl := "function wKc(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=vKc(\"--foreground\",\"#333333\"),b=vKc(\"--background\",\"#FFFFFE\"),c=vKc(\"--selection\",vKc(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar DX={useTerminalTheme(){var [a,b]=(0,H.useState)(()=>wKc());(0,H.useEffect)(()=>{var c=new MutationObserver(()=>{b(wKc())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
-	wKcTargetV243 := "function Hef(){var a=Gef(\"--foreground\",\"#333333\"),b=Gef(\"--background\",\"#FFFFFE\"),c=Gef(\"--selection\",Gef(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar Ief={useTerminalTheme(){var [a,b]=(0,I.useState)(()=>Hef());(0,I.useEffect)(()=>{var c=new MutationObserver(()=>{b(Hef())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\"]});return()=>c.disconnect()},[]);return a}"
-	wKcReplV243 := "function Hef(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}var a=Gef(\"--foreground\",\"#333333\"),b=Gef(\"--background\",\"#FFFFFE\"),c=Gef(\"--selection\",Gef(\"--editor-selection-background\",\"#00000040\"));return{foreground:a,background:b,cursor:a,cursorAccent:b,selectionBackground:c}}\nvar Ief={useTerminalTheme(){var [a,b]=(0,I.useState)(()=>Hef());(0,I.useEffect)(()=>{var c=new MutationObserver(()=>{b(Hef())});c.observe(document.documentElement,{attributes:!0,attributeFilter:[\"class\",\"style\",\"data-agy-ambient\"]});return()=>c.disconnect()},[]);return a}"
-	if !strings.Contains(content, wKcTarget) && strings.Contains(content, wKcTargetV243) {
-		wKcTarget, wKcRepl = wKcTargetV243, wKcReplV243
-	}
-
-	wSdTarget := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
-	wSdRepl := "a.current.contentWindow?.postMessage({type:\"theme-change\",payload:window.__agAmbientTheme?.getSidecarThemePayload?.({theme:c.label,themeType:c.type,cssVariables:k})||{theme:c.label,\nthemeType:c.type,cssVariables:k}},\"*\")"
+	e3Idx := reAmbientE3.FindStringSubmatchIndex(content)
+	n0cIdx := reAmbientN0c.FindStringSubmatchIndex(content)
+	k6eIdx := reAmbientK6e.FindStringSubmatchIndex(content)
+	xtIdx := reAmbientXt.FindStringSubmatchIndex(content)
+	spinIdx := reAmbientSpin.FindStringSubmatchIndex(content)
+	wKcIdx := reAmbientWKc.FindStringSubmatchIndex(content)
+	wSdIdx := reAmbientWSd.FindStringSubmatchIndex(content)
 
 	if !strings.Contains(content, icTarget) ||
-		!strings.Contains(content, e3Target) ||
+		e3Idx == nil ||
 		!strings.Contains(content, uhdTarget) ||
-		!strings.Contains(content, n0cTarget) ||
-		!strings.Contains(content, k6eTarget) ||
-		!strings.Contains(content, xtermOptsTarget) ||
-		!strings.Contains(content, termSpinnerTarget) ||
-		!strings.Contains(content, wKcTarget) ||
-		!strings.Contains(content, wSdTarget) {
+		n0cIdx == nil ||
+		k6eIdx == nil ||
+		xtIdx == nil ||
+		spinIdx == nil ||
+		wKcIdx == nil ||
+		wSdIdx == nil {
 		fmt.Fprintf(os.Stderr,
 			"[web-patch] WARNING: Ambient Glass theme patterns did not match (I_c=%v, e3=%v, UHd=%v, n0c=%v, k6e=%v, xterm=%v, termSpinner=%v, wKc=%v, wSd=%v)\n",
 			strings.Contains(content, icTarget),
-			strings.Contains(content, e3Target),
+			e3Idx != nil,
 			strings.Contains(content, uhdTarget),
-			strings.Contains(content, n0cTarget),
-			strings.Contains(content, k6eTarget),
-			strings.Contains(content, xtermOptsTarget),
-			strings.Contains(content, termSpinnerTarget),
-			strings.Contains(content, wKcTarget),
-			strings.Contains(content, wSdTarget),
+			n0cIdx != nil,
+			k6eIdx != nil,
+			xtIdx != nil,
+			spinIdx != nil,
+			wKcIdx != nil,
+			wSdIdx != nil,
 		)
 		return content, false
 	}
 
+	e3Var := submatchGroup(content, e3Idx, 1)
+	e3Repl := fmt.Sprintf(
+		`className:"#FFC799",regex:"#A0A0A0"},"Ambient Glass":{comment:"#7E92BE",punctuation:"#9EB1DA",property:"#93C5FD",deleted:"#FF7B93",inserted:"#6EE7B7",tag:"#7AA2FF",constant:"#A5B4FC",number:"#F9A8D4",string:"#7DD3FC",variable:"#F5F7FF",attrValue:"#6EE7B7",keyword:"#C084FC",function:"#60A5FA",className:"#93C5FD",regex:"#A5B4FC"}}};%s.light["Legacy Light"]=%s.light["Default Light"];`,
+		e3Var, e3Var,
+	)
+
+	// Extract preset map, theme key, and customSeeds object near n0c.
+	n0cWin := content[maxInt(0, n0cIdx[0]-1200):n0cIdx[0]]
+	presetExpr := `""`
+	themeKeyExpr := `""`
+	seedsExpr := `void 0`
+	if m := reAmbientSeed.FindStringSubmatch(n0cWin); m != nil {
+		obj := m[1]
+		if obj == "" {
+			obj = m[2]
+		}
+		seedsExpr = obj + "?.customSeeds"
+	}
+	if matches := reAmbientMap.FindAllStringSubmatch(n0cWin, -1); len(matches) > 0 {
+		// Prefer L_[l] / j_[l] style preset maps (underscore identifier).
+		for _, m := range matches {
+			mapVar, keyVar := m[1], m[2]
+			if mapVar == "" {
+				mapVar, keyVar = m[3], m[4]
+			}
+			if strings.Contains(mapVar, "_") {
+				themeKeyExpr = keyVar
+				presetExpr = fmt.Sprintf(`%s[%s]||""`, mapVar, keyVar)
+				break
+			}
+		}
+		if themeKeyExpr == `""` {
+			last := matches[len(matches)-1]
+			mapVar, keyVar := last[1], last[2]
+			if mapVar == "" {
+				mapVar, keyVar = last[3], last[4]
+			}
+			themeKeyExpr = keyVar
+			presetExpr = fmt.Sprintf(`%s[%s]||""`, mapVar, keyVar)
+		}
+	}
+	n0cCsVar := submatchGroup(content, n0cIdx, 1)
+	n0cFlag := submatchGroup(content, n0cIdx, 2)
+	n0cFn1 := submatchGroup(content, n0cIdx, 3)
+	n0cFn2 := submatchGroup(content, n0cIdx, 4)
+	n0cRepl := fmt.Sprintf(
+		`/*__agAmbientGlassThemePatch*/document.documentElement.style.colorScheme=%s===3?"dark":"light";document.body.style.color="var(--foreground)";document.body.style.backgroundColor="var(--body-background, var(--background))";document.documentElement.style.fontSize="16px";try{document.documentElement.setAttribute("data-agy-preset",%s);window.__agAmbientTheme?.onUpstreamThemeApplied?.(%s,%s,%s)}catch(_){}%s&&(%s(),%s())}}`,
+		n0cCsVar, presetExpr, themeKeyExpr, presetExpr, seedsExpr, n0cFlag, n0cFn1, n0cFn2,
+	)
+
+	k6eCbVar := submatchGroup(content, k6eIdx, 1)
+	k6eReact := submatchGroup(content, k6eIdx, 2)
+	k6eArg := submatchGroup(content, k6eIdx, 3)
+	k6eCur := submatchGroup(content, k6eIdx, 4)
+	k6eSet := submatchGroup(content, k6eIdx, 5)
+	k6eRepl := fmt.Sprintf(
+		`%s=(0,%s.useCallback)(%s=>{try{window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(%s)}catch(_){}%s!==%s&&%s(%s)},[%s,%s])`,
+		k6eCbVar, k6eReact, k6eArg, k6eArg, k6eArg, k6eCur, k6eSet, k6eArg, k6eSet, k6eCur,
+	)
+
+	xtThemeVar := submatchGroup(content, xtIdx, 1)
+	xtRepl := fmt.Sprintf(`cursorBlink:!0,allowTransparency:!0,theme:%s,fontSize:13,minimumContrastRatio:4.5`, xtThemeVar)
+
+	// Detect the terminal ready-state boolean pair (e.g. `E&&y` in v2.42, `L&&D` in v2.43)
+	// from the preceding `useEffect` / `open(...)` region of the terminal component.
+	spinWin := content[maxInt(0, spinIdx[0]-2200):spinIdx[0]]
+	readyGuard := ""
+	if strings.Contains(spinWin, "if(E&&y)") || strings.Contains(spinWin, "E&&y&&") || strings.Contains(spinWin, "E&&y)") {
+		readyGuard = "!(E&&y)&&"
+	} else if strings.Contains(spinWin, "if(L&&D)") || strings.Contains(spinWin, "L&&D&&") || strings.Contains(spinWin, "L&&D)") {
+		readyGuard = "!(L&&D)&&"
+	} else if m := regexp.MustCompile(`([A-Za-z0-9_$]+)\.open\(([A-Za-z0-9_$]+)\)`).FindStringSubmatch(spinWin); m != nil {
+		// Fallback: look for boolean `useState(!1)` toggled right after `.open(...)`.
+		termVar := m[1]
+		if m2 := regexp.MustCompile(`var\s+\[([A-Za-z0-9_$]+),[A-Za-z0-9_$]+\]=\(0,[A-Za-z0-9_$]+\.useState\)\(!1\)`).FindAllStringSubmatch(spinWin, -1); len(m2) > 0 {
+			readyGuard = fmt.Sprintf("!(%s&&%s)&&", m2[0][1], termVar)
+		}
+	}
+	spinMatch := content[spinIdx[0]:spinIdx[1]]
+	spinReact := submatchGroup(content, spinIdx, 1)
+	if readyGuard == "" {
+		if strings.Contains(spinMatch, "onFocus:c,onMouseUp:N") {
+			readyGuard = "!(E&&y)&&"
+		} else if strings.Contains(spinMatch, "onContextMenu:p,onFocus:q") {
+			readyGuard = "!(L&&D)&&"
+		}
+	}
+	spinRepl := spinMatch
+	if readyGuard != "" {
+		needle := "," + spinReact + `.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"}`
+		spinRepl = strings.Replace(spinMatch, needle, ","+readyGuard+needle[1:], 1)
+	}
+
+	wKcOrig := content[wKcIdx[0]:wKcIdx[1]]
+	wKcFn := submatchGroup(content, wKcIdx, 1)
+	wKcRepl := strings.Replace(
+		wKcOrig,
+		"function "+wKcFn+"(){",
+		"function "+wKcFn+"(){try{var d=window.__agAmbientTheme?.getTerminalTheme?.();if(d)return d}catch(_){}",
+		1,
+	)
+	wKcRepl = strings.Replace(
+		wKcRepl,
+		`attributeFilter:["class","style"]`,
+		`attributeFilter:["class","style","data-agy-ambient"]`,
+		1,
+	)
+
+	wSdRef := submatchGroup(content, wSdIdx, 1)
+	wSdTheme := submatchGroup(content, wSdIdx, 2)
+	wSdVars := submatchGroup(content, wSdIdx, 3)
+	wSdRepl := fmt.Sprintf(
+		`%s.current.contentWindow?.postMessage({type:"theme-change",payload:window.__agAmbientTheme?.getSidecarThemePayload?.({theme:%s.label,themeType:%s.type,cssVariables:%s})||{theme:%s.label,themeType:%s.type,cssVariables:%s}},"*")`,
+		wSdRef, wSdTheme, wSdTheme, wSdVars, wSdTheme, wSdTheme, wSdVars,
+	)
+
+	// Apply regex span replacements descending by start offset first, then literal unique replacements.
+	type spanRepl struct {
+		start, end int
+		repl       string
+	}
+	spans := []spanRepl{
+		{e3Idx[0], e3Idx[1], e3Repl},
+		{n0cIdx[0], n0cIdx[1], n0cRepl},
+		{k6eIdx[0], k6eIdx[1], k6eRepl},
+		{xtIdx[0], xtIdx[1], xtRepl},
+		{spinIdx[0], spinIdx[1], spinRepl},
+		{wKcIdx[0], wKcIdx[1], wKcRepl},
+		{wSdIdx[0], wSdIdx[1], wSdRepl},
+	}
+	for i := 1; i < len(spans); i++ {
+		for j := i; j > 0 && spans[j].start > spans[j-1].start; j-- {
+			spans[j], spans[j-1] = spans[j-1], spans[j]
+		}
+	}
+	for _, sp := range spans {
+		content = content[:sp.start] + sp.repl + content[sp.end:]
+	}
 	content = strings.Replace(content, icTarget, icRepl, 1)
-	content = strings.Replace(content, e3Target, e3Repl, 1)
 	content = strings.Replace(content, uhdTarget, uhdRepl, 1)
-	content = strings.Replace(content, n0cTarget, n0cRepl, 1)
-	content = strings.Replace(content, k6eTarget, k6eRepl, 1)
-	content = strings.Replace(content, xtermOptsTarget, xtermOptsRepl, 1)
-	content = strings.Replace(content, termSpinnerTarget, termSpinnerRepl, 1)
-	content = strings.Replace(content, wKcTarget, wKcRepl, 1)
-	content = strings.Replace(content, wSdTarget, wSdRepl, 1)
 
 	fmt.Println("[web-patch] Successfully patched Ambient Glass theme preset & hooks (__agAmbientGlassThemePatch)")
 	return content, true
@@ -119,10 +239,10 @@ func VerifyAmbientGlassTheme(content string) []string {
 		{"ambient_glass:preset_set", strings.Contains(content, `"Default Dark;Ambient Glass;Catppuccin;`)},
 		{"ambient_glass:preset_seeds", strings.Contains(content, `"Ambient Glass":{background:"#04060D",foregroundOverride:"#F5F7FF",primary:"#4F7CFF"}`)},
 		{"ambient_glass:syntax_palette", strings.Contains(content, `"Ambient Glass":{comment:"#7E92BE",punctuation:"#9EB1DA"`)},
-		{"ambient_glass:n0c_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,L_[l]||"",Q_?.customSeeds)`) || strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeApplied?.(l,j_[l]||"",m_?.customSeeds)`)},
-		{"ambient_glass:k6e_mode_hook", strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(W)`) || strings.Contains(content, `window.__agAmbientTheme?.onUpstreamThemeModeSelected?.(Y)`)},
-		{"ambient_glass:xterm_transparency", strings.Contains(content, `cursorBlink:!0,allowTransparency:!0,theme:n,fontSize:13`)},
-		{"ambient_glass:xterm_spinner_gate", strings.Contains(content, `!(E&&y)&&H.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},H.createElement(nE,{size:40}))`) || strings.Contains(content, `!(L&&D)&&I.createElement("div",{className:"pointer-events-none absolute inset-0 flex items-center justify-center"},I.createElement(qF,{size:40}))`)},
+		{"ambient_glass:n0c_hook", reVerifyAmbientN0c.MatchString(content)},
+		{"ambient_glass:k6e_mode_hook", reVerifyAmbientK6e.MatchString(content)},
+		{"ambient_glass:xterm_transparency", reVerifyAmbientXt.MatchString(content)},
+		{"ambient_glass:xterm_spinner_gate", reVerifyAmbientSpin.MatchString(content)},
 		{"ambient_glass:xterm_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getTerminalTheme?.()`)},
 		{"ambient_glass:sidecar_theme_hook", strings.Contains(content, `window.__agAmbientTheme?.getSidecarThemePayload?.(`)},
 	}

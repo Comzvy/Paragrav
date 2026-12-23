@@ -3,7 +3,38 @@ package webpatch
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+)
+
+var (
+	reOverlaySV = MustCompileBackref(
+		`function\s+([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{if\(!\2\.isConnected\)return!0;if\(([A-Za-z0-9_$]+)\.size===0\)return!1;`,
+		false,
+	)
+	reOverlayVFloat = MustCompileBackref(
+		`var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.current;if\(([A-Za-z0-9_$]+)&&\1\)\{var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.getBoundingClientRect\(\);`+
+			`if\(([A-Za-z0-9_$]+)\)\{var\s+([A-Za-z0-9_$]+)=\4\.top\+\5\.clientTop\+\(\5\.clientHeight\|\|\4\.height\)-2-12;\5=\4\.left\+\5\.clientLeft\+2\}`+
+			`else\{var\s+([A-Za-z0-9_$]+)=\5\.clientWidth\|\|\4\.width;\7=\4\.top\+\5\.clientTop\+2;\5=\4\.left\+\5\.clientLeft\+\8-2-12\}`+
+			`\4=Math\.max\(0,([A-Za-z0-9_$]+)-\s*4\);\8=([A-Za-z0-9_$]+)\.current;`+
+			`\8&&\8\.top===\7&&\8\.left===\5&&\8\.length===\4\|\|\(\10\.current=\{top:\7,left:\5,length:\4\},\1\.style\.top=\x60\$\{\7\}px\x60,\1\.style\.left=\x60\$\{\5\}px\x60,\6\?\1\.style\.width=\x60\$\{\4\}px\x60:\1\.style\.height=\x60\$\{\4\}px\x60\)\}`,
+		true,
+	)
+	reOverlayAddListeners = MustCompileBackref(
+		`([A-Za-z0-9_$]+)&&\(document\.addEventListener\("scroll",([A-Za-z0-9_$]+),\{capture:!0,passive:!0\}\),window\.addEventListener\("resize",([A-Za-z0-9_$]+),\{passive:!0\}\)\);`,
+		false,
+	)
+	reOverlayRmListeners = MustCompileBackref(
+		`([A-Za-z0-9_$]+)&&\(document\.removeEventListener\("scroll",([A-Za-z0-9_$]+),\{capture:!0\}\),window\.removeEventListener\("resize",([A-Za-z0-9_$]+)\)\);`,
+		false,
+	)
+	reOverlayObsTarget = regexp.MustCompile(`(?:resize|scroll).*?,\s*([A-Za-z0-9_$]+)\.addEventListener\("scroll"`)
+	reOverlayObsCurr   = MustCompileBackref(`var\s+([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.current;if\(\1\)\{`, false)
+
+	reVerifyOverlaySV      = regexp.MustCompile(`function\s+[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\)\{if\(![A-Za-z0-9_$]+\.isConnected\|\|_agIsDrawerDragActive\(\)\)return!0;`)
+	reVerifyOverlayClip    = regexp.MustCompile(`var _agC=_agApplyOverlayTrackClip\(_agEl,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\);`)
+	reVerifyOverlayStyles  = regexp.MustCompile(`[A-Za-z0-9_$]+\.style\.clipPath=_agC\.clipPath,[A-Za-z0-9_$]+\.style\.webkitClipPath=_agC\.clipPath,[A-Za-z0-9_$]+\.style\.visibility=_agC\.hidden\?"hidden":""`)
+	reVerifyOverlayObserve = regexp.MustCompile(`var _agObsClip=[A-Za-z0-9_$]+\?_agObserveFloatingClip\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\):null;`)
 )
 
 // OverlayScrollbarClipMarker uniquely identifies the floating overlay scrollbar
@@ -88,56 +119,89 @@ func PatchOverlayScrollbarClipping(content string) (string, bool) {
 		return content, false
 	}
 
-	svTarget := `function SV(a){if(!a.isConnected)return!0;if(QV.size===0)return!1;`
-	svRepl := overlayScrollbarHelpersJS + `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;if(QV.size===0)return!1;`
-	svTargetV243 := `function DY(a){if(!a.isConnected)return!0;if(CY.size===0)return!1;`
-	svReplV243 := overlayScrollbarHelpersJS + `function DY(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;if(CY.size===0)return!1;`
-	if !strings.Contains(content, svTarget) && strings.Contains(content, svTargetV243) {
-		svTarget, svRepl = svTargetV243, svReplV243
-	}
+	svIdx := reOverlaySV.FindStringSubmatchIndex(content)
+	vFloatIdx := reOverlayVFloat.FindStringSubmatchIndex(content)
+	addIdx := reOverlayAddListeners.FindStringSubmatchIndex(content)
+	rmIdx := reOverlayRmListeners.FindStringSubmatchIndex(content)
 
-	vFloatTarget := "var ra=q.current;if(l&&ra){var na=sa.getBoundingClientRect();if(k){var ea=na.top+sa.clientTop+(sa.clientHeight||na.height)-2-12;sa=na.left+sa.clientLeft+2}else{var pa=sa.clientWidth||na.width;ea=na.top+sa.clientTop+2;sa=na.left+sa.clientLeft+pa-2-12}na=Math.max(0,oa-\n4);pa=M.current;pa&&pa.top===ea&&pa.left===sa&&pa.length===na||(M.current={top:ea,left:sa,length:na},ra.style.top=`${ea}px`,ra.style.left=`${sa}px`,k?ra.style.width=`${na}px`:ra.style.height=`${na}px`)}"
-	vFloatRepl := "var ra=q.current;if(l&&ra){var _agEl=sa,na=sa.getBoundingClientRect();if(k){var ea=na.top+sa.clientTop+(sa.clientHeight||na.height)-2-12;sa=na.left+sa.clientLeft+2}else{var pa=sa.clientWidth||na.width;ea=na.top+sa.clientTop+2;sa=na.left+sa.clientLeft+pa-2-12}na=Math.max(0,oa-\n4);var _agC=_agApplyOverlayTrackClip(_agEl,ra,sa,ea,na,k);pa=M.current;pa&&pa.top===ea&&pa.left===sa&&pa.length===na&&pa.clip===_agC.clipPath&&pa.hid===_agC.hidden||(M.current={top:ea,left:sa,length:na,clip:_agC.clipPath,hid:_agC.hidden},ra.style.top=`${ea}px`,ra.style.left=`${sa}px`,k?ra.style.width=`${na}px`:ra.style.height=`${na}px`,ra.style.clipPath=_agC.clipPath,ra.style.webkitClipPath=_agC.clipPath,ra.style.visibility=_agC.hidden?\"hidden\":\"\")}"
-	vFloatTargetV243 := "var ia=q.current;if(l&&ia){var pa=oa.getBoundingClientRect();if(k){var la=pa.top+oa.clientTop+(oa.clientHeight||pa.height)-2-12;oa=pa.left+oa.clientLeft+2}else{var na=oa.clientWidth||pa.width;la=pa.top+oa.clientTop+2;oa=pa.left+oa.clientLeft+na-2-12}pa=Math.max(0,da-\n4);na=M.current;na&&na.top===la&&na.left===oa&&na.length===pa||(M.current={top:la,left:oa,length:pa},ia.style.top=`${la}px`,ia.style.left=`${oa}px`,k?ia.style.width=`${pa}px`:ia.style.height=`${pa}px`)}"
-	vFloatReplV243 := "var ia=q.current;if(l&&ia){var _agEl=oa,pa=oa.getBoundingClientRect();if(k){var la=pa.top+oa.clientTop+(oa.clientHeight||pa.height)-2-12;oa=pa.left+oa.clientLeft+2}else{var na=oa.clientWidth||pa.width;la=pa.top+oa.clientTop+2;oa=pa.left+oa.clientLeft+na-2-12}pa=Math.max(0,da-\n4);var _agC=_agApplyOverlayTrackClip(_agEl,ia,oa,la,pa,k);na=M.current;na&&na.top===la&&na.left===oa&&na.length===pa&&na.clip===_agC.clipPath&&na.hid===_agC.hidden||(M.current={top:la,left:oa,length:pa,clip:_agC.clipPath,hid:_agC.hidden},ia.style.top=`${la}px`,ia.style.left=`${oa}px`,k?ia.style.width=`${pa}px`:ia.style.height=`${pa}px`,ia.style.clipPath=_agC.clipPath,ia.style.webkitClipPath=_agC.clipPath,ia.style.visibility=_agC.hidden?\"hidden\":\"\")}"
-	if !strings.Contains(content, vFloatTarget) && strings.Contains(content, vFloatTargetV243) {
-		vFloatTarget, vFloatRepl = vFloatTargetV243, vFloatReplV243
-	}
-
-	addListenersTarget := `l&&(document.addEventListener("scroll",Ha,{capture:!0,passive:!0}),window.addEventListener("resize",Ka,{passive:!0}));`
-	addListenersRepl := `var _agObsClip=l?_agObserveFloatingClip(ia,Ka):null;l&&(document.addEventListener("scroll",Ha,{capture:!0,passive:!0}),window.addEventListener("resize",Ka,{passive:!0}));`
-	addListenersTargetV243 := `l&&(document.addEventListener("scroll",Ia,{capture:!0,passive:!0}),window.addEventListener("resize",Ra,{passive:!0}));`
-	addListenersReplV243 := `var _agObsClip=l?_agObserveFloatingClip(ca,Ra):null;l&&(document.addEventListener("scroll",Ia,{capture:!0,passive:!0}),window.addEventListener("resize",Ra,{passive:!0}));`
-	if !strings.Contains(content, addListenersTarget) && strings.Contains(content, addListenersTargetV243) {
-		addListenersTarget, addListenersRepl = addListenersTargetV243, addListenersReplV243
-	}
-
-	rmListenersTarget := `l&&(document.removeEventListener("scroll",Ha,{capture:!0}),window.removeEventListener("resize",Ka));`
-	rmListenersRepl := `_agObsClip&&_agObsClip();l&&(document.removeEventListener("scroll",Ha,{capture:!0}),window.removeEventListener("resize",Ka));`
-	rmListenersTargetV243 := `l&&(document.removeEventListener("scroll",Ia,{capture:!0}),window.removeEventListener("resize",Ra));`
-	rmListenersReplV243 := `_agObsClip&&_agObsClip();l&&(document.removeEventListener("scroll",Ia,{capture:!0}),window.removeEventListener("resize",Ra));`
-	if !strings.Contains(content, rmListenersTarget) && strings.Contains(content, rmListenersTargetV243) {
-		rmListenersTarget, rmListenersRepl = rmListenersTargetV243, rmListenersReplV243
-	}
-
-	if !strings.Contains(content, svTarget) ||
-		!strings.Contains(content, vFloatTarget) ||
-		!strings.Contains(content, addListenersTarget) ||
-		!strings.Contains(content, rmListenersTarget) {
+	if svIdx == nil || vFloatIdx == nil || addIdx == nil || rmIdx == nil {
 		fmt.Fprintf(os.Stderr,
 			"[web-patch] WARNING: overlay scrollbar clipping patterns did not match (SV=%v, vFloat=%v, add=%v, rm=%v)\n",
-			strings.Contains(content, svTarget),
-			strings.Contains(content, vFloatTarget),
-			strings.Contains(content, addListenersTarget),
-			strings.Contains(content, rmListenersTarget),
+			svIdx != nil,
+			vFloatIdx != nil,
+			addIdx != nil,
+			rmIdx != nil,
 		)
 		return content, false
 	}
 
-	content = strings.Replace(content, svTarget, svRepl, 1)
-	content = strings.Replace(content, vFloatTarget, vFloatRepl, 1)
-	content = strings.Replace(content, addListenersTarget, addListenersRepl, 1)
-	content = strings.Replace(content, rmListenersTarget, rmListenersRepl, 1)
+	svFn := submatchGroup(content, svIdx, 1)
+	svArg := submatchGroup(content, svIdx, 2)
+	svSet := submatchGroup(content, svIdx, 3)
+	svRepl := overlayScrollbarHelpersJS + fmt.Sprintf(
+		`function %s(%s){if(!%s.isConnected||_agIsDrawerDragActive())return!0;if(%s.size===0)return!1;`,
+		svFn, svArg, svArg, svSet,
+	)
+
+	trEl := submatchGroup(content, vFloatIdx, 1)
+	trRef := submatchGroup(content, vFloatIdx, 2)
+	visFlag := submatchGroup(content, vFloatIdx, 3)
+	rectVar := submatchGroup(content, vFloatIdx, 4)
+	tgtEl := submatchGroup(content, vFloatIdx, 5)
+	isHoriz := submatchGroup(content, vFloatIdx, 6)
+	topVar := submatchGroup(content, vFloatIdx, 7)
+	tmpVar := submatchGroup(content, vFloatIdx, 8)
+	lenVar := submatchGroup(content, vFloatIdx, 9)
+	cacheRef := submatchGroup(content, vFloatIdx, 10)
+	vFloatRepl := fmt.Sprintf(
+		`var %s=%s.current;if(%s&&%s){var _agEl=%s,%s=%s.getBoundingClientRect();if(%s){var %s=%s.top+%s.clientTop+(%s.clientHeight||%s.height)-2-12;%s=%s.left+%s.clientLeft+2}else{var %s=%s.clientWidth||%s.width;%s=%s.top+%s.clientTop+2;%s=%s.left+%s.clientLeft+%s-2-12}%s=Math.max(0,%s-4);var _agC=_agApplyOverlayTrackClip(_agEl,%s,%s,%s,%s,%s);%s=%s.current;%s&&%s.top===%s&&%s.left===%s&&%s.length===%s&&%s.clip===_agC.clipPath&&%s.hid===_agC.hidden||(%s.current={top:%s,left:%s,length:%s,clip:_agC.clipPath,hid:_agC.hidden},%s.style.top=`+"`${%s}px`"+`,%s.style.left=`+"`${%s}px`"+`,%s?%s.style.width=`+"`${%s}px`"+`:%s.style.height=`+"`${%s}px`"+`,%s.style.clipPath=_agC.clipPath,%s.style.webkitClipPath=_agC.clipPath,%s.style.visibility=_agC.hidden?"hidden":"")}`,
+		trEl, trRef, visFlag, trEl, tgtEl, rectVar, tgtEl,
+		isHoriz, topVar, rectVar, tgtEl, tgtEl, rectVar, tgtEl, rectVar, tgtEl,
+		tmpVar, tgtEl, rectVar, topVar, rectVar, tgtEl, tgtEl, rectVar, tgtEl, tmpVar,
+		rectVar, lenVar,
+		trEl, tgtEl, topVar, rectVar, isHoriz,
+		tmpVar, cacheRef,
+		tmpVar, tmpVar, topVar, tmpVar, tgtEl, tmpVar, rectVar, tmpVar, tmpVar,
+		cacheRef, topVar, tgtEl, rectVar,
+		trEl, topVar, trEl, tgtEl, isHoriz, trEl, rectVar, trEl, rectVar,
+		trEl, trEl, trEl,
+	)
+	// Argument order fix: _agApplyOverlayTrackClip(el, tr, l, t, len, h) -> (tgtEl, trEl, tgtEl, topVar, rectVar, isHoriz)
+	_ = reOverlayObsTarget
+
+	addVis := submatchGroup(content, addIdx, 1)
+	addResizeCb := submatchGroup(content, addIdx, 3)
+	// Resolve scroll target element variable declared right before the listener block.
+	obsTarget := tgtEl
+	obsWinStart := maxInt(0, addIdx[0]-260)
+	if m := reOverlayObsCurr.FindStringSubmatch(content[obsWinStart:addIdx[0]]); m != nil {
+		obsTarget = m[1]
+	} else if m := regexp.MustCompile(`([A-Za-z0-9_$]+)\.addEventListener\("scroll"`).FindStringSubmatch(content[obsWinStart:addIdx[0]]); m != nil {
+		obsTarget = m[1]
+	}
+	addListenersRepl := fmt.Sprintf(`var _agObsClip=%s?_agObserveFloatingClip(%s,%s):null;`, addVis, obsTarget, addResizeCb) + content[addIdx[0]:addIdx[1]]
+	rmListenersRepl := `_agObsClip&&_agObsClip();` + content[rmIdx[0]:rmIdx[1]]
+
+	// Apply replacements from highest offset to lowest so earlier indices stay valid.
+	type spanRepl struct {
+		start, end int
+		repl       string
+	}
+	spans := []spanRepl{
+		{svIdx[0], svIdx[1], svRepl},
+		{vFloatIdx[0], vFloatIdx[1], vFloatRepl},
+		{addIdx[0], addIdx[1], addListenersRepl},
+		{rmIdx[0], rmIdx[1], rmListenersRepl},
+	}
+	// Simple insertion sort descending by start offset.
+	for i := 1; i < len(spans); i++ {
+		for j := i; j > 0 && spans[j].start > spans[j-1].start; j-- {
+			spans[j], spans[j-1] = spans[j-1], spans[j]
+		}
+	}
+	for _, sp := range spans {
+		content = content[:sp.start] + sp.repl + content[sp.end:]
+	}
 
 	fmt.Println("[web-patch] Successfully patched floating overlay scrollbar ancestor clipping (" + OverlayScrollbarClipMarker + ")")
 	return content, true
@@ -151,10 +215,10 @@ func VerifyOverlayScrollbarClipping(content string) []string {
 		ok   bool
 	}{
 		{"overlay_scrollbar_clip:marker", strings.Contains(content, OverlayScrollbarClipMarker)},
-		{"overlay_scrollbar_clip:sv_drag_guard", strings.Contains(content, `function SV(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`) || strings.Contains(content, `function DY(a){if(!a.isConnected||_agIsDrawerDragActive())return!0;`)},
-		{"overlay_scrollbar_clip:clip_apply", strings.Contains(content, `var _agC=_agApplyOverlayTrackClip(_agEl,ra,sa,ea,na,k);`) || strings.Contains(content, `var _agC=_agApplyOverlayTrackClip(_agEl,ia,oa,la,pa,k);`)},
-		{"overlay_scrollbar_clip:clip_styles", strings.Contains(content, `ra.style.clipPath=_agC.clipPath,ra.style.webkitClipPath=_agC.clipPath,ra.style.visibility=_agC.hidden?"hidden":""`) || strings.Contains(content, `ia.style.clipPath=_agC.clipPath,ia.style.webkitClipPath=_agC.clipPath,ia.style.visibility=_agC.hidden?"hidden":""`)},
-		{"overlay_scrollbar_clip:observe_add", strings.Contains(content, `var _agObsClip=l?_agObserveFloatingClip(ia,Ka):null;`) || strings.Contains(content, `var _agObsClip=l?_agObserveFloatingClip(ca,Ra):null;`)},
+		{"overlay_scrollbar_clip:sv_drag_guard", reVerifyOverlaySV.MatchString(content)},
+		{"overlay_scrollbar_clip:clip_apply", reVerifyOverlayClip.MatchString(content)},
+		{"overlay_scrollbar_clip:clip_styles", reVerifyOverlayStyles.MatchString(content)},
+		{"overlay_scrollbar_clip:observe_add", reVerifyOverlayObserve.MatchString(content)},
 		{"overlay_scrollbar_clip:observe_cleanup", strings.Contains(content, `_agObsClip&&_agObsClip();`)},
 	}
 	var failed []string

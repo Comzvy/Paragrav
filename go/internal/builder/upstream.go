@@ -55,12 +55,14 @@ var (
 	reApkTargetFull     = regexp.MustCompile(`(TargetSHAFull\s*=\s*")([0-9a-f]{64})(")`)
 	reApkTargetNoBypass = regexp.MustCompile(`(TargetSHANoBypass\s*=\s*")([0-9a-f]{64})(")`)
 	reReadmeCoreVer     = regexp.MustCompile(`(<code>language_server</code> \(<code>v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</code>\))`)
+	reReadmeBadgeVer    = regexp.MustCompile(`(badge/Upstream-v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(-[0-9a-fA-F]+)`)
+	reReadmeBadgeAltVer = regexp.MustCompile(`(alt="Upstream Antigravity v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(")`)
 	reSecurityIntroVer  = regexp.MustCompile(`(bundled/targeted with upstream ` + "`language_server`" + ` ` + "`v)([0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(`" + `\):)`)
 	reSecurityTableVer  = regexp.MustCompile(`(\|\s*` + "`v[0-9]+\\.[0-9]+\\.x`" + `\s*\(Paragrav\)\s*\|\s*[^|]+\|\s*` + "`v)([0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(`" + `\s*\|\s*Yes\s*\|)`)
-	reSiteBadgeCoreVer  = regexp.MustCompile(`(<span>Core v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</span>)`)
-	reSiteTopoCoreVer   = regexp.MustCompile(`(<code class="inline-code">language_server v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</code>)`)
-	reSiteStatusCoreVer = regexp.MustCompile(`(Upstream Core v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
-	reSiteWinCliCoreVer = regexp.MustCompile(`(%LOCALAPPDATA%\\Paragrav\\core\\v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
+	reSiteBadgeCoreVer  = regexp.MustCompile(`(<span>Core (?:<span data-core-version>)?v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)((?:</span>)?</span>)`)
+	reSiteTopoCoreVer   = regexp.MustCompile(`(<code class="inline-code">language_server (?:<span data-core-version>)?v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)((?:</span>)?</code>)`)
+	reSiteStatusCoreVer = regexp.MustCompile(`(Upstream Core (?:<span data-core-version>)?v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
+	reSiteWinCliCoreVer = regexp.MustCompile(`(%LOCALAPPDATA%\\Paragrav\\core\\(?:<span data-core-version>)?v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)`)
 )
 
 // Validate enforces fail-closed invariants on an UpstreamLock payload.
@@ -435,12 +437,25 @@ func SyncUpstreamMetadata(projectRoot string, lock *UpstreamLock) ([]string, err
 		return updated, err
 	}
 
-	// 9. README.md headline core version
+	// 9. README.md headline core version (supports both inline code snippet and shields.io badge)
 	if err := updateRegexFile("README.md", func(s string) (string, error) {
-		if !reReadmeCoreVer.MatchString(s) {
+		matched := false
+		if reReadmeCoreVer.MatchString(s) {
+			s = reReadmeCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+			matched = true
+		}
+		if reReadmeBadgeVer.MatchString(s) {
+			s = reReadmeBadgeVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+			matched = true
+		}
+		if reReadmeBadgeAltVer.MatchString(s) {
+			s = reReadmeBadgeAltVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}")
+			matched = true
+		}
+		if !matched {
 			return "", errors.New("language_server version snippet not found")
 		}
-		return reReadmeCoreVer.ReplaceAllString(s, "${1}"+lock.CoreVersion+"${3}"), nil
+		return s, nil
 	}); err != nil {
 		return updated, err
 	}

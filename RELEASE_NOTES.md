@@ -1,8 +1,30 @@
 # Release Notes — Paragrav
 
-> **Paragrav `v1.1.3` (`versionCode 5`, upstream `language_server` `v2.42.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, standalone Android Core + Web bundle updates with **Slim APK** edition, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav `v1.1.4` (`versionCode 6`, upstream `language_server` `v2.43.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, standalone Android Core + Web bundle updates, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
+
+## v1.1.4
+
+Paragrav `v1.1.4` (`versionCode 6`, upstream `language_server` `v2.43.0`). Upgrades seamlessly in place over `v1.1.3`, `v1.1.2`, `v1.1.1`, `v1.1.0`, and `v1.0.0`.
+
+- **Upstream Antigravity Core & Web UI `v2.43.0`:**
+  - Synced core runtime and web workbench patches to Antigravity `v2.43.0`.
+- **WebView Boot & Strict-Mode Crash Fixes (`patches_ux.go`, `patches_hybrid.go`, `patches_core.go`):**
+  - Fixed `TypeError: a.getState is not a function` in the v2.43.0 `X8d` context usage indicator hook by safely reading `agentStateProvider` via `useContext(yJ)` with `listen`/`peek` and `BGb` fallback.
+  - Fixed `ReferenceError: Y is not defined` in the v2.43.0 `oBd` hybrid quota patch by restoring `var` before `Y=` after the injected `if` block.
+  - Fixed hoisted `var h;` declaration loss in the voice microphone `Ibb` patch (`reVoiceGumV239`).
+  - Fixed v2.43.0 Hybrid Orchestrator settings context and preference hook mapping (`Ql` / `Ul`).
+- **Automated Regression Guardrails (`strict_invariants_test.go`, `ui_smoke_check.mjs`):**
+  - Added automated Go invariant checks for `node --check`, dropped `var`/`let`/`const` declarations, and broken comma-separated `var` chains on patched `web/main.js`.
+  - Hardened `PatchContextQuotaIndicator` structural regex fallback with a runtime `typeof b.getState === "function"` guard.
+  - Updated `ui_smoke_check.mjs` to fail on React ErrorBoundary / fatal runtime error text (`Something went wrong!`, `ReferenceError:`, `TypeError:`, `is not a function`, `is not defined`).
+- **Release Asset Cleanup (`.github/workflows/build-and-release.yml`, `desktop/internal/updater/updater.go`):**
+  - Discontinued `Paragrav-slim-v*-arm64.apk` releases (existing Slim installs remain compatible for upgrading to Standard).
+  - Bundled all 4 `agy-byok-proxy` companion binaries into a single `agy-byok-proxy-v<VERSION>.zip` archive.
+  - Renamed the Windows portable archive to `Paragrav-desktop-portable-v<VERSION>-windows-amd64.zip` (desktop auto-updater continues to accept both old and new names).
+
+---
 
 ## v1.1.3
 

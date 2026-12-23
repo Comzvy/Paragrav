@@ -192,6 +192,80 @@ if [ -z "$NOTES" ]; then
   NOTES="See [RELEASE_NOTES.md](${REPO_URL}/blob/main/RELEASE_NOTES.md)."
 fi
 
+# On stable releases (no pre-release suffix), automatically roll up matching
+# pre-release sections (e.g. ## v1.1.5-rc.1, ## v1.1.5-rc.2) from RELEASE_NOTES.md
+# inside a collapsed <details> block so nothing is lost and GitHub Releases stays compact.
+RC_ROLLUP=""
+RC_LABELS=""
+if [[ "$V" != *-* ]]; then
+  RC_LABELS="$(awk -v prefix="## v" -v base="$V" '
+    {
+      trimmed = $0
+      sub(/[[:space:]]+$/, "", trimmed)
+      target = prefix base "-"
+      if (index(trimmed, target) == 1) {
+        lbl = substr(trimmed, 4)
+        if (out != "") out = out ", "
+        out = out lbl
+      }
+    }
+    END { print out }
+  ' "$REPO_ROOT/RELEASE_NOTES.md")"
+
+  if [ -n "$RC_LABELS" ]; then
+    RC_ROLLUP="$(awk -v base="$V" '
+      function flush_sec(    k, start, end) {
+        if (!in_sec) return
+        start = 1
+        while (start <= n && (lines[start] ~ /^[[:space:]]*$/ || lines[start] ~ /^Paragrav `v[0-9]+\.[0-9]+\.[0-9]+-[^`]+`.*(pre-release|Upgrades seamlessly)/)) start++
+        end = n
+        while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+        if (start <= end) {
+          if (printed > 0) print ""
+          print "#### " cur_tag
+          for (k = start; k <= end; k++) print lines[k]
+          printed++
+        }
+        in_sec = 0
+        n = 0
+        delete lines
+      }
+      {
+        trimmed = $0
+        sub(/[[:space:]]+$/, "", trimmed)
+        target = "## v" base "-"
+        if (!in_fence && index(trimmed, target) == 1) {
+          flush_sec()
+          in_sec = 1
+          cur_tag = substr(trimmed, 4)
+          next
+        }
+        if (in_sec) {
+          if ($0 ~ /^[[:space:]]*```/) {
+            in_fence = !in_fence
+            lines[++n] = $0
+            next
+          }
+          if (!in_fence && ($0 ~ /^## / || $0 ~ /^---[[:space:]]*$/)) {
+            flush_sec()
+            next
+          }
+          lines[++n] = $0
+        }
+      }
+      END { flush_sec() }
+    ' "$REPO_ROOT/RELEASE_NOTES.md")"
+  fi
+fi
+
+if [ -n "$RC_ROLLUP" ]; then
+  if [ "$NOTES" = "See [RELEASE_NOTES.md](${REPO_URL}/blob/main/RELEASE_NOTES.md)." ]; then
+    NOTES="$(printf 'See [RELEASE_NOTES.md](%s/blob/main/RELEASE_NOTES.md) for the full release summary.\n\n<details>\n<summary><strong>Included Pre-release Changes (%s)</strong></summary>\n\n%s\n\n</details>' "$REPO_URL" "$RC_LABELS" "$RC_ROLLUP")"
+  else
+    NOTES="$(printf '%s\n\n<details>\n<summary><strong>Included Pre-release Changes (%s)</strong></summary>\n\n%s\n\n</details>' "$NOTES" "$RC_LABELS" "$RC_ROLLUP")"
+  fi
+fi
+
 HEADER="**Paragrav v${V}**"
 if [ -n "$CORE_VER" ]; then
   HEADER="${HEADER} · Upstream \`language_server\` v${CORE_VER}"

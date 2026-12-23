@@ -56,6 +56,10 @@ jobs:
           test -f site/app.js
           test -f site/.nojekyll
           node --check site/app.js
+          if grep -nE '<<<<<<<|>>>>>>>|^=======$' site/*.html site/*.css site/*.js; then
+            echo "::error::Unresolved git merge conflict marker found in site/" >&2
+            exit 1
+          fi
           if grep -n ':has(' site/styles.css; then
             echo "::error::Disallowed :has() CSS selector found in site/styles.css" >&2
             exit 1

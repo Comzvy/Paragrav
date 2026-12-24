@@ -474,19 +474,17 @@ object OpenCodeAuthManager {
         val key = apiKey.trim()
         if (key.isEmpty()) return ValidationResult(ok = false, error = "API key cannot be empty")
         val target = AiProfileStore.trimTrailingSlashes(modelsUrl.ifBlank { DEFAULT_MODELS_URL })
-        var conn: HttpURLConnection? = null
         return try {
             val url = URL(target)
             val isHttps = url.protocol.equals("https", ignoreCase = true)
             val isLoopback = url.host in setOf("127.0.0.1", "localhost", "::1")
-            val opened = if (isHttps) {
-                (url.openConnection() as? HttpsURLConnection)
+            val opened: HttpURLConnection = if (isHttps) {
+                (url.openConnection() as? HttpsURLConnection) ?: return ValidationResult(ok = false, error = "HTTPS connection required")
             } else if (isLoopback) {
-                url.openConnection() as? HttpURLConnection
+                (url.openConnection() as? HttpURLConnection) ?: return ValidationResult(ok = false, error = "HTTP connection unavailable")
             } else {
-                null
-            } ?: return ValidationResult(ok = false, error = "HTTPS connection required")
-            conn = opened
+                return ValidationResult(ok = false, error = "HTTPS connection required")
+            }
             opened.requestMethod = "GET"
             opened.instanceFollowRedirects = false
             opened.connectTimeout = 8000
@@ -509,11 +507,6 @@ object OpenCodeAuthManager {
             ValidationResult(ok = true, email = email)
         } catch (e: Exception) {
             ValidationResult(ok = false, error = e.message ?: "Network error")
-        } finally {
-            try {
-                conn?.disconnect()
-            } catch (_: Throwable) {
-            }
         }
     }
 

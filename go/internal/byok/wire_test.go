@@ -648,3 +648,101 @@ func TestWireHardeningReasoningParamsMixedTurnsInlineErrorsAndCaps(t *testing.T)
 		t.Fatalf("expected thinking_budget=0 for OFF on snake_case config, got %+v", genOff)
 	}
 }
+
+func TestUpdateStepsReminderConditional(t *testing.T) {
+	updateStepsTool := map[string]any{
+		"functionDeclarations": []any{
+			map[string]any{"name": "update_steps", "description": "Updates checklist steps"},
+		},
+	}
+	otherTool := map[string]any{
+		"functionDeclarations": []any{
+			map[string]any{"name": "read_file", "description": "Read file"},
+		},
+	}
+	baseReq := func(sysText string, tool any) map[string]any {
+		req := map[string]any{
+			"contents": []any{
+				map[string]any{
+					"role":  "user",
+					"parts": []any{map[string]any{"text": "hi"}},
+				},
+			},
+		}
+		if sysText != "" {
+			req["systemInstruction"] = map[string]any{
+				"parts": []any{map[string]any{"text": sysText}},
+			}
+		}
+		if tool != nil {
+			req["tools"] = []any{tool}
+		}
+		return req
+	}
+
+	// OpenAI: appends reminder when update_steps is declared (with existing systemInstruction)
+	oaiReq, err := GeminiToOpenAIRequest(baseReq("You are helpful.", updateStepsTool), "gpt-4o", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest failed: %v", err)
+	}
+	oaiMsgs := oaiReq["messages"].([]any)
+	if len(oaiMsgs) == 0 {
+		t.Fatalf("expected system message")
+	}
+	oaiSys := asString(oaiMsgs[0].(map[string]any)["content"])
+	if !strings.Contains(oaiSys, updateStepsReminderMarker) || !strings.HasPrefix(oaiSys, "You are helpful.") {
+		t.Fatalf("expected reminder appended after system prompt, got %q", oaiSys)
+	}
+
+	// OpenAI: injects reminder even without existing systemInstruction
+	oaiNoSysReq, err := GeminiToOpenAIRequest(baseReq("", updateStepsTool), "gpt-4o", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(no sys) failed: %v", err)
+	}
+	oaiNoSysMsgs := oaiNoSysReq["messages"].([]any)
+	if len(oaiNoSysMsgs) == 0 || !strings.Contains(asString(oaiNoSysMsgs[0].(map[string]any)["content"]), updateStepsReminderMarker) {
+		t.Fatalf("expected synthesized system message with reminder, got %+v", oaiNoSysMsgs)
+	}
+
+	// OpenAI: does not add reminder when update_steps is absent or tools empty
+	oaiOtherReq, err := GeminiToOpenAIRequest(baseReq("You are helpful.", otherTool), "gpt-4o", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(other tool) failed: %v", err)
+	}
+	if strings.Contains(asString(oaiOtherReq["messages"].([]any)[0].(map[string]any)["content"]), updateStepsReminderMarker) {
+		t.Fatalf("unexpected reminder when update_steps tool absent")
+	}
+	oaiNoToolsReq, err := GeminiToOpenAIRequest(baseReq("You are helpful.", nil), "gpt-4o", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(no tools) failed: %v", err)
+	}
+	if strings.Contains(asString(oaiNoToolsReq["messages"].([]any)[0].(map[string]any)["content"]), updateStepsReminderMarker) {
+		t.Fatalf("unexpected reminder when tools are empty")
+	}
+
+	// OpenAI: idempotent when reminder marker already present
+	dupReq, err := GeminiToOpenAIRequest(baseReq("Already set. "+updateStepsReminderMarker, updateStepsTool), "gpt-4o", false, "", "custom")
+	if err != nil {
+		t.Fatalf("GeminiToOpenAIRequest(idempotent) failed: %v", err)
+	}
+	dupSys := asString(dupReq["messages"].([]any)[0].(map[string]any)["content"])
+	if strings.Count(dupSys, updateStepsReminderMarker) != 1 {
+		t.Fatalf("expected reminder marker once, got %q", dupSys)
+	}
+
+	// Anthropic: appends reminder when update_steps is declared, omits when absent
+	anthReq, err := GeminiToAnthropicRequest(baseReq("You are helpful.", updateStepsTool), "claude-3-7-sonnet", nil, false, "")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest failed: %v", err)
+	}
+	if anthSys := asString(anthReq["system"]); !strings.Contains(anthSys, updateStepsReminderMarker) {
+		t.Fatalf("expected reminder in Anthropic system prompt, got %q", anthSys)
+	}
+	anthOtherReq, err := GeminiToAnthropicRequest(baseReq("You are helpful.", otherTool), "claude-3-7-sonnet", nil, false, "")
+	if err != nil {
+		t.Fatalf("GeminiToAnthropicRequest(other tool) failed: %v", err)
+	}
+	if strings.Contains(asString(anthOtherReq["system"]), updateStepsReminderMarker) {
+		t.Fatalf("unexpected Anthropic reminder when update_steps tool absent")
+	}
+}

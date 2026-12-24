@@ -215,3 +215,50 @@ func TestGeminiToCommandCodeRequestModelRoleToolResponseAndIdPairing(t *testing.
 		t.Fatalf("toolCallId mismatch: assistant=%v tool=%v", asstPart["toolCallId"], toolPart["toolCallId"])
 	}
 }
+
+func TestGeminiToCommandCodeRequestUpdateStepsReminder(t *testing.T) {
+	makeReq := func(toolName string) map[string]any {
+		req := map[string]any{
+			"systemInstruction": map[string]any{
+				"parts": []any{map[string]any{"text": "You are helpful."}},
+			},
+			"contents": []any{
+				map[string]any{
+					"role":  "user",
+					"parts": []any{map[string]any{"text": "Plan this"}},
+				},
+			},
+		}
+		if toolName != "" {
+			req["tools"] = []any{
+				map[string]any{
+					"functionDeclarations": []any{
+						map[string]any{"name": toolName, "description": "Tool"},
+					},
+				},
+			}
+		}
+		return req
+	}
+
+	outWith := GeminiToCommandCodeRequest(makeReq("update_steps"), "deepseek/deepseek-v4.1-flash", "high")
+	paramsWith := outWith["params"].(map[string]any)
+	sysWith := asString(paramsWith["system"])
+	if !strings.Contains(sysWith, updateStepsReminderMarker) {
+		t.Fatalf("expected update_steps reminder in CommandCode system prompt, got %q", sysWith)
+	}
+
+	outWithout := GeminiToCommandCodeRequest(makeReq("read_file"), "deepseek/deepseek-v4.1-flash", "high")
+	paramsWithout := outWithout["params"].(map[string]any)
+	sysWithout := asString(paramsWithout["system"])
+	if strings.Contains(sysWithout, updateStepsReminderMarker) {
+		t.Fatalf("unexpected update_steps reminder without update_steps tool, got %q", sysWithout)
+	}
+
+	outNoTools := GeminiToCommandCodeRequest(makeReq(""), "deepseek/deepseek-v4.1-flash", "high")
+	paramsNoTools := outNoTools["params"].(map[string]any)
+	sysNoTools := asString(paramsNoTools["system"])
+	if strings.Contains(sysNoTools, updateStepsReminderMarker) {
+		t.Fatalf("unexpected update_steps reminder without tools, got %q", sysNoTools)
+	}
+}

@@ -748,6 +748,8 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 		}
 	}
 
+	systemText = appendUpdateStepsReminder(systemText, geminiReq)
+
 	params := map[string]any{
 		"model":      actualModelID,
 		"messages":   wireMessages,

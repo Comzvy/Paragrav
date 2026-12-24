@@ -681,6 +681,43 @@ func BuildCloudCodeResponseObject(parts []any, finishReason string, usage map[st
 // Gemini -> OpenAI
 // ---------------------------------------------------------------------------
 
+const updateStepsReminderMarker = "[Checklist Discipline]"
+const updateStepsReminder = "\n\n[Checklist Discipline] When calling update_steps, update it incrementally one step at a time: call update_steps immediately as each individual step transitions to in_progress or done. Never batch multiple steps from pending/in_progress straight to done in a single call after doing all the work."
+
+func hasGeminiToolDeclaration(req map[string]any, toolName string) bool {
+	if req == nil {
+		return false
+	}
+	rawTools, _ := req["tools"].([]any)
+	for _, rawTool := range rawTools {
+		gt, ok := rawTool.(map[string]any)
+		if !ok {
+			continue
+		}
+		decls := firstSlice(gt["functionDeclarations"], gt["function_declarations"])
+		for _, rawDecl := range decls {
+			decl, ok := rawDecl.(map[string]any)
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(asString(decl["name"])) == toolName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func appendUpdateStepsReminder(sysText string, req map[string]any) string {
+	if !hasGeminiToolDeclaration(req, "update_steps") || strings.Contains(sysText, updateStepsReminderMarker) {
+		return sysText
+	}
+	if strings.TrimSpace(sysText) == "" {
+		return strings.TrimSpace(updateStepsReminder)
+	}
+	return sysText + updateStepsReminder
+}
+
 // GeminiToOpenAIRequest translates a Gemini GenerateContentRequest into an OpenAI Chat Completions payload.
 func GeminiToOpenAIRequest(
 	geminiReq map[string]any,
@@ -710,16 +747,18 @@ func GeminiToOpenAIRequest(
 	}
 
 	messages := make([]any, 0)
-	sysInst := firstMap(req["systemInstruction"], req["system_instruction"])
-	if sysInst != nil {
+	sysText := ""
+	if sysInst := firstMap(req["systemInstruction"], req["system_instruction"]); sysInst != nil {
 		if parts, ok := sysInst["parts"].([]any); ok {
-			if sysText := extractPartsText(parts); sysText != "" {
-				messages = append(messages, map[string]any{
-					"role":    "system",
-					"content": sysText,
-				})
-			}
+			sysText = extractPartsText(parts)
 		}
+	}
+	sysText = appendUpdateStepsReminder(sysText, req)
+	if sysText != "" {
+		messages = append(messages, map[string]any{
+			"role":    "system",
+			"content": sysText,
+		})
 	}
 
 	contents, _ := req["contents"].([]any)
@@ -1488,12 +1527,15 @@ func GeminiToAnthropicRequest(
 	}
 	out["max_tokens"] = maxTokens
 
+	sysText := ""
 	if sysInst := firstMap(req["systemInstruction"], req["system_instruction"]); sysInst != nil {
 		if parts, ok := sysInst["parts"].([]any); ok {
-			if sysText := extractPartsText(parts); sysText != "" {
-				out["system"] = sysText
-			}
+			sysText = extractPartsText(parts)
 		}
+	}
+	sysText = appendUpdateStepsReminder(sysText, req)
+	if sysText != "" {
+		out["system"] = sysText
 	}
 
 	contents, _ := req["contents"].([]any)

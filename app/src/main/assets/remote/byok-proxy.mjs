@@ -2391,6 +2391,38 @@ export function buildCloudCodeResponseObject(parts, finishReason, usage) {
 // Gemini -> OpenAI
 // ---------------------------------------------------------------------------
 
+const UPDATE_STEPS_REMINDER_MARKER = '[Checklist Discipline]';
+const UPDATE_STEPS_REMINDER =
+  '\n\n[Checklist Discipline] When calling update_steps, update it incrementally one step at a time: call update_steps immediately as each individual step transitions to in_progress or done. Never batch multiple steps from pending/in_progress straight to done in a single call after doing all the work.';
+
+function hasGeminiToolDeclaration(req, toolName) {
+  if (!isPlainObject(req) || !Array.isArray(req.tools)) return false;
+  for (const gt of req.tools) {
+    if (!isPlainObject(gt)) continue;
+    const decls = Array.isArray(gt.functionDeclarations)
+      ? gt.functionDeclarations
+      : Array.isArray(gt.function_declarations)
+        ? gt.function_declarations
+        : [];
+    for (const decl of decls) {
+      if (!isPlainObject(decl)) continue;
+      if (String(decl.name ?? '').trim() === toolName) return true;
+    }
+  }
+  return false;
+}
+
+function appendUpdateStepsReminder(sysText, req) {
+  const base = typeof sysText === 'string' ? sysText : '';
+  if (!hasGeminiToolDeclaration(req, 'update_steps') || base.includes(UPDATE_STEPS_REMINDER_MARKER)) {
+    return base;
+  }
+  if (!base.trim()) {
+    return UPDATE_STEPS_REMINDER.trim();
+  }
+  return base + UPDATE_STEPS_REMINDER;
+}
+
 export function geminiToOpenAiRequest(
   geminiReq,
   actualModelId,
@@ -2422,11 +2454,13 @@ export function geminiToOpenAiRequest(
     : isPlainObject(req.system_instruction)
       ? req.system_instruction
       : null;
+  let sysText = '';
   if (sysInst) {
-    const sysText = extractPartsText(sysInst.parts);
-    if (sysText) {
-      messages.push({ role: 'system', content: sysText });
-    }
+    sysText = extractPartsText(sysInst.parts);
+  }
+  sysText = appendUpdateStepsReminder(sysText, req);
+  if (sysText) {
+    messages.push({ role: 'system', content: sysText });
   }
 
   const contents = Array.isArray(req.contents) ? req.contents : [];
@@ -2985,10 +3019,12 @@ export function geminiToAnthropicRequest(
     : isPlainObject(req.system_instruction)
       ? req.system_instruction
       : null;
+  let sysText = '';
   if (sysInst) {
-    const sysText = extractPartsText(sysInst.parts);
-    if (sysText) out.system = sysText;
+    sysText = extractPartsText(sysInst.parts);
   }
+  sysText = appendUpdateStepsReminder(sysText, req);
+  if (sysText) out.system = sysText;
 
   const contents = Array.isArray(req.contents) ? req.contents : [];
   const anthMessages = [];

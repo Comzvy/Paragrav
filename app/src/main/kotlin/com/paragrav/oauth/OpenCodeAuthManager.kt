@@ -479,23 +479,24 @@ object OpenCodeAuthManager {
             val url = URL(target)
             val isHttps = url.protocol.equals("https", ignoreCase = true)
             val isLoopback = url.host in setOf("127.0.0.1", "localhost", "::1")
-            conn = if (isHttps) {
+            val opened = if (isHttps) {
                 (url.openConnection() as? HttpsURLConnection)
             } else if (isLoopback) {
                 url.openConnection() as? HttpURLConnection
             } else {
                 null
             } ?: return ValidationResult(ok = false, error = "HTTPS connection required")
-            conn.requestMethod = "GET"
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 8000
-            conn.readTimeout = 10000
-            conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("Authorization", "Bearer $key")
-            conn.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+            conn = opened
+            opened.requestMethod = "GET"
+            opened.instanceFollowRedirects = false
+            opened.connectTimeout = 8000
+            opened.readTimeout = 10000
+            opened.setRequestProperty("Accept", "application/json")
+            opened.setRequestProperty("Authorization", "Bearer $key")
+            opened.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
 
-            val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val status = opened.responseCode
+            val stream = if (status in 200..299) opened.inputStream else opened.errorStream
             val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
             if (status == 401 || status == 403) {
                 return ValidationResult(ok = false, error = "OpenCode API key rejected (HTTP $status)")
@@ -504,7 +505,7 @@ object OpenCodeAuthManager {
                 val preview = if (body.length > 140) body.take(140) + "..." else body
                 return ValidationResult(ok = false, error = "OpenCode validation failed (HTTP $status): $preview")
             }
-            val email = conn.getHeaderField("X-OpenCode-Email")?.trim().orEmpty()
+            val email = opened.getHeaderField("X-OpenCode-Email")?.trim().orEmpty()
             ValidationResult(ok = true, email = email)
         } catch (e: Exception) {
             ValidationResult(ok = false, error = e.message ?: "Network error")

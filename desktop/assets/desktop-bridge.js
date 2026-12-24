@@ -120,6 +120,7 @@
     getOpenCodeAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
     beginOpenCodeLogin: { kind: 'bool', fallback: false },
     addOpenCodeApiKey: { kind: 'bool', fallback: false },
+    importOpenCodeAuthFile: { kind: 'bool', fallback: false },
     switchOpenCodeAccount: { kind: 'bool', fallback: false },
     removeOpenCodeAccount: { kind: 'bool', fallback: false },
 

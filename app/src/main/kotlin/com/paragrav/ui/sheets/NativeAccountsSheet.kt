@@ -1392,6 +1392,129 @@ object NativeAccountsSheet {
             return card
         }
 
+        private fun renderFooter() {
+            sheet.clearFooter()
+            val row = sheet.createRow(Gravity.CENTER_VERTICAL)
+            if (selectedTab == TAB_GOOGLE) {
+                val addBtn = sheet.createPrimaryButton("+ Add Account") {
+                    runMutation("Starting Google sign-in...", dismissOnSuccess = true) {
+                        val raw = GoogleAccountManager.beginAddAccount(appCtx)
+                        MutationResult(
+                            ok = true,
+                            message = "Starting Google account sign-in...",
+                            rawStateJson = raw,
+                            shouldDismiss = true,
+                        )
+                    }
+                }.apply {
+                    isEnabled = !actionBusy && !state.pendingAddAccount
+                    alpha = if (isEnabled) 1f else 0.55f
+                }
+                row.addView(addBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                if (hasOAuthDiskToken) {
+                    val byokBtn = sheet.createSecondaryButton("Use BYOK Only") {
+                        runMutation("Switching to BYOK-only mode...", dismissOnSuccess = true) {
+                            val ok = GoogleAccountManager.enterLocalByokMode(appCtx)
+                            MutationResult(
+                                ok = ok,
+                                message = if (ok) "Switched to No-Login BYOK mode" else "Failed to enter BYOK mode",
+                                rawStateJson = null,
+                                shouldDismiss = ok,
+                            )
+                        }
+                    }.apply {
+                        isEnabled = !actionBusy
+                        alpha = if (isEnabled) 1f else 0.55f
+                    }
+                    row.addView(
+                        byokBtn,
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = sheet.dp(8)
+                        },
+                    )
+                }
+            } else if (selectedTab == TAB_OPENCODE) {
+                val consoleBtn = sheet.createPrimaryButton("Open OpenCode Console") {
+                    if (actionBusy) return@createPrimaryButton
+                    OpenCodeAuthManager.openConsoleLogin(sheet.activity) { opened ->
+                        sheet.postOnUi {
+                            statusMessage = if (opened) {
+                                "Opened OpenCode Console. Copy your API key, then paste above."
+                            } else {
+                                "Could not open OpenCode Console in browser."
+                            }
+                            statusTone = if (opened) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.WARNING
+                            render()
+                        }
+                    }
+                }.apply {
+                    isEnabled = !actionBusy
+                    alpha = if (isEnabled) 1f else 0.55f
+                }
+                row.addView(consoleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            } else {
+                if (ccState.accounts.isNotEmpty()) {
+                    val disconnectAllBtn = sheet.createSecondaryButton("Disconnect All") {
+                        if (actionBusy) return@createSecondaryButton
+                        actionBusy = true
+                        statusMessage = "Disconnecting CommandCode accounts..."
+                        statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                        render()
+                        ioExecutor.execute {
+                            val ok = CommandCodeAuthManager.disconnect(appCtx)
+                            if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(appCtx)
+                            sheet.postOnUi {
+                                actionBusy = false
+                                if (ok) {
+                                    statusMessage = "Disconnected all CommandCode accounts"
+                                    statusTone = NativeBottomSheet.BadgeTone.NEUTRAL
+                                    refreshCommandCodeAsync(statusMessage, statusTone)
+                                } else {
+                                    statusMessage = "Failed to disconnect CommandCode accounts"
+                                    statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                    render()
+                                }
+                            }
+                        }
+                    }.apply {
+                        isEnabled = !actionBusy
+                        alpha = if (isEnabled) 1f else 0.55f
+                    }
+                    row.addView(disconnectAllBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                } else {
+                    val browserBtn = sheet.createPrimaryButton("Sign in with Browser") {
+                        if (actionBusy) return@createPrimaryButton
+                        actionBusy = true
+                        statusMessage = "Waiting for CommandCode sign-in in browser..."
+                        statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                        render()
+                        CommandCodeAuthManager.beginBrowserLogin(sheet.activity) { creds, err ->
+                            if (creds != null) CommandCodeAuthManager.applyCommandCodeConfigChange(appCtx)
+                            sheet.postOnUi {
+                                actionBusy = false
+                                if (creds != null) {
+                                    statusMessage = "Connected CommandCode${if (creds.userName.isNotBlank()) " (${creds.userName})" else ""}"
+                                    statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                    refreshCommandCodeAsync(statusMessage, statusTone)
+                                } else {
+                                    statusMessage = err ?: "CommandCode sign-in failed"
+                                    statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                    render()
+                                }
+                            }
+                        }
+                    }.apply {
+                        isEnabled = !actionBusy
+                        alpha = if (isEnabled) 1f else 0.55f
+                    }
+                    row.addView(browserBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+            }
+            sheet.setFooterViews(row)
+        }
+    }
+
     private data class MutationResult(
         val ok: Boolean,
         val message: String,

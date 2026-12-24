@@ -648,6 +648,7 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("getOpenCodeAccounts", true, "json", UnauthorizedJSON, d.handleGetOpenCodeAccounts)
 	d.register("beginOpenCodeLogin", true, "bool", false, d.handleBeginOpenCodeLogin)
 	d.register("addOpenCodeApiKey", true, "bool", false, d.handleAddOpenCodeApiKey)
+	d.register("importOpenCodeAuthFile", true, "bool", false, d.handleImportOpenCodeAuthFile)
 	d.register("switchOpenCodeAccount", true, "bool", false, d.handleSwitchOpenCodeAccount)
 	d.register("removeOpenCodeAccount", true, "bool", false, d.handleRemoveOpenCodeAccount)
 
@@ -2393,6 +2394,53 @@ func (d *Dispatcher) handleAddOpenCodeApiKey(_ context.Context, args []json.RawM
 			creds.KeyName = trimmedLabel
 		}
 		ok := d.saveOpenCodeAccount(*creds, label)
+		d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+			"ok":    ok,
+			"name":  creds.Email,
+			"email": creds.Email,
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleImportOpenCodeAuthFile(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.paths == nil || strings.TrimSpace(d.paths.HomeDir) == "" {
+		return okBool(false)
+	}
+	authPath := byok.ResolveOpenCodeAuthFilePath(d.paths.HomeDir)
+	if authPath == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		creds, err := byok.ReadOpenCodeAuthFile(authPath)
+		if err != nil || creds == nil {
+			msg := "No ~/.local/share/opencode/auth.json found. Add an API key or open Console."
+			if err != nil {
+				msg = err.Error()
+			}
+			d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+				"ok":    false,
+				"error": msg,
+			})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if validated, valErr := byok.ValidateOpenCodeAPIKey(ctx, byok.OpenCodeModelsURL, creds.APIKey); valErr == nil && validated != nil {
+			if creds.Email == "" {
+				creds.Email = validated.Email
+			}
+			if creds.AuthenticatedAt == "" {
+				creds.AuthenticatedAt = validated.AuthenticatedAt
+			}
+		} else if valErr != nil {
+			d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+				"ok":    false,
+				"error": valErr.Error(),
+			})
+			return
+		}
+		ok := d.saveOpenCodeAccount(*creds, "")
 		d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
 			"ok":    ok,
 			"name":  creds.Email,

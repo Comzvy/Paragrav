@@ -94,7 +94,7 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"openFullScreenAccount", "getCommandCodeAccounts", "beginCommandCodeLogin",
 		"switchCommandCodeAccount", "removeCommandCodeAccount",
 		"getOpenCodeAccounts", "beginOpenCodeLogin", "addOpenCodeApiKey",
-		"switchOpenCodeAccount", "removeOpenCodeAccount",
+		"importOpenCodeAuthFile", "switchOpenCodeAccount", "removeOpenCodeAccount",
 		"checkEngineReady", "startVoiceRecognition", "stopVoiceRecognition", "cancelVoiceRecognition",
 		"transcribeAudio", "speakText", "stopSpeaking",
 		"listInstalledCatalogue", "installCatalogueItem", "uninstallCatalogueItem", "restartCoreForCatalogue",
@@ -111,8 +111,8 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"desktopGetRemoteHostState", "desktopSetRemoteHostEnabled", "desktopRotateRemoteHostToken",
 		"desktopShowNotification",
 	}
-	if len(methods) != 113 {
-		t.Fatalf("expected 113 methods in test list, got %d", len(methods))
+	if len(methods) != 114 {
+		t.Fatalf("expected 114 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {

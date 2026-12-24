@@ -1,13 +1,16 @@
 package com.paragrav.ui.sheets
 
 import android.graphics.Typeface
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.paragrav.oauth.CommandCodeAuthManager
+import com.paragrav.oauth.OpenCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.GoogleAccountPool
 import com.paragrav.oauth.OAuthManager
@@ -84,8 +87,29 @@ object NativeAccountsSheet {
         val error: String = "",
     )
 
+    data class ParsedOpenCodeAccount(
+        val id: String,
+        val name: String,
+        val email: String,
+        val userId: String,
+        val active: Boolean,
+        val enabled: Boolean,
+        val priority: Int,
+    )
+
+    data class ParsedOpenCodeState(
+        val ok: Boolean = true,
+        val connected: Boolean = false,
+        val hasLocalAuthFile: Boolean = false,
+        val loginInProgress: Boolean = false,
+        val activeAccountId: String = "",
+        val accounts: List<ParsedOpenCodeAccount> = emptyList(),
+        val error: String = "",
+    )
+
     internal const val TAB_GOOGLE = 0
     internal const val TAB_COMMANDCODE = 1
+    internal const val TAB_OPENCODE = 2
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NativeAccountsSheetIO").apply { isDaemon = true }
@@ -112,6 +136,7 @@ object NativeAccountsSheet {
         private val appCtx = host.activity.applicationContext ?: host.activity
         private var state: ParsedAccountsState = ParsedAccountsState()
         private var ccState: ParsedCommandCodeState = ParsedCommandCodeState()
+        private var ocState: ParsedOpenCodeState = ParsedOpenCodeState()
         private var selectedTab: Int = TAB_GOOGLE
         private var hasOAuthDiskToken: Boolean = false
         private var loading: Boolean = true
@@ -119,6 +144,8 @@ object NativeAccountsSheet {
         private var statusMessage: String = ""
         private var statusTone: NativeBottomSheet.BadgeTone = NativeBottomSheet.BadgeTone.ACCENT
         private var confirmRemoveId: String? = null
+        private var ocInputKey: String = ""
+        private var ocInputLabel: String = ""
 
         fun bind() {
             sheet.addOnDismissListener {
@@ -147,12 +174,19 @@ object NativeAccountsSheet {
                 } catch (e: Throwable) {
                     JSONObject().put("ok", false).put("error", e.message ?: "Failed to load CommandCode accounts").toString()
                 }
+                val ocRaw = try {
+                    OpenCodeAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load OpenCode accounts").toString()
+                }
                 val parsed = parseAccountsState(raw)
                 val parsedCc = parseCommandCodeState(ccRaw)
+                val parsedOc = parseOpenCodeState(ocRaw)
                 sheet.postOnUi {
                     hasOAuthDiskToken = hasToken || parsed.hasDiskToken
                     state = parsed
                     ccState = parsedCc
+                    ocState = parsedOc
                     loading = false
                     render()
                 }
@@ -169,6 +203,25 @@ object NativeAccountsSheet {
                 val parsedCc = parseCommandCodeState(ccRaw)
                 sheet.postOnUi {
                     ccState = parsedCc
+                    if (statusMsg.isNotEmpty()) {
+                        statusMessage = statusMsg
+                        statusTone = tone
+                    }
+                    render()
+                }
+            }
+        }
+
+        private fun refreshOpenCodeAsync(statusMsg: String = "", tone: NativeBottomSheet.BadgeTone = NativeBottomSheet.BadgeTone.ACCENT) {
+            ioExecutor.execute {
+                val ocRaw = try {
+                    OpenCodeAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load OpenCode accounts").toString()
+                }
+                val parsedOc = parseOpenCodeState(ocRaw)
+                sheet.postOnUi {
+                    ocState = parsedOc
                     if (statusMsg.isNotEmpty()) {
                         statusMessage = statusMsg
                         statusTone = tone
@@ -235,8 +288,10 @@ object NativeAccountsSheet {
             val p = sheet.palette
             val googleCount = state.accounts.size
             val ccCount = ccState.accounts.size
+            val ocCount = ocState.accounts.size
             val headerBadgeText = when {
                 loading -> "Loading..."
+                selectedTab == TAB_OPENCODE -> if (ocCount > 0) "$ocCount saved" else "Not connected"
                 selectedTab == TAB_COMMANDCODE -> if (ccCount > 0) "$ccCount saved" else "Not signed in"
                 hasOAuthDiskToken && googleCount > 0 -> "$googleCount saved"
                 !hasOAuthDiskToken -> "BYOK Only"
@@ -244,6 +299,7 @@ object NativeAccountsSheet {
             }
             val headerBadgeTone = when {
                 loading -> NativeBottomSheet.BadgeTone.NEUTRAL
+                selectedTab == TAB_OPENCODE -> if (ocCount > 0) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.NEUTRAL
                 selectedTab == TAB_COMMANDCODE -> if (ccCount > 0) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.NEUTRAL
                 hasOAuthDiskToken -> NativeBottomSheet.BadgeTone.ACCENT
                 else -> NativeBottomSheet.BadgeTone.SUCCESS
@@ -259,7 +315,7 @@ object NativeAccountsSheet {
 
             sheet.addBodyView(
                 sheet.createTabBar(
-                    tabs = listOf("Google ($googleCount)", "CommandCode ($ccCount)"),
+                    tabs = listOf("Google ($googleCount)", "CommandCode ($ccCount)", "OpenCode ($ocCount)"),
                     selectedIndex = selectedTab,
                 ) { idx ->
                     if (idx != selectedTab) {
@@ -297,6 +353,8 @@ object NativeAccountsSheet {
 
             if (selectedTab == TAB_GOOGLE) {
                 renderGoogleTab(p)
+            } else if (selectedTab == TAB_OPENCODE) {
+                renderOpenCodeTab(p)
             } else {
                 renderCommandCodeTab(p)
             }
@@ -758,6 +816,329 @@ object NativeAccountsSheet {
             return card
         }
 
+        private fun renderOpenCodeTab(p: NativeSheetPalette) {
+            val localFileAvailable = ocState.hasLocalAuthFile || OpenCodeAuthManager.findLocalAuthFile(appCtx) != null
+            val summaryCard = sheet.createCard(elevated = true, accented = ocState.connected)
+            val head = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val headCol = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+            val title = TextView(sheet.activity).apply {
+                text = if (ocState.accounts.isEmpty()) "OpenCode Account" else "OpenCode Accounts"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            val sub = TextView(sheet.activity).apply {
+                text = if (ocState.connected) {
+                    "Active: ${ocState.accounts.firstOrNull { it.active }?.name ?: "OpenCode"} (${ocState.accounts.size} saved)"
+                } else {
+                    "Add your OpenCode Console API key, open Console, or import ~/.local/share/opencode/auth.json. Supports multiple accounts."
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setLineSpacing(0f, 1.25f)
+                setTextColor(p.textMuted)
+            }
+            headCol.addView(title)
+            headCol.addView(
+                sub,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(3) },
+            )
+            head.addView(headCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            head.addView(
+                sheet.createBadge(
+                    if (ocState.connected) "Connected" else "Not Connected",
+                    if (ocState.connected) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                ),
+            )
+            summaryCard.addView(head)
+
+            val keyRow = LinearLayout(sheet.activity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val keyInput = EditText(sheet.activity).apply {
+                hint = "OPENCODE_API_KEY (sk-...)"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText(ocInputKey)
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textMuted)
+            }
+            val labelInput = EditText(sheet.activity).apply {
+                hint = "Optional label (e.g. Work / Personal)"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+                setText(ocInputLabel)
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textMuted)
+            }
+            keyRow.addView(keyInput)
+            keyRow.addView(labelInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
+            summaryCard.addView(
+                keyRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(10) },
+            )
+
+            val actionRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val saveKeyBtn = sheet.createCompactButton("Validate & Save", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                if (actionBusy) return@createCompactButton
+                val enteredKey = keyInput.text?.toString()?.trim().orEmpty()
+                val enteredLabel = labelInput.text?.toString()?.trim().orEmpty()
+                if (enteredKey.isEmpty()) {
+                    statusMessage = "Paste an OpenCode API key first."
+                    statusTone = NativeBottomSheet.BadgeTone.WARNING
+                    render()
+                    return@createCompactButton
+                }
+                ocInputKey = enteredKey
+                ocInputLabel = enteredLabel
+                actionBusy = true
+                statusMessage = "Validating OpenCode API key..."
+                statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                render()
+                ioExecutor.execute {
+                    val (creds, err) = OpenCodeAuthManager.addApiKeyAccount(appCtx, enteredKey, enteredLabel, validateOnline = true)
+                    if (creds != null) {
+                        OpenCodeAuthManager.applyOpenCodeConfigChange(appCtx)
+                    }
+                    sheet.postOnUi {
+                        actionBusy = false
+                        if (creds != null) {
+                            ocInputKey = ""
+                            ocInputLabel = ""
+                            statusMessage = "Connected OpenCode${if (creds.email.isNotBlank()) " (${creds.email})" else ""}"
+                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                            refreshOpenCodeAsync(statusMessage, statusTone)
+                        } else {
+                            statusMessage = err ?: "OpenCode key validation failed"
+                            statusTone = NativeBottomSheet.BadgeTone.DANGER
+                            render()
+                        }
+                    }
+                }
+            }.apply { isEnabled = !actionBusy }
+
+            val consoleBtn = sheet.createCompactButton("Open Console", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                OpenCodeAuthManager.openConsoleLogin(sheet.activity) { opened ->
+                    sheet.postOnUi {
+                        if (!opened) {
+                            statusMessage = "Could not open OpenCode Console in browser."
+                            statusTone = NativeBottomSheet.BadgeTone.WARNING
+                            render()
+                        } else {
+                            statusMessage = "Opened OpenCode Console. Copy your API key, then return and tap Validate & Save."
+                            statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                            render()
+                        }
+                    }
+                }
+            }.apply { isEnabled = !actionBusy }
+
+            actionRow.addView(saveKeyBtn)
+            actionRow.addView(
+                consoleBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(8) },
+            )
+
+            if (localFileAvailable) {
+                val importBtn = sheet.createCompactButton("Import auth.json", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                    actionBusy = true
+                    statusMessage = "Importing ~/.local/share/opencode/auth.json..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val (creds, err) = OpenCodeAuthManager.importFromLocalAuthFile(appCtx, validateOnline = true)
+                        if (creds != null) {
+                            OpenCodeAuthManager.applyOpenCodeConfigChange(appCtx)
+                        }
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (creds != null) {
+                                statusMessage = "Imported OpenCode${if (creds.email.isNotBlank()) " (${creds.email})" else ""}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                refreshOpenCodeAsync(statusMessage, statusTone)
+                            } else {
+                                statusMessage = err ?: "Failed to import auth.json"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                actionRow.addView(
+                    importBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(8) },
+                )
+            }
+
+            summaryCard.addView(
+                actionRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(10) },
+            )
+            sheet.addBodyView(
+                summaryCard,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(12) },
+            )
+
+            sheet.addBodyView(
+                sheet.createSectionLabel("Saved OpenCode Accounts (${ocState.accounts.size})"),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(14) },
+            )
+
+            if (ocState.accounts.isEmpty()) {
+                sheet.addBodyView(
+                    sheet.createEmptyState(
+                        title = "No OpenCode Accounts Saved",
+                        subtitle = "Enter an OpenCode Console API key above, open Console to create one, or import ~/.local/share/opencode/auth.json.",
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(8) },
+                )
+            } else {
+                for (i in ocState.accounts.indices) {
+                    val acct = ocState.accounts[i]
+                    val card = buildOpenCodeAccountCard(acct)
+                    sheet.addBodyView(
+                        card,
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = if (i == 0) sheet.dp(8) else sheet.dp(10)
+                        },
+                    )
+                }
+            }
+        }
+
+        private fun buildOpenCodeAccountCard(acct: ParsedOpenCodeAccount): LinearLayout {
+            val p = sheet.palette
+            val card = sheet.createCard(elevated = false, accented = acct.active)
+            val topRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val infoCol = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+            val titleTv = TextView(sheet.activity).apply {
+                text = acct.name.ifEmpty { acct.email.ifEmpty { "OpenCode Account" } }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val metaParts = ArrayList<String>(2)
+            if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) metaParts.add(acct.email)
+            if (acct.userId.isNotEmpty()) metaParts.add("ID ${acct.userId}")
+            val metaTv = TextView(sheet.activity).apply {
+                text = if (metaParts.isNotEmpty()) metaParts.joinToString(" • ") else "Signed in with OpenCode"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(p.textMuted)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            infoCol.addView(titleTv)
+            infoCol.addView(
+                metaTv,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(2) },
+            )
+            topRow.addView(
+                infoCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = sheet.dp(8) },
+            )
+            topRow.addView(
+                sheet.createBadge(
+                    if (acct.active) "Active" else "Saved",
+                    if (acct.active) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.SUCCESS,
+                ),
+            )
+            card.addView(topRow)
+
+            val actionsRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            if (!acct.active) {
+                val useBtn = sheet.createCompactButton("Use Now", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                    if (actionBusy) return@createCompactButton
+                    actionBusy = true
+                    statusMessage = "Switching to ${acct.name}..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val switched = OpenCodeAuthManager.switchToAccount(appCtx, acct.id)
+                        if (switched) {
+                            OpenCodeAuthManager.applyOpenCodeConfigChange(appCtx)
+                        }
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (switched) {
+                                statusMessage = "Switched to ${acct.name}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                refreshOpenCodeAsync(statusMessage, statusTone)
+                            } else {
+                                statusMessage = "Failed to switch OpenCode account"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                actionsRow.addView(useBtn)
+            }
+
+            if (confirmRemoveId == "oc:${acct.id}") {
+                val confirmBtn = sheet.createCompactButton("Confirm Remove", NativeBottomSheet.ButtonStyle.DANGER) {
+                    if (actionBusy) return@createCompactButton
+                    actionBusy = true
+                    statusMessage = "Removing OpenCode account..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val ok = OpenCodeAuthManager.removeAccount(appCtx, acct.id)
+                        if (ok) {
+                            OpenCodeAuthManager.applyOpenCodeConfigChange(appCtx)
+                        }
+                        sheet.postOnUi {
+                            actionBusy = false
+                            confirmRemoveId = null
+                            if (ok) {
+                                statusMessage = "Removed ${acct.name}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                refreshOpenCodeAsync(statusMessage, statusTone)
+                            } else {
+                                statusMessage = "Failed to remove ${acct.name}"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                val cancelBtn = sheet.createCompactButton("Cancel", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                    confirmRemoveId = null
+                    render()
+                }
+                actionsRow.addView(
+                    confirmBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        if (actionsRow.childCount > 0) marginStart = sheet.dp(8)
+                    },
+                )
+                actionsRow.addView(
+                    cancelBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(6) },
+                )
+            } else {
+                val removeBtn = sheet.createCompactButton("Remove", NativeBottomSheet.ButtonStyle.DANGER) {
+                    confirmRemoveId = "oc:${acct.id}"
+                    render()
+                }.apply { isEnabled = !actionBusy }
+                actionsRow.addView(
+                    removeBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        if (actionsRow.childCount > 0) marginStart = sheet.dp(8)
+                    },
+                )
+            }
+
+            card.addView(
+                actionsRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(10) },
+            )
+            return card
+        }
+
         private fun buildAccountCard(acct: ParsedAccount): LinearLayout {
             val p = sheet.palette
             val card = sheet.createCard(elevated = false, accented = acct.active)
@@ -1011,110 +1392,6 @@ object NativeAccountsSheet {
             return card
         }
 
-        private fun renderFooter() {
-            sheet.clearFooter()
-            val row = sheet.createRow(Gravity.CENTER_VERTICAL)
-            if (selectedTab == TAB_GOOGLE) {
-                val addBtn = sheet.createPrimaryButton("+ Add Account") {
-                    runMutation("Starting Google sign-in...", dismissOnSuccess = true) {
-                        val raw = GoogleAccountManager.beginAddAccount(appCtx)
-                        MutationResult(
-                            ok = true,
-                            message = "Starting Google account sign-in...",
-                            rawStateJson = raw,
-                            shouldDismiss = true,
-                        )
-                    }
-                }.apply {
-                    isEnabled = !actionBusy && !state.pendingAddAccount
-                    alpha = if (isEnabled) 1f else 0.55f
-                }
-                row.addView(addBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                if (hasOAuthDiskToken) {
-                    val byokBtn = sheet.createSecondaryButton("Use BYOK Only") {
-                        runMutation("Switching to BYOK-only mode...", dismissOnSuccess = true) {
-                            val ok = GoogleAccountManager.enterLocalByokMode(appCtx)
-                            MutationResult(
-                                ok = ok,
-                                message = if (ok) "Switched to No-Login BYOK mode" else "Failed to enter BYOK mode",
-                                rawStateJson = null,
-                                shouldDismiss = ok,
-                            )
-                        }
-                    }.apply {
-                        isEnabled = !actionBusy
-                        alpha = if (isEnabled) 1f else 0.55f
-                    }
-                    row.addView(
-                        byokBtn,
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginStart = sheet.dp(8)
-                        },
-                    )
-                }
-            } else {
-                if (ccState.accounts.isNotEmpty()) {
-                    val disconnectAllBtn = sheet.createSecondaryButton("Disconnect All") {
-                        if (actionBusy) return@createSecondaryButton
-                        actionBusy = true
-                        statusMessage = "Disconnecting CommandCode accounts..."
-                        statusTone = NativeBottomSheet.BadgeTone.ACCENT
-                        render()
-                        ioExecutor.execute {
-                            val ok = CommandCodeAuthManager.disconnect(appCtx)
-                            if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(appCtx)
-                            sheet.postOnUi {
-                                actionBusy = false
-                                if (ok) {
-                                    statusMessage = "Disconnected all CommandCode accounts"
-                                    statusTone = NativeBottomSheet.BadgeTone.NEUTRAL
-                                    refreshCommandCodeAsync(statusMessage, statusTone)
-                                } else {
-                                    statusMessage = "Failed to disconnect CommandCode accounts"
-                                    statusTone = NativeBottomSheet.BadgeTone.DANGER
-                                    render()
-                                }
-                            }
-                        }
-                    }.apply {
-                        isEnabled = !actionBusy
-                        alpha = if (isEnabled) 1f else 0.55f
-                    }
-                    row.addView(disconnectAllBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                } else {
-                    val browserBtn = sheet.createPrimaryButton("Sign in with Browser") {
-                        if (actionBusy) return@createPrimaryButton
-                        actionBusy = true
-                        statusMessage = "Waiting for CommandCode sign-in in browser..."
-                        statusTone = NativeBottomSheet.BadgeTone.ACCENT
-                        render()
-                        CommandCodeAuthManager.beginBrowserLogin(sheet.activity) { creds, err ->
-                            if (creds != null) CommandCodeAuthManager.applyCommandCodeConfigChange(appCtx)
-                            sheet.postOnUi {
-                                actionBusy = false
-                                if (creds != null) {
-                                    statusMessage = "Connected CommandCode${if (creds.userName.isNotBlank()) " (${creds.userName})" else ""}"
-                                    statusTone = NativeBottomSheet.BadgeTone.SUCCESS
-                                    refreshCommandCodeAsync(statusMessage, statusTone)
-                                } else {
-                                    statusMessage = err ?: "CommandCode sign-in failed"
-                                    statusTone = NativeBottomSheet.BadgeTone.DANGER
-                                    render()
-                                }
-                            }
-                        }
-                    }.apply {
-                        isEnabled = !actionBusy
-                        alpha = if (isEnabled) 1f else 0.55f
-                    }
-                    row.addView(browserBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                }
-            }
-            sheet.setFooterViews(row)
-        }
-    }
-
     private data class MutationResult(
         val ok: Boolean,
         val message: String,
@@ -1164,6 +1441,47 @@ object NativeAccountsSheet {
             )
         } catch (_: Throwable) {
             ParsedCommandCodeState(ok = false, error = "Unable to parse CommandCode accounts status")
+        }
+    }
+
+    @JvmStatic
+    fun parseOpenCodeState(rawJson: String?): ParsedOpenCodeState {
+        if (rawJson.isNullOrBlank()) return ParsedOpenCodeState()
+        return try {
+            val obj = JSONObject(rawJson)
+            val arr = obj.optJSONArray("accounts")
+            val accounts = ArrayList<ParsedOpenCodeAccount>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name", "").trim()
+                    val email = a.optString("email", "").trim()
+                    val id = a.optString("id", "").trim()
+                    if (id.isEmpty() && name.isEmpty() && email.isEmpty()) continue
+                    accounts.add(
+                        ParsedOpenCodeAccount(
+                            id = id,
+                            name = name.ifEmpty { email.ifEmpty { "OpenCode Account" } },
+                            email = email,
+                            userId = a.optString("userId", "").trim(),
+                            active = a.optBoolean("active", false),
+                            enabled = a.optBoolean("enabled", true),
+                            priority = a.optInt("priority", i),
+                        ),
+                    )
+                }
+            }
+            ParsedOpenCodeState(
+                ok = obj.optBoolean("ok", true),
+                connected = obj.optBoolean("connected", accounts.any { it.active }),
+                hasLocalAuthFile = obj.optBoolean("hasLocalAuthFile", false),
+                loginInProgress = obj.optBoolean("loginInProgress", false),
+                activeAccountId = obj.optString("activeAccountId", ""),
+                accounts = accounts,
+                error = obj.optString("error", ""),
+            )
+        } catch (_: Throwable) {
+            ParsedOpenCodeState(ok = false, error = "Unable to parse OpenCode accounts status")
         }
     }
 

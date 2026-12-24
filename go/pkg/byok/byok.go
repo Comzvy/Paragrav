@@ -360,6 +360,28 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 }
 
 // ---------------------------------------------------------------------------
+// OpenCode Auth
+// ---------------------------------------------------------------------------
+
+type OpenCodeCredentials = ib.OpenCodeCredentials
+
+const (
+	OpenCodeAPIBaseURL = ib.OpenCodeAPIBaseURL
+	OpenCodeModelsURL  = ib.OpenCodeModelsURL
+	OpenCodeConsoleURL = ib.OpenCodeConsoleURL
+)
+
+func ResolveOpenCodeAuthFilePath(homeDir string) string {
+	return ib.ResolveOpenCodeAuthFilePath(homeDir)
+}
+func ReadOpenCodeAuthFile(path string) (*OpenCodeCredentials, error) {
+	return ib.ReadOpenCodeAuthFile(path)
+}
+func ValidateOpenCodeAPIKey(ctx context.Context, modelsURL, apiKey string) (*OpenCodeCredentials, error) {
+	return ib.ValidateOpenCodeAPIKey(ctx, modelsURL, apiKey)
+}
+
+// ---------------------------------------------------------------------------
 // Crypto, Bundle Import/Export, State Persistence & Windows ACLs
 // ---------------------------------------------------------------------------
 

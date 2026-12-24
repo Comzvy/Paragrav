@@ -69,6 +69,15 @@ function getCommandCodeCount() {
   return 0;
 }
 
+function getOpenCodeCount() {
+  try {
+    if (typeof normalizeOpenCodeAccounts === 'function' && typeof fetchOpenCodeState === 'function') {
+      return normalizeOpenCodeAccounts(fetchOpenCodeState()).length;
+    }
+  } catch (_) {}
+  return 0;
+}
+
 function getSummaryText(data) {
   if (data && data.ok === false) {
     return 'Unable to read Account (bridge unavailable). Reopen the app to reconnect.';
@@ -245,6 +254,7 @@ function updateEmbeddedAccountTabs() {
   var data = fetchAccountsState();
   var gCount = Array.isArray(data && data.accounts) ? data.accounts.length : 0;
   var cCount = getCommandCodeCount();
+  var ocCount = getOpenCodeCount();
   if (embeddedAccountState.tabGoogle) {
     embeddedAccountState.tabGoogle.textContent = 'Google (' + gCount + ')';
     embeddedAccountState.tabGoogle.className = embeddedAccountState.tab === 'google' ? 'agy-ga-tab active' : 'agy-ga-tab';
@@ -255,6 +265,11 @@ function updateEmbeddedAccountTabs() {
     embeddedAccountState.tabCc.className = embeddedAccountState.tab === 'commandcode' ? 'agy-ga-tab active' : 'agy-ga-tab';
     embeddedAccountState.tabCc.setAttribute('aria-selected', embeddedAccountState.tab === 'commandcode' ? 'true' : 'false');
   }
+  if (embeddedAccountState.tabOc) {
+    embeddedAccountState.tabOc.textContent = 'OpenCode (' + ocCount + ')';
+    embeddedAccountState.tabOc.className = embeddedAccountState.tab === 'opencode' ? 'agy-ga-tab active' : 'agy-ga-tab';
+    embeddedAccountState.tabOc.setAttribute('aria-selected', embeddedAccountState.tab === 'opencode' ? 'true' : 'false');
+  }
 }
 
 function renderEmbeddedAccountActive(forceQuota) {
@@ -263,7 +278,12 @@ function renderEmbeddedAccountActive(forceQuota) {
   var body = embeddedAccountState.body;
   var footer = embeddedAccountState.footer;
   if (!body || !footer) return;
-  if (embeddedAccountState.tab === 'commandcode') {
+  if (embeddedAccountState.tab === 'opencode') {
+    renderOpenCodeContent(body, footer, function () {
+      invalidateAccountsCache();
+      renderEmbeddedAccountActive(false);
+    }, true);
+  } else if (embeddedAccountState.tab === 'commandcode') {
     renderCommandCodeContent(body, footer, function () {
       invalidateAccountsCache();
       renderEmbeddedAccountActive(false);
@@ -489,6 +509,26 @@ function fetchCommandCodeState(forceRefresh) {
   return window.__agCommandCodeAccountsCache || { ok: true, accounts: [], connected: false };
 }
 
+function normalizeOpenCodeAccounts(oc) {
+  if (!oc || typeof oc !== 'object') return [];
+  var list = Array.isArray(oc.accounts) ? oc.accounts : [];
+  return list.filter(function (a) { return a && (a.name || a.email || a.id); });
+}
+
+function fetchOpenCodeState(forceRefresh) {
+  try {
+    if (window.Android && typeof window.Android.getOpenCodeAccounts === 'function') {
+      var raw = window.Android.getOpenCodeAccounts(getBridgeToken());
+      var obj = parseJsonSafe(raw, null);
+      if (obj && typeof obj === 'object') {
+        if (forceRefresh) window.__agOpenCodeAccountsCache = obj;
+        return obj;
+      }
+    }
+  } catch (_) {}
+  return window.__agOpenCodeAccountsCache || { ok: true, accounts: [], connected: false };
+}
+
 function scanAndInjectGoogleAccounts() {
   try {
     var data = fetchAccountsState();
@@ -639,8 +679,18 @@ function mountEmbeddedAccount(container) {
     renderEmbeddedAccountActive(false);
   });
 
+  var tabOc = document.createElement('button');
+  tabOc.type = 'button';
+  tabOc.className = 'agy-ga-tab';
+  tabOc.setAttribute('role', 'tab');
+  tabOc.addEventListener('click', function () {
+    embeddedAccountState.tab = 'opencode';
+    renderEmbeddedAccountActive(false);
+  });
+
   tabs.appendChild(tabGoogle);
   tabs.appendChild(tabCc);
+  tabs.appendChild(tabOc);
 
   var body = document.createElement('div');
   body.className = 'agy-ga-embedded-body';
@@ -658,7 +708,8 @@ function mountEmbeddedAccount(container) {
     body: body,
     footer: footer,
     tabGoogle: tabGoogle,
-    tabCc: tabCc
+    tabCc: tabCc,
+    tabOc: tabOc
   };
 
   invalidateAccountsCache();
@@ -690,13 +741,28 @@ function mountEmbeddedAccount(container) {
     };
   }
 
+  var prevOcLoginCb = (typeof window !== 'undefined' && typeof window.__onAgOpenCodeLoginResult === 'function')
+    ? window.__onAgOpenCodeLoginResult
+    : null;
+  if (typeof window !== 'undefined') {
+    window.__onAgOpenCodeLoginResult = function (result) {
+      try { if (typeof prevOcLoginCb === 'function') prevOcLoginCb(result); } catch (_) {}
+      invalidateAccountsCache();
+      lastRenderedOcSig = '';
+      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
+        renderEmbeddedAccountActive(false);
+      }
+      refreshGoogleAccountsUi(true);
+    };
+  }
+
   return function () {
     try { if (shell.parentNode) shell.parentNode.removeChild(shell); } catch (_) {}
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('agy:native-sheet-closed', onSheetClosed);
     }
     if (embeddedAccountState.root === shell) {
-      embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null };
+      embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null, tabOc: null };
     }
   };
 }

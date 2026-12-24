@@ -52,6 +52,7 @@ var ProviderOrder = []string{
 	"xai",
 	"mistral",
 	"commandcode",
+	"opencode",
 	"custom",
 }
 
@@ -227,6 +228,18 @@ func BuildDefaultConfig() map[string]any {
 					makeDefaultModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576, 32768),
 					makeDefaultModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576, 32768),
 					makeDefaultModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576, 32768),
+				},
+			),
+			"opencode": makeDefaultProvider(
+				"OpenCode Account",
+				"Sign in with your OpenCode Console API key (opencode.ai) to use OpenCode Zen & Go models",
+				OpenCodeAPIBaseURL,
+				"openai",
+				[]any{
+					makeDefaultModel("claude-sonnet-4-5", "Claude Sonnet 4.5 (OpenCode)", true, true, 200000, 64000),
+					makeDefaultModel("gpt-4.1", "GPT-4.1 (OpenCode)", false, true, 1047576, 32768),
+					makeDefaultModel("gemini-2.5-pro", "Gemini 2.5 Pro (OpenCode)", true, true, 1048576, 65536),
+					makeDefaultModel("deepseek-v3", "DeepSeek V3 (OpenCode)", true, true, 128000, 16384),
 				},
 			),
 			"custom": makeDefaultProvider(
@@ -1084,13 +1097,18 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 	if n, ok := asInt(src["maxLocalTools"]); ok && n > 0 {
 		out["maxLocalTools"] = n
 	}
-	// Preserve CommandCode multi-account identity metadata across config normalization.
+	// Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
 	for _, metaKey := range []string{
 		"commandCodeEmail",
 		"commandCodeUserId",
 		"commandCodeUserName",
 		"commandCodeKeyName",
 		"commandCodeAuthenticatedAt",
+		"openCodeEmail",
+		"openCodeUserId",
+		"openCodeUserName",
+		"openCodeKeyName",
+		"openCodeAuthenticatedAt",
 	} {
 		if v := strings.TrimSpace(asString(src[metaKey])); v != "" {
 			out[metaKey] = v

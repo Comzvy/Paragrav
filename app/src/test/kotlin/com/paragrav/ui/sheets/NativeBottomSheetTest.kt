@@ -537,6 +537,25 @@ class NativeBottomSheetTest {
             assertEq("active commandcode account", "prof_commandcode_1", parsedCc.activeAccountId)
             assertTrue("second commandcode not active", !parsedCc.accounts[1].active)
 
+            val ocJson = """
+                {
+                  "ok": true,
+                  "connected": true,
+                  "hasLocalAuthFile": true,
+                  "activeAccountId": "prof_opencode_1",
+                  "accounts": [
+                    {"id": "prof_opencode_1", "name": "OpenCode (alice@example.com)", "email": "alice@example.com", "userId": "u1", "active": true, "enabled": true, "priority": 0},
+                    {"id": "prof_opencode_2", "name": "OpenCode (Personal)", "email": "", "userId": "", "active": false, "enabled": true, "priority": 1}
+                  ]
+                }
+            """.trimIndent()
+            val parsedOc = NativeAccountsSheet.parseOpenCodeState(ocJson)
+            assertTrue("opencode parsed ok", parsedOc.ok)
+            assertTrue("opencode connected", parsedOc.connected)
+            assertEq("2 opencode accounts", 2, parsedOc.accounts.size)
+            assertEq("active opencode account", "prof_opencode_1", parsedOc.activeAccountId)
+            assertTrue("second opencode not active", !parsedOc.accounts[1].active)
+
             val catJson = """
                 {
                   "ok": true,

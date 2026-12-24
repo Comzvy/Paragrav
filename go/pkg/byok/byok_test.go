@@ -15,8 +15,8 @@ func TestFacadeDefaultConfigAndHealth(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("BuildDefaultConfig returned nil")
 	}
-	if len(ProviderOrder) != 11 {
-		t.Fatalf("expected 11 built-in providers, got %d", len(ProviderOrder))
+	if len(ProviderOrder) != 12 {
+		t.Fatalf("expected 12 built-in providers, got %d", len(ProviderOrder))
 	}
 	h := NewAiProfileHealth()
 	snap := h.ToStatusJSON(1000, "")

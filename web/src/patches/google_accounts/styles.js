@@ -184,6 +184,7 @@ function ensureGaStyles() {
     '.agy-ga-tabs {',
     '  display: inline-flex; align-items: center; gap: 4px; padding: 4px;',
     '  border-radius: 9999px; width: fit-content; max-width: 100%;',
+    '  overflow-x: auto; flex-wrap: nowrap;',
     '  background: var(--secondary, rgba(128,128,128,0.14));',
     '  border: 1px solid var(--card-border, var(--border, rgba(128,128,128,0.2)));',
     '}',

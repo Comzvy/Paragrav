@@ -119,6 +119,9 @@ func ResolveModelsEndpointURL(rawBaseURL, providerID, wireProtocol string) (stri
 		return "", err
 	}
 	proto := NormalizeWireProtocol(wireProtocol, providerID)
+	if strings.EqualFold(providerID, "opencode") && (clean == OpenCodeAPIBaseURL || clean == "https://opencode.ai/zen/v1") {
+		return OpenCodeModelsURL, nil
+	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		cloned := *parsed
 		cloned.Fragment = ""

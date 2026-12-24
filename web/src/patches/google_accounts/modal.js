@@ -99,7 +99,7 @@ function openGoogleAccountsModal() {
   title.textContent = 'Account';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Manage Google & CommandCode accounts, credentials, and quota.';
+  sub.textContent = 'Manage Google, CommandCode & OpenCode accounts, credentials, and quota.';
   titleWrap.appendChild(title);
   titleWrap.appendChild(sub);
 
@@ -643,6 +643,251 @@ function openCommandCodeModal() {
   function render() {
     lastRenderedCcSig = '';
     renderCommandCodeContent(body, footer, render, true);
+  }
+  render();
+}
+
+var activeOpenCodeModal = null;
+var lastRenderedOcSig = '';
+window.__agOpenCodeAccountsCache = window.__agOpenCodeAccountsCache || null;
+
+function closeOpenCodeModal() {
+  if (activeOpenCodeModal && activeOpenCodeModal.parentNode) {
+    activeOpenCodeModal.parentNode.removeChild(activeOpenCodeModal);
+  }
+  activeOpenCodeModal = null;
+}
+
+function buildOpenCodeRenderSignature(st) {
+  try {
+    return JSON.stringify({
+      ok: !(st && st.ok === false),
+      error: (st && st.error) || '',
+      connected: !!(st && st.connected),
+      hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
+      loginInProgress: !!(st && st.loginInProgress),
+      accounts: normalizeOpenCodeAccounts(st)
+    });
+  } catch (_) {
+    return '';
+  }
+}
+
+function renderOpenCodeContent(body, footer, onAfterChange, force) {
+  if (!body || !footer) return;
+  var st = fetchOpenCodeState(true);
+  if (!force) {
+    var sig = buildOpenCodeRenderSignature(st);
+    if (sig && sig === lastRenderedOcSig) return;
+    lastRenderedOcSig = sig;
+  } else {
+    lastRenderedOcSig = buildOpenCodeRenderSignature(st);
+  }
+  var list = normalizeOpenCodeAccounts(st);
+  body.innerHTML = '';
+  footer.innerHTML = '';
+
+  if (st && st.ok === false) {
+    var errCard = document.createElement('div');
+    errCard.className = 'agy-ga-status err';
+    errCard.textContent = (st.error ? (st.error + ' — ') : '') +
+      'Unable to read OpenCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
+    body.appendChild(errCard);
+  } else if (list.length === 0) {
+    var empty = document.createElement('div');
+    empty.className = 'agy-ga-section agy-ga-hint';
+    empty.textContent = 'No OpenCode accounts saved. Enter an OpenCode Console API key below, open Console to create one, or import ~/.local/share/opencode/auth.json.';
+    body.appendChild(empty);
+  } else {
+    var listEl = document.createElement('div');
+    listEl.className = 'agy-ga-list';
+    list.forEach(function (a) {
+      var card = document.createElement('div');
+      card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
+
+      var top = document.createElement('div');
+      top.className = 'agy-ga-row';
+
+      var info = document.createElement('div');
+      info.style.minWidth = '0';
+      info.style.flex = '1 1 200px';
+      var nameEl = document.createElement('div');
+      nameEl.className = 'agy-ga-email';
+      nameEl.textContent = a.name || a.email || a.id;
+      var metaEl = document.createElement('div');
+      metaEl.className = 'agy-ga-meta';
+      metaEl.textContent = a.email || (a.userId ? ('ID: ' + a.userId) : 'OpenCode account');
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+      top.appendChild(info);
+
+      var pills = document.createElement('div');
+      pills.className = 'agy-ga-pills';
+      var pill = document.createElement('span');
+      if (a.active) {
+        pill.className = 'agy-ga-pill active';
+        pill.textContent = 'Active';
+      } else {
+        pill.className = 'agy-ga-pill ok';
+        pill.textContent = 'Saved';
+      }
+      pills.appendChild(pill);
+      top.appendChild(pills);
+      card.appendChild(top);
+
+      var actions = document.createElement('div');
+      actions.className = 'agy-ga-actions';
+      if (!a.active) {
+        var useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+        useBtn.textContent = 'Use Now';
+        useBtn.addEventListener('click', function () {
+          useBtn.disabled = true;
+          useBtn.textContent = 'Switching...';
+          try {
+            if (window.Android && typeof window.Android.switchOpenCodeAccount === 'function') {
+              window.Android.switchOpenCodeAccount(getBridgeToken(), a.id);
+            }
+          } catch (_) {}
+          lastRenderedOcSig = '';
+          if (typeof onAfterChange === 'function') onAfterChange();
+        });
+        actions.appendChild(useBtn);
+      }
+      var rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'agy-ga-btn agy-ga-btn-danger agy-ga-btn-sm';
+      rmBtn.textContent = 'Remove';
+      rmBtn.addEventListener('click', function () {
+        rmBtn.disabled = true;
+        try {
+          if (window.Android && typeof window.Android.removeOpenCodeAccount === 'function') {
+            window.Android.removeOpenCodeAccount(getBridgeToken(), a.id);
+          }
+        } catch (_) {}
+        lastRenderedOcSig = '';
+        if (typeof onAfterChange === 'function') onAfterChange();
+      });
+      actions.appendChild(rmBtn);
+      card.appendChild(actions);
+      listEl.appendChild(card);
+    });
+    body.appendChild(listEl);
+  }
+
+  var formCard = document.createElement('div');
+  formCard.className = 'agy-ga-card';
+  var keyInput = document.createElement('input');
+  keyInput.type = 'password';
+  keyInput.placeholder = 'OPENCODE_API_KEY (sk-...)';
+  keyInput.autocomplete = 'off';
+  keyInput.style.width = '100%';
+  keyInput.style.marginBottom = '8px';
+  var labelInput = document.createElement('input');
+  labelInput.type = 'text';
+  labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
+  labelInput.autocomplete = 'off';
+  labelInput.style.width = '100%';
+  labelInput.style.marginBottom = '8px';
+  var formActions = document.createElement('div');
+  formActions.className = 'agy-ga-actions';
+  var saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  saveBtn.textContent = 'Validate & Save';
+  saveBtn.addEventListener('click', function () {
+    var key = keyInput.value.trim();
+    if (!key) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Validating...';
+    try {
+      if (window.Android && typeof window.Android.addOpenCodeApiKey === 'function') {
+        window.Android.addOpenCodeApiKey(getBridgeToken(), key, labelInput.value.trim());
+      }
+    } catch (_) {}
+  });
+  var consoleBtn = document.createElement('button');
+  consoleBtn.type = 'button';
+  consoleBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+  consoleBtn.textContent = 'Open Console';
+  consoleBtn.addEventListener('click', function () {
+    try {
+      if (window.Android && typeof window.Android.beginOpenCodeLogin === 'function') {
+        window.Android.beginOpenCodeLogin(getBridgeToken());
+      }
+    } catch (_) {}
+  });
+  formActions.appendChild(saveBtn);
+  formActions.appendChild(consoleBtn);
+  if (st && st.hasLocalAuthFile && window.Android && typeof window.Android.importOpenCodeAuthFile === 'function') {
+    var importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+    importBtn.textContent = 'Import auth.json';
+    importBtn.addEventListener('click', function () {
+      importBtn.disabled = true;
+      importBtn.textContent = 'Importing...';
+      try {
+        window.Android.importOpenCodeAuthFile(getBridgeToken());
+      } catch (_) {}
+    });
+    formActions.appendChild(importBtn);
+  }
+  formCard.appendChild(keyInput);
+  formCard.appendChild(labelInput);
+  formCard.appendChild(formActions);
+  body.appendChild(formCard);
+
+  var footerRight = document.createElement('div');
+  footerRight.className = 'agy-ga-hint';
+  footerRight.textContent = (st && st.ok === false)
+    ? 'Bridge unavailable'
+    : (list.length === 1 ? '1 account' : (list.length + ' accounts'));
+  footer.appendChild(footerRight);
+}
+
+function openOpenCodeModal() {
+  closeOpenCodeModal();
+  ensureGaStyles();
+  var backdrop = document.createElement('div');
+  backdrop.className = 'agy-ga-backdrop';
+  backdrop.id = 'agy-opencode-accounts-modal';
+  var modal = document.createElement('div');
+  modal.className = 'agy-ga-modal';
+  var header = document.createElement('div');
+  header.className = 'agy-ga-header';
+  var tw = document.createElement('div');
+  var title = document.createElement('div');
+  title.className = 'agy-ga-title';
+  title.textContent = 'OpenCode Accounts';
+  var sub = document.createElement('div');
+  sub.className = 'agy-ga-subtitle';
+  sub.textContent = 'Add your OpenCode Console API key and switch between multiple OpenCode accounts.';
+  tw.appendChild(title);
+  tw.appendChild(sub);
+  header.appendChild(tw);
+  var closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+  closeBtn.textContent = 'Close';
+  closeBtn.addEventListener('click', closeOpenCodeModal);
+  header.appendChild(closeBtn);
+  modal.appendChild(header);
+  var body = document.createElement('div');
+  body.className = 'agy-ga-body';
+  var footer = document.createElement('div');
+  footer.className = 'agy-ga-footer';
+  modal.appendChild(body);
+  modal.appendChild(footer);
+  backdrop.appendChild(modal);
+  backdrop.addEventListener('click', function (ev) { if (ev.target === backdrop) closeOpenCodeModal(); });
+  document.body.appendChild(backdrop);
+  activeOpenCodeModal = backdrop;
+
+  function render() {
+    lastRenderedOcSig = '';
+    renderOpenCodeContent(body, footer, render, true);
   }
   render();
 }

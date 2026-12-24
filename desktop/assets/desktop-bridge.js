@@ -116,6 +116,13 @@
     switchCommandCodeAccount: { kind: 'bool', fallback: false },
     removeCommandCodeAccount: { kind: 'bool', fallback: false },
 
+    // --- OpenCode Multi-Account ---
+    getOpenCodeAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    beginOpenCodeLogin: { kind: 'bool', fallback: false },
+    addOpenCodeApiKey: { kind: 'bool', fallback: false },
+    switchOpenCodeAccount: { kind: 'bool', fallback: false },
+    removeOpenCodeAccount: { kind: 'bool', fallback: false },
+
     // --- Engine & Voice ---
     checkEngineReady: { kind: 'bool', fallback: false },
     startVoiceRecognition: { kind: 'bool', fallback: false },
@@ -187,6 +194,7 @@
     __onAgAiProfileTestResult: true,
     __onAgAiProfileSwitched: true,
     __onAgCommandCodeLoginResult: true,
+    __onAgOpenCodeLoginResult: true,
     __onAgLocalLlmEvent: true,
     __onAgLocalLlmSearchResult: true,
     __onAgLocalLlmFilesResult: true,

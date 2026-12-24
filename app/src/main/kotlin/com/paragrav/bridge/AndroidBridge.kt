@@ -28,6 +28,7 @@ import com.paragrav.core.WakeLockHolder
 import com.paragrav.oauth.CommandCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthTokenStore
+import com.paragrav.oauth.OpenCodeAuthManager
 import com.paragrav.plugins.CatalogueManager
 import com.paragrav.remote.RemoteDesktopManager
 import com.paragrav.runtime.RuntimeManager
@@ -1187,6 +1188,99 @@ class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
         val ok = CommandCodeAuthManager.disconnect(ctx)
         if (ok) CommandCodeAuthManager.applyCommandCodeConfigChange(ctx)
+        return ok
+    }
+
+    // -------------------------------------------------------------------------
+    // OpenCode Multi-Account (6 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getOpenCodeAccounts(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return OpenCodeAuthManager.getAccountsStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun beginOpenCodeLogin(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                OpenCodeAuthManager.openConsoleLogin(act) { opened ->
+                    val payload = JSONObject().apply {
+                        put("ok", opened)
+                        put("consoleUrl", OpenCodeAuthManager.DEFAULT_CONSOLE_URL)
+                        if (!opened) put("error", "Could not open browser for OpenCode Console.")
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgOpenCodeLoginResult && window.__onAgOpenCodeLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun addOpenCodeApiKey(token: String?, apiKey: String?, label: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val key = apiKey?.trim().orEmpty()
+        if (key.isEmpty()) return false
+        Thread({
+            val (creds, err) = OpenCodeAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
+            if (creds != null) {
+                OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("name", creds?.email ?: label?.trim().orEmpty())
+                put("email", creds?.email ?: "")
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgOpenCodeLoginResult && window.__onAgOpenCodeLoginResult($safeJson);")
+        }, "OpenCodeApiKeyBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun importOpenCodeAuthFile(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val ctx = appContext ?: return false
+        Thread({
+            val (creds, err) = OpenCodeAuthManager.importFromLocalAuthFile(ctx, validateOnline = true)
+            if (creds != null) {
+                OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("name", creds?.email ?: creds?.userName ?: "")
+                put("email", creds?.email ?: "")
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgOpenCodeLoginResult && window.__onAgOpenCodeLoginResult($safeJson);")
+        }, "OpenCodeImportBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun switchOpenCodeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = OpenCodeAuthManager.switchToAccount(ctx, accountId, enableByok = true)
+        if (ok) OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun removeOpenCodeAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = OpenCodeAuthManager.removeAccount(ctx, accountId)
+        if (ok) OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
         return ok
     }
 

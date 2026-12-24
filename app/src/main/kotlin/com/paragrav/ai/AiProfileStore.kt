@@ -31,7 +31,7 @@ object AiProfileStore {
 
     private val PROVIDER_ORDER = arrayOf(
         "gemini", "openrouter", "openai", "anthropic", "custom_anthropic",
-        "deepseek", "groq", "xai", "mistral", "commandcode", "custom"
+        "deepseek", "groq", "xai", "mistral", "commandcode", "opencode", "custom"
     )
 
     private val DATE_SUFFIX_PATTERN: Pattern = Pattern.compile("-20\\d{6}$")
@@ -941,8 +941,8 @@ object AiProfileStore {
             }
             out.put("maxLocalTools", maxLocalTools)
         }
-        // Preserve CommandCode multi-account identity metadata across config normalization.
-        for (metaKey in COMMANDCODE_PROFILE_META_KEYS) {
+        // Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
+        for (metaKey in ACCOUNT_PROFILE_META_KEYS) {
             if (src.has(metaKey)) {
                 val value = src.optString(metaKey, "").trim()
                 if (value.isNotEmpty()) out.put(metaKey, value)
@@ -951,12 +951,17 @@ object AiProfileStore {
         return out
     }
 
-    private val COMMANDCODE_PROFILE_META_KEYS = arrayOf(
+    private val ACCOUNT_PROFILE_META_KEYS = arrayOf(
         "commandCodeEmail",
         "commandCodeUserId",
         "commandCodeUserName",
         "commandCodeKeyName",
         "commandCodeAuthenticatedAt",
+        "openCodeEmail",
+        "openCodeUserId",
+        "openCodeUserName",
+        "openCodeKeyName",
+        "openCodeAuthenticatedAt",
     )
 
     private fun findProfileJsonInArray(arr: JSONArray?, profileId: String?): JSONObject? {

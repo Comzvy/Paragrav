@@ -21,6 +21,7 @@ const (
 	CallbackAiProfileTestResult          = "__onAgAiProfileTestResult"
 	CallbackAiProfileSwitched            = "__onAgAiProfileSwitched"
 	CallbackCommandCodeLoginResult       = "__onAgCommandCodeLoginResult"
+	CallbackOpenCodeLoginResult          = "__onAgOpenCodeLoginResult"
 	CallbackLocalLlmEvent                = "__onAgLocalLlmEvent"
 	CallbackLocalLlmSearchResult         = "__onAgLocalLlmSearchResult"
 	CallbackLocalLlmFilesResult          = "__onAgLocalLlmFilesResult"
@@ -44,6 +45,7 @@ var AllCallbacks = []string{
 	CallbackAiProfileTestResult,
 	CallbackAiProfileSwitched,
 	CallbackCommandCodeLoginResult,
+	CallbackOpenCodeLoginResult,
 	CallbackLocalLlmEvent,
 	CallbackLocalLlmSearchResult,
 	CallbackLocalLlmFilesResult,

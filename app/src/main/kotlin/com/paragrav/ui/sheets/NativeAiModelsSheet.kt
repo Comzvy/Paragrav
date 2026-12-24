@@ -55,6 +55,7 @@ object NativeAiModelsSheet {
         ProviderPreset("xai", "xAI", "https://api.x.ai/v1", "openai"),
         ProviderPreset("mistral", "Mistral", "https://api.mistral.ai/v1", "openai"),
         ProviderPreset("commandcode", "CommandCode", "https://api.commandcode.ai", "commandcode"),
+        ProviderPreset("opencode", "OpenCode", "https://opencode.ai/inference/openai/v1", "openai"),
         ProviderPreset("custom", "Custom OpenAI", "", "openai"),
         ProviderPreset("custom_anthropic", "Custom Anthropic", "", "anthropic"),
     )

@@ -1294,6 +1294,11 @@ object AiModelManager {
             return cleanUrl
         }
         val proto = normalizeWireProtocol(wireProtocol, providerId)
+        if ("opencode".equals(providerId, ignoreCase = true) &&
+            (cleanUrl == "https://opencode.ai/inference/openai/v1" || cleanUrl == "https://opencode.ai/zen/v1")
+        ) {
+            return "https://opencode.ai/inference/v1/models"
+        }
         if ("commandcode" == proto) {
             if (cleanUrl.endsWith("/generate")) {
                 cleanUrl = cleanUrl.removeSuffix("/v1/generate").removeSuffix("/generate").trimEnd('/')
@@ -4305,7 +4310,24 @@ object AiModelManager {
                 )
             )
 
-            // 11. Custom OpenAI / Anthropic / Gemini Compatible Endpoint
+            // 11. OpenCode Account
+            providers.put(
+                "opencode",
+                makeProvider(
+                    "OpenCode Account",
+                    "Sign in with your OpenCode Console API key (opencode.ai) to use OpenCode Zen & Go models",
+                    "https://opencode.ai/inference/openai/v1",
+                    "openai",
+                    arrayOf(
+                        makeModel("claude-sonnet-4-5", "Claude Sonnet 4.5 (OpenCode)", true, true, 200000L, 64000L),
+                        makeModel("gpt-4.1", "GPT-4.1 (OpenCode)", false, true, 1047576L, 32768L),
+                        makeModel("gemini-2.5-pro", "Gemini 2.5 Pro (OpenCode)", true, true, 1048576L, 65536L),
+                        makeModel("deepseek-v3", "DeepSeek V3 (OpenCode)", true, true, 128000L, 16384L)
+                    )
+                )
+            )
+
+            // 12. Custom OpenAI / Anthropic / Gemini Compatible Endpoint
             providers.put(
                 "custom",
                 makeProvider(

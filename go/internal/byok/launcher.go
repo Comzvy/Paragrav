@@ -660,6 +660,8 @@ func RunCLI(ctx context.Context, argv []string, env CLIEnv) error {
 		return cmdRemote(ctx, parsed, env)
 	case "commandcode-login":
 		return cmdCommandCodeLogin(ctx, parsed, env)
+	case "opencode-login":
+		return cmdOpenCodeLogin(ctx, parsed, env)
 	default:
 		return fmt.Errorf(`Unknown command %q. Run "agy-byok-proxy help" for usage.`, cmd)
 	}
@@ -805,6 +807,133 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 		return nil
 	}
 	fmt.Fprintf(env.Stdout, "Connected CommandCode account: %s\nSaved to: %s\n", displayName, saved)
+	return nil
+}
+
+func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
+	var creds *OpenCodeCredentials
+	var err error
+
+	if rawKey, hasKey := parsed.ValueFlag("api-key"); hasKey {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			return errors.New("Option --api-key cannot be empty")
+		}
+		creds, err = ValidateOpenCodeAPIKey(ctx, OpenCodeModelsURL, key)
+		if err != nil {
+			return err
+		}
+	} else {
+		authPath, hasPath := parsed.ValueFlag("auth-file")
+		if !hasPath || strings.TrimSpace(authPath) == "" {
+			authPath = ResolveOpenCodeAuthFilePath(env.Getenv("HOME"))
+		}
+		creds, err = ReadOpenCodeAuthFile(authPath)
+		if err != nil {
+			return err
+		}
+		if validated, valErr := ValidateOpenCodeAPIKey(ctx, OpenCodeModelsURL, creds.APIKey); valErr == nil {
+			if creds.AuthenticatedAt == "" {
+				creds.AuthenticatedAt = validated.AuthenticatedAt
+			}
+			if creds.Email == "" {
+				creds.Email = validated.Email
+			}
+		}
+	}
+
+	destPath := resolveCLIConfigPath(parsed, env)
+	cfg := BuildDefaultConfig()
+	slotMap := map[string]int{}
+	if existing, loadErr := LoadStoredState(destPath); loadErr == nil && existing != nil {
+		if existing.Config != nil {
+			cfg = existing.Config
+		}
+		if existing.SlotMap != nil {
+			slotMap = existing.SlotMap
+		}
+	}
+	cfg = MigrateAndNormalizeConfig(cfg)
+
+	displayName := "OpenCode Account"
+	if creds.Email != "" {
+		displayName = "OpenCode (" + creds.Email + ")"
+	} else if creds.UserName != "" {
+		displayName = "OpenCode (" + creds.UserName + ")"
+	}
+	defaultModels := []any{}
+	if defProvs, ok := BuildDefaultConfig()["providers"].(map[string]any); ok {
+		if ocProv, ok := defProvs["opencode"].(map[string]any); ok {
+			if dm, ok := ocProv["models"].([]any); ok {
+				defaultModels = dm
+			}
+		}
+	}
+
+	profiles, _ := cfg["profiles"].([]any)
+	updated := false
+	for i, raw := range profiles {
+		p, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(asString(p["providerId"]), "opencode") {
+			p["name"] = displayName
+			p["apiKey"] = creds.APIKey
+			p["baseUrl"] = OpenCodeAPIBaseURL
+			p["wireProtocol"] = "openai"
+			p["enabled"] = true
+			if creds.Email != "" {
+				p["openCodeEmail"] = creds.Email
+			}
+			profiles[i] = p
+			cfg["activeProfileId"] = asString(p["id"])
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		newID := "prof_opencode"
+		profiles = append(profiles, map[string]any{
+			"id":               newID,
+			"name":             displayName,
+			"providerId":       "opencode",
+			"apiKey":           creds.APIKey,
+			"baseUrl":          OpenCodeAPIBaseURL,
+			"wireProtocol":     "openai",
+			"enabled":          true,
+			"priority":         len(profiles),
+			"customHeaders":    map[string]any{},
+			"models":           defaultModels,
+			"openCodeEmail":    creds.Email,
+			"openCodeUserId":   creds.UserID,
+			"openCodeUserName": creds.UserName,
+		})
+		cfg["activeProfileId"] = newID
+	}
+	cfg["profiles"] = profiles
+	cfg["activeProvider"] = "opencode"
+	if parsed.BoolFlag("enable") {
+		cfg["enabled"] = true
+	}
+
+	saved, err := SaveStoredState(destPath, cfg, slotMap)
+	if err != nil {
+		return err
+	}
+	if parsed.BoolFlag("json") {
+		out := map[string]any{
+			"ok":         true,
+			"configPath": saved,
+			"email":      creds.Email,
+			"userName":   creds.UserName,
+			"userId":     creds.UserID,
+		}
+		b, _ := json.Marshal(out)
+		fmt.Fprintln(env.Stdout, string(b))
+		return nil
+	}
+	fmt.Fprintf(env.Stdout, "Connected OpenCode account: %s\nSaved to: %s\n", displayName, saved)
 	return nil
 }
 

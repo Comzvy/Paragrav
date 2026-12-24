@@ -121,6 +121,7 @@ type Dispatcher struct {
 	byokHealth     *byok.AiProfileHealth
 	cloudCodeEpoch             atomic.Int64
 	commandCodeLoginInProgress atomic.Bool
+	openCodeLoginInProgress    atomic.Bool
 	coreConfigMu               sync.Mutex
 	coreRestartMu  sync.Mutex
 	loopbackClient *http.Client
@@ -640,6 +641,15 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("beginCommandCodeLogin", true, "bool", false, d.handleBeginCommandCodeLogin)
 	d.register("switchCommandCodeAccount", true, "bool", false, d.handleSwitchCommandCodeAccount)
 	d.register("removeCommandCodeAccount", true, "bool", false, d.handleRemoveCommandCodeAccount)
+
+	// ---------------------------------------------------------------------------
+	// 5c. OpenCode Multi-Account (5 methods)
+	// ---------------------------------------------------------------------------
+	d.register("getOpenCodeAccounts", true, "json", UnauthorizedJSON, d.handleGetOpenCodeAccounts)
+	d.register("beginOpenCodeLogin", true, "bool", false, d.handleBeginOpenCodeLogin)
+	d.register("addOpenCodeApiKey", true, "bool", false, d.handleAddOpenCodeApiKey)
+	d.register("switchOpenCodeAccount", true, "bool", false, d.handleSwitchOpenCodeAccount)
+	d.register("removeOpenCodeAccount", true, "bool", false, d.handleRemoveOpenCodeAccount)
 
 	// -------------------------------------------------------------------------
 	// 6. Voice (7 methods)
@@ -2236,6 +2246,391 @@ func (d *Dispatcher) syncCommandCodeRuntimeAsync(cfg map[string]any) {
 func shortCommandCodeHash(value string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
 	return hex.EncodeToString(sum[:4])
+}
+
+// ---------------------------------------------------------------------------
+// 5c. OpenCode Multi-Account Handlers (5 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetOpenCodeAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	cfg := d.currentAIConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeProvider, _ := cfg["activeProvider"].(string)
+	hybridActive := !strings.EqualFold(activeProvider, "opencode") || strings.TrimSpace(activeID) == ""
+	profiles := byok.ExtractSpecs(cfg)
+	type ocAccount struct {
+		id       string
+		name     string
+		email    string
+		userId   string
+		keyName  string
+		authAt   string
+		active   bool
+		enabled  bool
+		priority int
+	}
+	accounts := make([]ocAccount, 0)
+	for _, sp := range profiles {
+		if !strings.EqualFold(sp.ProviderID, "opencode") || strings.TrimSpace(sp.APIKey) == "" {
+			continue
+		}
+		raw := sp.RawJSON
+		email := strings.TrimSpace(asStringValue(raw["openCodeEmail"]))
+		if email == "" {
+			email = strings.TrimSpace(asStringValue(raw["email"]))
+		}
+		userID := strings.TrimSpace(asStringValue(raw["openCodeUserId"]))
+		if userID == "" {
+			userID = strings.TrimSpace(asStringValue(raw["userId"]))
+		}
+		keyName := strings.TrimSpace(asStringValue(raw["openCodeKeyName"]))
+		authAt := strings.TrimSpace(asStringValue(raw["openCodeAuthenticatedAt"]))
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = "OpenCode Account"
+		}
+		accounts = append(accounts, ocAccount{
+			id:       sp.ID,
+			name:     name,
+			email:    email,
+			userId:   userID,
+			keyName:  keyName,
+			authAt:   authAt,
+			active:   sp.ID == activeID && !hybridActive,
+			enabled:  sp.Enabled,
+			priority: sp.Priority,
+		})
+	}
+	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+	arr := make([]map[string]any, 0, len(accounts))
+	activeAccountID := ""
+	activeAccountName := ""
+	for _, a := range accounts {
+		if a.active {
+			activeAccountID = a.id
+			activeAccountName = a.name
+		}
+		arr = append(arr, map[string]any{
+			"id":              a.id,
+			"name":            a.name,
+			"email":           a.email,
+			"userId":          a.userId,
+			"keyName":         a.keyName,
+			"authenticatedAt": a.authAt,
+			"active":          a.active,
+			"enabled":         a.enabled,
+			"priority":        a.priority,
+		})
+	}
+	hasLocalAuth := false
+	if d.paths != nil {
+		authPath := byok.ResolveOpenCodeAuthFilePath(d.paths.HomeDir)
+		if authPath != "" {
+			if info, err := os.Stat(authPath); err == nil && info != nil && !info.IsDir() && info.Size() > 0 {
+				hasLocalAuth = true
+			}
+		}
+	}
+	payload := map[string]any{
+		"ok":                true,
+		"activeAccountId":   activeAccountID,
+		"activeAccountName": activeAccountName,
+		"connected":         activeAccountID != "",
+		"signedIn":          activeAccountID != "",
+		"hasLocalAuthFile":  hasLocalAuth,
+		"loginInProgress":   d.openCodeLoginInProgress.Load(),
+		"accounts":          arr,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return okJSON(`{"ok":false,"error":"failed to serialize opencode accounts"}`)
+	}
+	return okJSON(string(b))
+}
+
+func (d *Dispatcher) handleBeginOpenCodeLogin(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	opened := d.host.OpenExternalURL(byok.OpenCodeConsoleURL) == nil
+	if opened {
+		d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+			"ok":         true,
+			"consoleUrl": byok.OpenCodeConsoleURL,
+		})
+	} else {
+		d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+			"ok":    false,
+			"error": "Could not open OpenCode Console in browser",
+		})
+	}
+	return okBool(opened)
+}
+
+func (d *Dispatcher) handleAddOpenCodeApiKey(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	apiKey, _ := decodeStringArg(args, 1)
+	label, _ := decodeStringArg(args, 2)
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		creds, err := byok.ValidateOpenCodeAPIKey(ctx, byok.OpenCodeModelsURL, key)
+		if err != nil || creds == nil {
+			msg := "OpenCode API key validation failed"
+			if err != nil {
+				msg = err.Error()
+			}
+			d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+				"ok":    false,
+				"error": msg,
+			})
+			return
+		}
+		if trimmedLabel := strings.TrimSpace(label); trimmedLabel != "" {
+			creds.KeyName = trimmedLabel
+		}
+		ok := d.saveOpenCodeAccount(*creds, label)
+		d.publishEvent(CallbackOpenCodeLoginResult, map[string]any{
+			"ok":    ok,
+			"name":  creds.Email,
+			"email": creds.Email,
+		})
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleSwitchOpenCodeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	ok := d.updateOpenCodeConfig(func(cfg map[string]any) bool {
+		id := strings.TrimSpace(accountID)
+		if id == "" {
+			return false
+		}
+		profiles, _ := cfg["profiles"].([]any)
+		found := false
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if asStringValue(p["id"]) == id &&
+				strings.EqualFold(asStringValue(p["providerId"]), "opencode") &&
+				strings.TrimSpace(asStringValue(p["apiKey"])) != "" {
+				p["enabled"] = true
+				cfg["activeProfileId"] = id
+				cfg["activeProvider"] = "opencode"
+				cfg["enabled"] = true
+				found = true
+				break
+			}
+		}
+		return found
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) handleRemoveOpenCodeAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	ok := d.updateOpenCodeConfig(func(cfg map[string]any) bool {
+		id := strings.TrimSpace(accountID)
+		if id == "" {
+			return false
+		}
+		profiles, _ := cfg["profiles"].([]any)
+		kept := make([]any, 0, len(profiles))
+		removed := false
+		removedActive := false
+		activeID := asStringValue(cfg["activeProfileId"])
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			isOC := strings.EqualFold(asStringValue(p["providerId"]), "opencode")
+			if isOC && asStringValue(p["id"]) == id {
+				removed = true
+				if asStringValue(p["id"]) == activeID {
+					removedActive = true
+				}
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removed {
+			return false
+		}
+		for i, raw := range kept {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = kept
+		if removedActive {
+			replacement := ""
+			if len(kept) > 0 {
+				if first, ok := kept[0].(map[string]any); ok {
+					replacement = asStringValue(first["id"])
+				}
+			}
+			cfg["activeProfileId"] = replacement
+		}
+		return true
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) saveOpenCodeAccount(creds byok.OpenCodeCredentials, label string) bool {
+	return d.updateOpenCodeConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		email := strings.TrimSpace(creds.Email)
+		identity := email
+		if identity == "" {
+			if uid := strings.TrimSpace(creds.UserID); uid != "" {
+				identity = uid
+			} else {
+				identity = "oc-" + shortCommandCodeHash(creds.APIKey)
+			}
+		}
+		displayName := strings.TrimSpace(label)
+		if displayName == "" {
+			displayName = "OpenCode Account"
+			if strings.Contains(identity, "@") {
+				displayName = "OpenCode (" + identity + ")"
+			}
+		}
+		var target map[string]any
+		firstLegacyIdx := -1
+		for i, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "opencode") {
+				continue
+			}
+			pUser := strings.TrimSpace(asStringValue(p["openCodeUserId"]))
+			pEmail := strings.TrimSpace(asStringValue(p["openCodeEmail"]))
+			if pUser != "" || pEmail != "" {
+				if (creds.UserID != "" && pUser == strings.TrimSpace(creds.UserID)) ||
+					(email != "" && strings.EqualFold(pEmail, email)) {
+					target = p
+					break
+				}
+			} else if firstLegacyIdx < 0 {
+				firstLegacyIdx = i
+				if strings.TrimSpace(asStringValue(p["apiKey"])) == strings.TrimSpace(creds.APIKey) {
+					target = p
+					break
+				}
+			}
+		}
+		if target == nil && firstLegacyIdx >= 0 {
+			target, _ = profiles[firstLegacyIdx].(map[string]any)
+		}
+		var defaultModels []any
+		if providers, ok := cfg["providers"].(map[string]any); ok {
+			if ocProv, ok := providers["opencode"].(map[string]any); ok {
+				if dm, ok := ocProv["models"].([]any); ok {
+					defaultModels = dm
+				}
+			}
+		}
+		if defaultModels == nil {
+			defaultModels = []any{}
+		}
+		if target == nil {
+			base := "prof_opencode_" + shortCommandCodeHash(identity)
+			unique := base
+			for suffix := 1; findProfileMapByID(profiles, unique) != nil; suffix++ {
+				unique = base + "_" + strconv.Itoa(suffix)
+			}
+			target = map[string]any{
+				"id":            unique,
+				"name":          displayName,
+				"providerId":    "opencode",
+				"apiKey":        strings.TrimSpace(creds.APIKey),
+				"baseUrl":       byok.OpenCodeAPIBaseURL,
+				"wireProtocol":  "openai",
+				"enabled":       true,
+				"priority":      len(profiles),
+				"customHeaders": map[string]any{},
+				"models":        defaultModels,
+			}
+			profiles = append(profiles, target)
+		}
+		target["name"] = displayName
+		target["providerId"] = "opencode"
+		target["apiKey"] = strings.TrimSpace(creds.APIKey)
+		target["baseUrl"] = byok.OpenCodeAPIBaseURL
+		target["wireProtocol"] = "openai"
+		target["enabled"] = true
+		if ms, ok := target["models"].([]any); !ok || len(ms) == 0 {
+			target["models"] = defaultModels
+		}
+		target["openCodeEmail"] = identity
+		if strings.TrimSpace(creds.UserID) != "" {
+			target["openCodeUserId"] = strings.TrimSpace(creds.UserID)
+		}
+		if strings.TrimSpace(creds.UserName) != "" {
+			target["openCodeUserName"] = strings.TrimSpace(creds.UserName)
+		}
+		if strings.TrimSpace(creds.KeyName) != "" {
+			target["openCodeKeyName"] = strings.TrimSpace(creds.KeyName)
+		}
+		authAt := strings.TrimSpace(creds.AuthenticatedAt)
+		if authAt == "" {
+			authAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		target["openCodeAuthenticatedAt"] = authAt
+		for i, raw := range profiles {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = profiles
+		cfg["activeProfileId"] = asStringValue(target["id"])
+		cfg["activeProvider"] = "opencode"
+		cfg["enabled"] = true
+		return true
+	})
+}
+
+func (d *Dispatcher) updateOpenCodeConfig(mutator func(cfg map[string]any) bool) bool {
+	cfg := d.currentAIConfig()
+	next := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		next[k] = v
+	}
+	if !mutator(next) {
+		return false
+	}
+	normalized := byok.MigrateAndNormalizeConfig(next)
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return false
+	}
+	if d.gateway != nil {
+		ok, err := d.gateway.SaveAIConfigJSON(string(raw))
+		if err != nil || !ok {
+			return false
+		}
+		if reloader, ok := d.gateway.(configReloader); ok {
+			_ = reloader.ReloadConfig()
+		}
+	} else if d.paths != nil && d.paths.BYOKConfigFile != "" {
+		d.byokMu.Lock()
+		var existingSlots map[string]int
+		if st, loadErr := byok.LoadStoredState(d.paths.BYOKConfigFile); loadErr == nil && st != nil {
+			existingSlots = st.SlotMap
+		}
+		_, saveErr := byok.SaveStoredState(d.paths.BYOKConfigFile, normalized, existingSlots)
+		d.byokMu.Unlock()
+		if saveErr != nil {
+			return false
+		}
+	}
+	d.syncCommandCodeRuntimeAsync(normalized)
+	return true
 }
 
 func findProfileMapByID(profiles []any, id string) map[string]any {

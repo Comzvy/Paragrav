@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.11
+
+Paragrav `v1.1.5-rc.11` (`versionCode 17`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.10`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Added Multi-Account OpenCode Provider Support (Android + Go/Desktop):**
+  - Added `providerId="opencode"` support backed by OpenCode Console/Inference (`https://opencode.ai/inference/openai/v1` OpenAI-compatible wire protocol and live model discovery via `https://opencode.ai/inference/v1/models`).
+  - Implemented `OpenCodeAuthManager` (Kotlin) and `go/internal/byok/opencode.go` (Go): direct `OPENCODE_API_KEY` validation, OpenCode Console browser launch (`https://opencode.ai/console`), and automatic `auth.json` import from `~/.local/share/opencode/auth.json` (both legacy v1 keyed format and flat `apiKey` format).
+  - Added multi-account OpenCode profile management with preserved `openCodeEmail`, `openCodeUserId`, `openCodeUserName`, `openCodeKeyName`, and `openCodeAuthenticatedAt` metadata across Kotlin and Go config normalizers.
+  - Added **6 token-gated `@JavascriptInterface` bridge methods** on Android (`getOpenCodeAccounts`, `beginOpenCodeLogin`, `addOpenCodeApiKey`, `importOpenCodeAuthFile`, `switchOpenCodeAccount`, `removeOpenCodeAccount` — total **110** methods) and matching Windows Desktop Go bridge parity (`5` handlers bringing total to **113** registered methods + `__onAgOpenCodeLoginResult` callback bringing total to **20** canonical callbacks).
+  - Added `OpenCode (N)` tab in `NativeAccountsSheet` and WebView `ManageAccount` UI with inline API key form, `Open Console`, `Import auth.json`, `Use Now` switching, and per-account removal, plus `opencode` preset in `NativeAiModelsSheet` and `opencode-login` CLI subcommand.
+  - Added Go unit tests (`opencode_test.go`) and updated Android/Desktop bridge contract & parsing tests.
+
+---
+
 ## v1.1.5-rc.10
 
 Paragrav `v1.1.5-rc.10` (`versionCode 16`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.9`, `v1.1.4`, and earlier `v1.x` releases.

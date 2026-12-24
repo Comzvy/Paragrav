@@ -48,6 +48,14 @@ func TestOrchestratorModelSelectSuppressesComposerFocusInMainJS(t *testing.T) {
 		t.Fatalf("patched web/main.js missing __agSuppressModelSelectFocus wrapper in setHybridEnabled OFF branch")
 	}
 
+	// 2b. BYOK ::effort= grouping must store effort order in rOc (WeakMap), never sOc (function).
+	if strings.Contains(patched, `sOc.set(`) {
+		t.Fatalf("patched web/main.js contains invalid sOc.set(...) call (sOc is a function, not a WeakMap)")
+	}
+	if !strings.Contains(patched, `a.set(_gk,_d);rOc.set(_d,_l);`) {
+		t.Fatalf("patched web/main.js missing expected a.set(_gk,_d);rOc.set(_d,_l); WeakMap call")
+	}
+
 	// 3. Both patches must remain strictly idempotent.
 	if _, mod1Again := PatchHybridModels(patched); mod1Again {
 		t.Fatalf("PatchHybridModels must be idempotent")

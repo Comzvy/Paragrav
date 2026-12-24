@@ -463,7 +463,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		`if(_d.size<2)continue;var _f0=_d.get(_l[0]),` +
 		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)\s*$/i,"").trim()||_gk,` +
 		`_de=_d.has("medium")?"medium":_d.has("high")?"high":(_l.find(e=>e!=="none")??_l[0]);` +
-		`a.set(_gk,_d);sOc.set(_d,_l);c.groupsByKey.set(_gk,{displayName:_dn,byEffort:_d,labels:_q,defaultEffort:_de});` +
+		`a.set(_gk,_d);rOc.set(_d,_l);c.groupsByKey.set(_gk,{displayName:_dn,byEffort:_d,labels:_q,defaultEffort:_de});` +
 		`c.groupsByDisplayName.set(_dn,c.groupsByDisplayName.has(_dn)?null:_gk);` +
 		`for(let [_ef,_hit]of _be){c.byModelId.has(_hit[0])||c.byModelId.set(_hit[0],{groupKey:_gk,effort:_ef});c.byOption.set(_hit[1],{groupKey:_gk,effort:_ef})}}` +
 		`mX.set(a,c);return a}}`
@@ -481,8 +481,17 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 		if sbIdx := reOrchSb.FindStringSubmatchIndex(content); sbIdx != nil {
 			mapVar := submatchGroup(content, rbIdx, 3)
 			groupFn := submatchGroup(content, sbIdx, 3)
+			lookbackStart := rbIdx[0] - 600
+			if lookbackStart < 0 {
+				lookbackStart = 0
+			}
+			orderMapStmt := `typeof qYc!=="undefined"&&qYc?.set&&qYc.set(_d,_l);`
+			if om := regexp.MustCompile(`a\.set\(b,\s*d\);([A-Za-z0-9_$]+)\.set\(d,l\);`).FindStringSubmatch(content[lookbackStart:rbIdx[0]]); len(om) == 2 {
+				orderMapStmt = om[1] + `.set(_d,_l);`
+			}
+			sRbBody := strings.ReplaceAll(strings.TrimPrefix(rbRepl, `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}`), `qYc.set(_d,_l);`, orderMapStmt)
 			sRbRepl := submatchGroup(content, rbIdx, 1) +
-				strings.ReplaceAll(strings.TrimPrefix(rbRepl, `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}`), `c_.set(a,c);return a}}`, mapVar+`.set(a,c);return a}}`)
+				strings.ReplaceAll(sRbBody, `c_.set(a,c);return a}}`, mapVar+`.set(a,c);return a}}`)
 			sSbRepl := submatchGroup(content, sbIdx, 1) +
 				fmt.Sprintf(`((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=%s(a,b||{}))`, groupFn) +
 				submatchGroup(content, sbIdx, 4)

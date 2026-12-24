@@ -64,7 +64,7 @@ object AiProfileStore {
 
     @JvmStatic
     fun isKeylessAllowed(providerId: String?): Boolean {
-        return "custom" == providerId || "custom_anthropic" == providerId || "opencode" == providerId
+        return "custom" == providerId || "custom_anthropic" == providerId
     }
 
     @JvmStatic

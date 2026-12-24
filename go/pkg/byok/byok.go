@@ -370,7 +370,6 @@ const (
 	OpenCodeModelsURL    = ib.OpenCodeModelsURL
 	OpenCodeConsoleURL   = ib.OpenCodeConsoleURL
 	OpenCodeCLIUserAgent = ib.OpenCodeCLIUserAgent
-	OpenCodeFreeAPIKey   = ib.OpenCodeFreeAPIKey
 	OpenCodeClientName   = ib.OpenCodeClientName
 )
 

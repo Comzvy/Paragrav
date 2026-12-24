@@ -232,7 +232,7 @@ func BuildDefaultConfig() map[string]any {
 			),
 			"opencode": makeDefaultProvider(
 				"OpenCode Account",
-				"Use OpenCode free-tier models (no key needed) or sign in with an OpenCode Console API key (opencode.ai)",
+				"Sign in with an OpenCode Console API key (opencode.ai/console)",
 				OpenCodeAPIBaseURL,
 				"openai",
 				OpenCodeDefaultModels(),
@@ -261,7 +261,7 @@ func TrimTrailingSlashes(rawURL string) string {
 
 // IsKeylessAllowed returns true for local/custom providers that may operate without an API key.
 func IsKeylessAllowed(providerID string) bool {
-	return providerID == "custom" || providerID == "custom_anthropic" || providerID == "opencode"
+	return providerID == "custom" || providerID == "custom_anthropic"
 }
 
 // NormalizeWireProtocol resolves protocol aliases ("google-genai", "gemini", "messages", etc.).

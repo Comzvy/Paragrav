@@ -935,36 +935,7 @@ object NativeAccountsSheet {
                 }
             }.apply { isEnabled = !actionBusy }
 
-            val freeBtn = sheet.createCompactButton("Use Free Models", NativeBottomSheet.ButtonStyle.PRIMARY) {
-                if (actionBusy) return@createCompactButton
-                actionBusy = true
-                statusMessage = "Enabling OpenCode free models..."
-                statusTone = NativeBottomSheet.BadgeTone.ACCENT
-                render()
-                ioExecutor.execute {
-                    val (creds, err) = OpenCodeAuthManager.addFreeAccount(appCtx)
-                    if (creds != null) {
-                        OpenCodeAuthManager.applyOpenCodeConfigChange(appCtx)
-                    }
-                    sheet.postOnUi {
-                        actionBusy = false
-                        if (creds != null) {
-                            statusMessage = "OpenCode free models enabled (no API key needed)"
-                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
-                            refreshOpenCodeAsync(statusMessage, statusTone)
-                        } else {
-                            statusMessage = err ?: "Failed to enable OpenCode free models"
-                            statusTone = NativeBottomSheet.BadgeTone.DANGER
-                            render()
-                        }
-                    }
-                }
-            }.apply { isEnabled = !actionBusy }
-            actionRow.addView(freeBtn)
-            actionRow.addView(
-                saveKeyBtn,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(8) },
-            )
+            actionRow.addView(saveKeyBtn)
             actionRow.addView(
                 consoleBtn,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(8) },

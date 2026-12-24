@@ -3052,7 +3052,6 @@ object AiModelManager {
     }
 
     internal const val OPENCODE_CLI_USER_AGENT = "opencode/2.6.7"
-    internal const val OPENCODE_FREE_API_KEY = "public"
     internal const val OPENCODE_CLIENT_NAME = "opencode"
 
     private val openCodeSessionId: String by lazy {
@@ -3088,11 +3087,13 @@ object AiModelManager {
     @JvmStatic
     internal fun applyOpenCodeCompatHeaders(conn: HttpURLConnection?, apiKey: String?) {
         if (conn == null) return
-        val key = apiKey?.trim().orEmpty().ifEmpty { OPENCODE_FREE_API_KEY }
+        val key = apiKey?.trim().orEmpty()
         conn.setRequestProperty("User-Agent", OPENCODE_CLI_USER_AGENT)
         conn.setRequestProperty("x-opencode-client", OPENCODE_CLIENT_NAME)
         conn.setRequestProperty("x-opencode-session", openCodeSessionId)
-        conn.setRequestProperty("Authorization", "Bearer $key")
+        if (key.isNotEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer $key")
+        }
     }
 
     private fun sanitizeAnthropicToolId(rawId: String?): String {
@@ -4384,20 +4385,10 @@ object AiModelManager {
                 "opencode",
                 makeProvider(
                     "OpenCode Account",
-                    "Use OpenCode free-tier models (no key needed) or sign in with an OpenCode Console API key (opencode.ai)",
+                    "Sign in with an OpenCode Console API key (opencode.ai/console)",
                     "https://opencode.ai/inference/openai/v1",
                     "openai",
                     arrayOf(
-                        // OpenCode free-tier models (require no Console API key)
-                        makeModel("big-pickle", "Big Pickle (Free)", true, true, 200000L, 32000L),
-                        makeModel("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", true, true, 200000L, 32000L),
-                        makeModel("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", true, true, 200000L, 32000L),
-                        makeModel("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", true, true, 262144L, 32768L),
-                        makeModel("hy4-flash-free", "Hy4.1 Flash Free", true, true, 1048576L, 32768L),
-                        makeModel("flint-v1.1-free", "Flint 1.1 Free", true, true, 262144L, 32768L),
-                        makeModel("muse-ember-1.1-free", "Muse Ember 1.1 Free", true, true, 1048576L, 32768L),
-                        makeModel("iceman-free", "Iceman Free", true, true, 262144L, 32768L),
-                        makeModel("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", true, true, 1048576L, 32768L),
                         // Paid Console / Go models
                         makeModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000L, 64000L),
                         makeModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000L, 32768L),

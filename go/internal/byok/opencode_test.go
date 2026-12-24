@@ -112,8 +112,8 @@ func TestApplyOpenCodeCompatHeaders(t *testing.T) {
 	if h.Get("x-opencode-client") != OpenCodeClientName {
 		t.Fatalf("unexpected client header: %q", h.Get("x-opencode-client"))
 	}
-	if h.Get("Authorization") != "Bearer "+OpenCodeFreeAPIKey {
-		t.Fatalf("expected public free key, got %q", h.Get("Authorization"))
+	if h.Get("Authorization") != "" {
+		t.Fatalf("expected empty Authorization when no key provided, got %q", h.Get("Authorization"))
 	}
 	sid := h.Get("x-opencode-session")
 	if !strings.HasPrefix(sid, "ses_") || len(sid) != 30 {
@@ -152,12 +152,11 @@ func TestIsOpenCodeHost(t *testing.T) {
 	}
 }
 
-func TestOpenCodeDefaultModelsIncludesFreeTier(t *testing.T) {
+func TestOpenCodeDefaultModelsExcludesFreeTier(t *testing.T) {
 	models := OpenCodeDefaultModels()
 	if len(models) == 0 {
 		t.Fatal("expected OpenCode default models")
 	}
-	foundFree := false
 	for _, raw := range models {
 		m, _ := raw.(map[string]any)
 		if m == nil {
@@ -165,10 +164,7 @@ func TestOpenCodeDefaultModelsIncludesFreeTier(t *testing.T) {
 		}
 		id := asString(m["modelId"])
 		if id == "deepseek-v4.1-flash-free" || id == "big-pickle" {
-			foundFree = true
+			t.Fatalf("unexpected free-tier model in OpenCode default models: %q", id)
 		}
-	}
-	if !foundFree {
-		t.Fatal("expected OpenCode default models to include free-tier entries")
 	}
 }

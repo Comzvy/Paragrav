@@ -178,8 +178,7 @@ func FetchModelsFromProvider(
 	req.Header.Set("Accept", "application/json")
 	key := strings.TrimSpace(apiKey)
 	if ib.IsOpenCodeHost(targetURL) && !isGenAI && !isAnthropic {
-		// OpenCode's hosted gateway requires OpenCode client headers, and accepts
-		// the anonymous "public" key for its free-tier models.
+		// OpenCode's hosted gateway requires OpenCode client headers.
 		ib.ApplyOpenCodeCompatHeaders(req.Header, key)
 	} else if proto == "commandcode" {
 		req.Header.Set("User-Agent", "cli")

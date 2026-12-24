@@ -610,16 +610,6 @@ object OpenCodeAuthManager {
                     .put("maxOutputTokens", outTok),
             )
         }
-        // OpenCode free-tier models (require no Console API key).
-        add("big-pickle", "Big Pickle (Free)", true, 200000, 32000)
-        add("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", true, 200000, 32000)
-        add("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", true, 200000, 32000)
-        add("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", true, 262144, 32768)
-        add("hy4-flash-free", "Hy4.1 Flash Free", true, 1048576, 32768)
-        add("flint-v1.1-free", "Flint 1.1 Free", true, 262144, 32768)
-        add("muse-ember-1.1-free", "Muse Ember 1.1 Free", true, 1048576, 32768)
-        add("iceman-free", "Iceman Free", true, 262144, 32768)
-        add("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", true, 1048576, 32768)
         // Paid Console / Go models.
         add("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, 200000, 64000)
         add("gpt-5.2", "GPT-5.2 (OpenCode)", true, 400000, 32768)
@@ -628,15 +618,6 @@ object OpenCodeAuthManager {
         return arr
     }
 
-    @JvmStatic
-    fun addFreeAccount(context: Context, label: String? = null): Pair<Credentials?, String?> {
-        return addApiKeyAccount(
-            context = context,
-            apiKey = AiModelManager.OPENCODE_FREE_API_KEY,
-            label = label?.trim()?.ifEmpty { "OpenCode Free Models" },
-            validateOnline = false,
-        )
-    }
 
     private fun openCodeSessionId(): String {
         val now = System.currentTimeMillis()

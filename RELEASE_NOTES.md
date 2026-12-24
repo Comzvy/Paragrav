@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.14
+
+Paragrav `v1.1.5-rc.14` (`versionCode 20`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.13`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Removed OpenCode Free-Tier Models (Kept Console API Key Access):**
+  - Removed the anonymous `public` keyless free-tier mode, `Use Free Models` buttons, and 9 free-tier model presets from Android (`AiModelManager`, `AiProfileStore`, `OpenCodeAuthManager`, `NativeAccountsSheet`), Go/Desktop (`go/internal/byok`, `go/pkg/byok`), and WebView (`ai_models_menu/config.js`, `google_accounts/modal.js`).
+  - Kept OpenCode Console API key access (`OPENCODE_API_KEY`, `Open Console`, `auth.json` import, multi-account switching, and paid Console/Go models).
+  - Updated unit tests (`OpenCodeFreeTierTest.kt`, `go/internal/byok/opencode_test.go`).
+- **Optimized Account Management (`ManageAccount`) UI:**
+  - Converted `.agy-ga-tabs` to a full-width 3-column grid so `Google`, `CommandCode`, and `OpenCode` tabs fit cleanly on mobile screens without horizontal scrolling or clipping.
+  - Added polished `.agy-ga-input`, `.agy-ga-card-top`, and `.agy-ga-form-actions` styles for clean input padding, top-right status pill alignment, and inline validation feedback on empty key.
+  - Fixed missing `opencode` tab refresh handling in `refreshGoogleAccountsUi()`.
+
+---
+
 ## v1.1.5-rc.13
 
 Paragrav `v1.1.5-rc.13` (`versionCode 19`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.12`, `v1.1.4`, and earlier `v1.x` releases.

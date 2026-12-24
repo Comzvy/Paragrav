@@ -706,11 +706,11 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
       card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
 
       var top = document.createElement('div');
-      top.className = 'agy-ga-row';
+      top.className = 'agy-ga-card-top';
 
       var info = document.createElement('div');
       info.style.minWidth = '0';
-      info.style.flex = '1 1 200px';
+      info.style.flex = '1 1 auto';
       var nameEl = document.createElement('div');
       nameEl.className = 'agy-ga-email';
       nameEl.textContent = a.name || a.email || a.id;
@@ -723,6 +723,7 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
 
       var pills = document.createElement('div');
       pills.className = 'agy-ga-pills';
+      pills.style.flexShrink = '0';
       var pill = document.createElement('span');
       if (a.active) {
         pill.className = 'agy-ga-pill active';
@@ -780,25 +781,32 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
   formCard.className = 'agy-ga-card';
   var keyInput = document.createElement('input');
   keyInput.type = 'password';
-  keyInput.placeholder = 'OPENCODE_API_KEY (sk-...) — optional for free models';
+  keyInput.className = 'agy-ga-input';
+  keyInput.placeholder = 'OPENCODE_API_KEY (sk-...)';
   keyInput.autocomplete = 'off';
-  keyInput.style.width = '100%';
-  keyInput.style.marginBottom = '8px';
   var labelInput = document.createElement('input');
   labelInput.type = 'text';
+  labelInput.className = 'agy-ga-input';
   labelInput.placeholder = 'Optional label (e.g. Work / Personal)';
   labelInput.autocomplete = 'off';
-  labelInput.style.width = '100%';
-  labelInput.style.marginBottom = '8px';
+  var formStatus = document.createElement('div');
+  formStatus.className = 'agy-ga-status err';
+  formStatus.style.display = 'none';
   var formActions = document.createElement('div');
-  formActions.className = 'agy-ga-actions';
+  formActions.className = 'agy-ga-form-actions';
   var saveBtn = document.createElement('button');
   saveBtn.type = 'button';
   saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
   saveBtn.textContent = 'Validate & Save';
   saveBtn.addEventListener('click', function () {
     var key = keyInput.value.trim();
-    if (!key) return;
+    if (!key) {
+      formStatus.textContent = 'Enter an OpenCode Console API key first.';
+      formStatus.style.display = 'block';
+      keyInput.focus();
+      return;
+    }
+    formStatus.style.display = 'none';
     saveBtn.disabled = true;
     saveBtn.textContent = 'Validating...';
     try {
@@ -818,28 +826,17 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
       }
     } catch (_) {}
   });
-  var freeBtn = document.createElement('button');
-  freeBtn.type = 'button';
-  freeBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
-  freeBtn.textContent = 'Use Free Models (No Key)';
-  freeBtn.addEventListener('click', function () {
-    freeBtn.disabled = true;
-    freeBtn.textContent = 'Enabling...';
-    try {
-      if (window.Android && typeof window.Android.addOpenCodeApiKey === 'function') {
-        window.Android.addOpenCodeApiKey(getBridgeToken(), 'public', 'OpenCode Free Models');
-      }
-    } catch (_) {}
-    lastRenderedOcSig = '';
-    if (typeof onAfterChange === 'function') onAfterChange();
-  });
-  formActions.appendChild(freeBtn);
   formActions.appendChild(saveBtn);
   formActions.appendChild(consoleBtn);
+  formCard.appendChild(keyInput);
+  formCard.appendChild(labelInput);
+  formCard.appendChild(formStatus);
+  formCard.appendChild(formActions);
   if (st && st.hasLocalAuthFile && window.Android && typeof window.Android.importOpenCodeAuthFile === 'function') {
     var importBtn = document.createElement('button');
     importBtn.type = 'button';
     importBtn.className = 'agy-ga-btn agy-ga-btn-sm';
+    importBtn.style.width = '100%';
     importBtn.textContent = 'Import auth.json';
     importBtn.addEventListener('click', function () {
       importBtn.disabled = true;
@@ -848,11 +845,8 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
         window.Android.importOpenCodeAuthFile(getBridgeToken());
       } catch (_) {}
     });
-    formActions.appendChild(importBtn);
+    formCard.appendChild(importBtn);
   }
-  formCard.appendChild(keyInput);
-  formCard.appendChild(labelInput);
-  formCard.appendChild(formActions);
   body.appendChild(formCard);
 
   var footerRight = document.createElement('div');
@@ -879,7 +873,7 @@ function openOpenCodeModal() {
   title.textContent = 'OpenCode Accounts';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Use OpenCode free-tier models with no API key, or add your OpenCode Console API key and switch between multiple OpenCode accounts.';
+  sub.textContent = 'Add your OpenCode Console API key and switch between multiple OpenCode accounts.';
   tw.appendChild(title);
   tw.appendChild(sub);
   header.appendChild(tw);

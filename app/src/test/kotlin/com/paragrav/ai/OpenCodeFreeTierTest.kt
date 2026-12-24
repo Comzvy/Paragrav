@@ -3,7 +3,7 @@ package com.paragrav.ai
 import org.junit.Test
 
 /**
- * Pure-JVM tests for OpenCode free-tier support helpers.
+ * Pure-JVM tests for OpenCode compatibility helpers.
  */
 class OpenCodeFreeTierTest {
     private var passed = 0
@@ -20,7 +20,7 @@ class OpenCodeFreeTierTest {
 
     @Test
     fun testOpenCodeKeylessProviderAllowed() {
-        assertTrue("opencode keyless allowed", AiProfileStore.isKeylessAllowed("opencode"))
+        assertFalse("opencode not keyless", AiProfileStore.isKeylessAllowed("opencode"))
         assertTrue("custom keyless allowed", AiProfileStore.isKeylessAllowed("custom"))
         assertFalse("openai not keyless", AiProfileStore.isKeylessAllowed("openai"))
     }
@@ -49,7 +49,6 @@ class OpenCodeFreeTierTest {
     @Test
     fun testOpenCodeConstants() {
         assertTrue("CLI UA", AiModelManager.OPENCODE_CLI_USER_AGENT.startsWith("opencode/"))
-        assertTrue("public key", AiModelManager.OPENCODE_FREE_API_KEY == "public")
         assertTrue("client name", AiModelManager.OPENCODE_CLIENT_NAME == "opencode")
     }
 }

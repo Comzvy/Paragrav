@@ -321,7 +321,12 @@ function refreshGoogleAccountsUi(forceRefresh) {
       var eb = embeddedAccountState.body;
       var ef = embeddedAccountState.footer;
       if (eb && ef) {
-        if (embeddedAccountState.tab === 'commandcode') {
+        if (embeddedAccountState.tab === 'opencode') {
+          renderOpenCodeContent(eb, ef, function () {
+            invalidateAccountsCache();
+            renderEmbeddedAccountActive(false);
+          }, false);
+        } else if (embeddedAccountState.tab === 'commandcode') {
           renderCommandCodeContent(eb, ef, function () {
             invalidateAccountsCache();
             renderEmbeddedAccountActive(false);

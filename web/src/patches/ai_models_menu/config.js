@@ -550,9 +550,9 @@ var PROVIDER_META = {
   opencode: {
     id: 'opencode',
     shortName: 'OpenCode',
-    badge: 'Free + Console',
-    placeholderKey: 'sk-... (optional — leave blank for free models)',
-    helpText: 'Use OpenCode free-tier models with no API key (the "public" key is used automatically), or paste an OpenCode Console API key from opencode.ai/console for paid and Go models.'
+    badge: 'Console API',
+    placeholderKey: 'sk-...',
+    helpText: 'Paste an OpenCode Console API key from opencode.ai/console to use OpenCode models.'
   },
   multi: {
     id: 'multi',
@@ -752,21 +752,12 @@ function getDefaultConfig() {
       },
       opencode: {
         name: 'OpenCode Account',
-        description: 'Use OpenCode free-tier models (no key needed) or sign in with an OpenCode Console API key (opencode.ai)',
+        description: 'Sign in with an OpenCode Console API key (opencode.ai/console)',
         apiKey: '',
         baseUrl: 'https://opencode.ai/inference/openai/v1',
         wireProtocol: 'openai',
         customHeaders: {},
         models: [
-          { modelId: 'big-pickle', displayName: 'Big Pickle (Free)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000 },
-          { modelId: 'deepseek-v4.1-flash-free', displayName: 'DeepSeek V4.1 Flash Free', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000 },
-          { modelId: 'mimo-v2.6-flash-free', displayName: 'MiMo-V2.6-Flash Free', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000 },
-          { modelId: 'nemotron-3.5-lightning-free', displayName: 'Nemotron 3.5 Lightning Free', supportsThinking: true, enabled: true, maxTokens: 262144, maxOutputTokens: 32768 },
-          { modelId: 'hy4-flash-free', displayName: 'Hy4.1 Flash Free', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768 },
-          { modelId: 'flint-v1.1-free', displayName: 'Flint 1.1 Free', supportsThinking: true, enabled: true, maxTokens: 262144, maxOutputTokens: 32768 },
-          { modelId: 'muse-ember-1.1-free', displayName: 'Muse Ember 1.1 Free', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768 },
-          { modelId: 'iceman-free', displayName: 'Iceman Free', supportsThinking: true, enabled: true, maxTokens: 262144, maxOutputTokens: 32768 },
-          { modelId: 'nemotron-3.5-super-vl-free', displayName: 'Nemotron 3.5 Super VL Free', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768 },
           { modelId: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
           { modelId: 'gpt-5.2', displayName: 'GPT-5.2 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 400000, maxOutputTokens: 32768 },
           { modelId: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
@@ -793,7 +784,7 @@ function getBridgeToken() {
 }
 
 function isKeylessProviderId(pid) {
-  return pid === 'custom' || pid === 'custom_anthropic' || pid === 'opencode';
+  return pid === 'custom' || pid === 'custom_anthropic';
 }
 
 function generateProfileId() {

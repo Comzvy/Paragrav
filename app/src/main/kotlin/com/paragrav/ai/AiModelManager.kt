@@ -2297,9 +2297,9 @@ object AiModelManager {
                 } else {
                     CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
                 }
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
-                setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
 
                 if (isOpenCodeHostUrl(targetEndpoint)) {
                     applyOpenCodeCompatHeaders(c, cand.apiKey)

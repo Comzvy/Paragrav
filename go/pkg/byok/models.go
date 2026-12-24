@@ -176,7 +176,12 @@ func FetchModelsFromProvider(
 		return FetchModelsResult{OK: false, Error: RedactSecrets(err.Error(), apiKey)}
 	}
 	req.Header.Set("Accept", "application/json")
-	if proto == "commandcode" {
+	key := strings.TrimSpace(apiKey)
+	if ib.IsOpenCodeHost(targetURL) && !isGenAI && !isAnthropic {
+		// OpenCode's hosted gateway requires OpenCode client headers, and accepts
+		// the anonymous "public" key for its free-tier models.
+		ib.ApplyOpenCodeCompatHeaders(req.Header, key)
+	} else if proto == "commandcode" {
 		req.Header.Set("User-Agent", "cli")
 		req.Header.Set("x-command-code-version", ib.CommandCodeCLIVersion)
 		req.Header.Set("x-cli-environment", "production")
@@ -186,7 +191,6 @@ func FetchModelsFromProvider(
 		req.Header.Set("User-Agent", "Paragrav-Desktop/1.0")
 	}
 
-	key := strings.TrimSpace(apiKey)
 	switch {
 	case isGenAI:
 		if key != "" {
@@ -198,7 +202,7 @@ func FetchModelsFromProvider(
 			req.Header.Set("x-api-key", key)
 		}
 	default:
-		if key != "" {
+		if key != "" && !ib.IsOpenCodeHost(targetURL) {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 	}
@@ -435,6 +439,9 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		if id == "" || seen[id] || isNonChatModel(id) {
 			continue
 		}
+		if rawType, _ := m["type"].(string); isNonChatModelType(rawType) {
+			continue
+		}
 		seen[id] = true
 		disp := firstNonEmptyString(m, "display_name", "displayName", "name")
 		if disp == "" {
@@ -454,11 +461,24 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 				outLimit = tpOut
 			}
 		}
+		// OpenCode-style model catalog: {"limit":{"context":...,"input":...,"output":...}}
+		// and {"capabilities":{"reasoning":{"supported":true,"effort":[...]}}}.
+		if limitObj, ok := m["limit"].(map[string]any); ok {
+			if limCtx := intField(limitObj, 0, "context", "input"); limCtx > 0 {
+				inLimit = limCtx
+			}
+			if limOut := intField(limitObj, 0, "output"); limOut > 0 {
+				outLimit = limOut
+			}
+		}
 		efforts := ExtractCanonicalEfforts(m)
+		if efforts == nil {
+			efforts = extractOpenCodeModelEfforts(m)
+		}
 		if efforts == nil {
 			efforts = []string{}
 		}
-		thinking := boolField(m, "supportsThinking") || len(efforts) > 0 || IsReasoningModelID(id)
+		thinking := boolField(m, "supportsThinking") || len(efforts) > 0 || IsReasoningModelID(id) || hasOpenCodeReasoning(m)
 		out = append(out, DiscoveredModel{
 			ModelID:          id,
 			DisplayName:      disp,
@@ -470,6 +490,58 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 		})
 	}
 	return out
+}
+
+func isNonChatModelType(rawType string) bool {
+	switch strings.ToLower(strings.TrimSpace(rawType)) {
+	case "", "chat", "language", "model":
+		return false
+	case "image", "video", "embedding", "speech", "transcription", "audio", "decision", "rerank":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasOpenCodeReasoning(m map[string]any) bool {
+	caps, ok := m["capabilities"].(map[string]any)
+	if !ok {
+		return false
+	}
+	switch r := caps["reasoning"].(type) {
+	case bool:
+		return r
+	case map[string]any:
+		if supported, ok := r["supported"].(bool); ok {
+			return supported
+		}
+		return true
+	}
+	return false
+}
+
+func extractOpenCodeModelEfforts(m map[string]any) []string {
+	caps, ok := m["capabilities"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	r, ok := caps["reasoning"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := r["effort"].([]any)
+	if !ok {
+		return nil
+	}
+	efforts := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			if t := strings.TrimSpace(s); t != "" {
+				efforts = append(efforts, t)
+			}
+		}
+	}
+	return CanonicalizeEfforts(efforts)
 }
 
 func firstNonEmptyString(m map[string]any, keys ...string) string {

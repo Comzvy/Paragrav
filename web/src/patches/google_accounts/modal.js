@@ -780,7 +780,7 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
   formCard.className = 'agy-ga-card';
   var keyInput = document.createElement('input');
   keyInput.type = 'password';
-  keyInput.placeholder = 'OPENCODE_API_KEY (sk-...)';
+  keyInput.placeholder = 'OPENCODE_API_KEY (sk-...) — optional for free models';
   keyInput.autocomplete = 'off';
   keyInput.style.width = '100%';
   keyInput.style.marginBottom = '8px';
@@ -818,6 +818,22 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
       }
     } catch (_) {}
   });
+  var freeBtn = document.createElement('button');
+  freeBtn.type = 'button';
+  freeBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  freeBtn.textContent = 'Use Free Models (No Key)';
+  freeBtn.addEventListener('click', function () {
+    freeBtn.disabled = true;
+    freeBtn.textContent = 'Enabling...';
+    try {
+      if (window.Android && typeof window.Android.addOpenCodeApiKey === 'function') {
+        window.Android.addOpenCodeApiKey(getBridgeToken(), 'public', 'OpenCode Free Models');
+      }
+    } catch (_) {}
+    lastRenderedOcSig = '';
+    if (typeof onAfterChange === 'function') onAfterChange();
+  });
+  formActions.appendChild(freeBtn);
   formActions.appendChild(saveBtn);
   formActions.appendChild(consoleBtn);
   if (st && st.hasLocalAuthFile && window.Android && typeof window.Android.importOpenCodeAuthFile === 'function') {
@@ -863,7 +879,7 @@ function openOpenCodeModal() {
   title.textContent = 'OpenCode Accounts';
   var sub = document.createElement('div');
   sub.className = 'agy-ga-subtitle';
-  sub.textContent = 'Add your OpenCode Console API key and switch between multiple OpenCode accounts.';
+  sub.textContent = 'Use OpenCode free-tier models with no API key, or add your OpenCode Console API key and switch between multiple OpenCode accounts.';
   tw.appendChild(title);
   tw.appendChild(sub);
   header.appendChild(tw);

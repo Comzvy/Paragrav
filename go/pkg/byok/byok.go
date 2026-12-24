@@ -157,9 +157,9 @@ func BuildCandidateChain(
 func BuildExhaustedPoolErrorMessage(usable []ProfileSpec, health *AiProfileHealth, nowMs int64, setupErr string) string {
 	return ib.BuildExhaustedPoolErrorMessage(usable, health, nowMs, setupErr)
 }
-func IsUsableProfile(p *ProfileSpec) bool    { return ib.IsUsableProfile(p) }
+func IsUsableProfile(p *ProfileSpec) bool     { return ib.IsUsableProfile(p) }
 func IsKeylessAllowed(providerID string) bool { return ib.IsKeylessAllowed(providerID) }
-func IsReasoningModelID(id string) bool      { return ib.IsReasoningModelID(id) }
+func IsReasoningModelID(id string) bool       { return ib.IsReasoningModelID(id) }
 func IsValidModelID(modelID string, allowSlash bool) bool {
 	return ib.IsValidModelID(modelID, allowSlash)
 }
@@ -169,7 +169,7 @@ func TrimTrailingSlashes(rawURL string) string  { return ib.TrimTrailingSlashes(
 func NormalizeWireProtocol(rawProtocol, providerID string) string {
 	return ib.NormalizeWireProtocol(rawProtocol, providerID)
 }
-func NormalizeEffortValue(raw string) string       { return ib.NormalizeEffortValue(raw) }
+func NormalizeEffortValue(raw string) string { return ib.NormalizeEffortValue(raw) }
 func CanonicalizeEfforts(rawEfforts []string) []string {
 	return ib.CanonicalizeEfforts(rawEfforts)
 }
@@ -366,9 +366,12 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 type OpenCodeCredentials = ib.OpenCodeCredentials
 
 const (
-	OpenCodeAPIBaseURL = ib.OpenCodeAPIBaseURL
-	OpenCodeModelsURL  = ib.OpenCodeModelsURL
-	OpenCodeConsoleURL = ib.OpenCodeConsoleURL
+	OpenCodeAPIBaseURL   = ib.OpenCodeAPIBaseURL
+	OpenCodeModelsURL    = ib.OpenCodeModelsURL
+	OpenCodeConsoleURL   = ib.OpenCodeConsoleURL
+	OpenCodeCLIUserAgent = ib.OpenCodeCLIUserAgent
+	OpenCodeFreeAPIKey   = ib.OpenCodeFreeAPIKey
+	OpenCodeClientName   = ib.OpenCodeClientName
 )
 
 func ResolveOpenCodeAuthFilePath(homeDir string) string {
@@ -379,6 +382,18 @@ func ReadOpenCodeAuthFile(path string) (*OpenCodeCredentials, error) {
 }
 func ValidateOpenCodeAPIKey(ctx context.Context, modelsURL, apiKey string) (*OpenCodeCredentials, error) {
 	return ib.ValidateOpenCodeAPIKey(ctx, modelsURL, apiKey)
+}
+func IsOpenCodeHost(rawURL string) bool {
+	return ib.IsOpenCodeHost(rawURL)
+}
+func ApplyOpenCodeCompatHeaders(h http.Header, apiKey string) {
+	ib.ApplyOpenCodeCompatHeaders(h, apiKey)
+}
+func OpenCodeSessionID() string {
+	return ib.OpenCodeSessionID()
+}
+func OpenCodeDefaultModels() []any {
+	return ib.OpenCodeDefaultModels()
 }
 
 // ---------------------------------------------------------------------------
@@ -463,7 +478,7 @@ func CheckProxyHealth(healthURL string, expectedService string) (*HealthResponse
 // Local AI & Small-Context Compaction Helpers
 // ---------------------------------------------------------------------------
 
-func IsLoopbackBaseURL(rawURL string) bool        { return ib.IsLoopbackBaseURL(rawURL) }
+func IsLoopbackBaseURL(rawURL string) bool         { return ib.IsLoopbackBaseURL(rawURL) }
 func IsManagedLocalProfile(spec *ProfileSpec) bool { return ib.IsManagedLocalProfile(spec) }
 func IsLocalProfile(spec *ProfileSpec) bool        { return ib.IsLocalProfile(spec) }
 func ShouldCompactLocalPrompt(spec *ProfileSpec) bool {

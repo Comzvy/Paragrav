@@ -232,15 +232,10 @@ func BuildDefaultConfig() map[string]any {
 			),
 			"opencode": makeDefaultProvider(
 				"OpenCode Account",
-				"Sign in with your OpenCode Console API key (opencode.ai) to use OpenCode Zen & Go models",
+				"Use OpenCode free-tier models (no key needed) or sign in with an OpenCode Console API key (opencode.ai)",
 				OpenCodeAPIBaseURL,
 				"openai",
-				[]any{
-					makeDefaultModel("claude-sonnet-4-5", "Claude Sonnet 4.5 (OpenCode)", true, true, 200000, 64000),
-					makeDefaultModel("gpt-4.1", "GPT-4.1 (OpenCode)", false, true, 1047576, 32768),
-					makeDefaultModel("gemini-2.5-pro", "Gemini 2.5 Pro (OpenCode)", true, true, 1048576, 65536),
-					makeDefaultModel("deepseek-v3", "DeepSeek V3 (OpenCode)", true, true, 128000, 16384),
-				},
+				OpenCodeDefaultModels(),
 			),
 			"custom": makeDefaultProvider(
 				"Custom Endpoint / Local LLM",
@@ -266,7 +261,7 @@ func TrimTrailingSlashes(rawURL string) string {
 
 // IsKeylessAllowed returns true for local/custom providers that may operate without an API key.
 func IsKeylessAllowed(providerID string) bool {
-	return providerID == "custom" || providerID == "custom_anthropic"
+	return providerID == "custom" || providerID == "custom_anthropic" || providerID == "opencode"
 }
 
 // NormalizeWireProtocol resolves protocol aliases ("google-genai", "gemini", "messages", etc.).

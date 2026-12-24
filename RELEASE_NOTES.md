@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.12
+
+Paragrav `v1.1.5-rc.12` (`versionCode 18`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.11`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Enabled OpenCode Free-Tier Models (Android + Go/Desktop + Web UI):**
+  - Added OpenCode client-compatibility headers to every upstream OpenCode request across Go BYOK (`go/internal/byok`), Android `AiModelManager` / `CloudCodeHybridProxy` / `OpenCodeAuthManager`, and the Windows Desktop gateway (`desktop/internal/gateway/ai_router.go`): `User-Agent: opencode/2.6.7`, `x-opencode-client: opencode`, and a session ID in OpenCode's `ses_<timestamp><base62>` format via `x-opencode-session`.
+  - Anonymous free-tier access now uses the OpenCode `Bearer public` key with no login required: the `opencode` provider is keyless-allowed in both Go (`IsKeylessAllowed`) and Kotlin (`isKeylessAllowed`), and model/chat requests add the required compatibility headers automatically for `opencode.ai` hosts.
+  - Added free-tier model presets (`big-pickle`, `deepseek-v4.1-flash-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free`, `hy4-flash-free`, `flint-v1.1-free`, `muse-ember-1.1-free`, `iceman-free`, `nemotron-3.5-super-vl-free`) alongside paid OpenCode models in Go and Kotlin provider defaults and the AI Models selector.
+  - Improved OpenCode model discovery to parse `type` (skipping non-chat models), `limit.{context,input,output}` token limits, and `capabilities.reasoning.effort` reasoning efforts.
+  - Added a **Use Free Models** button in both the Android native OpenCode account sheet (`NativeAccountsSheet`) and the WebView OpenCode account modal (`google_accounts/modal.js`), one-tap establishing the anonymous OpenCode Free Models account without an API key.
+  - Added tests: `go/internal/byok/opencode_test.go`, `go/pkg/byok/byok_test.go`, and `app/src/test/kotlin/com/paragrav/ai/OpenCodeFreeTierTest.kt`.
+
+---
+
 ## v1.1.5-rc.11
 
 Paragrav `v1.1.5-rc.11` (`versionCode 17`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.10`, `v1.1.4`, and earlier `v1.x` releases.

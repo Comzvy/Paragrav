@@ -2669,6 +2669,10 @@ object CloudCodeHybridProxy {
                 c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
 
+                if (AiModelManager.isOpenCodeHostUrl(targetUrl)) {
+                    AiModelManager.applyOpenCodeCompatHeaders(c, cand.apiKey)
+                }
+
                 if ("commandcode" == proto) {
                     c.setRequestProperty("User-Agent", "cli")
                     c.setRequestProperty("x-command-code-version", "1.99.0")

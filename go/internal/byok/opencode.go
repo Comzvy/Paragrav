@@ -2,11 +2,14 @@ package byok
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,9 +23,97 @@ const (
 	OpenCodeModelsURL = "https://opencode.ai/inference/v1/models"
 	// OpenCodeConsoleURL is the web console URL where users create/copy API keys.
 	OpenCodeConsoleURL = "https://opencode.ai/console"
+	// OpenCodeCLIUserAgent is the OpenCode client User-Agent accepted by the
+	// hosted inference gateway (free-tier models require an OpenCode client UA).
+	OpenCodeCLIUserAgent = "opencode/2.6.7"
+	// OpenCodeFreeAPIKey is the anonymous public key used for OpenCode free-tier models.
+	OpenCodeFreeAPIKey = "public"
+	// OpenCodeClientName is sent in x-opencode-client for attribution/compatibility.
+	OpenCodeClientName = "opencode"
 
-	openCodeAuthTimeout = 10 * time.Second
+	openCodeAuthTimeout     = 10 * time.Second
+	openCodeSessionAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 )
+
+var openCodeSession = initOpenCodeSessionID()
+
+// initOpenCodeSessionID creates a valid OpenCode-format session ID (`ses_` + 12 hex
+// timestamp + 14 base62 chars). It stays stable for the lifetime of the process so
+// upstream prompt caching can reuse the conversation routing key.
+func initOpenCodeSessionID() string {
+	now := time.Now().UnixMilli()
+	value := ^uint64(now)
+	var timeBuf [6]byte
+	for i := 0; i < 6; i++ {
+		timeBuf[i] = byte((value >> uint(40-8*i)) & 0xff)
+	}
+	random := make([]byte, 14)
+	if _, err := rand.Read(random); err != nil {
+		for i := range random {
+			random[i] = byte(time.Now().UnixNano() >> uint(i%8))
+		}
+	}
+	var b strings.Builder
+	b.Grow(40)
+	b.WriteString("ses_")
+	b.WriteString(hex.EncodeToString(timeBuf[:]))
+	for _, v := range random {
+		b.WriteByte(openCodeSessionAlphabet[int(v)%len(openCodeSessionAlphabet)])
+	}
+	return b.String()
+}
+
+// OpenCodeSessionID returns the process-wide OpenCode-compatible session ID.
+func OpenCodeSessionID() string {
+	return openCodeSession
+}
+
+// OpenCodeDefaultModels returns the default OpenCode model catalog. Free-tier
+// models are listed first so they are immediately selectable without an API key.
+func OpenCodeDefaultModels() []any {
+	return []any{
+		makeDefaultModel("big-pickle", "Big Pickle (Free)", true, true, 200000, 32000),
+		makeDefaultModel("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", true, true, 200000, 32000),
+		makeDefaultModel("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", true, true, 200000, 32000),
+		makeDefaultModel("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", true, true, 262144, 32768),
+		makeDefaultModel("hy4-flash-free", "Hy4.1 Flash Free", true, true, 1048576, 32768),
+		makeDefaultModel("flint-v1.1-free", "Flint 1.1 Free", true, true, 262144, 32768),
+		makeDefaultModel("muse-ember-1.1-free", "Muse Ember 1.1 Free", true, true, 1048576, 32768),
+		makeDefaultModel("iceman-free", "Iceman Free", true, true, 262144, 32768),
+		makeDefaultModel("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", true, true, 1048576, 32768),
+		makeDefaultModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000, 64000),
+		makeDefaultModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000, 32768),
+		makeDefaultModel("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576, 65536),
+		makeDefaultModel("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000, 32768),
+	}
+}
+
+// IsOpenCodeHost reports whether rawURL points at opencode.ai or a subdomain.
+func IsOpenCodeHost(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai")
+}
+
+// ApplyOpenCodeCompatHeaders adds the OpenCode-compatible client headers required
+// by the hosted inference gateway. Free-tier requests use the public anonymous key
+// when no Console API key is configured.
+func ApplyOpenCodeCompatHeaders(h http.Header, apiKey string) {
+	if h == nil {
+		return
+	}
+	h.Set("User-Agent", OpenCodeCLIUserAgent)
+	h.Set("x-opencode-client", OpenCodeClientName)
+	h.Set("x-opencode-session", openCodeSession)
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		key = OpenCodeFreeAPIKey
+	}
+	h.Set("Authorization", "Bearer "+key)
+}
 
 var openCodeHTTPClient = &http.Client{
 	Timeout:   openCodeAuthTimeout,
@@ -143,7 +234,9 @@ func ValidateOpenCodeAPIKey(ctx context.Context, modelsURL, apiKey string) (*Ope
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("User-Agent", "Paragrav/1.0")
+	req.Header.Set("User-Agent", OpenCodeCLIUserAgent)
+	req.Header.Set("x-opencode-client", OpenCodeClientName)
+	req.Header.Set("x-opencode-session", openCodeSession)
 
 	resp, err := openCodeHTTPClient.Do(req)
 	if err != nil {

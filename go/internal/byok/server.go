@@ -616,15 +616,15 @@ func buildCatalogModelEntry(
 		supportedMimeTypes["application/pdf"] = true
 	}
 	info := map[string]any{
-		"displayName":        displayName,
-		"model":              modelEnumName,
-		"apiProvider":        "API_PROVIDER_GOOGLE_EVERGREEN",
-		"modelProvider":      "MODEL_PROVIDER_GOOGLE",
-		"supportsThinking":   supportsThinking,
-		"supportsImages":     supportsImages,
-		"recommended":        true,
-		"maxTokens":          effectiveMaxTokens,
-		"maxOutputTokens":    effectiveMaxOutputTokens,
+		"displayName":      displayName,
+		"model":            modelEnumName,
+		"apiProvider":      "API_PROVIDER_GOOGLE_EVERGREEN",
+		"modelProvider":    "MODEL_PROVIDER_GOOGLE",
+		"supportsThinking": supportsThinking,
+		"supportsImages":   supportsImages,
+		"recommended":      true,
+		"maxTokens":        effectiveMaxTokens,
+		"maxOutputTokens":  effectiveMaxOutputTokens,
 		"quotaInfo": map[string]any{
 			"remainingFraction": remFrac,
 		},
@@ -2180,6 +2180,9 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 	}
 
+	if buildErr == nil && IsOpenCodeHost(targetURL) {
+		ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+	}
 	for k, v := range sanitizedCustom {
 		setHTTPHeaderCaseInsensitive(reqHeaders, k, v)
 	}

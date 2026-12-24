@@ -102,3 +102,73 @@ func TestValidateOpenCodeAPIKey(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyOpenCodeCompatHeaders(t *testing.T) {
+	h := make(http.Header)
+	ApplyOpenCodeCompatHeaders(h, "")
+	if h.Get("User-Agent") != OpenCodeCLIUserAgent {
+		t.Fatalf("unexpected UA: %q", h.Get("User-Agent"))
+	}
+	if h.Get("x-opencode-client") != OpenCodeClientName {
+		t.Fatalf("unexpected client header: %q", h.Get("x-opencode-client"))
+	}
+	if h.Get("Authorization") != "Bearer "+OpenCodeFreeAPIKey {
+		t.Fatalf("expected public free key, got %q", h.Get("Authorization"))
+	}
+	sid := h.Get("x-opencode-session")
+	if !strings.HasPrefix(sid, "ses_") || len(sid) != 30 {
+		t.Fatalf("invalid session id: %q", sid)
+	}
+	for i := 4; i < len(sid); i++ {
+		c := sid[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		if !ok {
+			t.Fatalf("invalid session char %q in %q", c, sid)
+		}
+	}
+
+	h2 := make(http.Header)
+	ApplyOpenCodeCompatHeaders(h2, "oc_sk_real")
+	if h2.Get("Authorization") != "Bearer oc_sk_real" {
+		t.Fatalf("expected real key preserved, got %q", h2.Get("Authorization"))
+	}
+	if h2.Get("x-opencode-session") != sid {
+		t.Fatalf("expected stable session id")
+	}
+}
+
+func TestIsOpenCodeHost(t *testing.T) {
+	cases := map[string]bool{
+		"https://opencode.ai/inference/openai/v1": true,
+		"https://api.opencode.ai/v1":              true,
+		"https://opencode.ai.evil.com/v1":         false,
+		"https://notopencode.ai/v1":               false,
+		"":                                        false,
+	}
+	for in, want := range cases {
+		if got := IsOpenCodeHost(in); got != want {
+			t.Fatalf("IsOpenCodeHost(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestOpenCodeDefaultModelsIncludesFreeTier(t *testing.T) {
+	models := OpenCodeDefaultModels()
+	if len(models) == 0 {
+		t.Fatal("expected OpenCode default models")
+	}
+	foundFree := false
+	for _, raw := range models {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		id := asString(m["modelId"])
+		if id == "deepseek-v4.1-flash-free" || id == "big-pickle" {
+			foundFree = true
+		}
+	}
+	if !foundFree {
+		t.Fatal("expected OpenCode default models to include free-tier entries")
+	}
+}

@@ -491,7 +491,9 @@ object OpenCodeAuthManager {
             opened.readTimeout = 10000
             opened.setRequestProperty("Accept", "application/json")
             opened.setRequestProperty("Authorization", "Bearer $key")
-            opened.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+            opened.setRequestProperty("User-Agent", AiModelManager.OPENCODE_CLI_USER_AGENT)
+            opened.setRequestProperty("x-opencode-client", AiModelManager.OPENCODE_CLIENT_NAME)
+            opened.setRequestProperty("x-opencode-session", openCodeSessionId())
 
             val status = opened.responseCode
             val stream = if (status in 200..299) opened.inputStream else opened.errorStream
@@ -608,10 +610,47 @@ object OpenCodeAuthManager {
                     .put("maxOutputTokens", outTok),
             )
         }
-        add("claude-sonnet-4-5", "Claude Sonnet 4.5 (OpenCode)", true, 200000, 64000)
-        add("gpt-4.1", "GPT-4.1 (OpenCode)", false, 1047576, 32768)
-        add("gemini-2.5-pro", "Gemini 2.5 Pro (OpenCode)", true, 1048576, 65536)
-        add("deepseek-v3", "DeepSeek V3 (OpenCode)", true, 128000, 16384)
+        // OpenCode free-tier models (require no Console API key).
+        add("big-pickle", "Big Pickle (Free)", true, 200000, 32000)
+        add("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", true, 200000, 32000)
+        add("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", true, 200000, 32000)
+        add("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", true, 262144, 32768)
+        add("hy4-flash-free", "Hy4.1 Flash Free", true, 1048576, 32768)
+        add("flint-v1.1-free", "Flint 1.1 Free", true, 262144, 32768)
+        add("muse-ember-1.1-free", "Muse Ember 1.1 Free", true, 1048576, 32768)
+        add("iceman-free", "Iceman Free", true, 262144, 32768)
+        add("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", true, 1048576, 32768)
+        // Paid Console / Go models.
+        add("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, 200000, 64000)
+        add("gpt-5.2", "GPT-5.2 (OpenCode)", true, 400000, 32768)
+        add("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, 1048576, 65536)
+        add("glm-5.3", "GLM-5.3 (OpenCode)", true, 200000, 32768)
         return arr
+    }
+
+    @JvmStatic
+    fun addFreeAccount(context: Context, label: String? = null): Pair<Credentials?, String?> {
+        return addApiKeyAccount(
+            context = context,
+            apiKey = AiModelManager.OPENCODE_FREE_API_KEY,
+            label = label?.trim()?.ifEmpty { "OpenCode Free Models" },
+            validateOnline = false,
+        )
+    }
+
+    private fun openCodeSessionId(): String {
+        val now = System.currentTimeMillis()
+        val value = now.inv()
+        val timeHex = StringBuilder(12)
+        for (i in 0 until 6) {
+            val b = ((value ushr (40 - 8 * i)) and 0xff).toInt()
+            timeHex.append(String.format(Locale.US, "%02x", b))
+        }
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        val rnd = java.security.SecureRandom()
+        val sb = StringBuilder(40)
+        sb.append("ses_").append(timeHex)
+        repeat(14) { sb.append(alphabet[rnd.nextInt(alphabet.length)]) }
+        return sb.toString()
     }
 }

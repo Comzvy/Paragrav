@@ -541,6 +541,9 @@ func (s *Server) attemptOpenAIChat(
 			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
 		}
 	}
+	if byok.IsOpenCodeHost(targetURL) {
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)
 	}
@@ -682,6 +685,9 @@ func (s *Server) attemptAnthropicViaOpenAI(
 		if !byok.IsOfficialAnthropicURL(targetURL) {
 			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
 		}
+	}
+	if byok.IsOpenCodeHost(targetURL) {
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
 	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)
@@ -936,6 +942,9 @@ func (s *Server) attemptNativeAnthropic(
 			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
 		}
 	}
+	if byok.IsOpenCodeHost(targetURL) {
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)
 	}
@@ -1128,6 +1137,9 @@ func (s *Server) attemptNativeGenAI(
 	}
 	if cand.APIKey != "" {
 		reqHeaders.Set("x-goog-api-key", cand.APIKey)
+	}
+	if byok.IsOpenCodeHost(targetURL) {
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
 	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)

@@ -1431,7 +1431,9 @@ object AiModelManager {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
-                if ("commandcode" == proto) {
+                if (isOpenCodeHostUrl(targetUrl)) {
+                    applyOpenCodeCompatHeaders(this, apiKey)
+                } else if ("commandcode" == proto) {
                     setRequestProperty("User-Agent", "cli")
                     setRequestProperty("x-command-code-version", "1.99.0")
                     setRequestProperty("x-cli-environment", "production")
@@ -1443,7 +1445,9 @@ object AiModelManager {
             }
 
             val key = apiKey?.trim() ?: ""
-            if (isGenAi) {
+            if (isOpenCodeHostUrl(targetUrl)) {
+                // Headers (including Bearer public/key) were set above.
+            } else if (isGenAi) {
                 if (key.isNotEmpty()) {
                     conn.setRequestProperty("x-goog-api-key", key)
                 }
@@ -1580,6 +1584,10 @@ object AiModelManager {
         }
         if (src == null && reasoningObj != null) {
             src = reasoningObj.optJSONArray("supported_efforts") ?: reasoningObj.optJSONArray("efforts")
+        }
+        if (src == null && caps != null) {
+            src = caps.optJSONObject("reasoning")?.optJSONArray("effort")
+                ?: caps.optJSONObject("reasoning")?.optJSONArray("efforts")
         }
         if (src == null) src = item.optJSONArray("supported_efforts")
         if (src == null) src = item.optJSONArray("efforts")
@@ -1719,6 +1727,8 @@ object AiModelManager {
             val item = arr.optJSONObject(i) ?: continue
             val id = item.optString("id", item.optString("modelId", "")).trim()
             if (id.isEmpty() || isNonChatModel(id)) continue
+            val rawType = item.optString("type", "").trim().lowercase(Locale.US)
+            if (rawType.isNotEmpty() && rawType != "chat" && rawType != "language" && rawType != "model") continue
             var disp = item.optString(
                 "display_name",
                 item.optString("name", item.optString("displayName", id))
@@ -1752,6 +1762,7 @@ object AiModelManager {
                 efforts.isEmpty()
             val apiSupportsReasoning = hasNonNoneEffort ||
                 (caps != null && (caps.optBoolean("reasoning_text", false) || caps.optBoolean("reasoning", false))) ||
+                (caps?.optJSONObject("reasoning") != null) ||
                 (reasoningObj != null && reasoningObj.optBoolean("mandatory", false)) ||
                 containsStringInJsonArray(supportedParams, "reasoning") ||
                 containsStringInJsonArray(supportedParams, "reasoning_effort")
@@ -1773,10 +1784,12 @@ object AiModelManager {
                 defaultOut = 8192L
             }
             val meta = item.optJSONObject("meta")
+            val limitObj = item.optJSONObject("limit")
             val maxTokens = when {
                 liveServerCtx > 0L -> liveServerCtx
                 item.optLong("n_ctx", 0L) > 0L -> item.optLong("n_ctx", 0L)
                 meta != null && meta.optLong("n_ctx_train", 0L) > 0L -> meta.optLong("n_ctx_train", 0L)
+                limitObj != null && firstPositiveLong(limitObj, "context", "input") > 0L -> firstPositiveLong(limitObj, "context", "input")
                 else -> firstPositiveLong(
                     item,
                     "context_window", "contextWindow", "max_context_window",
@@ -1789,7 +1802,7 @@ object AiModelManager {
             val rawMaxOut = firstPositiveLong(
                 item,
                 "max_output_tokens", "max_completion_tokens", "maxOutputTokens"
-            )
+            ).let { if (it > 0L) it else if (limitObj != null) firstPositiveLong(limitObj, "output") else 0L }
             // language_server requires maxOutputTokens <= 40000 (MaxTokenLimit = ctx - 40000 must fit), so hard-cap at 32768.
             val effectiveMaxOut = minOf(minOf(if (rawMaxOut > 0L) rawMaxOut else fallbackOut, effectiveMaxTokens), 32768L)
 
@@ -2284,12 +2297,18 @@ object AiModelManager {
                 } else {
                     CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
                 }
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                c.setRequestProperty("User-Agent", "Paragrav-Android/2.0")
-                c.setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("User-Agent", "Paragrav-Android/2.0")
+                setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+
+                if (isOpenCodeHostUrl(targetEndpoint)) {
+                    applyOpenCodeCompatHeaders(c, cand.apiKey)
+                }
 
                 if (cand.apiKey.isNotEmpty()) {
-                    if ("anthropic" == cand.providerId || "custom_anthropic" == cand.providerId) {
+                    if (isOpenCodeHostUrl(targetEndpoint)) {
+                        // Already applied by applyOpenCodeCompatHeaders.
+                    } else if ("anthropic" == cand.providerId || "custom_anthropic" == cand.providerId) {
                         c.setRequestProperty("x-api-key", cand.apiKey)
                         c.setRequestProperty("anthropic-version", "2023-06-01")
                         c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
@@ -2559,6 +2578,9 @@ object AiModelManager {
                 setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 setRequestProperty("anthropic-version", "2023-06-01")
                 setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                if (isOpenCodeHostUrl(targetEndpoint)) {
+                    applyOpenCodeCompatHeaders(this, cand.apiKey)
+                }
                 if (cand.apiKey.isNotEmpty()) {
                     setRequestProperty("x-api-key", cand.apiKey)
                     setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
@@ -2845,6 +2867,9 @@ object AiModelManager {
                 setRequestProperty("User-Agent", "Paragrav-Android/2.0")
                 setRequestProperty("anthropic-version", "2023-06-01")
                 setRequestProperty("Accept", if (isStream) "text/event-stream" else "application/json")
+                if (isOpenCodeHostUrl(targetEndpoint)) {
+                    applyOpenCodeCompatHeaders(this, cand.apiKey)
+                }
                 if (cand.apiKey.isNotEmpty()) {
                     setRequestProperty("x-api-key", cand.apiKey)
                     if (!targetEndpoint.contains("api.anthropic.com")) {
@@ -3024,6 +3049,50 @@ object AiModelManager {
                 conn.setRequestProperty(k.trim(), v)
             }
         }
+    }
+
+    internal const val OPENCODE_CLI_USER_AGENT = "opencode/2.6.7"
+    internal const val OPENCODE_FREE_API_KEY = "public"
+    internal const val OPENCODE_CLIENT_NAME = "opencode"
+
+    private val openCodeSessionId: String by lazy {
+        val now = System.currentTimeMillis()
+        val value = now.inv()
+        val timeHex = StringBuilder(12)
+        for (i in 0 until 6) {
+            val b = ((value ushr (40 - 8 * i)) and 0xff).toInt()
+            timeHex.append(String.format(Locale.US, "%02x", b))
+        }
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        val random = java.security.SecureRandom()
+        val sb = StringBuilder(40)
+        sb.append("ses_").append(timeHex)
+        repeat(14) {
+            sb.append(alphabet[random.nextInt(alphabet.length)])
+        }
+        sb.toString()
+    }
+
+    @JvmStatic
+    internal fun isOpenCodeHostUrl(rawUrl: String?): Boolean {
+        val u = rawUrl?.trim().orEmpty()
+        if (u.isEmpty()) return false
+        return try {
+            val host = URL(u).host?.lowercase(Locale.US) ?: return false
+            host == "opencode.ai" || host.endsWith(".opencode.ai")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmStatic
+    internal fun applyOpenCodeCompatHeaders(conn: HttpURLConnection?, apiKey: String?) {
+        if (conn == null) return
+        val key = apiKey?.trim().orEmpty().ifEmpty { OPENCODE_FREE_API_KEY }
+        conn.setRequestProperty("User-Agent", OPENCODE_CLI_USER_AGENT)
+        conn.setRequestProperty("x-opencode-client", OPENCODE_CLIENT_NAME)
+        conn.setRequestProperty("x-opencode-session", openCodeSessionId)
+        conn.setRequestProperty("Authorization", "Bearer $key")
     }
 
     private fun sanitizeAnthropicToolId(rawId: String?): String {
@@ -4315,14 +4384,25 @@ object AiModelManager {
                 "opencode",
                 makeProvider(
                     "OpenCode Account",
-                    "Sign in with your OpenCode Console API key (opencode.ai) to use OpenCode Zen & Go models",
+                    "Use OpenCode free-tier models (no key needed) or sign in with an OpenCode Console API key (opencode.ai)",
                     "https://opencode.ai/inference/openai/v1",
                     "openai",
                     arrayOf(
-                        makeModel("claude-sonnet-4-5", "Claude Sonnet 4.5 (OpenCode)", true, true, 200000L, 64000L),
-                        makeModel("gpt-4.1", "GPT-4.1 (OpenCode)", false, true, 1047576L, 32768L),
-                        makeModel("gemini-2.5-pro", "Gemini 2.5 Pro (OpenCode)", true, true, 1048576L, 65536L),
-                        makeModel("deepseek-v3", "DeepSeek V3 (OpenCode)", true, true, 128000L, 16384L)
+                        // OpenCode free-tier models (require no Console API key)
+                        makeModel("big-pickle", "Big Pickle (Free)", true, true, 200000L, 32000L),
+                        makeModel("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free", true, true, 200000L, 32000L),
+                        makeModel("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", true, true, 200000L, 32000L),
+                        makeModel("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", true, true, 262144L, 32768L),
+                        makeModel("hy4-flash-free", "Hy4.1 Flash Free", true, true, 1048576L, 32768L),
+                        makeModel("flint-v1.1-free", "Flint 1.1 Free", true, true, 262144L, 32768L),
+                        makeModel("muse-ember-1.1-free", "Muse Ember 1.1 Free", true, true, 1048576L, 32768L),
+                        makeModel("iceman-free", "Iceman Free", true, true, 262144L, 32768L),
+                        makeModel("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", true, true, 1048576L, 32768L),
+                        // Paid Console / Go models
+                        makeModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000L, 64000L),
+                        makeModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000L, 32768L),
+                        makeModel("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576L, 65536L),
+                        makeModel("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000L, 32768L)
                     )
                 )
             )

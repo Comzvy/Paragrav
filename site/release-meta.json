@@ -1,14 +1,12 @@
 {
-  "version": "v1.1.5-rc.10",
-  "version_code": 16,
+  "version": "v1.1.5-rc.11",
+  "version_code": 17,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
-  "android_bridge_methods": 104,
+  "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed BYOK JSON Copy-Paste Import/Export: Added document.execCommand('copy') fallback in copyBundleTextToClipboard() when native Android clipboard or navigator.clipboard.writeText fails, and made readBundleTextFromClipboard() fall back to navigator.clipboard.readText() when the native bridge returns an empty string.",
-    "Added BYOK Profile Logs Panel: Added a Logs button next to Copy on BYOK profile cards that toggles an inline collapsible panel showing profile health status, cooldown remaining, consecutive failures, last success/error details, recent failover switches, and recorded events.",
-    "UI Polish: Right-aligned the Save & Apply / Save Profiles footer button in the AI Models modal on both wide and narrow screens."
+    "Added Multi-Account OpenCode Provider Support (Android + Go/Desktop): Added providerId=\"opencode\" support backed by OpenCode Console/Inference (https://opencode.ai/inference/openai/v1 OpenAI-compatible wire protocol and live model discovery via https://opencode.ai/inference/v1/models)."
   ]
 }

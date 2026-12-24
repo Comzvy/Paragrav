@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.12",
-  "version_code": 18,
+  "version": "v1.1.5-rc.13",
+  "version_code": 19,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Enabled OpenCode Free-Tier Models (Android + Go/Desktop + Web UI): Added OpenCode client-compatibility headers to every upstream OpenCode request across Go BYOK (go/internal/byok), Android AiModelManager / CloudCodeHybridProxy / OpenCodeAuthManager, and the Windows Desktop gateway (desktop/internal/gateway/ai_router.go): User-Agent: opencode/2.6.7, x-opencode-client: opencode, and a session ID in OpenCode's ses_<timestamp><base62> format via x-opencode-session."
+    "Fixed Startup Crash After Enabling OpenCode Free (sOc.set is not a function): Fixed a typo in PatchHybridOrchestrator (go/internal/builder/webpatch/patches_hybrid.go) for web/main.js v2.43.0 where BYOK ::effort= variant grouping called sOc.set(_d,_l) (a helper function) instead of rOc.set(_d,_l) (the effort-order WeakMap)."
   ]
 }

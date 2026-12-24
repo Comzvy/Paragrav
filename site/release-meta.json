@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.11",
-  "version_code": 17,
+  "version": "v1.1.5-rc.12",
+  "version_code": 18,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Added Multi-Account OpenCode Provider Support (Android + Go/Desktop): Added providerId=\"opencode\" support backed by OpenCode Console/Inference (https://opencode.ai/inference/openai/v1 OpenAI-compatible wire protocol and live model discovery via https://opencode.ai/inference/v1/models)."
+    "Enabled OpenCode Free-Tier Models (Android + Go/Desktop + Web UI): Added OpenCode client-compatibility headers to every upstream OpenCode request across Go BYOK (go/internal/byok), Android AiModelManager / CloudCodeHybridProxy / OpenCodeAuthManager, and the Windows Desktop gateway (desktop/internal/gateway/ai_router.go): User-Agent: opencode/2.6.7, x-opencode-client: opencode, and a session ID in OpenCode's ses_<timestamp><base62> format via x-opencode-session."
   ]
 }

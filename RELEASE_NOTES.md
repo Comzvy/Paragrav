@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.13
+
+Paragrav `v1.1.5-rc.13` (`versionCode 19`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.12`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Startup Crash After Enabling OpenCode Free (`sOc.set is not a function`):**
+  - Fixed a typo in `PatchHybridOrchestrator` (`go/internal/builder/webpatch/patches_hybrid.go`) for `web/main.js` `v2.43.0` where BYOK `::effort=` variant grouping called `sOc.set(_d,_l)` (a helper function) instead of `rOc.set(_d,_l)` (the effort-order `WeakMap`).
+  - Updated the regex fallback `reOrchRb` to extract the effort-order `WeakMap` identifier dynamically from `a.set(b,d);<var>.set(d,l);` instead of hardcoding `qYc`.
+  - Added regression assertions in `go/internal/builder/webpatch/orchestrator_keyboard_test.go` ensuring patched `web/main.js` emits `rOc.set(_d,_l);` and never contains `sOc.set(`.
+
+---
+
 ## v1.1.5-rc.12
 
 Paragrav `v1.1.5-rc.12` (`versionCode 18`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.11`, `v1.1.4`, and earlier `v1.x` releases.

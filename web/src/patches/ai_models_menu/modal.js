@@ -599,6 +599,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var orchDraft = { initialized: false, plannerVal: 0, executorVal: 0 };
   var transferMode = ''; // '' | 'export' | 'import'
   var exportPassphrase = '';
+  var exportPreviewText = '';
   var showExportPass = false;
   var isExporting = false;
   var importRawText = '';
@@ -606,6 +607,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   var showImportPass = false;
   var importStrategy = 'replace'; // 'replace' | 'merge'
   var isImporting = false;
+  var openProfileLogsId = '';
   var pendingResetBodyScroll = false;
   var modalClosed = false;
 
@@ -1299,6 +1301,7 @@ function openAiModelsModal(initialProvider, initialTab) {
   function resetTransferState() {
     transferMode = '';
     exportPassphrase = '';
+    exportPreviewText = '';
     showExportPass = false;
     isExporting = false;
     importRawText = '';
@@ -1419,13 +1422,32 @@ function openAiModelsModal(initialProvider, initialTab) {
       copyJsonBtn.textContent = 'Copy JSON';
       copyJsonBtn.addEventListener('click', function () {
         buildExportBundle(function (bundleObj, jsonStr) {
-          copyBundleTextToClipboard(jsonStr).then(function (copied) {
+          var prettyStr = jsonStr || JSON.stringify(bundleObj, null, 2);
+          var compactStr = JSON.stringify(bundleObj);
+          var tryCopy = function () {
+            return copyBundleTextToClipboard(prettyStr).then(function (copied) {
+              if (!copied && compactStr.length < prettyStr.length) {
+                return copyBundleTextToClipboard(compactStr).then(function (copiedCompact) {
+                  if (copiedCompact) {
+                    exportPreviewText = compactStr;
+                    return true;
+                  }
+                  exportPreviewText = prettyStr;
+                  return false;
+                });
+              }
+              exportPreviewText = prettyStr;
+              return copied;
+            });
+          };
+          tryCopy().then(function (copied) {
             if (copied) {
               exportPassphrase = '';
               showExportPass = false;
               setStatus('ok', (bundleObj.encrypted ? 'Encrypted' : 'Plaintext') + ' bundle JSON copied to clipboard (' + cfg.profiles.length + ' profile(s)).');
             } else {
-              setStatus('err', 'Clipboard access unavailable — use Download .json instead.');
+              render();
+              setStatus('err', 'Clipboard access unavailable — JSON shown below for manual copy or use Download .json.');
             }
           });
         });
@@ -1445,6 +1467,23 @@ function openAiModelsModal(initialProvider, initialTab) {
       exBtns.appendChild(copyJsonBtn);
       exBtns.appendChild(closeExBtn);
       panel.appendChild(exBtns);
+
+      if (exportPreviewText) {
+        var exPrevHint = document.createElement('div');
+        exPrevHint.className = 'agy-ai-hint';
+        exPrevHint.textContent = 'Manual clipboard fallback — tap the JSON box below to select all:'; 
+        panel.appendChild(exPrevHint);
+        var exPrevArea = document.createElement('textarea');
+        exPrevArea.className = 'agy-ai-transfer-textarea';
+        exPrevArea.setAttribute('readonly', '');
+        exPrevArea.setAttribute('data-testid', 'byok-export-preview');
+        exPrevArea.value = exportPreviewText;
+        exPrevArea.addEventListener('click', function () {
+          try { exPrevArea.select(); exPrevArea.setSelectionRange(0, exPrevArea.value.length); } catch (_) {}
+        });
+        panel.appendChild(exPrevArea);
+      }
+
       container.appendChild(panel);
       return;
     }
@@ -1522,7 +1561,8 @@ function openAiModelsModal(initialProvider, initialTab) {
     pasteBtn.addEventListener('click', function () {
       readBundleTextFromClipboard().then(function (txt) {
         if (!txt || !txt.trim()) {
-          setStatus('err', 'Clipboard is empty.');
+          try { imArea.focus(); } catch (_) {}
+          setStatus('err', 'Clipboard is empty or unreadable — tap the box below and choose Paste.');
           return;
         }
         importRawText = txt;
@@ -1540,11 +1580,12 @@ function openAiModelsModal(initialProvider, initialTab) {
     imArea.setAttribute('data-testid', 'byok-import-textarea');
     imArea.placeholder = 'Paste agy-byok-bundle-v1 JSON here or choose a .json file above...';
     imArea.value = importRawText;
-    imArea.addEventListener('input', function (e) {
+
+    function syncImportBadge(nextText, forceRenderOnEncChange) {
       var prevEnc = Boolean(inspectByokBundleText(importRawText).encrypted);
-      importRawText = e.target.value || '';
+      importRawText = typeof nextText === 'string' ? nextText : (imArea.value || '');
       var nextInsp = inspectByokBundleText(importRawText);
-      if (Boolean(nextInsp.encrypted) !== prevEnc) {
+      if (forceRenderOnEncChange && Boolean(nextInsp.encrypted) !== prevEnc) {
         render();
         return;
       }
@@ -1561,6 +1602,26 @@ function openAiModelsModal(initialProvider, initialTab) {
         imBadge.className = 'agy-ai-transfer-badge ok';
         imBadge.textContent = 'Plaintext (' + (nextInsp.profileCount || 0) + ' profile(s))';
       }
+    }
+
+    imArea.addEventListener('input', function (e) {
+      syncImportBadge(e.target.value || '', true);
+    });
+    imArea.addEventListener('paste', function (ev) {
+      var pasted = '';
+      try {
+        if (ev && ev.clipboardData && typeof ev.clipboardData.getData === 'function') {
+          pasted = ev.clipboardData.getData('text') || '';
+        }
+      } catch (_) {}
+      if (pasted) {
+        syncImportBadge(pasted, true);
+        return;
+      }
+      setTimeout(function () {
+        if (!imArea || !imArea.parentNode) return;
+        syncImportBadge(imArea.value || '', true);
+      }, 0);
     });
     panel.appendChild(imArea);
 
@@ -2220,6 +2281,20 @@ function openAiModelsModal(initialProvider, initialTab) {
         });
         right.appendChild(copyBtn);
 
+        var logsBtn = document.createElement('button');
+        logsBtn.type = 'button';
+        logsBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (openProfileLogsId === p.id ? ' agy-ai-btn-primary' : '');
+        logsBtn.textContent = 'Logs';
+        logsBtn.title = 'View profile health & failover logs';
+        logsBtn.setAttribute('data-testid', 'byok-profile-logs-btn');
+        logsBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          openProfileLogsId = (openProfileLogsId === p.id) ? '' : p.id;
+          health = getAiProfileHealthFromBridge();
+          render();
+        });
+        right.appendChild(logsBtn);
+
         if (cfg.profiles.length > 1) {
           var delProfBtn = document.createElement('button');
           delProfBtn.type = 'button';
@@ -2250,6 +2325,146 @@ function openAiModelsModal(initialProvider, initialTab) {
         errLine.className = 'agy-ai-prof-err';
         errLine.textContent = pill.err;
         card.appendChild(errLine);
+      }
+
+      if (!isManagedLocal && openProfileLogsId === p.id) {
+        var hProfilesObj = (health && health.profiles && typeof health.profiles === 'object') ? health.profiles : {};
+        var pSt = hProfilesObj[p.id] || {};
+        var allSwitches = (health && Array.isArray(health.recentSwitches)) ? health.recentSwitches : [];
+        var profSwitches = allSwitches.filter(function (evItem) {
+          return evItem && (evItem.fromId === p.id || evItem.toId === p.id);
+        });
+
+        var fmtTs = function (ms) {
+          var n = Number(ms || 0);
+          if (!n || !isFinite(n) || n <= 0) return 'Never';
+          try { return new Date(n).toLocaleString(); } catch (_) { return String(n); }
+        };
+        var fmtDur = function (ms) {
+          var rem = Math.max(0, Math.round(Number(ms || 0) / 1000));
+          if (rem >= 3600) return Math.floor(rem / 3600) + 'h ' + Math.floor((rem % 3600) / 60) + 'm';
+          if (rem >= 60) return Math.floor(rem / 60) + 'm ' + (rem % 60) + 's';
+          return rem + 's';
+        };
+        var statusLabel = String(pSt.status || 'healthy').toUpperCase();
+        var logLines = [];
+        logLines.push('Profile: ' + (p.name || p.providerId || p.id) + ' (' + String(p.id || '') + ')');
+        logLines.push('Provider: ' + String(p.providerId || ''));
+        logLines.push('Status: ' + statusLabel
+          + (pSt.inCooldown ? ' (in cooldown' + (pSt.permanent ? ', permanent' : (pSt.cooldownRemainingMs ? ', ' + fmtDur(pSt.cooldownRemainingMs) + ' left' : '')) + ')' : ''));
+        logLines.push('Consecutive failures: ' + Number(pSt.consecutiveFailures || 0));
+        logLines.push('Last success: ' + fmtTs(pSt.lastSuccessAtMs));
+        if (pSt.lastError || pSt.lastErrorCode) {
+          var codePart = pSt.lastErrorCode ? ('[HTTP ' + pSt.lastErrorCode + '] ') : '';
+          logLines.push('Last error: ' + codePart + String(pSt.lastError || 'Unknown error') + ' (' + fmtTs(pSt.failedAtMs) + ')');
+        } else {
+          logLines.push('Last error: None');
+        }
+        logLines.push('');
+        logLines.push('Recent failover switches (' + profSwitches.length + '):');
+        if (profSwitches.length === 0) {
+          logLines.push('  • No failover switches recorded.');
+        } else {
+          profSwitches.forEach(function (sw) {
+            var fromTxt = sw.fromName || sw.fromId || '?';
+            var toTxt = sw.toName || sw.toId || '?';
+            var modelTxt = sw.modelUsed ? (' | model: ' + sw.modelUsed) : '';
+            var reasonTxt = sw.reason ? (' | reason: ' + sw.reason) : '';
+            logLines.push('  • ' + fmtTs(sw.timestampMs) + ': ' + fromTxt + ' → ' + toTxt + modelTxt + reasonTxt);
+          });
+        }
+        if (Array.isArray(pSt.logs) && pSt.logs.length > 0) {
+          logLines.push('');
+          logLines.push('Events (' + pSt.logs.length + '):');
+          pSt.logs.forEach(function (evEntry) {
+            logLines.push('  • ' + (typeof evEntry === 'string' ? evEntry : JSON.stringify(evEntry)));
+          });
+        }
+        var logText = logLines.join('\n');
+
+        var logsPanel = document.createElement('div');
+        logsPanel.className = 'agy-ai-prof-logs';
+        logsPanel.setAttribute('data-testid', 'byok-profile-logs-panel');
+        logsPanel.addEventListener('click', function (ev) { ev.stopPropagation(); });
+
+        var logsHead = document.createElement('div');
+        logsHead.className = 'agy-ai-transfer-head';
+        var logsTitle = document.createElement('span');
+        logsTitle.className = 'agy-ai-label';
+        logsTitle.style.margin = '0';
+        logsTitle.textContent = 'Logs: ' + (p.name || p.providerId || p.id);
+        var logsBadge = document.createElement('span');
+        logsBadge.className = 'agy-ai-transfer-badge '
+          + (pSt.hardBlocked || pSt.inCooldown ? 'err' : (pSt.consecutiveFailures > 0 ? 'enc' : 'ok'));
+        logsBadge.textContent = statusLabel;
+        logsHead.appendChild(logsTitle);
+        logsHead.appendChild(logsBadge);
+        logsPanel.appendChild(logsHead);
+
+        var logsPre = document.createElement('pre');
+        logsPre.className = 'agy-ai-prof-logs-pre';
+        logsPre.setAttribute('data-testid', 'byok-profile-logs-pre');
+        logsPre.textContent = logText;
+        logsPanel.appendChild(logsPre);
+
+        var logsActions = document.createElement('div');
+        logsActions.className = 'agy-ai-row';
+
+        var logsRefreshBtn = document.createElement('button');
+        logsRefreshBtn.type = 'button';
+        logsRefreshBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        logsRefreshBtn.textContent = 'Refresh';
+        logsRefreshBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          health = getAiProfileHealthFromBridge();
+          render();
+        });
+        logsActions.appendChild(logsRefreshBtn);
+
+        var logsCopyBtn = document.createElement('button');
+        logsCopyBtn.type = 'button';
+        logsCopyBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        logsCopyBtn.textContent = 'Copy Logs';
+        logsCopyBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          copyBundleTextToClipboard(logText).then(function (copied) {
+            if (copied) {
+              setStatus('ok', 'Copied logs for ' + (p.name || p.providerId || p.id) + '.');
+            } else {
+              setStatus('err', 'Clipboard access unavailable.');
+            }
+          });
+        });
+        logsActions.appendChild(logsCopyBtn);
+
+        if (!isRemote && (pSt.inCooldown || pSt.lastError || pSt.consecutiveFailures > 0)) {
+          var logsResetBtn = document.createElement('button');
+          logsResetBtn.type = 'button';
+          logsResetBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+          logsResetBtn.textContent = 'Reset Health';
+          logsResetBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            resetAiProfileHealthViaBridge(p.id);
+            health = getAiProfileHealthFromBridge();
+            setStatus('ok', 'Cleared health state for ' + (p.name || p.providerId || p.id) + '.');
+            render();
+          });
+          logsActions.appendChild(logsResetBtn);
+        }
+
+        var logsCloseBtn = document.createElement('button');
+        logsCloseBtn.type = 'button';
+        logsCloseBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+        logsCloseBtn.textContent = 'Close';
+        logsCloseBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          openProfileLogsId = '';
+          render();
+        });
+        logsActions.appendChild(logsCloseBtn);
+
+        logsPanel.appendChild(logsActions);
+        card.appendChild(logsPanel);
       }
 
       profList.appendChild(card);
@@ -4133,12 +4348,17 @@ function openAiModelsModal(initialProvider, initialTab) {
                 : (isRemote ? 'Desktop Mode: Default Google Account' : 'Mode: Default Google Account')));
     }
 
+    footerHint.style.minWidth = '0';
+    footerHint.style.flex = '1 1 auto';
     footer.appendChild(footerHint);
 
     if (activeTab !== 'orchestrator' || profilesDirty) {
       var footerBtns = document.createElement('div');
       footerBtns.className = 'agy-ai-row';
       footerBtns.style.width = 'auto';
+      footerBtns.style.marginLeft = 'auto';
+      footerBtns.style.flexShrink = '0';
+      footerBtns.style.justifyContent = 'flex-end';
 
       var saveBtn = document.createElement('button');
       saveBtn.type = 'button';

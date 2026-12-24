@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.10
+
+Paragrav `v1.1.5-rc.10` (`versionCode 16`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.9`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed BYOK JSON Copy-Paste Import/Export:**
+  - Added `document.execCommand('copy')` fallback in `copyBundleTextToClipboard()` when native Android clipboard or `navigator.clipboard.writeText` fails, and made `readBundleTextFromClipboard()` fall back to `navigator.clipboard.readText()` when the native bridge returns an empty string.
+  - Export `Copy JSON` now retries with compact JSON if pretty-printed JSON fails to copy (e.g. exceeds the 256 KB Android clipboard limit) and displays a read-only preview textarea (`byok-export-preview`) for easy manual selection/copy.
+  - Import textarea now handles `paste` events directly to sync format detection badges immediately, and `Paste Clipboard` guides the user to the textarea when clipboard access is empty or blocked.
+- **Added BYOK Profile Logs Panel:**
+  - Added a `Logs` button next to `Copy` on BYOK profile cards that toggles an inline collapsible panel showing profile health status, cooldown remaining, consecutive failures, last success/error details, recent failover switches, and recorded events.
+  - Panel includes `Refresh`, `Copy Logs`, `Reset Health`, and `Close` controls.
+- **UI Polish:**
+  - Right-aligned the `Save & Apply` / `Save Profiles` footer button in the AI Models modal on both wide and narrow screens.
+
+---
+
 ## v1.1.5-rc.9
 
 Paragrav `v1.1.5-rc.9` (`versionCode 15`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.8`, `v1.1.4`, and earlier `v1.x` releases.

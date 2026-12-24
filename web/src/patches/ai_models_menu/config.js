@@ -2058,6 +2058,31 @@ function downloadJsonBundleFile(jsonText, filename) {
   }
 }
 
+function fallbackCopyTextExecCommand(str) {
+  if (typeof document === 'undefined' || !document.body) return false;
+  var ta = null;
+  try {
+    ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { ta.setSelectionRange(0, str.length); } catch (_) {}
+    return Boolean(document.execCommand && document.execCommand('copy'));
+  } catch (_) {
+    return false;
+  } finally {
+    try {
+      if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+    } catch (_) {}
+  }
+}
+
 function copyBundleTextToClipboard(text) {
   var str = String(text || '');
   try {
@@ -2067,16 +2092,21 @@ function copyBundleTextToClipboard(text) {
     }
   } catch (_) {}
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    return navigator.clipboard.writeText(str).then(function () { return true; }, function () { return false; });
+    return navigator.clipboard.writeText(str).then(
+      function () { return true; },
+      function () { return fallbackCopyTextExecCommand(str); }
+    );
   }
-  return Promise.resolve(false);
+  return Promise.resolve(fallbackCopyTextExecCommand(str));
 }
 
 function readBundleTextFromClipboard() {
   try {
     if (window.Android && typeof window.Android.readClipboard === 'function') {
       var val = window.Android.readClipboard(getBridgeToken());
-      return Promise.resolve(typeof val === 'string' ? val : '');
+      if (typeof val === 'string' && val.length > 0) {
+        return Promise.resolve(val);
+      }
     }
   } catch (_) {}
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {

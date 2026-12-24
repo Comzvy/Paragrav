@@ -17,6 +17,9 @@ Paragrav `v1.1.5-rc.10` (`versionCode 16`, upstream `language_server` `v2.43.0`)
   - Panel includes `Refresh`, `Copy Logs`, `Reset Health`, and `Close` controls.
 - **UI Polish:**
   - Right-aligned the `Save & Apply` / `Save Profiles` footer button in the AI Models modal on both wide and narrow screens.
+- **Added Conditional `update_steps` Checklist Reminder for Non-Google Models (`13ed8fa`):**
+  - Automatically appends a `[Checklist Discipline]` reminder to the system prompt when the `update_steps` tool is declared (without duplicating if already present), encouraging non-Google BYOK models to update checklist steps incrementally one at a time.
+  - Applied across `go/internal/byok/wire.go`, `go/internal/byok/commandcode.go`, and `app/src/main/assets/remote/byok-proxy.mjs`, with unit tests in `wire_test.go` and `commandcode_test.go`.
 
 ---
 

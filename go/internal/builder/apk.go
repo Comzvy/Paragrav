@@ -387,6 +387,7 @@ func findRustTool(projectRoot, explicit, envKey, binName string) (string, error)
 		exeSuffix = ".exe"
 	}
 	candidates := []string{
+		filepath.Join(projectRoot, "go", "bin", binName+exeSuffix),
 		filepath.Join(projectRoot, "rust", "target", "release", binName+exeSuffix),
 		filepath.Join(projectRoot, "rust", "target", "debug", binName+exeSuffix),
 	}

@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.5-rc.18",
-  "version_code": 24,
+  "version": "v1.1.5-rc.19",
+  "version_code": 25,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Go BYOK Sidecar Delegation, Lifecycle & Config Sync on Android: Wired optional loopback delegation in CloudCodeHybridProxy.kt to route non-local BYOK inference through GoByokSidecar (agy-svc byok, strict 127.0.0.1) while preserving full Kotlin fallback on any failure.",
-    "Shared Pure-Go Relay Codec Package (go/internal/relay): Ported app/src/main/kotlin/com/paragrav/remote/RelayCodec.kt to zero-dependency Go (go/internal/relay/codec.go): Base64 encode/decode (URL-safe tolerance), SSE stream parser, incremental JSON-array stream parser, Google/ConnectRPC/HTTP status-to-gRPC canonical mappers, proxy upstream error header extraction, and hex/random helpers (crypto/rand)."
+    "Pure-Go Migration of 6 Android CLI Tools & 2 CI Scripts (zero external dependencies, go 1.22 compatible): Ported agy-common, agy-fix-paths, agy-notify, agy-upgrade, agy-patcher, agy-core-kit, and agy-daemon into go/internal/ and go/cmd/, and rebuilt the 6 Android ARMv8.0-A (GOARM64=v8.0, 16 KiB PT_LOAD) binaries in env/overlay/bin/.",
+    "Includes Preceding main Commit Since v1.1.5-rc.18: Added $PREFIX/etc/resolv.conf DNS fallback when /etc/resolv.conf is absent in go/internal/byok (1567dc8)."
   ]
 }

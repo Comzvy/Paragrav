@@ -166,6 +166,7 @@ func FindRustTool(projectRoot, name, envVar string) (string, error) {
 	var candidates []string
 	if projectRoot != "" {
 		candidates = append(candidates,
+			filepath.Join(projectRoot, "go", "bin", exeName),
 			filepath.Join(projectRoot, "rust", "target", "release", exeName),
 			filepath.Join(projectRoot, "rust", "target", "debug", exeName),
 		)

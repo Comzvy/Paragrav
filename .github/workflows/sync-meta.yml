@@ -12,6 +12,8 @@ on:
       - 'app/src/main/kotlin/com/paragrav/remote/RemoteWorkspaceBridge.kt'
       - 'app/src/main/kotlin/com/paragrav/ui/splash/SplashRetryBridge.kt'
       - '.github/scripts/sync_meta.py'
+      - 'go/internal/syncmeta/**'
+      - 'go/cmd/agy-sync-meta/**'
       - '.github/workflows/sync-meta.yml'
   workflow_dispatch:
 
@@ -34,8 +36,14 @@ jobs:
           ref: main
           fetch-depth: 1
 
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+
       - name: Run metadata sync
-        run: python3 .github/scripts/sync_meta.py
+        run: (cd go && go run ./cmd/agy-sync-meta)
 
       - name: Commit & push if changed
         run: |

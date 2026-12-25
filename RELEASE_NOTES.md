@@ -4,6 +4,19 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.19
+
+Paragrav `v1.1.5-rc.19` (`versionCode 25`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.18`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Pure-Go Migration of 6 Android CLI Tools & 2 CI Scripts (zero external dependencies, `go 1.22` compatible):**
+  - Ported `agy-common`, `agy-fix-paths`, `agy-notify`, `agy-upgrade`, `agy-patcher`, `agy-core-kit`, and `agy-daemon` into `go/internal/*` and `go/cmd/*`, and rebuilt the 6 Android ARMv8.0-A (`GOARM64=v8.0`, 16 KiB `PT_LOAD`) binaries in `env/overlay/bin/`.
+  - Ported `.github/scripts/sync_meta.py` to `go/internal/syncmeta` / `go/cmd/agy-sync-meta` and `.github/scripts/release_notes.sh` to `go/internal/releasenotes` / `go/cmd/agy-release-notes`.
+  - Updated `go/internal/builder/{rustbuild,apk}.go`, `go/internal/runner/prepare.go`, `.github/workflows/{build-and-release,upstream-watch,pages,sync-meta}.yml`, and `docs/ARCHITECTURE.md` to build and invoke the Go tools while keeping `rust/` workspace tests and native `.so` libraries (`libagy_native.so`, `liblse_compat.so`) intact.
+- **Includes Preceding `main` Commit Since `v1.1.5-rc.18`:**
+  - Added `$PREFIX/etc/resolv.conf` DNS fallback when `/etc/resolv.conf` is absent in `go/internal/byok` (`1567dc8`).
+
+---
+
 ## v1.1.5-rc.18
 
 Paragrav `v1.1.5-rc.18` (`versionCode 24`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.17`, `v1.1.4`, and earlier `v1.x` releases.

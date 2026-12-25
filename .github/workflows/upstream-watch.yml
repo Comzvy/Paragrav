@@ -189,10 +189,11 @@ jobs:
         with:
           gradle-version: '8.14.9'
 
-      - name: Build Host Rust Patcher & Core Kit
+      - name: Build Host Go Patcher & Core Kit
         run: |
           set -euo pipefail
-          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+          mkdir -p go/bin
+          (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
 
       - name: Evaluate Upstream Binary (11 ELF Patches) & Embedded Web UI (35 Patches)
         id: eval
@@ -213,7 +214,7 @@ jobs:
             upstream evaluate
             --build-id "$CAND_BUILD_ID"
             --url "$CAND_URL"
-            --patcher "$PWD/rust/target/release/agy-patcher"
+            --patcher "$PWD/go/bin/agy-patcher"
             --json-out "$JSON_OUT"
             --markdown-out "$MD_OUT"
           )

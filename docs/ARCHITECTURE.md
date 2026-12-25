@@ -197,6 +197,14 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 | `cmd/agy-bus` | `agy/internal/iobus` | Standalone CLI (bundled via `agy-svc bus`) | IO event bus (`split`, `fifo-listen`, `fifo-write`, `publish`, `sink`, `notify-tray`, `broadcast-url`) with FUSE-safe FIFO redirection |
 | `cmd/agy-runner` | `agy/internal/runner` | Standalone CLI (bundled via `agy-svc runner`) | Standalone core supervisor (`prepare`, `start`, `stop`, `probe`, `e2e`) |
 | `cmd/agy-test` | `agy/internal/testrunner` | Host + Android `linux/arm64` | Unified verification gate (TLS cert 30d/60d check, `upstream` lockfile consistency check, workspace tests, Kotlin/JVM fail-closed skip accounting, web/env/pkg/byok-proxy smoke gates) |
+| `cmd/agy-fix-paths` | `agy/internal/fixpaths` | Android `linux/arm64` (`env/overlay/bin/agy-fix-paths`) + Host | Go port of prefix & `/usr/bin/env` shebang rewriter (bounded 16 MiB / 8 KiB NUL probe, atomic temp+rename) |
+| `cmd/agy-notify` | `agy/internal/notify` | Android `linux/arm64` (`env/overlay/bin/agy-notify`) + Host | Go port of Android notification CLI (`post`, `cancel`, `list`, `rish` + symlink-safe icon staging) |
+| `cmd/agy-upgrade` | `agy/internal/upgrade` | Android `linux/arm64` (`env/overlay/bin/agy-upgrade`) + Host | Go port of safe backup/restore/in-place APK upgrade manager (stdlib `tar`/`gzip`, secret exclusions, pure tar validator) |
+| `cmd/agy-patcher` | `agy/internal/patcher` | Android `linux/arm64` (`env/overlay/bin/agy-patcher`) + Host (`go/bin/agy-patcher`) | Go port of all 11 fail-closed AArch64 ELF binary patches + `pclntab`/PIE scanner (`--verify`, `--dry-run`, `--manifest`, `--skip-gates`) |
+| `cmd/agy-core-kit` | `agy/internal/corekit` | Android `linux/arm64` (`env/overlay/bin/agy-core-kit`) + Host (`go/bin/agy-core-kit`) | Go port of archive detector, stdlib `tar`/`gzip` extractor, ELF64/AArch64 validator, runtime assembler, schema-1 manifest builder/verifier, `verify-pipeline` |
+| `cmd/agy-daemon` | `agy/internal/daemon` | Android `linux/arm64` (`env/overlay/bin/agy-daemon`) + Host | Go port of background scheduler (cron, delay, interval, file-watch, battery, GitHub, loopback webhook server, `flock` `tasks.json`, timeout watchdog) |
+| `cmd/agy-sync-meta` | `agy/internal/syncmeta` | Host (CI) | Go port of `.github/scripts/sync_meta.py` (`--check`, updates `site/index.html`, `site/release-meta.json`, `docs/ARCHITECTURE.md`) |
+| `cmd/agy-release-notes` | `agy/internal/releasenotes` | Host (CI) | Go port of `.github/scripts/release_notes.sh` (GitHub Release body generator with RC rollup & SHA-256 verification block) |
 
 ### 6.1 Architectural Decision on `app/src/main/assets/remote/byok-proxy.mjs`
 

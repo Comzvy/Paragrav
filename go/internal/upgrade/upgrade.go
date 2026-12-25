@@ -1,0 +1,1241 @@
+package upgrade
+
+import (
+	"archive/tar"
+	"bufio"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"agy/internal/agycommon"
+)
+
+const (
+	// Version matches the legacy Rust crate version.
+	Version = "1.0.0"
+
+	maxDirDepth            = 64
+	backupDirName          = "agy-backups"
+	legacyBackupRoot       = "/storage/emulated/0/Documents/antigravity-backup"
+	maxRestoreEntries      = 200000
+	maxRestoreTotalBytes   = 4 * 1024 * 1024 * 1024 // 4 GiB
+	maxTarTrailerDrain     = 1024 * 1024            // 1 MiB
+	maxTarMetaBytes        = 1024 * 1024            // 1 MiB
+)
+
+var tmpArchiveSeq uint64
+
+var secretExcludePatterns = []string{
+	"*oauth*", "*OAuth*", "*OAUTH*",
+	"*token*", "*Token*", "*TOKEN*",
+	"*credential*", "*Credential*", "*credentials*", "*Credentials*",
+	"*secret*", "*Secret*", "*SECRET*",
+	"*api_key*", "*api-key*", "*apikey*",
+	"*byok*", "*BYOK*",
+	"*cookies*", "*Cookies*",
+	"agy-google-accounts.json", "agy-google-accounts.json.*",
+	"mcp_config.json", "mcp_config.json.*",
+	"local_llm_config.json", "local_llm_config.json.*",
+	"tasks.json", "tasks.json.*",
+	"daemon.log", "daemon.log.*",
+	"*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
+	"id_rsa*", "id_ed25519*",
+	".bash_history", ".bash_history.*",
+	".git-credentials", ".netrc", ".npmrc",
+	".env", ".env.*",
+	"agent_browser.state", "agent_browser.state.*",
+	"DevToolsActivePort", "DevToolsActivePort.*",
+}
+
+const usageText = `Paragrav Safe Upgrade & State Preservation Manager (agy-upgrade)
+
+Usage:
+  agy-upgrade backup [--include-secrets] [destination.tar.gz]
+                                            Create a backup of agent brain, skills, rules, and
+                                            user package manifests. Credential/token files and
+                                            shell history are excluded by default; pass
+                                            --include-secrets to archive them anyway.
+  agy-upgrade restore [backup.tar.gz]       Restore agent brain, skills, and reinstall user packages.
+  agy-upgrade apply [--include-secrets] <path_to_apk>
+                                            Safe 1-step upgrade: backs up current state, then
+                                            installs new APK via pm install -r.
+  agy-upgrade list                          List all available backups (default: $HOME/agy-backups).
+  agy-upgrade status                        Display current agent memory, skills, and package stats.
+  agy-upgrade --version | -V                Show version information.`
+
+func isAllowedRestoreTopLevel(first string) bool {
+	switch first {
+	case ".gemini", "backup_meta", ".bashrc", ".profile", ".gitconfig", ".bash_history":
+		return true
+	}
+	return false
+}
+
+func isSharedStoragePath(p string) bool {
+	return strings.HasPrefix(p, "/storage/emulated/") ||
+		strings.HasPrefix(p, "/sdcard") ||
+		strings.HasPrefix(p, "/mnt/sdcard")
+}
+
+func isExcludedBySecretPattern(relPath string) bool {
+	base := path.Base(relPath)
+	for _, pat := range secretExcludePatterns {
+		if ok, _ := path.Match(pat, base); ok {
+			return true
+		}
+		if ok, _ := path.Match(pat, relPath); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func parseBackupArgs(args []string) (dest string, excludeSecrets bool, err error) {
+	excludeSecrets = true
+	for _, arg := range args {
+		switch {
+		case arg == "--exclude-secrets":
+			excludeSecrets = true
+		case arg == "--include-secrets":
+			excludeSecrets = false
+		case strings.HasPrefix(arg, "-"):
+			return "", true, fmt.Errorf("Unknown backup option: %s", arg)
+		default:
+			if dest != "" {
+				return "", true, fmt.Errorf("Unexpected extra backup argument: %s", arg)
+			}
+			dest = arg
+		}
+	}
+	return dest, excludeSecrets, nil
+}
+
+func parseRestoreArgs(args []string) (string, error) {
+	var src string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			return "", fmt.Errorf("Unknown restore option: %s", arg)
+		}
+		if src != "" {
+			return "", fmt.Errorf("Unexpected extra restore argument: %s", arg)
+		}
+		src = arg
+	}
+	return src, nil
+}
+
+func parseApplyArgs(args []string) (apk string, excludeSecrets bool, err error) {
+	excludeSecrets = true
+	for _, arg := range args {
+		switch {
+		case arg == "--exclude-secrets":
+			excludeSecrets = true
+		case arg == "--include-secrets":
+			excludeSecrets = false
+		case strings.HasPrefix(arg, "-"):
+			return "", true, fmt.Errorf("Unknown apply option: %s", arg)
+		default:
+			if apk != "" {
+				return "", true, fmt.Errorf("Unexpected extra apply argument: %s", arg)
+			}
+			apk = arg
+		}
+	}
+	if apk == "" {
+		return "", true, errors.New("Missing APK path. Usage: agy-upgrade apply [--include-secrets] <path_to_apk>")
+	}
+	return apk, excludeSecrets, nil
+}
+
+func envOrDefault(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func resolveHomeAndPrefix() (home, prefix string) {
+	inferredPrefix := "/data/user/0/com.paragrav/files/usr"
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Dir(filepath.Dir(exe))
+		if cand != "" && cand != "." && cand != string(os.PathSeparator) {
+			inferredPrefix = cand
+		}
+	}
+	prefix = envOrDefault("PREFIX", inferredPrefix)
+	inferredHome := filepath.Dir(prefix)
+	if inferredHome == "" || inferredHome == "." || inferredHome == string(os.PathSeparator) {
+		inferredHome = "/data/user/0/com.paragrav/files"
+	}
+	home = envOrDefault("HOME", inferredHome)
+	return home, prefix
+}
+
+func defaultBackupRoot(home string) string {
+	return filepath.Join(home, backupDirName)
+}
+
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
+func restrictFile(p string) {
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(p, 0o600)
+	}
+}
+
+func createPrivateTempFile(dest, tag string) (string, *os.File, error) {
+	dir := filepath.Dir(dest)
+	pid := os.Getpid()
+	for i := 0; i < 64; i++ {
+		seq := atomic.AddUint64(&tmpArchiveSeq, 1) - 1
+		cand := filepath.Join(dir, fmt.Sprintf(".agy_%s.%d.%d.tmp", tag, pid, seq))
+		f, err := os.OpenFile(cand, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return cand, f, nil
+		}
+		if os.IsExist(err) {
+			continue
+		}
+		return "", nil, err
+	}
+	return "", nil, errors.New("could not allocate unique temp file")
+}
+
+func copyFilePrivateAtomic(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmpPath, out, err := createPrivateTempFile(dest, "latest")
+	if err != nil {
+		return err
+	}
+	_, cpErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if cpErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		if cpErr != nil {
+			return cpErr
+		}
+		return closeErr
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func buildPMInstallCmd(apkPath string) string {
+	return "pm install -r " + shellQuote(apkPath)
+}
+
+func formatTimestampTag() string {
+	return time.Now().UTC().Format("20060102_150405")
+}
+
+func formatHumanSize(bytes int64) string {
+	const (
+		kb = 1024.0
+		mb = kb * 1024.0
+		gb = mb * 1024.0
+	)
+	b := float64(bytes)
+	switch {
+	case b >= gb:
+		return fmt.Sprintf("%.2f GB", b/gb)
+	case b >= mb:
+		return fmt.Sprintf("%.2f MB", b/mb)
+	case b >= kb:
+		return fmt.Sprintf("%.1f KB", b/kb)
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
+}
+
+func dirSizeBytes(p string) int64 {
+	return dirSizeBytesDepth(p, 0)
+}
+
+func dirSizeBytesDepth(p string, depth int) int64 {
+	if depth > maxDirDepth {
+		return 0
+	}
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, e := range entries {
+		full := filepath.Join(p, e.Name())
+		info, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		} else if info.IsDir() {
+			total += dirSizeBytesDepth(full, depth+1)
+		}
+	}
+	return total
+}
+
+func countSubdirs(p string) int {
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			count++
+		}
+	}
+	return count
+}
+
+func runCapture(program string, args ...string) (string, bool) {
+	out, err := exec.Command(program, args...).Output()
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
+func normalizeRelativeTarPath(raw string, allowEmptyDir bool) ([]string, error) {
+	if strings.ContainsRune(raw, 0) {
+		return nil, errors.New("NUL byte in tar entry path")
+	}
+	if strings.HasPrefix(raw, "/") {
+		return nil, fmt.Errorf("Absolute path not permitted in archive: %s", raw)
+	}
+	var comps []string
+	for _, seg := range strings.Split(raw, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			return nil, fmt.Errorf("Path traversal '..' in archive entry: %s", raw)
+		default:
+			comps = append(comps, seg)
+		}
+	}
+	if !allowEmptyDir && len(comps) == 0 {
+		return nil, fmt.Errorf("Empty or root-only archive entry path: %s", raw)
+	}
+	return comps, nil
+}
+
+func splitCleanAbsComponents(p string) ([]string, error) {
+	if !strings.HasPrefix(p, "/") {
+		return nil, fmt.Errorf("Expected absolute path: %s", p)
+	}
+	var segs []string
+	for _, seg := range strings.Split(p, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			return nil, fmt.Errorf("Path traversal '..' not permitted in absolute symlink target: %s", p)
+		default:
+			segs = append(segs, seg)
+		}
+	}
+	if len(segs) == 0 {
+		return nil, fmt.Errorf("Root-only absolute symlink target not permitted: %s", p)
+	}
+	return segs, nil
+}
+
+func validateSymlinkTargetWithRoot(entryComps []string, target, allowedAbsGeminiRoot string) ([]string, error) {
+	if target == "" {
+		return nil, errors.New("Empty symlink target in archive")
+	}
+	if strings.ContainsRune(target, 0) {
+		return nil, errors.New("NUL byte in symlink target")
+	}
+	if strings.HasPrefix(target, "/") {
+		if allowedAbsGeminiRoot != "" && len(entryComps) > 0 && entryComps[0] == ".gemini" {
+			rootSegs, err := splitCleanAbsComponents(filepath.ToSlash(allowedAbsGeminiRoot))
+			if err != nil {
+				return nil, err
+			}
+			targetSegs, err := splitCleanAbsComponents(target)
+			if err != nil {
+				return nil, err
+			}
+			if len(targetSegs) > len(rootSegs) {
+				match := true
+				for i := range rootSegs {
+					if targetSegs[i] != rootSegs[i] {
+						match = false
+						break
+					}
+				}
+				if match {
+					rel := make([]string, 0, 1+len(targetSegs)-len(rootSegs))
+					rel = append(rel, ".gemini")
+					rel = append(rel, targetSegs[len(rootSegs):]...)
+					return rel, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf("Absolute symlink target not permitted: %s", target)
+	}
+	resolved := make([]string, 0, len(entryComps))
+	if len(entryComps) > 0 {
+		resolved = append(resolved, entryComps[:len(entryComps)-1]...)
+	}
+	descended := false
+	for _, seg := range strings.Split(target, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if descended {
+				return nil, fmt.Errorf("Non-canonical '..' after path segment in symlink target: %s", target)
+			}
+			if len(resolved) == 0 {
+				return nil, fmt.Errorf("Symlink target escapes extraction root: %s", target)
+			}
+			resolved = resolved[:len(resolved)-1]
+		default:
+			descended = true
+			resolved = append(resolved, seg)
+		}
+	}
+	return resolved, nil
+}
+
+func validateTarStreamWithRoot(r io.Reader, allowedAbsGeminiRoot string) error {
+	tr := tar.NewReader(r)
+	symlinks := make(map[string]struct{})
+	seenParents := make(map[string]struct{})
+	entryCount := 0
+	var totalBytes uint64
+
+	joinKey := func(parts []string) string {
+		return strings.Join(parts, "\x00")
+	}
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("Failed reading tar stream: %w", err)
+		}
+		entryCount++
+		if entryCount > maxRestoreEntries {
+			return fmt.Errorf("Archive entry count exceeds safety limit (%d)", maxRestoreEntries)
+		}
+		for k := range hdr.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse.") {
+				return errors.New("Sparse PAX entries are not permitted in backup archives")
+			}
+		}
+		if hdr.Size < 0 {
+			return fmt.Errorf("Negative entry size for %s", hdr.Name)
+		}
+		totalBytes += uint64(hdr.Size)
+		if totalBytes > maxRestoreTotalBytes {
+			return fmt.Errorf("Archive decompressed size exceeds safety limit (%d bytes)", uint64(maxRestoreTotalBytes))
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
+			isLegacyDir := strings.HasSuffix(hdr.Name, "/")
+			if isLegacyDir && hdr.Size != 0 {
+				return fmt.Errorf("Non-zero size on legacy directory tar entry not permitted: %s", hdr.Name)
+			}
+			comps, err := normalizeRelativeTarPath(hdr.Name, isLegacyDir)
+			if err != nil {
+				return err
+			}
+			if allowedAbsGeminiRoot != "" && len(comps) > 0 && !isAllowedRestoreTopLevel(comps[0]) {
+				return fmt.Errorf("Archive entry targets disallowed top-level path outside restore allowlist: %s", hdr.Name)
+			}
+			for k := 1; k <= len(comps); k++ {
+				if _, hit := symlinks[joinKey(comps[:k])]; hit {
+					return fmt.Errorf("Archive entry traverses or overwrites symlinked path: %s", hdr.Name)
+				}
+			}
+			parentLimit := len(comps) - 1
+			if isLegacyDir {
+				parentLimit = len(comps)
+			}
+			for k := 1; k <= parentLimit; k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
+		case tar.TypeDir:
+			if hdr.Size != 0 {
+				return fmt.Errorf("Non-zero size on directory tar entry not permitted: %s", hdr.Name)
+			}
+			comps, err := normalizeRelativeTarPath(hdr.Name, true)
+			if err != nil {
+				return err
+			}
+			if allowedAbsGeminiRoot != "" && len(comps) > 0 && !isAllowedRestoreTopLevel(comps[0]) {
+				return fmt.Errorf("Archive directory targets disallowed top-level path outside restore allowlist: %s", hdr.Name)
+			}
+			for k := 1; k <= len(comps); k++ {
+				if _, hit := symlinks[joinKey(comps[:k])]; hit {
+					return fmt.Errorf("Archive directory traverses or overwrites symlinked path: %s", hdr.Name)
+				}
+			}
+			for k := 1; k <= len(comps); k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
+		case tar.TypeSymlink:
+			if hdr.Size != 0 {
+				return fmt.Errorf("Non-zero size on symlink tar entry not permitted: %s", hdr.Name)
+			}
+			comps, err := normalizeRelativeTarPath(hdr.Name, false)
+			if err != nil {
+				return err
+			}
+			if allowedAbsGeminiRoot != "" && len(comps) > 0 && !isAllowedRestoreTopLevel(comps[0]) {
+				return fmt.Errorf("Symlink entry targets disallowed top-level path outside restore allowlist: %s", hdr.Name)
+			}
+			for k := 1; k <= len(comps); k++ {
+				if _, hit := symlinks[joinKey(comps[:k])]; hit {
+					return fmt.Errorf("Symlink entry traverses or duplicates symlinked path: %s", hdr.Name)
+				}
+			}
+			if _, hit := seenParents[joinKey(comps)]; hit {
+				return fmt.Errorf("Symlink entry collides with existing parent directory: %s", hdr.Name)
+			}
+			if _, err := validateSymlinkTargetWithRoot(comps, hdr.Linkname, allowedAbsGeminiRoot); err != nil {
+				return err
+			}
+			for k := 1; k < len(comps); k++ {
+				seenParents[joinKey(comps[:k])] = struct{}{}
+			}
+			symlinks[joinKey(comps)] = struct{}{}
+		case tar.TypeLink:
+			return fmt.Errorf("Hardlink entry not permitted in backup archive: %s -> %s", hdr.Name, hdr.Linkname)
+		case tar.TypeChar:
+			return fmt.Errorf("Character device entry not permitted in backup archive: %s", hdr.Name)
+		case tar.TypeBlock:
+			return fmt.Errorf("Block device entry not permitted in backup archive: %s", hdr.Name)
+		case tar.TypeFifo:
+			return fmt.Errorf("FIFO entry not permitted in backup archive: %s", hdr.Name)
+		default:
+			return fmt.Errorf("Unsupported tar entry type '%c' (0x%02x) for: %s", hdr.Typeflag, hdr.Typeflag, hdr.Name)
+		}
+	}
+	return nil
+}
+
+func validateTarGzFileForHome(srcFile *os.File, home string) error {
+	gzr, err := gzip.NewReader(bufio.NewReader(srcFile))
+	if err != nil {
+		return fmt.Errorf("Invalid gzip archive: %w", err)
+	}
+	defer gzr.Close()
+	geminiRoot := ""
+	if home != "" {
+		geminiRoot = filepath.Join(home, ".gemini")
+	}
+	if err := validateTarStreamWithRoot(gzr, geminiRoot); err != nil {
+		return err
+	}
+	// Drain bounded trailer to catch corrupt CRC/ISIZE.
+	drained, err := io.Copy(io.Discard, io.LimitReader(gzr, maxTarTrailerDrain+1))
+	if err != nil {
+		return fmt.Errorf("Invalid gzip trailer: %w", err)
+	}
+	if drained > maxTarTrailerDrain {
+		return errors.New("Oversized tar trailer exceeds safety limit")
+	}
+	return nil
+}
+
+func createTarGz(dest, home string, tarItems []string, excludeSecrets bool) error {
+	tmpPath, outFile, err := createPrivateTempFile(dest, "backup")
+	if err != nil {
+		return fmt.Errorf("Failed to create temp archive for %s: %w", dest, err)
+	}
+	gzw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gzw)
+
+	cleanup := func() {
+		_ = tw.Close()
+		_ = gzw.Close()
+		_ = outFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	for _, item := range tarItems {
+		rootPath := filepath.Join(home, item)
+		err := filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if os.IsNotExist(walkErr) {
+					return nil
+				}
+				return walkErr
+			}
+			relOS, err := filepath.Rel(home, p)
+			if err != nil {
+				return err
+			}
+			rel := filepath.ToSlash(relOS)
+			if excludeSecrets && isExcludedBySecretPattern(rel) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			info, err := os.Lstat(p)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			linkTarget := ""
+			if info.Mode()&os.ModeSymlink != 0 {
+				linkTarget, err = os.Readlink(p)
+				if err != nil {
+					return err
+				}
+			}
+			hdr, err := tar.FileInfoHeader(info, linkTarget)
+			if err != nil {
+				return err
+			}
+			hdr.Name = rel
+			if info.IsDir() && !strings.HasSuffix(hdr.Name, "/") {
+				hdr.Name += "/"
+			}
+			if !info.Mode().IsRegular() {
+				hdr.Size = 0
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				f, err := os.Open(p)
+				if err != nil {
+					if os.IsNotExist(err) {
+						return nil
+					}
+					return err
+				}
+				_, cpErr := io.CopyN(tw, f, hdr.Size)
+				_ = f.Close()
+				if cpErr != nil && cpErr != io.EOF {
+					return cpErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			cleanup()
+			return fmt.Errorf("Failed archiving %s: %w", item, err)
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := gzw.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := outFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("Failed to finalize archive %s: %w", dest, err)
+	}
+	return nil
+}
+
+func extractTarGzFromFile(srcFile *os.File, destDir string) error {
+	gzr, err := gzip.NewReader(srcFile)
+	if err != nil {
+		return fmt.Errorf("gzip failed: %w", err)
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("tar extraction failed: %w", err)
+		}
+		isDir := hdr.Typeflag == tar.TypeDir || strings.HasSuffix(hdr.Name, "/")
+		comps, err := normalizeRelativeTarPath(hdr.Name, isDir)
+		if err != nil {
+			return err
+		}
+		if len(comps) == 0 {
+			continue
+		}
+		targetPath := filepath.Join(append([]string{destDir}, comps...)...)
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(targetPath, fs.FileMode(hdr.Mode)&0o777); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(targetPath)
+			if err := os.Symlink(hdr.Linkname, targetPath); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
+			if isDir {
+				if err := os.MkdirAll(targetPath, 0o755); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fs.FileMode(hdr.Mode)&0o777)
+			if err != nil {
+				return err
+			}
+			_, cpErr := io.Copy(f, tr)
+			closeErr := f.Close()
+			if cpErr != nil {
+				return cpErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		}
+	}
+	return nil
+}
+
+func isValidPkgName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "-") {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+			b == '+' || b == '.' || b == '_' || b == ':' || b == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func parsePkgNamesFromManifestJSON(jsonStr string) []string {
+	parsed, err := agycommon.ParseJSON(jsonStr)
+	if err != nil {
+		return nil
+	}
+	m, ok := parsed.(map[string]any)
+	if !ok {
+		return nil
+	}
+	arr, ok := m["pkg"].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, item := range arr {
+		s, ok := item.(string)
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(s)
+		if len(fields) == 0 {
+			continue
+		}
+		first := fields[0]
+		if strings.HasPrefix(first, "Listing") {
+			continue
+		}
+		pkgName := strings.SplitN(first, "/", 2)[0]
+		if isValidPkgName(pkgName) {
+			out = append(out, pkgName)
+		}
+	}
+	return out
+}
+
+func cmdBackup(destArg string, excludeSecrets bool, stdout, stderr io.Writer) int {
+	home, prefix := resolveHomeAndPrefix()
+	backupRoot := defaultBackupRoot(home)
+	dest := destArg
+	if dest == "" {
+		dest = filepath.Join(backupRoot, fmt.Sprintf("backup_%s.tar.gz", formatTimestampTag()))
+		if err := ensurePrivateDir(backupRoot); err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] Cannot create backup directory %s: %v\n", backupRoot, err)
+			return 1
+		}
+	}
+	if parent := filepath.Dir(dest); parent != "" && parent != "." {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] Cannot create destination directory %s: %v\n", parent, err)
+			return 1
+		}
+	}
+
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintln(stdout, "  AGY SAFE BACKUP: Preserving Agent Brain, Skills & Packages")
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintf(stdout, "[*] Destination: %s\n", dest)
+	_, _ = fmt.Fprintf(stdout, "[*] Scanning Home: %s\n", home)
+	_, _ = fmt.Fprintf(stdout, "[*] Scanning Prefix: %s\n", prefix)
+
+	pkgLines := splitNonEmptyLines(captureOrEmpty("pkg", "installed"))
+	pipLines := splitNonEmptyLines(captureOrEmpty("pip", "list", "--format=freeze"))
+	npmRaw := strings.TrimSpace(captureOrEmpty("npm", "list", "-g", "--depth=0", "--json"))
+	if !strings.HasPrefix(npmRaw, "{") {
+		npmRaw = "{}"
+	} else if _, err := agycommon.ParseJSON(npmRaw); err != nil {
+		npmRaw = "{}"
+	}
+
+	tmpMetaDir := filepath.Join(home, "backup_meta")
+	_ = os.RemoveAll(tmpMetaDir)
+	if err := os.MkdirAll(tmpMetaDir, 0o700); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Cannot create metadata staging dir: %v\n", err)
+		return 1
+	}
+	defer os.RemoveAll(tmpMetaDir)
+
+	pkgJSON, _ := json.Marshal(pkgLines)
+	pipJSON, _ := json.Marshal(pipLines)
+	if pkgLines == nil {
+		pkgJSON = []byte("[]")
+	}
+	if pipLines == nil {
+		pipJSON = []byte("[]")
+	}
+	manifestsJSON := fmt.Sprintf("{\n  \"pkg\": %s,\n  \"pip\": %s,\n  \"npm\": %s\n}\n", pkgJSON, pipJSON, npmRaw)
+	if err := os.WriteFile(filepath.Join(tmpMetaDir, "manifests.json"), []byte(manifestsJSON), 0o600); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed to write manifests.json: %v\n", err)
+		return 1
+	}
+
+	metaJSON := fmt.Sprintf(
+		"{\n  \"timestamp\": %d,\n  \"home\": %s,\n  \"prefix\": %s,\n  \"packages_count\": %d,\n  \"pip_count\": %d,\n  \"exclude_secrets\": %v\n}\n",
+		time.Now().Unix(),
+		agycommon.EscapeJSONString(home),
+		agycommon.EscapeJSONString(prefix),
+		len(pkgLines),
+		len(pipLines),
+		excludeSecrets,
+	)
+	if err := os.WriteFile(filepath.Join(tmpMetaDir, "metadata.json"), []byte(metaJSON), 0o600); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed to write metadata.json: %v\n", err)
+		return 1
+	}
+
+	_, _ = fmt.Fprintln(stdout, "[*] Packaging Agent State (.gemini, brain, skills, configs)...")
+	var tarItems []string
+	if info, err := os.Stat(filepath.Join(home, ".gemini")); err == nil && info.IsDir() {
+		if excludeSecrets {
+			_, _ = fmt.Fprintln(stdout, "  + Adding ~/.gemini (excluding OAuth tokens, account credentials, and key files)")
+		} else {
+			_, _ = fmt.Fprintln(stdout, "  + Adding ~/.gemini (conversations, brain, skills, rules, config)")
+			suffix := ""
+			if isSharedStoragePath(dest) {
+				suffix = " (world-accessible shared storage)"
+			}
+			_, _ = fmt.Fprintf(stderr,
+				"[SECURITY WARNING] Backing up ~/.gemini in plaintext to %s%s.\n"+
+					"This archive may contain OAuth tokens, Google account credentials, and API keys.\n"+
+					"Protect or delete the archive after migration, or drop --include-secrets to omit credential files.\n",
+				dest, suffix,
+			)
+		}
+		tarItems = append(tarItems, ".gemini")
+	}
+	confs := []string{".bashrc", ".profile", ".gitconfig"}
+	if !excludeSecrets {
+		confs = append(confs, ".bash_history")
+	}
+	for _, conf := range confs {
+		if info, err := os.Stat(filepath.Join(home, conf)); err == nil && info.Mode().IsRegular() {
+			_, _ = fmt.Fprintf(stdout, "  + Adding %s\n", conf)
+			tarItems = append(tarItems, conf)
+		}
+	}
+	tarItems = append(tarItems, "backup_meta")
+
+	if err := createTarGz(dest, home, tarItems, excludeSecrets); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] %v\n", err)
+		return 1
+	}
+	restrictFile(dest)
+
+	latest := filepath.Join(backupRoot, "latest.tar.gz")
+	if dest != latest {
+		if info, err := os.Stat(backupRoot); err == nil && info.IsDir() {
+			_ = copyFilePrivateAtomic(dest, latest)
+		}
+	}
+	var sizeBytes int64
+	if info, err := os.Stat(dest); err == nil {
+		sizeBytes = info.Size()
+	}
+	_, _ = fmt.Fprintf(stdout, "[SUCCESS] Backup created successfully: %s (%.2f MB)\n", dest, float64(sizeBytes)/(1024.0*1024.0))
+	if info, err := os.Stat(latest); err == nil && info.Mode().IsRegular() {
+		_, _ = fmt.Fprintf(stdout, "[SUCCESS] Updated latest pointer: %s\n", latest)
+	}
+	if destArg == "" {
+		_, _ = fmt.Fprintf(stdout,
+			"[NOTE] Saved in app-private storage (%s). Uninstalling the app deletes $HOME; "+
+				"before a clean-install uninstall, pass a shared-storage path (e.g. agy-upgrade backup %s/latest.tar.gz).\n",
+			backupRoot, legacyBackupRoot,
+		)
+	}
+	return 0
+}
+
+func cmdRestore(srcArg string, stdout, stderr io.Writer) int {
+	home, _ := resolveHomeAndPrefix()
+	src := srcArg
+	if src == "" {
+		primary := filepath.Join(defaultBackupRoot(home), "latest.tar.gz")
+		if info, err := os.Stat(primary); err == nil && info.Mode().IsRegular() {
+			src = primary
+		} else {
+			src = filepath.Join(legacyBackupRoot, "latest.tar.gz")
+		}
+	}
+	if info, err := os.Stat(src); err != nil || !info.Mode().IsRegular() {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Backup archive not found: %s\n", src)
+		return 1
+	}
+
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintln(stdout, "  AGY SAFE RESTORE: Restoring Agent State & Dependencies")
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintf(stdout, "[*] Source: %s\n", src)
+	_, _ = fmt.Fprintf(stdout, "[*] Restoring to: %s\n", home)
+
+	f, err := os.Open(src)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed to open backup archive %s: %v\n", src, err)
+		return 1
+	}
+	defer f.Close()
+
+	if err := validateTarGzFileForHome(f, home); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[SECURITY ERROR] Unsafe or invalid backup archive: %v\n", err)
+		return 1
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed to rewind archive descriptor: %v\n", err)
+		return 1
+	}
+	if err := extractTarGzFromFile(f, home); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Restore extraction failed: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, "[OK] Agent state, brain, and configs restored.")
+
+	metaDir := filepath.Join(home, "backup_meta")
+	manifestsFile := filepath.Join(metaDir, "manifests.json")
+	pkgRC := 0
+	if data, err := os.ReadFile(manifestsFile); err == nil {
+		pkgs := parsePkgNamesFromManifestJSON(string(data))
+		if len(pkgs) > 0 {
+			_, _ = fmt.Fprintf(stdout, "[*] Found %d saved user packages.\n", len(pkgs))
+			_, _ = fmt.Fprintln(stdout, "[*] Reinstalling missing user dependencies...")
+			cmd := exec.Command("pkg", append([]string{"install"}, pkgs...)...)
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
+			if err := cmd.Run(); err != nil {
+				pkgRC = exitCodeFromErr(err)
+				_, _ = fmt.Fprintf(stderr, "[ERROR] pkg install failed with exit code %d\n", pkgRC)
+			}
+		}
+	}
+	_ = os.RemoveAll(metaDir)
+
+	_, _ = fmt.Fprintln(stdout, "[*] Aligning paths and symlinks with agy-fix-paths...")
+	fixCmd := exec.Command("agy-fix-paths")
+	fixCmd.Stdout = stdout
+	fixCmd.Stderr = stderr
+	_ = fixCmd.Run()
+
+	if pkgRC != 0 {
+		return pkgRC
+	}
+	_, _ = fmt.Fprintln(stdout, "[SUCCESS] All agent memory, skills, and dependencies fully restored!")
+	return 0
+}
+
+func cmdApply(apkArg string, excludeSecrets bool, stdout, stderr io.Writer) int {
+	info, err := os.Stat(apkArg)
+	if err != nil || !info.Mode().IsRegular() {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] APK file not found: %s\n", apkArg)
+		return 1
+	}
+	absAPK, err := filepath.EvalSymlinks(apkArg)
+	if err != nil {
+		absAPK, _ = filepath.Abs(apkArg)
+	}
+	home, _ := resolveHomeAndPrefix()
+
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintln(stdout, "  AGY IN-PLACE SAFE UPGRADE")
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintln(stdout, ">>> Step 1/3: Creating pre-update safeguard backup...")
+	backupRoot := defaultBackupRoot(home)
+	if err := ensurePrivateDir(backupRoot); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Cannot create backup directory: %v\n", err)
+		return 1
+	}
+	preBackup := filepath.Join(backupRoot, fmt.Sprintf("pre_update_%s.tar.gz", formatTimestampTag()))
+	if rc := cmdBackup(preBackup, excludeSecrets, stdout, stderr); rc != 0 {
+		return rc
+	}
+
+	_, _ = fmt.Fprintf(stdout, "\n>>> Step 2/3: Installing updated APK: %s\n", absAPK)
+	idOut, ok := runCapture("rish", "-c", "id")
+	if ok && strings.Contains(idOut, "uid=") {
+		_, _ = fmt.Fprintln(stdout, "[*] Shizuku is active! Performing silent in-place upgrade via pm install -r...")
+		c := exec.Command("rish", "-c", buildPMInstallCmd(absAPK))
+		c.Stdout = stdout
+		c.Stderr = stderr
+		if err := c.Run(); err != nil {
+			code := exitCodeFromErr(err)
+			_, _ = fmt.Fprintf(stderr, "[ERROR] Shizuku pm install -r failed with exit code %d.\n", code)
+			return code
+		}
+		_, _ = fmt.Fprintln(stdout, "[OK] APK installed successfully via Shizuku!")
+	} else {
+		_, _ = fmt.Fprintln(stdout, "[*] Shizuku is not available or server is not running.")
+		sharedDir := "/storage/emulated/0/Download"
+		sharedAPK := filepath.Join(sharedDir, "agy_update.apk")
+		_ = os.MkdirAll(sharedDir, 0o755)
+		if err := copyFilePlain(absAPK, sharedAPK); err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] Cannot copy APK to %s: %v\n", sharedAPK, err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "[*] APK prepared at shared location: %s\n", sharedAPK)
+		opened := exec.Command("termux-open", "--view", "--content-type", "application/vnd.android.package-archive", sharedAPK).Run() == nil ||
+			exec.Command("xdg-open", sharedAPK).Run() == nil
+		if !opened {
+			_, _ = fmt.Fprintln(stdout, "\n============================================================")
+			_, _ = fmt.Fprintln(stdout, "  MANUAL / SYSTEM INSTALL INSTRUCTION")
+			_, _ = fmt.Fprintln(stdout, "============================================================")
+			_, _ = fmt.Fprintln(stdout, "1. Open your Android File Manager.")
+			_, _ = fmt.Fprintln(stdout, "2. Go to 'Downloads' folder.")
+			_, _ = fmt.Fprintln(stdout, "3. Tap on 'agy_update.apk' to install the update.")
+			_, _ = fmt.Fprintln(stdout, "============================================================")
+		}
+	}
+
+	_, _ = fmt.Fprintln(stdout, "\n>>> Step 3/3: Upgrade completed!")
+	_, _ = fmt.Fprintln(stdout, "All conversation histories, brain artifacts, and custom skills are preserved.")
+	return 0
+}
+
+func cmdList(stdout io.Writer) int {
+	home, _ := resolveHomeAndPrefix()
+	roots := []string{defaultBackupRoot(home), legacyBackupRoot}
+	any := false
+	for _, root := range roots {
+		type item struct {
+			name string
+			size int64
+		}
+		var items []item
+		entries, err := os.ReadDir(root)
+		if err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".gz") {
+					info, serr := e.Info()
+					var sz int64
+					if serr == nil {
+						sz = info.Size()
+					}
+					items = append(items, item{name: e.Name(), size: sz})
+				}
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].name > items[j].name })
+		_, _ = fmt.Fprintf(stdout, "Available Backups in %s:\n", root)
+		_, _ = fmt.Fprintln(stdout, "------------------------------------------------------------")
+		if len(items) == 0 {
+			_, _ = fmt.Fprintln(stdout, "No backups found yet.")
+		} else {
+			any = true
+			for _, it := range items {
+				_, _ = fmt.Fprintf(stdout, "  %-38s %s\n", it.name, formatHumanSize(it.size))
+			}
+		}
+	}
+	if !any {
+		_, _ = fmt.Fprintln(stdout, "No backups found yet.")
+	}
+	_, _ = fmt.Fprintln(stdout, "------------------------------------------------------------")
+	return 0
+}
+
+func cmdStatus(stdout io.Writer) int {
+	home, prefix := resolveHomeAndPrefix()
+	gemini := filepath.Join(home, ".gemini")
+	brain := filepath.Join(gemini, "antigravity-app", "brain")
+	skillsCfg := filepath.Join(gemini, "config", "skills")
+	skillsLegacy := filepath.Join(gemini, "antigravity-app", "skills")
+
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintln(stdout, "  AGY AGENT & ENVIRONMENT STATUS")
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	_, _ = fmt.Fprintf(stdout, "App Root (HOME):    %s\n", home)
+	_, _ = fmt.Fprintf(stdout, "Prefix (PREFIX):    %s\n", prefix)
+
+	if info, err := os.Stat(brain); err == nil && info.IsDir() {
+		_, _ = fmt.Fprintf(stdout, "Conversations:      %d active conversations (%s)\n", countSubdirs(brain), formatHumanSize(dirSizeBytes(brain)))
+	} else {
+		_, _ = fmt.Fprintln(stdout, "Conversations:      0 (clean state)")
+	}
+	skillCount := countSubdirs(skillsCfg) + countSubdirs(skillsLegacy)
+	_, _ = fmt.Fprintf(stdout, "Custom Skills:      %d installed\n", skillCount)
+	pkgCount := len(splitNonEmptyLines(captureOrEmpty("pkg", "installed")))
+	_, _ = fmt.Fprintf(stdout, "Installed Packages: %d packages\n", pkgCount)
+	_, _ = fmt.Fprintln(stdout, "============================================================")
+	return 0
+}
+
+func captureOrEmpty(prog string, args ...string) string {
+	s, ok := runCapture(prog, args...)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func splitNonEmptyLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func exitCodeFromErr(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return 1
+}
+
+func copyFilePlain(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	_, cpErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if cpErr != nil {
+		return cpErr
+	}
+	return closeErr
+}
+
+// Run executes the agy-upgrade CLI and returns the exit code.
+func Run(args []string, stdout, stderr io.Writer) int {
+	action := "help"
+	var rest []string
+	if len(args) > 0 {
+		action = args[0]
+		rest = args[1:]
+	}
+	switch action {
+	case "backup", "restore", "apply", "install", "list", "status":
+		for _, a := range rest {
+			if a == "--help" || a == "-h" {
+				_, _ = fmt.Fprintln(stdout, usageText)
+				return 0
+			}
+		}
+	}
+	switch action {
+	case "backup":
+		dest, exclude, err := parseBackupArgs(rest)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] %v\n", err)
+			return 2
+		}
+		return cmdBackup(dest, exclude, stdout, stderr)
+	case "restore":
+		src, err := parseRestoreArgs(rest)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] %v\n", err)
+			return 2
+		}
+		return cmdRestore(src, stdout, stderr)
+	case "apply", "install":
+		apk, exclude, err := parseApplyArgs(rest)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "[ERROR] %v\n", err)
+			return 2
+		}
+		return cmdApply(apk, exclude, stdout, stderr)
+	case "list":
+		return cmdList(stdout)
+	case "status":
+		return cmdStatus(stdout)
+	case "--version", "-V", "version":
+		_, _ = fmt.Fprintf(stdout, "agy-upgrade %s\n", Version)
+		return 0
+	case "help", "--help", "-h":
+		_, _ = fmt.Fprintln(stdout, usageText)
+		return 0
+	default:
+		_, _ = fmt.Fprintf(stderr, "Unknown command: %s\n", action)
+		_, _ = fmt.Fprintln(stdout, usageText)
+		return 1
+	}
+}

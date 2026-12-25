@@ -142,11 +142,12 @@ jobs:
           fi
           echo "${TERMUX_BOOTSTRAP_SHA256}  env/bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
 
-      - name: Run Rust Workspace Unit Tests (9 Crates)
+      - name: Build Host Go Patcher & Core Kit + Run Rust Workspace Unit Tests
         run: |
           set -euo pipefail
           cargo test --manifest-path rust/Cargo.toml --workspace
-          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+          mkdir -p go/bin
+          (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
 
       - name: Build & Validate WebView Bundles + Theme CSS Invariants
         run: |
@@ -317,20 +318,16 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          mkdir -p env/overlay/bin app/src/main/jniLibs/arm64-v8a dist/companion
+          mkdir -p env/overlay/bin app/src/main/jniLibs/arm64-v8a dist/companion go/bin
 
-          # 1. Host Rust ELF tools
-          cargo build --manifest-path rust/Cargo.toml --release -p agy-patcher -p agy-core-kit
+          # 1. Host Go ELF tools
+          (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
 
-          # 2. Android ARMv8.0-A Bionic Rust binaries & JNI libagy_native.so (16 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
+          # 2. Android ARMv8.0-A Bionic JNI libagy_native.so (16 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
           NDK_CLANG="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name "aarch64-linux-android24-clang" -type f | head -n 1)"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CLANG"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,relro,-z,now"
-          (cd rust && cargo build --release --target aarch64-linux-android \
-            -p agy-daemon -p agy-fix-paths -p agy-notify -p agy-upgrade -p agy-patcher -p agy-core-kit -p libagy_native)
-          for bin in agy-daemon agy-fix-paths agy-notify agy-upgrade agy-patcher agy-core-kit; do
-            install -m 0755 "rust/target/aarch64-linux-android/release/$bin" "env/overlay/bin/$bin"
-          done
+          (cd rust && cargo build --release --target aarch64-linux-android -p libagy_native)
           install -m 0755 rust/target/aarch64-linux-android/release/libagy_native.so app/src/main/jniLibs/arm64-v8a/libagy_native.so
 
           # 3. ARMv8.0-A glibc liblse_compat.so (64 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
@@ -339,7 +336,7 @@ jobs:
           (cd rust && cargo build --release --target aarch64-unknown-linux-gnu -p liblse-compat)
           install -m 0755 rust/target/aarch64-unknown-linux-gnu/release/liblse_compat.so modules/core/glibc/liblse_compat.so
 
-          # 4. Android ARMv8.0-A Go Bionic multicall binary (CGO_ENABLED=0, GOARM64=v8.0)
+          # 4. Android ARMv8.0-A Go Bionic multicall + tool binaries (CGO_ENABLED=0, GOARM64=v8.0)
           # Remove stale standalone binaries/symlinks so APK assets ship only agy-svc;
           # Android's PkgInstaller creates runtime symlinks/wrappers on device.
           (
@@ -349,6 +346,10 @@ jobs:
                   ../env/overlay/bin/termux-clipboard-get ../env/overlay/bin/termux-clipboard-set
             GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 \
               go build -trimpath -ldflags="-s -w" -o ../env/overlay/bin/agy-svc ./cmd/agy-svc
+            for bin in agy-daemon agy-fix-paths agy-notify agy-upgrade agy-patcher agy-core-kit; do
+              GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 \
+                go build -trimpath -ldflags="-s -w" -o "../env/overlay/bin/$bin" "./cmd/$bin"
+            done
 
             # 5. Cross-platform Desktop Companion BYOK Proxy binaries
             GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-linux-amd64 ./cmd/agy-byok-proxy
@@ -493,7 +494,7 @@ jobs:
           rm -rf dist/companion
 
           (cd dist && sha256sum "$APK" "$CORE_BUNDLE" "$DESKTOP_ZIP" "$DESKTOP_INSTALLER" "$BYOK_PROXY_ZIP" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          bash .github/scripts/release_notes.sh "$VERSION" dist > dist/RELEASE_BODY.md
+          (cd go && go run ./cmd/agy-release-notes "$VERSION" ../dist) > dist/RELEASE_BODY.md
           {
             echo "tag=$TAG"
             echo "version=$VERSION"

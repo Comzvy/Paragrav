@@ -518,7 +518,24 @@ func BuildGoAndroidBinaries(projectRoot string) ([]string, error) {
 	for _, name := range stale {
 		_ = os.Remove(filepath.Join(overlayBin, name))
 	}
-	return []string{outPath}, nil
+	built := []string{outPath}
+	for _, tool := range RustBionicBinaries {
+		toolOut := filepath.Join(overlayBin, tool)
+		tcmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", toolOut, "./cmd/"+tool)
+		tcmd.Dir = goDir
+		tcmd.Env = envSlice
+		tcmd.Stdout = os.Stdout
+		tcmd.Stderr = os.Stderr
+		if err := tcmd.Run(); err != nil {
+			return nil, fmt.Errorf("go build ./cmd/%s failed: %w", tool, err)
+		}
+		if runtime.GOOS != "windows" {
+			_ = os.Chmod(toolOut, 0o755)
+		}
+		fmt.Printf("  [OK] %s (Go linux/arm64 v8.0)\n", toolOut)
+		built = append(built, toolOut)
+	}
+	return built, nil
 }
 
 func environMap() map[string]string {

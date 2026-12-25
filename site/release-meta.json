@@ -1,13 +1,14 @@
 {
-  "version": "v1.1.5-rc.20",
-  "version_code": 26,
+  "version": "v1.1.5-rc.21",
+  "version_code": 27,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Use Hybrid in Chat on Accounts With a Native Google Orchestrator (v2.43.0): Updated PatchHybridOrchestrator (go/internal/builder/webpatch/patches_hybrid.go) to use EOc instead of row-grouper IOc so _agOrchOpt resolves to the orchestrator option rather than an array.",
-    "Configured TLS CA Cert Bundle for Android Go BYOK Sidecar: Updated GoByokSidecar.kt to set HOME, PREFIX, SSL_CERT_FILE (preferring $filesDir/runtime/certs/ca-certificates.crt, then $prefix/etc/tls/cert.pem), and GODEBUG=netdns=go (and strip LD_PRELOAD) when launching agy-svc byok."
+    "Full-Screen QR Scanner Overlay With Gallery Picker for Remote Desktop (ee33a9a): Added a full-screen QR scanner overlay (openFullscreenQrScanner / closeFullscreenQrScanner) in web/src/patches/remote_desktop/{modal,styles,inject,public-api}.js with camera preview, viewfinder frame, torch toggle, inline status feedback, and image gallery QR decoding.",
+    "Added libparagrav-exec.so LD_PRELOAD Shim for Termux Prefix Paths (3fb5990): Added native/paragrav-exec/paragrav_exec.c and prebuilt env/overlay/lib/libparagrav-exec.so (built in .github/workflows/build-and-release.yml as ARMv8.0-A with 16 KiB PT_LOAD, full RELRO, and BIND_NOW) to rewrite hardcoded Termux prefix paths.",
+    "Frosted Modal Surface for Account Picker Sheets (90d7e81): Added .agy-ga-picker-backdrop, .agy-ga-picker-sheet, .agy-ga-picker-head, and .agy-ga-picker-list to the frosted modal/scrim rules in web/src/patches/ambient_theme/styles.js and web/src/patches/gemini_ui/{sheets,surfaces}.js, plus regression assertions in go/internal/builder/webpatch/ambient_theme_test.go."
   ]
 }

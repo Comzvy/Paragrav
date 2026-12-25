@@ -252,15 +252,16 @@ object OpenCodeInstaller {
         val tmpArchive = File(ctx.cacheDir, "opencode-arm64.tar.gz.tmp")
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val firstConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20000
                 readTimeout = 30000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", USER_AGENT)
                 instanceFollowRedirects = false
             }
+            conn = firstConn
             var hops = 0
-            var activeConn = conn
+            var activeConn: HttpURLConnection = firstConn
             while (activeConn.responseCode in 301..308 && hops < 5) {
                 val location = activeConn.getHeaderField("Location") ?: return
                 if (!isAllowedUrl(location)) {

@@ -87,14 +87,16 @@ class OpenCodeSupervisor(
             val ctx = appContext
             val binary = OpenCodeInstaller.resolveBinaryFile(ctx)
             if (binary == null) {
-                lastError = "OpenCode binary not installed"
-                Log.w(TAG, lastError)
+                val err = "OpenCode binary not installed"
+                lastError = err
+                Log.w(TAG, err)
                 return
             }
             val probe = OpenCodeElfProbe.probeFile(binary)
             if (probe.kind == OpenCodeElfProbe.ElfKind.INVALID) {
-                lastError = "Invalid OpenCode binary: ${probe.error}"
-                Log.w(TAG, lastError)
+                val err = "Invalid OpenCode binary: ${probe.error}"
+                lastError = err
+                Log.w(TAG, err)
                 return
             }
 
@@ -109,7 +111,7 @@ class OpenCodeSupervisor(
             authHeader = "Basic " + Base64.encodeToString("$username:$secret".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
             val cmd = buildCommand(ctx, binary, probe.kind, port)
-            val pb = ProcessBuilder(*cmd)
+            val pb = ProcessBuilder(cmd)
             pb.directory(ctx.filesDir)
             pb.redirectErrorStream(true)
             val env = pb.environment()
@@ -139,8 +141,9 @@ class OpenCodeSupervisor(
                 onReady?.invoke(port)
                 try { proc.waitFor() } catch (_: InterruptedException) {}
             } else {
-                lastError = "OpenCode server did not become ready on 127.0.0.1:$port"
-                Log.w(TAG, lastError)
+                val err = "OpenCode server did not become ready on 127.0.0.1:$port"
+                lastError = err
+                Log.w(TAG, err)
                 destroyCurrentProcess()
             }
         } catch (t: Throwable) {

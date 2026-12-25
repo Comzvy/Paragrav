@@ -239,7 +239,7 @@ object OpenCodeConfigSync {
                             for (i in 1 until cmd.length()) rest.add(cmd.optString(i, ""))
                             first to rest
                         }
-                        is String -> cmd.trim() to emptyList()
+                        is String -> cmd.trim() to emptyList<String>()
                         else -> continue
                     }
                     if (exe.isEmpty()) continue

@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Same-origin loopback reverse proxy serving the custom OpenCode Workbench UI
- * (`assets/web/opencode/`) and forwarding `/__oc_api/*` (HTTP, SSE, and raw TCP
+ * (`assets/web/opencode/`) and forwarding `/__oc_api/...` and `/__paragrav_engine/...` (HTTP, SSE, and raw TCP
  * WebSocket upgrades) to the running `opencode serve` port while injecting
  * `Authorization: Basic` server-side so `OPENCODE_SERVER_PASSWORD` never reaches JS.
  */

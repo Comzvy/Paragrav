@@ -52,6 +52,7 @@ import com.paragrav.ui.lifecycle.AppLifecycle
 import com.paragrav.ui.lifecycle.BackNavigator
 import com.paragrav.ui.lifecycle.ThemeRefresher
 import com.paragrav.ui.sheets.NativeAiModelsSheet
+import com.paragrav.ui.sheets.NativeEngineSheet
 import com.paragrav.ui.sheets.NativeRemoteSheet
 import com.paragrav.ui.sheets.NativeSheetRouter
 import com.paragrav.ui.sheets.NativeSheetTheme

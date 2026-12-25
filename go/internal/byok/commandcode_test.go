@@ -262,3 +262,155 @@ func TestGeminiToCommandCodeRequestUpdateStepsReminder(t *testing.T) {
 		t.Fatalf("unexpected update_steps reminder without tools, got %q", sysNoTools)
 	}
 }
+
+func TestCommandCodeWhitespaceReasoningAndSchemaNormalization(t *testing.T) {
+	req := map[string]any{
+		"contents": []any{
+			map[string]any{
+				"role":  "user",
+				"parts": []any{map[string]any{"text": "Run it"}},
+			},
+			map[string]any{
+				"role": "model",
+				"parts": []any{
+					map[string]any{"thought": true, "text": "   "},
+					map[string]any{"text": "Done"},
+				},
+			},
+		},
+		"tools": []any{
+			map[string]any{
+				"functionDeclarations": []any{
+					map[string]any{
+						"name":        "run_command",
+						"description": "Execute command",
+						"parametersJsonSchema": map[string]any{
+							"type": "OBJECT",
+							"properties": map[string]any{
+								"CommandLine": map[string]any{"type": "STRING"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	out := GeminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "high")
+	params := out["params"].(map[string]any)
+	msgs := params["messages"].([]any)
+	asstContent := msgs[1].(map[string]any)["content"].([]any)
+	if len(asstContent) != 1 || asstContent[0].(map[string]any)["type"] != "text" {
+		t.Fatalf("expected whitespace-only historical reasoning to be stripped, got %+v", asstContent)
+	}
+	tools := params["tools"].([]any)
+	schema := tools[0].(map[string]any)["input_schema"].(map[string]any)
+	if schema["type"] != "object" {
+		t.Fatalf("expected normalized schema type 'object', got %v", schema["type"])
+	}
+	props := schema["properties"].(map[string]any)
+	cmdProp := props["CommandLine"].(map[string]any)
+	if cmdProp["type"] != "string" {
+		t.Fatalf("expected normalized CommandLine type 'string', got %v", cmdProp["type"])
+	}
+
+	wsOnlyNDJSON := strings.Join([]string{
+		`{"type":"reasoning-start"}`,
+		`{"type":"reasoning-delta","text":" "}`,
+		`{"type":"reasoning-end"}`,
+		`{"type":"text-delta","text":"Hi"}`,
+		`{"type":"finish","finishReason":"stop"}`,
+	}, "\n")
+	var wsEvents []map[string]any
+	if err := StreamCommandCodeNDJSONToCloudCode(strings.NewReader(wsOnlyNDJSON), func(ev map[string]any) error {
+		wsEvents = append(wsEvents, ev)
+		return nil
+	}, StreamOptions{}); err != nil {
+		t.Fatalf("stream wsOnly error: %v", err)
+	}
+	if len(wsEvents) != 2 {
+		t.Fatalf("expected only text + finish (no whitespace thought), got %d: %+v", len(wsEvents), wsEvents)
+	}
+
+	realNDJSON := strings.Join([]string{
+		`{"type":"reasoning-delta","text":"Let"}`,
+		`{"type":"reasoning-delta","text":" "}`,
+		`{"type":"reasoning-delta","text":"me"}`,
+		`{"type":"reasoning-end"}`,
+		`{"type":"finish","finishReason":"stop"}`,
+	}, "\n")
+	agg := ConvertCommandCodeNDJSONToCloudCode([]byte(realNDJSON), 0)
+	parts := agg["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
+	if len(parts) != 1 || parts[0].(map[string]any)["text"] != "Let me" {
+		t.Fatalf("expected internal space in real reasoning to be preserved, got %+v", parts)
+	}
+}
+
+func TestDetectRepeatedInvalidToolCallLoop(t *testing.T) {
+	makeRound := func(toolName string, args map[string]any, errText string) []any {
+		return []any{
+			map[string]any{
+				"role":  "model",
+				"parts": []any{map[string]any{"functionCall": map[string]any{"id": "c1", "name": toolName, "args": args}}},
+			},
+			map[string]any{
+				"role": "user",
+				"parts": []any{map[string]any{"functionResponse": map[string]any{
+					"id":       "c1",
+					"name":     toolName,
+					"response": map[string]any{"error": errText},
+				}}},
+			},
+		}
+	}
+
+	var contents []any
+	contents = append(contents, makeRound("run_command", map[string]any{"CommandLine": nil, "toolSummary": nil}, "invalid arguments:\n- at '/CommandLine': got null, want string")...)
+	contents = append(contents, makeRound("run_command", map[string]any{"toolSummary": nil, "CommandLine": nil}, "invalid arguments:\n- at '/CommandLine': got null, want string")...)
+	if info := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": contents}, 3); info != nil {
+		t.Fatalf("expected no loop at 2 failures, got %+v", info)
+	}
+	contents = append(contents, makeRound("run_command", map[string]any{"CommandLine": nil, "toolSummary": nil}, "invalid arguments:\n- at '/CommandLine': got null, want string")...)
+	info := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": contents}, 3)
+	if info == nil || info.ToolName != "run_command" || info.ConsecutiveCount != 3 {
+		t.Fatalf("expected loop info for run_command x3, got %+v", info)
+	}
+
+	// Fresh user request breaks the trailing streak.
+	withUser := []any{
+		contents[0], contents[1], contents[2], contents[3],
+		map[string]any{"role": "user", "parts": []any{map[string]any{"text": "<USER_REQUEST>\nLanjutkan\n</USER_REQUEST>"}}},
+		contents[4], contents[5],
+	}
+	if got := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": withUser}, 3); got != nil {
+		t.Fatalf("expected <USER_REQUEST> to reset streak, got %+v", got)
+	}
+
+	// Different args must not trip the loop guard.
+	var diffArgs []any
+	diffArgs = append(diffArgs, makeRound("run_command", map[string]any{"CommandLine": "a"}, "invalid arguments: x")...)
+	diffArgs = append(diffArgs, makeRound("run_command", map[string]any{"CommandLine": "b"}, "invalid arguments: x")...)
+	diffArgs = append(diffArgs, makeRound("run_command", map[string]any{"CommandLine": "c"}, "invalid arguments: x")...)
+	if got := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": diffArgs}, 3); got != nil {
+		t.Fatalf("expected different args not to trip loop guard, got %+v", got)
+	}
+
+	// Packed single-turn model [functionCall, functionResponse] shape.
+	packed := []any{
+		map[string]any{"role": "model", "parts": []any{
+			map[string]any{"functionCall": map[string]any{"name": "enter_plan_mode", "args": map[string]any{"reason": []any{}}}},
+			map[string]any{"functionResponse": map[string]any{"name": "enter_plan_mode", "response": map[string]any{"error": "invalid arguments: got array, want string"}}},
+		}},
+		map[string]any{"role": "model", "parts": []any{
+			map[string]any{"functionCall": map[string]any{"name": "enter_plan_mode", "args": map[string]any{"reason": []any{}}}},
+			map[string]any{"functionResponse": map[string]any{"name": "enter_plan_mode", "response": map[string]any{"error": "invalid arguments: got array, want string"}}},
+		}},
+		map[string]any{"role": "model", "parts": []any{
+			map[string]any{"functionCall": map[string]any{"name": "enter_plan_mode", "args": map[string]any{"reason": []any{}}}},
+			map[string]any{"functionResponse": map[string]any{"name": "enter_plan_mode", "response": map[string]any{"error": "invalid arguments: got array, want string"}}},
+		}},
+	}
+	if got := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": packed}, 3); got == nil || got.ToolName != "enter_plan_mode" {
+		t.Fatalf("expected packed single-turn loop to trip, got %+v", got)
+	}
+}

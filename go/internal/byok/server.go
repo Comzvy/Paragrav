@@ -2523,6 +2523,22 @@ func (s *HybridProxyServer) proxyByokInference(
 	if inner, ok := cloudCodeReq["request"].(map[string]any); ok && inner != nil {
 		innerGeminiReq = inner
 	}
+	if loopInfo := DetectRepeatedInvalidToolCallLoop(innerGeminiReq, MaxConsecutiveInvalidToolLoops); loopInfo != nil {
+		s.logger.Warn(fmt.Sprintf(
+			"BYOK loop guard aborted repeated invalid tool call %q (%dx consecutive) on model=%s",
+			loopInfo.ToolName, loopInfo.ConsecutiveCount, byokModelKey,
+		))
+		writeHTTPJSONError(
+			w,
+			http.StatusBadRequest,
+			fmt.Sprintf(
+				"BYOK loop guard stopped repeated invalid tool call '%s' (%d consecutive identical failures). Last error: %s. Switch executor model, run /compact, or start a new conversation.",
+				loopInfo.ToolName, loopInfo.ConsecutiveCount, loopInfo.ErrorSnippet,
+			),
+			nil,
+		)
+		return
+	}
 
 	primary := chain[0]
 	configuredActive := findSpecByID(allSpecs, activeProfileID)

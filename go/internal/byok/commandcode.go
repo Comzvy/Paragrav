@@ -578,7 +578,7 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 							continue
 						}
 						if thought, _ := part["thought"].(bool); thought {
-							if txt := asString(part["text"]); txt != "" {
+							if txt := asString(part["text"]); strings.TrimSpace(txt) != "" {
 								outParts = append(outParts, map[string]any{
 									"type": "reasoning",
 									"text": txt,
@@ -709,6 +709,9 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 					continue
 				}
 				decls, _ := tObj["functionDeclarations"].([]any)
+				if len(decls) == 0 {
+					decls, _ = tObj["function_declarations"].([]any)
+				}
 				for _, rd := range decls {
 					d, ok := rd.(map[string]any)
 					if !ok {
@@ -720,6 +723,13 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 					}
 					schema := d["parameters"]
 					if schema == nil {
+						schema = d["parametersJsonSchema"]
+					}
+					if schema != nil {
+						if norm, err := NormalizeSchemaTypes(schema, 0); err == nil && norm != nil {
+							schema = norm
+						}
+					} else {
 						schema = map[string]any{"type": "object", "properties": map[string]any{}}
 					}
 					wireTools = append(wireTools, map[string]any{
@@ -867,6 +877,12 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 	finishReason := "STOP"
 	sawFinish := false
 	hasOutput := false
+	sawNonWhitespaceReasoning := false
+	var leadingReasoningWs strings.Builder
+	resetReasoningBuf := func() {
+		sawNonWhitespaceReasoning = false
+		leadingReasoningWs.Reset()
+	}
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -884,6 +900,7 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			if txt == "" {
 				continue
 			}
+			resetReasoningBuf()
 			hasOutput = true
 			if err := emit(map[string]any{
 				"response": map[string]any{
@@ -900,10 +917,26 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			}); err != nil {
 				return err
 			}
+		case "reasoning-start", "reasoning-end":
+			resetReasoningBuf()
 		case "reasoning-delta":
 			txt := asString(ev["text"])
 			if txt == "" {
 				continue
+			}
+			outTxt := txt
+			if !sawNonWhitespaceReasoning {
+				if strings.TrimSpace(txt) == "" {
+					if leadingReasoningWs.Len() < 256 {
+						leadingReasoningWs.WriteString(txt)
+					}
+					continue
+				}
+				sawNonWhitespaceReasoning = true
+				if leadingReasoningWs.Len() > 0 {
+					outTxt = leadingReasoningWs.String() + txt
+					leadingReasoningWs.Reset()
+				}
 			}
 			hasOutput = true
 			if err := emit(map[string]any{
@@ -914,7 +947,7 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 							"content": map[string]any{
 								"role": "model",
 								"parts": []any{
-									map[string]any{"text": txt, "thought": true},
+									map[string]any{"text": outTxt, "thought": true},
 								},
 							},
 						},
@@ -928,6 +961,7 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			if toolName == "" {
 				continue
 			}
+			resetReasoningBuf()
 			callID := asString(ev["toolCallId"])
 			args := ev["input"]
 			if args == nil {
@@ -1031,10 +1065,10 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 	finishReason := "STOP"
 
 	flushThought := func() {
-		if thoughtBuf.Len() > 0 {
+		if strings.TrimSpace(thoughtBuf.String()) != "" {
 			parts = append(parts, map[string]any{"text": thoughtBuf.String(), "thought": true})
-			thoughtBuf.Reset()
 		}
+		thoughtBuf.Reset()
 	}
 	flushText := func() {
 		if textBuf.Len() > 0 {
@@ -1109,4 +1143,204 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 			},
 		},
 	}
+}
+
+// MaxConsecutiveInvalidToolLoops is the threshold at which identical repeated
+// invalid tool-call failures trigger the BYOK loop guard.
+const MaxConsecutiveInvalidToolLoops = 3
+
+// InvalidToolLoopInfo describes a detected repeated invalid tool-call loop.
+type InvalidToolLoopInfo struct {
+	ToolName         string
+	ConsecutiveCount int
+	ErrorSnippet     string
+}
+
+func isInvalidToolCallErrorText(text string) bool {
+	if text == "" {
+		return false
+	}
+	low := strings.ToLower(text)
+	return strings.Contains(low, "invalid arguments:") ||
+		strings.Contains(low, "error invalid tool call") ||
+		strings.Contains(low, "unknown tool:")
+}
+
+func truncateLoopSnippet(s string, maxLen int) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) <= maxLen {
+		return trimmed
+	}
+	return trimmed[:maxLen]
+}
+
+// DetectRepeatedInvalidToolCallLoop detects when the trailing turns in a Gemini
+// `contents` slice consist of threshold or more consecutive identical functionCall
+// attempts rejected with an invalid-arguments or unknown-tool error.
+func DetectRepeatedInvalidToolCallLoop(geminiReq map[string]any, threshold int) *InvalidToolLoopInfo {
+	if geminiReq == nil {
+		return nil
+	}
+	if threshold <= 0 {
+		threshold = MaxConsecutiveInvalidToolLoops
+	}
+	if threshold < 2 {
+		return nil
+	}
+	contents, ok := geminiReq["contents"].([]any)
+	if !ok || len(contents) < threshold {
+		return nil
+	}
+
+	targetSig := ""
+	targetToolName := ""
+	targetErrorSnippet := ""
+	count := 0
+	awaitingCallForError := false
+	lastErrorSnippet := ""
+
+	for i := len(contents) - 1; i >= 0; i-- {
+		turn, ok := contents[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(asString(turn["role"])))
+		if role == "" {
+			role = "user"
+		}
+		parts, ok := turn["parts"].([]any)
+		if !ok {
+			continue
+		}
+
+		hasFuncResponse := false
+		responseIsInvalid := false
+		responseErrorText := ""
+		var nonToolParts []string
+		var callSigs []string
+		var callNames []string
+
+		for _, rp := range parts {
+			p, ok := rp.(map[string]any)
+			if !ok {
+				continue
+			}
+			if th, _ := p["thought"].(bool); th {
+				continue
+			}
+			fr, hasFR := p["functionResponse"].(map[string]any)
+			if !hasFR {
+				fr, hasFR = p["function_response"].(map[string]any)
+			}
+			if hasFR && fr != nil {
+				hasFuncResponse = true
+				respStr := ""
+				if respVal := fr["response"]; respVal != nil {
+					if s, isStr := respVal.(string); isStr {
+						respStr = s
+					} else if b, err := json.Marshal(respVal); err == nil {
+						respStr = string(b)
+					}
+				}
+				if isInvalidToolCallErrorText(respStr) {
+					responseIsInvalid = true
+					if responseErrorText == "" {
+						responseErrorText = respStr
+					}
+				}
+				continue
+			}
+			fc, hasFC := p["functionCall"].(map[string]any)
+			if !hasFC {
+				fc, hasFC = p["function_call"].(map[string]any)
+			}
+			if hasFC && fc != nil {
+				name := strings.TrimSpace(asString(fc["name"]))
+				if name == "" {
+					continue
+				}
+				argsVal := fc["args"]
+				if rawStr, isStr := argsVal.(string); isStr {
+					var parsed any
+					if err := json.Unmarshal([]byte(rawStr), &parsed); err == nil {
+						argsVal = parsed
+					}
+				}
+				sigBytes, err := json.Marshal(argsVal)
+				sigArg := "null"
+				if err == nil {
+					sigArg = string(sigBytes)
+				}
+				callNames = append(callNames, name)
+				callSigs = append(callSigs, name+":"+sigArg)
+				continue
+			}
+			if txt := asString(p["text"]); strings.TrimSpace(txt) != "" {
+				nonToolParts = append(nonToolParts, txt)
+			}
+		}
+		nonToolText := strings.Join(nonToolParts, "\n")
+
+		if role == "model" || role == "assistant" {
+			if hasFuncResponse && !awaitingCallForError {
+				if !responseIsInvalid {
+					break
+				}
+				awaitingCallForError = true
+				lastErrorSnippet = truncateLoopSnippet(responseErrorText, 160)
+				if len(callSigs) == 0 {
+					continue
+				}
+			}
+			if len(callSigs) == 0 {
+				if nonToolText != "" {
+					break
+				}
+				continue
+			}
+			if !awaitingCallForError {
+				break
+			}
+			turnSig := strings.Join(callSigs, "|")
+			turnTool := strings.Join(callNames, ", ")
+			if targetSig == "" {
+				targetSig = turnSig
+				targetToolName = turnTool
+				targetErrorSnippet = lastErrorSnippet
+				count = 1
+			} else if turnSig == targetSig {
+				count++
+			} else {
+				break
+			}
+			awaitingCallForError = false
+			if count >= threshold {
+				return &InvalidToolLoopInfo{
+					ToolName:         targetToolName,
+					ConsecutiveCount: count,
+					ErrorSnippet:     targetErrorSnippet,
+				}
+			}
+		} else {
+			if strings.Contains(strings.ToLower(nonToolText), "<user_request>") {
+				break
+			}
+			if hasFuncResponse {
+				if !responseIsInvalid || awaitingCallForError {
+					break
+				}
+				awaitingCallForError = true
+				lastErrorSnippet = truncateLoopSnippet(responseErrorText, 160)
+			} else if isInvalidToolCallErrorText(nonToolText) {
+				if awaitingCallForError {
+					break
+				}
+				awaitingCallForError = true
+				lastErrorSnippet = truncateLoopSnippet(nonToolText, 160)
+			} else if nonToolText != "" {
+				break
+			}
+		}
+	}
+	return nil
 }

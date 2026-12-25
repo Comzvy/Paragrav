@@ -1320,6 +1320,187 @@ class GeminiWireTranslatorTest {
         assertTrue("visible answer emitted promptly", answerWire.contains("Final visible answer"))
     }
 
+    @Throws(Exception::class)
+    private fun testCommandCodeWhitespaceReasoningAndSchemaNormalization() {
+        val req = JSONObject()
+            .put(
+                "contents",
+                JSONArray()
+                    .put(
+                        JSONObject().put("role", "user").put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", "Run it"))
+                        )
+                    )
+                    .put(
+                        JSONObject().put("role", "model").put(
+                            "parts",
+                            JSONArray()
+                                .put(JSONObject().put("thought", true).put("text", "   "))
+                                .put(JSONObject().put("text", "Done"))
+                        )
+                    )
+            )
+            .put(
+                "tools",
+                JSONArray().put(
+                    JSONObject().put(
+                        "functionDeclarations",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("name", "run_command")
+                                .put("description", "Execute command")
+                                .put(
+                                    "parametersJsonSchema",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put(
+                                            "properties",
+                                            JSONObject().put(
+                                                "CommandLine",
+                                                JSONObject().put("type", "STRING")
+                                            )
+                                        )
+                                )
+                        )
+                    )
+                )
+            )
+
+        val out = GeminiWireTranslator.geminiToCommandCodeRequest(req, "deepseek/deepseek-v4.1-flash", "high")
+        val params = out.getJSONObject("params")
+        val asstContent = params.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+        assertTrue(
+            "whitespace-only historical reasoning dropped",
+            asstContent.length() == 1 && asstContent.getJSONObject(0).optString("type") == "text"
+        )
+        val schema = params.getJSONArray("tools").getJSONObject(0).getJSONObject("input_schema")
+        assertTrue("schema type normalized", schema.optString("type") == "object")
+        assertTrue(
+            "CommandLine property type normalized",
+            schema.getJSONObject("properties").getJSONObject("CommandLine").optString("type") == "string"
+        )
+
+        val wsOnly = listOf(
+            """{"type":"reasoning-start"}""",
+            """{"type":"reasoning-delta","text":" "}""",
+            """{"type":"reasoning-end"}""",
+            """{"type":"text-delta","text":"Hi"}""",
+            """{"type":"finish","finishReason":"stop"}"""
+        ).joinToString("\n")
+        val wsOut = ByteArrayOutputStream()
+        GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
+            ByteArrayInputStream(wsOnly.toByteArray(StandardCharsets.UTF_8)), wsOut, null, 0
+        )
+        val wsWire = String(wsOut.toByteArray(), StandardCharsets.UTF_8)
+        assertFalse("standalone whitespace reasoning-delta suppressed", wsWire.contains("\"thought\":true"))
+        assertTrue("visible text preserved", wsWire.contains("\"text\":\"Hi\""))
+
+        val realReasoning = listOf(
+            """{"type":"reasoning-delta","text":"Let"}""",
+            """{"type":"reasoning-delta","text":" "}""",
+            """{"type":"reasoning-delta","text":"me"}""",
+            """{"type":"reasoning-end"}""",
+            """{"type":"finish","finishReason":"stop"}"""
+        ).joinToString("\n")
+        val agg = GeminiWireTranslator.convertCommandCodeNdjsonToCloudCode(realReasoning, 0)
+        val parts = agg.getJSONObject("response")
+            .getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content").getJSONArray("parts")
+        assertTrue(
+            "internal whitespace in real reasoning preserved",
+            parts.length() == 1 && parts.getJSONObject(0).optString("text") == "Let me"
+        )
+    }
+
+    @Throws(Exception::class)
+    private fun testDetectRepeatedInvalidToolCallLoop() {
+        fun appendRound(arr: JSONArray, tool: String, argsJson: String, err: String) {
+            arr.put(
+                JSONObject().put("role", "model").put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "functionCall",
+                            JSONObject().put("id", "c1").put("name", tool).put("args", JSONObject(argsJson))
+                        )
+                    )
+                )
+            )
+            arr.put(
+                JSONObject().put("role", "user").put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "functionResponse",
+                            JSONObject().put("id", "c1").put("name", tool)
+                                .put("response", JSONObject().put("error", err))
+                        )
+                    )
+                )
+            )
+        }
+
+        val err = "invalid arguments:\n- at '/CommandLine': got null, want string"
+        val contents = JSONArray()
+        appendRound(contents, "run_command", """{"CommandLine":null,"toolSummary":null}""", err)
+        appendRound(contents, "run_command", """{"toolSummary":null,"CommandLine":null}""", err)
+        assertTrue(
+            "no loop at 2 failures",
+            GeminiWireTranslator.detectRepeatedInvalidToolCallLoop(JSONObject().put("contents", contents), 3) == null
+        )
+        appendRound(contents, "run_command", """{"CommandLine":null,"toolSummary":null}""", err)
+        val info = GeminiWireTranslator.detectRepeatedInvalidToolCallLoop(JSONObject().put("contents", contents), 3)
+        assertTrue(
+            "loop detected at 3 identical failures",
+            info != null && info.toolName == "run_command" && info.consecutiveCount == 3
+        )
+
+        val withUser = JSONArray()
+        appendRound(withUser, "run_command", """{"CommandLine":null}""", err)
+        appendRound(withUser, "run_command", """{"CommandLine":null}""", err)
+        withUser.put(
+            JSONObject().put("role", "user").put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", "<USER_REQUEST>\nLanjutkan\n</USER_REQUEST>"))
+            )
+        )
+        appendRound(withUser, "run_command", """{"CommandLine":null}""", err)
+        assertTrue(
+            "<USER_REQUEST> resets streak",
+            GeminiWireTranslator.detectRepeatedInvalidToolCallLoop(JSONObject().put("contents", withUser), 3) == null
+        )
+
+        val packed = JSONArray()
+        repeat(3) {
+            packed.put(
+                JSONObject().put("role", "model").put(
+                    "parts",
+                    JSONArray()
+                        .put(
+                            JSONObject().put(
+                                "functionCall",
+                                JSONObject().put("name", "enter_plan_mode")
+                                    .put("args", JSONObject().put("reason", JSONArray()))
+                            )
+                        )
+                        .put(
+                            JSONObject().put(
+                                "functionResponse",
+                                JSONObject().put("name", "enter_plan_mode")
+                                    .put("response", JSONObject().put("error", "invalid arguments: got array, want string"))
+                            )
+                        )
+                )
+            )
+        }
+        val packedInfo = GeminiWireTranslator.detectRepeatedInvalidToolCallLoop(JSONObject().put("contents", packed), 3)
+        assertTrue(
+            "packed single-turn loop detected",
+            packedInfo != null && packedInfo.toolName == "enter_plan_mode"
+        )
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -1344,6 +1525,8 @@ class GeminiWireTranslatorTest {
         testStageCRoleAlternationUserRequestTailKvStabilityAndDefaultClamp()
         testNormalizeSchemaTypesDeepNestingNoStackOverflow()
         testOpenAiSseKeepaliveAndNonThinkingFallback()
+        testCommandCodeWhitespaceReasoningAndSchemaNormalization()
+        testDetectRepeatedInvalidToolCallLoop()
         println("GeminiWireTranslatorTest: ALL $passed ASSERTIONS PASSED")
     }
 

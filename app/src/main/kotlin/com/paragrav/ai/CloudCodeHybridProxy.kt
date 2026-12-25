@@ -2173,6 +2173,22 @@ object CloudCodeHybridProxy {
         }
 
         val innerGeminiReq = cloudCodeReq.optJSONObject("request") ?: cloudCodeReq
+        val loopInfo = GeminiWireTranslator.detectRepeatedInvalidToolCallLoop(innerGeminiReq)
+        if (loopInfo != null) {
+            logWarn(
+                "BYOK loop guard aborted repeated invalid tool call '${loopInfo.toolName}' " +
+                    "(${loopInfo.consecutiveCount}x consecutive) on model=$byokModelKey"
+            )
+            writeHttpJsonError(
+                clientOut,
+                400,
+                "BYOK loop guard stopped repeated invalid tool call '${loopInfo.toolName}' " +
+                    "(${loopInfo.consecutiveCount} consecutive identical failures). " +
+                    "Last error: ${loopInfo.errorSnippet}. " +
+                    "Switch executor model, run /compact, or start a new conversation."
+            )
+            return
+        }
         val primary = chain[0]
         val configuredActive = findSpecById(allSpecs, activeProfileId)
         val requestedEffort = AiProfileStore.parseByokModelEffort(byokModelKey)

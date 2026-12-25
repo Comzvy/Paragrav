@@ -3222,7 +3222,7 @@ object GeminiWireTranslator {
                         val p = parts.optJSONObject(j) ?: continue
                         if (p.optBoolean("thought", false)) {
                             val txt = optNonNullString(p, "text")
-                            if (txt.isNotEmpty()) {
+                            if (txt.isNotBlank()) {
                                 outParts.put(JSONObject().put("type", "reasoning").put("text", txt))
                             }
                             continue
@@ -3311,17 +3311,25 @@ object GeminiWireTranslator {
         val tools = geminiReq.optJSONArray("tools")
         if (tools != null) {
             for (i in 0 until tools.length()) {
-                val decls = tools.optJSONObject(i)?.optJSONArray("functionDeclarations") ?: continue
+                val gt = tools.optJSONObject(i) ?: continue
+                val decls = gt.optJSONArray("functionDeclarations")
+                    ?: gt.optJSONArray("function_declarations")
+                    ?: continue
                 for (j in 0 until decls.length()) {
-                    val d = decls.optJSONObject(j) ?: continue
-                    val name = d.optString("name", "")
+                    val fd = decls.optJSONObject(j) ?: continue
+                    val name = fd.optString("name", "")
                     if (name.isEmpty()) continue
-                    val schema = d.optJSONObject("parameters")
-                        ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                    val rawSchema = fd.optJSONObject("parameters")
+                        ?: fd.optJSONObject("parametersJsonSchema")
+                    val schema = if (rawSchema != null) {
+                        normalizeSchemaTypes(rawSchema)
+                    } else {
+                        JSONObject().put("type", "object").put("properties", JSONObject())
+                    }
                     wireTools.put(
                         JSONObject()
                             .put("name", name)
-                            .put("description", d.optString("description", ""))
+                            .put("description", fd.optString("description", ""))
                             .put("input_schema", schema)
                     )
                 }
@@ -3395,6 +3403,8 @@ object GeminiWireTranslator {
         var sawFinish = false
         var hasOutput = false
         var headersWritten = false
+        var sawNonWhitespaceReasoning = false
+        val leadingReasoningWs = StringBuilder()
 
         fun ensureHeaders() {
             if (!headersWritten) {
@@ -3410,6 +3420,11 @@ object GeminiWireTranslator {
             metrics?.recordChunk(line.size)
         }
 
+        fun resetReasoningBuffer() {
+            sawNonWhitespaceReasoning = false
+            leadingReasoningWs.setLength(0)
+        }
+
         while (true) {
             val rawLine = reader.readLine() ?: break
             val line = rawLine.trim()
@@ -3423,6 +3438,7 @@ object GeminiWireTranslator {
                 "text-delta" -> {
                     val txt = ev.optString("text", "")
                     if (txt.isEmpty()) continue
+                    resetReasoningBuffer()
                     hasOutput = true
                     emitWrapper(
                         JSONObject().put(
@@ -3442,9 +3458,31 @@ object GeminiWireTranslator {
                         )
                     )
                 }
+                "reasoning-start", "reasoning-end" -> {
+                    resetReasoningBuffer()
+                }
                 "reasoning-delta" -> {
                     val txt = ev.optString("text", "")
                     if (txt.isEmpty()) continue
+                    val outTxt: String
+                    if (!sawNonWhitespaceReasoning) {
+                        if (txt.isBlank()) {
+                            if (leadingReasoningWs.length < 256) {
+                                leadingReasoningWs.append(txt)
+                            }
+                            continue
+                        }
+                        sawNonWhitespaceReasoning = true
+                        outTxt = if (leadingReasoningWs.isNotEmpty()) {
+                            val combined = leadingReasoningWs.toString() + txt
+                            leadingReasoningWs.setLength(0)
+                            combined
+                        } else {
+                            txt
+                        }
+                    } else {
+                        outTxt = txt
+                    }
                     hasOutput = true
                     emitWrapper(
                         JSONObject().put(
@@ -3456,7 +3494,7 @@ object GeminiWireTranslator {
                                         "content",
                                         JSONObject().put("role", "model").put(
                                             "parts",
-                                            JSONArray().put(JSONObject().put("text", txt).put("thought", true))
+                                            JSONArray().put(JSONObject().put("text", outTxt).put("thought", true))
                                         )
                                     )
                                 )
@@ -3467,6 +3505,7 @@ object GeminiWireTranslator {
                 "tool-call" -> {
                     val toolName = ev.optString("toolName", "")
                     if (toolName.isEmpty()) continue
+                    resetReasoningBuffer()
                     val callId = ev.optString("toolCallId", "")
                     val rawArgs = ev.opt("input") ?: ev.opt("args")
                     val argsObj = when (rawArgs) {
@@ -3570,10 +3609,10 @@ object GeminiWireTranslator {
         var finishReason = "STOP"
 
         fun flushThought() {
-            if (thoughtBuf.isNotEmpty()) {
+            if (thoughtBuf.toString().isNotBlank()) {
                 parts.put(JSONObject().put("text", thoughtBuf.toString()).put("thought", true))
-                thoughtBuf.setLength(0)
             }
+            thoughtBuf.setLength(0)
         }
         fun flushText() {
             if (textBuf.isNotEmpty()) {
@@ -3656,5 +3695,174 @@ object GeminiWireTranslator {
                         .put("totalTokenCount", promptTokens + outputTokens)
                 )
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // Repeated Invalid Tool-Call Loop Detection
+    // -------------------------------------------------------------------------
+
+    internal const val MAX_CONSECUTIVE_INVALID_TOOL_LOOPS = 3
+
+    internal data class InvalidToolLoopInfo(
+        val toolName: String,
+        val consecutiveCount: Int,
+        val errorSnippet: String
+    )
+
+    private fun isInvalidToolCallErrorText(text: String?): Boolean {
+        if (text.isNullOrEmpty()) return false
+        val low = text.lowercase(Locale.US)
+        return low.contains("invalid arguments:") ||
+            low.contains("error invalid tool call") ||
+            low.contains("unknown tool:")
+    }
+
+    private fun canonicalizeJsonForSignature(node: Any?, depth: Int = 0): String {
+        if (node == null || node === JSONObject.NULL) return "null"
+        if (depth >= 8) return "..."
+        return when (node) {
+            is JSONObject -> {
+                val keys = ArrayList<String>()
+                val it = node.keys()
+                while (it.hasNext()) {
+                    keys.add(it.next())
+                }
+                keys.sort()
+                val sb = StringBuilder("{")
+                for (i in keys.indices) {
+                    if (i > 0) sb.append(',')
+                    val k = keys[i]
+                    sb.append(JSONObject.quote(k)).append(':').append(canonicalizeJsonForSignature(node.opt(k), depth + 1))
+                }
+                sb.append('}')
+                sb.toString()
+            }
+            is JSONArray -> {
+                val sb = StringBuilder("[")
+                for (i in 0 until node.length()) {
+                    if (i > 0) sb.append(',')
+                    sb.append(canonicalizeJsonForSignature(node.opt(i), depth + 1))
+                }
+                sb.append(']')
+                sb.toString()
+            }
+            is String -> JSONObject.quote(node)
+            else -> node.toString()
+        }
+    }
+
+    /**
+     * Detects when the trailing turns in a Gemini `contents` array consist of
+     * [threshold] or more consecutive identical `functionCall` attempts that were
+     * rejected with an invalid-arguments / unknown-tool error.
+     */
+    @JvmStatic
+    @JvmOverloads
+    internal fun detectRepeatedInvalidToolCallLoop(
+        geminiReq: JSONObject?,
+        threshold: Int = MAX_CONSECUTIVE_INVALID_TOOL_LOOPS
+    ): InvalidToolLoopInfo? {
+        if (geminiReq == null || threshold < 2) return null
+        val contents = geminiReq.optJSONArray("contents") ?: return null
+        if (contents.length() < threshold) return null
+
+        var targetSig = ""
+        var targetToolName = ""
+        var targetErrorSnippet = ""
+        var count = 0
+        var awaitingCallForError = false
+        var lastErrorSnippet = ""
+
+        for (i in contents.length() - 1 downTo 0) {
+            val turn = contents.optJSONObject(i) ?: continue
+            val role = turn.optString("role", "user").trim().lowercase(Locale.US)
+            val parts = turn.optJSONArray("parts") ?: continue
+
+            var hasFuncResponse = false
+            var responseIsInvalid = false
+            var responseErrorText = ""
+            var nonToolText = ""
+            val callSigs = ArrayList<String>()
+            val callNames = ArrayList<String>()
+
+            for (j in 0 until parts.length()) {
+                val p = parts.optJSONObject(j) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val fr = p.optJSONObject("functionResponse") ?: p.optJSONObject("function_response")
+                if (fr != null) {
+                    hasFuncResponse = true
+                    val respText = fr.opt("response")?.toString().orEmpty()
+                    if (isInvalidToolCallErrorText(respText)) {
+                        responseIsInvalid = true
+                        if (responseErrorText.isEmpty()) responseErrorText = respText
+                    }
+                    continue
+                }
+                val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
+                if (fc != null) {
+                    val name = optNonNullString(fc, "name").trim()
+                    if (name.isEmpty()) continue
+                    var rawArgs: Any? = fc.opt("args")
+                    if (rawArgs is String) {
+                        rawArgs = parseStrictToolArgs(rawArgs) ?: rawArgs
+                    }
+                    callNames.add(name)
+                    callSigs.add(name + ":" + canonicalizeJsonForSignature(rawArgs))
+                    continue
+                }
+                val txt = optNonNullString(p, "text")
+                if (txt.isNotBlank()) {
+                    nonToolText += if (nonToolText.isEmpty()) txt else "\n$txt"
+                }
+            }
+
+            if (role == "model" || role == "assistant") {
+                if (hasFuncResponse && !awaitingCallForError) {
+                    if (!responseIsInvalid) break
+                    awaitingCallForError = true
+                    lastErrorSnippet = responseErrorText.trim().take(160)
+                    if (callSigs.isEmpty()) continue
+                }
+                if (callSigs.isEmpty()) {
+                    if (nonToolText.isNotEmpty()) break
+                    continue
+                }
+                if (!awaitingCallForError) {
+                    break
+                }
+                val turnSig = callSigs.joinToString("|")
+                val turnTool = callNames.joinToString(", ")
+                if (targetSig.isEmpty()) {
+                    targetSig = turnSig
+                    targetToolName = turnTool
+                    targetErrorSnippet = lastErrorSnippet
+                    count = 1
+                } else if (turnSig == targetSig) {
+                    count++
+                } else {
+                    break
+                }
+                awaitingCallForError = false
+                if (count >= threshold) {
+                    return InvalidToolLoopInfo(targetToolName, count, targetErrorSnippet)
+                }
+            } else {
+                if (nonToolText.contains("<USER_REQUEST>", ignoreCase = true)) {
+                    break
+                }
+                if (hasFuncResponse) {
+                    if (!responseIsInvalid || awaitingCallForError) break
+                    awaitingCallForError = true
+                    lastErrorSnippet = responseErrorText.trim().take(160)
+                } else if (isInvalidToolCallErrorText(nonToolText)) {
+                    if (awaitingCallForError) break
+                    awaitingCallForError = true
+                    lastErrorSnippet = nonToolText.trim().take(160)
+                } else if (nonToolText.isNotEmpty()) {
+                    break
+                }
+            }
+        }
+        return null
     }
 }

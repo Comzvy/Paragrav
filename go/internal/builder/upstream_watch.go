@@ -48,8 +48,8 @@ const (
 var (
 	allowedUpstreamHosts = map[string]bool{
 		"antigravity-hub-auto-updater-974169037036.us-central1.run.app": true,
-		"antigravity.google":                                            true,
-		"storage.googleapis.com":                                        true,
+		"antigravity.google":     true,
+		"storage.googleapis.com": true,
 	}
 
 	// Paragrav-owned top-level paths inside web/ that upstream sync MUST NEVER overwrite or delete.
@@ -1416,7 +1416,7 @@ func EvaluateUpstream(ctx context.Context, opts EvaluateOptions) (*EvaluateRepor
 		rep.Errors = append(rep.Errors, "binary_nobypass patches failed: "+strings.Join(rep.BinaryNoBypass.FailedGroups, ", "))
 	}
 
-	// 4. Extract embedded web ZIP directly from language_server and diagnose all 35 web/main.js patches.
+	// 4. Extract embedded web ZIP directly from language_server and diagnose all 37 web/main.js patches.
 	webExtractDir := filepath.Join(workDir, "extracted-web")
 	webSummary, extErr := ExtractEmbeddedWebZip(binPath, webExtractDir)
 	if extErr != nil {

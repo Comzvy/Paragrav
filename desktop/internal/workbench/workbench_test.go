@@ -72,8 +72,8 @@ func (f *fakeBridge) Dispatch(_ context.Context, method string, args []json.RawM
 func (f *fakeBridge) BridgeToken() string { return f.token }
 func (f *fakeBridge) GetEngineConfigJSON(baseURL string, port int) string {
 	b, _ := json.Marshal(map[string]any{
-		"engineBaseUrl": baseURL,
-		"enginePort":    port,
+		"engineBaseUrl":    baseURL,
+		"enginePort":       port,
 		"customFromBridge": "yes",
 	})
 	return string(b)
@@ -182,16 +182,16 @@ type fakeGateway struct {
 	ready bool
 }
 
-func (g *fakeGateway) Start(context.Context) error                             { return nil }
-func (g *fakeGateway) Stop(context.Context) error                              { return nil }
-func (g *fakeGateway) IsReady() bool                                           { return g.ready }
-func (g *fakeGateway) Port() int                                               { return g.port }
-func (g *fakeGateway) GatewayToken() string                                    { return g.token }
-func (g *fakeGateway) GetAIConfig() map[string]any                             { return nil }
-func (g *fakeGateway) GetAIConfigJSON() string                                 { return "{}" }
-func (g *fakeGateway) SaveAIConfigJSON(string) (bool, error)                   { return true, nil }
-func (g *fakeGateway) GetAIProfileHealthJSON() string                          { return "{}" }
-func (g *fakeGateway) ResetAIProfileHealth(string)                             {}
+func (g *fakeGateway) Start(context.Context) error           { return nil }
+func (g *fakeGateway) Stop(context.Context) error            { return nil }
+func (g *fakeGateway) IsReady() bool                         { return g.ready }
+func (g *fakeGateway) Port() int                             { return g.port }
+func (g *fakeGateway) GatewayToken() string                  { return g.token }
+func (g *fakeGateway) GetAIConfig() map[string]any           { return nil }
+func (g *fakeGateway) GetAIConfigJSON() string               { return "{}" }
+func (g *fakeGateway) SaveAIConfigJSON(string) (bool, error) { return true, nil }
+func (g *fakeGateway) GetAIProfileHealthJSON() string        { return "{}" }
+func (g *fakeGateway) ResetAIProfileHealth(string)           {}
 func (g *fakeGateway) FetchAIModelsJSON(context.Context, string, string, string, string) string {
 	return "{}"
 }
@@ -322,12 +322,12 @@ func TestHTMLInjectionOrderAndBootConfig(t *testing.T) {
 	idxThemeBoot := strings.Index(html, `./generated/boot/theme-bootstrap.js?v=`)
 
 	for name, pos := range map[string]int{
-		"CSP":           idxCSP,
-		"boot":          idxBoot,
-		"desktop-bridge": idxBridge,
-		"startup_ready": idxStartup,
-		"ergonomics.css": idxErgCSS,
-		"ergonomics.js": idxErgJS,
+		"CSP":             idxCSP,
+		"boot":            idxBoot,
+		"desktop-bridge":  idxBridge,
+		"startup_ready":   idxStartup,
+		"ergonomics.css":  idxErgCSS,
+		"ergonomics.js":   idxErgJS,
 		"theme-bootstrap": idxThemeBoot,
 	} {
 		if pos < 0 {
@@ -662,6 +662,8 @@ func TestCoreReverseProxyAndStreaming(t *testing.T) {
 	const csrf = "csrf-proxy-test-uuid"
 	chunk1Sent := make(chan struct{})
 	allowChunk2 := make(chan struct{})
+	mockWriteErr := make(chan error, 1)
+	chunk2Done := make(chan struct{})
 
 	// Mock loopback HTTPS Core server with self-signed cert.
 	mockCore := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -678,15 +680,23 @@ func TestCoreReverseProxyAndStreaming(t *testing.T) {
 				http.Error(w, "bad origin "+r.Header.Get("Origin"), http.StatusForbidden)
 				return
 			}
+			_, _ = io.Copy(io.Discard, r.Body)
 			w.Header().Set("Content-Type", "application/connect+json")
 			w.WriteHeader(http.StatusOK)
 			flusher := w.(http.Flusher)
-			_, _ = w.Write([]byte("chunk-1\n"))
+			if _, err := w.Write([]byte("chunk-1\n")); err != nil {
+				mockWriteErr <- err
+				return
+			}
 			flusher.Flush()
 			close(chunk1Sent)
 			<-allowChunk2
-			_, _ = w.Write([]byte("chunk-2\n"))
+			if _, err := w.Write([]byte("chunk-2\n")); err != nil {
+				mockWriteErr <- err
+				return
+			}
 			flusher.Flush()
+			close(chunk2Done)
 			return
 		}
 		http.NotFound(w, r)
@@ -719,7 +729,9 @@ func TestCoreReverseProxyAndStreaming(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/exa.language_server_pb.LanguageServerService/StreamTest", strings.NewReader(`{}`))
 	req.Header.Set("Origin", srv.BaseURL())
 	req.Header.Set("Connect-Protocol-Version", "1")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{}
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,6 +760,12 @@ func TestCoreReverseProxyAndStreaming(t *testing.T) {
 	}
 	if line2 != "chunk-2\n" {
 		t.Fatalf("chunk 2 = %q, want %q", line2, "chunk-2\n")
+	}
+	<-chunk2Done
+	select {
+	case werr := <-mockWriteErr:
+		t.Fatalf("mock core write error: %v", werr)
+	default:
 	}
 }
 

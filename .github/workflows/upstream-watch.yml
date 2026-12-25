@@ -195,7 +195,7 @@ jobs:
           mkdir -p go/bin
           (cd go && go build -trimpath -o bin/agy-patcher ./cmd/agy-patcher && go build -trimpath -o bin/agy-core-kit ./cmd/agy-core-kit)
 
-      - name: Evaluate Upstream Binary (11 ELF Patches) & Embedded Web UI (35 Patches)
+      - name: Evaluate Upstream Binary (11 ELF Patches) & Embedded Web UI (37 Patches)
         id: eval
         env:
           CAND_BUILD_ID: ${{ needs.watch.outputs.candidate_build_id }}

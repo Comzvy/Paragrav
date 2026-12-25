@@ -1,14 +1,15 @@
 {
-  "version": "v1.1.5-rc.21",
-  "version_code": 27,
-  "core_version": "v2.43.0",
-  "build_id": "2.43.0-5263520628080640",
+  "version": "v1.1.5-rc.23",
+  "version_code": 29,
+  "core_version": "v2.43.1",
+  "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Full-Screen QR Scanner Overlay With Gallery Picker for Remote Desktop (ee33a9a): Added a full-screen QR scanner overlay (openFullscreenQrScanner / closeFullscreenQrScanner) in web/src/patches/remote_desktop/{modal,styles,inject,public-api}.js with camera preview, viewfinder frame, torch toggle, inline status feedback, and image gallery QR decoding.",
-    "Added libparagrav-exec.so LD_PRELOAD Shim for Termux Prefix Paths (3fb5990): Added native/paragrav-exec/paragrav_exec.c and prebuilt env/overlay/lib/libparagrav-exec.so (built in .github/workflows/build-and-release.yml as ARMv8.0-A with 16 KiB PT_LOAD, full RELRO, and BIND_NOW) to rewrite hardcoded Termux prefix paths.",
-    "Frosted Modal Surface for Account Picker Sheets (90d7e81): Added .agy-ga-picker-backdrop, .agy-ga-picker-sheet, .agy-ga-picker-head, and .agy-ga-picker-list to the frosted modal/scrim rules in web/src/patches/ambient_theme/styles.js and web/src/patches/gemini_ui/{sheets,surfaces}.js, plus regression assertions in go/internal/builder/webpatch/ambient_theme_test.go."
+    "Fixed Blank White Screens on ManageAccount, Remote, and Catalogue (78615b5): Added dynamic Settings section wrapper detection (detectSettingsSectionComp, resolving NW in Antigravity v2.43.1 instead of the stale Q1 hook fallback) in PatchEmbeddedSettingsScreens (go/internal/builder/webpatch/patches_ux.go) so all three embedded settings wrappers render content below the header.",
+    "Fixed Side Question Insert (↵) Button Not Jumping to Main Chat (78615b5): Replaced the deceptive no-op fallback in PatchSideQuestionInsert with an exact Antigravity v2.43.1 patch for fzd() that closes stacked/popover side panels or unmaximizes maximized panels and focuses/drafts into the main chat, plus regression tests (TestPatchSideQuestionInsert).",
+    "Fixed Language Switcher on Nested SPA Routes (78615b5): Updated PatchI18nCatalogPath (go/internal/builder/webpatch/patches_hybrid.go) with an anchored boot-time HTMLScriptElement.src resolution patch (__agI18nAbsScriptSrcPatch) so fetching /i18n/<locale>.json resolves against the document root instead of returning HTML SPA fallback on routes like /c/... or /settings/....",
+    "Includes Preceding main Changes Since v1.1.5-rc.21: Synced upstream Antigravity core & web UI to v2.43.1 and adapted all 37 Web UI patches (40053ee, 174b4a2, 60308d9, b2be60d, bc64e81)."
   ]
 }

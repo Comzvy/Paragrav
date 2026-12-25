@@ -165,9 +165,10 @@ func TestPortsAndFallback(t *testing.T) {
 		plan.WorkbenchPort: true,
 		plan.GatewayPort:   true,
 		plan.LocalAIPort:   true,
+		plan.OpenCodePort:  true,
 	}
-	if len(uniq) != 5 {
-		t.Fatalf("expected 5 distinct ports in plan, got %+v", plan)
+	if len(uniq) != 6 {
+		t.Fatalf("expected 6 distinct ports in plan, got %+v", plan)
 	}
 }
 

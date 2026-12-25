@@ -70,6 +70,11 @@ type Options struct {
 	// CoreDownloader optionally provides 1-click official Windows core download over /__paragrav_core/*.
 	CoreDownloader contracts.CoreDownloaderService
 
+	// OpenCode optionally provides the second engine supervisor + binary downloader over /__paragrav_opencode/* and /__oc_api/*.
+	OpenCode          contracts.OpenCodeService
+	OpenCodeDownloader contracts.OpenCodeDownloaderService
+	OpenCodeSwitcher   contracts.OpenCodeSwitcher
+
 	// ForceStandalone forces Standalone UI on StartURL() and "/" (e.g. --no-core).
 	ForceStandalone bool
 
@@ -104,7 +109,11 @@ type Server struct {
 	handler       http.Handler
 	coreTransport *http.Transport
 	gwTransport   *http.Transport
+	ocTransport   *http.Transport
 	sidecarProxy  *sidecarProxy
+
+	ocTokenOnce sync.Once
+	ocTokenVal  string
 }
 
 // Compile-time interface check.
@@ -141,6 +150,12 @@ func New(opts Options) (*Server, error) {
 		webDirCanon:   webDirCanon,
 		coreTransport: newLoopbackCoreTransport(),
 		gwTransport:   newLoopbackPlainTransport(),
+		ocTransport: &http.Transport{
+			Proxy:                 nil,
+			DisableCompression:    true,
+			ForceAttemptHTTP2:     false,
+			ResponseHeaderTimeout: 0,
+		},
 		sidecarProxy:  newSidecarProxy(),
 	}
 	s.assetVersion = ComputeWebAssetVersion(opts.WebDir, config.AppVersionCode, assets.AssetVersion())
@@ -257,6 +272,9 @@ func (s *Server) BaseURL() string {
 // In real Core mode this is "/?hostTheme=<mode>"; in --no-core / Standalone
 // fallback mode this is "/__paragrav_standalone?hostTheme=<mode>&useWebSocket=false".
 func (s *Server) StartURL() string {
+	if s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode" {
+		return s.BaseURL() + "/__paragrav_opencode/"
+	}
 	themeMode := s.hostThemeMode()
 	q := url.Values{}
 	q.Set("hostTheme", themeMode)
@@ -454,6 +472,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/__paragrav_core/"):
 		s.handleCoreDownload(w, r)
 		return
+	case strings.HasPrefix(path, "/__paragrav_opencode"):
+		s.handleOpenCodeStatic(w, r)
+		return
+	case strings.HasPrefix(path, "/__oc_api/"):
+		s.handleOpenCodeAPI(w, r)
+		return
+	case strings.HasPrefix(path, "/__paragrav_engine/"):
+		s.handleOpenCodeEngine(w, r)
+		return
 	}
 
 	// 2. WebSocket upgrade tunnel (/connect-websocket or any Upgrade: websocket).
@@ -472,6 +499,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if path == "/" || path == "/index.html" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			s.handleCoreProxy(w, r)
+			return
+		}
+		if s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode" {
+			http.Redirect(w, r, "/__paragrav_opencode/", http.StatusFound)
 			return
 		}
 		if s.isStandaloneMode() && r.URL.Query().Get("workbench") != "1" {

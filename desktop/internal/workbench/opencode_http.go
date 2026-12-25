@@ -1,0 +1,859 @@
+package workbench
+
+import (
+	"bufio"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"paragrav-desktop/internal/config"
+	"paragrav-desktop/internal/opencode"
+)
+
+const (
+	maxOpenCodeProxyBodyBytes = 64 * 1024 * 1024
+	maxOpenCodeRulesBytes     = 256 * 1024
+	maxOpenCodeHandoffBytes   = 128 * 1024
+	maxRecentWorkspaces       = 16
+)
+
+var safeOpenCodeIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func (s *Server) openCodeSessionToken() string {
+	s.ocTokenOnce.Do(func() {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			if tok, genErr := config.GenerateHexToken(32); genErr == nil {
+				s.ocTokenVal = tok
+			}
+		} else {
+			s.ocTokenVal = hex.EncodeToString(buf)
+		}
+	})
+	return s.ocTokenVal
+}
+
+func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/__paragrav_opencode")
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" {
+		rel = "index.html"
+	}
+	if strings.Contains(rel, "..") || strings.ContainsRune(rel, '\\') {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if s.webDirCanon == "" {
+		http.Error(w, "Web directory unavailable", http.StatusNotFound)
+		return
+	}
+	base := filepath.Join(s.webDirCanon, "opencode")
+	target := filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
+	if target != base && !strings.HasPrefix(target, base+string(filepath.Separator)) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+
+	tok := s.openCodeSessionToken()
+	if rel == "index.html" {
+		defaultWs := s.defaultOpenCodeWorkspace()
+		activeWs := s.activeOpenCodeWorkspace()
+		boot := map[string]any{
+			"platform":         "windows",
+			"activeEngine":     "opencode",
+			"useHttpEngineApi": true,
+			"bridgeToken":      s.bridgeToken(),
+			"ocToken":          tok,
+			"theme":            s.resolveOpenCodeTheme(),
+			"ambientTheme":     s.resolveOpenCodeAmbientTheme(),
+			"workspaceRoot":    activeWs,
+			"defaultWorkspace": defaultWs,
+			"activeWorkspace":  activeWs,
+			"recentWorkspaces": s.recentOpenCodeWorkspaces(),
+			"capabilities": map[string]any{
+				"mcpSync":  true,
+				"handoff":  true,
+				"skills":   true,
+				"plugins":  true,
+			},
+		}
+		bootJSON, _ := json.Marshal(boot)
+		html := strings.Replace(string(raw), "</head>", "<script>window.__PARAGRAV_OPENCODE_BOOT__="+string(bootJSON)+";</script></head>", 1)
+		raw = []byte(html)
+		http.SetCookie(w, &http.Cookie{
+			Name:     "paragrav_oc_token",
+			Value:    tok,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	} else if strings.HasSuffix(rel, ".js") {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	} else if strings.HasSuffix(rel, ".css") {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	} else if strings.HasSuffix(rel, ".svg") {
+		w.Header().Set("Content-Type", "image/svg+xml")
+	} else if strings.HasSuffix(rel, ".png") {
+		w.Header().Set("Content-Type", "image/png")
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) resolveOpenCodeTheme() string {
+	mode := ""
+	if s.opts.Prefs != nil {
+		p := s.opts.Prefs.Get()
+		mode = strings.ToLower(strings.TrimSpace(p.Theme))
+	}
+	if strings.HasPrefix(mode, config.AmbientThemeDirectivePrefix) {
+		mode = strings.TrimPrefix(mode, config.AmbientThemeDirectivePrefix)
+		if idx := strings.Index(mode, ";"); idx >= 0 {
+			mode = mode[:idx]
+		}
+	}
+	switch mode {
+	case "dark", "light":
+		return mode
+	case "system":
+		return s.systemTheme()
+	default:
+		return s.resolvedTheme()
+	}
+}
+
+func (s *Server) resolveOpenCodeAmbientTheme() config.AmbientThemePrefs {
+	if s.opts.Prefs == nil {
+		return config.DefaultAmbientThemePrefs()
+	}
+	return s.opts.Prefs.Get().AmbientTheme
+}
+
+func (s *Server) workspaceRoot() string {
+	if s.opts.Prefs != nil {
+		p := s.opts.Prefs.Get()
+		if strings.TrimSpace(p.WorkspaceRoot) != "" {
+			return p.WorkspaceRoot
+		}
+	}
+	if s.opts.Paths != nil {
+		return s.opts.Paths.WorkspaceDir
+	}
+	return ""
+}
+
+func (s *Server) defaultOpenCodeWorkspace() string {
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.WorkspaceDir) != "" {
+		return s.opts.Paths.WorkspaceDir
+	}
+	return s.workspaceRoot()
+}
+
+func (s *Server) activeOpenCodeWorkspace() string {
+	if ws := s.workspaceRoot(); ws != "" {
+		return ws
+	}
+	return s.defaultOpenCodeWorkspace()
+}
+
+func (s *Server) recentOpenCodeWorkspaces() []string {
+	out := []string{}
+	if s.opts.Prefs == nil {
+		return out
+	}
+	p := s.opts.Prefs.Get()
+	seen := map[string]bool{}
+	for _, w := range p.OpenCodeRecentWorkspaces {
+		w = strings.TrimSpace(w)
+		if w == "" || seen[w] {
+			continue
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	if cur := strings.TrimSpace(p.WorkspaceRoot); cur != "" && !seen[cur] {
+		out = append([]string{cur}, out...)
+	}
+	return out
+}
+
+func (s *Server) openCodeConfigPath() string {
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.HomeDir) != "" {
+		return filepath.Join(s.opts.Paths.HomeDir, ".config", "opencode", "opencode.json")
+	}
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.ConfigDir) != "" {
+		return filepath.Join(s.opts.Paths.ConfigDir, "opencode.json")
+	}
+	return ""
+}
+
+func (s *Server) mcpConfigPath() string {
+	if s.opts.Paths != nil {
+		return s.opts.Paths.MCPConfigFile
+	}
+	return ""
+}
+
+func (s *Server) handoffFilePath() string {
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.DataDir) != "" {
+		return filepath.Join(s.opts.Paths.DataDir, "handoff", "latest.json")
+	}
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.ConfigDir) != "" {
+		return filepath.Join(s.opts.Paths.ConfigDir, "handoff", "latest.json")
+	}
+	return ""
+}
+
+func (s *Server) openCodeSkillsRoot() string {
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.HomeDir) != "" {
+		return filepath.Join(s.opts.Paths.HomeDir, ".config", "opencode", "skills")
+	}
+	return ""
+}
+
+func (s *Server) validateAndEnsureOpenCodeWorkspace(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "..") || strings.ContainsRune(raw, 0) {
+		return "", fmt.Errorf("Invalid workspace path")
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("Workspace path must be absolute")
+	}
+	resolved := cleaned
+	if eval, err := filepath.EvalSymlinks(cleaned); err == nil && eval != "" {
+		resolved = eval
+	}
+	allowed := false
+	if s.opts.Paths != nil {
+		for _, root := range []string{s.opts.Paths.WorkspaceDir, s.opts.Paths.DataDir, s.opts.Paths.HomeDir} {
+			if root == "" {
+				continue
+			}
+			rClean := filepath.Clean(root)
+			if resolved == rClean || strings.HasPrefix(resolved, rClean+string(filepath.Separator)) {
+				allowed = true
+				break
+			}
+			if eval, err := filepath.EvalSymlinks(rClean); err == nil && eval != "" {
+				if resolved == eval || strings.HasPrefix(resolved, eval+string(filepath.Separator)) {
+					allowed = true
+					break
+				}
+			}
+		}
+	}
+	if !allowed {
+		return "", fmt.Errorf("Workspace path is outside allowed roots")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		if err := os.MkdirAll(resolved, 0o755); err != nil {
+			return "", fmt.Errorf("Failed to create workspace directory")
+		}
+		return resolved, nil
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Workspace path is not a directory")
+	}
+	return resolved, nil
+}
+
+func (s *Server) recordOpenCodeWorkspace(path string) {
+	if s.opts.Prefs == nil {
+		return
+	}
+	_, _ = s.opts.Prefs.Update(func(p *config.DesktopPrefs) {
+		p.WorkspaceRoot = path
+		recent := []string{path}
+		seen := map[string]bool{path: true}
+		for _, w := range p.OpenCodeRecentWorkspaces {
+			w = strings.TrimSpace(w)
+			if w == "" || seen[w] {
+				continue
+			}
+			seen[w] = true
+			recent = append(recent, w)
+			if len(recent) >= maxRecentWorkspaces {
+				break
+			}
+		}
+		p.OpenCodeRecentWorkspaces = recent
+	})
+}
+
+func (s *Server) isOpenCodeAuthValid(r *http.Request) bool {
+	want := s.openCodeSessionToken()
+	if want == "" {
+		return false
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("X-Paragrav-OC-Token")); hdr != "" {
+		return subtle.ConstantTimeCompare([]byte(hdr), []byte(want)) == 1
+	}
+	if c, err := r.Cookie("paragrav_oc_token"); err == nil && c != nil && c.Value != "" {
+		return subtle.ConstantTimeCompare([]byte(c.Value), []byte(want)) == 1
+	}
+	if qtok := r.URL.Query().Get("oc_token"); qtok != "" {
+		if decoded, err := url.QueryUnescape(qtok); err == nil {
+			qtok = decoded
+		}
+		return subtle.ConstantTimeCompare([]byte(qtok), []byte(want)) == 1
+	}
+	return false
+}
+
+func (s *Server) isOpenCodeOriginAllowed(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	_, port := s.effectiveBaseAndPort(r)
+	return origin == fmt.Sprintf("http://127.0.0.1:%d", port) || origin == fmt.Sprintf("http://localhost:%d", port)
+}
+
+func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
+	if !s.isOpenCodeAuthValid(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+		return
+	}
+	if !s.isOpenCodeOriginAllowed(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
+		return
+	}
+	if s.opts.OpenCode == nil || s.opts.OpenCode.Port() <= 0 {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode engine not ready"})
+		return
+	}
+	if r.ContentLength > maxOpenCodeProxyBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Payload too large"})
+		return
+	}
+
+	upstreamPath := strings.TrimPrefix(r.URL.Path, "/__oc_api")
+	if upstreamPath == "" {
+		upstreamPath = "/"
+	}
+	if r.URL.RawQuery != "" {
+		q := r.URL.Query()
+		q.Del("oc_token")
+		encoded := q.Encode()
+		if encoded != "" {
+			upstreamPath += "?" + encoded
+		}
+	}
+
+	if isWebSocketUpgrade(r) {
+		s.proxyOpenCodeWebSocket(w, r, upstreamPath)
+		return
+	}
+
+	targetBase := strings.TrimRight(s.opts.OpenCode.BaseURL(), "/")
+	if targetBase == "" {
+		targetBase = fmt.Sprintf("http://127.0.0.1:%d", s.opts.OpenCode.Port())
+	}
+	targetURL := targetBase + upstreamPath
+
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	req.Header.Set("Authorization", s.opts.OpenCode.AuthHeader())
+	for k, vals := range r.Header {
+		lk := strings.ToLower(k)
+		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" || lk == "referer" || lk == "x-paragrav-oc-token" {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	transport := s.ocTransport
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 nil,
+			DisableCompression:    true,
+			ForceAttemptHTTP2:     false,
+			ResponseHeaderTimeout: 0,
+		}
+	}
+	client := &http.Client{Transport: transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "OpenCode upstream unreachable"})
+		return
+	}
+	defer resp.Body.Close()
+	for k, vals := range resp.Header {
+		lk := strings.ToLower(k)
+		if lk == "connection" || lk == "transfer-encoding" || lk == "content-length" {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	buf := make([]byte, 8192)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			_, _ = w.Write(buf[:n])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				return
+			}
+			return
+		}
+	}
+}
+
+func (s *Server) proxyOpenCodeWebSocket(w http.ResponseWriter, r *http.Request, upstreamPath string) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "hijack unsupported"})
+		return
+	}
+	upstreamAddr := fmt.Sprintf("127.0.0.1:%d", s.opts.OpenCode.Port())
+	upConn, err := net.DialTimeout("tcp", upstreamAddr, 5*time.Second)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "OpenCode upstream unreachable"})
+		return
+	}
+	defer upConn.Close()
+
+	reqLine := fmt.Sprintf("%s %s HTTP/1.1\r\n", r.Method, upstreamPath)
+	var sb strings.Builder
+	sb.WriteString(reqLine)
+	sb.WriteString(fmt.Sprintf("Host: %s\r\n", upstreamAddr))
+	sb.WriteString(fmt.Sprintf("Authorization: %s\r\n", s.opts.OpenCode.AuthHeader()))
+	for k, vals := range r.Header {
+		lk := strings.ToLower(k)
+		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" {
+			continue
+		}
+		for _, v := range vals {
+			sb.WriteString(fmt.Sprintf("%s: %s\r\n", k, v))
+		}
+	}
+	sb.WriteString(fmt.Sprintf("Origin: http://%s\r\n", upstreamAddr))
+	sb.WriteString("\r\n")
+	if _, err := upConn.Write([]byte(sb.String())); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "upstream write failed"})
+		return
+	}
+
+	clientConn, clientBuf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer clientConn.Close()
+	_ = clientConn.SetDeadline(time.Time{})
+	_ = upConn.SetDeadline(time.Time{})
+
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(upConn, clientBuf)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(clientConn, upConn)
+		done <- struct{}{}
+	}()
+	<-done
+}
+
+func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
+	if !s.isOpenCodeOriginAllowed(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
+		return
+	}
+	tok := r.Header.Get("X-Paragrav-Bridge-Token")
+	if !config.ConstantTimeEqual(s.bridgeToken(), tok) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+		return
+	}
+	action := strings.Trim(strings.TrimPrefix(r.URL.Path, "/__paragrav_engine/"), "/")
+	switch action {
+	case "", "status":
+		status := map[string]any{"ok": true}
+		if s.opts.OpenCodeSwitcher != nil {
+			status["activeEngine"] = s.opts.OpenCodeSwitcher.ActiveEngine()
+			if raw := s.opts.OpenCodeSwitcher.EngineStatusJSON(); raw != "" {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(raw), &parsed) == nil {
+					for k, v := range parsed {
+						status[k] = v
+					}
+				}
+			}
+		}
+		if s.opts.OpenCodeDownloader != nil {
+			status["downloader"] = json.RawMessage(s.opts.OpenCodeDownloader.StatusJSON())
+		}
+		writeJSON(w, http.StatusOK, status)
+	case "switch":
+		var req struct {
+			Engine string `json:"engine"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if s.opts.OpenCodeSwitcher == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Engine switcher unavailable"})
+			return
+		}
+		if err := s.opts.OpenCodeSwitcher.SwitchEngine(req.Engine); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activeEngine": s.opts.OpenCodeSwitcher.ActiveEngine()})
+	case "install":
+		var req struct {
+			URL    string `json:"url"`
+			SHA256 string `json:"sha256"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if s.opts.OpenCodeDownloader == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode downloader unavailable"})
+			return
+		}
+		ok := s.opts.OpenCodeDownloader.StartAsync(req.URL, req.SHA256)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	case "cancel":
+		if s.opts.OpenCodeDownloader != nil {
+			s.opts.OpenCodeDownloader.Cancel()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "import":
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if s.opts.OpenCodeDownloader == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode downloader unavailable"})
+			return
+		}
+		dst, err := s.opts.OpenCodeDownloader.ImportLocal(req.Path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": dst})
+	case "syncConfig":
+		if s.opts.OpenCodeDownloader == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode downloader unavailable"})
+			return
+		}
+		raw := s.opts.OpenCodeDownloader.SyncConfigJSON()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(raw))
+	case "workspaces":
+		defaultDir := s.defaultOpenCodeWorkspace()
+		if r.Method == http.MethodPost {
+			var req struct {
+				Path string `json:"path"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+			if strings.TrimSpace(req.Path) != "" {
+				validated, err := s.validateAndEnsureOpenCodeWorkspace(req.Path)
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				s.recordOpenCodeWorkspace(validated)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"active":     s.activeOpenCodeWorkspace(),
+			"defaultDir": defaultDir,
+			"recent":     s.recentOpenCodeWorkspaces(),
+		})
+	case "setWorkspace":
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		validated, err := s.validateAndEnsureOpenCodeWorkspace(req.Path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.recordOpenCodeWorkspace(validated)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"active": validated,
+			"recent": s.recentOpenCodeWorkspaces(),
+		})
+	case "importMcp":
+		imported, err := opencode.ImportMCPFromOpenCode(s.openCodeConfigPath(), s.mcpConfigPath())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": imported})
+	case "readRules":
+		ws := s.activeOpenCodeWorkspace()
+		rulesPath := ""
+		content := ""
+		if ws != "" {
+			rulesPath = filepath.Join(ws, "AGENTS.md")
+			if info, err := os.Stat(rulesPath); err == nil && !info.IsDir() && info.Size() <= maxOpenCodeRulesBytes {
+				if raw, rerr := os.ReadFile(rulesPath); rerr == nil {
+					content = string(raw)
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rulesPath, "content": content})
+	case "writeRules":
+		var req struct {
+			Content string `json:"content"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, maxOpenCodeRulesBytes*4)).Decode(&req)
+		if len(req.Content) > maxOpenCodeRulesBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "AGENTS.md exceeds 256 KiB limit"})
+			return
+		}
+		ws := s.activeOpenCodeWorkspace()
+		if ws == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Workspace directory unavailable"})
+			return
+		}
+		wsClean := filepath.Clean(ws)
+		target := filepath.Clean(filepath.Join(wsClean, "AGENTS.md"))
+		if filepath.Dir(target) != wsClean {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid rules path"})
+			return
+		}
+		if err := os.MkdirAll(wsClean, 0o755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if err := os.WriteFile(target, []byte(req.Content), 0o644); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": target})
+	case "listSkills":
+		ocSkills := []map[string]any{}
+		if root := s.openCodeSkillsRoot(); root != "" {
+			if entries, err := os.ReadDir(root); err == nil {
+				for _, e := range entries {
+					if !e.IsDir() || !safeOpenCodeIDRe.MatchString(e.Name()) {
+						continue
+					}
+					md := filepath.Join(root, e.Name(), "SKILL.md")
+					_, statErr := os.Stat(md)
+					ocSkills = append(ocSkills, map[string]any{
+						"name":   e.Name(),
+						"source": "opencode",
+						"path":   md,
+						"exists": statErr == nil,
+					})
+				}
+			}
+		}
+		pgSkills := []map[string]any{}
+		if s.opts.Paths != nil && s.opts.Paths.SkillsDir != "" {
+			if entries, err := os.ReadDir(s.opts.Paths.SkillsDir); err == nil {
+				for _, e := range entries {
+					if !e.IsDir() || !safeOpenCodeIDRe.MatchString(e.Name()) {
+						continue
+					}
+					pgSkills = append(pgSkills, map[string]any{
+						"name":   e.Name(),
+						"source": "paragrav",
+					})
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"openCodeSkills": ocSkills,
+			"paragravSkills": pgSkills,
+		})
+	case "saveSkill":
+		var req struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, maxOpenCodeRulesBytes*4)).Decode(&req)
+		if !safeOpenCodeIDRe.MatchString(strings.TrimSpace(req.Name)) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid skill name"})
+			return
+		}
+		if len(req.Content) > maxOpenCodeRulesBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Skill exceeds 256 KiB limit"})
+			return
+		}
+		root := s.openCodeSkillsRoot()
+		if root == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Skills root unavailable"})
+			return
+		}
+		rootClean := filepath.Clean(root)
+		dir := filepath.Clean(filepath.Join(rootClean, strings.TrimSpace(req.Name)))
+		if filepath.Dir(dir) != rootClean {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid skill path"})
+			return
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		md := filepath.Join(dir, "SKILL.md")
+		if err := os.WriteFile(md, []byte(req.Content), 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": strings.TrimSpace(req.Name), "path": md})
+	case "saveHandoff":
+		var req struct {
+			Source   string `json:"source"`
+			Title    string `json:"title"`
+			Workspace string `json:"workspace"`
+			Markdown string `json:"markdown"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, maxOpenCodeHandoffBytes*4)).Decode(&req)
+		if req.Markdown == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Empty handoff payload"})
+			return
+		}
+		if len(req.Markdown) > maxOpenCodeHandoffBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Handoff payload exceeds 128 KiB limit"})
+			return
+		}
+		hf := s.handoffFilePath()
+		if hf == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Handoff storage unavailable"})
+			return
+		}
+		if req.Source == "" {
+			req.Source = "opencode"
+		}
+		if req.Title == "" {
+			req.Title = "Untitled"
+		}
+		if req.Workspace == "" {
+			req.Workspace = s.activeOpenCodeWorkspace()
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		payload := map[string]any{
+			"source":    req.Source,
+			"title":     req.Title,
+			"workspace": req.Workspace,
+			"markdown":  req.Markdown,
+			"updatedAt": now,
+		}
+		data, _ := json.MarshalIndent(payload, "", "  ")
+		if err := os.MkdirAll(filepath.Dir(hf), 0o700); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		tmp := filepath.Join(filepath.Dir(hf), ".latest.json.tmp")
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if err := os.Rename(tmp, hf); err != nil {
+			_ = os.Remove(hf)
+			if err2 := os.Rename(tmp, hf); err2 != nil {
+				_ = os.Remove(tmp)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err2.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updatedAt": now})
+	case "readHandoff":
+		hf := s.handoffFilePath()
+		if hf == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "No handoff context found"})
+			return
+		}
+		raw, err := os.ReadFile(hf)
+		if err != nil || len(raw) > maxOpenCodeHandoffBytes*2 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "No handoff context found"})
+			return
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Malformed handoff payload"})
+			return
+		}
+		parsed["ok"] = true
+		writeJSON(w, http.StatusOK, parsed)
+	case "listPlugins":
+		ocPlugins := []string{}
+		if cfgPath := s.openCodeConfigPath(); cfgPath != "" {
+			if raw, err := os.ReadFile(cfgPath); err == nil && len(raw) <= maxOpenCodeRulesBytes {
+				var cfg map[string]any
+				if json.Unmarshal(raw, &cfg) == nil {
+					if arr, ok := cfg["plugin"].([]any); ok {
+						for _, item := range arr {
+							if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+								ocPlugins = append(ocPlugins, strings.TrimSpace(s))
+							}
+						}
+					}
+				}
+			}
+		}
+		pgPlugins := []string{}
+		if s.opts.Paths != nil && s.opts.Paths.PluginsDir != "" {
+			if entries, err := os.ReadDir(s.opts.Paths.PluginsDir); err == nil {
+				for _, e := range entries {
+					if e.IsDir() && strings.TrimSpace(e.Name()) != "" {
+						pgPlugins = append(pgPlugins, e.Name())
+					}
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"openCodePlugins": ocPlugins,
+			"paragravPlugins": pgPlugins,
+		})
+	case "shellExec":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "Shell exec fallback unavailable"})
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "Unknown engine action"})
+	}
+}
+
+// silence unused warnings on platforms if needed
+var _ = bufio.NewReader

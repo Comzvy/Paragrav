@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, interactive-widget=resizes-content" />
+  <title>Paragrav</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-agy-theme="dark" data-agy-custom-theme="false">
+  <div id="oc-ambient-bg" aria-hidden="true"></div>
+
+  <div id="oc-shell" class="oc-shell">
+    <!-- ===================== LEFT PUSH DRAWER (CONVERSATIONS) ===================== -->
+    <aside id="oc-left-drawer" class="oc-left-drawer" role="dialog" aria-label="Conversations">
+      <div class="oc-left-head">
+        <div class="oc-left-brand">
+          <span class="oc-brand-mark" aria-hidden="true">✦</span>
+          <span class="oc-brand-name">Paragrav</span>
+        </div>
+        <button id="oc-btn-close-drawer" class="oc-icon-btn oc-show-mobile" aria-label="Close conversations">✕</button>
+      </div>
+
+      <div class="oc-left-search-wrap">
+        <input id="oc-session-search" class="oc-search-pill" type="search" placeholder="Search conversations…" autocomplete="off" />
+      </div>
+
+      <div id="oc-session-list" class="oc-session-list"></div>
+
+      <div class="oc-left-foot">
+        <button id="oc-btn-settings-fab" class="oc-fab-round" title="Settings (Ctrl+,)" aria-label="Settings">⚙</button>
+        <button id="oc-btn-new-session" class="oc-fab-pill" title="New chat (Ctrl+N)">
+          <span class="oc-fab-plus">＋</span>
+          <span>New chat</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ===================== MAIN PARAGRAV CHAT SURFACE ===================== -->
+    <main id="oc-main" class="oc-main">
+      <header class="oc-topbar">
+        <button id="oc-btn-menu" class="oc-icon-btn" title="Conversations (Ctrl+B)" aria-label="Toggle conversations drawer">
+          <span class="oc-hamburger"><i></i><i></i><i></i></span>
+        </button>
+
+        <div class="oc-topbar-title-wrap">
+          <span id="oc-session-title" class="oc-topbar-title">New conversation</span>
+        </div>
+
+        <button id="oc-engine-pill" class="oc-engine-pill" title="Engine: OpenCode">
+          <span class="oc-engine-dot"></span>
+          <span id="oc-engine-pill-label">OpenCode</span>
+          <span class="oc-caret">▾</span>
+        </button>
+
+        <button id="oc-workspace-pill" class="oc-icon-btn" title="Workspace folder" aria-label="Workspace">
+          <span class="oc-workspace-icon">📁</span>
+        </button>
+
+        <span id="oc-sse-dot" class="oc-sse-dot" title="Realtime connection"></span>
+
+        <button id="oc-btn-side-panel" class="oc-icon-btn" title="Open tools panel: Files, Diff, Terminal (Ctrl+\)" aria-label="Toggle tools panel">
+          <span class="oc-panel-icon">▤</span>
+        </button>
+      </header>
+
+      <!-- Centered Chat Scroller -->
+      <section id="oc-chat-scroll" class="oc-chat-scroll">
+        <div id="oc-chat-inner" class="oc-chat-inner">
+          <div id="oc-child-bar" class="oc-child-bar" hidden></div>
+          <div id="oc-todo-dock" class="oc-todo-dock" hidden></div>
+          <div id="oc-questions-host" class="oc-questions-host" hidden></div>
+          <div id="oc-chat-empty" class="oc-chat-empty">
+            <div id="oc-hello-title" class="oc-hello-title">Hello</div>
+            <div id="oc-hello-sub" class="oc-hello-sub">What would you like to work on?</div>
+          </div>
+          <div id="oc-messages" class="oc-messages"></div>
+        </div>
+      </section>
+
+      <!-- Unified Floating Capsule Pill Composer -->
+      <div id="oc-composer-host" class="oc-composer-host">
+        <div id="oc-autocomplete" class="oc-autocomplete" hidden></div>
+        <div id="oc-composer" class="oc-composer-pill">
+          <div id="oc-attach-chips" class="oc-attach-chips" hidden></div>
+          <textarea id="oc-prompt-input" class="oc-composer-input" rows="1" placeholder="Ask anything… (type / for commands, @ for files)" dir="auto"></textarea>
+          <div class="oc-composer-bar">
+            <button id="oc-btn-plus" class="oc-composer-icon-btn" title="More actions" aria-label="More actions">＋</button>
+            <button id="oc-model-pill" class="oc-model-pill" title="Select provider / model / agent">
+              <span id="oc-model-pill-text">Select model</span>
+              <span class="oc-caret">▾</span>
+            </button>
+            <span class="oc-composer-spacer"></span>
+            <button id="oc-btn-stop" class="oc-circ-btn oc-circ-stop" title="Stop generating" hidden>■</button>
+            <button id="oc-btn-send" class="oc-circ-btn oc-circ-send" title="Send (Enter)" aria-label="Send">↑</button>
+          </div>
+        </div>
+        <input id="oc-attach-input" type="file" multiple hidden
+          accept="image/*,.txt,.md,.json,.js,.ts,.py,.go,.kt,.java,.rs,.css,.html,.xml,.yaml,.yml,.sh" />
+      </div>
+    </main>
+
+    <!-- ===================== RIGHT SIDE PANEL (OPENCODE TOOLS) ===================== -->
+    <aside id="oc-right-panel" class="oc-right-panel" role="dialog" aria-label="Tools panel">
+      <div class="oc-right-head">
+        <div class="oc-seg-pill" role="tablist">
+          <button class="oc-seg-btn is-active" data-tool-tab="files" role="tab">Files</button>
+          <button class="oc-seg-btn" data-tool-tab="diff" role="tab">Diff</button>
+          <button class="oc-seg-btn" data-tool-tab="terminal" role="tab">Terminal</button>
+        </div>
+        <button id="oc-btn-close-panel" class="oc-icon-btn" aria-label="Close tools panel">✕</button>
+      </div>
+
+      <!-- Files tool -->
+      <section id="oc-tool-files" class="oc-tool-pane is-active">
+        <div id="oc-files-browser-view" class="oc-tool-body">
+          <div class="oc-tool-bar">
+            <input id="oc-file-search" class="oc-search-pill" type="search" placeholder="Find files or text…" autocomplete="off" />
+            <button id="oc-btn-search-files" class="oc-chip is-active">Files</button>
+            <button id="oc-btn-search-text" class="oc-chip">Text</button>
+          </div>
+          <div id="oc-file-list" class="oc-tool-list"></div>
+        </div>
+        <div id="oc-file-preview-view" class="oc-tool-body oc-hidden">
+          <div class="oc-tool-bar">
+            <button id="oc-btn-file-back" class="oc-btn oc-btn-xs">← Back</button>
+            <span id="oc-file-path-label" class="oc-path-label"></span>
+            <button id="oc-btn-copy-file" class="oc-btn oc-btn-xs">Copy</button>
+          </div>
+          <pre id="oc-file-content" class="oc-code-view"></pre>
+        </div>
+      </section>
+
+      <!-- Diff tool -->
+      <section id="oc-tool-diff" class="oc-tool-pane">
+        <div class="oc-tool-bar">
+          <select id="oc-diff-file-select" class="oc-select"></select>
+          <button id="oc-btn-refresh-diff" class="oc-btn oc-btn-xs">Refresh</button>
+        </div>
+        <div id="oc-diff-content" class="oc-diff-view"></div>
+      </section>
+
+      <!-- Terminal tool -->
+      <section id="oc-tool-terminal" class="oc-tool-pane">
+        <div id="oc-terminal-host" class="oc-terminal-host"></div>
+      </section>
+    </aside>
+    <div id="oc-right-drawer-shade" class="oc-shade" aria-hidden="true"></div>
+  </div>
+
+  <!-- ===================== POPOVER MENU (COMPOSER PLUS) ===================== -->
+  <div id="oc-plus-popover" class="oc-popover" hidden>
+    <button class="oc-popover-item" data-plus-action="attach">📎 <span>Attach file / image</span></button>
+    <button class="oc-popover-item" data-plus-action="workspaces">🗂 <span>Workspaces &amp; Projects</span></button>
+    <button class="oc-popover-item" data-plus-action="files">📂 <span>Files &amp; Search</span></button>
+    <button class="oc-popover-item" data-plus-action="diff">± <span>Session Diff</span></button>
+    <button class="oc-popover-item" data-plus-action="terminal">⌨ <span>Terminal (PTY)</span></button>
+    <div class="oc-popover-sep"></div>
+    <button class="oc-popover-item" data-plus-action="compact">🗜 <span>Compact Context</span></button>
+    <button class="oc-popover-item" data-plus-action="undo">↶ <span>Undo last turn</span></button>
+    <button class="oc-popover-item" data-plus-action="redo">↷ <span>Redo undone turn</span></button>
+    <button class="oc-popover-item" data-plus-action="fork">⑂ <span>Fork session</span></button>
+    <button class="oc-popover-item" data-plus-action="share">↗ <span>Share / Unshare session</span></button>
+    <button class="oc-popover-item" data-plus-action="handoff">⇄ <span>Context handoff</span></button>
+    <div class="oc-popover-sep"></div>
+    <button class="oc-popover-item" data-plus-action="sync">⟳ <span>Sync BYOK, Local AI &amp; MCP</span></button>
+    <button class="oc-popover-item" data-plus-action="settings">⚙ <span>Settings &amp; Engine</span></button>
+  </div>
+
+  <!-- ===================== MODEL PICKER SHEET (PARAGRAV STYLED) ===================== -->
+  <div id="oc-model-sheet-backdrop" class="oc-model-sheet-backdrop" hidden>
+    <div id="oc-model-sheet" class="oc-model-sheet" role="dialog" aria-modal="true" aria-label="Models">
+      <div class="oc-mp-handle" aria-hidden="true"></div>
+      <div class="oc-mp-search-row">
+        <input id="oc-model-search" class="oc-mp-search" type="search" placeholder="Search models" autocomplete="off" />
+        <button id="oc-model-close" class="oc-btn oc-btn-xs" type="button">Close</button>
+      </div>
+
+      <div id="oc-model-mainview" class="oc-mp-mainview">
+        <div id="oc-model-agent-wrap" class="oc-mp-meta-wrap"></div>
+        <div id="oc-model-variant-wrap" class="oc-mp-meta-wrap" hidden></div>
+        <div id="oc-model-list" class="oc-mp-list"></div>
+        <div class="oc-mp-footer">
+          <button id="oc-mp-manage-btn" class="oc-mp-footer-btn" type="button">⚙ <span>Manage models</span></button>
+          <button id="oc-mp-connect-btn" class="oc-mp-footer-btn" type="button">＋ <span>Connect an integration</span></button>
+        </div>
+      </div>
+
+      <div id="oc-model-subview" class="oc-mp-subview" hidden></div>
+    </div>
+  </div>
+
+  <!-- Legacy select fallback kept hidden for compatibility; Model Picker manages selection. -->
+  <div id="oc-model-popover" class="oc-popover oc-model-popover" hidden>
+    <select id="oc-provider-select" class="oc-select oc-popover-select"></select>
+    <select id="oc-model-select" class="oc-select oc-popover-select"></select>
+    <select id="oc-agent-select" class="oc-select oc-popover-select">
+      <option value="">Default agent</option>
+      <option value="build">build</option>
+      <option value="plan">plan</option>
+    </select>
+  </div>
+
+  <!-- ===================== UNIFIED PARAGRAV SETTINGS OVERLAY ===================== -->
+  <div id="oc-settings-backdrop" class="oc-settings-backdrop" hidden>
+    <div class="oc-settings-modal" role="dialog" aria-modal="true">
+      <div class="oc-settings-head">
+        <h2>Settings</h2>
+        <button id="oc-settings-close" class="oc-icon-btn" aria-label="Close settings">✕</button>
+      </div>
+      <div class="oc-settings-tabs">
+        <button class="oc-seg-btn is-active" data-settings-tab="engine">Engine</button>
+        <button class="oc-seg-btn" data-settings-tab="appearance">Appearance</button>
+        <button class="oc-seg-btn" data-settings-tab="providers">BYOK &amp; Models</button>
+        <button class="oc-seg-btn" data-settings-tab="mcp">MCP</button>
+        <button class="oc-seg-btn" data-settings-tab="skills">Skills &amp; Rules</button>
+        <button class="oc-seg-btn" data-settings-tab="plugins">Plugins &amp; LSP</button>
+        <button class="oc-seg-btn" data-settings-tab="config">Config</button>
+      </div>
+
+      <div id="oc-settings-body" class="oc-settings-body">
+        <!-- Engine tab -->
+        <section id="oc-set-engine" class="oc-set-pane is-active"></section>
+        <!-- Appearance tab -->
+        <section id="oc-set-appearance" class="oc-set-pane">
+          <div class="oc-card">
+            <div class="oc-card-title">Theme</div>
+            <div class="oc-seg-row">
+              <button class="oc-seg-btn" data-theme-pick="light">Light</button>
+              <button class="oc-seg-btn" data-theme-pick="dark">Dark</button>
+              <button class="oc-seg-btn" data-theme-pick="system">System</button>
+            </div>
+          </div>
+          <div class="oc-card">
+            <div class="oc-card-title">Lite Motion / Performance</div>
+            <div class="oc-card-desc">Disable heavy glass blurs and animations for speed &amp; battery.</div>
+            <label class="oc-toggle-row">
+              <span>Enable Lite Motion</span>
+              <input id="oc-toggle-lite-motion" type="checkbox" />
+            </label>
+          </div>
+        </section>
+        <!-- BYOK & Models tab -->
+        <section id="oc-set-providers" class="oc-set-pane"></section>
+        <!-- MCP tab -->
+        <section id="oc-set-mcp" class="oc-set-pane"></section>
+        <!-- Skills & Rules tab -->
+        <section id="oc-set-skills" class="oc-set-pane"></section>
+        <!-- Plugins & LSP tab -->
+        <section id="oc-set-plugins" class="oc-set-pane"></section>
+        <!-- opencode.json tab -->
+        <section id="oc-set-config" class="oc-set-pane">
+          <div class="oc-set-pane-head">
+            <span>~/.config/opencode/opencode.json</span>
+            <button id="oc-btn-save-json" class="oc-btn oc-btn-primary oc-btn-xs">Save</button>
+          </div>
+          <textarea id="oc-config-json" class="oc-code-input" spellcheck="false" placeholder="Loading…"></textarea>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== SMALL MODAL (RENAME / ADD MCP) ===================== -->
+  <div id="oc-modal-backdrop" class="oc-modal-backdrop" hidden>
+    <div class="oc-modal" role="dialog" aria-modal="true">
+      <div class="oc-modal-head">
+        <h3 id="oc-modal-title">Modal</h3>
+        <button id="oc-modal-close" class="oc-icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="oc-modal-body" class="oc-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="oc-toast-host" class="oc-toast-host" aria-live="polite"></div>
+
+  <script src="./markdown.js"></script>
+  <script src="./api.js"></script>
+  <script src="./terminal.js"></script>
+  <script src="./model-picker.js"></script>
+  <script src="./extras.js"></script>
+  <script src="./workspace-panel.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -251,6 +251,7 @@ class NativeSheetRouter(registerBuiltins: Boolean = true) {
         const val SHEET_CATALOGUE: String = "catalogue"
         const val SHEET_REMOTE_DESKTOP: String = "remote_desktop"
         const val SHEET_AI_MODELS: String = "ai_models"
+        const val SHEET_ENGINE: String = "engine"
 
         const val MAX_SHEET_ID_CHARS: Int = 64
 
@@ -262,6 +263,7 @@ class NativeSheetRouter(registerBuiltins: Boolean = true) {
                 SHEET_CATALOGUE,
                 SHEET_REMOTE_DESKTOP,
                 SHEET_AI_MODELS,
+                SHEET_ENGINE,
             ),
         )
 
@@ -318,6 +320,12 @@ class NativeSheetRouter(registerBuiltins: Boolean = true) {
                 "local_ai",
                 "local_llm",
                 -> SHEET_AI_MODELS
+
+                SHEET_ENGINE,
+                "engine_switcher",
+                "opencode_engine",
+                "opencode",
+                -> SHEET_ENGINE
 
                 else -> null
             }

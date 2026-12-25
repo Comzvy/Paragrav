@@ -164,3 +164,10 @@ src/patches/app_updates/styles.js
 src/patches/app_updates/modal.js
 src/patches/app_updates/inject.js
 src/patches/app_updates/public-api.js
+
+bundle iife patches/engine_switcher.js
+src/patches/engine_switcher/config.js
+src/patches/engine_switcher/styles.js
+src/patches/engine_switcher/modal.js
+src/patches/engine_switcher/inject.js
+src/patches/engine_switcher/public-api.js

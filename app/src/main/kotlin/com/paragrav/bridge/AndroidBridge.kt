@@ -29,6 +29,10 @@ import com.paragrav.oauth.CommandCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthTokenStore
 import com.paragrav.oauth.OpenCodeAuthManager
+import com.paragrav.engine.opencode.EngineManager
+import com.paragrav.engine.opencode.OpenCodeInstaller
+import com.paragrav.engine.opencode.OpenCodePrefs
+import com.paragrav.engine.opencode.OpenCodeSupervisor
 import com.paragrav.plugins.CatalogueManager
 import com.paragrav.remote.RemoteDesktopManager
 import com.paragrav.runtime.RuntimeManager
@@ -1990,6 +1994,66 @@ class AndroidBridge {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
         return AppUpdateManager.updatePreferences(ctx, prefsJson)
+    }
+
+    // -------------------------------------------------------------------------
+    // Dual-Engine OpenCode Switcher Bridge (6 token-gated methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getEngineStatus(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return EngineManager.getStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun switchEngine(token: String?, engineId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        return EngineManager.switchEngine(ctx, engineId)
+    }
+
+    @JavascriptInterface
+    fun installOpenCodeBinary(token: String?, customUrl: String?, expectedSha256: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        return OpenCodeInstaller.installAsync(ctx, customUrl, expectedSha256, null)
+    }
+
+    @JavascriptInterface
+    fun cancelOpenCodeInstall(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        OpenCodeInstaller.cancel()
+        return true
+    }
+
+    @JavascriptInterface
+    fun importOpenCodeBinary(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val act = currentActivity() ?: return false
+        if (act.isFinishing || act.isDestroyed) return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                act.startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    },
+                    4091
+                )
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun syncOpenCodeConfig(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        return OpenCodeSupervisor.syncConfigForContext(ctx)
     }
 
     // -------------------------------------------------------------------------

@@ -337,3 +337,30 @@ type CoreDownloaderService interface {
 	StartJSON() string
 	CancelJSON() string
 }
+
+// OpenCodeService manages the optional OpenCode Windows engine (`opencode.exe`).
+type OpenCodeService interface {
+	Port() int
+	BaseURL() string
+	AuthHeader() string
+	Start(ctx context.Context) error
+	Stop()
+	Restart(ctx context.Context) error
+	StatusJSON() string
+}
+
+// OpenCodeDownloaderService manages downloading/importing opencode.exe and syncing opencode.json.
+type OpenCodeDownloaderService interface {
+	StatusJSON() string
+	StartAsync(customURL, expectedSHA string) bool
+	Cancel()
+	ImportLocal(srcPath string) (string, error)
+	SyncConfigJSON() string
+}
+
+// OpenCodeSwitcher coordinates mutually exclusive Antigravity ↔ OpenCode engine switches.
+type OpenCodeSwitcher interface {
+	SwitchEngine(engineID string) error
+	ActiveEngine() string
+	EngineStatusJSON() string
+}

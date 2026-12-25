@@ -1,0 +1,347 @@
+package workbench
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"paragrav-desktop/internal/config"
+	"paragrav-desktop/internal/contracts"
+)
+
+type mockOpenCode struct {
+	baseURL    string
+	authHeader string
+	port       int
+}
+
+func (m *mockOpenCode) Port() int                       { return m.port }
+func (m *mockOpenCode) BaseURL() string                 { return m.baseURL }
+func (m *mockOpenCode) AuthHeader() string              { return m.authHeader }
+func (m *mockOpenCode) Start(context.Context) error     { return nil }
+func (m *mockOpenCode) Stop()                           {}
+func (m *mockOpenCode) Restart(context.Context) error   { return nil }
+func (m *mockOpenCode) StatusJSON() string              { return `{"ok":true}` }
+
+var _ contracts.OpenCodeService = (*mockOpenCode)(nil)
+
+type mockOpenCodeSwitcher struct {
+	engine string
+}
+
+func (s *mockOpenCodeSwitcher) SwitchEngine(engineID string) error {
+	s.engine = engineID
+	return nil
+}
+func (s *mockOpenCodeSwitcher) ActiveEngine() string {
+	if s.engine == "" {
+		return "opencode"
+	}
+	return s.engine
+}
+func (s *mockOpenCodeSwitcher) EngineStatusJSON() string { return `{"openCode":{"running":true}}` }
+
+var _ contracts.OpenCodeSwitcher = (*mockOpenCodeSwitcher)(nil)
+
+func newOpenCodeTestServer(t *testing.T, upstream http.Handler) (*Server, *httptest.Server, *mockOpenCode) {
+	t.Helper()
+	webDir := t.TempDir()
+	ocDir := filepath.Join(webDir, "opencode")
+	if err := os.MkdirAll(ocDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "index.html"), []byte("<!doctype html><html><head></head><body>oc</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "app.js"), []byte("console.log('oc');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	up := httptest.NewServer(upstream)
+	t.Cleanup(up.Close)
+
+	uPort := 0
+	if idx := strings.LastIndex(up.URL, ":"); idx >= 0 {
+		var p int
+		_, _ = fmt.Sscanf(up.URL[idx+1:], "%d", &p)
+		uPort = p
+	}
+
+	tokens := &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	mockOC := &mockOpenCode{
+		baseURL:    up.URL,
+		authHeader: "Basic b3BlbmNvZGU6c2VjcmV0",
+		port:       uPort,
+	}
+	srv, err := New(Options{
+		Port:               0,
+		WebDir:             webDir,
+		Tokens:             tokens,
+		OpenCode:           mockOC,
+		OpenCodeSwitcher:   &mockOpenCodeSwitcher{engine: "opencode"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return srv, ts, mockOC
+}
+
+func TestOpenCodeStaticInjectsBootAndCookie(t *testing.T) {
+	_, ts, _ := newOpenCodeTestServer(t, http.NotFoundHandler())
+	resp, err := http.Get(ts.URL + "/__paragrav_opencode/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	buf := make([]byte, 4096)
+	n, _ := resp.Body.Read(buf)
+	body := string(buf[:n])
+	if !strings.Contains(body, "__PARAGRAV_OPENCODE_BOOT__") {
+		t.Fatalf("boot injection missing: %s", body)
+	}
+	foundCookie := false
+	for _, c := range resp.Cookies() {
+		if c.Name == "paragrav_oc_token" && c.HttpOnly && len(c.Value) == 64 {
+			foundCookie = true
+		}
+	}
+	if !foundCookie {
+		t.Fatalf("expected HttpOnly 64-hex paragrav_oc_token cookie, got %v", resp.Cookies())
+	}
+}
+
+func TestOpenCodeAPIAuthOriginAndUpstreamForwarding(t *testing.T) {
+	var sawAuth string
+	_, ts, _ := newOpenCodeTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/event" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"type\":\"hello\"}\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"healthy":true,"version":"0.0.1"}`))
+	}))
+
+	// 1. Missing auth -> 401
+	resp, _ := http.Get(ts.URL + "/__oc_api/global/health")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Prime token via static index
+	idxResp, _ := http.Get(ts.URL + "/__paragrav_opencode/")
+	idxResp.Body.Close()
+	var tokCookie string
+	for _, c := range idxResp.Cookies() {
+		if c.Name == "paragrav_oc_token" {
+			tokCookie = c.Value
+		}
+	}
+	if tokCookie == "" {
+		t.Fatal("missing session cookie")
+	}
+
+	// 2. Foreign Origin -> 403
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/__oc_api/global/health", nil)
+	req.Header.Set("X-Paragrav-OC-Token", tokCookie)
+	req.Header.Set("Origin", "https://evil.example")
+	resp2, _ := http.DefaultClient.Do(req)
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign origin, got %d", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+
+	// 3. Valid token -> 200 with injected Basic auth
+	req3, _ := http.NewRequest(http.MethodGet, ts.URL+"/__oc_api/global/health", nil)
+	req3.Header.Set("X-Paragrav-OC-Token", tokCookie)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp3.StatusCode)
+	}
+	resp3.Body.Close()
+	if !strings.HasPrefix(sawAuth, "Basic ") {
+		t.Fatalf("expected injected Basic Authorization, got %q", sawAuth)
+	}
+
+	// 4. SSE stream forwarding
+	req4, _ := http.NewRequest(http.MethodGet, ts.URL+"/__oc_api/event", nil)
+	req4.Header.Set("X-Paragrav-OC-Token", tokCookie)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp4.Body)
+	sawSSE := false
+	for sc.Scan() {
+		if strings.Contains(sc.Text(), `"hello"`) {
+			sawSSE = true
+			break
+		}
+	}
+	resp4.Body.Close()
+	if !sawSSE {
+		t.Fatal("expected SSE event payload")
+	}
+}
+
+func TestOpenCodeEngineStatusTokenGate(t *testing.T) {
+	srv, ts, _ := newOpenCodeTestServer(t, http.NotFoundHandler())
+	_ = srv
+	resp, _ := http.Get(ts.URL + "/__paragrav_engine/status")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bridge token, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/__paragrav_engine/status", nil)
+	req.Header.Set("X-Paragrav-Bridge-Token", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with bridge token, got %d", resp2.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp2.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["ok"] != true {
+		t.Fatalf("expected ok=true, got %v", payload)
+	}
+}
+
+func TestOpenCodeEngineWorkspacesHandoffSkillsAndTraversal(t *testing.T) {
+	webDir := t.TempDir()
+	ocDir := filepath.Join(webDir, "opencode")
+	if err := os.MkdirAll(ocDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "index.html"), []byte("<!doctype html><html><head></head><body>oc</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := &config.Paths{
+		DataDir:        filepath.Join(t.TempDir(), "data"),
+		HomeDir:        filepath.Join(t.TempDir(), "home"),
+		WorkspaceDir:   filepath.Join(t.TempDir(), "ws"),
+		MCPConfigFile:  filepath.Join(t.TempDir(), "mcp_config.json"),
+		SkillsDir:      filepath.Join(t.TempDir(), "skills"),
+		PluginsDir:     filepath.Join(t.TempDir(), "plugins"),
+		BYOKConfigFile: filepath.Join(t.TempDir(), "byok.json"),
+		ConfigDir:      filepath.Join(t.TempDir(), "cfg"),
+		PrefsFile:      filepath.Join(t.TempDir(), "prefs.json"),
+	}
+	if err := os.MkdirAll(paths.WorkspaceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := config.LoadPrefsStore(paths.PrefsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	srv, err := New(Options{
+		Port:             0,
+		WebDir:           webDir,
+		Paths:            paths,
+		Prefs:            prefs,
+		Tokens:           tokens,
+		OpenCodeSwitcher: &mockOpenCodeSwitcher{engine: "opencode"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	callEngine := func(action string, body string) (int, map[string]any) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/__paragrav_engine/"+action, strings.NewReader(body))
+		req.Header.Set("X-Paragrav-Bridge-Token", tokens.BridgeToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s request failed: %v", action, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Workspaces: disallowed traversal path -> 400
+	code, out := callEngine("setWorkspace", `{"path":"/../../etc"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal workspace path, got %d (%v)", code, out)
+	}
+
+	// 2. Valid subdir under WorkspaceDir -> 200
+	subWS := filepath.Join(paths.WorkspaceDir, "proj1")
+	code, out = callEngine("setWorkspace", `{"path":"`+subWS+`"}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("expected 200 setWorkspace inside WorkspaceDir, got %d (%v)", code, out)
+	}
+	code, out = callEngine("workspaces", "")
+	if code != http.StatusOK || out["active"] != subWS {
+		t.Fatalf("expected active workspace %q, got %d (%v)", subWS, code, out)
+	}
+
+	// 3. Rules write + read
+	code, out = callEngine("writeRules", `{"content":"# Paragrav Rules\n"}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("writeRules failed: %d (%v)", code, out)
+	}
+	code, out = callEngine("readRules", `{}`)
+	if code != http.StatusOK || out["content"] != "# Paragrav Rules\n" {
+		t.Fatalf("readRules mismatch: %d (%v)", code, out)
+	}
+
+	// 4. Handoff round-trip
+	code, out = callEngine("saveHandoff", `{"source":"antigravity","title":"Test","markdown":"hello handoff"}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("saveHandoff failed: %d (%v)", code, out)
+	}
+	code, out = callEngine("readHandoff", `{}`)
+	if code != http.StatusOK || out["ok"] != true || out["markdown"] != "hello handoff" {
+		t.Fatalf("readHandoff mismatch: %d (%v)", code, out)
+	}
+
+	// 5. Skills traversal rejection + valid save
+	code, out = callEngine("saveSkill", `{"name":"../evil","content":"x"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal skill name, got %d (%v)", code, out)
+	}
+	code, out = callEngine("saveSkill", `{"name":"demo-skill","content":"# Skill"}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("saveSkill failed: %d (%v)", code, out)
+	}
+	code, out = callEngine("listSkills", `{}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("listSkills failed: %d (%v)", code, out)
+	}
+	if list, ok := out["openCodeSkills"].([]any); !ok || len(list) != 1 {
+		t.Fatalf("expected 1 openCode skill, got %v", out["openCodeSkills"])
+	}
+}

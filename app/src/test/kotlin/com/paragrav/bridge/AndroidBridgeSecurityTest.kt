@@ -61,6 +61,14 @@ class AndroidBridgeSecurityTest {
         // WebView 1:1 touch gesture haptic method (non-overloaded, short allowlisted kind)
         assertMethodContract("performTouchHaptic", Void.TYPE, String::class.java)
 
+        // Dual-Engine OpenCode Switcher methods (6 token-gated)
+        assertMethodContract("getEngineStatus", String::class.java, String::class.java)
+        assertMethodContract("switchEngine", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
+        assertMethodContract("installOpenCodeBinary", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java, String::class.java)
+        assertMethodContract("cancelOpenCodeInstall", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("importOpenCodeBinary", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("syncOpenCodeConfig", Boolean::class.javaPrimitiveType!!, String::class.java)
+
         // Removed non-stock theme methods must be absent
         assertMethodAbsent("getThemeTokensJson")
         assertMethodAbsent("getThemeVariant")

@@ -362,6 +362,14 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"beginCommandCodeLogin":     {"bool", false},
 		"switchCommandCodeAccount":  {"bool", false},
 		"removeCommandCodeAccount":  {"bool", false},
+		// Dual-Engine OpenCode Switcher (6 token-gated)
+		"getEngineStatus":        {"json", UnauthorizedJSON},
+		"switchEngine":           {"bool", false},
+		"installOpenCodeBinary":  {"bool", false},
+		"cancelOpenCodeInstall":  {"bool", false},
+		"importOpenCodeBinary":   {"bool", false},
+		"syncOpenCodeConfig":     {"bool", false},
+
 		// OpenCode Multi-Account (6 token-gated)
 		"getOpenCodeAccounts":       {"json", UnauthorizedJSON},
 		"beginOpenCodeLogin":        {"bool", false},
@@ -425,10 +433,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 114 {
-		t.Fatalf("expected exactly 114 registered methods (93 Android + 15 Desktop + 6 OpenCode), got %d", len(registered))
+	if len(registered) != 120 {
+		t.Fatalf("expected exactly 120 registered methods (93 Android + 15 Desktop + 12 OpenCode), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 114 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 120 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 

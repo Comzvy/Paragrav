@@ -1,15 +1,14 @@
 {
-  "version": "v1.1.5-rc.23",
-  "version_code": 29,
+  "version": "v1.1.5-rc.24",
+  "version_code": 30,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
-  "android_bridge_methods": 110,
+  "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Blank White Screens on ManageAccount, Remote, and Catalogue (78615b5): Added dynamic Settings section wrapper detection (detectSettingsSectionComp, resolving NW in Antigravity v2.43.1 instead of the stale Q1 hook fallback) in PatchEmbeddedSettingsScreens (go/internal/builder/webpatch/patches_ux.go) so all three embedded settings wrappers render content below the header.",
-    "Fixed Side Question Insert (↵) Button Not Jumping to Main Chat (78615b5): Replaced the deceptive no-op fallback in PatchSideQuestionInsert with an exact Antigravity v2.43.1 patch for fzd() that closes stacked/popover side panels or unmaximizes maximized panels and focuses/drafts into the main chat, plus regression tests (TestPatchSideQuestionInsert).",
-    "Fixed Language Switcher on Nested SPA Routes (78615b5): Updated PatchI18nCatalogPath (go/internal/builder/webpatch/patches_hybrid.go) with an anchored boot-time HTMLScriptElement.src resolution patch (__agI18nAbsScriptSrcPatch) so fetching /i18n/<locale>.json resolves against the document root instead of returning HTML SPA fallback on routes like /c/... or /settings/....",
-    "Includes Preceding main Changes Since v1.1.5-rc.21: Synced upstream Antigravity core & web UI to v2.43.1 and adapted all 37 Web UI patches (40053ee, 174b4a2, 60308d9, b2be60d, bc64e81)."
+    "Dual-Engine Support: Antigravity & OpenCode (ff98f68): Added mutually exclusive engine switching (Antigravity language_server ↔ OpenCode opencode serve, loopback port 45273 / dev 45274) in Engine Switcher (Settings ➔ Engine / Native Engine Sheet) on Android and Windows 11 Desktop.",
+    "Seamless Paragrav UI for OpenCode (web/opencode/): Kept Paragrav's exact UI/UX shell (Light/Dark/System/Ambient Glass, Lite Motion, floating capsule pill composer, push-drawers, mobile FABs, right side panel, Settings overlay) with adapted OpenCode Android features",
+    "Bridge Parity & Docs: Zero @JavascriptInterface regression (AndroidBridge stays at 116 methods / 6 native sheets; Desktop dispatcher stays at 120 methods), zero :has() CSS, updated docs/ARCHITECTURE.md and docs/usage.md."
   ]
 }

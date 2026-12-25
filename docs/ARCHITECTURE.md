@@ -26,7 +26,7 @@ Paragrav builds and verifies reproducibly across GitHub Actions CI (`ubuntu-24.0
 
 ```mermaid
 flowchart LR
-  ANDROID["Android Host (com.paragrav)\nWebViewHost · AndroidBridge (110) · NativeSheets (5) · In-App Updater · Themes · TouchMotion · SidecarAuthProxy"]
+  ANDROID["Android Host (com.paragrav)\nWebViewHost · AndroidBridge (116) · NativeSheets (5) · In-App Updater · Themes · TouchMotion · SidecarAuthProxy"]
   DESKTOP["Windows 11 Desktop (paragrav-desktop.exe)\nWin32/WebView2 · Workbench (:45259) · Bridge (108) · Tray · DWM Chrome"]
   CORE["Core Server (127.0.0.1:45257)\nPatched language_server + glibc/liblse_compat (Android) or language_server.exe (Windows)"]
   GW["System & AI Gateway (127.0.0.1:45260)\nLoopbackHttpProxy · CloudCodeHybridProxy / pkg/byok · BYOK & System APIs"]

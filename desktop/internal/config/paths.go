@@ -15,12 +15,12 @@ import (
 const (
 	AppName        = "Paragrav"
 	AppVersionCode = 5
-	CoreVersion    = "2.43.0"
+	CoreVersion    = "2.43.1"
 )
 
 // AppVersionName is the Paragrav Desktop version string; overridden at release
 // build time via `-ldflags "-X paragrav-desktop/internal/config.AppVersionName=<ver>"`.
-var AppVersionName = "1.1.4"
+var AppVersionName = "1.1.5-rc.22"
 
 // Paths holds the isolated on-disk directory layout for Paragrav Desktop.
 // Child processes receive HomeDir as HOME/USERPROFILE and GeminiDir via

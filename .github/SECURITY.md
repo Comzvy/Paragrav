@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest Paragrav `v1.0.x` release line (Android ARM64 & Windows 11 Desktop, bundled/targeted with upstream `language_server` `v2.43.0`):
+Security fixes are applied to the latest Paragrav `v1.0.x` release line (Android ARM64 & Windows 11 Desktop, bundled/targeted with upstream `language_server` `v2.43.1`):
 
 | Version | Platforms | Upstream Core | Supported |
 | :--- | :--- | :--- | :--- |
-| `v1.0.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.43.0` | Yes |
+| `v1.0.x` (Paragrav) | Android (ARM64) & Windows 11 Desktop (x64) | `v2.43.1` | Yes |
 | Pre-Paragrav legacy releases | Android | `<= v2.41.1` | No |
 
 ## Reporting a Vulnerability

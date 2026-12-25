@@ -610,7 +610,7 @@
     verRow.className = 'agy-app-menu-version';
     verRow.setAttribute('role', 'presentation');
     verRow.setAttribute('data-testid', 'agy-menu-version');
-    verRow.textContent = 'Version 1.1.4 (Core 2.43.0)';
+    verRow.textContent = 'Version 1.1.5-rc.22 (Core 2.43.1)';
 
     var updateRow = buildAppMenuItem({
       label: 'Check for Updates',

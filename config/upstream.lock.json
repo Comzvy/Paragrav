@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "core_version": "2.43.0",
-  "build_id": "2.43.0-5263520628080640",
+  "core_version": "2.43.1",
+  "build_id": "2.43.1-4643048328658944",
   "build_tag": "go1.28-20261211-RC00",
   "linux_arm64": {
-    "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.0-5263520628080640/unsigned/language_server-linux-arm64",
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.43.1-4643048328658944/unsigned/language_server-linux-arm64",
     "archive_filename": "language_server.tar.gz",
-    "archive_sha256": "3a68b03bda6549faf709a08fba427684f228b5dc62d3e7939b611698ccf885af",
+    "archive_sha256": "cf1295e1998ccfa95b4bea2394e9e72b99b73e4c96ca0f389a3c56a4616f034d",
     "binary_filename": "language_server",
-    "pristine_sha256": "8da1efd51691f39cd0cdd6c51904fc176861fc2b7a65de89a76882cc8273e6a5",
+    "pristine_sha256": "06ba5d8493a5a6f120c7eb5a91bc2b4879a1c4c2aae8453d38464eac9477a7eb",
     "pristine_size": 268063720,
-    "patched_full_sha256": "2927266191c99fee1ca4b7e9b7dd175d1dbabcb4194b56a2fbfd9d83ed92627a",
-    "patched_nobypass_sha256": "f3aa5a4ac5c6fe762fa9f3815a14c108f5f8c4f0a085f00ce43fa805141f931a"
+    "patched_full_sha256": "acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1",
+    "patched_nobypass_sha256": "db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62"
   },
   "windows_x64": {
-    "core_version": "2.43.0"
+    "core_version": "2.43.1"
   }
 }

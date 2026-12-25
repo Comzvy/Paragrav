@@ -233,6 +233,7 @@ func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, res
 		Timeout:   connectTimeout,
 		KeepAlive: 30 * time.Second,
 	}
+	resolver := defaultUpstreamResolver()
 	if responseHeaderTimeout <= 0 {
 		responseHeaderTimeout = streamReadTimeout
 	}
@@ -260,7 +261,7 @@ func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, res
 		if _, parseErr := netip.ParseAddr(h); parseErr == nil {
 			return baseDialer.DialContext(ctx, network, addr)
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+		ips, err := resolver.LookupIPAddr(ctx, h)
 		if err != nil {
 			return nil, err
 		}

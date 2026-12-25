@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.5-rc.15",
-  "version_code": 21,
+  "version": "v1.1.5-rc.16",
+  "version_code": 22,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Added Hybrid-Orchestrator-Style Account View & Switch Picker in Manage Account: Added an Account View & Switch slot card (header label, provider pill badge, and full-width rounded dropdown picker button with chevron) across Web (ManageAccount full-screen, modal, and Desktop) in web/src/patches/google_accounts/{config,modal,styles}.js and Android Native in NativeAccountsSheet.kt for Google, CommandCode, and OpenCode tabs."
+    "Pinned CI Rust Toolchain to 1.100.1 for ARMv8.0-A ELF Verification: Pinned dtolnay/rust-toolchain to 1.100.1 in .github/workflows/build-and-release.yml and .github/workflows/upstream-watch.yml so all Android ARM64 Rust binaries (agy-daemon, agy-fix-paths, agy-notify, agy-upgrade, agy-patcher, agy-core-kit, libagy_native.so) remain strictly ARMv8.0-A with zero ARMv8.1+ LSE atomic instructions (avoids the rustc 1.101.0 auto-update regression)."
   ]
 }

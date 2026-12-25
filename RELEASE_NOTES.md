@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.23
+
+Paragrav `v1.1.5-rc.23` (`versionCode 29`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.22`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Blank White Screens on `ManageAccount`, `Remote`, and `Catalogue` (`78615b5`):**
+  - Added dynamic Settings section wrapper detection (`detectSettingsSectionComp`, resolving `NW` in Antigravity `v2.43.1` instead of the stale `Q1` hook fallback) in `PatchEmbeddedSettingsScreens` (`go/internal/builder/webpatch/patches_ux.go`) so all three embedded settings wrappers render content below the header.
+  - Strengthened `VerifyPatchedContent` (`embedded_settings:section_wrapper`) and added `TestDetectSettingsSectionComp` coverage.
+- **Fixed Side Question Insert (`↵`) Button Not Jumping to Main Chat (`78615b5`):**
+  - Replaced the deceptive no-op fallback in `PatchSideQuestionInsert` with an exact Antigravity `v2.43.1` patch for `fzd()` that closes `stacked`/`popover` side panels or unmaximizes `maximized` panels and focuses/drafts into the main chat, plus regression tests (`TestPatchSideQuestionInsert`).
+- **Fixed Language Switcher on Nested SPA Routes (`78615b5`):**
+  - Updated `PatchI18nCatalogPath` (`go/internal/builder/webpatch/patches_hybrid.go`) with an anchored boot-time `HTMLScriptElement.src` resolution patch (`__agI18nAbsScriptSrcPatch`) so fetching `/i18n/<locale>.json` resolves against the document root instead of returning HTML SPA fallback on routes like `/c/...` or `/settings/...`.
+- **Includes Preceding `main` Changes Since `v1.1.5-rc.21`:**
+  - Synced upstream Antigravity core & web UI to `v2.43.1` and adapted all 37 Web UI patches (`40053ee`, `174b4a2`, `60308d9`, `b2be60d`, `bc64e81`).
+
+---
+
 ## v1.1.5-rc.21
 
 Paragrav `v1.1.5-rc.21` (`versionCode 27`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.20`, `v1.1.4`, and earlier `v1.x` releases.

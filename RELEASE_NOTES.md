@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.20
+
+Paragrav `v1.1.5-rc.20` (`versionCode 26`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.19`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed `Use Hybrid in Chat` on Accounts With a Native Google Orchestrator (`v2.43.0`):**
+  - Updated `PatchHybridOrchestrator` (`go/internal/builder/webpatch/patches_hybrid.go`) to use `EOc` instead of row-grouper `IOc` so `_agOrchOpt` resolves to the orchestrator option rather than an array.
+  - Restored `wOc` for default-effort lookup in `SPc` and bridge `fmt`, guarded `selectOrchestrator` against non-option/array values, and added regression assertions in `orchestrator_keyboard_test.go`.
+- **Configured TLS CA Cert Bundle for Android Go BYOK Sidecar:**
+  - Updated `GoByokSidecar.kt` to set `HOME`, `PREFIX`, `SSL_CERT_FILE` (preferring `$filesDir/runtime/certs/ca-certificates.crt`, then `$prefix/etc/tls/cert.pem`), and `GODEBUG=netdns=go` (and strip `LD_PRELOAD`) when launching `agy-svc byok`.
+  - Added fallback CA bundle resolution (`resolveFallbackCertFile` / `defaultTLSClientConfig`) in `go/internal/byok/server.go` for Linux/Android environments without standard `/etc/ssl` cert paths.
+  - Added unit tests in `GoByokSidecarTest.kt` and `go/internal/byok/tls_fallback_test.go`.
+
+---
+
 ## v1.1.5-rc.19
 
 Paragrav `v1.1.5-rc.19` (`versionCode 25`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.18`, `v1.1.4`, and earlier `v1.x` releases.

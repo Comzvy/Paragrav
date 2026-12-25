@@ -1,12 +1,15 @@
 {
-  "version": "v1.1.5-rc.28",
-  "version_code": 34,
+  "version": "v1.1.5-rc.29",
+  "version_code": 35,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Kotlin Compile Error (OpenCodeSupervisor.kt): Replaced fw.write('\\n') with fw.write(\"\\n\") in appendLogLine."
+    "Fixed OpenCode Engine Switch Exit 127 (libstdc++.so.6 missing): Fixed OpenCodeInstaller.selectLinuxArm64Asset() to prefer exact glibc opencode-linux-arm64.tar.gz and strictly reject -musl builds (which matched alphabetically first on v2.6.7 and required libstdc++.so.6 / ld-musl-aarch64.so.1).",
+    "Fixed Stuck OpenCode Download Progress UI: Added multi-listener support in OpenCodeInstaller (with byte progress when Content-Length is missing and preserved GitHub API errors), pushed window.__onAgOpenCodeEngineEvent updates from AndroidBridge (still exact 116 @JavascriptInterface methods), and added a 500 ms polling fallback + indeterminate progress bar in the Engine Switcher web UI.",
+    "Fixed OpenCode v2.6.7 Readiness & API Compatibility: Updated OpenCodeSupervisor.probeHealth() to probe /api/info first and require 2xx JSON (preventing false readiness on OpenCode v2's HTML SPA fallback).",
+    "Expanded Unit Tests (OpenCodeEngineProxyTest.kt): Added coverage for glibc-over-musl asset selection, MUSL/GLIBC/BIONIC ELF probing, JSON readiness checks, and fail-fast MUSL command rejection."
   ]
 }

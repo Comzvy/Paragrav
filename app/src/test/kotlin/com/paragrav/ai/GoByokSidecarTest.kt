@@ -87,10 +87,10 @@ class GoByokSidecarTest {
 
     private fun testStartupAndHealthParsing() {
         val valid = """{"ok":true,"service":"remote","pid":42,"port":45269,"cloudCodeUrl":"http://127.0.0.1:45269/cloudcode","healthUrl":"http://127.0.0.1:45269/health"}"""
-        val info = GoByokSidecar.parseStartupLine(valid)
-        assertTrue("valid startup parsed", info != null)
-        assertEq("startup port", 45269, info?.port)
-        assertEq("startup pid", 42, info?.pid)
+        val parsedInfo = GoByokSidecar.parseStartupLine(valid)
+        assertTrue("valid startup parsed", parsedInfo != null)
+        assertEq("startup port", 45269, parsedInfo?.port)
+        assertEq("startup pid", 42, parsedInfo?.pid)
 
         val nonLoopback = """{"ok":true,"service":"remote","pid":42,"port":45269,"cloudCodeUrl":"http://0.0.0.0:45269/cloudcode","healthUrl":"http://0.0.0.0:45269/health"}"""
         assertEq("reject non-loopback startup URL", null, GoByokSidecar.parseStartupLine(nonLoopback))

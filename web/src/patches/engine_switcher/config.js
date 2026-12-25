@@ -7,6 +7,8 @@
 var ENGINE_SWITCHER_SECTION_ID = 'agy-engine-switcher-section';
 var ENGINE_SWITCHER_STYLE_ID = 'agy-engine-switcher-styles';
 var ENGINE_SWITCHER_MODAL_ID = 'agy-engine-switcher-modal-backdrop';
+var ENGINE_SWITCHER_PANE_ID = 'agy-engine-settings-pane';
+var ENGINE_SWITCHER_NAV_TESTID = 'settings-nav-item-Engine';
 
 function isEngineSwitcherWindowsDesktop() {
   try {

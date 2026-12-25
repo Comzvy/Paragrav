@@ -1909,7 +1909,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                         if (!isFinishing && !isDestroyed) {
                             try {
                                 webViewHost?.getWebView()?.evaluateJavascript(
-                                    "window.__onOpenCodeEngineEvent && window.__onOpenCodeEngineEvent({state:'${if (ok) "installed" else "error"}', message:'${if (ok) "Binary imported" else "Import failed"}'});",
+                                    "window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent({state:'${if (ok) "installed" else "error"}', message:'${if (ok) "Binary imported" else "Import failed"}'});",
                                     null
                                 )
                             } catch (_: Throwable) {

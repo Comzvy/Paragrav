@@ -1359,6 +1359,7 @@
     client.engineAction('switch', { engine: engineId }).then(function (res) {
       if (res && res.ok) {
         toast('Switching to ' + engineId + '…');
+        if (boot && boot.platform === 'android') return;
         if (engineId === 'opencode') setTimeout(function () { location.reload(); }, 350);
         else setTimeout(function () { location.href = '/'; }, 350);
       } else {

@@ -30,10 +30,20 @@ object EngineManager {
     fun isOpenCodeRunning(): Boolean = (supervisor?.getActivePort() ?: 0) > 0
 
     @JvmStatic
-    fun ensureOpenCodeStarted(context: Context, runtime: RuntimeManager, onReady: (() -> Unit)? = null) {
+    @JvmOverloads
+    fun ensureOpenCodeStarted(
+        context: Context,
+        runtime: RuntimeManager,
+        onReady: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
         val ctx = context.applicationContext ?: context
         val p = proxy ?: OpenCodeEngineProxy(ctx, runtime).also {
-            it.start()
+            if (!it.start() || it.getPort() <= 0) {
+                it.stop()
+                onError?.invoke("Failed to start local OpenCode proxy server.")
+                return
+            }
             proxy = it
         }
         val sup = supervisor ?: OpenCodeSupervisor(ctx, runtime).also {
@@ -41,8 +51,11 @@ object EngineManager {
                 p.updateUpstream(port, it.getAuthHeader())
                 onReady?.invoke()
             }
+            it.onError = { err ->
+                onError?.invoke(err)
+            }
             it.onStopped = {
-                onReady?.invoke()
+                // Only onReady / onError drive lifecycle transitions.
             }
             supervisor = it
         }

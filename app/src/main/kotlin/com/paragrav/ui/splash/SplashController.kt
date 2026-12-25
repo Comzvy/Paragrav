@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.paragrav.engine.opencode.OpenCodePrefs
 import com.paragrav.theme.AmbientThemePrefs
 import com.paragrav.theme.ThemeColors
 import com.paragrav.theme.ThemeManager
@@ -43,6 +44,7 @@ class SplashController(
     private var messageView: TextView? = null
     private var buttonContainer: LinearLayout? = null
     private var retryButton: Button? = null
+    private var switchEngineButton: Button? = null
     private var copyLogsButton: Button? = null
     private var saveLogsButton: Button? = null
 
@@ -146,6 +148,32 @@ class SplashController(
             ),
         )
 
+        val switchBack = createActionButton("Switch to Antigravity").apply {
+            visibility = View.GONE
+            setOnClickListener {
+                try {
+                    OpenCodePrefs.setActiveEngine(this@SplashController.context, OpenCodePrefs.ENGINE_ANTIGRAVITY)
+                } catch (_: Throwable) {
+                }
+                val listener = retryListener
+                if (listener != null) {
+                    try {
+                        listener.onRetry()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        btnContainer.addView(
+            switchBack,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(10)
+            },
+        )
+
         val logBtnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -202,6 +230,7 @@ class SplashController(
         messageView = message
         buttonContainer = btnContainer
         retryButton = retry
+        switchEngineButton = switchBack
         copyLogsButton = copyLogs
         saveLogsButton = saveLogs
         appliedOverlayDark = null
@@ -381,6 +410,7 @@ class SplashController(
         messageView = null
         buttonContainer = null
         retryButton = null
+        switchEngineButton = null
         copyLogsButton = null
         saveLogsButton = null
         if (root != null) {
@@ -406,6 +436,12 @@ class SplashController(
         if (showActions) {
             buttonContainer?.visibility = View.VISIBLE
             retryButton?.visibility = if (retryListener != null) View.VISIBLE else View.GONE
+            val openCodeActive = try {
+                OpenCodePrefs.getActiveEngine(context) == OpenCodePrefs.ENGINE_OPENCODE
+            } catch (_: Throwable) {
+                false
+            }
+            switchEngineButton?.visibility = if (openCodeActive && retryListener != null) View.VISIBLE else View.GONE
         } else {
             buttonContainer?.visibility = View.GONE
         }
@@ -451,6 +487,7 @@ class SplashController(
             btn.setTextColor(primaryFg)
         }
 
+        switchEngineButton?.let { applyOutlinedButton(it, primaryBg, primaryBg, radius) }
         copyLogsButton?.let { applyOutlinedButton(it, fg, outlineStroke, radius) }
         saveLogsButton?.let { applyOutlinedButton(it, fg, outlineStroke, radius) }
     }

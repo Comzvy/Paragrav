@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.27
+
+Paragrav `v1.1.5-rc.27` (`versionCode 33`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.26`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed OpenCode Engine Switch Hang & glibc Loader Crash:**
+  - Fixed `OpenCodeSupervisor` to launch GLIBC OpenCode binaries via Paragrav's bundled `libloader.so` (`RuntimePaths.LOADER_NAME`, with `ld-linux-aarch64.so.1` fallback) and fail fast when the loader is missing.
+  - Updated `CoreServerService` and `EngineManager` to call `CoreRuntimeState.markCoreReady(...)` when OpenCode is ready and `markCoreError(...)` on failure instead of leaving `serverUrl = null` until the 60s timeout.
+  - Added immediate premature-exit detection, redacted logging to `files/logs/opencode.log` (included in `LogExporter` diagnostics), and a `Switch to Antigravity` recovery button on the splash error overlay.
+  - Fixed `MainActivity` JS import event name (`__onAgOpenCodeEngineEvent`) and skipped Android-unsafe `location.reload()` / `location.href` redirects in `web/opencode/app.js` during engine switches.
+- **Redesigned Engine Switcher UI & Settings Sidebar Menu:**
+  - Added a dedicated **Engine** item (`settings-nav-item-Engine`) to the Settings left sidebar and mobile drawer with active engine badge (`AG` / `OpenCode`) and an inline `#agy-engine-settings-pane`.
+  - Fixed missing `ensureEngineSwitcherStyles()` injection on the Settings → General Engine card and redesigned both the web pane and Android `NativeEngineSheet` with clean card spacing, status badges, compact 2-column actions, auto-sync toggle, and collapsible advanced install options (zero `:has()` CSS).
+
+---
+
 ## v1.1.5-rc.26
 
 Paragrav `v1.1.5-rc.26` (`versionCode 32`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.24`/`v1.1.5-rc.25` tags were skipped due to Kotlin compile / stale unit test count fixes resolved here).

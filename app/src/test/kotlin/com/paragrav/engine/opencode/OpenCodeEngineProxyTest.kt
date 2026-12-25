@@ -29,6 +29,46 @@ class OpenCodeEngineProxyTest {
         assertFalse("empty rejected", OpenCodeInstaller.isAllowedUrl(""))
         assertFalse("blank rejected", OpenCodeInstaller.isAllowedUrl("   "))
 
+        // OpenCodeSupervisor.buildCommand loader resolution
+        val tmpDir = java.nio.file.Files.createTempDirectory("oc-sup-test").toFile()
+        try {
+            val binDir = java.io.File(tmpDir, "bin").apply { mkdirs() }
+            val libDir = java.io.File(tmpDir, "lib").apply { mkdirs() }
+            val ocBin = java.io.File(tmpDir, "opencode").apply { writeBytes(ByteArray(4)) }
+
+            // Fail-fast when GLIBC binary has no loader
+            var threw = false
+            try {
+                OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.GLIBC, 45273, binDir, libDir)
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+            assertTrue("missing glibc loader throws", threw)
+
+            // Uses libloader.so + --preload liblse_compat.so when present
+            val libLoader = java.io.File(binDir, "libloader.so").apply { writeBytes(ByteArray(4)) }
+            val lse = java.io.File(libDir, "liblse_compat.so").apply { writeBytes(ByteArray(4)) }
+            val cmd = OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.GLIBC, 45273, binDir, libDir)
+            assertTrue("uses libloader.so", cmd[0] == libLoader.absolutePath)
+            assertTrue("passes --library-path", cmd.contains("--library-path") && cmd.contains(libDir.absolutePath))
+            assertTrue("preloads liblse_compat.so", cmd.contains("--preload") && cmd.contains(lse.absolutePath))
+            assertTrue("contains serve args", cmd.contains("serve") && cmd.contains("45273"))
+
+            // Fallback to ld-linux-aarch64.so.1 when libloader.so absent
+            libLoader.delete()
+            val ldFallback = java.io.File(binDir, "ld-linux-aarch64.so.1").apply { writeBytes(ByteArray(4)) }
+            val fbCmd = OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.GLIBC, 45274, binDir, libDir)
+            assertTrue("falls back to ld-linux-aarch64.so.1", fbCmd[0] == ldFallback.absolutePath)
+
+            // Static & Bionic run directly
+            val staticCmd = OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.STATIC, 45273, binDir, libDir)
+            assertTrue("static runs binary directly", staticCmd[0] == ocBin.absolutePath)
+            val bionicCmd = OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.BIONIC, 45273, binDir, libDir)
+            assertTrue("bionic runs binary directly", bionicCmd[0] == ocBin.absolutePath)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
         println("OpenCodeEngineProxyTest: ALL $passed ASSERTIONS PASSED")
     }
 

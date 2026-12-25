@@ -111,6 +111,23 @@ object LogExporter {
         sb.append("Server URL: ").append(
             if (serverUrl != null) SensitiveDataRedactor.safeUrl(serverUrl) else "none",
         ).append('\n')
+        if (context != null) {
+            try {
+                val activeEngine = com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(context)
+                val ocVer = com.paragrav.engine.opencode.OpenCodePrefs.getInstalledVersion(context)
+                val ocKind = com.paragrav.engine.opencode.OpenCodePrefs.getInstalledElfKind(context)
+                val ocInstalled = com.paragrav.engine.opencode.OpenCodeInstaller.isBinaryInstalled(context)
+                sb.append("Active Engine: ").append(activeEngine)
+                if (ocInstalled || ocVer.isNotEmpty() || ocKind.isNotEmpty()) {
+                    sb.append(" (opencode installed=").append(ocInstalled)
+                    if (ocVer.isNotEmpty()) sb.append(" version=").append(ocVer)
+                    if (ocKind.isNotEmpty()) sb.append(" kind=").append(ocKind)
+                    sb.append(')')
+                }
+                sb.append('\n')
+            } catch (_: Throwable) {
+            }
+        }
         sb.append("\n=== Core Log (files/logs/core.log) ===\n")
 
         if (context == null) {
@@ -119,45 +136,55 @@ object LogExporter {
         }
 
         val logFile = File(context.filesDir, "logs/core.log")
-        if (!logFile.exists() || logFile.length() == 0L) {
-            sb.append("(logs/core.log is empty or does not exist)\n")
-        } else {
-            try {
-                val len = logFile.length()
-                val skipBytes = maxOf(0L, len - MAX_LOG_BYTES)
-                FileInputStream(logFile).use { fis ->
-                    if (skipBytes > 0L) {
-                        var skipped = 0L
-                        try {
-                            fis.channel.position(skipBytes)
-                            skipped = skipBytes
-                        } catch (_: Throwable) {
-                            while (skipped < skipBytes) {
-                                val step = fis.skip(skipBytes - skipped)
-                                if (step <= 0L) break
-                                skipped += step
-                            }
-                        }
-                        sb.append("... [truncated ").append(skipped)
-                            .append(" bytes; showing last ").append(maxOf(0L, len - skipped))
-                            .append(" bytes of ").append(len).append(" total] ...\n")
-                    }
-                    BufferedReader(InputStreamReader(fis, StandardCharsets.UTF_8)).use { reader ->
-                        if (skipBytes > 0L) {
-                            // Discard partial line / split UTF-8 codepoint after mid-file seek.
-                            reader.readLine()
-                        }
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            sb.append(SensitiveDataRedactor.redactLine(line)).append('\n')
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                sb.append("Error reading log file: ").append(e.message).append('\n')
-            }
+        appendRedactedLogFile(sb, logFile, "logs/core.log", MAX_LOG_BYTES)
+
+        val ocLogFile = File(context.filesDir, "logs/opencode.log")
+        if (ocLogFile.exists() && ocLogFile.length() > 0L) {
+            sb.append("\n=== OpenCode Log (files/logs/opencode.log) ===\n")
+            appendRedactedLogFile(sb, ocLogFile, "logs/opencode.log", MAX_LOG_BYTES / 2)
         }
         return sb.toString()
+    }
+
+    private fun appendRedactedLogFile(sb: StringBuilder, logFile: File, label: String, maxBytes: Int) {
+        if (!logFile.exists() || logFile.length() == 0L) {
+            sb.append("(").append(label).append(" is empty or does not exist)\n")
+            return
+        }
+        try {
+            val len = logFile.length()
+            val skipBytes = maxOf(0L, len - maxBytes)
+            FileInputStream(logFile).use { fis ->
+                if (skipBytes > 0L) {
+                    var skipped = 0L
+                    try {
+                        fis.channel.position(skipBytes)
+                        skipped = skipBytes
+                    } catch (_: Throwable) {
+                        while (skipped < skipBytes) {
+                            val step = fis.skip(skipBytes - skipped)
+                            if (step <= 0L) break
+                            skipped += step
+                        }
+                    }
+                    sb.append("... [truncated ").append(skipped)
+                        .append(" bytes; showing last ").append(maxOf(0L, len - skipped))
+                        .append(" bytes of ").append(len).append(" total] ...\n")
+                }
+                BufferedReader(InputStreamReader(fis, StandardCharsets.UTF_8)).use { reader ->
+                    if (skipBytes > 0L) {
+                        // Discard partial line / split UTF-8 codepoint after mid-file seek.
+                        reader.readLine()
+                    }
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        sb.append(SensitiveDataRedactor.redactLine(line)).append('\n')
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            sb.append("Error reading ").append(label).append(": ").append(e.message).append('\n')
+        }
     }
 
     @JvmStatic

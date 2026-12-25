@@ -5,11 +5,308 @@
  */
 'use strict';
 
-var engineSwitcherState = { activeEngine: 'antigravity', installed: false, version: '', lastError: '', downloading: false, percent: 0 };
+var engineSwitcherState = {
+  activeEngine: 'antigravity',
+  installed: false,
+  version: '',
+  elfKind: '',
+  installState: 'idle',
+  lastError: '',
+  statusTone: '',
+  downloading: false,
+  percent: 0
+};
+
+function hydrateEngineStateFromAndroidSync() {
+  if (isEngineSwitcherWindowsDesktop()) return false;
+  var b = getEngineSwitcherAndroidBridge();
+  if (!b || typeof b.getEngineStatus !== 'function') return false;
+  try {
+    var st = JSON.parse(b.getEngineStatus(getEngineSwitcherBridgeToken()));
+    if (st && typeof st === 'object') {
+      engineSwitcherState = Object.assign(engineSwitcherState, st);
+      engineSwitcherState.downloading = (st.installState === 'downloading' || st.installState === 'checking' || st.installState === 'verifying');
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 
 function closeEngineSwitcherModal() {
   var el = document.getElementById(ENGINE_SWITCHER_MODAL_ID);
   if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
+function rerenderActiveEngineViews() {
+  if (document.getElementById(ENGINE_SWITCHER_MODAL_ID)) {
+    renderEngineSwitcherModal();
+  }
+  var pane = document.getElementById(ENGINE_SWITCHER_PANE_ID);
+  if (pane && pane.isConnected) {
+    renderEnginePaneBody(pane);
+  }
+  if (typeof refreshEngineSwitcherSectionUI === 'function') {
+    refreshEngineSwitcherSectionUI();
+  }
+  if (typeof syncEngineNavBadges === 'function') {
+    syncEngineNavBadges();
+  }
+}
+
+function makeEngineEl(tag, cls, text) {
+  var el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function buildEngineControlsContent(container, options) {
+  var opts = options || {};
+  var active = engineSwitcherState.activeEngine || 'antigravity';
+  var isOcActive = active === 'opencode';
+  var installed = Boolean(engineSwitcherState.installed);
+  var isBusy = Boolean(engineSwitcherState.downloading);
+  var isWin = isEngineSwitcherWindowsDesktop();
+
+  container.appendChild(makeEngineEl('div', 'agy-eng-section-label', 'Active Runtime'));
+
+  var list = makeEngineEl('div', 'agy-eng-runtime-list');
+
+  // Antigravity card
+  var antBox = makeEngineEl('div', 'agy-eng-engine-box' + (!isOcActive ? ' is-active' : ''));
+  var antHead = makeEngineEl('div', 'agy-eng-head');
+  var antMain = makeEngineEl('div', 'agy-eng-head-main');
+  antMain.appendChild(makeEngineEl('div', 'agy-eng-title', 'Antigravity'));
+  antMain.appendChild(makeEngineEl('div', 'agy-eng-desc', 'Google patched language_server core with ConnectRPC and Cloud relay.'));
+  antHead.appendChild(antMain);
+  antHead.appendChild(makeEngineEl('span', 'agy-eng-pill' + (!isOcActive ? '' : ' agy-eng-pill-muted'), !isOcActive ? 'Active' : 'Ready'));
+  antBox.appendChild(antHead);
+  if (isOcActive) {
+    var antActions = makeEngineEl('div', 'agy-eng-actions');
+    var antBtn = makeEngineEl('button', 'agy-eng-btn agy-eng-btn-primary', 'Switch to Antigravity');
+    antBtn.type = 'button';
+    antBtn.addEventListener('click', function () { performEngineSwitch('antigravity'); });
+    antActions.appendChild(antBtn);
+    antBox.appendChild(antActions);
+  }
+  list.appendChild(antBox);
+
+  // OpenCode card
+  var ocBox = makeEngineEl('div', 'agy-eng-engine-box' + (isOcActive ? ' is-active' : ''));
+  var ocHead = makeEngineEl('div', 'agy-eng-head');
+  var ocMain = makeEngineEl('div', 'agy-eng-head-main');
+  ocMain.appendChild(makeEngineEl('div', 'agy-eng-title', 'OpenCode'));
+  ocMain.appendChild(makeEngineEl('div', 'agy-eng-desc', 'Open-source coding agent runtime with LSP, MCP, PTY, and Paragrav Workbench.'));
+  ocHead.appendChild(ocMain);
+  var ocPillText = isOcActive ? 'Active' : (installed ? 'Installed' : 'Not Installed');
+  var ocPillCls = 'agy-eng-pill' + (isOcActive ? '' : (installed ? ' agy-eng-pill-ok' : ' agy-eng-pill-warn'));
+  ocHead.appendChild(makeEngineEl('span', ocPillCls, ocPillText));
+  ocBox.appendChild(ocHead);
+
+  if (engineSwitcherState.version || engineSwitcherState.elfKind) {
+    var meta = makeEngineEl('div', 'agy-eng-meta');
+    if (engineSwitcherState.version) {
+      meta.appendChild(makeEngineEl('span', 'agy-eng-pill agy-eng-pill-muted', 'v' + engineSwitcherState.version));
+    }
+    if (engineSwitcherState.elfKind) {
+      meta.appendChild(makeEngineEl('span', 'agy-eng-pill agy-eng-pill-muted', engineSwitcherState.elfKind));
+    }
+    ocBox.appendChild(meta);
+  }
+
+  if (installed && !isBusy) {
+    var ocSwitchActions = makeEngineEl('div', 'agy-eng-actions');
+    var switchBtn = makeEngineEl(
+      'button',
+      'agy-eng-btn ' + (isOcActive ? '' : 'agy-eng-btn-primary'),
+      isOcActive ? 'Reload OpenCode' : 'Switch to OpenCode'
+    );
+    switchBtn.type = 'button';
+    switchBtn.addEventListener('click', function () { performEngineSwitch('opencode'); });
+    ocSwitchActions.appendChild(switchBtn);
+    ocBox.appendChild(ocSwitchActions);
+  }
+  list.appendChild(ocBox);
+  container.appendChild(list);
+
+  // Management card
+  container.appendChild(makeEngineEl('div', 'agy-eng-section-label', 'OpenCode Runtime'));
+  var manageCard = makeEngineEl('div', 'agy-eng-card');
+
+  if (isBusy) {
+    var pct = Math.max(0, Math.min(100, Number(engineSwitcherState.percent) || 0));
+    manageCard.appendChild(makeEngineEl(
+      'div',
+      'agy-eng-status',
+      'Installing OpenCode… ' + (pct > 0 ? (pct + '%') : '')
+    ));
+    var track = makeEngineEl('div', 'agy-eng-progress-track');
+    var fill = makeEngineEl('div', 'agy-eng-progress-fill');
+    fill.style.width = pct + '%';
+    track.appendChild(fill);
+    manageCard.appendChild(track);
+    if (!isWin) {
+      var cancelActions = makeEngineEl('div', 'agy-eng-actions');
+      var cancelBtn = makeEngineEl('button', 'agy-eng-btn agy-eng-btn-danger', 'Cancel Download');
+      cancelBtn.type = 'button';
+      cancelBtn.addEventListener('click', function () {
+        var b = getEngineSwitcherAndroidBridge();
+        if (b && typeof b.cancelOpenCodeInstall === 'function') {
+          b.cancelOpenCodeInstall(getEngineSwitcherBridgeToken());
+        }
+        engineSwitcherState.downloading = false;
+        engineSwitcherState.lastError = 'Download cancelled.';
+        engineSwitcherState.statusTone = '';
+        rerenderActiveEngineViews();
+      });
+      cancelActions.appendChild(cancelBtn);
+      manageCard.appendChild(cancelActions);
+    }
+  } else {
+    var manageActions = makeEngineEl('div', 'agy-eng-actions');
+    var dlBtn = makeEngineEl(
+      'button',
+      'agy-eng-btn ' + (installed ? '' : 'agy-eng-btn-primary'),
+      installed ? 'Reinstall ARM64' : 'Download OpenCode'
+    );
+    dlBtn.type = 'button';
+
+    var importBtn = makeEngineEl('button', 'agy-eng-btn', 'Import Local Binary');
+    importBtn.type = 'button';
+    importBtn.addEventListener('click', function () {
+      if (isWin) {
+        engineSwitcherState.lastError = 'Copy opencode.exe into engines\\opencode\\ or use Settings.';
+        engineSwitcherState.statusTone = '';
+        rerenderActiveEngineViews();
+        return;
+      }
+      var b = getEngineSwitcherAndroidBridge();
+      if (b && typeof b.importOpenCodeBinary === 'function') {
+        b.importOpenCodeBinary(getEngineSwitcherBridgeToken());
+      }
+    });
+
+    var syncBtn = makeEngineEl('button', 'agy-eng-btn', 'Sync BYOK & Local AI');
+    syncBtn.type = 'button';
+    syncBtn.addEventListener('click', function () {
+      if (!isWin) {
+        var b = getEngineSwitcherAndroidBridge();
+        if (b && typeof b.syncOpenCodeConfig === 'function') {
+          var ok = b.syncOpenCodeConfig(getEngineSwitcherBridgeToken());
+          engineSwitcherState.lastError = ok ? 'BYOK & Local AI synced to opencode.json.' : 'Sync failed.';
+          engineSwitcherState.statusTone = ok ? 'ok' : 'err';
+          rerenderActiveEngineViews();
+        }
+      } else {
+        callEngineDesktopApi('syncConfig', 'POST', {}).then(function (res) {
+          var ok = Boolean(res && res.ok);
+          engineSwitcherState.lastError = ok ? 'BYOK & Local AI synced to opencode.json.' : ((res && res.error) || 'Sync failed.');
+          engineSwitcherState.statusTone = ok ? 'ok' : 'err';
+          rerenderActiveEngineViews();
+        });
+      }
+    });
+
+    var handoffBtn = makeEngineEl('button', 'agy-eng-btn', 'Send Context');
+    handoffBtn.type = 'button';
+    handoffBtn.addEventListener('click', function () {
+      var MAX = 24576;
+      var raw = '';
+      try {
+        var mainEl = document.querySelector('main') || document.body;
+        raw = (mainEl && mainEl.innerText ? mainEl.innerText : '').trim();
+      } catch (_) {}
+      if (raw.length > MAX) raw = raw.slice(-MAX);
+      var md = raw || ('# Context Handoff\n- Source: Antigravity\n- Title: ' + (document.title || 'Antigravity Session'));
+      var payload = {
+        source: 'antigravity',
+        title: document.title || 'Antigravity Session',
+        workspace: engineSwitcherState.workspace || '',
+        markdown: md
+      };
+      var copyFallback = function (msg) {
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(md);
+          }
+        } catch (_) {}
+        engineSwitcherState.lastError = msg;
+        engineSwitcherState.statusTone = 'ok';
+        rerenderActiveEngineViews();
+      };
+      if (isWin) {
+        callEngineDesktopApi('saveHandoff', 'POST', payload).then(function (res) {
+          if (res && res.ok) {
+            engineSwitcherState.lastError = 'Context saved for OpenCode.';
+            engineSwitcherState.statusTone = 'ok';
+            rerenderActiveEngineViews();
+          } else {
+            copyFallback('Copied context to clipboard.');
+          }
+        }).catch(function () {
+          copyFallback('Copied context to clipboard.');
+        });
+      } else {
+        copyFallback('Copied Antigravity context to clipboard for OpenCode.');
+      }
+    });
+
+    manageActions.appendChild(dlBtn);
+    manageActions.appendChild(importBtn);
+    manageActions.appendChild(syncBtn);
+    manageActions.appendChild(handoffBtn);
+    if (opts.showNativeSheetButton && isNativeEngineSheetSupported()) {
+      var nativeBtn = makeEngineEl('button', 'agy-eng-btn', 'Open Native Sheet');
+      nativeBtn.type = 'button';
+      nativeBtn.addEventListener('click', function () {
+        openEngineNativeSheet();
+      });
+      manageActions.appendChild(nativeBtn);
+    }
+    manageCard.appendChild(manageActions);
+
+    // Collapsible advanced install options
+    var adv = makeEngineEl('details', 'agy-eng-adv');
+    adv.appendChild(makeEngineEl('summary', '', 'Advanced install options ▾'));
+    var advFields = makeEngineEl('div', 'agy-eng-adv-fields');
+    var urlInput = makeEngineEl('input', 'agy-eng-input');
+    urlInput.type = 'url';
+    urlInput.placeholder = 'Optional custom HTTPS .tar.gz URL (blank = GitHub Releases)';
+    var shaInput = makeEngineEl('input', 'agy-eng-input');
+    shaInput.type = 'text';
+    shaInput.placeholder = 'Optional expected SHA-256 hex digest';
+    advFields.appendChild(urlInput);
+    advFields.appendChild(shaInput);
+    adv.appendChild(advFields);
+    manageCard.appendChild(adv);
+
+    dlBtn.addEventListener('click', function () {
+      startEngineDownload(urlInput.value.trim(), shaInput.value.trim());
+    });
+  }
+
+  container.appendChild(manageCard);
+
+  if (engineSwitcherState.lastError) {
+    var stCls = 'agy-eng-status';
+    if (engineSwitcherState.statusTone === 'ok') stCls += ' agy-eng-status-ok';
+    else if (engineSwitcherState.statusTone === 'err') stCls += ' agy-eng-status-err';
+    container.appendChild(makeEngineEl('div', stCls, engineSwitcherState.lastError));
+  }
+}
+
+function renderEnginePaneBody(pane) {
+  ensureEngineSwitcherStyles();
+  pane.innerHTML = '';
+  var head = makeEngineEl('div', 'agy-eng-pane-head');
+  var titleWrap = makeEngineEl('div');
+  titleWrap.appendChild(makeEngineEl('h2', 'agy-eng-pane-title', 'Engine'));
+  titleWrap.appendChild(makeEngineEl('div', 'agy-eng-pane-sub', 'Switch between Antigravity and OpenCode, manage binaries, and sync BYOK / Local AI.'));
+  head.appendChild(titleWrap);
+  var active = engineSwitcherState.activeEngine || 'antigravity';
+  head.appendChild(makeEngineEl('span', 'agy-eng-pill', active === 'opencode' ? 'OpenCode' : 'Antigravity'));
+  pane.appendChild(head);
+  buildEngineControlsContent(pane, { showNativeSheetButton: true });
 }
 
 function renderEngineSwitcherModal() {
@@ -17,183 +314,22 @@ function renderEngineSwitcherModal() {
   if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
   ensureEngineSwitcherStyles();
 
-  var backdrop = document.createElement('div');
+  var backdrop = makeEngineEl('div', 'agy-eng-backdrop');
   backdrop.id = ENGINE_SWITCHER_MODAL_ID;
-  backdrop.className = 'agy-eng-backdrop';
   backdrop.addEventListener('click', function (ev) {
     if (ev.target === backdrop) closeEngineSwitcherModal();
   });
 
-  var modal = document.createElement('div');
-  modal.className = 'agy-eng-modal';
-
-  var head = document.createElement('div');
-  head.className = 'agy-eng-modal-head';
-  var title = document.createElement('h3');
-  title.className = 'agy-eng-modal-title';
-  title.textContent = 'Engine Switcher';
-  var closeBtn = document.createElement('button');
-  closeBtn.className = 'agy-eng-modal-close';
-  closeBtn.textContent = '✕';
+  var modal = makeEngineEl('div', 'agy-eng-modal');
+  var head = makeEngineEl('div', 'agy-eng-modal-head');
+  head.appendChild(makeEngineEl('h3', 'agy-eng-modal-title', 'Engine'));
+  var closeBtn = makeEngineEl('button', 'agy-eng-modal-close', '✕');
+  closeBtn.type = 'button';
   closeBtn.addEventListener('click', closeEngineSwitcherModal);
-  head.appendChild(title);
   head.appendChild(closeBtn);
   modal.appendChild(head);
 
-  var active = engineSwitcherState.activeEngine || 'antigravity';
-  var isWin = isEngineSwitcherWindowsDesktop();
-
-  // Antigravity box
-  var antBox = document.createElement('div');
-  antBox.className = 'agy-eng-engine-box' + (active !== 'opencode' ? ' is-active' : '');
-  antBox.innerHTML = '<div class="agy-eng-head"><span class="agy-eng-title">Antigravity Engine</span><span class="agy-eng-pill">'
-    + (active !== 'opencode' ? 'Active' : 'Available') + '</span></div>'
-    + '<div class="agy-eng-desc">Google Antigravity patched language_server core.</div>';
-  var antBtn = document.createElement('button');
-  antBtn.className = 'agy-eng-btn';
-  antBtn.textContent = 'Switch to Antigravity';
-  antBtn.addEventListener('click', function () { performEngineSwitch('antigravity'); });
-  antBox.appendChild(antBtn);
-  modal.appendChild(antBox);
-
-  // OpenCode box
-  var ocBox = document.createElement('div');
-  ocBox.className = 'agy-eng-engine-box' + (active === 'opencode' ? ' is-active' : '');
-  ocBox.innerHTML = '<div class="agy-eng-head"><span class="agy-eng-title">OpenCode Engine</span><span class="agy-eng-pill">'
-    + (active === 'opencode' ? 'Active' : (engineSwitcherState.installed ? 'Installed' : 'Not installed')) + '</span></div>';
-
-  var ocDesc = document.createElement('div');
-  ocDesc.className = 'agy-eng-desc';
-  ocDesc.textContent = 'Open-source coding agent runtime with LSP, MCP, PTY, and BYOK / Local AI auto-sync.'
-    + (engineSwitcherState.version ? (' Installed: v' + engineSwitcherState.version + '.') : '');
-  ocBox.appendChild(ocDesc);
-
-  var urlInput = document.createElement('input');
-  urlInput.className = 'agy-eng-input';
-  urlInput.placeholder = 'Optional custom HTTPS archive URL (blank = official GitHub Releases)';
-  var shaInput = document.createElement('input');
-  shaInput.className = 'agy-eng-input';
-  shaInput.placeholder = 'Optional expected SHA-256 hex digest';
-
-  var progressWrap = document.createElement('div');
-  progressWrap.style.display = engineSwitcherState.downloading ? 'block' : 'none';
-  var track = document.createElement('div');
-  track.className = 'agy-eng-progress-track';
-  var fill = document.createElement('div');
-  fill.className = 'agy-eng-progress-fill';
-  fill.style.width = (engineSwitcherState.percent || 0) + '%';
-  track.appendChild(fill);
-  progressWrap.appendChild(track);
-
-  var actions = document.createElement('div');
-  actions.className = 'agy-eng-actions';
-
-  var dlBtn = document.createElement('button');
-  dlBtn.className = 'agy-eng-btn agy-eng-btn-primary';
-  dlBtn.textContent = engineSwitcherState.downloading ? 'Downloading…' : 'Download OpenCode';
-  dlBtn.disabled = Boolean(engineSwitcherState.downloading);
-  dlBtn.addEventListener('click', function () {
-    startEngineDownload(urlInput.value.trim(), shaInput.value.trim());
-  });
-
-  var importBtn = document.createElement('button');
-  importBtn.className = 'agy-eng-btn';
-  importBtn.textContent = 'Import Local Binary';
-  importBtn.addEventListener('click', function () {
-    if (isWin) {
-      engineSwitcherState.lastError = 'Copy opencode.exe into engines\\opencode\\ or use Settings.';
-      renderEngineSwitcherModal();
-      return;
-    }
-    var b = getEngineSwitcherAndroidBridge();
-    if (b && typeof b.importOpenCodeBinary === 'function') {
-      b.importOpenCodeBinary(getEngineSwitcherBridgeToken());
-    }
-  });
-
-  var syncBtn = document.createElement('button');
-  syncBtn.className = 'agy-eng-btn';
-  syncBtn.textContent = 'Sync BYOK & Local AI';
-  syncBtn.addEventListener('click', function () {
-    if (!isWin) {
-      var b = getEngineSwitcherAndroidBridge();
-      if (b && typeof b.syncOpenCodeConfig === 'function') {
-        var ok = b.syncOpenCodeConfig(getEngineSwitcherBridgeToken());
-        engineSwitcherState.lastError = ok ? 'BYOK & Local AI synced.' : 'Sync failed.';
-        renderEngineSwitcherModal();
-      }
-    } else {
-      callEngineDesktopApi('syncConfig', 'POST', {}).then(function (res) {
-        engineSwitcherState.lastError = (res && res.ok) ? 'BYOK & Local AI synced.' : ((res && res.error) || 'Sync failed.');
-        renderEngineSwitcherModal();
-      });
-    }
-  });
-
-  var handoffBtn = document.createElement('button');
-  handoffBtn.className = 'agy-eng-btn';
-  handoffBtn.textContent = 'Send context to OpenCode';
-  handoffBtn.addEventListener('click', function () {
-    var MAX = 24576;
-    var raw = '';
-    try {
-      var mainEl = document.querySelector('main') || document.body;
-      raw = (mainEl && mainEl.innerText ? mainEl.innerText : '').trim();
-    } catch (_) {}
-    if (raw.length > MAX) raw = raw.slice(-MAX);
-    var md = raw || ('# Context Handoff\n- Source: Antigravity\n- Title: ' + (document.title || 'Antigravity Session'));
-    var payload = {
-      source: 'antigravity',
-      title: document.title || 'Antigravity Session',
-      workspace: engineSwitcherState.workspace || '',
-      markdown: md,
-    };
-    var copyFallback = function (msg) {
-      try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(md);
-        }
-      } catch (_) {}
-      engineSwitcherState.lastError = msg;
-      renderEngineSwitcherModal();
-    };
-    if (isWin) {
-      callEngineDesktopApi('saveHandoff', 'POST', payload).then(function (res) {
-        if (res && res.ok) {
-          engineSwitcherState.lastError = 'Context saved for OpenCode.';
-          renderEngineSwitcherModal();
-        } else {
-          copyFallback('Copied context to clipboard (dispatcher unavailable).');
-        }
-      }).catch(function () {
-        copyFallback('Copied context to clipboard.');
-      });
-    } else {
-      copyFallback('Copied Antigravity context to clipboard for OpenCode handoff.');
-    }
-  });
-
-  var switchBtn = document.createElement('button');
-  switchBtn.className = 'agy-eng-btn agy-eng-btn-primary';
-  switchBtn.textContent = active === 'opencode' ? 'Reload OpenCode' : 'Switch to OpenCode';
-  switchBtn.addEventListener('click', function () { performEngineSwitch('opencode'); });
-
-  actions.appendChild(dlBtn);
-  actions.appendChild(importBtn);
-  actions.appendChild(syncBtn);
-  actions.appendChild(handoffBtn);
-  actions.appendChild(switchBtn);
-  ocBox.appendChild(urlInput);
-  ocBox.appendChild(shaInput);
-  ocBox.appendChild(progressWrap);
-  ocBox.appendChild(actions);
-  modal.appendChild(ocBox);
-
-  var status = document.createElement('div');
-  status.className = 'agy-eng-status';
-  status.textContent = engineSwitcherState.lastError || ('Active engine: ' + active);
-  modal.appendChild(status);
-
+  buildEngineControlsContent(modal, { showNativeSheetButton: false });
   backdrop.appendChild(modal);
   (document.body || document.documentElement).appendChild(backdrop);
 }
@@ -203,8 +339,11 @@ function performEngineSwitch(engineId) {
     var b = getEngineSwitcherAndroidBridge();
     if (b && typeof b.switchEngine === 'function') {
       var ok = b.switchEngine(getEngineSwitcherBridgeToken(), engineId);
-      engineSwitcherState.lastError = ok ? ('Switching to ' + engineId + '…') : 'Switch rejected.';
-      renderEngineSwitcherModal();
+      engineSwitcherState.lastError = ok
+        ? ('Switching to ' + (engineId === 'opencode' ? 'OpenCode' : 'Antigravity') + '…')
+        : 'Switch rejected. Verify OpenCode binary is installed.';
+      engineSwitcherState.statusTone = ok ? 'ok' : 'err';
+      rerenderActiveEngineViews();
       return;
     }
   }
@@ -218,7 +357,8 @@ function performEngineSwitch(engineId) {
       }
     } else {
       engineSwitcherState.lastError = (res && res.error) || 'Switch failed.';
-      renderEngineSwitcherModal();
+      engineSwitcherState.statusTone = 'err';
+      rerenderActiveEngineViews();
     }
   });
 }
@@ -226,39 +366,42 @@ function performEngineSwitch(engineId) {
 function startEngineDownload(customUrl, sha) {
   engineSwitcherState.downloading = true;
   engineSwitcherState.lastError = 'Starting download…';
-  renderEngineSwitcherModal();
+  engineSwitcherState.statusTone = '';
+  rerenderActiveEngineViews();
   if (!isEngineSwitcherWindowsDesktop()) {
     var b = getEngineSwitcherAndroidBridge();
     if (b && typeof b.installOpenCodeBinary === 'function') {
       var ok = b.installOpenCodeBinary(getEngineSwitcherBridgeToken(), customUrl || '', sha || '');
-      engineSwitcherState.lastError = ok ? 'Downloading OpenCode binary…' : 'Download request failed.';
-      renderEngineSwitcherModal();
+      if (!ok) {
+        engineSwitcherState.downloading = false;
+        engineSwitcherState.lastError = 'Download request failed.';
+        engineSwitcherState.statusTone = 'err';
+      } else {
+        engineSwitcherState.lastError = 'Downloading OpenCode binary…';
+      }
+      rerenderActiveEngineViews();
     }
     return;
   }
   callEngineDesktopApi('install', 'POST', { url: customUrl || '', sha256: sha || '' }).then(function (res) {
     engineSwitcherState.downloading = false;
-    engineSwitcherState.lastError = (res && res.ok) ? 'Download completed.' : ((res && res.error) || 'Download failed.');
-    renderEngineSwitcherModal();
+    var ok = Boolean(res && res.ok);
+    engineSwitcherState.lastError = ok ? 'Download completed.' : ((res && res.error) || 'Download failed.');
+    engineSwitcherState.statusTone = ok ? 'ok' : 'err';
+    rerenderActiveEngineViews();
   });
 }
 
 function refreshEngineSwitcherCard() {
   if (!isEngineSwitcherWindowsDesktop()) {
-    var b = getEngineSwitcherAndroidBridge();
-    if (b && typeof b.getEngineStatus === 'function') {
-      try {
-        var st = JSON.parse(b.getEngineStatus(getEngineSwitcherBridgeToken()));
-        if (st && typeof st === 'object') {
-          engineSwitcherState = Object.assign(engineSwitcherState, st);
-        }
-      } catch (_) {}
-    }
+    hydrateEngineStateFromAndroidSync();
     return Promise.resolve(engineSwitcherState);
   }
   return callEngineDesktopApi('status', 'GET').then(function (st) {
     if (st && typeof st === 'object') {
-      engineSwitcherState = Object.assign(engineSwitcherState, st);
+      var data = (st.status && typeof st.status === 'object') ? st.status : st;
+      engineSwitcherState = Object.assign(engineSwitcherState, data);
+      engineSwitcherState.downloading = (data.installState === 'downloading' || data.installState === 'checking' || data.installState === 'verifying');
     }
     return engineSwitcherState;
   });

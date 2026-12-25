@@ -191,10 +191,30 @@ class CoreServerService : Service() {
                         synchronized(lifecycleLock) {
                             if (isShuttingDown()) return@Thread
                             EngineManager.stopOpenCode()
-                            EngineManager.ensureOpenCodeStarted(this@CoreServerService, rm) {
-                                CoreRuntimeState.lastError = null
-                                CoreRuntimeState.markCoreLaunched(EngineManager.getProxyPort())
-                            }
+                            EngineManager.ensureOpenCodeStarted(
+                                this@CoreServerService,
+                                rm,
+                                onReady = {
+                                    val pPort = EngineManager.getProxyPort()
+                                    if (pPort > 0 && !isShuttingDown()) {
+                                        CoreRuntimeState.markCoreReady("http://127.0.0.1:$pPort/")
+                                    } else if (!isShuttingDown()) {
+                                        CoreRuntimeState.markCoreError(
+                                            "OpenCode proxy port unavailable.",
+                                            false
+                                        )
+                                    }
+                                },
+                                onError = { err ->
+                                    if (!isShuttingDown()) {
+                                        CoreRuntimeState.markCoreError(err, false)
+                                        ForegroundNotification.update(
+                                            this@CoreServerService,
+                                            "OpenCode failed to start — open app to recover"
+                                        )
+                                    }
+                                }
+                            )
                         }
                         return@Thread
                     }
@@ -290,7 +310,7 @@ class CoreServerService : Service() {
                 openUrlWatcher?.stop()
                 openUrlWatcher = null
             }
-            CoreRuntimeState.markStopped()
+            CoreRuntimeState.markCoreRestarting()
             startCorePipelineAsync()
         }, "AgyEngineSwitch").apply {
             isDaemon = true

@@ -11,18 +11,21 @@ if (typeof window !== 'undefined' && !window.__AG_ENGINE_SWITCHER_INSTALLED__) {
     if (typeof ev.activeEngine === 'string') engineSwitcherState.activeEngine = ev.activeEngine;
     if (typeof ev.installed === 'boolean') engineSwitcherState.installed = ev.installed;
     if (typeof ev.version === 'string') engineSwitcherState.version = ev.version;
+    if (typeof ev.elfKind === 'string') engineSwitcherState.elfKind = ev.elfKind;
     if (typeof ev.percent === 'number') engineSwitcherState.percent = ev.percent;
-    if (typeof ev.state === 'string') engineSwitcherState.downloading = (ev.state === 'downloading' || ev.state === 'checking');
-    if (typeof ev.message === 'string') engineSwitcherState.lastError = ev.message;
-    var badge = document.getElementById(ENGINE_SWITCHER_SECTION_ID);
-    if (badge && badge.parentNode) {
-      badge.parentNode.removeChild(badge);
-      injectEngineSwitcherSection();
+    if (typeof ev.state === 'string') {
+      engineSwitcherState.installState = ev.state;
+      engineSwitcherState.downloading = (ev.state === 'downloading' || ev.state === 'checking' || ev.state === 'verifying');
+      engineSwitcherState.statusTone = ev.state === 'error' ? 'err' : (ev.state === 'installed' ? 'ok' : '');
     }
+    if (typeof ev.message === 'string') engineSwitcherState.lastError = ev.message;
+    rerenderActiveEngineViews();
   };
   installEngineSwitcherInjector();
   window.__agEngineSwitcher = {
     installed: true,
+    openPane: showEngineSettingsPane,
+    hidePane: hideEngineSettingsPane,
     openModal: function () {
       if (openEngineNativeSheet()) return true;
       refreshEngineSwitcherCard().then(function () {

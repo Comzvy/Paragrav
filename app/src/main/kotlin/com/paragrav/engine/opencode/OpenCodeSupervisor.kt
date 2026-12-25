@@ -9,22 +9,22 @@ import com.paragrav.ai.local.LocalLlmManager
 import com.paragrav.core.CoreEnvironment
 import com.paragrav.core.CoreLauncher
 import com.paragrav.runtime.RuntimeManager
+import com.paragrav.runtime.RuntimePaths
 import com.paragrav.util.ProcessUtils
 import com.paragrav.util.SensitiveDataRedactor
-import org.json.JSONObject
 import java.io.File
+import java.io.FileWriter
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
-import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Locale
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Supervises the OpenCode binary (`opencode serve --hostname 127.0.0.1 --port <port>`).
  * Auto-detects Bionic/static vs glibc ELF binaries: glibc binaries are launched
- * through Paragrav's bundled glibc loader + `liblse_compat.so`.
+ * through Paragrav's bundled glibc loader (`libloader.so`) + `liblse_compat.so`.
  */
 class OpenCodeSupervisor(
     context: Context,
@@ -33,6 +33,8 @@ class OpenCodeSupervisor(
     private val appContext: Context = context.applicationContext
     private val lock = Any()
     private val stopFlag = AtomicBoolean(false)
+    private val recentLinesLock = Any()
+    private val recentLines = ArrayDeque<String>(MAX_TAIL_LINES)
 
     @Volatile private var process: Process? = null
     @Volatile private var worker: Thread? = null
@@ -43,6 +45,8 @@ class OpenCodeSupervisor(
 
     @Volatile
     var onReady: ((port: Int) -> Unit)? = null
+    @Volatile
+    var onError: ((error: String) -> Unit)? = null
     @Volatile
     var onStopped: (() -> Unit)? = null
 
@@ -57,6 +61,7 @@ class OpenCodeSupervisor(
         if (existing != null && existing.isAlive && !stopFlag.get()) return@synchronized
         stopFlag.set(false)
         lastError = null
+        synchronized(recentLinesLock) { recentLines.clear() }
         worker = Thread({ runLoop() }, "OpenCodeSupervisor").also { it.start() }
     }
 
@@ -83,21 +88,47 @@ class OpenCodeSupervisor(
     }
 
     private fun runLoop() {
+        var reportedReady = false
+        var errorMessage: String? = null
         try {
             val ctx = appContext
+            val logFile = resolveLogFile(ctx)
+            truncateLogFile(logFile)
             val binary = OpenCodeInstaller.resolveBinaryFile(ctx)
             if (binary == null) {
-                val err = "OpenCode binary not installed"
+                val err = "OpenCode binary not installed. Switch back to Antigravity or download OpenCode."
+                errorMessage = err
                 lastError = err
+                appendLogLine(logFile, err)
                 Log.w(TAG, err)
                 return
             }
             val probe = OpenCodeElfProbe.probeFile(binary)
             if (probe.kind == OpenCodeElfProbe.ElfKind.INVALID) {
                 val err = "Invalid OpenCode binary: ${probe.error}"
+                errorMessage = err
                 lastError = err
+                appendLogLine(logFile, err)
                 Log.w(TAG, err)
                 return
+            }
+
+            // Ensure bundled glibc loader + liblse_compat.so are extracted before spawning a GLIBC binary.
+            if (probe.kind == OpenCodeElfProbe.ElfKind.GLIBC) {
+                try {
+                    val loader = File(runtime.getBinDir(), RuntimePaths.LOADER_NAME)
+                    if (!loader.isFile) {
+                        appendLogLine(logFile, "glibc loader missing; installing core runtime...")
+                        runtime.installCore()
+                    }
+                } catch (t: Throwable) {
+                    val err = "Failed to prepare glibc runtime for OpenCode: ${t.message ?: t}"
+                    errorMessage = err
+                    lastError = err
+                    appendLogLine(logFile, err)
+                    Log.w(TAG, err, t)
+                    return
+                }
             }
 
             if (OpenCodePrefs.isAutoSyncByok(ctx)) {
@@ -110,7 +141,12 @@ class OpenCodeSupervisor(
             val username = "opencode"
             authHeader = "Basic " + Base64.encodeToString("$username:$secret".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
-            val cmd = buildCommand(ctx, binary, probe.kind, port)
+            val cmd = buildCommand(binary, probe.kind, port, runtime.getBinDir(), runtime.getLibDir())
+            appendLogLine(
+                logFile,
+                "starting OpenCode (kind=${probe.kind.name}, version=${OpenCodePrefs.getInstalledVersion(ctx)}, port=$port, bin=${binary.name}, cmd0=${File(cmd[0]).name})"
+            )
+
             val pb = ProcessBuilder(cmd)
             pb.directory(ctx.filesDir)
             pb.redirectErrorStream(true)
@@ -133,60 +169,63 @@ class OpenCodeSupervisor(
 
             val proc = pb.start()
             process = proc
-            startLogDrain(proc)
-            val ready = waitForReady(port, authHeader)
+            val drainThread = startLogDrain(proc, logFile)
+            val ready = waitForReady(proc, port, authHeader)
             if (ready) {
                 activePort = port
                 activeVersion = OpenCodePrefs.getInstalledVersion(ctx)
+                reportedReady = true
+                appendLogLine(logFile, "OpenCode ready on 127.0.0.1:$port")
                 onReady?.invoke(port)
-                try { proc.waitFor() } catch (_: InterruptedException) {}
-            } else {
-                val err = "OpenCode server did not become ready on 127.0.0.1:$port"
+                val exitCode = try { proc.waitFor() } catch (_: InterruptedException) { null }
+                if (!stopFlag.get() && exitCode != null) {
+                    val tail = formatTail()
+                    errorMessage = "OpenCode exited unexpectedly (code $exitCode)$tail"
+                    lastError = errorMessage
+                    appendLogLine(logFile, "OpenCode exited with code $exitCode")
+                }
+            } else if (!stopFlag.get()) {
+                try { drainThread.join(400L) } catch (_: InterruptedException) {}
+                val exitCode = readExitCodeOrNull(proc)
+                val tail = formatTail()
+                val err = if (exitCode != null) {
+                    "OpenCode exited before becoming ready (exit code $exitCode)$tail"
+                } else {
+                    "OpenCode server did not become ready on 127.0.0.1:$port within ${READY_TIMEOUT_MS / 1000L}s$tail"
+                }
+                errorMessage = err
                 lastError = err
+                appendLogLine(logFile, err)
                 Log.w(TAG, err)
                 destroyCurrentProcess()
             }
         } catch (t: Throwable) {
-            lastError = t.message ?: t.toString()
-            Log.w(TAG, "OpenCode supervisor error", t)
+            if (!stopFlag.get()) {
+                val err = "OpenCode failed to start: ${t.message ?: t}"
+                errorMessage = err
+                lastError = err
+                try { appendLogLine(resolveLogFile(appContext), err) } catch (_: Throwable) {}
+                Log.w(TAG, "OpenCode supervisor error", t)
+            }
             destroyCurrentProcess()
         } finally {
             activePort = 0
-            if (!stopFlag.get()) onStopped?.invoke()
+            if (!stopFlag.get()) {
+                val err = errorMessage
+                if (err != null) {
+                    onError?.invoke(err)
+                } else if (!reportedReady) {
+                    onError?.invoke("OpenCode stopped unexpectedly")
+                }
+                onStopped?.invoke()
+            }
         }
     }
 
-    private fun buildCommand(
-        ctx: Context,
-        binary: File,
-        kind: OpenCodeElfProbe.ElfKind,
-        port: Int
-    ): List<String> {
-        val serveArgs = listOf(
-            binary.absolutePath,
-            "serve",
-            "--hostname", "127.0.0.1",
-            "--port", port.toString()
-        )
-        if (kind == OpenCodeElfProbe.ElfKind.GLIBC) {
-            val binDir = runtime.getBinDir()
-            val libDir = runtime.getLibDir()
-            val loader = File(binDir, "ld-linux-aarch64.so.1")
-            if (loader.isFile) {
-                val cmd = ArrayList<String>(serveArgs.size + 4)
-                cmd.add(loader.absolutePath)
-                cmd.add("--library-path")
-                cmd.add(libDir.absolutePath)
-                val lse = File(libDir, "liblse_compat.so")
-                if (lse.isFile) {
-                    cmd.add("--preload")
-                    cmd.add(lse.absolutePath)
-                }
-                cmd.addAll(serveArgs)
-                return cmd
-            }
-        }
-        return serveArgs
+    private fun readExitCodeOrNull(proc: Process): Int? = try {
+        proc.exitValue()
+    } catch (_: IllegalThreadStateException) {
+        null
     }
 
     private fun resolveOpenCodePort(preferred: Int): Int {
@@ -200,9 +239,12 @@ class OpenCodeSupervisor(
         }
     }
 
-    private fun waitForReady(port: Int, auth: String): Boolean {
-        val deadline = System.currentTimeMillis() + 45000L
+    private fun waitForReady(proc: Process, port: Int, auth: String): Boolean {
+        val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
         while (!stopFlag.get() && System.currentTimeMillis() < deadline) {
+            if (readExitCodeOrNull(proc) != null) {
+                return false
+            }
             if (probeHealth(port, auth)) return true
             ProcessUtils.sleep(150L)
         }
@@ -230,13 +272,20 @@ class OpenCodeSupervisor(
         return false
     }
 
-    private fun startLogDrain(proc: Process) {
+    private fun startLogDrain(proc: Process, logFile: File): Thread {
         val t = Thread({
             try {
                 proc.inputStream.bufferedReader(Charsets.UTF_8).use { br ->
                     while (true) {
                         val line = br.readLine() ?: break
                         val red = SensitiveDataRedactor.redactLine(line)
+                        synchronized(recentLinesLock) {
+                            if (recentLines.size >= MAX_TAIL_LINES) {
+                                recentLines.removeFirst()
+                            }
+                            recentLines.addLast(red)
+                        }
+                        appendLogLine(logFile, red)
                         Log.d(TAG, red)
                     }
                 }
@@ -245,6 +294,13 @@ class OpenCodeSupervisor(
         }, "OpenCodeLogDrain")
         t.isDaemon = true
         t.start()
+        return t
+    }
+
+    private fun formatTail(): String {
+        val lines = synchronized(recentLinesLock) { recentLines.toList() }
+        if (lines.isEmpty()) return ""
+        return "\n--- opencode.log tail ---\n" + lines.joinToString("\n")
     }
 
     private fun randomHex(bytes: Int): String {
@@ -255,6 +311,79 @@ class OpenCodeSupervisor(
 
     companion object {
         private const val TAG = "OpenCodeSupervisor"
+        private const val READY_TIMEOUT_MS = 45000L
+        private const val MAX_TAIL_LINES = 12
+        private const val MAX_LOG_FILE_BYTES = 256L * 1024L
+
+        @JvmStatic
+        fun resolveLogFile(context: Context): File {
+            val dir = File(context.filesDir, "logs")
+            if (!dir.isDirectory) dir.mkdirs()
+            return File(dir, "opencode.log")
+        }
+
+        private fun truncateLogFile(file: File) {
+            try {
+                if (file.exists() && file.length() > MAX_LOG_FILE_BYTES) {
+                    file.writeText("")
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun appendLogLine(file: File, line: String) {
+            try {
+                FileWriter(file, true).use { fw ->
+                    fw.write(line)
+                    fw.write('\n')
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        /**
+         * Builds the launch command for [binary]. For [OpenCodeElfProbe.ElfKind.GLIBC],
+         * uses Paragrav's bundled glibc loader ([RuntimePaths.LOADER_NAME] = `libloader.so`,
+         * falling back to `ld-linux-aarch64.so.1` only if present) and fails fast when missing.
+         */
+        @JvmStatic
+        internal fun buildCommand(
+            binary: File,
+            kind: OpenCodeElfProbe.ElfKind,
+            port: Int,
+            binDir: File,
+            libDir: File
+        ): List<String> {
+            val serveArgs = listOf(
+                binary.absolutePath,
+                "serve",
+                "--hostname", "127.0.0.1",
+                "--port", port.toString()
+            )
+            if (kind == OpenCodeElfProbe.ElfKind.GLIBC) {
+                val primaryLoader = File(binDir, RuntimePaths.LOADER_NAME)
+                val fallbackLoader = File(binDir, "ld-linux-aarch64.so.1")
+                val loader = when {
+                    primaryLoader.isFile -> primaryLoader
+                    fallbackLoader.isFile -> fallbackLoader
+                    else -> throw IllegalStateException(
+                        "glibc loader missing (${primaryLoader.absolutePath}). Open Antigravity once or reinstall runtime."
+                    )
+                }
+                val cmd = ArrayList<String>(serveArgs.size + 4)
+                cmd.add(loader.absolutePath)
+                cmd.add("--library-path")
+                cmd.add(libDir.absolutePath)
+                val lse = File(libDir, "liblse_compat.so")
+                if (lse.isFile) {
+                    cmd.add("--preload")
+                    cmd.add(lse.absolutePath)
+                }
+                cmd.addAll(serveArgs)
+                return cmd
+            }
+            return serveArgs
+        }
 
         @JvmStatic
         fun syncConfigForContext(context: Context): Boolean {

@@ -4,11 +4,12 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
-## v1.1.5-rc.25
+## v1.1.5-rc.26
 
-Paragrav `v1.1.5-rc.25` (`versionCode 31`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.24` tag was skipped due to an Android Kotlin compile error fixed in this release).
+Paragrav `v1.1.5-rc.26` (`versionCode 32`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.24`/`v1.1.5-rc.25` tags were skipped due to Kotlin compile / stale unit test count fixes resolved here).
 
-- **Fixed Android Kotlin Compilation in OpenCode Engine:**
+- **Updated Android Unit Test Contract Counts:**
+  - Updated `AndroidBridgeSecurityTest` to assert exact **116** `@JavascriptInterface` methods (including the 6 Dual-Engine OpenCode Switcher methods) and `NativeBottomSheetTest` to assert **6** canonical native sheets (`SHEET_ENGINE`) with alias checks.  - **Fixed Android Kotlin Compilation in OpenCode Engine:**
   - Fixed nested block comment in `OpenCodeEngineProxy.kt` KDoc (`/__oc_api/*` → `/__oc_api/...`) that cascaded into unresolved references in `EngineManager.kt`.
   - Specified explicit `emptyList<String>()` in `OpenCodeConfigSync.kt`, made `activeConn` non-null `HttpURLConnection` in `OpenCodeInstaller.kt`, fixed nullable `lastError` logging and `ProcessBuilder(cmd)` in `OpenCodeSupervisor.kt`, and added missing `NativeEngineSheet` import in `MainActivity.kt`.
 - **Dual-Engine Support: Antigravity & OpenCode (`3c421b6`):**

@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.5-rc.27",
-  "version_code": 33,
+  "version": "v1.1.5-rc.28",
+  "version_code": 34,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed OpenCode Engine Switch Hang & glibc Loader Crash: Fixed OpenCodeSupervisor to launch GLIBC OpenCode binaries via Paragrav's bundled libloader.so (RuntimePaths.LOADER_NAME, with ld-linux-aarch64.so.1 fallback) and fail fast when the loader is missing.",
-    "Redesigned Engine Switcher UI & Settings Sidebar Menu: Added a dedicated Engine item (settings-nav-item-Engine) to the Settings left sidebar and mobile drawer with active engine badge (AG / OpenCode) and an inline #agy-engine-settings-pane."
+    "Fixed Kotlin Compile Error (OpenCodeSupervisor.kt): Replaced fw.write('\\n') with fw.write(\"\\n\") in appendLogLine."
   ]
 }

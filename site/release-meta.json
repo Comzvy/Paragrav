@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.5-rc.14",
-  "version_code": 20,
+  "version": "v1.1.5-rc.15",
+  "version_code": 21,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Removed OpenCode Free-Tier Models (Kept Console API Key Access): Removed the anonymous public keyless free-tier mode, Use Free Models buttons, and 9 free-tier model presets from Android (AiModelManager, AiProfileStore, OpenCodeAuthManager, NativeAccountsSheet), Go/Desktop (go/internal/byok, go/pkg/byok), and WebView (ai_models_menu/config.js, google_accounts/modal.js).",
-    "Optimized Account Management (ManageAccount) UI: Converted .agy-ga-tabs to a full-width 3-column grid so Google, CommandCode, and OpenCode tabs fit cleanly on mobile screens without horizontal scrolling or clipping."
+    "Added Hybrid-Orchestrator-Style Account View & Switch Picker in Manage Account: Added an Account View & Switch slot card (header label, provider pill badge, and full-width rounded dropdown picker button with chevron) across Web (ManageAccount full-screen, modal, and Desktop) in web/src/patches/google_accounts/{config,modal,styles}.js and Android Native in NativeAccountsSheet.kt for Google, CommandCode, and OpenCode tabs."
   ]
 }

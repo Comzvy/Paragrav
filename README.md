@@ -14,7 +14,7 @@
     <a href="https://github.com/Comzvy/Paragrav/actions/workflows/upstream-watch.yml"><img src="https://img.shields.io/github/actions/workflow/status/Comzvy/Paragrav/upstream-watch.yml?branch=main&amp;style=flat-square&amp;label=upstream%20watch" alt="Upstream Watch" /></a>
     <a href="https://github.com/Comzvy/Paragrav/actions/workflows/pages.yml"><img src="https://img.shields.io/github/actions/workflow/status/Comzvy/Paragrav/pages.yml?branch=main&amp;style=flat-square&amp;label=pages" alt="GitHub Pages" /></a>
     <a href="#download--install"><img src="https://img.shields.io/badge/Android%207.0%2B%20ARM64-Windows%2011%20x64-3DDC84?style=flat-square" alt="Android 7.0+ ARM64 and Windows 11 x64" /></a>
-    <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/Upstream-v2.43.0-6366f1?style=flat-square" alt="Upstream Antigravity v2.43.0" /></a>
+    <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/Upstream-v2.43.1-6366f1?style=flat-square" alt="Upstream Antigravity v2.43.1" /></a>
     <a href="#architecture"><img src="https://img.shields.io/badge/Stack-Kotlin%20%7C%20Rust%20%7C%20Go-8b5cf6?style=flat-square" alt="Stack: Kotlin, Rust, Go" /></a>
     <a href=".github/SECURITY.md#apk-signing--provenance"><img src="https://img.shields.io/badge/Security-SLSA%20%26%20RSA--4096-0ea5e9?style=flat-square" alt="Security: SLSA and RSA-4096" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-F59E0B?style=flat-square" alt="Apache-2.0 License" /></a>

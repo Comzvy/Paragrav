@@ -73,11 +73,23 @@ class AgyWebViewClient @JvmOverloads constructor(
         return handleNavigation(v, url)
     }
 
+    private fun trustedEnginePorts(): IntArray {
+        val openCodeActive = com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(context) ==
+            com.paragrav.engine.opencode.OpenCodePrefs.ENGINE_OPENCODE
+        val primary = if (openCodeActive) {
+            com.paragrav.engine.opencode.EngineManager.getProxyPort().takeIf { it > 0 }
+                ?: bridge?.getEnginePort() ?: 0
+        } else {
+            bridge?.getEnginePort() ?: 0
+        }
+        return intArrayOf(primary)
+    }
+
     private fun handleNavigation(v: WebView?, url: String?): Boolean {
         if (url.isNullOrEmpty() || url == "about:blank") {
             return false
         }
-        val enginePort = bridge?.getEnginePort() ?: 0
+        val enginePort = trustedEnginePorts()[0]
         try {
             val uri = Uri.parse(url)
             if (!TrustedCoreOrigin.matches(uri, enginePort)) {
@@ -112,7 +124,7 @@ class AgyWebViewClient @JvmOverloads constructor(
         if (url.isNullOrEmpty() || url == "about:blank") {
             return
         }
-        val enginePort = bridge?.getEnginePort() ?: 0
+        val enginePort = trustedEnginePorts()[0]
         try {
             val uri = Uri.parse(url)
             if (!TrustedCoreOrigin.matches(uri, enginePort)) {

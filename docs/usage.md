@@ -41,7 +41,19 @@ Shared across Android and Windows 11 Desktop:
    agy-byok-proxy launch
    ```
 
-## 3. UI, Custom Themes, Touch & Desktop Ergonomics
+## 3. Dual-Engine Mode: Antigravity & OpenCode
+
+Paragrav supports switching between two mutually exclusive engines from **Settings ➔ General ➔ Engine** (or **Settings ➔ Engine**):
+
+- **Antigravity Engine (default):** Google's patched `language_server` core.
+- **OpenCode Engine:** Optional open-source coding agent runtime (`opencode serve`, loopback port `45273` / dev `45274`) presented in a **seamless Paragrav shell** matching the current UI/UX (exact Light/Dark/System/Ambient Glass palette, floating capsule pill composer, push-drawers, mobile FABs, Lite Motion), with session management, streaming chat, interactive permission cards, and OpenCode's extra tools (Files & Search, File Preview, Diff Viewer, multi-tab PTY Terminal) tucked cleanly inside the right side panel (`Ctrl+\`) and Settings (`Ctrl+,`).
+- **On-Demand Binary (Zero APK Bloat):** Download the official ARM64 / Windows x64 archive from GitHub Releases (`anomalyco/opencode`) or import a local binary. On Android, the binary's ELF64/AArch64 header is inspected automatically to launch Bionic/static binaries directly or glibc binaries via Paragrav's bundled glibc loader + `liblse_compat.so`. On Windows Desktop, `opencode.exe` runs inside a Windows Job Object (`KILL_ON_JOB_CLOSE`).
+- **Automatic BYOK, Local AI & MCP Sync:** Paragrav non-destructively upserts `paragrav-byok` and `paragrav-local` into `~/.config/opencode/opencode.json` using `{env:PARAGRAV_GATEWAY_TOKEN}` (never persisting plaintext tokens to disk), syncs `mcp_config.json` ↔ `opencode.json` (non-destructive merge + `Import to Paragrav`), and preserves user-owned config (`permission`, custom providers, OpenCode-only MCP entries).
+- **Adapted OpenCode Features in Paragrav UI:** Bottom-sheet Model Picker (`Search models`, `OpenCode Free` grouping, `Free` badge, `Manage models` pin/hide, `+ Connect an integration` API key/OAuth, reasoning variants & dynamic agents), slash commands & `@` file mentions, file/image attachments, interactive question cards, todo checklist dock, subagent child sessions, Undo/Redo/Fork/Share, multi-project Workspace switcher, VCS branch & file status badges, Settings tabs for **Skills & Rules** (`AGENTS.md` + OpenCode skills) and **Plugins & LSP**, plus SSE & PTY auto-reconnect after background/Doze.
+- **Context Handoff (Antigravity ↔ OpenCode):** Because the two engines store conversations in separate internal formats, use **Send context to OpenCode** (in Engine Switcher) or **Context Handoff** (in the OpenCode `+` menu) to export/import a bounded Markdown summary of the conversation. Project files on disk and `AGENTS.md` are shared automatically.
+- **Security Isolation:** `OPENCODE_SERVER_PASSWORD` is generated per boot and passed only via process environment; the loopback reverse proxy injects `Authorization: Basic` server-side after constant-time session cookie/header/token checks and rejects foreign `Origin` headers with `403`. Starting one engine automatically stops the other to prevent memory exhaustion.
+
+## 4. UI, Custom Themes, Touch & Desktop Ergonomics
 
 Paragrav defaults to **System** theme and delivers crisp **Light** (`#FBF9F7` / `#FFFFFF` / `#3185FF`), **Dark** (`#131314` / `#1E1F20` / `#8AB4F8`), and **System** palettes, **30 localized UI languages** (`web/i18n/`), and **custom theme passthrough** (`data-agy-custom-theme`) with sectioned Settings (**Preferences**, **Agent**, **System**), universal `×` search clear buttons, durable sidebar **Group By** persistence, and **Keep Screen On**.
 

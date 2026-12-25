@@ -1409,6 +1409,21 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             return
         }
         val wv = webViewHost?.getWebView()
+        if (com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(this) ==
+            com.paragrav.engine.opencode.OpenCodePrefs.ENGINE_OPENCODE
+        ) {
+            if (wv != null) {
+                try {
+                    wv.evaluateJavascript("(function(){try{return !!(window.__agHandleBackPress&&window.__agHandleBackPress());}catch(e){return false;}})()") { value ->
+                        if ("true" != value) {
+                            if (wv.canGoBack()) wv.goBack() else moveTaskToBack(true)
+                        }
+                    }
+                    return
+                } catch (_: Throwable) {
+                }
+            }
+        }
         if (!BackNavigator.handle(this, wv) { moveTaskToBack(true) }) {
             super.onBackPressed()
         }
@@ -1436,6 +1451,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
                 register(NativeSheetRouter.SHEET_REMOTE_DESKTOP) { host ->
                     NativeRemoteSheet.create(host)
+                }
+                register(NativeSheetRouter.SHEET_ENGINE) { host ->
+                    NativeEngineSheet.create(host)
                 }
             }.also { nativeSheetRouter = it }
         }
@@ -1880,6 +1898,27 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             VoiceBridge.onActivityRecognitionResult(this, resultCode, data)
             return
         }
+        if (requestCode == REQUEST_OPENCODE_BINARY_IMPORT) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                val appCtx = applicationContext ?: this
+                Thread({
+                    val ok = com.paragrav.engine.opencode.OpenCodeInstaller.importFromUriOrPath(appCtx, uri.toString())
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            try {
+                                webViewHost?.getWebView()?.evaluateJavascript(
+                                    "window.__onOpenCodeEngineEvent && window.__onOpenCodeEngineEvent({state:'${if (ok) "installed" else "error"}', message:'${if (ok) "Binary imported" else "Import failed"}'});",
+                                    null
+                                )
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }, "OpenCodeBinaryImport").start()
+            }
+            return
+        }
         if (requestCode == REQUEST_DIR_CHOOSER) {
             var realPath: String? = null
             if (resultCode == RESULT_OK && data?.data != null) {
@@ -2086,6 +2125,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         private const val REQUEST_MANAGE_ALL_FILES = 101
         private const val REQUEST_FILE_CHOOSER = 1002
         const val REQUEST_DIR_CHOOSER = 2002
+        private const val REQUEST_OPENCODE_BINARY_IMPORT = 4091
         const val REQUEST_LOCAL_MODEL_CHOOSER = 2003
         const val REQUEST_RECORD_AUDIO = 9002
         const val REQUEST_VOICE_RECOGNITION = 9003

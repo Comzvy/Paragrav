@@ -25,6 +25,7 @@ import (
 	"paragrav-desktop/internal/core"
 	"paragrav-desktop/internal/gateway"
 	"paragrav-desktop/internal/localai"
+	"paragrav-desktop/internal/opencode"
 	"paragrav-desktop/internal/updater"
 	"paragrav-desktop/internal/win32"
 	"paragrav-desktop/internal/workbench"
@@ -151,8 +152,10 @@ type App struct {
 	RemoteHost    *gateway.RemoteHost
 	LocalAI       *localai.Service
 	Catalogue     *catalogue.Manager
-	Core          *core.Supervisor
-	Bridge        *bridge.Dispatcher
+	Core       *core.Supervisor
+	OpenCode   *opencode.Supervisor
+	OpenCodeDL *opencode.Downloader
+	Bridge     *bridge.Dispatcher
 	RemoteLocalAI  *bridge.RemoteLocalAIBridge
 	Updater        *updater.Service
 	CoreDownloader *core.Downloader
@@ -420,12 +423,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		ReadyTimeout: defaultCoreReadyTimeout,
 	})
 	app.Core = coreSup
-	if err := coreSup.Start(ctx); err != nil {
-		logger.Printf("core supervisor start warning (falling back to standalone): %v", err)
-	}
-	coreStatus := coreSup.Status()
-	logger.Printf("core status: mode=%s ready=%v pid=%d https=%d http=%d binary=%q",
-		coreStatus.Mode, coreStatus.Ready, coreStatus.PID, coreStatus.HTTPSPort, coreStatus.HTTPPort, coreStatus.BinaryPath)
+	// Startup launch of coreSup/ocSup happens in step 5d below after downloader/prefs wiring.
 
 	// 5. Bridge Dispatcher (all 86 Android + 14 Windows Desktop methods).
 	bridgeDisp := bridge.NewDispatcher(bridge.Options{
@@ -493,25 +491,121 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	})
 	app.CoreDownloader = coreDL
 
+	// 5d. Optional OpenCode engine downloader + supervisor + exclusive switcher.
+	ocInstallDir := filepath.Join(paths.DataDir, "engines", "opencode")
+	exeDir := ""
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	ocCfgFile := filepath.Join(paths.HomeDir, ".config", "opencode", "opencode.json")
+	syncOCConfigFn := func() string {
+		byokModels := loadDesktopByokModelEntries(paths.BYOKConfigFile)
+		localModels := loadDesktopLocalModelEntries(localAI)
+		mcpServers, _ := opencode.ExtractMCPServers(paths.MCPConfigFile)
+		ok, err := opencode.SyncFile(opencode.ConfigSyncOptions{
+			ConfigFile:  ocCfgFile,
+			GatewayPort: app.Ports.GatewayPort,
+			LocalAIPort: app.Ports.LocalAIPort,
+			ByokModels:  byokModels,
+			LocalModels: localModels,
+			MCPServers:  mcpServers,
+		})
+		if err != nil {
+			raw, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
+			return string(raw)
+		}
+		raw, _ := json.Marshal(map[string]any{"ok": ok})
+		return string(raw)
+	}
+	openCodeDL := opencode.NewDownloader(opencode.DownloaderOptions{
+		InstallDir:  ocInstallDir,
+		ExeDir:      exeDir,
+		SavedBinary: prefs.Get().OpenCodeBinaryPath,
+		HomeDir:     paths.HomeDir,
+		GatewayPort: app.Ports.GatewayPort,
+		LocalAIPort: app.Ports.LocalAIPort,
+		ConfigSync: func(_ string) string {
+			return syncOCConfigFn()
+		},
+		Logger: logger.Printf,
+	})
+	app.OpenCodeDL = openCodeDL
+
+	var ocSup *opencode.Supervisor
+	startOpenCodeIfActive := func() *opencode.Supervisor {
+		if cfg.NoCore || prefs.Get().ActiveEngineOrDefault() != "opencode" {
+			return nil
+		}
+		binPath, found := opencode.DiscoverBinary(opencode.DownloaderOptions{
+			InstallDir:  ocInstallDir,
+			ExeDir:      exeDir,
+			SavedBinary: prefs.Get().OpenCodeBinaryPath,
+		})
+		if !found {
+			return nil
+		}
+		ocSup = opencode.NewSupervisor(opencode.SupervisorOptions{
+			BinaryPath:   binPath,
+			Port:         app.Ports.OpenCodePort,
+			HomeDir:      paths.HomeDir,
+			GatewayToken: tokens.GatewayToken,
+			GatewayPort:  app.Ports.GatewayPort,
+			LocalAIPort:  app.Ports.LocalAIPort,
+			ConfigSync: func() {
+				syncOCConfigFn()
+			},
+			Logger: logger.Printf,
+		})
+		app.OpenCode = ocSup
+		if err := ocSup.Start(ctx); err != nil {
+			logger.Printf("opencode supervisor start warning: %v", err)
+		}
+		return ocSup
+	}
+	ocSup = startOpenCodeIfActive()
+	engineSw := &openCodeEngineSwitcher{
+		prefs:        prefs,
+		coreSup:      coreSup,
+		ocSup:        ocSup,
+		ocInstallDir: ocInstallDir,
+		exeDir:       exeDir,
+		ocPort:       app.Ports.OpenCodePort,
+		gwToken:      tokens.GatewayToken,
+		gwPort:       app.Ports.GatewayPort,
+		localPort:    app.Ports.LocalAIPort,
+		syncConfig:   syncOCConfigFn,
+		ctx:          ctx,
+		logger:       logger.Printf,
+	}
+	bridgeDisp.SetOpenCodeServices(ocSup, openCodeDL, engineSw)
+	if ocSup != nil {
+		// Skip starting language_server while OpenCode is active (exclusive mode).
+	} else if err := coreSup.Start(ctx); err != nil {
+		logger.Printf("core supervisor start warning (falling back to standalone): %v", err)
+	}
+
 	// 6. Workbench HTTP Front-Door (port 45259).
 	reportStatus("Launching Workbench...")
 	wb, err := workbench.New(workbench.Options{
-		Port:            app.Ports.WorkbenchPort,
-		WebDir:          webDir,
-		Paths:           paths,
-		Ports:           app.Ports,
-		Tokens:          tokens,
-		Prefs:           prefs,
-		Core:            coreSup,
-		Gateway:         gw,
-		LocalAI:         localAI,
-		Bridge:          bridgeDisp,
-		Events:          events,
-		Notifications:   proxy,
-		Updater:         upd,
-		CoreDownloader:  coreDL,
-		ForceStandalone: cfg.NoCore || coreSup.Mode() == contracts.CoreModeStandalone,
-		NativeTitlebar:  cfg.NativeTitlebar,
+		Port:               app.Ports.WorkbenchPort,
+		WebDir:             webDir,
+		Paths:              paths,
+		Ports:              app.Ports,
+		Tokens:             tokens,
+		Prefs:              prefs,
+		Core:               coreSup,
+		Gateway:            gw,
+		LocalAI:            localAI,
+		Bridge:             bridgeDisp,
+		Events:             events,
+		Notifications:      proxy,
+		Updater:            upd,
+		CoreDownloader:     coreDL,
+		OpenCode:           ocSup,
+		OpenCodeDownloader: openCodeDL,
+		OpenCodeSwitcher:   engineSw,
+		ForceStandalone:    cfg.NoCore || coreSup.Mode() == contracts.CoreModeStandalone,
+		NativeTitlebar:     cfg.NativeTitlebar,
 	})
 	if err != nil {
 		cleanupOnError(app)
@@ -746,6 +840,12 @@ func (a *App) Stop(ctx context.Context) {
 			if err := a.Core.Stop(); err != nil {
 				a.logger.Printf("core stop warning: %v", err)
 			}
+		}
+		if a.OpenCode != nil {
+			a.OpenCode.Stop()
+		}
+		if a.Bridge != nil {
+			a.Bridge.SetOpenCodeServices(nil, nil, nil)
 		}
 		if a.LocalAI != nil {
 			if err := a.LocalAI.Stop(); err != nil {

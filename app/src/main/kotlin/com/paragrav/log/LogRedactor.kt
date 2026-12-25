@@ -22,10 +22,15 @@ object LogRedactor {
         "(?i)(?<![A-Za-z0-9_-])(Bearer\\s+)[A-Za-z0-9._~+/=-]+"
     )
 
+    private val BASIC_AUTH: Pattern = Pattern.compile(
+        "(?i)(?<![A-Za-z0-9_-])(Basic\\s+)[A-Za-z0-9+/=]{8,}"
+    )
+
     private const val SECRET_KEY_NAMES: String =
         "access[_-]?token|refresh[_-]?token|id[_-]?token|" +
             "csrf[_-]?token|auth[_-]?token|oauth[_-]?token|remote[_-]?token|" +
             "gateway[_-]?token|bridge[_-]?token|session[_-]?token|bearer[_-]?token|" +
+            "opencode[_-]?server[_-]?password|opencode[_-]?token|" +
             "client[_-]?secret|signing[_-]?secret|webhook[_-]?secret|token[_-]?secret|api[_-]?secret|" +
             "secret[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|api[_-]?key|" +
             "device[_-]?code|code[_-]?verifier|session[_-]?state|password|passwd|secret"
@@ -72,6 +77,7 @@ object LogRedactor {
         var s = SENSITIVE_HEADER_QUOTED.matcher(line).replaceAll("\$1<redacted>")
         s = SENSITIVE_HEADER_UNQUOTED.matcher(s).replaceAll("\$1<redacted>")
         s = BEARER.matcher(s).replaceAll("\$1<redacted>")
+        s = BASIC_AUTH.matcher(s).replaceAll("\$1<redacted>")
         s = SECRET_FIELD_QUOTED.matcher(s).replaceAll("\$1<redacted>")
         s = SECRET_FIELD_UNQUOTED.matcher(s).replaceAll("\$1<redacted>")
         return RAW_PROVIDER_TOKEN.matcher(s).replaceAll("<redacted>")

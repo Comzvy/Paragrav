@@ -1146,6 +1146,7 @@
           ['Toggle Left Sidebar', 'Ctrl + B'],
           ['Toggle Right Panel', 'Ctrl + \\'],
           ['Open Settings', 'Ctrl + ,'],
+          ['Switch Engine (Antigravity / OpenCode)', 'Settings ➔ Engine'],
           ['Shortcuts Cheat Sheet', 'Ctrl + /']
         ]
       },
@@ -5256,6 +5257,15 @@
     normalizeSettingsSidebar: normalizeSettingsSidebar,
     setSeasonalTouchesEnabled: setSeasonalTouchesEnabled,
     showAgentNotificationToast: showAgentNotificationToast,
-    runDesktopDomPolish: runDesktopDomPolish
+    runDesktopDomPolish: runDesktopDomPolish,
+    openEngineSwitcher: function () {
+      try {
+        if (global.__agEngineSwitcher && typeof global.__agEngineSwitcher.openModal === 'function') {
+          return global.__agEngineSwitcher.openModal();
+        }
+      } catch (_) {}
+      global.location.href = '/__paragrav_opencode/';
+      return true;
+    }
   };
 })(typeof window !== 'undefined' ? window : this, typeof document !== 'undefined' ? document : null);

@@ -110,6 +110,9 @@ type Dispatcher struct {
 	catalogue      contracts.CatalogueService
 	remoteHost     contracts.RemoteHostService
 	googleVault    *GoogleAccountVault
+	openCode       contracts.OpenCodeService
+	openCodeDL     contracts.OpenCodeDownloaderService
+	openCodeSwitch contracts.OpenCodeSwitcher
 	onUIReady             func()
 	onUIError             func(msg string)
 	onOpenBrowser         func() bool
@@ -721,6 +724,14 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("desktopSetRemoteHostEnabled", true, "json", UnauthorizedJSON, d.handleDesktopSetRemoteHostEnabled)
 	d.register("desktopRotateRemoteHostToken", true, "json", UnauthorizedJSON, d.handleDesktopRotateRemoteHostToken)
 	d.register("desktopShowNotification", true, "bool", false, d.handleDesktopShowNotification)
+
+	// Dual-Engine OpenCode Switcher (6 token-gated methods)
+	d.register("getEngineStatus", true, "json", UnauthorizedJSON, d.handleGetEngineStatus)
+	d.register("switchEngine", true, "bool", false, d.handleSwitchEngine)
+	d.register("installOpenCodeBinary", true, "bool", false, d.handleInstallOpenCodeBinary)
+	d.register("cancelOpenCodeInstall", true, "bool", false, d.handleCancelOpenCodeInstall)
+	d.register("importOpenCodeBinary", true, "bool", false, d.handleImportOpenCodeBinary)
+	d.register("syncOpenCodeConfig", true, "bool", false, d.handleSyncOpenCodeConfig)
 }
 
 // ---------------------------------------------------------------------------
@@ -4036,4 +4047,81 @@ func okJSON(v string) contracts.BridgeResult {
 		ReturnKind: "json",
 		Value:      v,
 	}
+}
+
+// SetOpenCodeServices injects optional OpenCode engine supervisor/downloader/switcher.
+func (d *Dispatcher) SetOpenCodeServices(
+	oc contracts.OpenCodeService,
+	dl contracts.OpenCodeDownloaderService,
+	sw contracts.OpenCodeSwitcher,
+) {
+	d.openCode = oc
+	d.openCodeDL = dl
+	d.openCodeSwitch = sw
+}
+
+func (d *Dispatcher) handleGetEngineStatus(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	payload := map[string]any{"ok": true}
+	if d.openCodeSwitch != nil {
+		payload["activeEngine"] = d.openCodeSwitch.ActiveEngine()
+		if raw := d.openCodeSwitch.EngineStatusJSON(); raw != "" {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(raw), &parsed) == nil {
+				for k, v := range parsed {
+					payload[k] = v
+				}
+			}
+		}
+	}
+	if d.openCodeDL != nil {
+		payload["downloader"] = json.RawMessage(d.openCodeDL.StatusJSON())
+	}
+	raw, _ := json.Marshal(payload)
+	return okJSON(string(raw))
+}
+
+func (d *Dispatcher) handleSwitchEngine(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	engineID, _ := decodeStringArg(args, 1)
+	if d.openCodeSwitch == nil {
+		return okBool(false)
+	}
+	return okBool(d.openCodeSwitch.SwitchEngine(engineID) == nil)
+}
+
+func (d *Dispatcher) handleInstallOpenCodeBinary(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	customURL, _ := decodeStringArg(args, 1)
+	sha, _ := decodeStringArg(args, 2)
+	if d.openCodeDL == nil {
+		return okBool(false)
+	}
+	return okBool(d.openCodeDL.StartAsync(customURL, sha))
+}
+
+func (d *Dispatcher) handleCancelOpenCodeInstall(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.openCodeDL == nil {
+		return okBool(false)
+	}
+	d.openCodeDL.Cancel()
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleImportOpenCodeBinary(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	srcPath, _ := decodeStringArg(args, 1)
+	if d.openCodeDL == nil {
+		return okBool(false)
+	}
+	_, err := d.openCodeDL.ImportLocal(srcPath)
+	return okBool(err == nil)
+}
+
+func (d *Dispatcher) handleSyncOpenCodeConfig(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.openCodeDL == nil {
+		return okBool(false)
+	}
+	raw := d.openCodeDL.SyncConfigJSON()
+	var res struct {
+		OK bool `json:"ok"`
+	}
+	_ = json.Unmarshal([]byte(raw), &res)
+	return okBool(res.OK)
 }

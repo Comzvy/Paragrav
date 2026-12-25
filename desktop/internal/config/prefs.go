@@ -91,10 +91,30 @@ type DesktopPrefs struct {
 	MinimizeToTray  bool                 `json:"minimizeToTray,omitempty"`
 	SidebarWidth    int                  `json:"sidebarWidth,omitempty"`
 	RightPanelWidth int                  `json:"rightPanelWidth,omitempty"`
-	CoreBinaryPath  string               `json:"coreBinaryPath,omitempty"`
-	WorkspaceRoot   string               `json:"workspaceRoot,omitempty"`
-	RemoteConfigs   []RemoteDesktopEntry `json:"remoteConfigs"`
+	CoreBinaryPath         string               `json:"coreBinaryPath,omitempty"`
+	WorkspaceRoot          string               `json:"workspaceRoot,omitempty"`
+	ActiveEngine           string               `json:"activeEngine,omitempty"`
+	OpenCodeBinaryPath     string               `json:"openCodeBinaryPath,omitempty"`
+	OpenCodeAutoSyncBYOK   *bool                `json:"openCodeAutoSyncByok,omitempty"`
+	OpenCodeRecentWorkspaces []string            `json:"openCodeRecentWorkspaces,omitempty"`
+	RemoteConfigs          []RemoteDesktopEntry `json:"remoteConfigs"`
 	RemotePrefs     RemoteDesktopPrefs   `json:"remotePrefs"`
+}
+
+// OpenCodeAutoSyncBYOKEnabled returns true unless explicitly disabled (safe for legacy prefs).
+func (p DesktopPrefs) OpenCodeAutoSyncBYOKEnabled() bool {
+	if p.OpenCodeAutoSyncBYOK == nil {
+		return true
+	}
+	return *p.OpenCodeAutoSyncBYOK
+}
+
+// ActiveEngineOrDefault returns the normalized active engine ("antigravity" or "opencode").
+func (p DesktopPrefs) ActiveEngineOrDefault() string {
+	if strings.EqualFold(strings.TrimSpace(p.ActiveEngine), "opencode") {
+		return "opencode"
+	}
+	return "antigravity"
 }
 
 // DefaultDesktopPrefs returns sane desktop defaults matching Paragrav's
@@ -112,6 +132,7 @@ func DefaultDesktopPrefs() DesktopPrefs {
 		MinimizeToTray:  false,
 		SidebarWidth:    DefaultSidebarWidth,
 		RightPanelWidth: DefaultRightPanelWidth,
+		ActiveEngine:    "antigravity",
 		RemoteConfigs:   []RemoteDesktopEntry{},
 		RemotePrefs: RemoteDesktopPrefs{
 			ByokMode:     "loopback",

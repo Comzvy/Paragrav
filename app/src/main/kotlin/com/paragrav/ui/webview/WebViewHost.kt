@@ -115,10 +115,20 @@ class WebViewHost @JvmOverloads constructor(
         }
     }
 
-    /** Loads our asset UI with the app config injected ahead of every app script. */
+    /** Loads our asset UI with the app config injected ahead of every app script, or OpenCode Workbench when OpenCode engine is active. */
     fun loadApp() {
         if (destroyed) {
             return
+        }
+        if (com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(context) ==
+            com.paragrav.engine.opencode.OpenCodePrefs.ENGINE_OPENCODE
+        ) {
+            val proxyPort = com.paragrav.engine.opencode.EngineManager.getProxyPort()
+            if (proxyPort > 0) {
+                webView.stopLoading()
+                webView.loadUrl("http://127.0.0.1:$proxyPort/")
+                return
+            }
         }
         AppLoader.load(context, webView, theme, bridge)
     }

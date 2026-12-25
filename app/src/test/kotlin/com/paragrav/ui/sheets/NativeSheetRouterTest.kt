@@ -81,6 +81,7 @@ class NativeSheetRouterTest {
         assertEq("canonical catalogue", "catalogue", NativeSheetRouter.normalizeSheetId("catalogue"))
         assertEq("canonical remote_desktop", "remote_desktop", NativeSheetRouter.normalizeSheetId("remote_desktop"))
         assertEq("canonical ai_models", "ai_models", NativeSheetRouter.normalizeSheetId("ai_models"))
+        assertEq("canonical engine", "engine", NativeSheetRouter.normalizeSheetId("engine"))
 
         // Alias & formatting normalization
         assertEq("alias updates", "app_updates", NativeSheetRouter.normalizeSheetId("  Updates "))
@@ -89,6 +90,8 @@ class NativeSheetRouterTest {
         assertEq("alias remote control", "remote_desktop", NativeSheetRouter.normalizeSheetId("remote control"))
         assertEq("alias byok", "ai_models", NativeSheetRouter.normalizeSheetId("byok"))
         assertEq("alias ai_models_menu", "ai_models", NativeSheetRouter.normalizeSheetId("ai_models_menu"))
+        assertEq("alias engine_switcher", "engine", NativeSheetRouter.normalizeSheetId("engine_switcher"))
+        assertEq("alias opencode_engine", "engine", NativeSheetRouter.normalizeSheetId("opencode_engine"))
 
         // Rejected invalid IDs
         assertEq("null rejected", null, NativeSheetRouter.normalizeSheetId(null))
@@ -110,9 +113,10 @@ class NativeSheetRouterTest {
         assertFalse("register unknown sheet returns false", router.register("nonexistent") { error("unused") })
         assertTrue("register ai_models via alias", router.register("byok") { host -> NativeAiModelsSheet.create(host) })
         assertTrue("register remote_desktop", router.register("remote_desktop") { host -> NativeRemoteSheet.create(host) })
+        assertTrue("register engine sheet", router.register("engine") { host -> NativeEngineSheet.create(host) })
 
         assertEq(
-            "all 5 canonical sheet IDs registered",
+            "all 6 canonical sheet IDs registered",
             NativeSheetRouter.CANONICAL_SHEET_IDS,
             router.registeredSheetIds(),
         )
@@ -221,19 +225,20 @@ class NativeSheetRouterTest {
         assertFalse("oversized sheetId rejected", bridge.openNativeSheet(validToken, "x".repeat(80)))
         assertEq("no sheets opened on invalid sheetIds", 0, openedSheets.size)
 
-        // Valid token routes all 5 canonical sheets & aliases to normalized IDs
+        // Valid token routes all 6 canonical sheets & aliases to normalized IDs
         val inputs = listOf(
             "app_updates" to "app_updates",
             "google-accounts" to "google_accounts",
             "skills" to "catalogue",
             "remote" to "remote_desktop",
             "byok" to "ai_models",
+            "engine_switcher" to "engine",
         )
         for ((rawId, expectedCanonical) in inputs) {
             assertTrue("openNativeSheet succeeds for $rawId", bridge.openNativeSheet(validToken, rawId))
             assertEq("normalized canonical ID dispatched", expectedCanonical, openedSheets.last())
         }
-        assertEq("exact 5 dispatches recorded", 5, openedSheets.size)
+        assertEq("exact 6 dispatches recorded", 6, openedSheets.size)
 
         // Opener exception fails closed cleanly (allowing JS fallback)
         throwOnOpen = true

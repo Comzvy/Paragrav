@@ -14,6 +14,8 @@ import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.ai.GoByokSidecar
 import com.paragrav.ai.local.LocalLlmManager
 import com.paragrav.browser.AgentBrowserCdpRouter
+import com.paragrav.engine.opencode.EngineManager
+import com.paragrav.engine.opencode.OpenCodePrefs
 import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.log.LogRingBuffer
 import com.paragrav.runtime.OverlaySync
@@ -185,6 +187,17 @@ class CoreServerService : Service() {
                     openUrlWatcher = watcher
 
                     val rm = runtime ?: return@Thread
+                    if (OpenCodePrefs.getActiveEngine(this@CoreServerService) == OpenCodePrefs.ENGINE_OPENCODE) {
+                        synchronized(lifecycleLock) {
+                            if (isShuttingDown()) return@Thread
+                            EngineManager.stopOpenCode()
+                            EngineManager.ensureOpenCodeStarted(this@CoreServerService, rm) {
+                                CoreRuntimeState.lastError = null
+                                CoreRuntimeState.markCoreLaunched(EngineManager.getProxyPort())
+                            }
+                        }
+                        return@Thread
+                    }
                     val runGen = supervisorRunGeneration.incrementAndGet()
                     val sup = CoreProcessSupervisor(
                         this@CoreServerService,
@@ -256,6 +269,34 @@ class CoreServerService : Service() {
 
     /** True once the service has begun shutting down, so late startup steps bail out. */
     private fun isShuttingDown(): Boolean = destroyed || stoppingByUser || cleanedUp.get()
+
+    /**
+     * Switches the active engine (Antigravity ↔ OpenCode) on the main thread by
+     * stopping the current engine pipeline and restarting the service pipeline
+     * exclusively with the new engine preference.
+     */
+    fun handleEngineSwitch() {
+        Thread({
+            Log.i(TAG, "Engine switch requested -> ${OpenCodePrefs.getActiveEngine(this)}")
+            synchronized(lifecycleLock) {
+                if (destroyed || stoppingByUser) return@Thread
+                supervisor?.stop()
+                supervisor = null
+                EngineManager.stopOpenCode()
+                gatewayServer?.stop()
+                gatewayServer = null
+                browserCdpRouter?.stop()
+                browserCdpRouter = null
+                openUrlWatcher?.stop()
+                openUrlWatcher = null
+            }
+            CoreRuntimeState.markStopped()
+            startCorePipelineAsync()
+        }, "AgyEngineSwitch").apply {
+            isDaemon = true
+            start()
+        }
+    }
 
     private fun scheduleBackgroundDaemonAfterFirstPaint() {
         val launchOnce = Runnable {
@@ -378,6 +419,7 @@ class CoreServerService : Service() {
             // Intentional stop: the watchdog must not treat the exit as a crash.
             // Never kill orphan core processes if a newer CoreServerService already owns them.
             supervisor?.stop(killOrphans = !superseded)
+            EngineManager.stopOpenCode()
         }
         openUrlWatcher?.stop()
         wakeLock?.shutdown()
@@ -572,6 +614,21 @@ class CoreServerService : Service() {
 
         @Volatile
         private var activeService: CoreServerService? = null
+
+        @JvmStatic
+        fun requestEngineSwitch(context: Context): Boolean {
+            val svc = activeService
+            if (svc != null) {
+                svc.handleEngineSwitch()
+                return true
+            }
+            return try {
+                CoreServiceLauncher.start(context.applicationContext ?: context)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
         private var processExitHandler: Handler? = null
         private var pendingProcessExit: Runnable? = null
 

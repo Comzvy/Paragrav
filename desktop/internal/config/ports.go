@@ -19,6 +19,8 @@ const (
 	DefaultDesktopBYOKPort = 45269
 	DefaultCDPPort         = 45270
 	DefaultLocalAIPort     = 45272
+	DefaultOpenCodePort    = 45273
+	DefaultOpenCodeDevPort = 45274
 )
 
 // PortPlan captures the resolved loopback ports for a running desktop session.
@@ -28,6 +30,7 @@ type PortPlan struct {
 	WorkbenchPort int `json:"workbenchPort"`
 	GatewayPort   int `json:"gatewayPort"`
 	LocalAIPort   int `json:"localAiPort"`
+	OpenCodePort  int `json:"openCodePort"`
 }
 
 // IsReservedLoopbackPort returns true if port falls in Paragrav's (45257..45272)
@@ -179,6 +182,12 @@ func ResolvePortPlan(corePreferred, workbenchPreferred, gatewayPreferred, localA
 	if err != nil {
 		return PortPlan{}, fmt.Errorf("local ai port: %w", err)
 	}
+	used[localPort] = true
+
+	openCodePort, err := ResolveOpenCodePort(DefaultOpenCodePort, used)
+	if err != nil {
+		return PortPlan{}, fmt.Errorf("opencode port: %w", err)
+	}
 
 	return PortPlan{
 		CorePort:      corePort,
@@ -186,5 +195,42 @@ func ResolvePortPlan(corePreferred, workbenchPreferred, gatewayPreferred, localA
 		WorkbenchPort: wbPort,
 		GatewayPort:   gwPort,
 		LocalAIPort:   localPort,
+		OpenCodePort:  openCodePort,
 	}, nil
+}
+
+// ResolveOpenCodePort resolves the loopback port for the optional OpenCode engine
+// (default 45273), falling back dynamically while avoiding all other allocated ports.
+func ResolveOpenCodePort(preferred int, exclude map[int]bool) (int, error) {
+	if preferred <= 0 {
+		preferred = DefaultOpenCodePort
+	}
+	// Avoid all other reserved Paragrav service ports for OpenCode so it never
+	// collides with Core/Workbench/Gateway/LocalAI/RemoteRelay.
+	merged := map[int]bool{
+		DefaultCorePort:        true,
+		DefaultCoreDevPort:     true,
+		DefaultWorkbenchPort:   true,
+		DefaultGatewayPort:     true,
+		DefaultGatewayDevPort:  true,
+		DefaultRemoteRelayPort: true,
+		DefaultRemoteRelayAlt:  true,
+		DefaultDesktopBYOKPort: true,
+		DefaultCDPPort:         true,
+		DefaultLocalAIPort:     true,
+	}
+	for k, v := range exclude {
+		if v {
+			merged[k] = true
+		}
+	}
+	if !merged[preferred] && CanBindLoopbackPort(preferred) {
+		return preferred, nil
+	}
+	for _, fb := range []int{DefaultOpenCodeDevPort} {
+		if !merged[fb] && CanBindLoopbackPort(fb) {
+			return fb, nil
+		}
+	}
+	return ResolveAvailablePort(0, nil, merged)
 }

@@ -13,7 +13,7 @@ object SensitiveDataRedactor {
         "(?i)(?<![A-Za-z0-9])((?:access[_-]?token|refresh[_-]?token|id[_-]?token|" +
             "csrf[_-]?token|auth[_-]?token|oauth[_-]?token|remote[_-]?token|client[_-]?secret|" +
             "device[_-]?code|code[_-]?verifier|session[_-]?state|password|passwd|" +
-            "api[_-]?key|secret)[\"']?\\s*[:=]\\s*[\"']?)([^\"'\\s,;&}]+)"
+            "api[_-]?key|secret|opencode[_-]?server[_-]?password|opencode[_-]?token)[\"']?\\s*[:=]\\s*[\"']?)([^\"'\\s,;&}]+)"
     )
     private val SENSITIVE_HEADER: Pattern = Pattern.compile(
         "(?i)(?<![A-Za-z0-9])((?:authorization|cookie)[\"']?[ \\t]*[:=][ \\t]*+)[^ \\t,}\\r\\n][^,}\\r\\n]*"

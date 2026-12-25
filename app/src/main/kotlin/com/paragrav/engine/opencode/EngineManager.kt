@@ -14,6 +14,26 @@ object EngineManager {
     @Volatile private var proxy: OpenCodeEngineProxy? = null
     @Volatile private var supervisor: OpenCodeSupervisor? = null
 
+    /** Optional UI host hooks wired by MainActivity when OpenCode's native SPA is active. */
+    @Volatile var onUiReady: (() -> Unit)? = null
+    @Volatile var onThemeChanged: ((mode: String, visual: String) -> Unit)? = null
+    @Volatile var onOpenEngineSheet: (() -> Unit)? = null
+
+    @JvmStatic
+    fun notifyUiReady() {
+        onUiReady?.invoke()
+    }
+
+    @JvmStatic
+    fun notifyThemeChanged(mode: String, visual: String) {
+        onThemeChanged?.invoke(mode, visual)
+    }
+
+    @JvmStatic
+    fun notifyOpenEngineSheet() {
+        onOpenEngineSheet?.invoke()
+    }
+
     @JvmStatic
     fun getActiveEngine(context: Context?): String = OpenCodePrefs.getActiveEngine(context)
 

@@ -1,0 +1,725 @@
+(function () {
+  "use strict";
+  if (window.__OC_ANDROID_BOOTED__) return;
+  window.__OC_ANDROID_BOOTED__ = true;
+
+  var boot = (window.__PARAGRAV_OC_BOOT__ && typeof window.__PARAGRAV_OC_BOOT__ === "object")
+    ? window.__PARAGRAV_OC_BOOT__
+    : {};
+
+  function enginePost(action, payload) {
+    return fetch("/__paragrav_engine/" + action, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; });
+    }).catch(function () {
+      return { ok: false };
+    });
+  }
+
+  // Unregister & neutralize any Workbox ServiceWorker so WebView always gets fresh local assets
+  try {
+    if (navigator.serviceWorker) {
+      if (typeof navigator.serviceWorker.getRegistrations === "function") {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          regs.forEach(function (r) { r.unregister(); });
+        }).catch(function () {});
+      }
+      navigator.serviceWorker.register = function () {
+        return Promise.resolve({
+          scope: "/",
+          active: null,
+          installing: null,
+          waiting: null,
+          unregister: function () { return Promise.resolve(true); },
+          update: function () { return Promise.resolve(); },
+          addEventListener: function () {},
+          removeEventListener: function () {}
+        });
+      };
+    }
+    if (window.caches && typeof window.caches.keys === "function") {
+      window.caches.keys().then(function (keys) {
+        keys.forEach(function (k) { window.caches.delete(k); });
+      }).catch(function () {});
+    }
+  } catch (e) {}
+
+  // Bidirectional RTL writing & LTR code/terminal isolation stylesheet
+  function installBidiRtlStyles() {
+    try {
+      if (document.getElementById("oc-android-bidi-styles")) return;
+      var style = document.createElement("style");
+      style.id = "oc-android-bidi-styles";
+      style.textContent = [
+        'textarea, [contenteditable="true"], [role="textbox"], [data-slot="composer-input"], .composer textarea {',
+        "  unicode-bidi: plaintext;",
+        "  text-align: start;",
+        "}",
+        '.markdown p, .markdown li, .markdown blockquote, [data-component="markdown"] p, [data-component="markdown"] li, [data-slot="message-text"] p {',
+        "  unicode-bidi: plaintext;",
+        "  text-align: start;",
+        "}",
+        'pre, code, .xterm, .xterm-screen, .xterm-viewport, [data-component="code"], [data-component="diff"], input.directory-picker-input {',
+        "  direction: ltr;",
+        "  unicode-bidi: isolate;",
+        "}",
+        ".paragrav-oc-settings-card {",
+        "  margin-top: 12px;",
+        "  padding: 12px 14px;",
+        "  border-radius: 10px;",
+        "  border: 1px solid var(--v2-border-border-base, rgba(128,128,128,0.22));",
+        "  background: var(--v2-surface-surface-base, rgba(128,128,128,0.06));",
+        "  display: flex;",
+        "  flex-direction: column;",
+        "  gap: 8px;",
+        "}",
+        ".paragrav-oc-settings-row {",
+        "  display: flex;",
+        "  flex-wrap: wrap;",
+        "  align-items: center;",
+        "  gap: 8px;",
+        "}"
+      ].join("\n");
+      (document.head || document.documentElement).appendChild(style);
+    } catch (e) {}
+  }
+
+  var RTL_LOCALES = { ar: 1, he: 1, ur: 1, pa: 1, fa: 1, dv: 1 };
+
+  function seedInitialHostLocaleOnce() {
+    try {
+      var stored = localStorage.getItem("opencode.global.dat:language");
+      if (stored) {
+        var parsed = JSON.parse(stored);
+        if (parsed && typeof parsed.locale === "string" && parsed.locale) {
+          if (RTL_LOCALES[parsed.locale]) {
+            document.documentElement.lang = parsed.locale;
+            document.documentElement.dir = "rtl";
+          }
+          return;
+        }
+      }
+      var hostLoc = typeof boot.hostLocale === "string" ? boot.hostLocale.trim() : "";
+      if (!hostLoc) return;
+      localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale: hostLoc }));
+      document.cookie = "oc_locale=" + encodeURIComponent(hostLoc) + "; Path=/; Max-Age=31536000; SameSite=Lax";
+      document.documentElement.lang = hostLoc;
+      document.documentElement.dir = RTL_LOCALES[hostLoc] ? "rtl" : "ltr";
+    } catch (e) {}
+  }
+
+  installBidiRtlStyles();
+  seedInitialHostLocaleOnce();
+
+  // Touch Menu -> Modal Dialog Ghost-Click Shield for Android WebView + Kobalte
+  (function installMenuToDialogGhostClickShield() {
+    var lastMenuReleaseTs = 0;
+    var armedOverlays = typeof WeakSet === "function" ? new WeakSet() : null;
+    var MENU_ITEM_SEL =
+      '[data-component="menu-v2-item"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+
+    function isMenuItemTarget(target) {
+      var el = target && target.nodeType === 1 ? target : target && target.parentElement;
+      return !!(el && typeof el.closest === "function" && el.closest(MENU_ITEM_SEL));
+    }
+
+    function getDirectOverlayTarget(target) {
+      var el = target && target.nodeType === 1 ? target : target && target.parentElement;
+      if (!el || typeof el.matches !== "function") return null;
+      return el.matches('[data-component="dialog-overlay"], [data-dialog-backdrop]') ? el : null;
+    }
+
+    document.addEventListener("pointerup", function (ev) {
+      if (isMenuItemTarget(ev.target)) lastMenuReleaseTs = Date.now();
+    }, true);
+
+    document.addEventListener("pointerdown", function (ev) {
+      var overlay = getDirectOverlayTarget(ev.target);
+      if (!overlay) return;
+      if (Date.now() - lastMenuReleaseTs < 420) {
+        if (ev.cancelable) ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+        return;
+      }
+      if (armedOverlays) armedOverlays.add(overlay);
+      else overlay.setAttribute("data-oc-backdrop-armed", "1");
+    }, true);
+
+    ["mousedown", "mouseup", "click"].forEach(function (type) {
+      document.addEventListener(type, function (ev) {
+        var overlay = getDirectOverlayTarget(ev.target);
+        if (!overlay) return;
+        var isMenuGhostWindow = Date.now() - lastMenuReleaseTs < 450;
+        var sawPressOnOverlay = armedOverlays
+          ? armedOverlays.has(overlay)
+          : overlay.getAttribute("data-oc-backdrop-armed") === "1";
+        if (isMenuGhostWindow || !sawPressOnOverlay) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+        }
+      }, true);
+    });
+  })();
+
+  // Route guard & default workspace seeding (matching OpenCode Android v2.6.4)
+  var origReplaceState = history.replaceState;
+  var origPushState = history.pushState;
+
+  function isRecognizedOpenCodeV2Route(pathname) {
+    var segs = String(pathname || "/").split("/").filter(Boolean);
+    if (segs.length === 0) return true;
+    var first = segs[0];
+    if (
+      first === "settings" ||
+      first === "connect" ||
+      first === "components" ||
+      first === "new-session" ||
+      first === "automations"
+    ) {
+      return true;
+    }
+    if (first === "server" && segs.length >= 4 && (segs[2] === "session" || segs[2] === "automations")) {
+      return true;
+    }
+    if (segs.length >= 2 && (segs[1] === "session" || segs[1] === "automations")) {
+      return true;
+    }
+    return false;
+  }
+
+  function normalizeInvalidRouteBeforeMount() {
+    try {
+      var curPath = window.location.pathname || "/";
+      if (!isRecognizedOpenCodeV2Route(curPath)) {
+        origReplaceState.call(history, null, "", "/");
+      }
+    } catch (e) {}
+  }
+
+  function makeDraftUuid() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return window.crypto.randomUUID();
+      }
+      if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+        var b = new Uint8Array(16);
+        window.crypto.getRandomValues(b);
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        var hex = [];
+        for (var i = 0; i < 16; i++) {
+          hex.push((b[i] < 16 ? "0" : "") + b[i].toString(16));
+        }
+        return (
+          hex.slice(0, 4).join("") + "-" +
+          hex.slice(4, 6).join("") + "-" +
+          hex.slice(6, 8).join("") + "-" +
+          hex.slice(8, 10).join("") + "-" +
+          hex.slice(10, 16).join("")
+        );
+      }
+    } catch (e) {}
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+      var r = (Math.random() * 16) | 0;
+      var v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  function isLoopbackOrigin(url) {
+    return typeof url === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(url);
+  }
+
+  function seedDefaultWorkspaceOnce() {
+    try {
+      var workspaceDir = (typeof boot.activeWorkspace === "string" && boot.activeWorkspace.trim())
+        || (typeof boot.defaultWorkspace === "string" && boot.defaultWorkspace.trim())
+        || "/storage/emulated/0/Documents/Paragrav";
+      var currentOrigin = window.location.origin;
+
+      // Keep persisted local loopback tabs aligned with current proxy port
+      var rawTabs = localStorage.getItem("opencode.window.browser.dat:tabs");
+      var parsedTabs = null;
+      if (rawTabs) {
+        try { parsedTabs = JSON.parse(rawTabs); } catch (e) { parsedTabs = null; }
+        if (Array.isArray(parsedTabs) && parsedTabs.length > 0) {
+          var tabsRewritten = false;
+          parsedTabs.forEach(function (t) {
+            if (t && isLoopbackOrigin(t.server) && t.server !== currentOrigin) {
+              t.server = currentOrigin;
+              tabsRewritten = true;
+            }
+          });
+          if (tabsRewritten) {
+            localStorage.setItem("opencode.window.browser.dat:tabs", JSON.stringify(parsedTabs));
+          }
+        }
+      }
+      var rawRecent = localStorage.getItem("opencode.window.browser.dat:tabs.recent");
+      if (rawRecent) {
+        try {
+          var parsedRecent = JSON.parse(rawRecent);
+          if (
+            parsedRecent &&
+            parsedRecent.target &&
+            isLoopbackOrigin(parsedRecent.target.server) &&
+            parsedRecent.target.server !== currentOrigin
+          ) {
+            parsedRecent.target.server = currentOrigin;
+            localStorage.setItem("opencode.window.browser.dat:tabs.recent", JSON.stringify(parsedRecent));
+          }
+        } catch (e) {}
+      }
+
+      // Register default workspace so New Session doesn't fall back to app sandbox root
+      var seededKey = "__paragrav_oc_ws_seeded_v1:" + workspaceDir;
+      if (localStorage.getItem(seededKey) !== "1") {
+        var rawServer = localStorage.getItem("opencode.global.dat:server");
+        var serverObj = null;
+        try { serverObj = rawServer ? JSON.parse(rawServer) : null; } catch (e) { serverObj = null; }
+        if (!serverObj || typeof serverObj !== "object") {
+          serverObj = {
+            list: [],
+            hidden: {},
+            lastProjectID: {},
+            usedProjectIDs: {},
+            closedProjectIDs: {},
+            hostnames: {},
+            projects: {}
+          };
+        }
+        serverObj.projects = serverObj.projects || {};
+        var legacyLocal = Array.isArray(serverObj.projects.local)
+          ? serverObj.projects.local.slice()
+          : [];
+        if (!legacyLocal.some(function (p) { return p && p.worktree === workspaceDir; })) {
+          legacyLocal.push({ worktree: workspaceDir });
+        }
+        serverObj.projects.local = legacyLocal;
+        localStorage.setItem("opencode.global.dat:server", JSON.stringify(serverObj));
+        localStorage.setItem(seededKey, "1");
+        fetch("/api/location?location%5Bdirectory%5D=" + encodeURIComponent(workspaceDir), {
+          credentials: "include"
+        }).catch(function () {});
+      }
+
+      // First launch: open straight into the classic New Session screen
+      if (localStorage.getItem("__paragrav_oc_first_chat_v1") !== "1") {
+        localStorage.setItem("__paragrav_oc_first_chat_v1", "1");
+        if (!Array.isArray(parsedTabs) || parsedTabs.length === 0) {
+          var draftId = makeDraftUuid();
+          var initialDraft = {
+            type: "draft",
+            draftID: draftId,
+            server: currentOrigin,
+            directory: workspaceDir
+          };
+          localStorage.setItem("opencode.window.browser.dat:tabs", JSON.stringify([initialDraft]));
+          localStorage.setItem(
+            "opencode.window.browser.dat:tabs.recent",
+            JSON.stringify({
+              key: "draft:" + draftId,
+              target: { server: currentOrigin, directory: workspaceDir }
+            })
+          );
+          var draftRoute = "/new-session?draftId=" + encodeURIComponent(draftId);
+          localStorage.setItem("opencode.pwa.last-route", draftRoute);
+          if ((window.location.pathname || "/") === "/" && !window.location.search) {
+            origReplaceState.call(history, null, "", draftRoute);
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  history.replaceState = function () {
+    var r = origReplaceState.apply(this, arguments);
+    scheduleNativeUiSync();
+    return r;
+  };
+  history.pushState = function () {
+    var r = origPushState.apply(this, arguments);
+    scheduleNativeUiSync();
+    return r;
+  };
+  window.addEventListener("popstate", function () {
+    normalizeInvalidRouteBeforeMount();
+    scheduleNativeUiSync();
+  });
+
+  normalizeInvalidRouteBeforeMount();
+  seedDefaultWorkspaceOnce();
+
+  // Seed initial host theme before SolidJS mounts to avoid flash
+  try {
+    var existingScheme = localStorage.getItem("opencode-color-scheme");
+    var hostHint = boot.hostTheme;
+    if (!existingScheme && (hostHint === "dark" || hostHint === "light")) {
+      localStorage.setItem("opencode-color-scheme", hostHint);
+      document.documentElement.dataset.colorScheme = hostHint;
+      document.documentElement.style.backgroundColor = hostHint === "dark" ? "#080808" : "#fafafa";
+    }
+  } catch (e) {}
+
+  // Dismiss Paragrav native splash once OpenCode's SolidJS #root mounts
+  var uiSignaled = false;
+  var safetyReadyTimer = null;
+  function signalUiReady() {
+    if (uiSignaled) return;
+    uiSignaled = true;
+    if (safetyReadyTimer !== null) {
+      clearTimeout(safetyReadyTimer);
+      safetyReadyTimer = null;
+    }
+    enginePost("ready", {});
+  }
+
+  function checkRootReady() {
+    var root = document.getElementById("root");
+    if (root && root.childNodes && root.childNodes.length > 0) {
+      if (safetyReadyTimer !== null) {
+        clearTimeout(safetyReadyTimer);
+        safetyReadyTimer = null;
+      }
+      requestAnimationFrame(function () {
+        requestAnimationFrame(signalUiReady);
+      });
+      return true;
+    }
+    return false;
+  }
+
+  // Bi-directional theme sync (OpenCode <-> Paragrav Android status/nav bars)
+  var lastSyncedVisual = "";
+  var lastSyncedPref = "";
+  function syncHostTheme() {
+    try {
+      var visual = document.documentElement.dataset.colorScheme;
+      if (visual !== "dark" && visual !== "light") {
+        visual = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      var pref = localStorage.getItem("opencode-color-scheme") || "system";
+      if (visual !== lastSyncedVisual || pref !== lastSyncedPref) {
+        lastSyncedVisual = visual;
+        lastSyncedPref = pref;
+        enginePost("theme", { mode: pref, visual: visual });
+      }
+    } catch (e) {}
+  }
+
+  try {
+    var themeObs = new MutationObserver(syncHostTheme);
+    themeObs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-color-scheme", "data-theme", "class", "lang", "dir"]
+    });
+  } catch (e) {}
+
+  // Background resume guard (reconnects /api/event SSE & /api/pty WS after Android Doze)
+  function onHostResume() {
+    try {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("focus"));
+      syncHostTheme();
+    } catch (e) {}
+  }
+  window.addEventListener("oc:host-resume", onHostResume);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") onHostResume();
+  });
+
+  // Android back press handler: dismiss open OpenCode dialogs/menus first
+  window.__agHandleBackPress = function () {
+    try {
+      var closeBtn = document.querySelector(
+        '[data-component="dialog"] [data-slot="dialog-close-button"], ' +
+        '[role="dialog"] button[aria-label="Close"], ' +
+        '[role="dialog"] button[aria-label="Tutup"]'
+      );
+      if (closeBtn) {
+        closeBtn.click();
+        return true;
+      }
+      var overlay = document.querySelector('[data-component="dialog-overlay"], [data-dialog-backdrop]');
+      if (overlay) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+        return true;
+      }
+      if (window.location.pathname && window.location.pathname.indexOf("/settings") === 0) {
+        window.history.back();
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  function detectUiLang() {
+    try {
+      var docLang = (document.documentElement.lang || "").toLowerCase();
+      if (docLang.indexOf("id") === 0) return "id";
+      if (docLang.indexOf("ar") === 0) return "ar";
+      if (docLang.indexOf("es") === 0) return "es";
+      var rawStored = localStorage.getItem("opencode.global.dat:language");
+      if (rawStored) {
+        var loc = String((JSON.parse(rawStored) || {}).locale || "").toLowerCase();
+        if (loc === "id" || loc === "ar" || loc === "es") return loc;
+      }
+      var navLang = (navigator.language || "").toLowerCase();
+      if (navLang.indexOf("id") === 0) return "id";
+      if (navLang.indexOf("ar") === 0) return "ar";
+      if (navLang.indexOf("es") === 0) return "es";
+    } catch (e) {}
+    return "en";
+  }
+
+  function tr(en, id) {
+    return detectUiLang() === "id" ? id : en;
+  }
+
+  function createNativeButton(label, variant, size, disabled, onClick) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("data-component", "button-v2");
+    btn.setAttribute("data-size", size || "small");
+    btn.setAttribute("data-variant", variant || "secondary");
+    if (disabled) {
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+    }
+    var span = document.createElement("span");
+    span.textContent = label;
+    btn.appendChild(span);
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  // Native Paragrav Engine card inside OpenCode Settings (zero foreign floating buttons)
+  function mountParagravSettingsCard() {
+    var target = document.querySelector(".settings-about-details")
+      || document.querySelector(".settings-tab-header");
+    if (!target) return;
+    var parent = target.classList && target.classList.contains("settings-about-details")
+      ? target
+      : (target.parentElement || target);
+    if (parent.querySelector('[data-paragrav-engine-card="1"]')) return;
+
+    var card = document.createElement("div");
+    card.className = "paragrav-oc-settings-card";
+    card.setAttribute("data-paragrav-engine-card", "1");
+
+    var title = document.createElement("div");
+    title.style.fontWeight = "600";
+    title.style.fontSize = "13px";
+    title.textContent = "Paragrav Engine";
+    card.appendChild(title);
+
+    var desc = document.createElement("div");
+    desc.style.fontSize = "12px";
+    desc.style.opacity = "0.75";
+    desc.textContent = tr(
+      "Running OpenCode native UI inside Paragrav. Switch back to Antigravity or re-sync BYOK/MCP anytime.",
+      "Menjalankan UI asli OpenCode di dalam Paragrav. Beralih kembali ke Antigravity atau sinkronkan ulang BYOK/MCP kapan saja."
+    );
+    card.appendChild(desc);
+
+    var row = document.createElement("div");
+    row.className = "paragrav-oc-settings-row";
+
+    var switchBtn = createNativeButton(
+      tr("Switch to Antigravity", "Pindah ke Antigravity"),
+      "submit",
+      "small",
+      false,
+      function () {
+        switchBtn.disabled = true;
+        enginePost("switch", { engine: "antigravity" });
+      }
+    );
+    row.appendChild(switchBtn);
+
+    var syncBtn = createNativeButton(
+      tr("Sync BYOK & MCP", "Sinkron BYOK & MCP"),
+      "secondary",
+      "small",
+      false,
+      function () {
+        var oldText = syncBtn.textContent;
+        syncBtn.disabled = true;
+        enginePost("syncConfig", {}).then(function (res) {
+          syncBtn.disabled = false;
+          var span = syncBtn.querySelector("span") || syncBtn;
+          span.textContent = res && res.ok ? tr("Synced", "Tersinkron") : tr("Sync failed", "Gagal sinkron");
+          setTimeout(function () { span.textContent = oldText; }, 2200);
+        });
+      }
+    );
+    row.appendChild(syncBtn);
+
+    var manageBtn = createNativeButton(
+      tr("Engine Sheet", "Panel Engine"),
+      "ghost",
+      "small",
+      false,
+      function () {
+        enginePost("openEngineSheet", {});
+      }
+    );
+    row.appendChild(manageBtn);
+
+    card.appendChild(row);
+    if (target.classList && target.classList.contains("settings-about-details")) {
+      target.appendChild(card);
+    } else if (target.nextSibling) {
+      parent.insertBefore(card, target.nextSibling);
+    } else {
+      parent.appendChild(card);
+    }
+  }
+
+  // Enhanced OpenCode DirectoryPickerDialog: quick jump to /storage/emulated/0
+  function navigateDirectoryPickerTo(picker, targetPath) {
+    if (!picker || !targetPath) return false;
+    var inp = picker.querySelector("input.directory-picker-input") || picker.querySelector('input[role="combobox"]');
+    if (!inp) return false;
+    try {
+      var normalized = targetPath === "/" ? "/" : targetPath.replace(/\/+$/, "") + "/";
+      var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+      if (setter && setter.set) setter.set.call(inp, normalized);
+      else inp.value = normalized;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      inp.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true
+      }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function mountDirectoryPickerAndroidActions() {
+    var picker = document.querySelector(".directory-picker");
+    if (!picker) return;
+    var submitBtn = picker.querySelector('button[data-variant="contrast"]');
+    if (submitBtn && /archivo|file|ملف/i.test(submitBtn.textContent || "")) return;
+    var actions =
+      picker.querySelector(".directory-picker-actions") ||
+      picker.querySelector('[data-slot="dialog-footer"]') ||
+      (submitBtn && submitBtn.parentElement);
+    if (!actions || actions.querySelector('[data-oc-android-dir-btn="1"]')) return;
+
+    var extPath = "/storage/emulated/0";
+    var storageBtn = createNativeButton(
+      tr("Storage", "Penyimpanan"),
+      "ghost",
+      "normal",
+      false,
+      function (ev) {
+        ev.preventDefault();
+        navigateDirectoryPickerTo(picker, extPath);
+      }
+    );
+    storageBtn.setAttribute("data-oc-android-dir-btn", "1");
+    actions.insertBefore(storageBtn, actions.firstChild);
+
+    if (!picker.hasAttribute("data-oc-storage-defaulted")) {
+      picker.setAttribute("data-oc-storage-defaulted", "1");
+      setTimeout(function () {
+        var curPicker = document.querySelector(".directory-picker");
+        if (!curPicker) return;
+        var inp = curPicker.querySelector("input.directory-picker-input") || curPicker.querySelector('input[role="combobox"]');
+        var sel =
+          curPicker.querySelector(".directory-picker-selection-text") ||
+          curPicker.querySelector('.directory-picker-breadcrumb[aria-current="location"]');
+        var selTxt = sel ? (sel.textContent || "").trim() : "";
+        if ((!inp || !inp.value) && (!selTxt || selTxt === "~" || selTxt.indexOf("/data/user/") === 0)) {
+          navigateDirectoryPickerTo(curPicker, extPath);
+        }
+      }, 180);
+    }
+  }
+
+  var syncScheduled = false;
+  function scheduleNativeUiSync() {
+    if (syncScheduled) return;
+    syncScheduled = true;
+    requestAnimationFrame(function () {
+      syncScheduled = false;
+      installBidiRtlStyles();
+      if (document.querySelector(".settings-about-details") || document.querySelector(".settings-tab-header")) {
+        mountParagravSettingsCard();
+      }
+      if (document.querySelector(".directory-picker")) {
+        mountDirectoryPickerAndroidActions();
+      }
+    });
+  }
+
+  function isInsideInjectedNode(node) {
+    if (!node) return false;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || typeof el.closest !== "function") return false;
+    return !!el.closest("[data-paragrav-engine-card], [data-oc-android-dir-btn]");
+  }
+
+  function hasActionableMutation(mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (!m || isInsideInjectedNode(m.target)) continue;
+      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          var node = m.addedNodes[j];
+          if (node && node.nodeType === 1 && !isInsideInjectedNode(node)) {
+            var cls = typeof node.className === "string" ? node.className : "";
+            if (
+              cls.indexOf("settings") !== -1 ||
+              cls.indexOf("dialog") !== -1 ||
+              cls.indexOf("directory-picker") !== -1 ||
+              (node.querySelector && node.querySelector(".settings-about-details, .settings-tab-header, .directory-picker"))
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function initOnDomReady() {
+    installBidiRtlStyles();
+    if (!checkRootReady()) {
+      var readyObs = new MutationObserver(function () {
+        if (checkRootReady()) readyObs.disconnect();
+      });
+      readyObs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    syncHostTheme();
+    scheduleNativeUiSync();
+
+    var uiObs = new MutationObserver(function (mutations) {
+      if (hasActionableMutation(mutations)) scheduleNativeUiSync();
+    });
+    if (document.body) {
+      uiObs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initOnDomReady);
+  } else {
+    initOnDomReady();
+  }
+
+  safetyReadyTimer = setTimeout(signalUiReady, 6000);
+})();

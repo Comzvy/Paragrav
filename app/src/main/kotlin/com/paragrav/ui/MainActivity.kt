@@ -356,6 +356,31 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
         CoreRuntimeState.addStateListener(coreStateListener)
+        com.paragrav.engine.opencode.EngineManager.onUiReady = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) dismissSplash()
+            }
+        }
+        com.paragrav.engine.opencode.EngineManager.onThemeChanged = { mode, visual ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val tm = themeManager ?: return@runOnUiThread
+                if (mode == "dark" || mode == "light" || mode == "system") {
+                    tm.setTheme(mode)
+                }
+                if (visual == "dark" || visual == "light") {
+                    tm.onVisualThemeChanged(visual)
+                }
+                applyNativeThemeColorsOnUiThread()
+            }
+        }
+        com.paragrav.engine.opencode.EngineManager.onOpenEngineSheet = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    openNativeSheet(NativeSheetRouter.SHEET_ENGINE)
+                }
+            }
+        }
         captureNotificationIntent(intent)
 
         if (!storageSettled) {
@@ -1088,6 +1113,11 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             activeActivity = null
         }
         CoreRuntimeState.removeStateListener(coreStateListener)
+        if (activeActivity === null) {
+            com.paragrav.engine.opencode.EngineManager.onUiReady = null
+            com.paragrav.engine.opencode.EngineManager.onThemeChanged = null
+            com.paragrav.engine.opencode.EngineManager.onOpenEngineSheet = null
+        }
         AppLifecycle.destroy(handler)
         filePathCallback?.let { cb ->
             try {
@@ -1297,6 +1327,17 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         webViewHost?.let { host ->
             if (!remoteDesktopShowing) {
                 AppLifecycle.resume(host.getWebView())
+                if (com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(this) ==
+                    com.paragrav.engine.opencode.OpenCodePrefs.ENGINE_OPENCODE
+                ) {
+                    try {
+                        host.getWebView().evaluateJavascript(
+                            "window.dispatchEvent(new Event('oc:host-resume'));",
+                            null
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
             } else {
                 AppLifecycle.resumeTimersOnly(host.getWebView())
             }

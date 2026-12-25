@@ -143,6 +143,26 @@ class OpenCodeEngineProxyTest {
             tmpDir.deleteRecursively()
         }
 
+        // Boot script injection for OpenCode native v2 SPA
+        val bootObj = org.json.JSONObject().put("activeEngine", "opencode").put("hostTheme", "dark")
+        val injectedHead = OpenCodeEngineProxy.injectBootIntoHtml(
+            "<!doctype html><html><head><title>OpenCode</title></head><body><div id=\"root\"></div></body></html>",
+            bootObj
+        )
+        assertTrue(
+            "boot JSON injected before </head>",
+            injectedHead.contains("window.__PARAGRAV_OC_BOOT__=") &&
+                injectedHead.contains("<script src=\"/__oc_android_boot.js\"></script></head>")
+        )
+        val injectedOpenHead = OpenCodeEngineProxy.injectBootIntoHtml(
+            "<html><HEAD><meta charset=\"utf-8\"><body></body></html>",
+            bootObj
+        )
+        assertTrue(
+            "boot script injected after <head> when </head> missing",
+            injectedOpenHead.startsWith("<html><HEAD><script>window.__PARAGRAV_OC_BOOT__=")
+        )
+
         println("OpenCodeEngineProxyTest: ALL $passed ASSERTIONS PASSED")
     }
 

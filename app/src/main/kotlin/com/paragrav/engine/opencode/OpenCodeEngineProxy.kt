@@ -27,10 +27,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Same-origin loopback reverse proxy serving the custom OpenCode Workbench UI
- * (`assets/web/opencode/`) and forwarding `/__oc_api/...` and `/__paragrav_engine/...` (HTTP, SSE, and raw TCP
- * WebSocket upgrades) to the running `opencode serve` port while injecting
- * `Authorization: Basic` server-side so `OPENCODE_SERVER_PASSWORD` never reaches JS.
+ * Same-origin loopback reverse proxy for OpenCode's official built-in v2 web SPA
+ * (`opencode serve --hostname 127.0.0.1 --port <port>`).
+ *
+ * - Serves `assets/web/opencode/__oc_android_boot.js` at `/__oc_android_boot.js`.
+ * - Intercepts token-gated `/__paragrav_engine/...` actions (switch back to
+ *   Antigravity, sync BYOK/MCP, workspace, theme sync, splash dismiss).
+ * - Forwards HTML navigations, static SPA assets, `/api/*` REST/SSE, legacy
+ *   `/__oc_api/*`, and WebSocket upgrades (`/api/pty`, etc.) to `opencode serve`
+ *   while injecting `Authorization: Basic` server-side so
+ *   `OPENCODE_SERVER_PASSWORD` never reaches JS.
+ * - Injects `window.__PARAGRAV_OC_BOOT__` + `<script src="/__oc_android_boot.js"></script>`
+ *   into HTML responses and sets an `HttpOnly; SameSite=Strict` session cookie.
  */
 class OpenCodeEngineProxy(
     context: Context,
@@ -120,45 +128,66 @@ class OpenCodeEngineProxy(
             }
 
             val pathOnly = target.substringBefore('?')
-            if (pathOnly == "/" || pathOnly == "/index.html" || pathOnly.endsWith(".js") ||
-                pathOnly.endsWith(".css") || pathOnly.endsWith(".svg") || pathOnly.endsWith(".png")
-            ) {
-                serveStatic(pathOnly, headers, outs)
+            val querySuffix = if (target.contains('?')) target.substringAfter(pathOnly) else ""
+
+            // Serve Paragrav's OpenCode Android boot script directly from assets.
+            if (pathOnly == "/__oc_android_boot.js" && (method == "GET" || method == "HEAD")) {
+                serveBootScript(method == "HEAD", outs)
                 return
             }
 
-            // All /__oc_api/*, /__file_raw, and /__paragrav_engine/* require valid session token / cookie.
-            if (!isAuthorized(headers, target)) {
-                writeHttpError(outs, 401, "Unauthorized")
-                return
-            }
-            if (!isAllowedOrigin(headers)) {
-                writeHttpError(outs, 403, "Forbidden Origin")
-                return
-            }
-
+            // Legacy /__paragrav_engine/* requires valid session cookie/header + allowed Origin.
             if (pathOnly.startsWith("/__paragrav_engine/")) {
+                if (!isAuthorized(headers, target)) {
+                    writeHttpError(outs, 401, "Unauthorized")
+                    return
+                }
+                if (!isAllowedOrigin(headers)) {
+                    writeHttpError(outs, 403, "Forbidden Origin")
+                    return
+                }
                 val action = pathOnly.removePrefix("/__paragrav_engine/")
                 val bodyBytes = readRequestBodyOr413(ins, headers, outs) ?: return
                 handleEngineAction(action, bodyBytes, outs)
                 return
             }
 
+            val isApiOrProtected = pathOnly.startsWith("/api/") ||
+                pathOnly == "/api" ||
+                pathOnly.startsWith("/__oc_api/") ||
+                pathOnly == "/__oc_api" ||
+                pathOnly.startsWith("/__file_raw")
+
+            if (isApiOrProtected) {
+                if (!isAuthorized(headers, target)) {
+                    writeHttpError(outs, 401, "Unauthorized")
+                    return
+                }
+                if (!isAllowedOrigin(headers)) {
+                    writeHttpError(outs, 403, "Forbidden Origin")
+                    return
+                }
+            }
+
             val upstreamPath = when {
-                pathOnly.startsWith("/__oc_api/") -> pathOnly.removePrefix("/__oc_api") + target.substringAfter(pathOnly)
-                pathOnly == "/__oc_api" -> target.removePrefix("/__oc_api")
-                pathOnly.startsWith("/__file_raw") -> "/file/content" + target.substringAfter(pathOnly)
+                pathOnly.startsWith("/__oc_api/") -> pathOnly.removePrefix("/__oc_api") + querySuffix
+                pathOnly == "/__oc_api" -> if (querySuffix.isNotEmpty()) "/$querySuffix" else "/"
+                pathOnly.startsWith("/__file_raw") -> "/file/content$querySuffix"
                 else -> target
             }
 
             val isUpgrade = headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
             val bodyBytes = readRequestBodyOr413(ins, headers, outs) ?: return
-            if (isUpgrade && upstreamPort > 0) {
-                tunnelWebSocket(client, ins, outs, method, upstreamPath, headers)
-            } else if (upstreamPort > 0) {
-                forwardHttp(method, upstreamPath, headers, bodyBytes, outs)
-            } else {
+            if (upstreamPort <= 0) {
                 writeHttpError(outs, 503, "OpenCode engine not ready")
+                return
+            }
+            if (isUpgrade) {
+                tunnelWebSocket(client, ins, outs, method, upstreamPath, headers)
+            } else if (!isApiOrProtected && method == "GET") {
+                forwardHtmlOrStatic(method, upstreamPath, headers, bodyBytes, outs)
+            } else {
+                forwardHttp(method, upstreamPath, headers, bodyBytes, outs)
             }
         } catch (t: Throwable) {
             Log.d(TAG, "handleClient error: ${t.message}")
@@ -167,62 +196,52 @@ class OpenCodeEngineProxy(
         }
     }
 
-    private fun serveStatic(pathOnly: String, headers: Map<String, String>, outs: BufferedOutputStream) {
-        val rel = when (pathOnly) {
-            "/", "/index.html" -> "index.html"
-            else -> pathOnly.removePrefix("/").removePrefix("../")
-        }
-        if (rel.contains("..")) {
-            writeHttpError(outs, 403, "Forbidden")
-            return
-        }
-        val bytes = readAsset("web/opencode/$rel") ?: readExtractedFile("opencode/$rel")
+    private fun serveBootScript(headOnly: Boolean, outs: BufferedOutputStream) {
+        val bytes = readAsset("web/opencode/__oc_android_boot.js")
+            ?: readExtractedFile("opencode/__oc_android_boot.js")
         if (bytes == null) {
             writeHttpError(outs, 404, "Not Found")
             return
         }
-        if (rel == "index.html") {
-            val html = injectBoot(String(bytes, Charsets.UTF_8))
-            val mime = "text/html; charset=utf-8"
-            val cookie = "paragrav_oc_token=$sessionToken; Path=/; HttpOnly; SameSite=Strict"
-            val resp = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nSet-Cookie: $cookie\r\nCache-Control: no-store\r\nContent-Length: ${html.size}\r\nConnection: close\r\n\r\n"
-            outs.write(resp.toByteArray(Charsets.US_ASCII))
-            outs.write(html)
-            outs.flush()
-            return
-        }
-        val mime = MimeTypes.getMimeType(rel)
-        val resp = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nCache-Control: no-store\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val resp = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/javascript; charset=utf-8\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
         outs.write(resp.toByteArray(Charsets.US_ASCII))
-        outs.write(bytes)
+        if (!headOnly) outs.write(bytes)
         outs.flush()
     }
 
-    private fun injectBoot(html: String): ByteArray {
+    private fun buildBootJson(): JSONObject {
         val defaultWs = resolveDefaultWorkspace()
         val activeWs = OpenCodePrefs.getActiveWorkspace(appContext).ifEmpty { defaultWs }
-        val boot = JSONObject().apply {
+        val hostLocale = try {
+            val lang = Locale.getDefault().language.lowercase(Locale.US)
+            if (lang.isNotEmpty()) lang else "en"
+        } catch (_: Throwable) {
+            "en"
+        }
+        return JSONObject().apply {
             put("platform", "android")
             put("activeEngine", OpenCodePrefs.ENGINE_OPENCODE)
             put("useHttpEngineApi", true)
-            put("bridgeToken", sessionToken)
-            put("ocToken", sessionToken)
+            put("appVersion", try { com.paragrav.BuildConfig.VERSION_NAME } catch (_: Throwable) { "" })
             put("workspaceRoot", activeWs)
             put("defaultWorkspace", defaultWs)
             put("activeWorkspace", activeWs)
             put("recentWorkspaces", OpenCodePrefs.getRecentWorkspaces(appContext))
+            put("hostTheme", resolveThemeName())
+            put("hostLocale", hostLocale)
             put("capabilities", JSONObject().apply {
                 put("mcpSync", true)
                 put("handoff", true)
                 put("skills", true)
                 put("plugins", true)
+                put("nativeSpa", true)
             })
-            put("theme", resolveThemeName())
             put("ambientTheme", resolveAmbientThemeJson())
         }
-        val inject = "<script>window.__PARAGRAV_OPENCODE_BOOT__=${boot};</script>"
-        val out = html.replace("</head>", "$inject</head>")
-        return out.toByteArray(Charsets.UTF_8)
     }
 
     private fun resolveDefaultWorkspace(): String {
@@ -260,6 +279,20 @@ class OpenCodeEngineProxy(
             when (action) {
                 "status" -> JSONObject().put("ok", true).put("status", JSONObject(EngineManager.getStatusJson(appContext)))
                 "switch" -> JSONObject().put("ok", EngineManager.switchEngine(appContext, req.optString("engine", OpenCodePrefs.ENGINE_ANTIGRAVITY)))
+                "ready" -> {
+                    EngineManager.notifyUiReady()
+                    JSONObject().put("ok", true)
+                }
+                "theme" -> {
+                    val mode = req.optString("mode", "").trim().lowercase(Locale.US)
+                    val visual = req.optString("visual", "").trim().lowercase(Locale.US)
+                    EngineManager.notifyThemeChanged(mode, visual)
+                    JSONObject().put("ok", true)
+                }
+                "openEngineSheet" -> {
+                    EngineManager.notifyOpenEngineSheet()
+                    JSONObject().put("ok", true)
+                }
                 "install" -> JSONObject().put("ok", OpenCodeInstaller.installAsync(appContext, req.optString("url", ""), req.optString("sha256", ""), null))
                 "cancel" -> {
                     OpenCodeInstaller.cancel()
@@ -613,6 +646,140 @@ class OpenCodeEngineProxy(
         return out
     }
 
+    /**
+     * Proxies a GET request for OpenCode's native v2 web SPA or static assets.
+     * Strips Accept-Encoding so HTML responses arrive uncompressed, injects
+     * Paragrav's OpenCode Android boot script on `text/html` documents, and
+     * sets the `HttpOnly; SameSite=Strict` session cookie for `/api/*` calls.
+     */
+    private fun forwardHtmlOrStatic(
+        method: String,
+        upstreamPath: String,
+        headers: Map<String, String>,
+        body: ByteArray,
+        outs: BufferedOutputStream
+    ) {
+        val sock = Socket("127.0.0.1", upstreamPort)
+        try {
+            sock.soTimeout = 30000
+            val upOut = sock.getOutputStream()
+            val sb = StringBuilder()
+            sb.append("$method $upstreamPath HTTP/1.1\r\n")
+            sb.append("Host: 127.0.0.1:$upstreamPort\r\n")
+            sb.append("Authorization: $upstreamAuth\r\n")
+            sb.append("Connection: close\r\n")
+            for ((k, v) in headers) {
+                if (k == "host" || k == "authorization" || k == "connection" ||
+                    k == "cookie" || k == "content-length" || k == "accept-encoding"
+                ) continue
+                sb.append("$k: $v\r\n")
+            }
+            if (body.isNotEmpty()) sb.append("Content-Length: ${body.size}\r\n")
+            sb.append("\r\n")
+            upOut.write(sb.toString().toByteArray(Charsets.US_ASCII))
+            if (body.isNotEmpty()) upOut.write(body)
+            upOut.flush()
+
+            val upIn = BufferedInputStream(sock.getInputStream())
+            val status = readLineCrLf(upIn) ?: return
+            val respHeaders = ArrayList<String>()
+            var isHtml = false
+            var isChunked = false
+            while (true) {
+                val l = readLineCrLf(upIn) ?: break
+                if (l.isEmpty()) break
+                val lower = l.lowercase(Locale.US)
+                if (lower.startsWith("content-type:") && lower.contains("text/html")) {
+                    isHtml = true
+                }
+                if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                    isChunked = true
+                    continue
+                }
+                if (lower.startsWith("transfer-encoding:") || lower.startsWith("connection:")) continue
+                respHeaders.add(l)
+            }
+
+            if (!isHtml) {
+                val outHead = StringBuilder()
+                outHead.append(status).append("\r\n")
+                for (h in respHeaders) {
+                    if (isChunked && h.lowercase(Locale.US).startsWith("content-length:")) continue
+                    outHead.append(h).append("\r\n")
+                }
+                outHead.append("Connection: close\r\n\r\n")
+                outs.write(outHead.toString().toByteArray(Charsets.ISO_8859_1))
+                outs.flush()
+                if (isChunked) {
+                    copyChunkedDecoded(upIn, outs)
+                } else {
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = upIn.read(buf)
+                        if (n <= 0) break
+                        outs.write(buf, 0, n)
+                    }
+                    outs.flush()
+                }
+                return
+            }
+
+            val rawBytes = if (isChunked) readChunkedDecoded(upIn) else upIn.readBytes()
+            val injected = injectBootIntoHtml(String(rawBytes, Charsets.UTF_8), buildBootJson())
+                .toByteArray(Charsets.UTF_8)
+            val cookie = "paragrav_oc_token=$sessionToken; Path=/; HttpOnly; SameSite=Strict"
+
+            val outHead = StringBuilder()
+            outHead.append(status).append("\r\n")
+            for (h in respHeaders) {
+                val lower = h.lowercase(Locale.US)
+                if (lower.startsWith("content-length:") ||
+                    lower.startsWith("content-encoding:") ||
+                    lower.startsWith("content-security-policy:") ||
+                    lower.startsWith("set-cookie:") ||
+                    lower.startsWith("cache-control:")
+                ) continue
+                outHead.append(h).append("\r\n")
+            }
+            outHead.append("Set-Cookie: ").append(cookie).append("\r\n")
+            outHead.append("Cache-Control: no-store\r\n")
+            outHead.append("Content-Length: ").append(injected.size).append("\r\n")
+            outHead.append("Connection: close\r\n\r\n")
+            outs.write(outHead.toString().toByteArray(Charsets.ISO_8859_1))
+            outs.write(injected)
+            outs.flush()
+        } finally {
+            try { sock.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun readChunkedDecoded(ins: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        copyChunkedDecoded(ins, out)
+        return out.toByteArray()
+    }
+
+    private fun copyChunkedDecoded(ins: InputStream, outs: java.io.OutputStream) {
+        val buf = ByteArray(8192)
+        while (true) {
+            val sizeLine = readLineCrLf(ins) ?: break
+            val hex = sizeLine.substringBefore(';').trim()
+            if (hex.isEmpty()) continue
+            val chunkLen = hex.toIntOrNull(16) ?: break
+            if (chunkLen <= 0) break
+            var remaining = chunkLen
+            while (remaining > 0) {
+                val n = ins.read(buf, 0, minOf(remaining, buf.size))
+                if (n <= 0) return
+                outs.write(buf, 0, n)
+                remaining -= n
+            }
+            // consume trailing CRLF after chunk payload
+            readLineCrLf(ins)
+        }
+        outs.flush()
+    }
+
     private fun forwardHttp(
         method: String,
         upstreamPath: String,
@@ -643,26 +810,39 @@ class OpenCodeEngineProxy(
             val respLine = readLineCrLf(upIn) ?: return
             val status = respLine
             val respHeaders = ArrayList<String>()
+            var isChunked = false
             while (true) {
                 val l = readLineCrLf(upIn) ?: break
                 if (l.isEmpty()) break
-                if (l.lowercase(Locale.US).startsWith("transfer-encoding:") || l.lowercase(Locale.US).startsWith("connection:")) continue
+                val lower = l.lowercase(Locale.US)
+                if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                    isChunked = true
+                    continue
+                }
+                if (lower.startsWith("transfer-encoding:") || lower.startsWith("connection:")) continue
                 respHeaders.add(l)
             }
             val outHead = StringBuilder()
             outHead.append(status).append("\r\n")
-            for (h in respHeaders) outHead.append(h).append("\r\n")
+            for (h in respHeaders) {
+                if (isChunked && h.lowercase(Locale.US).startsWith("content-length:")) continue
+                outHead.append(h).append("\r\n")
+            }
             outHead.append("Connection: close\r\n\r\n")
             outs.write(outHead.toString().toByteArray(Charsets.ISO_8859_1))
             outs.flush()
 
             // Stream response chunks verbatim (supports SSE long-lived streams with low latency).
-            val buf = ByteArray(8192)
-            while (true) {
-                val n = upIn.read(buf)
-                if (n <= 0) break
-                outs.write(buf, 0, n)
-                outs.flush()
+            if (isChunked) {
+                copyChunkedDecoded(upIn, outs)
+            } else {
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = upIn.read(buf)
+                    if (n <= 0) break
+                    outs.write(buf, 0, n)
+                    outs.flush()
+                }
             }
         } finally {
             try { sock.close() } catch (_: Throwable) {}
@@ -766,5 +946,25 @@ class OpenCodeEngineProxy(
         private const val MAX_RULES_BYTES = 256L * 1024L
         private const val MAX_HANDOFF_BYTES = 128L * 1024L
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+        /**
+         * Injects Paragrav's OpenCode Android boot metadata and loader script
+         * into OpenCode v2's HTML shell before SolidJS boots.
+         */
+        @JvmStatic
+        internal fun injectBootIntoHtml(html: String, bootJson: JSONObject): String {
+            val snippet = "<script>window.__PARAGRAV_OC_BOOT__=${bootJson};</script>" +
+                "<script src=\"/__oc_android_boot.js\"></script>"
+            val headClose = html.indexOf("</head>", ignoreCase = true)
+            if (headClose >= 0) {
+                return html.substring(0, headClose) + snippet + html.substring(headClose)
+            }
+            val headOpen = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(html)
+            if (headOpen != null) {
+                val pos = headOpen.range.last + 1
+                return html.substring(0, pos) + snippet + html.substring(pos)
+            }
+            return snippet + html
+        }
     }
 }

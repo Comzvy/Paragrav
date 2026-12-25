@@ -4,6 +4,27 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.30
+
+Paragrav `v1.1.5-rc.30` (`versionCode 36`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.29`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Native OpenCode Android Experience ("Two Apps in One"):**
+  - Replaced the custom OpenCode Workbench landing UI with a full same-origin loopback reverse proxy (`OpenCodeEngineProxy`) that serves OpenCode's **official built-in v2 web SPA** directly from `opencode serve`, matching the architecture of OpenCode Android (`OpenCode-v2.6.4-r1.apk`).
+  - Added `app/src/main/assets/web/opencode/__oc_android_boot.js` injected into OpenCode HTML documents (with `window.__PARAGRAV_OC_BOOT__` and `HttpOnly; SameSite=Strict` cookie authentication):
+    - ServiceWorker neutralization & cache clearing for fresh local assets.
+    - Bidi RTL/LTR writing support with strictly LTR code/diff/terminal isolation.
+    - Kobalte touch menu → modal dialog ghost-click shield for Android WebView.
+    - Default workspace seeding (`/storage/emulated/0/Documents/Paragrav`), persisted tab origin rewriting, and first-launch redirect to `/new-session?draftId=...`.
+    - Enhanced `DirectoryPickerDialog` with `Storage` quick-jump to `/storage/emulated/0`.
+    - Bi-directional theme sync (`POST /__paragrav_engine/theme`), native splash dismissal (`POST /__paragrav_engine/ready`), and Android Doze SSE/WS resume guard (`oc:host-resume`).
+    - Native **Paragrav Engine** card inside OpenCode **Settings** (Switch to Antigravity, Sync BYOK & MCP, Open Engine Sheet) with zero foreign floating buttons.
+  - Added chunked transfer decoding in `OpenCodeEngineProxy` for both HTML injection and streaming `/api/*` + SSE `/api/event` responses.
+  - Added `EngineManager` UI callbacks wired cleanly in `MainActivity` (keeping the exact 116 `@JavascriptInterface` method contract in `AndroidBridge`).
+- **Tests:**
+  - Added `OpenCodeEngineProxy.injectBootIntoHtml()` unit tests in `OpenCodeEngineProxyTest.kt`.
+
+---
+
 ## v1.1.5-rc.29
 
 Paragrav `v1.1.5-rc.29` (`versionCode 35`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.28`, `v1.1.4`, and earlier `v1.x` releases.

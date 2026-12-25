@@ -34,7 +34,7 @@ var (
 
 	reNotifDnbFinish = MustCompileBackref(`(if\()([A-Za-z0-9_$]+\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\)\?\?void 0\)\)continue;f\.cascadeDone&&g\?\.\(\{soundFile:f\.cascadeDone\}\);\s*let\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.annotations\?\.coordinator\?)`, true)
 	reNotifUaeClear  = MustCompileBackref(`(async clearNotifications\(([A-Za-z0-9_$]+)\)\{this\.extensionApi\?this\.extensionApi\.clearBrowserNotifications\(\{cascadeId:\2\}\)\.catch\([A-Za-z0-9_$]+=>\{console\.error\("\[WebNotificationService\] Failed to clear notifications:",[A-Za-z0-9_$]+\)\}\):this\.isEmbedded\?\(\2=[A-Za-z0-9_$]+\(new\s+[A-Za-z0-9_$]+,\(new\s+[A-Za-z0-9_$]+\)\.setCascadeId\(\2\)\),[A-Za-z0-9_$]+\(\2\)\):)(this\.tracker\.clear\(\2\))\}`, false)
-	reNotifDgbInview = MustCompileBackref(`([A-Za-z0-9_$]+\.dispatch\([A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)=>[A-Za-z0-9_$]+\.notificationService\.sendNotification\(\2\),[A-Za-z0-9_$]+\.product\.nameShort,\s*[A-Za-z0-9_$]+\.product\.soundFiles,\2=>\{[A-Za-z0-9_$]+\.notificationService\.playSound\?\.\(\2\)\},\2=>\{var\s+([A-Za-z0-9_$]+);if\(\3=)(document\.visibilityState==="visible"&&document\.hasFocus\(\))(\)\{)`, true)
+	reNotifDgbInview = MustCompileBackref(`([A-Za-z0-9_$]+\.dispatch\([A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)=>\s*[A-Za-z0-9_$]+\.notificationService\.sendNotification\(\2\),[A-Za-z0-9_$]+\.product\.nameShort,\s*[A-Za-z0-9_$]+\.product\.soundFiles,\2=>\{[A-Za-z0-9_$]+\.notificationService\.playSound\?\.\(\2\)\},\2=>\{var\s+([A-Za-z0-9_$]+);if\(\3=)(document\.visibilityState==="visible"&&document\.hasFocus\(\))(\)\{)`, true)
 	reNotifRouterNav = MustCompileBackref(`([A-Za-z0-9_$]+=[A-Za-z0-9_$]+=new\s+[A-Za-z0-9_$]+\(\{routeTree:[A-Za-z0-9_$]+,history:[A-Za-z0-9_$]+,InnerWrap:[A-Za-z0-9_$]+,context:[A-Za-z0-9_$]+,basepath:[A-Za-z0-9_$]+\.basepath,parseSearch:[A-Za-z0-9_$]+,stringifySearch:[A-Za-z0-9_$]+\}\))`, false)
 	reNotifEaeSound  = MustCompileBackref(`function\s+([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{return\s+((?:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\(\),"enable-notifications-settings"\)|[A-Za-z0-9_$]+\(\)\.getExperimentEnabled\("enable-notifications-settings"\)))&&\(\2\?\.getEnableSoundsForSpecialEvents\(\)\?\?!1\)\}`, false)
 
@@ -99,7 +99,7 @@ var (
 			`\6\.createElement\(([A-Za-z0-9_$]+),\{asChild:!0\},\6\.createElement\(([A-Za-z0-9_$]+),\s*\{variant:"ghost",size:"icon-lg","data-testid":"context-usage-indicator","aria-label":b\.compactedSinceLastCall\?n:l,className:([A-Za-z0-9_$]+)\("rounded-full",m\?"text-warning":"text-muted-foreground"\)\},`+
 			`\6\.createElement\(([A-Za-z0-9_$]+),\{fraction:b\.usedFraction\}\)\)\),\6\.createElement\(([A-Za-z0-9_$]+),\{className:"w-80 !p-0",scrollable:!0,"data-testid":"context-usage-popover"\},`+
 			`\6\.createElement\(([A-Za-z0-9_$]+),\{summary:b,percent:k\}\),a&&\6\.createElement\(([A-Za-z0-9_$]+),\{quotaScope:c\}\)\)\)\}\n`+
-			`function\s+\15\(\{quotaScope:a\}\)\{return\s+([A-Za-z0-9_$]+)\(a\)\?null:\6\.createElement\("div",\{className:"border-t border-border px-1 py-2"\},\6\.createElement\(([A-Za-z0-9_$]+)\.Provider,\{value:a\},\6\.createElement\(([A-Za-z0-9_$]+),null\)\)\}`,
+			`function\s+\15\(\{quotaScope:a\}\)\{return\s+([A-Za-z0-9_$]+)\(a\)\?null:\6\.createElement\("div",\{className:"border-t border-border px-1 py-2"\},\6\.createElement\(([A-Za-z0-9_$]+)\.Provider,\{value:a\},\6\.createElement\(([A-Za-z0-9_$]+),null\)\)\)\}`,
 		true,
 	)
 
@@ -788,7 +788,7 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 				`%s.createElement(%s,{className:"w-80 max-w-[calc(100vw-16px)] !p-0 agy-ctx-popover",scrollable:!0,finalFocus:!1,"data-testid":"context-usage-popover"},`+
 				`b?%s.createElement(%s,{summary:b,percent:k}):%s.createElement("div",{className:"flex flex-col gap-2 p-3 text-sm","data-testid":"context-usage-panel"},%s.createElement("div",{className:"font-medium text-muted-foreground"},"Context Window"),%s.createElement("div",{className:"flex items-center justify-between text-foreground tabular-nums"},%s.createElement("span",null,"0%% used")," ",%s.createElement("span",{className:"text-muted-foreground"},"Waiting for first response")),%s.createElement("div",{className:"flex h-1.5 w-full overflow-hidden rounded-full bg-muted",role:"img","aria-label":"0%% of the context window used"})),`+
 				`_isByok&&%s.createElement("div",{className:"px-3 pb-2"},%s.createElement("div",{"data-testid":"context-usage-byok-note"},%s.createElement("span",null,_isLocalHf?"Local":"Custom API Key"),%s.createElement("span",{className:"agy-ctx-byok-model"},typeof _agFmtModel==="function"?_agFmtModel(_mc.label,_mc):(_mc.label||(_isLocalHf?"Local":"BYOK"))))),`+
-				`a&&%s.createElement(%s,{quotaScope:c,isMobSheet:_isMobSheet})))}\n`+
+				`a&&%s.createElement(%s,{quotaScope:c,isMobSheet:_isMobSheet})))}`+"\n"+
 				`function %s({quotaScope:a,isMobSheet:_ms}){return %s(a)?null:%s.createElement("div",{className:"border-t border-border px-1 py-2"},_ms&&%s.createElement("div",{"data-testid":"context-quota-mobile-header",className:"px-2 pb-1 text-sm font-medium text-muted-foreground"},"Model Quota"),%s.createElement(%s.Provider,{value:a},%s.createElement(%s,null)))}`,
 			lP, lK, lSI, lBS, lQK, lR, lJ, lR, lIsMob,
 			lR, lDQ, lR, lJQ, lR, lTH, lSJ, lR, lQ,
@@ -871,6 +871,8 @@ func PatchAgentNotifications(content string) (string, bool) {
 			navFn = "WEe"
 		case strings.Contains(rOrig, "N4=p=new lAa({routeTree:MLe,"):
 			navFn = "QLe"
+		case strings.Contains(rOrig, "N4=p=new oAa({routeTree:OLe,"):
+			navFn = "SLe"
 		default:
 			if m := regexp.MustCompile(`function\s+([A-Za-z0-9_$]+)\([^)]*\)\{[^}]{0,220}navigate\(`).FindStringSubmatch(content[routerNavIdx[1]:minInt(len(content), routerNavIdx[1]+1200)]); m != nil {
 				navFn = m[1]
@@ -1122,6 +1124,10 @@ func PatchParagravBranding(content string) (string, bool) {
 		},
 		// Mobile titlebar navbar mark (X8a/M$a): 18px -> 24px
 		{
+			`I.createElement(P$a,{className:"!h-[18px] !w-[18px] shrink-0 mx-2"})`,
+			`I.createElement(P$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`,
+		},
+		{
 			`I.createElement(M$a,{className:"!h-[18px] !w-[18px] shrink-0 mx-2"})`,
 			`I.createElement(M$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`,
 		},
@@ -1129,7 +1135,11 @@ func PatchParagravBranding(content string) (string, bool) {
 			`H.createElement(X8a,{className:"!h-[18px] !w-[18px] shrink-0 mx-2"})`,
 			`H.createElement(X8a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`,
 		},
-		// Sidebar header logo (jz/Gz): 18px -> 20px
+		// Sidebar header logo (jz/Gz/Fz): 18px -> 20px
+		{
+			`"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Fz,{size:18}):`,
+			`"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Fz,{size:20}):`,
+		},
 		{
 			`"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:18}):`,
 			`"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:20}):`,
@@ -1138,7 +1148,11 @@ func PatchParagravBranding(content string) (string, bool) {
 			`"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:18}):`,
 			`"data-testid":"sidebar-header-logo"},a==="antigravity"?H.createElement(jz,{size:20}):`,
 		},
-		// Topbar app-icon new-conversation button (jz/Gz): 24px -> 26px
+		// Topbar app-icon new-conversation button (jz/Gz/Fz): 24px -> 26px
+		{
+			`"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},I.createElement(Fz,{size:24})`,
+			`"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},I.createElement(Fz,{size:26})`,
+		},
 		{
 			`"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},I.createElement(Gz,{size:24})`,
 			`"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},I.createElement(Gz,{size:26})`,
@@ -1261,12 +1275,20 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 				`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,H.useRef)(null);(0,H.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return H.createElement(Q1,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},H.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`,
 		},
 		{
+			`B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868"),E=A?y?.slice(10):void 0,`,
+			`B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868");(0,I.useEffect)(()=>{var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;C(_scr);r.replace([_scr]);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[C,r.replace]);E=A?y?.slice(10):void 0,`,
+		},
+		{
 			`B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868"),`,
 			`B=chrome.i18n.getMessage("3979450167371298764"),D=chrome.i18n.getMessage("8261739626463406868");(0,I.useEffect)(()=>{var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;C(_scr);r.replace([_scr]);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[C,r.replace]);var `,
 		},
 		{
 			`z=chrome.i18n.getMessage("3979450167371298764"),B=chrome.i18n.getMessage("8261739626463406868");return H.createElement("div",{ref:q.setHost,`,
 			`z=chrome.i18n.getMessage("3979450167371298764"),B=chrome.i18n.getMessage("8261739626463406868");(0,H.useEffect)(()=>{var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;A(_scr);q.replace([_scr]);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[A,q.replace]);return H.createElement("div",{ref:q.setHost,`,
+		},
+		{
+			`function q1c({isOpen:a=!0,suppressInitialAnnouncement:b=!1}={}){var {redirectScreen:c}=sW(),`,
+			`function q1c({isOpen:a=!0,suppressInitialAnnouncement:b=!1}={}){var {redirectScreen:c,navigateToScreen:_agNavScreen}=sW(),`,
 		},
 		{
 			`function o1c({isOpen:a=!0,suppressInitialAnnouncement:b=!1}={}){var {redirectScreen:c}=tW(),`,
@@ -1277,12 +1299,20 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 			`function ABd({isOpen:a=!0}={}){var {redirectScreen:b,navigateToScreen:_agNavScreen}=A1(),c=Fl(XD),`,
 		},
 		{
+			`(0,I.useEffect)(()=>{S&&R.fireEvent("settings_page_viewed",{extra:{screen:H}})},[R,S,H]);C=CM();`,
+			`(0,I.useEffect)(()=>{S&&R.fireEvent("settings_page_viewed",{extra:{screen:H}})},[R,S,H]);var _agIsMob=CM();(0,I.useEffect)(()=>{if(_agIsMob)return;var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;_agNavScreen(_scr);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[_agIsMob,_agNavScreen]);C=_agIsMob;`,
+		},
+		{
 			`(0,I.useEffect)(()=>{S&&R.fireEvent("settings_page_viewed",{extra:{screen:H}})},[R,S,H]);C=DM();`,
 			`(0,I.useEffect)(()=>{S&&R.fireEvent("settings_page_viewed",{extra:{screen:H}})},[R,S,H]);var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;_agNavScreen(_scr);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[_agIsMob,_agNavScreen]);C=_agIsMob;`,
 		},
 		{
 			`var G=yC();(0,H.useEffect)(()=>{G.fireEvent("settings_page_viewed",{extra:{screen:A}})},[G,A]);return VL()?`,
 			`var G=yC();(0,H.useEffect)(()=>{G.fireEvent("settings_page_viewed",{extra:{screen:A}})},[G,A]);var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;var _fn=(_scr,_opts)=>{if(_scr==="Catalogue"&&_opts&&_opts.tab){window.__agPendingCatalogueTab=String(_opts.tab);if(window.__agCatalogue&&typeof window.__agCatalogue.setEmbeddedTab==="function")window.__agCatalogue.setEmbeddedTab(String(_opts.tab))}if(_scr==="Remote"&&_opts)window.__agPendingRemoteOpts=_opts;_agNavScreen(_scr);return!0};window.__agSettingsNavigateScreen=_fn;return()=>{if(window.__agSettingsNavigateScreen===_fn)delete window.__agSettingsNavigateScreen}},[_agIsMob,_agNavScreen]);return _agIsMob?`,
+		},
+		{
+			`d==="Running"&&I.createElement(WRc,null),p&&H==="Credentials"&&I.createElement(bNc,null)),I.createElement(o1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
+			`d==="Running"&&I.createElement(WRc,null),p&&H==="Credentials"&&I.createElement(bNc,null),d==="ManageAccount"&&I.createElement(_AgAccountSettingsScreen,{isActive:a&&d==="ManageAccount"}),d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,{isActive:a&&d==="Catalogue"}),d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,{isActive:a&&d==="Remote"})),I.createElement(o1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
 		},
 		{
 			`d==="Running"&&I.createElement(URc,null),p&&H==="Credentials"&&I.createElement($Mc,null)),I.createElement(m1c,{shownScreen:H,screenStatus:n,isOpen:a}),`,
@@ -1474,7 +1504,7 @@ func VerifyPatchedContent(content string) []string {
 		{"terminal_not_found", strings.Contains(content, "__agTerminalNotFoundPatch")},
 		// Hybrid models
 		{"hybrid_models:Xbe", strings.Contains(content, "__agHybridModelsPatch") && strings.Contains(content, `"local-hf-section-header"`) && strings.Contains(content, `group:{groupName:"Local",options:_localHfOpts}`) && !strings.Contains(content, `"Local HF"`)},
-		{"hybrid_models:header_refresh_Obe", strings.Contains(content, `t&&H.createElement(Obe,{deferMenuFocus:!0})`) || strings.Contains(content, `t&&I.createElement(JBd,{deferMenuFocus:!0})`)},
+		{"hybrid_models:header_refresh_Obe", strings.Contains(content, `t&&H.createElement(Obe,{deferMenuFocus:!0})`) || strings.Contains(content, `t&&I.createElement(JBd,{deferMenuFocus:!0})`) || strings.Contains(content, `t&&I.createElement(LBd,{deferMenuFocus:!0})`)},
 		{"hybrid_models:remote_desktop_byok", !strings.Contains(content, `"byok-remote-enable-row"`) && !strings.Contains(content, "openByokSettings") && !strings.Contains(content, "+ Use Android API Keys on Desktop...") && !strings.Contains(content, "or share Android API keys")},
 		{"hybrid_models:remote_desktop_byok_modal", strings.Contains(content, `"byok-remote-configure-row"`) && strings.Contains(content, "+ Configure Desktop API Keys...") && strings.Contains(content, `"byok-remote-manage-btn"`)},
 		{"hybrid_models:cloud_remote_filter", strings.Contains(content, "__agCloudRemoteByokFilterPatch") && (strings.Contains(content, "_agPms=Md()?.core.projectManagementService,") || strings.Contains(content, "_agPms=Od()?.core.projectManagementService,")) && strings.Contains(content, `fa.modelId==="gemini-pro-orchestrator-hybrid"))||fa.tagTitle==="Hybrid"`)},
@@ -1483,14 +1513,14 @@ func VerifyPatchedContent(content string) []string {
 		{"hybrid_models:row_label_wrap", strings.Contains(content, `className:"min-w-0 flex-1 text-sm text-left",title:ba,style:{display:"block",whiteSpace:"normal",overflow:"visible",overflowWrap:"anywhere",wordBreak:"break-word"}`)},
 		{"hybrid_models:row_label_prof_strip", strings.Contains(content, `.replace(/^prof_[A-Za-z0-9_-]+::/,"")`)},
 		{"byok_model_label_fmt", strings.Contains(content, "_agFmtModel=") && (strings.Contains(content, "_agFmtModel(E.label,E)") || strings.Contains(content, "_agFmtModel(M.label,M)"))},
-		{"hybrid_models:locked_Ube", strings.Contains(content, `function Ube(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||n_(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`) || strings.Contains(content, `function QBd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||uX(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`)},
+		{"hybrid_models:locked_Ube", strings.Contains(content, `function Ube(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||n_(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`) || strings.Contains(content, `function QBd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||uX(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`) || strings.Contains(content, `function SBd(a){var b=[];return{available:a.map(c=>({...c,options:c.options.filter(d=>d.disabled!==!0||!d.tagTitle?.trim()||d.isCustom||uX(d)||(typeof d.modelId==="string"&&d.modelId.indexOf("agy-byok::")===0)`)},
 		// Hybrid orchestrator
 		{"hybrid_orchestrator:rb", strings.Contains(content, `var _eo=["none","minimal","low","medium","high","xhigh","max"],`)},
-		{"hybrid_orchestrator:sb", strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=sYc(a,b||{}))`) || strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=tOc(a,b||{}))`)},
+		{"hybrid_orchestrator:sb", strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=sYc(a,b||{}))`) || strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=tOc(a,b||{}))`) || strings.Contains(content, `a.some(o=>o?.modelId?.includes("::effort=")))&&(b=vOc(a,b||{}))`)},
 		{"hybrid_orchestrator:isVisible", strings.Contains(content, `isVisible(a){if(a==="orchestratorModel"||a==="orchestratorExecutorModel")return!0;`)},
 		{"hybrid_orchestrator:o_", strings.Contains(content, `var _go=a.filter(g=>g&&g.modelId&&g.modelId.indexOf("agy-byok::")!==0);return _go.length>0?_pb(_go):(a.length>0?_pb(a):void 0)}`)},
 		{"hybrid_orchestrator:t_", strings.Contains(content, "__agHybridOrchestratorPatch")},
-		{"hybrid_orchestrator:Avd", strings.Contains(content, `var Avd=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`) || strings.Contains(content, `var SPc=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`)},
+		{"hybrid_orchestrator:Avd", strings.Contains(content, `var Avd=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`) || strings.Contains(content, `var SPc=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`) || strings.Contains(content, `var UPc=({rows:a,index:b,selected:c,defaultModelOption:d,onPick:f,defaultOption:g,submenuCollisionBoundary:h,hideThinkingEffort:k=!1,veKey:l,hybridMeta:_hm})=>`)},
 		{"hybrid_orchestrator:zvd", strings.Contains(content, "window.__agOrchestratorBridge=_br;") && strings.Contains(content, "hideHeaderRefresh:g,")},
 		{"hybrid_orchestrator:tbe_ctx", strings.Contains(content, "orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,orchestratorPick:t,contextWindow:u,hidePlanAndUsage:v,showModelQuota:x,isModePresetsActive:y}=p2()") || strings.Contains(content, "orchestratorExecutorOpt:_agExecOpt,hybridOrchEnabled:_agHybOn,orchestratorPick:y,contextWindow:A,hidePlanAndUsage:C,showModelQuota:z,")},
 		{"hybrid_orchestrator:tbe_memo", strings.Contains(content, `xa=_agHybOn?"Hybrid":"Orchestrator",`) || strings.Contains(content, `ra=_agHybOn?"Hybrid":"Orchestrator",`)},
@@ -1504,7 +1534,7 @@ func VerifyPatchedContent(content string) []string {
 		{"side_question_insert", strings.Contains(content, "__agSideQuestionInsertPatch")},
 		// Desktop swipe
 		{"desktop_swipe:RBe", strings.Contains(content, "__agDesktopSwipePatch")},
-		{"desktop_swipe:Jb", strings.Contains(content, "Jb=RBe({left:!y||E||(ka||Ja&&aa)&&!k?void 0:{isOpen:k,setOpen:Pb},right:!(y&&ia&&Wa)||W&&k?void 0:{isOpen:aa,setOpen:Bb}})") || strings.Contains(content, "Cb=MIe({left:!x||D||(fa||kb&&aa)&&!h?void 0:{isOpen:h,setOpen:xb},right:!(x&&ca&&Ka)||Y&&h?void 0:{isOpen:aa,setOpen:Jb}})")},
+		{"desktop_swipe:Jb", strings.Contains(content, "Jb=RBe({left:!y||E||(ka||Ja&&aa)&&!k?void 0:{isOpen:k,setOpen:Pb},right:!(y&&ia&&Wa)||W&&k?void 0:{isOpen:aa,setOpen:Bb}})") || strings.Contains(content, "Cb=MIe({left:!x||D||(fa||kb&&aa)&&!h?void 0:{isOpen:h,setOpen:xb},right:!(x&&ca&&Ka)||Y&&h?void 0:{isOpen:aa,setOpen:Jb}})") || strings.Contains(content, "vb=OIe({left:!x||D||(fa||jb&&aa)&&!h?void 0:{isOpen:h,setOpen:ob},right:!(x&&ca&&Ka)||Y&&h?void 0:{isOpen:aa,setOpen:Jb}})")},
 		{"desktop_swipe:kd", strings.Contains(content, `"data-testid":"side-panel-popover-backdrop"`)},
 		// Settings menu swipe
 		{"settings_menu_swipe:marker", strings.Contains(content, "__agSettingsMenuSwipePatch")},
@@ -1516,16 +1546,16 @@ func VerifyPatchedContent(content string) []string {
 		{"terminal_mobile:copy_hook", strings.Contains(content, `window.__agTerminalMobile&&typeof window.__agTerminalMobile.copyText==="function"`)},
 		// Context & quota indicator
 		{"context_indicator:K8d", strings.Contains(content, "__agContextIndicatorPatch")},
-		{"context_indicator:ehd", strings.Contains(content, "contextUsageIndicator:xcb?H.createElement(P8d,{conversationId:d,currentModelConfig:Ba,quotaScope:Da}):void 0,") || strings.Contains(content, "contextUsageIndicator:seb?I.createElement(Z8d,{conversationId:d,currentModelConfig:")},
-		{"context_indicator:P8d", strings.Contains(content, `"data-testid":"context-usage-byok-note"`) && strings.Contains(content, "agy-ctx-popover") && strings.Contains(content, `_isLocalHf?"Local":"Custom API Key"`) && strings.Contains(content, `"data-testid":"context-usage-popover"`) && (strings.Contains(content, `function S8d({quotaScope:a,isMobSheet:_ms}){return N8d(a)?null:`) || strings.Contains(content, `function b9d({quotaScope:a,isMobSheet:_ms}){return WBd(a)?null:`))},
-		{"context_indicator:DQ", strings.Contains(content, "_agNarrowPop=Kfc()<2,t=(VL()||(_agNarrowPop&&UL()))&&!m,") || strings.Contains(content, `_agNarrowPop=typeof window!=="undefined"&&window.innerWidth<640,t=(DM()||_agNarrowPop)&&!m,`)},
+		{"context_indicator:ehd", strings.Contains(content, "contextUsageIndicator:xcb?H.createElement(P8d,{conversationId:d,currentModelConfig:Ba,quotaScope:Da}):void 0,") || strings.Contains(content, "contextUsageIndicator:seb?I.createElement(Z8d,{conversationId:d,currentModelConfig:") || strings.Contains(content, "contextUsageIndicator:seb?I.createElement(a9d,{conversationId:d,currentModelConfig:")},
+		{"context_indicator:P8d", strings.Contains(content, `"data-testid":"context-usage-byok-note"`) && strings.Contains(content, "agy-ctx-popover") && strings.Contains(content, `_isLocalHf?"Local":"Custom API Key"`) && strings.Contains(content, `"data-testid":"context-usage-popover"`) && (strings.Contains(content, `function S8d({quotaScope:a,isMobSheet:_ms}){return N8d(a)?null:`) || strings.Contains(content, `function b9d({quotaScope:a,isMobSheet:_ms}){return WBd(a)?null:`) || strings.Contains(content, `function d9d({quotaScope:a,isMobSheet:_ms}){return YBd(a)?null:`))},
+		{"context_indicator:DQ", strings.Contains(content, "_agNarrowPop=Kfc()<2,t=(VL()||(_agNarrowPop&&UL()))&&!m,") || strings.Contains(content, `_agNarrowPop=typeof window!=="undefined"&&window.innerWidth<640,t=(DM()||_agNarrowPop)&&!m,`) || strings.Contains(content, `_agNarrowPop=typeof window!=="undefined"&&window.innerWidth<640,t=(CM()||_agNarrowPop)&&!m,`)},
 		{"context_indicator:H9", strings.Contains(content, `b?.store("contextUsageIndicatorEnabled",String(c));try{f(await d(H9(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}`) || strings.Contains(content, "b?.store(\"contextUsageIndicatorEnabled\",\nString(c));try{f(await d(W7(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}")},
 		// Agent notifications
 		{"agent_notifications:uae_send", strings.Contains(content, "__agAgentNotificationsPatch") && strings.Contains(content, "shouldShowNotification(a)") && strings.Contains(content, "shouldAllowForegroundNotification") && strings.Contains(content, "tag:a.id,data:a.payload")},
-		{"agent_notifications:dnb_agent_finished", strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`) || strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,go(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`)},
+		{"agent_notifications:dnb_agent_finished", strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,Rn(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`) || strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,go(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`) || strings.Contains(content, `if((window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():(typeof document!=="undefined"&&document.visibilityState==="visible"&&document.hasFocus()))||l(p,fo(t)??void 0))continue;f.cascadeDone&&g?.({soundFile:f.cascadeDone});`)},
 		{"agent_notifications:uae_clear", strings.Contains(content, "window.__agAgentNotifications?.clearForConversation?.(a)")},
 		{"agent_notifications:dgb_inview", strings.Contains(content, "window.__agAgentNotifications?.isHostForeground?window.__agAgentNotifications.isHostForeground():")},
-		{"agent_notifications:router_nav", strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(WEe)") || strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(QLe)")},
+		{"agent_notifications:router_nav", strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(WEe)") || strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(QLe)") || strings.Contains(content, "window.__agAgentNotifications?.registerNavigator?.(SLe)")},
 		{"agent_notifications:settings_screen", strings.Contains(content, `notificationsSettings:{feature:!0,applyAll:[{runtimeGating:{customFlag:"enable-notifications-settings"},feature:!0}]}`)},
 		{"agent_notifications:eae_sound", strings.Contains(content, `window.__agAgentNotifications?.hasNativeBridge?.()||Qj(Pj(),"enable-notifications-settings")`) || strings.Contains(content, `window.__agAgentNotifications?.hasNativeBridge?.()||Lj().getExperimentEnabled("enable-notifications-settings")`)},
 		// Negative / regression guards
@@ -1534,7 +1564,7 @@ func VerifyPatchedContent(content string) []string {
 		// Default preferences (System theme + 12px font size)
 		{"default_prefs:marker", strings.Contains(content, "__agDefaultPrefsPatch")},
 		{"default_prefs:theme_system", strings.Contains(content, `userSettings?.themeMode;return a!=null&&a!==0?a:3}`)},
-		{"default_prefs:font_size_12", (strings.Contains(content, `sad=1,E$c=12;`) && strings.Contains(content, `h=Ul(ij.FONT_SIZE)??12,`) && strings.Contains(content, `q=Ul(ij.FONT_SIZE)??12,`)) || (strings.Contains(content, `g1c=1,s0c=12;`) && strings.Contains(content, `h=Nl(mj.FONT_SIZE)??12,`) && strings.Contains(content, `q=Nl(mj.FONT_SIZE)??12,`))},
+		{"default_prefs:font_size_12", (strings.Contains(content, `sad=1,E$c=12;`) && strings.Contains(content, `h=Ul(ij.FONT_SIZE)??12,`) && strings.Contains(content, `q=Ul(ij.FONT_SIZE)??12,`)) || (strings.Contains(content, `g1c=1,s0c=12;`) && strings.Contains(content, `h=Nl(mj.FONT_SIZE)??12,`) && strings.Contains(content, `q=Nl(mj.FONT_SIZE)??12,`)) || (strings.Contains(content, `uad=1,G$c=12;`) && strings.Contains(content, `h=Tl(ij.FONT_SIZE)??12,`) && strings.Contains(content, `q=Tl(ij.FONT_SIZE)??12,`))},
 		// Touch Vibration & Keep Screen On native General settings toggles (unified Vyd)
 		{"general:touch_haptics_setting", strings.Contains(content, "__agTouchHapticsSettingPatch") && strings.Contains(content, `"Touch & Haptics"`) && strings.Contains(content, `"Touch Vibration"`) && strings.Count(content, `,_agHapticsSection,`) == 1},
 		{"general:keep_screen_on_setting", strings.Contains(content, "__agKeepScreenOnSettingPatch") && strings.Contains(content, `"Screen"`) && strings.Contains(content, `"Keep Screen On"`) && strings.Count(content, `,_agScreenSection,`) == 1},
@@ -1550,11 +1580,15 @@ func VerifyPatchedContent(content string) []string {
 			strings.Contains(content, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},H.createElement(jz,{size:26})`)) ||
 			(strings.Contains(content, `className:"w-16 h-16 text-foreground"},I.createElement("div",{"data-testid":"onboarding-logo",`) &&
 				strings.Contains(content, `I.createElement(M$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
-				strings.Contains(content, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:20}):`))},
+				strings.Contains(content, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:20}):`)) ||
+			(strings.Contains(content, `className:"w-16 h-16 text-foreground"},I.createElement("div",{"data-testid":"onboarding-logo",`) &&
+				strings.Contains(content, `I.createElement(P$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
+				strings.Contains(content, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Fz,{size:20}):`) &&
+				strings.Contains(content, `"data-testid":"app-icon-new-conversation-button",className:"shrink-0 pl-2 pr-1.5 mr-1 flex items-center text-secondary-foreground hover:text-foreground focus-visible:text-foreground transition-colors cursor-pointer"},I.createElement(Fz,{size:26})`))},
 		// Disable Open in New Tab
 		{"disable_open_in_new_tab:window_nav", strings.Contains(content, "__agDisableOpenInNewTabPatch") && !strings.Contains(content, "supportsNewBrowserTab:!0")},
 		{"disable_open_in_new_tab:conversation_menu", !strings.Contains(content, `"conversation-open-in-new-tab-menu-item"`)},
-		{"disable_open_in_new_tab:shortcuts", (strings.Contains(content, `var GSc=[]`) || strings.Contains(content, `var gyd=[]`)) && !strings.Contains(content, `"conversation.openInNewTab"`)},
+		{"disable_open_in_new_tab:shortcuts", (strings.Contains(content, `var GSc=[]`) || strings.Contains(content, `var gyd=[]`) || strings.Contains(content, `var ISc=[]`)) && !strings.Contains(content, `"conversation.openInNewTab"`)},
 		{"disable_open_in_new_tab:media_menu", strings.Contains(content, `h=h.runtimeEnvironment?.host;var n=!1,`) || strings.Contains(content, `h=h.runtimeEnvironment?.host;var p=!1,`)},
 		// Embedded Settings screens for Catalogue & Remote
 		{"embedded_settings:marker", strings.Contains(content, "__agEmbeddedSettingsScreensPatch")},
@@ -1563,7 +1597,7 @@ func VerifyPatchedContent(content string) []string {
 		{"embedded_settings:screens", strings.Contains(content, `function _AgAccountSettingsScreen(`) && strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-account-screen"`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
 		{"embedded_settings:desktop_and_mobile", (strings.Contains(content, `c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return H.createElement(_AgRemoteSettingsScreen,`)) || (strings.Contains(content, `d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return I.createElement(_AgRemoteSettingsScreen,`))},
 		{"embedded_settings:nav_bridge", strings.Count(content, `window.__agSettingsNavigateScreen=_fn;`) == 2},
-		{"embedded_settings:hook_safe", (strings.Contains(content, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(VL())return;`)) || (strings.Contains(content, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(DM())return;`))},
+		{"embedded_settings:hook_safe", (strings.Contains(content, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(VL())return;`)) || (strings.Contains(content, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(DM())return;`)) || (strings.Contains(content, `var _agIsMob=CM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(CM())return;`))},
 	}
 
 	var failed []string

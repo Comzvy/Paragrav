@@ -56,6 +56,30 @@ func TestOrchestratorModelSelectSuppressesComposerFocusInMainJS(t *testing.T) {
 		t.Fatalf("patched web/main.js missing expected a.set(_gk,_d);rOc.set(_d,_l); WeakMap call")
 	}
 
+	// 2c. v2.43.0 orchestrator bridge must use EOc (not row-grouper IOc), wOc (not display-name rX),
+	//     and guard selectOrchestrator against non-option/array values.
+	if !strings.Contains(patched, `_agOrchOpt=EOc(a.modelOptions||[])`) {
+		t.Fatalf("patched web/main.js missing expected _agOrchOpt=EOc(a.modelOptions||[])")
+	}
+	if strings.Contains(patched, `_agOrchOpt=IOc(`) {
+		t.Fatalf("patched web/main.js still contains invalid _agOrchOpt=IOc(...) call")
+	}
+	if !strings.Contains(patched, `wOc(v,void 0,_gk)`) {
+		t.Fatalf("patched web/main.js missing expected wOc(v,void 0,_gk)")
+	}
+	if strings.Contains(patched, `rX(v,void 0,_gk)`) {
+		t.Fatalf("patched web/main.js still contains invalid rX(v,void 0,_gk) call")
+	}
+	if !strings.Contains(patched, `wOc(b,c,u)`) || !strings.Contains(patched, `wOc(b,k?void 0:c,u.groupKey)`) {
+		t.Fatalf("patched web/main.js missing expected wOc(...) calls in SPc")
+	}
+	if strings.Contains(patched, `rX(b,c,u)`) || strings.Contains(patched, `rX(b,k?void 0:c,u.groupKey)`) {
+		t.Fatalf("patched web/main.js still contains invalid rX(...) effort calls in SPc")
+	}
+	if !strings.Contains(patched, `!Array.isArray(_agOrchOpt)&&(_agOrchOpt.isCustom||typeof _agOrchOpt.label==="string")`) {
+		t.Fatalf("patched web/main.js missing non-array option guard in selectOrchestrator")
+	}
+
 	// 3. Both patches must remain strictly idempotent.
 	if _, mod1Again := PatchHybridModels(patched); mod1Again {
 		t.Fatalf("PatchHybridModels must be idempotent")

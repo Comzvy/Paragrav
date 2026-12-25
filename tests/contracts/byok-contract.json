@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "constants": {
+    "currentSchemaVersion": 2,
+    "defaultCooldownSeconds": 300,
+    "byokModelPrefix": "agy-byok::",
+    "autoProfileId": "auto",
+    "byokEffortMarker": "::effort=",
+    "byokPlaceholderStart": 1500,
+    "byokPlaceholderMax": 1650,
+    "byokOrchestratorSlot": 1650,
+    "byokOrchestratorModelId": "gemini-pro-orchestrator-hybrid",
+    "canonicalEffortOrder": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "providerOrder": [
+      "gemini",
+      "openrouter",
+      "openai",
+      "anthropic",
+      "custom_anthropic",
+      "deepseek",
+      "groq",
+      "xai",
+      "mistral",
+      "commandcode",
+      "opencode",
+      "custom"
+    ],
+    "mjsKnownMissingProviders": ["commandcode", "opencode"]
+  },
+  "modelKeys": [
+    {
+      "profileId": "auto",
+      "rawModelId": "gpt-4.1",
+      "effort": "",
+      "wantKey": "agy-byok::auto::gpt-4.1",
+      "wantEffort": "",
+      "wantOk": true
+    },
+    {
+      "profileId": "prof-1",
+      "rawModelId": "anthropic/claude-sonnet-4",
+      "effort": "high",
+      "wantKey": "agy-byok::prof-1::anthropic/claude-sonnet-4::effort=high",
+      "wantEffort": "high",
+      "wantOk": true
+    },
+    {
+      "profileId": "p2",
+      "rawModelId": "o3-mini",
+      "effort": "EXTRA-HIGH",
+      "wantKey": "agy-byok::p2::o3-mini::effort=xhigh",
+      "wantEffort": "xhigh",
+      "wantOk": true
+    },
+    {
+      "profileId": "custom-1",
+      "rawModelId": "gpt-4o",
+      "effort": "minimal",
+      "wantKey": "agy-byok::custom-1::gpt-4o::effort=minimal",
+      "wantEffort": "minimal",
+      "wantOk": true
+    }
+  ],
+  "efforts": {
+    "normalize": [
+      { "in": "HIGH", "want": "high" },
+      { "in": "medium", "want": "medium" },
+      { "in": "extra_high", "want": "xhigh" },
+      { "in": "off", "want": "none" },
+      { "in": "  minimal  ", "want": "minimal" },
+      { "in": "unknown-tier", "want": "" }
+    ],
+    "canonicalize": [
+      {
+        "in": ["high", "low", "HIGH", "bogus", "max", "none"],
+        "want": ["none", "low", "high", "max"]
+      }
+    ],
+    "clamp": [
+      {
+        "requested": "xhigh",
+        "supported": ["low", "medium", "high"],
+        "hasSupported": true,
+        "want": "high"
+      },
+      {
+        "requested": "minimal",
+        "supported": ["low", "high"],
+        "hasSupported": true,
+        "want": "low"
+      },
+      {
+        "requested": "medium",
+        "supported": [],
+        "hasSupported": false,
+        "want": "medium"
+      }
+    ]
+  },
+  "placeholders": [
+    { "in": "MODEL_PLACEHOLDER_M1500", "want": 1500 },
+    { "in": "MODEL_PLACEHOLDER_M1649", "want": 1649 },
+    { "in": "MODEL_PLACEHOLDER_M1650", "want": 1650 },
+    { "in": "MODEL_PLACEHOLDER_M1499", "want": -1 },
+    { "in": "MODEL_PLACEHOLDER_M1651", "want": -1 },
+    { "in": "gemini-2.5-pro", "want": -1 }
+  ],
+  "validModelIds": [
+    { "id": "gpt-4.1", "allowSlash": true, "want": true },
+    { "id": "anthropic/claude-sonnet-4", "allowSlash": true, "want": true },
+    { "id": "anthropic/claude-sonnet-4", "allowSlash": false, "want": false },
+    { "id": "../secret", "allowSlash": true, "want": false },
+    { "id": "", "allowSlash": true, "want": false }
+  ],
+  "officialAnthropicUrls": [
+    { "url": "https://api.anthropic.com/v1", "want": true },
+    { "url": "https://api.anthropic.com/v1/messages", "want": true },
+    { "url": "http://api.anthropic.com/v1", "want": true },
+    { "url": "https://proxy.example.com/v1", "want": false },
+    { "url": "not-a-url", "want": false }
+  ],
+  "dangerousPropKeys": [
+    { "key": "__proto__", "want": true },
+    { "key": "constructor", "want": true },
+    { "key": "prototype", "want": true },
+    { "key": "models", "want": false }
+  ],
+  "openaiChatUrls": [
+    {
+      "baseUrl": "https://api.openai.com",
+      "providerId": "openai",
+      "wireProtocol": "openai",
+      "want": "https://api.openai.com/v1/chat/completions"
+    },
+    {
+      "baseUrl": "https://api.openai.com/v1/",
+      "providerId": "openai",
+      "wireProtocol": "openai",
+      "want": "https://api.openai.com/v1/chat/completions"
+    },
+    {
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "providerId": "gemini",
+      "wireProtocol": "genai",
+      "want": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    },
+    {
+      "baseUrl": "https://custom.example.com/v1/chat/completions",
+      "providerId": "custom",
+      "wireProtocol": "openai",
+      "want": "https://custom.example.com/v1/chat/completions"
+    }
+  ],
+  "anthropicMessagesUrls": [
+    {
+      "baseUrl": "https://api.anthropic.com",
+      "want": "https://api.anthropic.com/v1/messages"
+    },
+    {
+      "baseUrl": "https://api.anthropic.com/v1/",
+      "want": "https://api.anthropic.com/v1/messages"
+    },
+    {
+      "baseUrl": "https://proxy.example.com/v1/chat/completions",
+      "want": "https://proxy.example.com/v1/messages"
+    }
+  ],
+  "genAiUrls": [
+    {
+      "baseUrl": "https://generativelanguage.googleapis.com",
+      "modelId": "gemini-2.5-pro",
+      "stream": false,
+      "want": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+    },
+    {
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/",
+      "modelId": "gemini-2.5-pro",
+      "stream": true,
+      "want": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    }
+  ]
+}

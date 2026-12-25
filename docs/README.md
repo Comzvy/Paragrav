@@ -23,7 +23,7 @@ Reference documentation and repository map for **Paragrav** (Android ARM64 & Win
 | [`../app/`](../app/) | Android Kotlin/JNI host (`com.paragrav`, `minSdk 24` / `targetSdk 28`, zero AndroidX/Compose bloat) |
 | [`../desktop/`](../desktop/) | Windows 11 x64 native Go + Win32 / Edge WebView2 host (`paragrav-desktop.exe`) |
 | [`../rust/`](../rust/) | Zero-dependency ARMv8.0-A Rust workspace (`agy-daemon`, `agy-patcher`, `agy-core-kit`, `libagy_native`, `liblse-compat`, etc.) |
-| [`../go/`](../go/) | Zero-dependency Go platform CLIs (`agy-build`, `agy-pkg`, `agy-env`, `agy-bus`, `agy-runner`, `agy-byok-proxy`, `agy-test`) and shared `pkg/byok` |
+| [`../go/`](../go/) | Zero-dependency Go platform CLIs (`agy-build`, `agy-svc` multicall for `byok`/`env`/`pkg`/`bus`/`runner`, standalone `agy-byok-proxy`, `agy-test`) and shared `pkg/byok` |
 | [`../web/`](../web/) | Shared workbench UI, Paragrav Light/Dark/System & custom themes, modular patches, and 30 locales |
 | [`../modules/`](../modules/) | Core glibc runtime, CA bundle, seed configs, specs, and POSIX shims for Android |
 | [`../env/`](../env/) | Android Bionic `$PREFIX` bootstrap, seed packages, and overlay scripts |

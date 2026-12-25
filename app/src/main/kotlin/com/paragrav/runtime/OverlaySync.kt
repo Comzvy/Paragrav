@@ -8,6 +8,7 @@ import android.util.Log
 import com.paragrav.install.EnvBundleManifest
 import com.paragrav.install.EnvInstaller
 import com.paragrav.install.EnvPaths
+import com.paragrav.install.PkgInstaller
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.IoUtil
 import com.paragrav.util.PathSafety
@@ -52,6 +53,7 @@ object OverlaySync {
         "bin/agy-fix-paths",
         "bin/agy-notify",
         "bin/agy-upgrade",
+        "bin/agy-svc",
         "bin/agy-pkg",
         "bin/agy-env",
         "bin/agy-bus",
@@ -216,6 +218,16 @@ object OverlaySync {
             }
             if (isTrackedCriticalBin(relPath)) {
                 binSizes[relPath] = assetBytes.size.toLong()
+            }
+        }
+
+        // When unified multicall agy-svc is present, ensure runtime symlinks/wrappers are
+        // created and stale standalone legacy ELF binaries are switched over atomically.
+        if (File(canonPrefix, "bin/agy-svc").isFile) {
+            try {
+                PkgInstaller.ensureEnvAliases(canonPrefix, canonPrefix, true)
+            } catch (e: Throwable) {
+                logWarn("failed to refresh agy-svc aliases: ${e.message}")
             }
         }
 

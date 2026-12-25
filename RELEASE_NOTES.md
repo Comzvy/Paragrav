@@ -4,6 +4,25 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.17
+
+Paragrav `v1.1.5-rc.17` (`versionCode 23`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.16`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Unified Multicall Go Binary (`agy-svc`) for Android Overlay (-62.4% / -13.19 MiB):**
+  - Consolidated `agy-pkg`, `agy-env`, `agy-bus`, `agy-runner`, and `byok` into a single ARMv8.0-A Go multicall binary `env/overlay/bin/agy-svc` (`7.94 MiB`, replacing `21.13 MiB` of 4 separate Go binaries) while keeping standalone `go/cmd/*` and cross-platform Desktop Companion `agy-byok-proxy-*` builds intact.
+  - Updated `go/internal/builder/rustbuild.go`, `.github/workflows/build-and-release.yml`, `.gitattributes`, `docs/ARCHITECTURE.md`, and `docs/README.md` to ship only `env/overlay/bin/agy-svc` so APK assets never duplicate binaries.
+  - Updated `PkgInstaller.kt`, `OverlaySync.kt`, and `PkgInstallerTest.kt` to create runtime symlinks/wrappers (`agy-pkg`, `pkg`, `agy-env`, `agy-system`, `agy-logs`, `termux-clipboard-{get,set}`, `agy-bus`, `agy-runner`) on device and replace stale legacy standalone ELFs on upgrade while preserving custom non-ELF user scripts.
+- **Cross-Runtime BYOK Contract Tests & `byok-proxy.mjs` Fix:**
+  - Added canonical golden fixture `tests/contracts/byok-contract.json` and dual-runtime test `go/internal/byok/contract_test.go` verifying parity across `go/internal/byok` and `app/src/main/assets/remote/byok-proxy.mjs`.
+  - Fixed `parsePlaceholderSlot` upper-bound check in `byok-proxy.mjs` so out-of-range slots (`MODEL_PLACEHOLDER_M1651`) return `-1` matching Go, and tracked `commandcode`/`opencode` provider order delta.
+- **Shared Go OAuth URL Matcher (`go/internal/oauth`):**
+  - Ported `OAuthConstants.kt` & `AuthUrlMatcher.kt` to `go/internal/oauth` with unit tests for future cross-platform reuse.
+- **Includes Preceding `main` Commits Since `v1.1.5-rc.16`:**
+  - Replaced provider tabs with Hybrid-style picker card in Account UI (`0b89e2e`).
+  - Added invalid tool-call loop guard and CommandCode reasoning/schema fixes (`d5909b6`).
+
+---
+
 ## v1.1.5-rc.16
 
 Paragrav `v1.1.5-rc.16` (`versionCode 22`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.14`, `v1.1.4`, and earlier `v1.x` releases.

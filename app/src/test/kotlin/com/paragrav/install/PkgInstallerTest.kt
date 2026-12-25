@@ -108,10 +108,56 @@ class PkgInstallerTest {
         }
     }
 
+    private fun testAgySvcMulticallLayoutAndLegacyElfReplacement() {
+        val root = createTempRoot()
+        try {
+            val stage = root.resolve("stage").toFile()
+            val bin = File(stage, "bin")
+            assertTrue("mkdir agy-svc bin", bin.mkdirs())
+
+            val elfBytes = byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())
+            Files.write(File(bin, "agy-svc").toPath(), elfBytes)
+            // Legacy standalone ELF binaries should be replaced when replaceLegacyElf=true
+            Files.write(File(bin, "agy-pkg").toPath(), elfBytes)
+            Files.write(File(bin, "agy-bus").toPath(), elfBytes)
+            // Custom non-ELF script must always be preserved
+            val customLogs = File(bin, "agy-logs")
+            Files.write(customLogs.toPath(), "#!/bin/sh\necho custom-logs\n".toByteArray(StandardCharsets.UTF_8))
+
+            val targetPrefix = File("/data/user/0/com.paragrav/files/usr")
+            PkgInstaller.installPureGo(stage, targetPrefix)
+            PkgInstaller.ensureEnvAliases(stage, targetPrefix, true)
+
+            val pkgWrapper = File(bin, "pkg")
+            assertTrue("agy-svc bin/pkg exists", pkgWrapper.isFile)
+            val pkgBody = String(Files.readAllBytes(pkgWrapper.toPath()), StandardCharsets.UTF_8)
+            assertTrue("pkg wrapper execs agy-svc pkg", pkgBody.contains("agy-svc") && pkgBody.contains(" pkg \"\$@\""))
+
+            for (alias in arrayOf(
+                "agy-pkg", "agy-env", "agy-system",
+                "termux-clipboard-get", "termux-clipboard-set",
+                "agy-bus", "agy-runner"
+            )) {
+                val f = File(bin, alias)
+                assertTrue("agy-svc alias $alias exists", f.exists())
+                val body = String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)
+                assertTrue("agy-svc alias $alias invokes agy-svc", body.contains("agy-svc"))
+            }
+            assertEq(
+                "custom non-ELF agy-logs preserved",
+                "#!/bin/sh\necho custom-logs\n",
+                String(Files.readAllBytes(customLogs.toPath()), StandardCharsets.UTF_8)
+            )
+        } finally {
+            deleteTree(root)
+        }
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testPureGoPkgAndEnvAliases()
+        testAgySvcMulticallLayoutAndLegacyElfReplacement()
         testTranslatorProfileAdaptation()
         testPrefixRewriterHandlesTermuxParagravAndLegacyPrefixes()
         println("PkgInstallerTest: ALL $passed ASSERTIONS PASSED")

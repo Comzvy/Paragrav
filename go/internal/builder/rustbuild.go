@@ -467,7 +467,10 @@ func buildLseCompat(cargoBin, rustDir, projectRoot string) error {
 }
 
 // BuildGoAndroidBinaries cross-compiles all on-device Go linux/arm64 binaries
-// (CGO_ENABLED=0, GOARM64=v8.0, -trimpath -ldflags="-s -w") into env/overlay/bin.
+// BuildGoAndroidBinaries cross-compiles the unified multicall Go binary `agy-svc`
+// (CGO_ENABLED=0, GOARM64=v8.0, -trimpath -ldflags="-s -w") into env/overlay/bin/agy-svc.
+// Legacy standalone Go binaries and symlinks are removed so APK assets never bundle duplicates;
+// Android's PkgInstaller creates the runtime symlinks/wrappers on device.
 func BuildGoAndroidBinaries(projectRoot string) ([]string, error) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
@@ -479,16 +482,6 @@ func BuildGoAndroidBinaries(projectRoot string) ([]string, error) {
 		return nil, err
 	}
 
-	targets := []struct {
-		pkg string
-		out string
-	}{
-		{pkg: "./cmd/agy-pkg", out: "agy-pkg"},
-		{pkg: "./cmd/agy-env", out: "agy-env"},
-		{pkg: "./cmd/agy-bus", out: "agy-bus"},
-		{pkg: "./cmd/agy-runner", out: "agy-runner"},
-	}
-
 	envMap := environMap()
 	envMap["GOOS"] = "linux"
 	envMap["GOARCH"] = "arm64"
@@ -496,47 +489,36 @@ func BuildGoAndroidBinaries(projectRoot string) ([]string, error) {
 	envMap["CGO_ENABLED"] = "0"
 	envSlice := mapToEnviron(envMap)
 
-	var built []string
-	for _, t := range targets {
-		pkgDir := filepath.Join(goDir, filepath.FromSlash(strings.TrimPrefix(t.pkg, "./")))
-		if info, stErr := os.Stat(pkgDir); stErr != nil || !info.IsDir() {
-			continue
-		}
-		outPath := filepath.Join(overlayBin, t.out)
-		cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, t.pkg)
-		cmd.Dir = goDir
-		cmd.Env = envSlice
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return nil, fmt.Errorf("go build %s failed: %w", t.pkg, err)
-		}
-		if runtime.GOOS != "windows" {
-			_ = os.Chmod(outPath, 0o755)
-		}
-		built = append(built, outPath)
-		fmt.Printf("  [OK] %s (Go linux/arm64 v8.0)\n", outPath)
+	pkgDir := filepath.Join(goDir, "cmd", "agy-svc")
+	info, stErr := os.Stat(pkgDir)
+	if stErr != nil || !info.IsDir() {
+		return nil, fmt.Errorf("missing multicall Go package directory: %s", pkgDir)
 	}
 
-	// Create multi-call symlinks matching CI and Android overlay layout.
-	if runtime.GOOS != "windows" {
-		symlinks := [][2]string{
-			{"agy-pkg", "pkg"},
-			{"agy-env", "agy-system"},
-			{"agy-env", "agy-logs"},
-			{"agy-env", "termux-clipboard-get"},
-			{"agy-env", "termux-clipboard-set"},
-		}
-		for _, pair := range symlinks {
-			if _, err := os.Stat(filepath.Join(overlayBin, pair[0])); err != nil {
-				continue
-			}
-			linkPath := filepath.Join(overlayBin, pair[1])
-			_ = os.Remove(linkPath)
-			_ = os.Symlink(pair[0], linkPath)
-		}
+	outPath := filepath.Join(overlayBin, "agy-svc")
+	cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", outPath, "./cmd/agy-svc")
+	cmd.Dir = goDir
+	cmd.Env = envSlice
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go build ./cmd/agy-svc failed: %w", err)
 	}
-	return built, nil
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(outPath, 0o755)
+	}
+	fmt.Printf("  [OK] %s (Go linux/arm64 v8.0 multicall)\n", outPath)
+
+	// Remove stale standalone Go binaries and symlinks so APK assets ship only agy-svc.
+	stale := []string{
+		"agy-pkg", "agy-env", "agy-bus", "agy-runner",
+		"pkg", "agy-system", "agy-logs",
+		"termux-clipboard-get", "termux-clipboard-set",
+	}
+	for _, name := range stale {
+		_ = os.Remove(filepath.Join(overlayBin, name))
+	}
+	return []string{outPath}, nil
 }
 
 func environMap() map[string]string {

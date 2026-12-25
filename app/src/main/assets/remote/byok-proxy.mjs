@@ -1241,7 +1241,7 @@ export function parsePlaceholderSlot(model) {
   if (!m.startsWith('MODEL_PLACEHOLDER_M')) return -1;
   const slot = Number(m.slice('MODEL_PLACEHOLDER_M'.length).trim());
   if (!Number.isInteger(slot)) return -1;
-  if (slot < BYOK_PLACEHOLDER_START && slot !== BYOK_ORCHESTRATOR_SLOT) return -1;
+  if ((slot < BYOK_PLACEHOLDER_START || slot >= BYOK_PLACEHOLDER_MAX) && slot !== BYOK_ORCHESTRATOR_SLOT) return -1;
   return slot;
 }
 

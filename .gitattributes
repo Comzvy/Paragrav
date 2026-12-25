@@ -20,8 +20,5 @@ env/overlay/bin/agy-notify binary
 env/overlay/bin/agy-upgrade binary
 env/overlay/bin/agy-patcher binary
 env/overlay/bin/agy-core-kit binary
-env/overlay/bin/agy-pkg binary
-env/overlay/bin/agy-env binary
-env/overlay/bin/agy-bus binary
-env/overlay/bin/agy-runner binary
+env/overlay/bin/agy-svc binary
 modules/core/glibc/* binary

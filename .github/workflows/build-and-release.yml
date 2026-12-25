@@ -339,18 +339,16 @@ jobs:
           (cd rust && cargo build --release --target aarch64-unknown-linux-gnu -p liblse-compat)
           install -m 0755 rust/target/aarch64-unknown-linux-gnu/release/liblse_compat.so modules/core/glibc/liblse_compat.so
 
-          # 4. Android ARMv8.0-A Go Bionic binaries (CGO_ENABLED=0, GOARM64=v8.0)
+          # 4. Android ARMv8.0-A Go Bionic multicall binary (CGO_ENABLED=0, GOARM64=v8.0)
+          # Remove stale standalone binaries/symlinks so APK assets ship only agy-svc;
+          # Android's PkgInstaller creates runtime symlinks/wrappers on device.
           (
             cd go
-            for cmd in agy-pkg agy-env agy-bus agy-runner; do
-              GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 \
-                go build -trimpath -ldflags="-s -w" -o "../env/overlay/bin/$cmd" "./cmd/$cmd"
-            done
-            ln -sf agy-pkg ../env/overlay/bin/pkg
-            ln -sf agy-env ../env/overlay/bin/agy-system
-            ln -sf agy-env ../env/overlay/bin/agy-logs
-            ln -sf agy-env ../env/overlay/bin/termux-clipboard-get
-            ln -sf agy-env ../env/overlay/bin/termux-clipboard-set
+            rm -f ../env/overlay/bin/agy-pkg ../env/overlay/bin/agy-env ../env/overlay/bin/agy-bus ../env/overlay/bin/agy-runner \
+                  ../env/overlay/bin/pkg ../env/overlay/bin/agy-system ../env/overlay/bin/agy-logs \
+                  ../env/overlay/bin/termux-clipboard-get ../env/overlay/bin/termux-clipboard-set
+            GOOS=linux GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 \
+              go build -trimpath -ldflags="-s -w" -o ../env/overlay/bin/agy-svc ./cmd/agy-svc
 
             # 5. Cross-platform Desktop Companion BYOK Proxy binaries
             GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/companion/agy-byok-proxy-linux-amd64 ./cmd/agy-byok-proxy

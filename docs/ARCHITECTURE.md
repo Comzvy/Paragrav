@@ -189,12 +189,13 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 
 | Binary (`go/cmd/*`) | Internal Package | Target Platforms | Role & Contract |
 | :--- | :--- | :--- | :--- |
+| `cmd/agy-svc` | `agy/internal/{byok,envkit,pkgmgr,iobus,runner}` | Android `linux/arm64` (`env/overlay/bin/agy-svc`) + Host | Unified multicall Go service binary sharing a single Go runtime (`byok`, `env`, `pkg`, `bus`, `runner`); replaces the 4 separate on-device Go binaries (`-62.4%` / `-13.19 MiB` in `env/overlay/bin/`). `PkgInstaller` creates runtime symlinks/wrappers (`agy-pkg`, `pkg`, `agy-env`, `agy-system`, `agy-logs`, `termux-clipboard-{get,set}`, `agy-bus`, `agy-runner`) on device |
 | `cmd/agy-byok-proxy` | `agy/internal/byok` | Host (`windows`/`linux`/`darwin` x `amd64`/`arm64`) | Zero-Node Desktop Companion Hybrid BYOK Proxy (`import`, `start`, `models`, `export`, `launch`, `remote`, flag-only daemon mode), `M1500..M1650`, SSE translation |
 | `cmd/agy-build` | `agy/internal/builder` | Host + Android `linux/arm64` | Master APK/web/env/upstream builder producing `dist/paragrav.apk` (`dist/paragrav-dev.apk` for `--dev`): `apk`, `rust`, `config`, `stage`, `align`, `sign`, `verify`, `env`, `web [build\|patch-main --diagnose]`, `upstream [check\|diagnose\|sync\|watch\|evaluate]` |
-| `cmd/agy-pkg` | `agy/internal/pkgmgr` | Android `linux/arm64` (`$PREFIX/bin/pkg`) | Native Bionic package manager (14 commands + apt compat flags), native `ar`/Release/`vercmp`/resolver/fail-closed `tar` |
-| `cmd/agy-env` | `agy/internal/envkit` | Android `linux/arm64` (`$PREFIX/bin/agy-env` + symlinks) | System diagnostics (`agy-system`), log viewer (`agy-logs`), Gateway HTTP clipboard (`termux-clipboard-{get,set}`) |
-| `cmd/agy-bus` | `agy/internal/iobus` | Android `linux/arm64` (`$PREFIX/bin/agy-bus`) | IO event bus (`split`, `fifo-listen`, `fifo-write`, `publish`, `sink`, `notify-tray`, `broadcast-url`) with FUSE-safe FIFO redirection |
-| `cmd/agy-runner` | `agy/internal/runner` | Android `linux/arm64` (`$PREFIX/bin/agy-runner`) | Standalone core supervisor (`prepare`, `start`, `stop`, `probe`, `e2e`) |
+| `cmd/agy-pkg` | `agy/internal/pkgmgr` | Standalone CLI (bundled via `agy-svc pkg`) | Native Bionic package manager (14 commands + apt compat flags), native `ar`/Release/`vercmp`/resolver/fail-closed `tar` |
+| `cmd/agy-env` | `agy/internal/envkit` | Standalone CLI (bundled via `agy-svc env`) | System diagnostics (`agy-system`), log viewer (`agy-logs`), Gateway HTTP clipboard (`termux-clipboard-{get,set}`) |
+| `cmd/agy-bus` | `agy/internal/iobus` | Standalone CLI (bundled via `agy-svc bus`) | IO event bus (`split`, `fifo-listen`, `fifo-write`, `publish`, `sink`, `notify-tray`, `broadcast-url`) with FUSE-safe FIFO redirection |
+| `cmd/agy-runner` | `agy/internal/runner` | Standalone CLI (bundled via `agy-svc runner`) | Standalone core supervisor (`prepare`, `start`, `stop`, `probe`, `e2e`) |
 | `cmd/agy-test` | `agy/internal/testrunner` | Host + Android `linux/arm64` | Unified verification gate (TLS cert 30d/60d check, `upstream` lockfile consistency check, workspace tests, Kotlin/JVM fail-closed skip accounting, web/env/pkg/byok-proxy smoke gates) |
 
 ### 6.1 Architectural Decision on `app/src/main/assets/remote/byok-proxy.mjs`

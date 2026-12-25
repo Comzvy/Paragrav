@@ -86,8 +86,10 @@ jobs:
             go/go.mod
             desktop/go.mod
 
-      - name: Setup Rust (stable)
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Rust (1.100.1)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.100.1
+        with:
+          toolchain: '1.100.1'
 
       - name: Install Android Build Tools & Hydrate Pinned Assets
         run: |
@@ -239,9 +241,10 @@ jobs:
             go/go.mod
             desktop/go.mod
 
-      - name: Setup Rust (aarch64-linux-android + aarch64-unknown-linux-gnu)
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Rust (1.100.1 · aarch64-linux-android + aarch64-unknown-linux-gnu)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.100.1
         with:
+          toolchain: '1.100.1'
           targets: aarch64-linux-android,aarch64-unknown-linux-gnu
 
       - name: Setup Android NDK

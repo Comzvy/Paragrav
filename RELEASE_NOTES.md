@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.16
+
+Paragrav `v1.1.5-rc.16` (`versionCode 22`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.14`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Pinned CI Rust Toolchain to `1.100.1` for ARMv8.0-A ELF Verification:**
+  - Pinned `dtolnay/rust-toolchain` to `1.100.1` in `.github/workflows/build-and-release.yml` and `.github/workflows/upstream-watch.yml` so all Android ARM64 Rust binaries (`agy-daemon`, `agy-fix-paths`, `agy-notify`, `agy-upgrade`, `agy-patcher`, `agy-core-kit`, `libagy_native.so`) remain strictly ARMv8.0-A with zero ARMv8.1+ LSE atomic instructions (avoids the `rustc 1.101.0` auto-update regression).
+  - Includes all changes from `v1.1.5-rc.15` (Hybrid-Orchestrator-style Account View & Switch picker in Manage Account for Web & Android Native, Ambient theme overrides, and `NativeBottomSheetTest.kt` unit tests).
+
+---
+
 ## v1.1.5-rc.15
 
 Paragrav `v1.1.5-rc.15` (`versionCode 21`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.14`, `v1.1.4`, and earlier `v1.x` releases.

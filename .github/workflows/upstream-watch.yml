@@ -179,8 +179,10 @@ jobs:
             go/go.mod
             desktop/go.mod
 
-      - name: Setup Rust (stable)
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Rust (1.100.1)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.100.1
+        with:
+          toolchain: '1.100.1'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0

@@ -9,7 +9,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import com.paragrav.BuildConfig
+import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
+import com.paragrav.ai.GoByokSidecar
 import com.paragrav.ai.local.LocalLlmManager
 import com.paragrav.browser.AgentBrowserCdpRouter
 import com.paragrav.gateway.SystemGatewayServer
@@ -281,6 +283,7 @@ class CoreServerService : Service() {
                     stopBackgroundDaemon()
                 }
                 if (destroyed || stoppingByUser) return@Thread
+                startGoByokSidecarIfEnabled()
                 val daemonBin = File(filesDir, "usr/bin/agy-daemon")
                 if (daemonBin.canExecute()) {
                     Log.i(TAG, "Starting autonomous background daemon...")
@@ -297,6 +300,19 @@ class CoreServerService : Service() {
                 Log.w(TAG, "Failed to start agy-daemon: ${e.message}")
             }
         }, "AgyDaemonStarter").start()
+    }
+
+    private fun startGoByokSidecarIfEnabled() {
+        try {
+            val cfg = AiModelManager.getConfig(this)
+            if (!cfg.optBoolean("enabled", false)) return
+            val cfgFile = GoByokSidecar.syncConfigFile(filesDir, cfg.toString())
+            val pidFile = GoByokSidecar.sidecarPidFile(filesDir)
+            val prefix = File(filesDir, "usr")
+            GoByokSidecar.start(prefix = prefix, configFile = cfgFile, pidFile = pidFile, port = 0)
+        } catch (t: Throwable) {
+            Log.w(TAG, "GoByokSidecar start skipped: ${t.message}")
+        }
     }
 
     private fun stopBackgroundDaemon() {
@@ -346,6 +362,10 @@ class CoreServerService : Service() {
             gatewayServer?.stop()
             browserCdpRouter?.stop()
             if (!superseded) {
+                try {
+                    GoByokSidecar.stop()
+                } catch (_: Throwable) {
+                }
                 if (asyncLlmStop) {
                     llamaStopThread = startLocalLlmStop()
                 } else {

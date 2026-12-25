@@ -234,8 +234,15 @@ object AiModelManager {
                     }
                 }
 
+                val mergedJson = merged.toString()
                 val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString(KEY_CONFIG_JSON, merged.toString()).commit()
+                prefs.edit().putString(KEY_CONFIG_JSON, mergedJson).commit()
+                if (GoByokSidecar.isRunning()) {
+                    try {
+                        GoByokSidecar.syncConfigFile(appContext.filesDir, mergedJson)
+                    } catch (_: Throwable) {
+                    }
+                }
                 true
             }
         } catch (e: Exception) {

@@ -2,6 +2,7 @@ package com.paragrav.ai
 
 import org.junit.Test
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -131,11 +132,39 @@ class GoByokSidecarTest {
         assertEq("caller JSONObject not mutated", "MODEL_PLACEHOLDER_M1500", req.getString("model"))
     }
 
+    private fun testConfigAndPidFileSync() {
+        val root = Files.createTempDirectory("agy-go-byok-sidecar-cfg-")
+        try {
+            val filesDir = root.toFile()
+            val cfgFile = GoByokSidecar.sidecarConfigFile(filesDir)
+            val pidFile = GoByokSidecar.sidecarPidFile(filesDir)
+            assertEq("runtime config path", File(File(filesDir, "runtime"), "byok-sidecar-config.json"), cfgFile)
+            assertEq("runtime pid path", File(File(filesDir, "runtime"), "byok-sidecar.pid"), pidFile)
+
+            val firstJson = """{"schemaVersion":2,"enabled":true,"activeProvider":"openai"}"""
+            val written1 = GoByokSidecar.syncConfigFile(filesDir, firstJson)
+            assertEq("syncConfigFile returns target", cfgFile, written1)
+            assertTrue("config file exists", cfgFile.isFile)
+            assertEq("config content matches", firstJson, cfgFile.readText(StandardCharsets.UTF_8))
+            val leftoverTmp = File(cfgFile.parentFile, cfgFile.name + ".tmp")
+            assertFalse("no temp file leftover", leftoverTmp.exists())
+
+            val secondJson = """{"schemaVersion":2,"enabled":true,"activeProvider":"anthropic"}"""
+            val written2 = GoByokSidecar.syncConfigFile(filesDir, secondJson)
+            assertEq("second sync returns target", cfgFile, written2)
+            assertEq("overwritten config matches", secondJson, cfgFile.readText(StandardCharsets.UTF_8))
+            assertFalse("no temp leftover after overwrite", leftoverTmp.exists())
+        } finally {
+            deleteTree(root)
+        }
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testResolveBinaryAndBuildCommand()
         testStartupAndHealthParsing()
+        testConfigAndPidFileSync()
         println("GoByokSidecarTest: ALL $passed ASSERTIONS PASSED")
     }
 

@@ -4,6 +4,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -245,6 +246,58 @@ object GoByokSidecar {
 
     @JvmStatic
     fun isRunning(): Boolean = currentEndpoint() != null
+
+    /** Returns the private runtime config file path used by the Go BYOK sidecar. */
+    @JvmStatic
+    internal fun sidecarConfigFile(filesDir: File): File =
+        File(File(filesDir, "runtime"), "byok-sidecar-config.json")
+
+    /** Returns the runtime PID file path used by the Go BYOK sidecar. */
+    @JvmStatic
+    internal fun sidecarPidFile(filesDir: File): File =
+        File(File(filesDir, "runtime"), "byok-sidecar.pid")
+
+    /**
+     * Atomically synchronizes the BYOK JSON config to a private runtime file readable by
+     * `agy-svc byok`. Returns the target config [File] on success.
+     */
+    @JvmStatic
+    internal fun syncConfigFile(filesDir: File, configJson: String): File {
+        val target = sidecarConfigFile(filesDir)
+        val parent = target.parentFile ?: filesDir
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("cannot create runtime directory: ${parent.absolutePath}")
+        }
+        val tmp = File(parent, target.name + ".tmp")
+        val bytes = configJson.toByteArray(StandardCharsets.UTF_8)
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.flush()
+            try {
+                out.fd.sync()
+            } catch (_: Throwable) {
+            }
+        }
+        tmp.setReadable(false, false)
+        tmp.setReadable(true, true)
+        tmp.setWritable(false, false)
+        tmp.setWritable(true, true)
+        if (!tmp.renameTo(target)) {
+            if (target.exists() && !target.delete()) {
+                tmp.delete()
+                throw IOException("cannot replace config file: ${target.absolutePath}")
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw IOException("cannot rename config temp file to ${target.absolutePath}")
+            }
+        }
+        target.setReadable(false, false)
+        target.setReadable(true, true)
+        target.setWritable(false, false)
+        target.setWritable(true, true)
+        return target
+    }
 
     /** Starts the Go BYOK sidecar on loopback, returning its verified startup info or null. */
     @JvmStatic

@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.18
+
+Paragrav `v1.1.5-rc.18` (`versionCode 24`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.17`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Go BYOK Sidecar Delegation, Lifecycle & Config Sync on Android:**
+  - Wired optional loopback delegation in `CloudCodeHybridProxy.kt` to route non-local BYOK inference through `GoByokSidecar` (`agy-svc byok`, strict `127.0.0.1`) while preserving full Kotlin fallback on any failure.
+  - Activated automatic lifecycle management in `CoreServerService.kt`: starts `GoByokSidecar` after OverlaySync when BYOK is enabled (`enabled == true`, zero overhead for non-BYOK users) and stops it cleanly on service teardown.
+  - Added atomic owner-only config synchronization (`syncConfigFile` using temp file + rename and owner-only permissions) in `GoByokSidecar.kt`, kept in sync automatically by `AiModelManager.saveConfigJson(...)`.
+  - Added pure-JVM unit coverage in `GoByokSidecarTest.kt` for runtime config/PID paths and atomic config overwrite.
+- **Shared Pure-Go Relay Codec Package (`go/internal/relay`):**
+  - Ported `app/src/main/kotlin/com/paragrav/remote/RelayCodec.kt` to zero-dependency Go (`go/internal/relay/codec.go`): Base64 encode/decode (URL-safe tolerance), SSE stream parser, incremental JSON-array stream parser, Google/ConnectRPC/HTTP status-to-gRPC canonical mappers, proxy upstream error header extraction, and hex/random helpers (`crypto/rand`).
+  - Added full unit tests (`go/internal/relay/codec_test.go`) covering edge cases across all codec and status-mapping functions.
+
+---
+
 ## v1.1.5-rc.17
 
 Paragrav `v1.1.5-rc.17` (`versionCode 23`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.16`, `v1.1.4`, and earlier `v1.x` releases.

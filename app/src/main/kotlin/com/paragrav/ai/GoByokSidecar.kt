@@ -174,7 +174,7 @@ object GoByokSidecar {
      * back to the Kotlin proxy.
      */
     @JvmStatic
-    fun forwardInference(
+    internal fun forwardInference(
         byokModelKey: String,
         cloudCodeReq: JSONObject,
         isStream: Boolean,

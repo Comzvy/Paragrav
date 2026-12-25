@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.28
+
+Paragrav `v1.1.5-rc.28` (`versionCode 34`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.26`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.27` failed to compile due to `FileWriter.write('\n')` in `OpenCodeSupervisor.kt`).
+
+- **Fixed Kotlin Compile Error (`OpenCodeSupervisor.kt`):**
+  - Replaced `fw.write('\n')` with `fw.write("\n")` in `appendLogLine`.
+
+---
+
 ## v1.1.5-rc.27
 
 Paragrav `v1.1.5-rc.27` (`versionCode 33`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.26`, `v1.1.4`, and earlier `v1.x` releases.

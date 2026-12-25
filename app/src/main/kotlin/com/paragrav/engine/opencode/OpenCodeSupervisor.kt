@@ -335,7 +335,7 @@ class OpenCodeSupervisor(
             try {
                 FileWriter(file, true).use { fw ->
                     fw.write(line)
-                    fw.write('\n')
+                    fw.write("\n")
                 }
             } catch (_: Throwable) {
             }

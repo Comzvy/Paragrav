@@ -333,9 +333,9 @@ func TestExtractEmbeddedWebZipBrandAndSyncPreservation(t *testing.T) {
 
 	// Paragrav-owned files MUST remain intact.
 	for rel, want := range map[string]string{
-		"index.html":       "<title>Paragrav Owned</title>",
-		"jetbox.css":       "/* Paragrav Owned */",
-		"dark.png":         "PARAGRAV-PNG",
+		"index.html":        "<title>Paragrav Owned</title>",
+		"jetbox.css":        "/* Paragrav Owned */",
+		"dark.png":          "PARAGRAV-PNG",
 		"src/boot/guard.js": "// custom",
 	} {
 		got, err := os.ReadFile(filepath.Join(webDir, filepath.FromSlash(rel)))
@@ -415,6 +415,44 @@ func TestBumpAppPatchVersion(t *testing.T) {
 	ergJS, _ := os.ReadFile(filepath.Join(tmp, "desktop", "assets", "desktop-ergonomics.js"))
 	if !strings.Contains(string(ergJS), "Version 1.0.1 (Core 2.42.0)") {
 		t.Fatalf("desktop ergonomics.js not bumped: %s", string(ergJS))
+	}
+
+	// Pre-release numeric suffix bump: 1.1.5-rc.21 -> 1.1.5-rc.22 (code 27 -> 28).
+	tmpPre := writeSyntheticUpstreamRepo(t, "2.43.0", "2.43.0-5263520628080640")
+	preEnvPath := filepath.Join(tmpPre, "config", "app.env")
+	if err := os.WriteFile(preEnvPath, []byte("PKG=com.paragrav\nAPP_VERSION_NAME=1.1.5-rc.21\nAPP_VERSION_CODE=27\nCORE_VERSION=2.43.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	preRes, err := BumpAppPatchVersion(tmpPre)
+	if err != nil {
+		t.Fatalf("BumpAppPatchVersion(pre-release): %v", err)
+	}
+	if preRes.OldVersionName != "1.1.5-rc.21" || preRes.NewVersionName != "1.1.5-rc.22" || preRes.OldVersionCode != 27 || preRes.NewVersionCode != 28 {
+		t.Fatalf("unexpected pre-release bump result: %+v", preRes)
+	}
+	preEnv, err := ParseAppEnv(preEnvPath)
+	if err != nil || preEnv["APP_VERSION_NAME"] != "1.1.5-rc.22" || preEnv["APP_VERSION_CODE"] != "28" {
+		t.Fatalf("pre-release config/app.env not bumped: %+v (%v)", preEnv, err)
+	}
+	prePathsGo, _ := os.ReadFile(filepath.Join(tmpPre, "desktop", "internal", "config", "paths.go"))
+	if !strings.Contains(string(prePathsGo), `var AppVersionName = "1.1.5-rc.22"`) {
+		t.Fatalf("pre-release desktop paths.go not bumped: %s", string(prePathsGo))
+	}
+	preErgJS, _ := os.ReadFile(filepath.Join(tmpPre, "desktop", "assets", "desktop-ergonomics.js"))
+	if !strings.Contains(string(preErgJS), "Version 1.1.5-rc.22 (Core 2.43.0)") {
+		t.Fatalf("pre-release desktop ergonomics.js not bumped: %s", string(preErgJS))
+	}
+
+	// Non-numeric / non-incrementable versions must fail closed.
+	for _, badVer := range []string{"1.1.5-custom", "dev"} {
+		tmpBad := writeSyntheticUpstreamRepo(t, "2.43.0", "2.43.0-5263520628080640")
+		badEnvPath := filepath.Join(tmpBad, "config", "app.env")
+		if err := os.WriteFile(badEnvPath, []byte("PKG=com.paragrav\nAPP_VERSION_NAME="+badVer+"\nAPP_VERSION_CODE=27\nCORE_VERSION=2.43.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BumpAppPatchVersion(tmpBad); err == nil {
+			t.Fatalf("expected BumpAppPatchVersion(%q) to fail closed", badVer)
+		}
 	}
 }
 

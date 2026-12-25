@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -52,6 +53,7 @@ var (
 	reEnvAppVersionCode = regexp.MustCompile(`(?m)^(APP_VERSION_CODE=)(.*)$`)
 	reDesktopAppVer     = regexp.MustCompile(`(var\s+AppVersionName\s*=\s*")([^"]+)(")`)
 	reDesktopErgAppVer  = regexp.MustCompile(`(Version\s+)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(\s+\(Core\s+)`)
+	rePreReleaseNum     = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*\.)([0-9]+)$`)
 	reApkTargetFull     = regexp.MustCompile(`(TargetSHAFull\s*=\s*")([0-9a-f]{64})(")`)
 	reApkTargetNoBypass = regexp.MustCompile(`(TargetSHANoBypass\s*=\s*")([0-9a-f]{64})(")`)
 	reReadmeCoreVer     = regexp.MustCompile(`(<code>language_server</code> \(<code>v)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(</code>\))`)
@@ -509,9 +511,10 @@ type AppVersionBumpResult struct {
 	UpdatedFiles   []string `json:"updated_files"`
 }
 
-// BumpAppPatchVersion increments APP_VERSION_NAME's patch component (x.y.z -> x.y.(z+1))
-// and APP_VERSION_CODE (+1) in config/app.env, desktop/internal/config/paths.go, and
-// desktop/assets/desktop-ergonomics.js.
+// BumpAppPatchVersion increments APP_VERSION_NAME (x.y.z -> x.y.(z+1), or
+// x.y.z-<label>.N -> x.y.z-<label>.(N+1) for pre-releases like 1.1.5-rc.21)
+// and APP_VERSION_CODE (+1) in config/app.env, desktop/internal/config/paths.go,
+// and desktop/assets/desktop-ergonomics.js.
 func BumpAppPatchVersion(projectRoot string) (*AppVersionBumpResult, error) {
 	appEnvRel := "config/app.env"
 	appEnvAbs := filepath.Join(projectRoot, filepath.FromSlash(appEnvRel))
@@ -520,15 +523,29 @@ func BumpAppPatchVersion(projectRoot string) (*AppVersionBumpResult, error) {
 		return nil, fmt.Errorf("read %s: %w", appEnvRel, err)
 	}
 	oldVer := strings.TrimSpace(envMap["APP_VERSION_NAME"])
-	major, minor, patch, ok := parseNumericTriple(oldVer)
+	coreVer, pre := splitSemverCoreAndPre(oldVer)
+	major, minor, patch, ok := parseNumericTriple(coreVer)
 	if !ok {
 		return nil, fmt.Errorf("cannot bump non-numeric APP_VERSION_NAME %q", oldVer)
+	}
+	var newVer string
+	if pre == "" {
+		newVer = fmt.Sprintf("%d.%d.%d", major, minor, patch+1)
+	} else {
+		m := rePreReleaseNum.FindStringSubmatch(pre)
+		if m == nil {
+			return nil, fmt.Errorf("cannot bump non-numeric APP_VERSION_NAME %q", oldVer)
+		}
+		n, err := strconv.ParseUint(m[2], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("cannot bump non-numeric APP_VERSION_NAME %q", oldVer)
+		}
+		newVer = fmt.Sprintf("%d.%d.%d-%s%d", major, minor, patch, m[1], n+1)
 	}
 	var oldCode int
 	if _, err := fmt.Sscanf(strings.TrimSpace(envMap["APP_VERSION_CODE"]), "%d", &oldCode); err != nil || oldCode <= 0 {
 		return nil, fmt.Errorf("invalid APP_VERSION_CODE %q", envMap["APP_VERSION_CODE"])
 	}
-	newVer := fmt.Sprintf("%d.%d.%d", major, minor, patch+1)
 	newCode := oldCode + 1
 
 	res := &AppVersionBumpResult{

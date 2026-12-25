@@ -260,8 +260,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 110 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 6 OpenCode Account)",
-            seenJsMethodNames.size == 110,
+            "exact 116 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 6 OpenCode Account + 6 Dual-Engine OpenCode Switcher)",
+            seenJsMethodNames.size == 116,
         )
     }
 

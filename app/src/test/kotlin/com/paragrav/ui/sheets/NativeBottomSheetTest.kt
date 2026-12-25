@@ -156,7 +156,7 @@ class NativeBottomSheetTest {
             assertEq("canonical $id normalizes to itself", id, NativeSheetRouter.normalizeSheetId(id))
             assertTrue("canonical $id supported", NativeSheetRouter.isSupportedSheetId(id))
         }
-        assertEq("exact 5 canonical sheet IDs", 5, NativeSheetRouter.CANONICAL_SHEET_IDS.size)
+        assertEq("exact 6 canonical sheet IDs", 6, NativeSheetRouter.CANONICAL_SHEET_IDS.size)
 
         // Aliases
         assertEq("updates alias", NativeSheetRouter.SHEET_APP_UPDATES, NativeSheetRouter.normalizeSheetId("  Software-Updates "))
@@ -167,6 +167,7 @@ class NativeBottomSheetTest {
         assertEq("ai alias", NativeSheetRouter.SHEET_AI_MODELS, NativeSheetRouter.normalizeSheetId("ai_models_menu"))
         assertEq("byok alias", NativeSheetRouter.SHEET_AI_MODELS, NativeSheetRouter.normalizeSheetId("BYOK"))
         assertEq("local_ai alias", NativeSheetRouter.SHEET_AI_MODELS, NativeSheetRouter.normalizeSheetId("local-ai"))
+        assertEq("engine alias", NativeSheetRouter.SHEET_ENGINE, NativeSheetRouter.normalizeSheetId("engine_switcher"))
 
         // Rejected inputs
         assertEq("null rejected", null, NativeSheetRouter.normalizeSheetId(null))
@@ -183,6 +184,7 @@ class NativeBottomSheetTest {
         assertTrue("catalogue pre-registered", router.isRegistered(NativeSheetRouter.SHEET_CATALOGUE))
         assertFalse("ai_models awaits registration", router.isRegistered(NativeSheetRouter.SHEET_AI_MODELS))
         assertFalse("remote_desktop awaits registration", router.isRegistered(NativeSheetRouter.SHEET_REMOTE_DESKTOP))
+        assertFalse("engine awaits registration", router.isRegistered(NativeSheetRouter.SHEET_ENGINE))
         assertEq("3 builtins initially registered", 3, router.registeredSheetIds().size)
 
         // Registration & unregistration via aliases
@@ -190,7 +192,8 @@ class NativeBottomSheetTest {
         assertTrue("register ai_models via alias", router.register("byok") { error("unused") })
         assertTrue("ai_models now registered", router.isRegistered(NativeSheetRouter.SHEET_AI_MODELS))
         assertTrue("register remote_desktop", router.register(NativeSheetRouter.SHEET_REMOTE_DESKTOP) { error("unused") })
-        assertEq("all 5 registered", 5, router.registeredSheetIds().size)
+        assertTrue("register engine", router.register(NativeSheetRouter.SHEET_ENGINE) { error("unused") })
+        assertEq("all 6 registered", 6, router.registeredSheetIds().size)
         assertTrue("unregister remote_desktop", router.unregister("remote"))
         assertFalse("remote_desktop unregistered", router.isRegistered(NativeSheetRouter.SHEET_REMOTE_DESKTOP))
 

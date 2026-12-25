@@ -102,7 +102,7 @@ class NativeSheetRouterTest {
         assertFalse("isSupportedSheetId false for unknown", NativeSheetRouter.isSupportedSheetId("foo"))
         assertTrue("isSupportedSheetId true for ai_models", NativeSheetRouter.isSupportedSheetId("ai_models"))
 
-        // Registration of all 5 canonical sheets
+        // Registration of all 6 canonical sheets
         val router = NativeSheetRouter(registerBuiltins = true)
         assertTrue("app_updates pre-registered", router.isRegistered("app_updates"))
         assertTrue("google_accounts pre-registered", router.isRegistered("google_accounts"))

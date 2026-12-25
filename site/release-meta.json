@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.5-rc.19",
-  "version_code": 25,
+  "version": "v1.1.5-rc.20",
+  "version_code": 26,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Pure-Go Migration of 6 Android CLI Tools & 2 CI Scripts (zero external dependencies, go 1.22 compatible): Ported agy-common, agy-fix-paths, agy-notify, agy-upgrade, agy-patcher, agy-core-kit, and agy-daemon into go/internal/ and go/cmd/, and rebuilt the 6 Android ARMv8.0-A (GOARM64=v8.0, 16 KiB PT_LOAD) binaries in env/overlay/bin/.",
-    "Includes Preceding main Commit Since v1.1.5-rc.18: Added $PREFIX/etc/resolv.conf DNS fallback when /etc/resolv.conf is absent in go/internal/byok (1567dc8)."
+    "Fixed Use Hybrid in Chat on Accounts With a Native Google Orchestrator (v2.43.0): Updated PatchHybridOrchestrator (go/internal/builder/webpatch/patches_hybrid.go) to use EOc instead of row-grouper IOc so _agOrchOpt resolves to the orchestrator option rather than an array.",
+    "Configured TLS CA Cert Bundle for Android Go BYOK Sidecar: Updated GoByokSidecar.kt to set HOME, PREFIX, SSL_CERT_FILE (preferring $filesDir/runtime/certs/ca-certificates.crt, then $prefix/etc/tls/cert.pem), and GODEBUG=netdns=go (and strip LD_PRELOAD) when launching agy-svc byok."
   ]
 }

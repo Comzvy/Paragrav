@@ -93,6 +93,50 @@ object GoByokSidecar {
         return cmd
     }
 
+    /**
+     * Resolves the first readable PEM CA certificate bundle available to the Android sidecar.
+     * Prefers `$filesDir/runtime/certs/ca-certificates.crt`, then `$prefix/etc/tls/cert.pem`.
+     */
+    @JvmStatic
+    internal fun resolveCertFile(prefix: File, filesDir: File? = prefix.parentFile): File? {
+        val candidates = ArrayList<File>(2)
+        if (filesDir != null) {
+            candidates.add(File(File(File(filesDir, "runtime"), "certs"), "ca-certificates.crt"))
+        }
+        candidates.add(File(File(File(prefix, "etc"), "tls"), "cert.pem"))
+        return candidates.firstOrNull { it.isFile && it.length() > 0L }
+    }
+
+    /**
+     * Applies required runtime environment variables for the static Linux ARM64 Go sidecar on
+     * Android so TLS certificate verification and DNS resolution work without desktop `/etc` paths.
+     */
+    @JvmStatic
+    internal fun applyEnvironment(
+        env: MutableMap<String, String>,
+        prefix: File,
+        filesDir: File? = prefix.parentFile
+    ) {
+        if (filesDir != null && env["HOME"].isNullOrBlank()) {
+            env["HOME"] = filesDir.absolutePath
+        }
+        if (env["PREFIX"].isNullOrBlank()) {
+            env["PREFIX"] = prefix.absolutePath
+        }
+        if (env["SSL_CERT_FILE"].isNullOrBlank()) {
+            resolveCertFile(prefix, filesDir)?.let { cert ->
+                env["SSL_CERT_FILE"] = cert.absolutePath
+            }
+        }
+        val godebug = env["GODEBUG"]
+        if (godebug.isNullOrBlank()) {
+            env["GODEBUG"] = "netdns=go"
+        } else if (!godebug.split(',').any { it.trim() == "netdns=go" }) {
+            env["GODEBUG"] = "$godebug,netdns=go"
+        }
+        env.remove("LD_PRELOAD")
+    }
+
     /** Parses the single startup JSON line written to stdout by `go/internal/byok`. */
     @JvmStatic
     internal fun parseStartupLine(line: String?): StartupInfo? {
@@ -321,6 +365,7 @@ object GoByokSidecar {
         val cmd = buildCommand(bin, isMulticall, port, configFile, pidFile, upstreams)
         return try {
             val pb = ProcessBuilder(cmd)
+            applyEnvironment(pb.environment(), prefix)
             pb.redirectErrorStream(false)
             val proc = pb.start()
             val reader = BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8))

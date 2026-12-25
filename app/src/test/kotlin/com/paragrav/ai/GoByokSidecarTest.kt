@@ -159,12 +159,55 @@ class GoByokSidecarTest {
         }
     }
 
+    private fun testEnvironmentSetup() {
+        val root = Files.createTempDirectory("agy-go-byok-sidecar-env-")
+        try {
+            val filesDir = root.toFile()
+            val prefix = File(filesDir, "usr")
+            val tlsCert = File(File(File(prefix, "etc"), "tls"), "cert.pem")
+            assertTrue("mkdir tls", tlsCert.parentFile.mkdirs())
+            Files.write(tlsCert.toPath(), "DUMMY-TLS-CERT".toByteArray(StandardCharsets.UTF_8))
+
+            // Falls back to $PREFIX/etc/tls/cert.pem when runtime cert is absent.
+            val env1 = HashMap<String, String>()
+            env1["LD_PRELOAD"] = "/fake/liblse_compat.so"
+            GoByokSidecar.applyEnvironment(env1, prefix, filesDir)
+            assertEq("HOME set", filesDir.absolutePath, env1["HOME"])
+            assertEq("PREFIX set", prefix.absolutePath, env1["PREFIX"])
+            assertEq("SSL_CERT_FILE falls back to prefix cert", tlsCert.absolutePath, env1["SSL_CERT_FILE"])
+            assertEq("GODEBUG sets netdns=go", "netdns=go", env1["GODEBUG"])
+            assertFalse("LD_PRELOAD removed", env1.containsKey("LD_PRELOAD"))
+
+            // Prefers $filesDir/runtime/certs/ca-certificates.crt when present.
+            val runtimeCert = File(File(File(filesDir, "runtime"), "certs"), "ca-certificates.crt")
+            assertTrue("mkdir runtime certs", runtimeCert.parentFile.mkdirs())
+            Files.write(runtimeCert.toPath(), "DUMMY-RUNTIME-CERT".toByteArray(StandardCharsets.UTF_8))
+
+            val env2 = HashMap<String, String>()
+            env2["GODEBUG"] = "madvdontneed=1"
+            GoByokSidecar.applyEnvironment(env2, prefix, filesDir)
+            assertEq("SSL_CERT_FILE prefers runtime cert", runtimeCert.absolutePath, env2["SSL_CERT_FILE"])
+            assertEq("GODEBUG appends netdns=go", "madvdontneed=1,netdns=go", env2["GODEBUG"])
+
+            // Preserves explicit overrides.
+            val env3 = HashMap<String, String>()
+            env3["SSL_CERT_FILE"] = "/custom/ca.pem"
+            env3["GODEBUG"] = "netdns=go,http2debug=1"
+            GoByokSidecar.applyEnvironment(env3, prefix, filesDir)
+            assertEq("explicit SSL_CERT_FILE preserved", "/custom/ca.pem", env3["SSL_CERT_FILE"])
+            assertEq("GODEBUG not duplicated", "netdns=go,http2debug=1", env3["GODEBUG"])
+        } finally {
+            deleteTree(root)
+        }
+    }
+
     @Test
     fun runSuite() {
         passed = 0
         testResolveBinaryAndBuildCommand()
         testStartupAndHealthParsing()
         testConfigAndPidFileSync()
+        testEnvironmentSetup()
         println("GoByokSidecarTest: ALL $passed ASSERTIONS PASSED")
     }
 

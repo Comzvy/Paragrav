@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -226,6 +229,74 @@ var streamCopyBufPool = sync.Pool{
 	},
 }
 
+var standardSystemCertFiles = []string{
+	"/etc/ssl/certs/ca-certificates.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/ssl/ca-bundle.pem",
+	"/etc/pki/tls/cacert.pem",
+	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+	"/etc/ssl/cert.pem",
+}
+
+func resolveFallbackCertFile(goos string, getenv func(string) string, exePath string) string {
+	if goos != "linux" && goos != "android" {
+		return ""
+	}
+	if strings.TrimSpace(getenv("SSL_CERT_FILE")) != "" || strings.TrimSpace(getenv("SSL_CERT_DIR")) != "" {
+		return ""
+	}
+	for _, p := range standardSystemCertFiles {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return ""
+		}
+	}
+	var candidates []string
+	if prefix := strings.TrimSpace(getenv("PREFIX")); prefix != "" {
+		candidates = append(candidates, filepath.Join(prefix, "etc", "tls", "cert.pem"))
+	}
+	if home := strings.TrimSpace(getenv("HOME")); home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "runtime", "certs", "ca-certificates.crt"),
+			filepath.Join(home, "usr", "etc", "tls", "cert.pem"),
+		)
+	}
+	if exePath != "" {
+		binDir := filepath.Dir(exePath)
+		prefix := filepath.Dir(binDir)
+		home := filepath.Dir(prefix)
+		candidates = append(candidates,
+			filepath.Join(prefix, "etc", "tls", "cert.pem"),
+			filepath.Join(home, "runtime", "certs", "ca-certificates.crt"),
+		)
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+func defaultTLSClientConfig() *tls.Config {
+	exePath, _ := os.Executable()
+	certFile := resolveFallbackCertFile(runtime.GOOS, os.Getenv, exePath)
+	if certFile == "" {
+		return nil
+	}
+	pemData, err := os.ReadFile(certFile)
+	if err != nil || len(pemData) == 0 {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemData) {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+	}
+}
+
 // NewSSRFGuardedTransport builds an *http.Transport whose DialContext validates both the
 // target host and ALL DNS-resolved IP addresses against ValidateUpstreamURL before dialing.
 func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, responseHeaderTimeout time.Duration) *http.Transport {
@@ -242,6 +313,7 @@ func NewSSRFGuardedTransport(selfPortFn func() int, disableCompression bool, res
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
+		TLSClientConfig:       defaultTLSClientConfig(),
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		DisableCompression:    disableCompression,

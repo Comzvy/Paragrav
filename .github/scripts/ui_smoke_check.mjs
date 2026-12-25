@@ -10,7 +10,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 const webDir = path.resolve(process.argv[2] || 'web');
 const outDir = path.resolve(process.argv[3] || 'ui-smoke-report');
@@ -92,21 +92,31 @@ function startStaticServer(rootDir) {
 }
 
 function runChrome(chromeBin, args) {
-  try {
-    return execFileSync(chromeBin, args, {
-      encoding: 'utf8',
-      timeout: 90000,
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
-    });
-  } catch (err) {
-    const stderr = String((err && err.stderr) || '').trim();
-    if (stderr) {
-      err.message = `${err.message}\n[chrome stderr] ${stderr.slice(0, 600)}`;
-    }
-    throw err;
-  }
+  const env = { ...process.env };
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  return new Promise((resolve, reject) => {
+    execFile(
+      chromeBin,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: 90000,
+        maxBuffer: 16 * 1024 * 1024,
+        env,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const errText = String(stderr || '').trim();
+          if (errText) {
+            err.message = `${err.message}\n[chrome stderr] ${errText.slice(0, 600)}`;
+          }
+          reject(err);
+          return;
+        }
+        resolve(stdout);
+      }
+    );
+  });
 }
 
 async function main() {
@@ -160,7 +170,7 @@ async function main() {
     for (const vp of viewports) {
       const vpFlag = `--window-size=${vp.width},${vp.height}`;
 
-      runChrome(chromeBin, [
+      await runChrome(chromeBin, [
         ...baseFlags,
         vpFlag,
         `--screenshot=${vp.screenshot}`,
@@ -170,7 +180,7 @@ async function main() {
       const stat = fs.existsSync(vp.screenshot) ? fs.statSync(vp.screenshot) : null;
       const screenshotOk = Boolean(stat && stat.size > 1024);
 
-      const dom = runChrome(chromeBin, [
+      const dom = await runChrome(chromeBin, [
         ...baseFlags,
         vpFlag,
         '--dump-dom',

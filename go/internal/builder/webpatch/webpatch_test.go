@@ -330,8 +330,10 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 		strings.Contains(patched, `"byok-remote-enable-row"`) ||
 		strings.Contains(patched, `+ Use Android API Keys on Desktop...`) ||
 		strings.Contains(patched, `openByokSettings`) ||
-		!(strings.Contains(patched, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) || strings.Contains(patched, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`)) ||
-		strings.Contains(patched, `if(VL())return;`) || strings.Contains(patched, `if(DM())return;`) ||
+		!(strings.Contains(patched, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) ||
+			strings.Contains(patched, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) ||
+			strings.Contains(patched, `var _agIsMob=CM();(0,I.useEffect)(()=>{if(_agIsMob)return;`)) ||
+		strings.Contains(patched, `if(VL())return;`) || strings.Contains(patched, `if(DM())return;`) || strings.Contains(patched, `if(CM())return;`) ||
 		strings.Count(patched, `window.__agSettingsNavigateScreen=_fn;`) != 2 {
 		t.Fatalf("patched web/main.js missing hook-safe embedded Catalogue & Remote Settings screens or still contains removed Android BYOK sync strings")
 	}

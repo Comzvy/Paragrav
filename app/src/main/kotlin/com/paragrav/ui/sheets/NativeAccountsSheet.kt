@@ -1,10 +1,18 @@
 package com.paragrav.ui.sheets
 
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -14,10 +22,12 @@ import com.paragrav.oauth.OpenCodeAuthManager
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.GoogleAccountPool
 import com.paragrav.oauth.OAuthManager
+import com.paragrav.ui.touch.TouchMotionHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 /**
  * Full native Android Account management sheet backed by
@@ -110,6 +120,22 @@ object NativeAccountsSheet {
     internal const val TAB_GOOGLE = 0
     internal const val TAB_COMMANDCODE = 1
     internal const val TAB_OPENCODE = 2
+    internal const val ALL_ACCOUNTS_OPTION = "__all__"
+
+    @JvmStatic
+    internal fun resolveDisplayedAccountId(
+        requestedId: String?,
+        accountIds: List<String>,
+        activeId: String? = null,
+    ): String {
+        if (accountIds.isEmpty()) return ""
+        val req = requestedId?.trim().orEmpty()
+        if (req == ALL_ACCOUNTS_OPTION) return ALL_ACCOUNTS_OPTION
+        if (req.isNotEmpty() && accountIds.contains(req)) return req
+        val act = activeId?.trim().orEmpty()
+        if (act.isNotEmpty() && accountIds.contains(act)) return act
+        return accountIds.firstOrNull().orEmpty()
+    }
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NativeAccountsSheetIO").apply { isDaemon = true }
@@ -146,6 +172,303 @@ object NativeAccountsSheet {
         private var confirmRemoveId: String? = null
         private var ocInputKey: String = ""
         private var ocInputLabel: String = ""
+        private var selectedGoogleAccountId: String = ""
+        private var selectedCcAccountId: String = ""
+        private var selectedOcAccountId: String = ""
+
+        private data class PickerOption(
+            val value: String,
+            val label: String,
+            val sub: String,
+            val badge: String? = null,
+            val badgeTone: NativeBottomSheet.BadgeTone = NativeBottomSheet.BadgeTone.NEUTRAL,
+        )
+
+        private class ChevronDrawable(
+            private val color: Int,
+            private val strokeWidthPx: Float,
+        ) : Drawable() {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.STROKE
+                strokeWidth = strokeWidthPx
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val h = b.height().toFloat()
+                val cx = b.left + w / 2f
+                val cy = b.top + h / 2f
+                val halfW = w * 0.34f
+                val halfH = h * 0.16f
+                val p = Path().apply {
+                    moveTo(cx - halfW, cy - halfH)
+                    lineTo(cx, cy + halfH)
+                    lineTo(cx + halfW, cy - halfH)
+                }
+                canvas.drawPath(p, paint)
+            }
+
+            override fun setAlpha(alpha: Int) {
+                paint.alpha = alpha
+                invalidateSelf()
+            }
+
+            override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+                paint.colorFilter = colorFilter
+                invalidateSelf()
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+        }
+
+        private fun buildAccountPickerSlotCard(
+            title: String,
+            badgeText: String,
+            selectedLabel: String,
+            onOpenPicker: () -> Unit,
+        ): LinearLayout {
+            val p = sheet.palette
+            val slot = LinearLayout(sheet.activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(sheet.dp(12), sheet.dp(10), sheet.dp(12), sheet.dp(10))
+                background = GradientDrawable().apply {
+                    setColor(p.cardBgElevated)
+                    cornerRadius = sheet.dpF(16f)
+                    setStroke(max(1, sheet.dp(1)), p.cardBorder)
+                }
+            }
+            val head = LinearLayout(sheet.activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.START
+            }
+            val titleTv = TextView(sheet.activity).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            head.addView(titleTv)
+            head.addView(
+                sheet.createBadge(badgeText, NativeBottomSheet.BadgeTone.ACCENT),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(6) },
+            )
+            slot.addView(
+                head,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+
+            val pickerBtn = LinearLayout(sheet.activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = sheet.dp(44)
+                setPadding(sheet.dp(12), sheet.dp(8), sheet.dp(12), sheet.dp(8))
+                background = GradientDrawable().apply {
+                    setColor(p.cardBg)
+                    cornerRadius = sheet.dpF(14f)
+                    setStroke(max(1, sheet.dp(1)), p.cardBorder)
+                }
+                isClickable = true
+                isFocusable = true
+                contentDescription = "$title: $selectedLabel"
+                setOnClickListener { onOpenPicker() }
+                TouchMotionHelper.attachTactilePress(this, pressedScale = 1f, haptic = true)
+            }
+            val valTv = TextView(sheet.activity).apply {
+                text = selectedLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextColor(p.textPrimary)
+                isSingleLine = true
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            pickerBtn.addView(
+                valTv,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = sheet.dp(8)
+                },
+            )
+            val chevView = View(sheet.activity).apply {
+                background = ChevronDrawable(p.textMuted, sheet.dpF(1.6f))
+            }
+            pickerBtn.addView(
+                chevView,
+                LinearLayout.LayoutParams(sheet.dp(12), sheet.dp(12)),
+            )
+            slot.addView(
+                pickerBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(8) },
+            )
+            return slot
+        }
+
+        private fun openAccountPickerSheet(
+            title: String,
+            subtitle: String,
+            selectedValue: String,
+            options: List<PickerOption>,
+            allOption: PickerOption,
+            onSelect: (String) -> Unit,
+        ) {
+            val pickerSheet = NativeBottomSheet(host.activity, host.resolvePalette())
+            pickerSheet.setHeader(title = title, subtitle = subtitle)
+            pickerSheet.clearBody()
+            val listContainer = LinearLayout(host.activity).apply { orientation = LinearLayout.VERTICAL }
+
+            fun addOptionCard(opt: PickerOption, topMarginDp: Int) {
+                val pp = pickerSheet.palette
+                val isSel = opt.value == selectedValue
+                val card = LinearLayout(host.activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(pickerSheet.dp(12), pickerSheet.dp(10), pickerSheet.dp(12), pickerSheet.dp(10))
+                    background = GradientDrawable().apply {
+                        setColor(if (isSel) pp.accentSubtleBg else pp.cardBg)
+                        cornerRadius = pickerSheet.dpF(14f)
+                        setStroke(max(1, pickerSheet.dp(1)), if (isSel) pp.accentBorder else pp.cardBorder)
+                    }
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = opt.label
+                    setOnClickListener {
+                        onSelect(opt.value)
+                        pickerSheet.dismiss(animated = true)
+                    }
+                    TouchMotionHelper.attachTactilePress(this, pressedScale = 1f, haptic = true)
+                }
+                val infoCol = LinearLayout(host.activity).apply { orientation = LinearLayout.VERTICAL }
+                val lblTv = TextView(host.activity).apply {
+                    text = opt.label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(pp.textPrimary)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                infoCol.addView(lblTv)
+                if (opt.sub.isNotEmpty()) {
+                    val subTv = TextView(host.activity).apply {
+                        text = opt.sub
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextColor(pp.textMuted)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                    infoCol.addView(
+                        subTv,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = pickerSheet.dp(2) },
+                    )
+                }
+                card.addView(
+                    infoCol,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = pickerSheet.dp(8)
+                    },
+                )
+                val rightCol = LinearLayout(host.activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (!opt.badge.isNullOrEmpty()) {
+                    rightCol.addView(pickerSheet.createBadge(opt.badge, opt.badgeTone))
+                }
+                if (isSel) {
+                    val chkTv = TextView(host.activity).apply {
+                        text = "\u2713"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(pp.accent)
+                    }
+                    rightCol.addView(
+                        chkTv,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { if (rightCol.childCount > 0) marginStart = pickerSheet.dp(6) },
+                    )
+                }
+                card.addView(rightCol)
+                listContainer.addView(
+                    card,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = pickerSheet.dp(topMarginDp) },
+                )
+            }
+
+            fun rebuildList(query: String) {
+                listContainer.removeAllViews()
+                addOptionCard(allOption, 2)
+                val div = pickerSheet.createDivider()
+                listContainer.addView(
+                    div,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        max(1, pickerSheet.dp(1)),
+                    ).apply { topMargin = pickerSheet.dp(8); bottomMargin = pickerSheet.dp(8) },
+                )
+                val q = query.trim().lowercase(Locale.US)
+                val matched = if (q.isEmpty()) {
+                    options
+                } else {
+                    options.filter { opt ->
+                        opt.label.lowercase(Locale.US).contains(q) ||
+                            opt.sub.lowercase(Locale.US).contains(q)
+                    }
+                }
+                if (matched.isEmpty()) {
+                    listContainer.addView(
+                        pickerSheet.createEmptyState("No matching accounts", "Try a different search term."),
+                    )
+                } else {
+                    for (i in matched.indices) {
+                        addOptionCard(matched[i], if (i == 0) 0 else 8)
+                    }
+                }
+            }
+
+            if (options.size >= 6) {
+                val searchInput = pickerSheet.createTextInput(
+                    hint = "Search accounts...",
+                    inputType = InputType.TYPE_CLASS_TEXT,
+                )
+                searchInput.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        rebuildList(s?.toString().orEmpty())
+                    }
+                })
+                pickerSheet.addBodyView(searchInput)
+            }
+
+            rebuildList("")
+            pickerSheet.addBodyView(
+                listContainer,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = pickerSheet.dp(10) },
+            )
+            pickerSheet.show()
+        }
 
         fun bind() {
             sheet.addOnDismissListener {
@@ -489,6 +812,7 @@ object NativeAccountsSheet {
             )
 
             if (state.accounts.isEmpty()) {
+                selectedGoogleAccountId = ""
                 sheet.addBodyView(
                     sheet.createEmptyState(
                         title = "No Accounts Saved",
@@ -500,8 +824,76 @@ object NativeAccountsSheet {
                     ).apply { topMargin = sheet.dp(8) },
                 )
             } else {
-                for (i in state.accounts.indices) {
-                    val acct = state.accounts[i]
+                val ids = state.accounts.map { it.id }
+                var activeId = state.activeAccountId.takeIf { it.isNotBlank() } ?: ""
+                if (activeId.isBlank()) {
+                    activeId = state.accounts.firstOrNull { it.active }?.id.orEmpty()
+                }
+                val displayedId = resolveDisplayedAccountId(selectedGoogleAccountId, ids, activeId)
+                selectedGoogleAccountId = displayedId
+                val selectedAcct = state.accounts.firstOrNull { it.id == displayedId }
+                val selectedLabel = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    "All Accounts (${state.accounts.size})"
+                } else {
+                    selectedAcct?.let { it.email.ifEmpty { it.displayName.ifEmpty { it.id } } } ?: "Select account"
+                }
+                val googleOptions = state.accounts.map { acct ->
+                    val (pill, tone) = when {
+                        acct.active && acct.inCooldown -> "Active \u2022 Cooldown" to NativeBottomSheet.BadgeTone.WARNING
+                        acct.active -> "Active" to NativeBottomSheet.BadgeTone.ACCENT
+                        acct.inCooldown || acct.status == GoogleAccountPool.STATUS_EXHAUSTED -> "Cooldown" to NativeBottomSheet.BadgeTone.WARNING
+                        else -> "Saved" to NativeBottomSheet.BadgeTone.SUCCESS
+                    }
+                    val subParts = ArrayList<String>(3)
+                    subParts.add(if (acct.active) "Active" else "Saved")
+                    if (acct.displayName.isNotEmpty() && !acct.displayName.equals(acct.email, ignoreCase = true)) {
+                        subParts.add(acct.displayName)
+                    }
+                    if (acct.planName.isNotEmpty()) subParts.add(acct.planName)
+                    if (acct.quotaSummary.isNotEmpty()) subParts.add(acct.quotaSummary)
+                    PickerOption(
+                        value = acct.id,
+                        label = acct.email.ifEmpty { acct.displayName.ifEmpty { acct.id } },
+                        sub = subParts.joinToString(" \u2022 "),
+                        badge = pill,
+                        badgeTone = tone,
+                    )
+                }
+                sheet.addBodyView(
+                    buildAccountPickerSlotCard(
+                        title = "Account \u2014 View & Switch",
+                        badgeText = "Google Account",
+                        selectedLabel = selectedLabel,
+                        onOpenPicker = {
+                            openAccountPickerSheet(
+                                title = "Select Google Account",
+                                subtitle = "View or switch which saved Google account is displayed",
+                                selectedValue = displayedId,
+                                options = googleOptions,
+                                allOption = PickerOption(
+                                    value = ALL_ACCOUNTS_OPTION,
+                                    label = "Show All Accounts (${state.accounts.size})",
+                                    sub = "Display all saved accounts below",
+                                ),
+                            ) { picked ->
+                                selectedGoogleAccountId = picked
+                                render()
+                            }
+                        },
+                    ),
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+                val displayAccounts = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    state.accounts
+                } else {
+                    val single = state.accounts.filter { it.id == displayedId }
+                    if (single.isNotEmpty()) single else state.accounts
+                }
+                for (i in displayAccounts.indices) {
+                    val acct = displayAccounts[i]
                     val card = buildAccountCard(acct)
                     sheet.addBodyView(
                         card,
@@ -645,6 +1037,7 @@ object NativeAccountsSheet {
             )
 
             if (ccState.accounts.isEmpty()) {
+                selectedCcAccountId = ""
                 sheet.addBodyView(
                     sheet.createEmptyState(
                         title = "No CommandCode Accounts Saved",
@@ -656,8 +1049,67 @@ object NativeAccountsSheet {
                     ).apply { topMargin = sheet.dp(8) },
                 )
             } else {
-                for (i in ccState.accounts.indices) {
-                    val acct = ccState.accounts[i]
+                val ids = ccState.accounts.map { it.id }
+                var activeId = ccState.activeAccountId.takeIf { it.isNotBlank() } ?: ""
+                if (activeId.isBlank()) {
+                    activeId = ccState.accounts.firstOrNull { it.active }?.id.orEmpty()
+                }
+                val displayedId = resolveDisplayedAccountId(selectedCcAccountId, ids, activeId)
+                selectedCcAccountId = displayedId
+                val selectedAcct = ccState.accounts.firstOrNull { it.id == displayedId }
+                val selectedLabel = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    "All Accounts (${ccState.accounts.size})"
+                } else {
+                    selectedAcct?.let { it.name.ifEmpty { it.email.ifEmpty { it.id } } } ?: "Select account"
+                }
+                val ccOptions = ccState.accounts.map { acct ->
+                    val subParts = ArrayList<String>(2)
+                    subParts.add(if (acct.active) "Active" else "Saved")
+                    if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) subParts.add(acct.email)
+                    if (acct.userId.isNotEmpty()) subParts.add("ID ${acct.userId}")
+                    PickerOption(
+                        value = acct.id,
+                        label = acct.name.ifEmpty { acct.email.ifEmpty { acct.id } },
+                        sub = subParts.joinToString(" \u2022 "),
+                        badge = if (acct.active) "Active" else "Saved",
+                        badgeTone = if (acct.active) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.SUCCESS,
+                    )
+                }
+                sheet.addBodyView(
+                    buildAccountPickerSlotCard(
+                        title = "Account \u2014 View & Switch",
+                        badgeText = "CommandCode",
+                        selectedLabel = selectedLabel,
+                        onOpenPicker = {
+                            openAccountPickerSheet(
+                                title = "Select CommandCode Account",
+                                subtitle = "View or switch which saved CommandCode account is displayed",
+                                selectedValue = displayedId,
+                                options = ccOptions,
+                                allOption = PickerOption(
+                                    value = ALL_ACCOUNTS_OPTION,
+                                    label = "Show All Accounts (${ccState.accounts.size})",
+                                    sub = "Display all saved accounts below",
+                                ),
+                            ) { picked ->
+                                selectedCcAccountId = picked
+                                render()
+                            }
+                        },
+                    ),
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+                val displayAccounts = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    ccState.accounts
+                } else {
+                    val single = ccState.accounts.filter { it.id == displayedId }
+                    if (single.isNotEmpty()) single else ccState.accounts
+                }
+                for (i in displayAccounts.indices) {
+                    val acct = displayAccounts[i]
                     val card = buildCommandCodeAccountCard(acct)
                     sheet.addBodyView(
                         card,
@@ -763,6 +1215,7 @@ object NativeAccountsSheet {
                             actionBusy = false
                             confirmRemoveId = null
                             if (ok) {
+                                if (selectedCcAccountId == acct.id) selectedCcAccountId = ""
                                 statusMessage = "Removed ${acct.name}"
                                 statusTone = NativeBottomSheet.BadgeTone.SUCCESS
                                 refreshCommandCodeAsync(statusMessage, statusTone)
@@ -987,6 +1440,7 @@ object NativeAccountsSheet {
             )
 
             if (ocState.accounts.isEmpty()) {
+                selectedOcAccountId = ""
                 sheet.addBodyView(
                     sheet.createEmptyState(
                         title = "No OpenCode Accounts Saved",
@@ -995,8 +1449,64 @@ object NativeAccountsSheet {
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(8) },
                 )
             } else {
-                for (i in ocState.accounts.indices) {
-                    val acct = ocState.accounts[i]
+                val ids = ocState.accounts.map { it.id }
+                var activeId = ocState.activeAccountId.takeIf { it.isNotBlank() } ?: ""
+                if (activeId.isBlank()) {
+                    activeId = ocState.accounts.firstOrNull { it.active }?.id.orEmpty()
+                }
+                val displayedId = resolveDisplayedAccountId(selectedOcAccountId, ids, activeId)
+                selectedOcAccountId = displayedId
+                val selectedAcct = ocState.accounts.firstOrNull { it.id == displayedId }
+                val selectedLabel = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    "All Accounts (${ocState.accounts.size})"
+                } else {
+                    selectedAcct?.let { it.name.ifEmpty { it.email.ifEmpty { it.id } } } ?: "Select account"
+                }
+                val ocOptions = ocState.accounts.map { acct ->
+                    val subParts = ArrayList<String>(2)
+                    subParts.add(if (acct.active) "Active" else "Saved")
+                    if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) subParts.add(acct.email)
+                    if (acct.userId.isNotEmpty()) subParts.add("ID ${acct.userId}")
+                    PickerOption(
+                        value = acct.id,
+                        label = acct.name.ifEmpty { acct.email.ifEmpty { acct.id } },
+                        sub = subParts.joinToString(" \u2022 "),
+                        badge = if (acct.active) "Active" else "Saved",
+                        badgeTone = if (acct.active) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.SUCCESS,
+                    )
+                }
+                sheet.addBodyView(
+                    buildAccountPickerSlotCard(
+                        title = "Account \u2014 View & Switch",
+                        badgeText = "OpenCode",
+                        selectedLabel = selectedLabel,
+                        onOpenPicker = {
+                            openAccountPickerSheet(
+                                title = "Select OpenCode Account",
+                                subtitle = "View or switch which saved OpenCode account is displayed",
+                                selectedValue = displayedId,
+                                options = ocOptions,
+                                allOption = PickerOption(
+                                    value = ALL_ACCOUNTS_OPTION,
+                                    label = "Show All Accounts (${ocState.accounts.size})",
+                                    sub = "Display all saved accounts below",
+                                ),
+                            ) { picked ->
+                                selectedOcAccountId = picked
+                                render()
+                            }
+                        },
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(8) },
+                )
+                val displayAccounts = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    ocState.accounts
+                } else {
+                    val single = ocState.accounts.filter { it.id == displayedId }
+                    if (single.isNotEmpty()) single else ocState.accounts
+                }
+                for (i in displayAccounts.indices) {
+                    val acct = displayAccounts[i]
                     val card = buildOpenCodeAccountCard(acct)
                     sheet.addBodyView(
                         card,
@@ -1094,6 +1604,7 @@ object NativeAccountsSheet {
                             actionBusy = false
                             confirmRemoveId = null
                             if (ok) {
+                                if (selectedOcAccountId == acct.id) selectedOcAccountId = ""
                                 statusMessage = "Removed ${acct.name}"
                                 statusTone = NativeBottomSheet.BadgeTone.SUCCESS
                                 refreshOpenCodeAsync(statusMessage, statusTone)

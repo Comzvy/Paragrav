@@ -15,6 +15,7 @@ if (window.__agGoogleAccounts && window.__agGoogleAccounts.__installed) {
 var LIVE_QUOTA_THROTTLE_MS = 10000;
 var LIVE_QUOTA_INTERVAL_MS = 60000;
 var ACCOUNTS_CACHE_TTL_MS = 2500;
+var ALL_ACCOUNTS_OPTION = '__all__';
 var ACCOUNT_MUTATING_BRIDGE_METHODS = {
   beginAddGoogleAccount: true,
   resumeOrAddGoogleAccount: true,
@@ -85,8 +86,30 @@ var modalState = {
   isOpen: false,
   isActionPending: false,
   statusMsg: '',
-  statusKind: ''
+  statusKind: '',
+  selectedGoogleId: '',
+  selectedCcId: '',
+  selectedOcId: ''
 };
+
+function resolveDisplayedAccountId(requestedId, accounts, activeId) {
+  var list = Array.isArray(accounts) ? accounts : [];
+  if (list.length === 0) return '';
+  if (requestedId === ALL_ACCOUNTS_OPTION) return ALL_ACCOUNTS_OPTION;
+  var hasId = function (id) {
+    if (!id) return false;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) return true;
+    }
+    return false;
+  };
+  if (hasId(requestedId)) return requestedId;
+  if (hasId(activeId)) return activeId;
+  for (var j = 0; j < list.length; j++) {
+    if (list[j] && list[j].active) return list[j].id;
+  }
+  return (list[0] && list[0].id) || '';
+}
 
 function getBridgeToken() {
   return window.__AG_NATIVE_BRIDGE_TOKEN__ || '';

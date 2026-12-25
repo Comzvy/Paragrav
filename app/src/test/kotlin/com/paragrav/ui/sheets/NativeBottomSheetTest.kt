@@ -434,6 +434,33 @@ class NativeBottomSheetTest {
         )
         assertEq("pre-bucketed list preserved verbatim", preBucketed, NativeAccountsSheet.collapseModelsForDisplay(preBucketed))
 
+        // 2b. Accounts view-selector helper
+        assertEq(
+            "resolveDisplayedAccountId empty list",
+            "",
+            NativeAccountsSheet.resolveDisplayedAccountId("acc-1", emptyList(), "acc-1"),
+        )
+        assertEq(
+            "resolveDisplayedAccountId allows ALL_ACCOUNTS_OPTION",
+            NativeAccountsSheet.ALL_ACCOUNTS_OPTION,
+            NativeAccountsSheet.resolveDisplayedAccountId(NativeAccountsSheet.ALL_ACCOUNTS_OPTION, listOf("a", "b"), "b"),
+        )
+        assertEq(
+            "resolveDisplayedAccountId keeps explicit valid selection",
+            "a",
+            NativeAccountsSheet.resolveDisplayedAccountId("a", listOf("a", "b"), "b"),
+        )
+        assertEq(
+            "resolveDisplayedAccountId falls back to active id on stale selection",
+            "b",
+            NativeAccountsSheet.resolveDisplayedAccountId("removed-id", listOf("a", "b"), "b"),
+        )
+        assertEq(
+            "resolveDisplayedAccountId falls back to first when no active id",
+            "a",
+            NativeAccountsSheet.resolveDisplayedAccountId("", listOf("a", "b"), ""),
+        )
+
         // 3. Catalogue sheet pure-JVM helpers
         assertEq("derive GitHub HTTPS repo ID", "rtk", NativeCatalogueSheet.deriveItemIdFromGitHubUrl("https://github.com/rtk-ai/rtk.git"))
         assertEq("derive GitHub SSH repo ID", "impeccable", NativeCatalogueSheet.deriveItemIdFromGitHubUrl("git@github.com:pbakaus/impeccable.git"))

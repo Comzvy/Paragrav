@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.15
+
+Paragrav `v1.1.5-rc.15` (`versionCode 21`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.14`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Added Hybrid-Orchestrator-Style Account View & Switch Picker in Manage Account:**
+  - Added an Account View & Switch slot card (header label, provider pill badge, and full-width rounded dropdown picker button with chevron) across Web (`ManageAccount` full-screen, modal, and Desktop) in `web/src/patches/google_accounts/{config,modal,styles}.js` and Android Native in `NativeAccountsSheet.kt` for Google, CommandCode, and OpenCode tabs.
+  - Displays only the selected/active account detail card by default instead of stacking all saved accounts vertically, with a `Show All Accounts (N)` option in the bottom-sheet picker to view all accounts at once and automatic search filtering when 6+ accounts exist.
+  - Added Ambient Glass theme overrides for `.agy-ga-slot`, `.agy-ga-picker-btn`, and `.agy-ga-picker-search` in `web/src/patches/ambient_theme/styles.js`, plus `resolveDisplayedAccountId` unit tests in `NativeBottomSheetTest.kt`.
+
+---
+
 ## v1.1.5-rc.14
 
 Paragrav `v1.1.5-rc.14` (`versionCode 20`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.13`, `v1.1.4`, and earlier `v1.x` releases.

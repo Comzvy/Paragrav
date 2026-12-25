@@ -5,13 +5,308 @@
 
 var MODAL_ID = 'agy-google-accounts-modal';
 var activeGaSwipeCtrl = null;
+var activeGaPickerCleanup = null;
 var lastRenderedModalSig = '';
 var lastRenderedCcSig = '';
+var lastRenderedOcSig = '';
+
+function closeGaAccountPicker(opts) {
+  if (typeof activeGaPickerCleanup === 'function') {
+    var fn = activeGaPickerCleanup;
+    activeGaPickerCleanup = null;
+    try { fn(opts); } catch (_) {}
+  }
+}
+
+function createGaCheckSvg() {
+  var ns = 'http://www.w3.org/2000/svg';
+  if (typeof document.createElementNS === 'function') {
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.3');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M3.25 8.5L6.5 11.75L12.75 4.75');
+    svg.appendChild(path);
+    return svg;
+  }
+  var fallback = document.createElement('span');
+  fallback.textContent = '\u2713';
+  return fallback;
+}
+
+function openGaAccountPicker(config) {
+  ensureGaStyles();
+  closeGaAccountPicker({ force: true });
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agCloseOptionPicker === 'function') {
+      window.__agCloseOptionPicker({ force: true });
+    }
+  } catch (_) {}
+
+  var backdrop = document.createElement('div');
+  backdrop.className = 'agy-ga-picker-backdrop';
+  var pSheet = document.createElement('div');
+  pSheet.className = 'agy-ga-picker-sheet';
+
+  var pHandle = document.createElement('div');
+  pHandle.className = 'agy-sheet-handle';
+  pHandle.setAttribute('aria-label', 'Swipe down to dismiss');
+  var pPill = document.createElement('div');
+  pPill.className = 'agy-sheet-handle-pill';
+  pHandle.appendChild(pPill);
+  pSheet.appendChild(pHandle);
+
+  var pHead = document.createElement('div');
+  pHead.className = 'agy-ga-picker-head';
+  var pTitle = document.createElement('div');
+  pTitle.className = 'agy-ga-picker-title';
+  pTitle.textContent = config.title || 'Select account';
+  pHead.appendChild(pTitle);
+  if (config.subtitle) {
+    var pSub = document.createElement('div');
+    pSub.className = 'agy-ga-picker-sub';
+    pSub.textContent = config.subtitle;
+    pHead.appendChild(pSub);
+  }
+
+  var groups = Array.isArray(config.groups) ? config.groups : [];
+  var totalItems = 0;
+  groups.forEach(function (g) {
+    if (g && Array.isArray(g.items)) totalItems += g.items.length;
+  });
+
+  var query = '';
+  var sInput = null;
+  if (config.searchable || totalItems >= 6) {
+    sInput = document.createElement('input');
+    sInput.type = 'text';
+    sInput.className = 'agy-ga-picker-search';
+    sInput.placeholder = config.searchPlaceholder || 'Filter accounts...';
+    sInput.autocomplete = 'off';
+    sInput.spellcheck = false;
+    sInput.addEventListener('input', function (e) {
+      query = String((e.target && e.target.value) || '').trim().toLowerCase();
+      renderList();
+    });
+    sInput.addEventListener('keydown', function (e) {
+      if (e && (e.key === 'Escape' || e.keyCode === 27) && !e.isComposing && sInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        sInput.value = '';
+        query = '';
+        renderList();
+      }
+    });
+    pHead.appendChild(sInput);
+  }
+  pSheet.appendChild(pHead);
+
+  var pList = document.createElement('div');
+  pList.className = 'agy-ga-picker-list';
+  pSheet.appendChild(pList);
+
+  backdrop.appendChild(pSheet);
+  document.body.appendChild(backdrop);
+
+  var closed = false;
+  var dismissing = false;
+  var gaSwipe = null;
+
+  function finishClose() {
+    if (closed) return;
+    closed = true;
+    try {
+      if (typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', onPickerKeyDown, true);
+      }
+    } catch (_) {}
+    if (gaSwipe && typeof gaSwipe.destroy === 'function') {
+      try { gaSwipe.destroy(); } catch (_) {}
+    }
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (activeGaPickerCleanup === handlePickerClose) {
+      activeGaPickerCleanup = null;
+    }
+  }
+
+  function dismissPicker() {
+    if (closed || dismissing) return;
+    dismissing = true;
+    if (gaSwipe && typeof gaSwipe.dismissAnimated === 'function') {
+      gaSwipe.dismissAnimated();
+    } else {
+      finishClose();
+    }
+  }
+
+  function handlePickerClose(opts) {
+    if (opts && opts.force) {
+      finishClose();
+      return;
+    }
+    dismissPicker();
+  }
+
+  function onPickerKeyDown(ev) {
+    if (!ev || closed) return;
+    if (ev.key === 'Escape' || ev.keyCode === 27) {
+      if (sInput && sInput.value) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+      dismissPicker();
+    }
+  }
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', onPickerKeyDown, true);
+  }
+
+  activeGaPickerCleanup = handlePickerClose;
+  if (typeof window !== 'undefined' && typeof window.__agAttachSwipeDismiss === 'function') {
+    gaSwipe = window.__agAttachSwipeDismiss(backdrop, pSheet, finishClose, {
+      scrollSelector: '.agy-ga-picker-list',
+      headerSelector: '.agy-ga-picker-head',
+      handleEl: pHandle
+    });
+  }
+
+  backdrop.addEventListener('click', function (ev) {
+    if (ev.target === backdrop) dismissPicker();
+  });
+
+  function renderList() {
+    pList.innerHTML = '';
+    var renderedGroups = 0;
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if (!g || !Array.isArray(g.items)) continue;
+      var gLabelLow = String(g.label || '').toLowerCase();
+      var filtered = !query ? g.items : g.items.filter(function (it) {
+        if (!it) return false;
+        var hay = (String(it.label || '') + ' ' + String(it.sub || '') + ' ' + gLabelLow).toLowerCase();
+        return hay.indexOf(query) !== -1;
+      });
+      if (filtered.length === 0) continue;
+      if (renderedGroups > 0) {
+        var sep = document.createElement('div');
+        sep.className = 'agy-ga-picker-sep';
+        pList.appendChild(sep);
+      }
+      renderedGroups++;
+      if (g.label) {
+        var gHdr = document.createElement('div');
+        gHdr.className = 'agy-ga-picker-group';
+        gHdr.textContent = g.label;
+        pList.appendChild(gHdr);
+      }
+      for (var j = 0; j < filtered.length; j++) {
+        (function (it) {
+          var isSel = String(it.value) === String(config.value);
+          var rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'agy-ga-picker-item' + (isSel ? ' selected' : '');
+          rowBtn.setAttribute('role', 'option');
+          rowBtn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+
+          var main = document.createElement('div');
+          main.className = 'agy-ga-picker-item-main';
+          var lbl = document.createElement('div');
+          lbl.className = 'agy-ga-picker-item-label';
+          lbl.textContent = it.label || '';
+          if (it.label) lbl.title = it.label;
+          main.appendChild(lbl);
+          if (it.sub) {
+            var subEl = document.createElement('div');
+            subEl.className = 'agy-ga-picker-item-sub';
+            subEl.textContent = it.sub;
+            subEl.title = it.sub;
+            main.appendChild(subEl);
+          }
+          rowBtn.appendChild(main);
+
+          if (it.badge || isSel) {
+            var rWrap = document.createElement('div');
+            rWrap.className = 'agy-ga-picker-item-right';
+            if (it.badge) {
+              var bdg = document.createElement('span');
+              bdg.className = it.badgeCls || 'agy-ga-pill ok';
+              bdg.textContent = it.badge;
+              rWrap.appendChild(bdg);
+            }
+            if (isSel) {
+              var chk = document.createElement('span');
+              chk.className = 'agy-ga-picker-check';
+              chk.appendChild(createGaCheckSvg());
+              rWrap.appendChild(chk);
+            }
+            rowBtn.appendChild(rWrap);
+          }
+
+          rowBtn.addEventListener('click', function () {
+            dismissPicker();
+            if (typeof config.onSelect === 'function') config.onSelect(it.value, it);
+          });
+          pList.appendChild(rowBtn);
+        })(filtered[j]);
+      }
+    }
+  }
+
+  renderList();
+}
+
+function createGaAccountPickerSlot(opts) {
+  var card = document.createElement('div');
+  card.className = 'agy-ga-slot';
+
+  var head = document.createElement('div');
+  head.className = 'agy-ga-slot-head';
+  var label = document.createElement('span');
+  label.className = 'agy-ga-slot-label';
+  label.textContent = opts.title || 'Account';
+  var badge = document.createElement('span');
+  badge.className = 'agy-ga-src-badge ' + (opts.badgeCls || 'google');
+  badge.textContent = opts.badgeText || 'Google Account';
+  head.appendChild(label);
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'agy-ga-picker-btn';
+  if (typeof opts.title === 'string') btn.title = opts.title;
+
+  var valSpan = document.createElement('span');
+  valSpan.className = 'agy-ga-picker-val';
+  valSpan.textContent = opts.selectedLabel || '';
+  valSpan.title = opts.selectedLabel || '';
+  btn.appendChild(valSpan);
+
+  var chev = document.createElement('span');
+  chev.className = 'agy-ga-picker-chev';
+  chev.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+  btn.appendChild(chev);
+
+  if (typeof opts.onClick === 'function') {
+    btn.addEventListener('click', opts.onClick);
+  }
+  card.appendChild(btn);
+  return card;
+}
 
 function closeGoogleAccountsModal() {
   modalState.isOpen = false;
   modalState.isActionPending = false;
   lastRenderedModalSig = '';
+  closeGaAccountPicker({ force: true });
   if (activeGaSwipeCtrl) {
     try { activeGaSwipeCtrl.destroy(); } catch (_) {}
     activeGaSwipeCtrl = null;
@@ -139,6 +434,7 @@ function buildModalRenderSignature(data) {
       statusMsg: modalState.statusMsg || '',
       pending: !!(data && data.pendingAddAccount),
       hasDiskToken: !!(data && data.hasDiskToken),
+      selectedGoogleId: modalState.selectedGoogleId || '',
       accounts: Array.isArray(data && data.accounts) ? data.accounts : []
     });
   } catch (_) {
@@ -192,7 +488,67 @@ function renderModalContent(body, footer, force) {
     body.appendChild(pend);
   }
 
-  // Accounts list
+  // Picker Slot + Accounts list
+  if (data && data.ok !== false && accounts.length > 0) {
+    var selectedGoogleId = resolveDisplayedAccountId(modalState.selectedGoogleId, accounts, data.activeAccountId);
+    modalState.selectedGoogleId = selectedGoogleId;
+    var selectedGoogleAcct = null;
+    var googlePickerItems = [];
+    for (var gi = 0; gi < accounts.length; gi++) {
+      var gaItem = accounts[gi];
+      if (!gaItem) continue;
+      if (gaItem.id === selectedGoogleId) selectedGoogleAcct = gaItem;
+      var gaSubParts = [gaItem.active ? 'Active' : 'Saved'];
+      if (gaItem.planName) gaSubParts.push(gaItem.planName);
+      if (gaItem.quotaSummary) gaSubParts.push(gaItem.quotaSummary);
+      googlePickerItems.push({
+        value: gaItem.id,
+        label: gaItem.email || gaItem.displayName || gaItem.id,
+        sub: gaSubParts.join(' • ') || 'OAuth token saved',
+        badge: gaItem.active ? 'Active' : 'Saved',
+        badgeCls: gaItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
+      });
+    }
+    var googleSelectedLabel = selectedGoogleId === ALL_ACCOUNTS_OPTION
+      ? ('All Accounts (' + accounts.length + ')')
+      : (selectedGoogleAcct ? (selectedGoogleAcct.email || selectedGoogleAcct.displayName || selectedGoogleAcct.id) : 'Select account');
+    var googleGroups = [
+      {
+        label: 'View',
+        items: [{
+          value: ALL_ACCOUNTS_OPTION,
+          label: 'Show All Accounts (' + accounts.length + ')',
+          sub: 'Display all saved accounts below'
+        }]
+      },
+      {
+        label: 'Google Account',
+        items: googlePickerItems
+      }
+    ];
+    body.appendChild(createGaAccountPickerSlot({
+      title: 'Account — View & Switch',
+      badgeText: 'Google Account',
+      badgeCls: 'google',
+      selectedLabel: googleSelectedLabel,
+      onClick: function () {
+        openGaAccountPicker({
+          title: 'Select Google Account',
+          subtitle: 'View or switch which saved Google account is displayed',
+          value: selectedGoogleId,
+          groups: googleGroups,
+          searchPlaceholder: 'Search Google accounts...',
+          onSelect: function (val) {
+            modalState.selectedGoogleId = String(val || '');
+            renderModalContent(body, footer, true);
+          }
+        });
+      }
+    }));
+  } else if (accounts.length === 0) {
+    modalState.selectedGoogleId = '';
+  }
+
   var list = document.createElement('div');
   list.className = 'agy-ga-list';
 
@@ -207,9 +563,16 @@ function renderModalContent(body, footer, force) {
     empty.className = 'agy-ga-section agy-ga-hint';
     empty.textContent = 'No accounts signed in. Paragrav works without Google login using BYOK (Settings -> AI Models & API Keys), or tap "+ Add Account" below to sign in.';
     list.appendChild(empty);
-  } else {
+  } else if (modalState.selectedGoogleId === ALL_ACCOUNTS_OPTION) {
     for (var i = 0; i < accounts.length; i++) {
       list.appendChild(buildAccountCard(accounts[i], i, accounts.length, body, footer));
+    }
+  } else {
+    for (var sIdx = 0; sIdx < accounts.length; sIdx++) {
+      if (accounts[sIdx] && accounts[sIdx].id === modalState.selectedGoogleId) {
+        list.appendChild(buildAccountCard(accounts[sIdx], 0, 1, body, footer));
+        break;
+      }
     }
   }
   body.appendChild(list);
@@ -433,6 +796,9 @@ function buildAccountCard(acct, idx, total, body, footer) {
   rmBtn.addEventListener('click', function () {
     callBridge('removeGoogleAccount', acct.id);
     invalidateAccountsCache();
+    if (modalState.selectedGoogleId === acct.id) {
+      modalState.selectedGoogleId = '';
+    }
     modalState.statusMsg = 'Removed account ' + (acct.email || acct.id);
     modalState.statusKind = 'ok';
     renderModalContent(body, footer, true);
@@ -447,6 +813,7 @@ var activeCommandCodeModal = null;
 window.__agCommandCodeAccountsCache = window.__agCommandCodeAccountsCache || null;
 
 function closeCommandCodeModal() {
+  closeGaAccountPicker({ force: true });
   if (activeCommandCodeModal && activeCommandCodeModal.parentNode) {
     activeCommandCodeModal.parentNode.removeChild(activeCommandCodeModal);
   }
@@ -461,6 +828,7 @@ function buildCommandCodeRenderSignature(st) {
       connected: !!(st && st.connected),
       hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
       loginInProgress: !!(st && st.loginInProgress),
+      selectedCcId: modalState.selectedCcId || '',
       accounts: normalizeCommandCodeAccounts(st)
     });
   } catch (_) {
@@ -489,14 +857,79 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
       'Unable to read CommandCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
     body.appendChild(errCard);
   } else if (list.length === 0) {
+    modalState.selectedCcId = '';
     var empty = document.createElement('div');
     empty.className = 'agy-ga-section agy-ga-hint';
     empty.textContent = 'No CommandCode accounts saved. Tap "+ Add CommandCode" below to sign in with browser.';
     body.appendChild(empty);
   } else {
+    var activeCcId = '';
+    for (var ai = 0; ai < list.length; ai++) {
+      if (list[ai] && list[ai].active) { activeCcId = list[ai].id || ''; break; }
+    }
+    var selectedCcId = resolveDisplayedAccountId(modalState.selectedCcId, list, activeCcId);
+    modalState.selectedCcId = selectedCcId;
+    var selectedCcAcct = null;
+    var ccPickerItems = [];
+    for (var ci = 0; ci < list.length; ci++) {
+      var ccItem = list[ci];
+      if (!ccItem) continue;
+      if (ccItem.id === selectedCcId) selectedCcAcct = ccItem;
+      var ccSubParts = [ccItem.active ? 'Active' : 'Saved'];
+      var ccMeta = ccItem.email || (ccItem.userId ? ('ID: ' + ccItem.userId) : '');
+      if (ccMeta) ccSubParts.push(ccMeta);
+      ccPickerItems.push({
+        value: ccItem.id,
+        label: ccItem.name || ccItem.email || ccItem.id,
+        sub: ccSubParts.join(' • '),
+        badge: ccItem.active ? 'Active' : 'Saved',
+        badgeCls: ccItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
+      });
+    }
+    var ccSelectedLabel = selectedCcId === ALL_ACCOUNTS_OPTION
+      ? ('All Accounts (' + list.length + ')')
+      : (selectedCcAcct ? (selectedCcAcct.name || selectedCcAcct.email || selectedCcAcct.id) : 'Select account');
+    var ccGroups = [
+      {
+        label: 'View',
+        items: [{
+          value: ALL_ACCOUNTS_OPTION,
+          label: 'Show All Accounts (' + list.length + ')',
+          sub: 'Display all saved accounts below'
+        }]
+      },
+      {
+        label: 'CommandCode',
+        items: ccPickerItems
+      }
+    ];
+    body.appendChild(createGaAccountPickerSlot({
+      title: 'Account — View & Switch',
+      badgeText: 'CommandCode',
+      badgeCls: 'cc',
+      selectedLabel: ccSelectedLabel,
+      onClick: function () {
+        openGaAccountPicker({
+          title: 'Select CommandCode Account',
+          subtitle: 'View or switch which saved CommandCode account is displayed',
+          value: selectedCcId,
+          groups: ccGroups,
+          searchPlaceholder: 'Search CommandCode accounts...',
+          onSelect: function (val) {
+            modalState.selectedCcId = String(val || '');
+            renderCommandCodeContent(body, footer, onAfterChange, true);
+          }
+        });
+      }
+    }));
+
     var listEl = document.createElement('div');
     listEl.className = 'agy-ga-list';
-    list.forEach(function (a) {
+    var renderList = selectedCcId === ALL_ACCOUNTS_OPTION
+      ? list
+      : list.filter(function (item) { return item && item.id === selectedCcId; });
+    if (renderList.length === 0) renderList = list;
+    renderList.forEach(function (a) {
       var card = document.createElement('div');
       card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
 
@@ -561,6 +994,9 @@ function renderCommandCodeContent(body, footer, onAfterChange, force) {
             window.Android.removeCommandCodeAccount(getBridgeToken(), a.id);
           }
         } catch (_) {}
+        if (modalState.selectedCcId === a.id) {
+          modalState.selectedCcId = '';
+        }
         lastRenderedCcSig = '';
         if (typeof onAfterChange === 'function') onAfterChange();
       });
@@ -652,6 +1088,7 @@ var lastRenderedOcSig = '';
 window.__agOpenCodeAccountsCache = window.__agOpenCodeAccountsCache || null;
 
 function closeOpenCodeModal() {
+  closeGaAccountPicker({ force: true });
   if (activeOpenCodeModal && activeOpenCodeModal.parentNode) {
     activeOpenCodeModal.parentNode.removeChild(activeOpenCodeModal);
   }
@@ -666,6 +1103,7 @@ function buildOpenCodeRenderSignature(st) {
       connected: !!(st && st.connected),
       hasLocalAuthFile: !!(st && st.hasLocalAuthFile),
       loginInProgress: !!(st && st.loginInProgress),
+      selectedOcId: modalState.selectedOcId || '',
       accounts: normalizeOpenCodeAccounts(st)
     });
   } catch (_) {
@@ -694,14 +1132,79 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
       'Unable to read OpenCode accounts. Force-close and reopen Paragrav to reconnect the native bridge.';
     body.appendChild(errCard);
   } else if (list.length === 0) {
+    modalState.selectedOcId = '';
     var empty = document.createElement('div');
     empty.className = 'agy-ga-section agy-ga-hint';
     empty.textContent = 'No OpenCode accounts saved. Enter an OpenCode Console API key below, open Console to create one, or import ~/.local/share/opencode/auth.json.';
     body.appendChild(empty);
   } else {
+    var activeOcId = '';
+    for (var oi = 0; oi < list.length; oi++) {
+      if (list[oi] && list[oi].active) { activeOcId = list[oi].id || ''; break; }
+    }
+    var selectedOcId = resolveDisplayedAccountId(modalState.selectedOcId, list, activeOcId);
+    modalState.selectedOcId = selectedOcId;
+    var selectedOcAcct = null;
+    var ocPickerItems = [];
+    for (var oci = 0; oci < list.length; oci++) {
+      var ocItem = list[oci];
+      if (!ocItem) continue;
+      if (ocItem.id === selectedOcId) selectedOcAcct = ocItem;
+      var ocSubParts = [ocItem.active ? 'Active' : 'Saved'];
+      var ocMeta = ocItem.email || (ocItem.userId ? ('ID: ' + ocItem.userId) : '');
+      if (ocMeta) ocSubParts.push(ocMeta);
+      ocPickerItems.push({
+        value: ocItem.id,
+        label: ocItem.name || ocItem.email || ocItem.id,
+        sub: ocSubParts.join(' • '),
+        badge: ocItem.active ? 'Active' : 'Saved',
+        badgeCls: ocItem.active ? 'agy-ga-pill active' : 'agy-ga-pill ok'
+      });
+    }
+    var ocSelectedLabel = selectedOcId === ALL_ACCOUNTS_OPTION
+      ? ('All Accounts (' + list.length + ')')
+      : (selectedOcAcct ? (selectedOcAcct.name || selectedOcAcct.email || selectedOcAcct.id) : 'Select account');
+    var ocGroups = [
+      {
+        label: 'View',
+        items: [{
+          value: ALL_ACCOUNTS_OPTION,
+          label: 'Show All Accounts (' + list.length + ')',
+          sub: 'Display all saved accounts below'
+        }]
+      },
+      {
+        label: 'OpenCode',
+        items: ocPickerItems
+      }
+    ];
+    body.appendChild(createGaAccountPickerSlot({
+      title: 'Account — View & Switch',
+      badgeText: 'OpenCode',
+      badgeCls: 'oc',
+      selectedLabel: ocSelectedLabel,
+      onClick: function () {
+        openGaAccountPicker({
+          title: 'Select OpenCode Account',
+          subtitle: 'View or switch which saved OpenCode account is displayed',
+          value: selectedOcId,
+          groups: ocGroups,
+          searchPlaceholder: 'Search OpenCode accounts...',
+          onSelect: function (val) {
+            modalState.selectedOcId = String(val || '');
+            renderOpenCodeContent(body, footer, onAfterChange, true);
+          }
+        });
+      }
+    }));
+
     var listEl = document.createElement('div');
     listEl.className = 'agy-ga-list';
-    list.forEach(function (a) {
+    var renderOcList = selectedOcId === ALL_ACCOUNTS_OPTION
+      ? list
+      : list.filter(function (item) { return item && item.id === selectedOcId; });
+    if (renderOcList.length === 0) renderOcList = list;
+    renderOcList.forEach(function (a) {
       var card = document.createElement('div');
       card.className = 'agy-ga-card' + (a.active ? ' active-acct' : '');
 
@@ -767,6 +1270,9 @@ function renderOpenCodeContent(body, footer, onAfterChange, force) {
             window.Android.removeOpenCodeAccount(getBridgeToken(), a.id);
           }
         } catch (_) {}
+        if (modalState.selectedOcId === a.id) {
+          modalState.selectedOcId = '';
+        }
         lastRenderedOcSig = '';
         if (typeof onAfterChange === 'function') onAfterChange();
       });

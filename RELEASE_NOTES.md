@@ -4,11 +4,14 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
-## v1.1.5-rc.24
+## v1.1.5-rc.25
 
-Paragrav `v1.1.5-rc.24` (`versionCode 30`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases.
+Paragrav `v1.1.5-rc.25` (`versionCode 31`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.24` tag was skipped due to an Android Kotlin compile error fixed in this release).
 
-- **Dual-Engine Support: Antigravity & OpenCode (`ff98f68`):**
+- **Fixed Android Kotlin Compilation in OpenCode Engine:**
+  - Fixed nested block comment in `OpenCodeEngineProxy.kt` KDoc (`/__oc_api/*` → `/__oc_api/...`) that cascaded into unresolved references in `EngineManager.kt`.
+  - Specified explicit `emptyList<String>()` in `OpenCodeConfigSync.kt`, made `activeConn` non-null `HttpURLConnection` in `OpenCodeInstaller.kt`, fixed nullable `lastError` logging and `ProcessBuilder(cmd)` in `OpenCodeSupervisor.kt`, and added missing `NativeEngineSheet` import in `MainActivity.kt`.
+- **Dual-Engine Support: Antigravity & OpenCode (`3c421b6`):**
   - Added mutually exclusive engine switching (`Antigravity language_server` ↔ `OpenCode opencode serve`, loopback port `45273` / dev `45274`) in Engine Switcher (`Settings ➔ Engine` / Native Engine Sheet) on Android and Windows 11 Desktop.
   - On-demand official GitHub Releases downloader + local binary import (`OpenCodeInstaller` on Android with ELF64 Bionic/glibc probe + `liblse_compat.so`; `internal/opencode` on Desktop with Windows Job Object `KILL_ON_JOB_CLOSE`).
   - Server-side `OPENCODE_SERVER_PASSWORD` + `Authorization: Basic` injection in loopback proxy, foreign `Origin` `403` rejection, payload limit `64 MiB`, and `AppFileProvider` / log redaction hardening.

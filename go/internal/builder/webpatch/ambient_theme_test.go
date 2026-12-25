@@ -436,6 +436,10 @@ func TestAmbientThemeCssInvariantsAndCoverage(t *testing.T) {
 		"customization-card",
 		"data-testid=\"fastpick\"",
 		".agy-picker-sheet",
+		".agy-ga-picker-backdrop",
+		".agy-ga-picker-sheet",
+		".agy-ga-picker-head",
+		".agy-ga-picker-list",
 	}
 	for _, sel := range requiredSelectors {
 		if !strings.Contains(cssSection, sel) {

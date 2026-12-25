@@ -1,0 +1,348 @@
+package com.paragrav.ai
+
+import android.util.Log
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manages the optional loopback Go BYOK proxy sidecar (`$PREFIX/bin/agy-svc byok`).
+ *
+ * Uses strict `127.0.0.1` loopback binding and parses the startup JSON line emitted by
+ * `go/internal/byok`'s `cmdRemote`:
+ * `{"ok":true,"service":"...","pid":1234,"port":45678,"cloudCodeUrl":"...","healthUrl":"..."}`.
+ *
+ * Callers can probe [isHealthy] and route BYOK requests to [currentEndpoint] while retaining
+ * full fallback to Kotlin's [CloudCodeHybridProxy] whenever the sidecar is unavailable.
+ */
+object GoByokSidecar {
+
+    private const val TAG = "GoByokSidecar"
+    internal const val LOOPBACK_HOST = "127.0.0.1"
+    private const val HEALTH_TIMEOUT_MS = 2_000
+    private const val STOP_TIMEOUT_MS = 2_000L
+
+    data class StartupInfo(
+        val ok: Boolean,
+        val service: String,
+        val pid: Int,
+        val port: Int,
+        val cloudCodeUrl: String,
+        val healthUrl: String
+    )
+
+    @Volatile private var process: Process? = null
+    @Volatile private var endpoint: StartupInfo? = null
+
+    /**
+     * Resolves the Go BYOK executable under `prefix/bin`, preferring the unified multicall
+     * `agy-svc` binary and falling back to standalone `agy-byok-proxy`.
+     */
+    @JvmStatic
+    internal fun resolveBinary(prefix: File?): Pair<File, Boolean>? {
+        if (prefix == null) return null
+        val bin = File(prefix, "bin")
+        val agySvc = File(bin, "agy-svc")
+        if (agySvc.isFile && agySvc.canExecute()) {
+            return agySvc to true
+        }
+        val standalone = File(bin, "agy-byok-proxy")
+        if (standalone.isFile && standalone.canExecute()) {
+            return standalone to false
+        }
+        return null
+    }
+
+    /**
+     * Builds the strict loopback CLI command for starting the Go BYOK sidecar.
+     * Pass `port = 0` to let the OS assign an ephemeral loopback port.
+     */
+    @JvmStatic
+    internal fun buildCommand(
+        binary: File,
+        isMulticall: Boolean,
+        port: Int,
+        configFile: File,
+        pidFile: File,
+        upstreams: String? = null
+    ): List<String> {
+        val cmd = ArrayList<String>(12)
+        cmd.add(binary.absolutePath)
+        if (isMulticall) {
+            cmd.add("byok")
+        }
+        cmd.add("--host")
+        cmd.add(LOOPBACK_HOST)
+        cmd.add("--port")
+        cmd.add(port.coerceAtLeast(0).toString())
+        cmd.add("--config")
+        cmd.add(configFile.absolutePath)
+        cmd.add("--pid-file")
+        cmd.add(pidFile.absolutePath)
+        if (!upstreams.isNullOrBlank()) {
+            cmd.add("--upstream")
+            cmd.add(upstreams.trim())
+        }
+        return cmd
+    }
+
+    /** Parses the single startup JSON line written to stdout by `go/internal/byok`. */
+    @JvmStatic
+    internal fun parseStartupLine(line: String?): StartupInfo? {
+        if (line.isNullOrBlank()) return null
+        return try {
+            val obj = JSONObject(line.trim())
+            val ok = obj.optBoolean("ok", false)
+            val port = obj.optInt("port", 0)
+            val cloudCodeUrl = obj.optString("cloudCodeUrl", "")
+            val healthUrl = obj.optString("healthUrl", "")
+            if (!ok || port <= 0 || cloudCodeUrl.isEmpty() || healthUrl.isEmpty()) {
+                return null
+            }
+            // Fail-closed: only accept strict loopback endpoints.
+            if (!isLoopbackUrl(cloudCodeUrl) || !isLoopbackUrl(healthUrl)) {
+                return null
+            }
+            StartupInfo(
+                ok = true,
+                service = obj.optString("service", ""),
+                pid = obj.optInt("pid", 0),
+                port = port,
+                cloudCodeUrl = cloudCodeUrl,
+                healthUrl = healthUrl
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Verifies whether a `/health` JSON payload reports `{"ok": true}`. */
+    @JvmStatic
+    internal fun isHealthyResponse(httpStatus: Int, body: String?): Boolean {
+        if (httpStatus != 200 || body.isNullOrBlank()) return false
+        return try {
+            JSONObject(body).optBoolean("ok", false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    internal fun isLoopbackUrl(rawUrl: String): Boolean {
+        return try {
+            val u = URL(rawUrl)
+            val host = u.host?.lowercase() ?: return false
+            (u.protocol == "http" || u.protocol == "https") &&
+                (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]")
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Builds the CloudCode `v1internal:*` inference endpoint URL on the sidecar. */
+    @JvmStatic
+    internal fun buildInferenceUrl(info: StartupInfo, isStream: Boolean): String {
+        val base = info.cloudCodeUrl.trimEnd('/')
+        return if (isStream) {
+            "$base/v1internal:streamGenerateContent?alt=sse"
+        } else {
+            "$base/v1internal:generateContent"
+        }
+    }
+
+    /**
+     * Clones the CloudCode request payload and pins `model` to [byokModelKey] without mutating
+     * the caller's [JSONObject].
+     */
+    @JvmStatic
+    internal fun buildInferenceRequestBody(byokModelKey: String, cloudCodeReq: JSONObject): String {
+        val clone = JSONObject(cloudCodeReq.toString())
+        clone.put("model", byokModelKey)
+        return clone.toString()
+    }
+
+    /**
+     * Forwards a CloudCode BYOK inference request to the running Go sidecar and writes the HTTP
+     * response to [clientOut]. Returns `true` when the response was handled (including client
+     * cancellation); returns `false` before any bytes are committed so the caller can safely fall
+     * back to the Kotlin proxy.
+     */
+    @JvmStatic
+    fun forwardInference(
+        byokModelKey: String,
+        cloudCodeReq: JSONObject,
+        isStream: Boolean,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream,
+        activeUpstream: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>,
+        clientCancelled: java.util.concurrent.atomic.AtomicBoolean
+    ): Boolean {
+        val info = currentEndpoint() ?: return false
+        if (!isLoopbackUrl(info.cloudCodeUrl)) return false
+        if (clientCancelled.get()) return true
+
+        val url = buildInferenceUrl(info, isStream)
+        var conn: HttpURLConnection? = null
+        try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 5_000
+            conn.readTimeout = if (isStream) {
+                CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+            } else {
+                CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+            }
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            activeUpstream.set(conn)
+
+            val payload = buildInferenceRequestBody(byokModelKey, cloudCodeReq)
+                .toByteArray(StandardCharsets.UTF_8)
+            conn.outputStream.use { out ->
+                out.write(payload)
+                out.flush()
+            }
+            if (clientCancelled.get()) return true
+
+            val status = conn.responseCode
+            val contentType = conn.contentType?.takeIf { it.isNotBlank() }
+                ?: if (isStream) "text/event-stream; charset=utf-8" else "application/json; charset=utf-8"
+            val contentEncoding = conn.contentEncoding?.takeIf { it.isNotBlank() }
+            val upstreamIn = try {
+                if (status in 200..299) conn.inputStream else conn.errorStream
+            } catch (_: IOException) {
+                conn.errorStream
+            }
+            CloudCodeHybridProxy.writeChunkedStreamResponse(
+                status = status,
+                contentType = contentType,
+                contentEncoding = contentEncoding,
+                upstreamIn = upstreamIn,
+                clientOut = clientOut,
+                metrics = null
+            )
+            logInfo("forwarded BYOK inference to Go sidecar (status=$status, stream=$isStream)")
+            return true
+        } catch (_: Throwable) {
+            return clientOut.isCommitted() || clientCancelled.get()
+        } finally {
+            activeUpstream.compareAndSet(conn, null)
+            conn?.disconnect()
+        }
+    }
+
+    @JvmStatic
+    fun currentEndpoint(): StartupInfo? {
+        val proc = process
+        val info = endpoint
+        return if (proc != null && proc.isAlive && info != null) info else null
+    }
+
+    @JvmStatic
+    fun isRunning(): Boolean = currentEndpoint() != null
+
+    /** Starts the Go BYOK sidecar on loopback, returning its verified startup info or null. */
+    @JvmStatic
+    @Synchronized
+    fun start(
+        prefix: File,
+        configFile: File,
+        pidFile: File,
+        port: Int = 0,
+        upstreams: String? = null
+    ): StartupInfo? {
+        currentEndpoint()?.let { existing ->
+            if (checkHealth(existing.healthUrl)) {
+                return existing
+            }
+            stop()
+        }
+
+        val resolved = resolveBinary(prefix) ?: return null
+        val (bin, isMulticall) = resolved
+        val cmd = buildCommand(bin, isMulticall, port, configFile, pidFile, upstreams)
+        return try {
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(false)
+            val proc = pb.start()
+            val reader = BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8))
+            val line = reader.readLine()
+            val info = parseStartupLine(line)
+            if (info == null || !checkHealth(info.healthUrl)) {
+                proc.destroy()
+                proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (proc.isAlive) proc.destroyForcibly()
+                return null
+            }
+            process = proc
+            endpoint = info
+            logInfo("started Go BYOK sidecar at ${info.cloudCodeUrl} (pid=${info.pid})")
+            info
+        } catch (e: IOException) {
+            logWarn("failed to start Go BYOK sidecar: ${e.message}")
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
+    }
+
+    /** Stops the running Go BYOK sidecar process if any. */
+    @JvmStatic
+    @Synchronized
+    fun stop() {
+        val proc = process
+        process = null
+        endpoint = null
+        if (proc == null) return
+        try {
+            proc.destroy()
+            if (!proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            proc.destroyForcibly()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun checkHealth(healthUrl: String): Boolean {
+        if (!isLoopbackUrl(healthUrl)) return false
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(healthUrl).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = HEALTH_TIMEOUT_MS
+            conn.readTimeout = HEALTH_TIMEOUT_MS
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+            isHealthyResponse(code, body)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun logInfo(msg: String) {
+        try {
+            Log.i(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun logWarn(msg: String) {
+        try {
+            Log.w(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+}

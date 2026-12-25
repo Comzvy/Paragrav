@@ -2189,6 +2189,19 @@ object CloudCodeHybridProxy {
             )
             return
         }
+        if (!explicitLocalHf && GoByokSidecar.isRunning()) {
+            if (GoByokSidecar.forwardInference(
+                    byokModelKey,
+                    cloudCodeReq,
+                    isStream,
+                    clientOut,
+                    activeUpstream,
+                    clientCancelled
+                )
+            ) {
+                return
+            }
+        }
         val primary = chain[0]
         val configuredActive = findSpecById(allSpecs, activeProfileId)
         val requestedEffort = AiProfileStore.parseByokModelEffort(byokModelKey)

@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.21
+
+Paragrav `v1.1.5-rc.21` (`versionCode 27`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.20`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Full-Screen QR Scanner Overlay With Gallery Picker for Remote Desktop (`ee33a9a`):**
+  - Added a full-screen QR scanner overlay (`openFullscreenQrScanner` / `closeFullscreenQrScanner`) in `web/src/patches/remote_desktop/{modal,styles,inject,public-api}.js` with camera preview, viewfinder frame, torch toggle, inline status feedback, and image gallery QR decoding.
+  - Updated Android back handling (`web/src/patches/web_optimizations/mobile-ux.js` and `installBackDismissHook`) to dismiss `.agy-remote-scanner-overlay` before closing the Remote Desktop modal.
+- **Added `libparagrav-exec.so` `LD_PRELOAD` Shim for Termux Prefix Paths (`3fb5990`):**
+  - Added `native/paragrav-exec/paragrav_exec.c` and prebuilt `env/overlay/lib/libparagrav-exec.so` (built in `.github/workflows/build-and-release.yml` as ARMv8.0-A with 16 KiB `PT_LOAD`, full RELRO, and `BIND_NOW`) to rewrite hardcoded Termux prefix paths.
+  - Wired `libparagrav-exec.so` into `LD_PRELOAD` across `EnvInstaller.kt`, `EnvPaths.kt`, `SeedPackageInstaller.kt`, `ShellBridgeInstaller.kt` (bumped `BRIDGE_FORMAT` to `11`), `env/overlay/etc/profile.d/00-env.sh`, and `go/internal/pkgmgr/rewrite.go`.
+- **Frosted Modal Surface for Account Picker Sheets (`90d7e81`):**
+  - Added `.agy-ga-picker-backdrop`, `.agy-ga-picker-sheet`, `.agy-ga-picker-head`, and `.agy-ga-picker-list` to the frosted modal/scrim rules in `web/src/patches/ambient_theme/styles.js` and `web/src/patches/gemini_ui/{sheets,surfaces}.js`, plus regression assertions in `go/internal/builder/webpatch/ambient_theme_test.go`.
+
+---
+
 ## v1.1.5-rc.20
 
 Paragrav `v1.1.5-rc.20` (`versionCode 26`, upstream `language_server` `v2.43.0`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.19`, `v1.1.4`, and earlier `v1.x` releases.

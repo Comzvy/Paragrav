@@ -14,14 +14,6 @@ var (
 )
 
 var (
-	reSideQInsert = MustCompileBackref(
-		`function\s+([A-Za-z0-9_$]+)\(\)\{var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\);return\(0,([A-Za-z0-9_$]+)\.useCallback\)\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\{var\s+([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\5\);`+
-			`if\(!\7\)return\s+\5=chrome\.i18n\.getMessage\("1163139018942583340"\),\2\(\{tag:"side-question-composer-unavailable",title:\5\}\),!1;`+
-			`\5=\7\._rootElement;var\s+([A-Za-z0-9_$]+)=\5!==null&&\5\.contains\(document\.activeElement\);`+
-			`([A-Za-z0-9_$]+)\(\7,\(\)=>\{([A-Za-z0-9_$]+)\(\7,\6,\{skipDomSelection:!\9\}\)\}\);return!0\},\[([A-Za-z0-9_$]+)\]\)\};`,
-		true,
-	)
-
 	reTermAutoResize = MustCompileBackref(
 		`useAutoResize\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{if\(\1&&\2\)\{var\s+([A-Za-z0-9_$]+)=new\s+([A-Za-z0-9_$]+);\1\.loadAddon\(\5\);`+
 			`var\s+([A-Za-z0-9_$]+)=new ResizeObserver\(([A-Za-z0-9_$]+)=>\{if\(\8&&\8\.length!==0&&\(\8=([A-Za-z0-9_$]+)\(\5\)\)&&\8\.cols>0&&\8\.rows>0\)\{`+
@@ -109,6 +101,7 @@ var (
 	reEmbedDesktop1 = regexp.MustCompile(`(function\s+[A-Za-z0-9_$]+\(\{isOpen:a=!0(?:,suppressInitialAnnouncement:b=!1)?\}=\{\}\)\{var \{redirectScreen:([A-Za-z0-9_$]+)\}=([A-Za-z0-9_$]+)\(\),)`)
 	reEmbedDesktop2 = MustCompileBackref(`(\(0,([A-Za-z0-9_$]+)\.useEffect\)\(\(\)=>\{[^}]*fireEvent\("settings_page_viewed",\{extra:\{screen:([A-Za-z0-9_$]+)\}\}\)\},\[[^\]]+\]\);)(return\s+([A-Za-z0-9_$]+)\(\)\?|[A-Za-z0-9_$]+=\5\(\);)`, false)
 	reEmbedDeskRend = MustCompileBackref(`(([A-Za-z0-9_$]+)==="Running"&&([A-Za-z0-9_$]+)\.createElement\([A-Za-z0-9_$]+,null\),[A-Za-z0-9_$]+&&([A-Za-z0-9_$]+)==="Credentials"&&\3\.createElement\([A-Za-z0-9_$]+,null\)\))(,\3\.createElement\([A-Za-z0-9_$]+,\{shownScreen:\4,screenStatus:[A-Za-z0-9_$]+,isOpen:a\}\))`, false)
+	reEmbedSectionComp = regexp.MustCompile(`var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.createContext\(!1\),([A-Za-z0-9_$]+)=\(\{title:[^)]*description:[^)]*children:`)
 )
 
 // PatchSideQuestionInsert (21/26) fixes Side Question 'Insert into main conversation'
@@ -144,36 +137,39 @@ func PatchSideQuestionInsert(content string) (string, bool) {
 		`_pr==="stacked"||_pr==="popover"?_ps&&_cl(_ps):_pr==="maximized"&&_st.dispatch(dLa(!1));` +
 		`return!0},[a,_st,_cl,_ps,_pr])};`
 
+	targetV2431 := `function fzd(){var a=wp();return(0,I.useCallback)((b,c)=>{var d=dzd(b);` +
+		`if(!d)return b=chrome.i18n.getMessage("1163139018942583340"),a({tag:"side-question-composer-unavailable",` +
+		`title:b}),!1;` +
+		`b=d._rootElement;var f=b!==null&&b.contains(document.activeElement);` +
+		`$yd(d,()=>{D9a(d,c,{skipDomSelection:!f})});return!0},[a])};`
+
+	replV2431 := `function fzd(){/*__agSideQuestionInsertPatch*/var a=wp(),_st=Jl(),_cl=b_(),_ps=(0,I.useContext)(XJ),_pr=zAd();` +
+		`return(0,I.useCallback)((b,c)=>{var _cid=b,_ref;var d;a:{if(d=czd.get(b)){d=Array.from(d);` +
+		`for(var _i=d.length-1;_i>=0;_i--){let _ed=d[_i].current?.lexicalRef.current;if(_ed){_ref=d[_i].current;d=_ed;break a}}}` +
+		`d=dzd(b)}if(!d)return b=chrome.i18n.getMessage("1163139018942583340"),a({tag:"side-question-composer-unavailable",` +
+		`title:b}),!1;` +
+		`b=d._rootElement;var f=b!==null&&b.contains(document.activeElement);` +
+		`if(Zyd.has(d)){$yd(d,()=>{D9a(d,c,{skipDomSelection:!f})})}else{` +
+		`var _occ=_pr==="stacked"||_pr==="popover"||_pr==="maximized",` +
+		`_prev=_occ?_st.getState()?.inputDrafts?.drafts?.[_cid]:void 0;` +
+		`if(_occ){try{_prev?.editorStateJson?.root?.children?.length?` +
+		`d.setEditorState(Ju(d,_prev.editorStateJson),{tag:"input-draft-sync"}):` +
+		`tz(d,{discrete:!0,skipDomSelection:!0,tag:"input-draft-sync"})}catch(_){}}` +
+		`D9a(d,c,{skipDomSelection:!f});` +
+		`if(_occ){try{var _json=lz(d.getEditorState().toJSON()),` +
+		`_media=_prev?.media??azd(_ref?.getMediaAttachments?.()??[]);` +
+		`_st.dispatch(a$a({scope:_cid,draft:{editorStateJson:_json,media:_media}}))}catch(_){}}}` +
+		`_pr==="stacked"||_pr==="popover"?_ps&&_cl(_ps):_pr==="maximized"&&_st&&_st.dispatch(MMa(!1));` +
+		`return!0},[a,_st,_cl,_ps,_pr])};`
+
 	if strings.Contains(content, target) {
 		content = strings.Replace(content, target, repl, 1)
 		fmt.Println("[web-patch] Successfully patched Side Question insert (__agSideQuestionInsertPatch)")
 		return content, true
 	}
-	if idx := reSideQInsert.FindStringSubmatchIndex(content); idx != nil {
-		fn := submatchGroup(content, idx, 1)
-		aVar := submatchGroup(content, idx, 2)
-		hook := submatchGroup(content, idx, 3)
-		react := submatchGroup(content, idx, 4)
-		bVar := submatchGroup(content, idx, 5)
-		cVar := submatchGroup(content, idx, 6)
-		dVar := submatchGroup(content, idx, 7)
-		getFn := submatchGroup(content, idx, 8)
-		fVar := submatchGroup(content, idx, 9)
-		wrapFn := submatchGroup(content, idx, 10)
-		insFn := submatchGroup(content, idx, 11)
-		dep := submatchGroup(content, idx, 12)
-		sRepl := fmt.Sprintf(
-			`function %s(){/*__agSideQuestionInsertPatch*/var %s=%s();return(0,%s.useCallback)((%s,%s)=>{var %s=%s(%s);`+
-				`if(!%s)return %s=chrome.i18n.getMessage("1163139018942583340"),%s({tag:"side-question-composer-unavailable",title:%s}),!1;`+
-				`%s=%s._rootElement;var %s=%s!==null&&%s.contains(document.activeElement);`+
-				`%s(%s,()=>{%s(%s,%s,{skipDomSelection:!%s})});return!0},[%s])};`,
-			fn, aVar, hook, react, bVar, cVar, dVar, getFn, bVar,
-			dVar, bVar, aVar, bVar,
-			bVar, dVar, fVar, bVar, bVar,
-			wrapFn, dVar, insFn, dVar, cVar, fVar, dep,
-		)
-		content = content[:idx[0]] + sRepl + content[idx[1]:]
-		fmt.Println("[web-patch] Successfully patched Side Question insert (structural __agSideQuestionInsertPatch)")
+	if strings.Contains(content, targetV2431) {
+		content = strings.Replace(content, targetV2431, replV2431, 1)
+		fmt.Println("[web-patch] Successfully patched Side Question insert v2.43.1 (__agSideQuestionInsertPatch)")
 		return content, true
 	}
 	fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Side Question insert pattern did not match in main.js")
@@ -1291,9 +1287,18 @@ func PatchDisableOpenInNewTab(content string) (string, bool) {
 	return content, modified
 }
 
+func detectSettingsSectionComp(content string) string {
+	matches := reEmbedSectionComp.FindAllStringSubmatch(content, -1)
+	if len(matches) != 1 {
+		return ""
+	}
+	return matches[0][1]
+}
+
 // PatchEmbeddedSettingsScreens promotes Account (under Preferences), Catalogue (under Agent)
-// and Remote (under System) into native Settings screens rendered inline via Q1 inside
-// settings-main-scroller and mobile Settings drill-down (Dzd), instead of opening modals.
+// and Remote (under System) into native Settings screens rendered inline via the detected
+// Settings section wrapper (e.g. NW/OW/Q1) inside settings-main-scroller and mobile Settings
+// drill-down (Dzd), instead of opening modals.
 // The Marketplace/Plugins Catalogue card keeps its modal behavior.
 func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	if strings.Contains(content, "__agEmbeddedSettingsScreensPatch") {
@@ -1414,19 +1419,20 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 	if !strings.Contains(content, `__agEmbeddedSettingsScreensPatch`) {
 		if idx := reEmbedSwitch.FindStringSubmatchIndex(content); idx != nil {
 			rLib := submatchGroup(content, idx, 2)
-			secComp := "Q1"
-			if rLib == "I" && strings.Contains(content, "I.createElement(OW,") {
-				secComp = "OW"
+			secComp := detectSettingsSectionComp(content)
+			if secComp == "" {
+				fmt.Fprintln(os.Stderr, "[web-patch] WARNING: could not uniquely detect Settings section wrapper component in main.js")
+			} else {
+				repl := submatchGroup(content, idx, 1) +
+					fmt.Sprintf(`case "ManageAccount":return %s.createElement(_AgAccountSettingsScreen,{isActive:b});case "Catalogue":return %s.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return %s.createElement(_AgRemoteSettingsScreen,{isActive:b});`, rLib, rLib, rLib) +
+					submatchGroup(content, idx, 3) +
+					`/*__agEmbeddedSettingsScreensPatch*/` +
+					fmt.Sprintf(`function _AgAccountSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agGoogleAccounts;if(m&&typeof m.mountEmbedded==="function"){return m.mountEmbedded(r.current)}},[a]);return %s.createElement(%s,{title:"Account",description:"Manage your plan, credentials, and account connections."},%s.createElement("div",{ref:r,"data-testid":"settings-account-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
+					fmt.Sprintf(`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return %s.createElement(%s,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},%s.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
+					fmt.Sprintf(`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return %s.createElement(%s,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},%s.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib)
+				content = content[:idx[0]] + repl + content[idx[1]:]
+				modified = true
 			}
-			repl := submatchGroup(content, idx, 1) +
-				fmt.Sprintf(`case "ManageAccount":return %s.createElement(_AgAccountSettingsScreen,{isActive:b});case "Catalogue":return %s.createElement(_AgCatalogueSettingsScreen,{isActive:b});case "Remote":return %s.createElement(_AgRemoteSettingsScreen,{isActive:b});`, rLib, rLib, rLib) +
-				submatchGroup(content, idx, 3) +
-				`/*__agEmbeddedSettingsScreensPatch*/` +
-				fmt.Sprintf(`function _AgAccountSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agGoogleAccounts;if(m&&typeof m.mountEmbedded==="function"){return m.mountEmbedded(r.current)}},[a]);return %s.createElement(%s,{title:"Account",description:"Manage your plan, credentials, and account connections."},%s.createElement("div",{ref:r,"data-testid":"settings-account-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
-				fmt.Sprintf(`function _AgCatalogueSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var c=window.__agCatalogue;if(c&&typeof c.mountEmbedded==="function"){var t=window.__agPendingCatalogueTab||"plugins";window.__agPendingCatalogueTab="";return c.mountEmbedded(r.current,{initialTab:t})}},[a]);return %s.createElement(%s,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},%s.createElement("div",{ref:r,"data-testid":"settings-catalogue-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib) +
-				fmt.Sprintf(`function _AgRemoteSettingsScreen({isActive:a=!0}){var r=(0,%s.useRef)(null);(0,%s.useEffect)(()=>{if(!a||!r.current)return;var m=window.__agRemoteDesktop;if(m&&typeof m.mountEmbedded==="function"){var o=window.__agPendingRemoteOpts||{};window.__agPendingRemoteOpts=null;return m.mountEmbedded(r.current,o)}},[a]);return %s.createElement(%s,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},%s.createElement("div",{ref:r,"data-testid":"settings-remote-screen",className:"w-full min-w-0"}))}`, rLib, rLib, rLib, secComp, rLib)
-			content = content[:idx[0]] + repl + content[idx[1]:]
-			modified = true
 		}
 	}
 	if !strings.Contains(content, `navigateToScreen:_agNavScreen`) {
@@ -1476,6 +1482,7 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 // the list of failed check names (empty slice means every check passed).
 func VerifyPatchedContent(content string) []string {
 	mpsAnchor, _ := mobileProjectSettingsSwitchAnchor(content)
+	secComp := detectSettingsSectionComp(content)
 	checks := []struct {
 		name string
 		ok   bool
@@ -1564,7 +1571,7 @@ func VerifyPatchedContent(content string) []string {
 		// Overview panel built-in Browser launcher
 		{"overview_browser_launcher", strings.Contains(content, "__agOverviewBrowserPatch") && strings.Contains(content, `window.Android.openAgentBrowser(window.__AG_NATIVE_BRIDGE_TOKEN__||"")`)},
 		// i18n catalog path normalization
-		{"i18n_catalog_path", strings.Contains(content, "__agI18nCatalogPathPatch") && strings.Contains(content, `q.endsWith("/generated")`)},
+		{"i18n_catalog_path", strings.Contains(content, "__agI18nCatalogPathPatch") && strings.Contains(content, `q.endsWith("/generated")`) && strings.Contains(content, "__agI18nAbsScriptSrcPatch")},
 		// Terminal NOT_FOUND guard
 		{"terminal_not_found", strings.Contains(content, "__agTerminalNotFoundPatch")},
 		// Hybrid models
@@ -1596,7 +1603,9 @@ func VerifyPatchedContent(content string) []string {
 		{"hybrid_orchestrator:hybrid_off_row", strings.Contains(content, `className:"flex-1 min-w-0 text-sm text-left"},"Hybrid Orchestrator"),H.createElement("span",{className:"shrink-0 whitespace-nowrap opacity-60 text-xs"`) || strings.Contains(content, `className:"flex-1 min-w-0 text-sm text-left"},"Hybrid Orchestrator"),I.createElement("span",{className:"shrink-0 whitespace-nowrap opacity-60 text-xs"`)},
 		{"hybrid_orchestrator:Avd_label_clamp", strings.Contains(content, "_agDl=o=>") && strings.Contains(content, "style:_agCl,title:x")},
 		// Side Question insert
-		{"side_question_insert", strings.Contains(content, "__agSideQuestionInsertPatch")},
+		{"side_question_insert", strings.Contains(content, "__agSideQuestionInsertPatch") &&
+			strings.Contains(content, `_pr==="stacked"||_pr==="popover"`) &&
+			strings.Contains(content, `_pr==="maximized"`)},
 		// Desktop swipe
 		{"desktop_swipe:RBe", strings.Contains(content, "__agDesktopSwipePatch")},
 		{"desktop_swipe:Jb", strings.Contains(content, "Jb=RBe({left:!y||E||(ka||Ja&&aa)&&!k?void 0:{isOpen:k,setOpen:Pb},right:!(y&&ia&&Wa)||W&&k?void 0:{isOpen:aa,setOpen:Bb}})") || strings.Contains(content, "Cb=MIe({left:!x||D||(fa||kb&&aa)&&!h?void 0:{isOpen:h,setOpen:xb},right:!(x&&ca&&Ka)||Y&&h?void 0:{isOpen:aa,setOpen:Jb}})") || strings.Contains(content, "vb=OIe({left:!x||D||(fa||jb&&aa)&&!h?void 0:{isOpen:h,setOpen:ob},right:!(x&&ca&&Ka)||Y&&h?void 0:{isOpen:aa,setOpen:Jb}})")},
@@ -1660,6 +1669,10 @@ func VerifyPatchedContent(content string) []string {
 		{"embedded_settings:registry", strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) && strings.Contains(content, `{screen:"Remote",section:"system"}`)},
 		{"embedded_settings:icons", strings.Contains(content, `case "Account":return"person";`) && strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
 		{"embedded_settings:screens", strings.Contains(content, `function _AgAccountSettingsScreen(`) && strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-account-screen"`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
+		{"embedded_settings:section_wrapper", secComp != "" &&
+			strings.Contains(content, fmt.Sprintf(`.createElement(%s,{title:"Account",description:"Manage your plan, credentials, and account connections."},`, secComp)) &&
+			strings.Contains(content, fmt.Sprintf(`.createElement(%s,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},`, secComp)) &&
+			strings.Contains(content, fmt.Sprintf(`.createElement(%s,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},`, secComp))},
 		{"embedded_settings:desktop_and_mobile", (strings.Contains(content, `c==="Catalogue"&&H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `c==="Remote"&&H.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return H.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return H.createElement(_AgRemoteSettingsScreen,`)) || (strings.Contains(content, `d==="Catalogue"&&I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `d==="Remote"&&I.createElement(_AgRemoteSettingsScreen,`) && strings.Contains(content, `case "Catalogue":return I.createElement(_AgCatalogueSettingsScreen,`) && strings.Contains(content, `case "Remote":return I.createElement(_AgRemoteSettingsScreen,`))},
 		{"embedded_settings:nav_bridge", strings.Count(content, `window.__agSettingsNavigateScreen=_fn;`) == 2},
 		{"embedded_settings:hook_safe", (strings.Contains(content, `var _agIsMob=VL();(0,H.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(VL())return;`)) || (strings.Contains(content, `var _agIsMob=DM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(DM())return;`)) || (strings.Contains(content, `var _agIsMob=CM();(0,I.useEffect)(()=>{if(_agIsMob)return;`) && !strings.Contains(content, `if(CM())return;`))},

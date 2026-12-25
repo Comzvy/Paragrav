@@ -123,6 +123,16 @@ func TestByokValueRangeAndPatchSnippets(t *testing.T) {
 	if !i18nMod || !strings.Contains(i18nPatched, `__agI18nCatalogPathPatch`) || !strings.Contains(i18nPatched, `q.endsWith("/generated")`) {
 		t.Fatalf("PatchI18nCatalogPath failed: %s", i18nPatched)
 	}
+	fullI18nSrc := "else{var h6e=document.currentScript;g6e=typeof HTMLScriptElement!==\"undefined\"&&h6e instanceof HTMLScriptElement?h6e.getAttribute(\"src\"):null}var i6e=g6e;" +
+		"\nfunction j6e(a,b,c){let q=n.pathname.slice(0,-8);if(!q.startsWith(\"//\")){var f={basePrefix:p?q:`${n.origin}${q}`,versionParam:n.searchParams.get(\"v\")};break a}}"
+	fullI18nPatched, fullI18nMod := PatchI18nCatalogPath(fullI18nSrc)
+	if !fullI18nMod || !strings.Contains(fullI18nPatched, `__agI18nCatalogPathPatch`) ||
+		!strings.Contains(fullI18nPatched, `(/*__agI18nAbsScriptSrcPatch*/h6e.src||h6e.getAttribute("src"))`) {
+		t.Fatalf("PatchI18nCatalogPath full snippet failed: %s", fullI18nPatched)
+	}
+	if _, mod2 := PatchI18nCatalogPath(fullI18nPatched); mod2 {
+		t.Fatalf("PatchI18nCatalogPath must be idempotent on full snippet")
+	}
 
 	// Test PatchTerminalNotFound
 	termSrc := `if(zF(h)===9){a.onDataEmitter.fire("\r\n\u001b[33mThis chat's environment is paused. Open a new terminal to resume it.\u001b[0m\r\n");a.vmStopped=!0;a.onVmStoppedEmitter.fire();a.dispose();break}`
@@ -344,6 +354,40 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 		!strings.Contains(patched, `onError:_agErr=>{if(!this.initialized&&(Xj()||_agErr?.code===12||_agErr?.code===5)){this.initialized=!0;`) {
 		t.Fatalf("patched web/main.js missing Remote Control blank-screen boot & empty JetboxSubscribeToState hydration patch")
 	}
+	if !strings.Contains(patched, "__agI18nAbsScriptSrcPatch") {
+		t.Fatalf("patched web/main.js missing boot-time absolute currentScript.src patch for i18n catalog URLs")
+	}
+	secComp := detectSettingsSectionComp(patched)
+	if secComp == "" {
+		t.Fatalf("detectSettingsSectionComp found no unique Settings section wrapper in patched web/main.js")
+	}
+	for _, want := range []string{
+		`.createElement(` + secComp + `,{title:"Account",description:"Manage your plan, credentials, and account connections."},`,
+		`.createElement(` + secComp + `,{title:"Catalogue",description:"Install community plugins, agent skills, and MCP servers directly into ~/.gemini/config"},`,
+		`.createElement(` + secComp + `,{title:"Remote",description:"Switch between Android and Desktop workspaces or pair a Desktop PC."},`,
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("embedded Settings screen does not use detected section wrapper %q: missing %q", secComp, want)
+		}
+	}
+	if secComp != "Q1" && strings.Contains(patched, `.createElement(Q1,{title:`) {
+		t.Fatalf("embedded Settings screen incorrectly renders unrelated Q1 component when section wrapper is %q", secComp)
+	}
+	if !strings.Contains(patched, `_pr==="stacked"||_pr==="popover"`) || !strings.Contains(patched, `_pr==="maximized"`) {
+		t.Fatalf("patched web/main.js missing Side Question insert close/unmaximize logic")
+	}
+	if strings.Contains(string(raw), "function fzd(){") {
+		for _, want := range []string{
+			`Zyd.has(d)`,
+			`_ps&&_cl(_ps)`,
+			`MMa(!1)`,
+			`a$a({scope:_cid`,
+		} {
+			if !strings.Contains(patched, want) {
+				t.Fatalf("v2.43.1 Side Question insert patch missing %q", want)
+			}
+		}
+	}
 	if _, modified2, err2 := PatchMainContent(patched); err2 != nil || modified2 {
 		t.Fatalf("PatchMainContent must be idempotent on real web/main.js (modified2=%v, err=%v)", modified2, err2)
 	}
@@ -478,5 +522,72 @@ func TestV243StrictModeVarDeclarations(t *testing.T) {
 	}
 	if !strings.Contains(patched, `var h;if(!g){try{return f(await d(navigator.mediaDevices.getUserMedia({audio:a})))}`) {
 		t.Fatal("expected voice Ibb patch to preserve hoisted var h; declaration")
+	}
+}
+
+func TestDetectSettingsSectionComp(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "v2.43.1 NW",
+			src:  `var aHc=I.createContext(!1),NW=({title:a,titleAction:b,description:c,children:d,scrollable:f=!0})=>I.createElement("div",null);`,
+			want: "NW",
+		},
+		{
+			name: "v2.43.0 OW",
+			src:  `var YGc=I.createContext(!1),OW=({title:a,titleAction:b,description:c,children:d,...})=>I.createElement("div",null);`,
+			want: "OW",
+		},
+		{
+			name: "no match",
+			src:  `var X=I.createContext(!1),foo=()=>!0;`,
+			want: "",
+		},
+		{
+			name: "ambiguous double match",
+			src:  `var A=I.createContext(!1),NW=({title:a,description:b,children:c})=>a;var B=I.createContext(!1),OW=({title:a,description:b,children:c})=>a;`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := detectSettingsSectionComp(tc.src); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestPatchSideQuestionInsert(t *testing.T) {
+	snippet := `function fzd(){var a=wp();return(0,I.useCallback)((b,c)=>{var d=dzd(b);` +
+		`if(!d)return b=chrome.i18n.getMessage("1163139018942583340"),a({tag:"side-question-composer-unavailable",` +
+		`title:b}),!1;` +
+		`b=d._rootElement;var f=b!==null&&b.contains(document.activeElement);` +
+		`$yd(d,()=>{D9a(d,c,{skipDomSelection:!f})});return!0},[a])};`
+	patched, mod := PatchSideQuestionInsert(snippet)
+	if !mod {
+		t.Fatal("expected PatchSideQuestionInsert to patch v2.43.1 fzd snippet")
+	}
+	for _, want := range []string{
+		"/*__agSideQuestionInsertPatch*/",
+		`Zyd.has(d)`,
+		`_pr==="stacked"||_pr==="popover"?_ps&&_cl(_ps):_pr==="maximized"&&_st&&_st.dispatch(MMa(!1))`,
+		`a$a({scope:_cid`,
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("patched v2.43.1 fzd snippet missing %q", want)
+		}
+	}
+	if _, mod2 := PatchSideQuestionInsert(patched); mod2 {
+		t.Fatal("expected PatchSideQuestionInsert to be idempotent")
+	}
+	unknown := `function futureSideQ(){var a=wp();return!0};`
+	patchedUnknown, modUnknown := PatchSideQuestionInsert(unknown)
+	if modUnknown || patchedUnknown != unknown {
+		t.Fatalf("expected unseen snippet to return modified=false unchanged (mod=%v, out=%q)", modUnknown, patchedUnknown)
+	}
+	if strings.Contains(patchedUnknown, "__agSideQuestionInsertPatch") {
+		t.Fatal("unseen snippet must not receive __agSideQuestionInsertPatch marker")
 	}
 }

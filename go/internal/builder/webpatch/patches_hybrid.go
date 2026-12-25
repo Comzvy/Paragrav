@@ -9,6 +9,10 @@ import (
 
 var (
 	reTerminalNotFound = regexp.MustCompile(`if\(([A-Za-z0-9_$]+)\(h\)===9\)\{a\.onDataEmitter\.fire\("\\r\\n\\u001b\[33mThis chat's environment is paused\. Open a new terminal to resume it\.\\u001b\[0m\\r\\n"\);\n?a\.vmStopped=!0;a\.onVmStoppedEmitter\.fire\(\);a\.dispose\(\);break\}`)
+	reI18nCurrentScript = MustCompileBackref(
+		`([A-Za-z0-9_$]+)=typeof HTMLScriptElement!=="undefined"&&([A-Za-z0-9_$]+) instanceof HTMLScriptElement\?\2\.getAttribute\("src"\):null`,
+		false,
+	)
 
 	// Structural regexes for Desktop portrait UX (immune to minifier renames / newlines)
 	rePortraitAuxPane    = regexp.MustCompile(`(auxPaneComponent:\{feature:\{location:"sidebar",\s*bottomTerminalPanelEnabled:!1,\s*overviewPanelMode:"full",\s*overviewPanelHeader:[A-Za-z0-9_$]+\.overviewPanelHeader\},\s*applyAll:\[\{runtimeGating:\{host:\[ej\.Extension\]\},\s*feature:\{location:"responsive",\s*closeSidePanelPopoverOnNavigation:!0\}\},)`)
@@ -1273,23 +1277,68 @@ func PatchOverviewBrowserLauncher(content string) (string, bool) {
 	return content, true
 }
 
-// PatchI18nCatalogPath (19/26) strips /generated from aRe() basePrefix so /i18n/<locale>.json resolves.
+// PatchI18nCatalogPath (19/26) strips /generated from j6e()/aRe() basePrefix and freezes
+// document.currentScript.src at boot time so /i18n/<locale>.json resolves on nested SPA routes
+// (e.g. /c/$cascadeId) instead of re-resolving ./generated/main.js against mutated location.href.
 func PatchI18nCatalogPath(content string) (string, bool) {
-	if strings.Contains(content, "__agI18nCatalogPathPatch") {
+	hasPath := strings.Contains(content, "__agI18nCatalogPathPatch")
+	hasAbs := strings.Contains(content, "__agI18nAbsScriptSrcPatch")
+	if hasPath && hasAbs {
 		fmt.Println("[web-patch] i18n catalog path patch already present in main.js")
 		return content, false
 	}
 
-	target := "let q=n.pathname.slice(0,-8);if(!q.startsWith(\"//\")){var f={basePrefix:p?q:`${n.origin}${q}`,versionParam:n.searchParams.get(\"v\")};break a}"
-	repl := "let q=n.pathname.slice(0,-8);if(q.endsWith(\"/generated\"))q=q.slice(0,-10);/*__agI18nCatalogPathPatch*/if(!q.startsWith(\"//\")){var f={basePrefix:p?q:`${n.origin}${q}`,versionParam:n.searchParams.get(\"v\")};break a}"
-
-	if !strings.Contains(content, target) {
-		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: i18n catalog path pattern (aRe) did not match in main.js")
-		return content, false
+	modified := false
+	if !hasPath {
+		target := "let q=n.pathname.slice(0,-8);if(!q.startsWith(\"//\")){var f={basePrefix:p?q:`${n.origin}${q}`,versionParam:n.searchParams.get(\"v\")};break a}"
+		repl := "let q=n.pathname.slice(0,-8);if(q.endsWith(\"/generated\"))q=q.slice(0,-10);/*__agI18nCatalogPathPatch*/if(!q.startsWith(\"//\")){var f={basePrefix:p?q:`${n.origin}${q}`,versionParam:n.searchParams.get(\"v\")};break a}"
+		if strings.Contains(content, target) {
+			content = strings.Replace(content, target, repl, 1)
+			modified = true
+		} else {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: i18n catalog path pattern (aRe) did not match in main.js")
+		}
 	}
-	content = strings.Replace(content, target, repl, 1)
-	fmt.Println("[web-patch] Successfully patched i18n catalog path (__agI18nCatalogPathPatch)")
-	return content, true
+	if !hasAbs {
+		const anchor = `typeof HTMLScriptElement!=="undefined"`
+		foundAbs := false
+		for off := 0; ; {
+			idx := strings.Index(content[off:], anchor)
+			if idx == -1 {
+				break
+			}
+			absIdx := off + idx
+			ws := absIdx - 40
+			if ws < 0 {
+				ws = 0
+			}
+			we := absIdx + 180
+			if we > len(content) {
+				we = len(content)
+			}
+			win := content[ws:we]
+			if m := reI18nCurrentScript.FindStringSubmatchIndex(win); m != nil {
+				gVar := submatchGroup(win, m, 1)
+				hVar := submatchGroup(win, m, 2)
+				repl := fmt.Sprintf(
+					`%s=typeof HTMLScriptElement!=="undefined"&&%s instanceof HTMLScriptElement?(/*__agI18nAbsScriptSrcPatch*/%s.src||%s.getAttribute("src")):null`,
+					gVar, hVar, hVar, hVar,
+				)
+				content = content[:ws+m[0]] + repl + content[ws+m[1]:]
+				modified = true
+				foundAbs = true
+				break
+			}
+			off = absIdx + len(anchor)
+		}
+		if !foundAbs && strings.Contains(content, anchor) {
+			fmt.Fprintln(os.Stderr, "[web-patch] WARNING: i18n currentScript src pattern did not match in main.js")
+		}
+	}
+	if modified {
+		fmt.Println("[web-patch] Successfully patched i18n catalog path (__agI18nCatalogPathPatch)")
+	}
+	return content, modified
 }
 
 // PatchTerminalNotFound (20/26) stops retrying StreamTerminalOutput when terminal returns gRPC NOT_FOUND (5).

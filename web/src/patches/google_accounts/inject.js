@@ -8,7 +8,7 @@ var GA_LOGIN_BTN_MARKER = 'data-agy-google-accounts-login-btn';
 var GA_BANNER_ID = 'agy-google-accounts-banner';
 var GA_INLINE_STYLE_ID = 'agy-google-accounts-inline-styles';
 var pendingBannerPollTimer = 0;
-var embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null };
+var embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, providerSlotHost: null };
 
 function ensureGaInlineStyles() {
   if (typeof document === 'undefined') return;
@@ -250,26 +250,61 @@ function syncLoginAccountButtons(data) {
 }
 
 function updateEmbeddedAccountTabs() {
-  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected) return;
+  if (!embeddedAccountState.root || !embeddedAccountState.root.isConnected || !embeddedAccountState.providerSlotHost) return;
   var data = fetchAccountsState();
   var gCount = Array.isArray(data && data.accounts) ? data.accounts.length : 0;
   var cCount = getCommandCodeCount();
   var ocCount = getOpenCodeCount();
-  if (embeddedAccountState.tabGoogle) {
-    embeddedAccountState.tabGoogle.textContent = 'Google (' + gCount + ')';
-    embeddedAccountState.tabGoogle.className = embeddedAccountState.tab === 'google' ? 'agy-ga-tab active' : 'agy-ga-tab';
-    embeddedAccountState.tabGoogle.setAttribute('aria-selected', embeddedAccountState.tab === 'google' ? 'true' : 'false');
-  }
-  if (embeddedAccountState.tabCc) {
-    embeddedAccountState.tabCc.textContent = 'CommandCode (' + cCount + ')';
-    embeddedAccountState.tabCc.className = embeddedAccountState.tab === 'commandcode' ? 'agy-ga-tab active' : 'agy-ga-tab';
-    embeddedAccountState.tabCc.setAttribute('aria-selected', embeddedAccountState.tab === 'commandcode' ? 'true' : 'false');
-  }
-  if (embeddedAccountState.tabOc) {
-    embeddedAccountState.tabOc.textContent = 'OpenCode (' + ocCount + ')';
-    embeddedAccountState.tabOc.className = embeddedAccountState.tab === 'opencode' ? 'agy-ga-tab active' : 'agy-ga-tab';
-    embeddedAccountState.tabOc.setAttribute('aria-selected', embeddedAccountState.tab === 'opencode' ? 'true' : 'false');
-  }
+  var tab = embeddedAccountState.tab || 'google';
+  var activeCount = tab === 'opencode' ? ocCount : (tab === 'commandcode' ? cCount : gCount);
+  var activeLabel = tab === 'opencode'
+    ? ('OpenCode (' + ocCount + ')')
+    : (tab === 'commandcode' ? ('CommandCode (' + cCount + ')') : ('Google (' + gCount + ')'));
+  var activeBadgeCls = tab === 'opencode' ? 'oc' : (tab === 'commandcode' ? 'cc' : 'google');
+  var activeBadgeText = activeCount > 0 ? (activeCount + ' saved') : 'Not connected';
+  var providerItems = [
+    {
+      value: 'google',
+      label: 'Google (' + gCount + ')',
+      sub: 'Google OAuth accounts & model quotas',
+      badge: gCount > 0 ? (gCount + ' saved') : 'Empty',
+      badgeCls: gCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
+    },
+    {
+      value: 'commandcode',
+      label: 'CommandCode (' + cCount + ')',
+      sub: 'Multi-account CommandCode browser sign-in',
+      badge: cCount > 0 ? (cCount + ' saved') : 'Empty',
+      badgeCls: cCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
+    },
+    {
+      value: 'opencode',
+      label: 'OpenCode (' + ocCount + ')',
+      sub: 'OpenCode Console API keys & accounts',
+      badge: ocCount > 0 ? (ocCount + ' saved') : 'Empty',
+      badgeCls: ocCount > 0 ? 'agy-ga-pill ok' : 'agy-ga-pill off'
+    }
+  ];
+  embeddedAccountState.providerSlotHost.innerHTML = '';
+  embeddedAccountState.providerSlotHost.appendChild(createGaAccountPickerSlot({
+    title: 'Account Provider',
+    badgeText: activeBadgeText,
+    badgeCls: activeBadgeCls,
+    selectedLabel: activeLabel,
+    onClick: function () {
+      openGaAccountPicker({
+        title: 'Select Account Provider',
+        subtitle: 'Choose which account provider to manage',
+        value: tab,
+        searchable: false,
+        groups: [{ label: 'Providers', items: providerItems }],
+        onSelect: function (val) {
+          embeddedAccountState.tab = String(val || 'google');
+          renderEmbeddedAccountActive(embeddedAccountState.tab === 'google');
+        }
+      });
+    }
+  }));
 }
 
 function renderEmbeddedAccountActive(forceQuota) {
@@ -661,48 +696,15 @@ function mountEmbeddedAccount(container) {
   shell.style.gap = '12px';
   shell.style.width = '100%';
 
-  var tabs = document.createElement('div');
-  tabs.className = 'agy-ga-tabs';
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', 'Account providers');
-
-  var tabGoogle = document.createElement('button');
-  tabGoogle.type = 'button';
-  tabGoogle.className = 'agy-ga-tab active';
-  tabGoogle.setAttribute('role', 'tab');
-  tabGoogle.addEventListener('click', function () {
-    embeddedAccountState.tab = 'google';
-    renderEmbeddedAccountActive(true);
-  });
-
-  var tabCc = document.createElement('button');
-  tabCc.type = 'button';
-  tabCc.className = 'agy-ga-tab';
-  tabCc.setAttribute('role', 'tab');
-  tabCc.addEventListener('click', function () {
-    embeddedAccountState.tab = 'commandcode';
-    renderEmbeddedAccountActive(false);
-  });
-
-  var tabOc = document.createElement('button');
-  tabOc.type = 'button';
-  tabOc.className = 'agy-ga-tab';
-  tabOc.setAttribute('role', 'tab');
-  tabOc.addEventListener('click', function () {
-    embeddedAccountState.tab = 'opencode';
-    renderEmbeddedAccountActive(false);
-  });
-
-  tabs.appendChild(tabGoogle);
-  tabs.appendChild(tabCc);
-  tabs.appendChild(tabOc);
+  var providerSlotHost = document.createElement('div');
+  providerSlotHost.className = 'agy-ga-provider-slot-host';
 
   var body = document.createElement('div');
   body.className = 'agy-ga-embedded-body';
   var footer = document.createElement('div');
   footer.className = 'agy-ga-embedded-footer';
 
-  shell.appendChild(tabs);
+  shell.appendChild(providerSlotHost);
   shell.appendChild(body);
   shell.appendChild(footer);
   container.appendChild(shell);
@@ -712,9 +714,7 @@ function mountEmbeddedAccount(container) {
     tab: 'google',
     body: body,
     footer: footer,
-    tabGoogle: tabGoogle,
-    tabCc: tabCc,
-    tabOc: tabOc
+    providerSlotHost: providerSlotHost
   };
 
   invalidateAccountsCache();
@@ -762,12 +762,13 @@ function mountEmbeddedAccount(container) {
   }
 
   return function () {
+    try { if (typeof closeGaAccountPicker === 'function') closeGaAccountPicker({ force: true }); } catch (_) {}
     try { if (shell.parentNode) shell.parentNode.removeChild(shell); } catch (_) {}
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('agy:native-sheet-closed', onSheetClosed);
     }
     if (embeddedAccountState.root === shell) {
-      embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, tabGoogle: null, tabCc: null, tabOc: null };
+      embeddedAccountState = { root: null, tab: 'google', body: null, footer: null, providerSlotHost: null };
     }
   };
 }

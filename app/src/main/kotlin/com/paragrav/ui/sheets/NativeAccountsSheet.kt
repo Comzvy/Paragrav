@@ -320,7 +320,7 @@ object NativeAccountsSheet {
             subtitle: String,
             selectedValue: String,
             options: List<PickerOption>,
-            allOption: PickerOption,
+            allOption: PickerOption? = null,
             onSelect: (String) -> Unit,
         ) {
             val pickerSheet = NativeBottomSheet(host.activity, host.resolvePalette())
@@ -415,15 +415,17 @@ object NativeAccountsSheet {
 
             fun rebuildList(query: String) {
                 listContainer.removeAllViews()
-                addOptionCard(allOption, 2)
-                val div = pickerSheet.createDivider()
-                listContainer.addView(
-                    div,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        max(1, pickerSheet.dp(1)),
-                    ).apply { topMargin = pickerSheet.dp(8); bottomMargin = pickerSheet.dp(8) },
-                )
+                if (allOption != null) {
+                    addOptionCard(allOption, 2)
+                    val div = pickerSheet.createDivider()
+                    listContainer.addView(
+                        div,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            max(1, pickerSheet.dp(1)),
+                        ).apply { topMargin = pickerSheet.dp(8); bottomMargin = pickerSheet.dp(8) },
+                    )
+                }
                 val q = query.trim().lowercase(Locale.US)
                 val matched = if (q.isEmpty()) {
                     options
@@ -612,6 +614,21 @@ object NativeAccountsSheet {
             val googleCount = state.accounts.size
             val ccCount = ccState.accounts.size
             val ocCount = ocState.accounts.size
+            val activeProviderKey = when (selectedTab) {
+                TAB_COMMANDCODE -> "commandcode"
+                TAB_OPENCODE -> "opencode"
+                else -> "google"
+            }
+            val activeProviderCount = when (selectedTab) {
+                TAB_COMMANDCODE -> ccCount
+                TAB_OPENCODE -> ocCount
+                else -> googleCount
+            }
+            val activeProviderLabel = when (selectedTab) {
+                TAB_COMMANDCODE -> "CommandCode ($ccCount)"
+                TAB_OPENCODE -> "OpenCode ($ocCount)"
+                else -> "Google ($googleCount)"
+            }
             val headerBadgeText = when {
                 loading -> "Loading..."
                 selectedTab == TAB_OPENCODE -> if (ocCount > 0) "$ocCount saved" else "Not connected"
@@ -637,16 +654,54 @@ object NativeAccountsSheet {
             sheet.clearBody()
 
             sheet.addBodyView(
-                sheet.createTabBar(
-                    tabs = listOf("Google ($googleCount)", "CommandCode ($ccCount)", "OpenCode ($ocCount)"),
-                    selectedIndex = selectedTab,
-                ) { idx ->
-                    if (idx != selectedTab) {
-                        selectedTab = idx
-                        confirmRemoveId = null
-                        render()
-                    }
-                },
+                buildAccountPickerSlotCard(
+                    title = "Account Provider",
+                    badgeText = if (activeProviderCount > 0) "$activeProviderCount saved" else "Not connected",
+                    selectedLabel = activeProviderLabel,
+                    onOpenPicker = {
+                        val providerOptions = listOf(
+                            PickerOption(
+                                value = "google",
+                                label = "Google ($googleCount)",
+                                sub = "Google OAuth accounts & model quotas",
+                                badge = if (googleCount > 0) "$googleCount saved" else "Empty",
+                                badgeTone = if (googleCount > 0) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                            ),
+                            PickerOption(
+                                value = "commandcode",
+                                label = "CommandCode ($ccCount)",
+                                sub = "Multi-account CommandCode browser sign-in",
+                                badge = if (ccCount > 0) "$ccCount saved" else "Empty",
+                                badgeTone = if (ccCount > 0) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                            ),
+                            PickerOption(
+                                value = "opencode",
+                                label = "OpenCode ($ocCount)",
+                                sub = "OpenCode Console API keys & accounts",
+                                badge = if (ocCount > 0) "$ocCount saved" else "Empty",
+                                badgeTone = if (ocCount > 0) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                            ),
+                        )
+                        openAccountPickerSheet(
+                            title = "Select Account Provider",
+                            subtitle = "Choose which account provider to manage",
+                            selectedValue = activeProviderKey,
+                            options = providerOptions,
+                            allOption = null,
+                        ) { picked ->
+                            val nextTab = when (picked) {
+                                "commandcode" -> TAB_COMMANDCODE
+                                "opencode" -> TAB_OPENCODE
+                                else -> TAB_GOOGLE
+                            }
+                            if (nextTab != selectedTab) {
+                                selectedTab = nextTab
+                                confirmRemoveId = null
+                                render()
+                            }
+                        }
+                    },
+                ),
             )
 
             if (statusMessage.isNotEmpty()) {

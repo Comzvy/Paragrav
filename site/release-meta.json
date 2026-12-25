@@ -1,15 +1,13 @@
 {
-  "version": "v1.1.5-rc.17",
-  "version_code": 23,
+  "version": "v1.1.5-rc.18",
+  "version_code": 24,
   "core_version": "v2.43.0",
   "build_id": "2.43.0-5263520628080640",
   "android_bridge_methods": 110,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Unified Multicall Go Binary (agy-svc) for Android Overlay (-62.4% / -13.19 MiB): Consolidated agy-pkg, agy-env, agy-bus, agy-runner, and byok into a single ARMv8.0-A Go multicall binary env/overlay/bin/agy-svc (7.94 MiB, replacing 21.13 MiB of 4 separate Go binaries) while keeping standalone go/cmd/ and cross-platform Desktop Companion agy-byok-proxy- builds intact.",
-    "Cross-Runtime BYOK Contract Tests & byok-proxy.mjs Fix: Added canonical golden fixture tests/contracts/byok-contract.json and dual-runtime test go/internal/byok/contract_test.go verifying parity across go/internal/byok and app/src/main/assets/remote/byok-proxy.mjs.",
-    "Shared Go OAuth URL Matcher (go/internal/oauth): Ported OAuthConstants.kt & AuthUrlMatcher.kt to go/internal/oauth with unit tests for future cross-platform reuse.",
-    "Includes Preceding main Commits Since v1.1.5-rc.16: Replaced provider tabs with Hybrid-style picker card in Account UI (0b89e2e)."
+    "Go BYOK Sidecar Delegation, Lifecycle & Config Sync on Android: Wired optional loopback delegation in CloudCodeHybridProxy.kt to route non-local BYOK inference through GoByokSidecar (agy-svc byok, strict 127.0.0.1) while preserving full Kotlin fallback on any failure.",
+    "Shared Pure-Go Relay Codec Package (go/internal/relay): Ported app/src/main/kotlin/com/paragrav/remote/RelayCodec.kt to zero-dependency Go (go/internal/relay/codec.go): Base64 encode/decode (URL-safe tolerance), SSE stream parser, incremental JSON-array stream parser, Google/ConnectRPC/HTTP status-to-gRPC canonical mappers, proxy upstream error header extraction, and hex/random helpers (crypto/rand)."
   ]
 }

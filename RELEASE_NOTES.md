@@ -4,6 +4,24 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.24
+
+Paragrav `v1.1.5-rc.24` (`versionCode 30`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.23`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Dual-Engine Support: Antigravity & OpenCode (`ff98f68`):**
+  - Added mutually exclusive engine switching (`Antigravity language_server` ↔ `OpenCode opencode serve`, loopback port `45273` / dev `45274`) in Engine Switcher (`Settings ➔ Engine` / Native Engine Sheet) on Android and Windows 11 Desktop.
+  - On-demand official GitHub Releases downloader + local binary import (`OpenCodeInstaller` on Android with ELF64 Bionic/glibc probe + `liblse_compat.so`; `internal/opencode` on Desktop with Windows Job Object `KILL_ON_JOB_CLOSE`).
+  - Server-side `OPENCODE_SERVER_PASSWORD` + `Authorization: Basic` injection in loopback proxy, foreign `Origin` `403` rejection, payload limit `64 MiB`, and `AppFileProvider` / log redaction hardening.
+- **Seamless Paragrav UI for OpenCode (`web/opencode/`):**
+  - Kept Paragrav's exact UI/UX shell (Light/Dark/System/Ambient Glass, Lite Motion, floating capsule pill composer, push-drawers, mobile FABs, right side panel, Settings overlay) with adapted OpenCode Android features:
+  - **Model Picker sheet:** `Search models`, prioritized `OpenCode Free` grouping, `Free` badges, `Manage models` (pin/hide), `+ Connect an integration` (API key/OAuth/disconnect), reasoning variants, and dynamic agents.
+  - **Composer & chat:** Slash commands & `@` file mentions autocomplete, file/image attachments (up to 8 MiB), question prompt cards, todo/plan checklist dock, subagent child session bar, Undo/Redo/Fork/Share, RTL/LTR isolation, and SSE + PTY background/Doze auto-reconnect guard.
+  - **Tools & Settings:** Multi-project Workspace switcher (+ Android folder picker, default `/storage/emulated/0/Documents/Paragrav`), Git branch pill & per-file VCS status badges (`M`/`A`/`D`/`U`), Files/Search/Preview, Diff viewer, multi-tab PTY Terminal, MCP management, **Skills & Rules** (`AGENTS.md` + OpenCode skills), and **Plugins & LSP** status (read-only).
+  - **Sync & Context Handoff:** Non-destructive BYOK + Local AI sync (`{env:PARAGRAV_GATEWAY_TOKEN}`) and bidirectional `mcp_config.json` ↔ `opencode.json` sync; Context Handoff (`Send context to OpenCode` / `Context Handoff` menu) to carry bounded Markdown summaries across engines (project files & `AGENTS.md` shared automatically).
+- **Bridge Parity & Docs:** Zero `@JavascriptInterface` regression (`AndroidBridge` stays at 116 methods / 6 native sheets; Desktop dispatcher stays at 120 methods), zero `:has()` CSS, updated `docs/ARCHITECTURE.md` and `docs/usage.md`.
+
+---
+
 ## v1.1.5-rc.23
 
 Paragrav `v1.1.5-rc.23` (`versionCode 29`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.22`, `v1.1.4`, and earlier `v1.x` releases.

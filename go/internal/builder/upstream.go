@@ -45,7 +45,7 @@ var (
 	reSemverStrict      = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?$`)
 	reHex64Lower        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reDesktopPathsVer   = regexp.MustCompile(`(CoreVersion\s*=\s*")([^"]+)(")`)
-	reDesktopErgVer     = regexp.MustCompile(`(Version\s+[0-9]+\.[0-9]+\.[0-9]+\s+\(Core\s+)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(\))`)
+	reDesktopErgVer     = regexp.MustCompile(`(Version\s+[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?\s+\(Core\s+)([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(\))`)
 	reWorkflowLSURL     = regexp.MustCompile(`(LANGUAGE_SERVER_URL:\s*')([^']+)(')`)
 	reEnvCoreVersion    = regexp.MustCompile(`(?m)^(CORE_VERSION=)(.*)$`)
 	reEnvCoreBuildTag   = regexp.MustCompile(`(?m)^(CORE_BUILD_TAG=)(.*)$`)

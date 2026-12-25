@@ -48,36 +48,65 @@ func TestOrchestratorModelSelectSuppressesComposerFocusInMainJS(t *testing.T) {
 		t.Fatalf("patched web/main.js missing __agSuppressModelSelectFocus wrapper in setHybridEnabled OFF branch")
 	}
 
-	// 2b. BYOK ::effort= grouping must store effort order in rOc (WeakMap), never sOc (function).
+	// 2b. BYOK ::effort= grouping must store effort order in rOc (v2.43.0) / tOc (v2.43.1) WeakMap, never sOc (function).
 	if strings.Contains(patched, `sOc.set(`) {
 		t.Fatalf("patched web/main.js contains invalid sOc.set(...) call (sOc is a function, not a WeakMap)")
 	}
-	if !strings.Contains(patched, `a.set(_gk,_d);rOc.set(_d,_l);`) {
-		t.Fatalf("patched web/main.js missing expected a.set(_gk,_d);rOc.set(_d,_l); WeakMap call")
-	}
+	isV2431 := strings.Contains(content, "var wOc=(a,b)=>")
+	if isV2431 {
+		if !strings.Contains(patched, `a.set(_gk,_d);tOc.set(_d,_l);`) {
+			t.Fatalf("patched v2.43.1 web/main.js missing expected a.set(_gk,_d);tOc.set(_d,_l); WeakMap call")
+		}
+		// 2c. v2.43.1 orchestrator bridge must use GOc (not row-grouper KOc), yOc (not display-name rX).
+		if !strings.Contains(patched, `_agOrchOpt=GOc(a.modelOptions||[])`) {
+			t.Fatalf("patched v2.43.1 web/main.js missing expected _agOrchOpt=GOc(a.modelOptions||[])")
+		}
+		if strings.Contains(patched, `_agOrchOpt=KOc(`) {
+			t.Fatalf("patched v2.43.1 web/main.js still contains invalid _agOrchOpt=KOc(...) call")
+		}
+		if !strings.Contains(patched, `yOc(v,void 0,_gk)`) {
+			t.Fatalf("patched v2.43.1 web/main.js missing expected yOc(v,void 0,_gk)")
+		}
+		if strings.Contains(patched, `rX(v,void 0,_gk)`) {
+			t.Fatalf("patched v2.43.1 web/main.js still contains invalid rX(v,void 0,_gk) call")
+		}
+		if !strings.Contains(patched, `yOc(b,c,u)`) || !strings.Contains(patched, `yOc(b,k?void 0:c,u.groupKey)`) {
+			t.Fatalf("patched v2.43.1 web/main.js missing expected yOc(...) calls in UPc")
+		}
+		if strings.Contains(patched, `rX(b,c,u)`) || strings.Contains(patched, `rX(b,k?void 0:c,u.groupKey)`) {
+			t.Fatalf("patched v2.43.1 web/main.js still contains invalid rX(...) effort calls in UPc")
+		}
+		if !strings.Contains(patched, `!Array.isArray(_agOrchOpt)&&(_agOrchOpt.isCustom||typeof _agOrchOpt.label==="string")`) {
+			t.Fatalf("patched web/main.js missing non-array option guard in selectOrchestrator")
+		}
+	} else {
+		if !strings.Contains(patched, `a.set(_gk,_d);rOc.set(_d,_l);`) {
+			t.Fatalf("patched web/main.js missing expected a.set(_gk,_d);rOc.set(_d,_l); WeakMap call")
+		}
 
-	// 2c. v2.43.0 orchestrator bridge must use EOc (not row-grouper IOc), wOc (not display-name rX),
-	//     and guard selectOrchestrator against non-option/array values.
-	if !strings.Contains(patched, `_agOrchOpt=EOc(a.modelOptions||[])`) {
-		t.Fatalf("patched web/main.js missing expected _agOrchOpt=EOc(a.modelOptions||[])")
-	}
-	if strings.Contains(patched, `_agOrchOpt=IOc(`) {
-		t.Fatalf("patched web/main.js still contains invalid _agOrchOpt=IOc(...) call")
-	}
-	if !strings.Contains(patched, `wOc(v,void 0,_gk)`) {
-		t.Fatalf("patched web/main.js missing expected wOc(v,void 0,_gk)")
-	}
-	if strings.Contains(patched, `rX(v,void 0,_gk)`) {
-		t.Fatalf("patched web/main.js still contains invalid rX(v,void 0,_gk) call")
-	}
-	if !strings.Contains(patched, `wOc(b,c,u)`) || !strings.Contains(patched, `wOc(b,k?void 0:c,u.groupKey)`) {
-		t.Fatalf("patched web/main.js missing expected wOc(...) calls in SPc")
-	}
-	if strings.Contains(patched, `rX(b,c,u)`) || strings.Contains(patched, `rX(b,k?void 0:c,u.groupKey)`) {
-		t.Fatalf("patched web/main.js still contains invalid rX(...) effort calls in SPc")
-	}
-	if !strings.Contains(patched, `!Array.isArray(_agOrchOpt)&&(_agOrchOpt.isCustom||typeof _agOrchOpt.label==="string")`) {
-		t.Fatalf("patched web/main.js missing non-array option guard in selectOrchestrator")
+		// 2c. v2.43.0 orchestrator bridge must use EOc (not row-grouper IOc), wOc (not display-name rX),
+		//     and guard selectOrchestrator against non-option/array values.
+		if !strings.Contains(patched, `_agOrchOpt=EOc(a.modelOptions||[])`) {
+			t.Fatalf("patched web/main.js missing expected _agOrchOpt=EOc(a.modelOptions||[])")
+		}
+		if strings.Contains(patched, `_agOrchOpt=IOc(`) {
+			t.Fatalf("patched web/main.js still contains invalid _agOrchOpt=IOc(...) call")
+		}
+		if !strings.Contains(patched, `wOc(v,void 0,_gk)`) {
+			t.Fatalf("patched web/main.js missing expected wOc(v,void 0,_gk)")
+		}
+		if strings.Contains(patched, `rX(v,void 0,_gk)`) {
+			t.Fatalf("patched web/main.js still contains invalid rX(v,void 0,_gk) call")
+		}
+		if !strings.Contains(patched, `wOc(b,c,u)`) || !strings.Contains(patched, `wOc(b,k?void 0:c,u.groupKey)`) {
+			t.Fatalf("patched web/main.js missing expected wOc(...) calls in SPc")
+		}
+		if strings.Contains(patched, `rX(b,c,u)`) || strings.Contains(patched, `rX(b,k?void 0:c,u.groupKey)`) {
+			t.Fatalf("patched web/main.js still contains invalid rX(...) effort calls in SPc")
+		}
+		if !strings.Contains(patched, `!Array.isArray(_agOrchOpt)&&(_agOrchOpt.isCustom||typeof _agOrchOpt.label==="string")`) {
+			t.Fatalf("patched web/main.js missing non-array option guard in selectOrchestrator")
+		}
 	}
 
 	// 3. Both patches must remain strictly idempotent.

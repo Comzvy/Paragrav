@@ -405,6 +405,9 @@ jobs:
           EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_PR" ]; then
             gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file "$PR_BODY"
+            if [ "$TESTS_PASSED" = "true" ]; then
+              gh pr ready "$EXISTING_PR" || true
+            fi
             PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq '.url')"
           else
             CREATE_ARGS=(pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY")

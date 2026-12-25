@@ -306,7 +306,10 @@ func TestFullPatchMainContentAgainstRealMainJS(t *testing.T) {
 	v243Logos := strings.Contains(patched, `className:"w-16 h-16 text-foreground"},I.createElement("div",{"data-testid":"onboarding-logo",`) &&
 		strings.Contains(patched, `I.createElement(M$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
 		strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Gz,{size:20}):`)
-	if !v242Logos && !v243Logos {
+	v2431Logos := strings.Contains(patched, `className:"w-16 h-16 text-foreground"},I.createElement("div",{"data-testid":"onboarding-logo",`) &&
+		strings.Contains(patched, `I.createElement(P$a,{className:"shrink-0 mx-2",style:{width:"24px",height:"24px"}})`) &&
+		strings.Contains(patched, `"data-testid":"sidebar-header-logo"},a==="antigravity"?I.createElement(Fz,{size:20}):`)
+	if !v242Logos && !v243Logos && !v2431Logos {
 		t.Fatalf("patched web/main.js missing upscaled initial-interface Paragrav logos")
 	}
 	// Verify Open in New Tab is fully disabled
@@ -375,26 +378,47 @@ func TestHybridOrchestratorV243UsesSettingsContextAndPrefHook(t *testing.T) {
 	if !mod {
 		t.Fatal("expected PatchMainContent to modify web/main.js")
 	}
-	for _, bad := range []string{
-		`_agMl=(0,I.useContext)(Zl)`,
-		`_agPVal=Ml("orchestratorModel",!0)`,
-		`_agEVal=Ml("orchestratorExecutorModel",!0)`,
-		`_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)`,
-		`_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
-	} {
-		if strings.Contains(patched, bad) {
-			t.Fatalf("v2.43.0 patch must not emit Redux/wrong-context hook %q", bad)
+	isV2431 := strings.Contains(string(raw), "var wOc=(a,b)=>")
+	var badHooks, goodHooks []string
+	if isV2431 {
+		badHooks = []string{
+			`_agMl=(0,I.useContext)(Ql)`,
+			`_agPVal=Ml("orchestratorModel",!0)`,
+			`_agEVal=Ml("orchestratorExecutorModel",!0)`,
+			`_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)`,
+			`_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
+		}
+		goodHooks = []string{
+			`_agMl=(0,I.useContext)(Pl)`,
+			`_agPVal=Tl("orchestratorModel",!0)`,
+			`_agEVal=Tl("orchestratorExecutorModel",!0)`,
+			`_agPm=Tl(ij.ORCHESTRATOR_MODEL,!0)`,
+			`_agEm=Tl(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
+		}
+	} else {
+		badHooks = []string{
+			`_agMl=(0,I.useContext)(Zl)`,
+			`_agPVal=Ml("orchestratorModel",!0)`,
+			`_agEVal=Ml("orchestratorExecutorModel",!0)`,
+			`_agPm=Ml(ij.ORCHESTRATOR_MODEL,!0)`,
+			`_agEm=Ml(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
+		}
+		goodHooks = []string{
+			`_agMl=(0,I.useContext)(Ql)`,
+			`_agPVal=Ul("orchestratorModel",!0)`,
+			`_agEVal=Ul("orchestratorExecutorModel",!0)`,
+			`_agPm=Ul(ij.ORCHESTRATOR_MODEL,!0)`,
+			`_agEm=Ul(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
 		}
 	}
-	for _, good := range []string{
-		`_agMl=(0,I.useContext)(Ql)`,
-		`_agPVal=Ul("orchestratorModel",!0)`,
-		`_agEVal=Ul("orchestratorExecutorModel",!0)`,
-		`_agPm=Ul(ij.ORCHESTRATOR_MODEL,!0)`,
-		`_agEm=Ul(ij.ORCHESTRATOR_EXECUTOR_MODEL,!0)`,
-	} {
+	for _, bad := range badHooks {
+		if strings.Contains(patched, bad) {
+			t.Fatalf("v2.43.x patch must not emit Redux/wrong-context hook %q", bad)
+		}
+	}
+	for _, good := range goodHooks {
 		if !strings.Contains(patched, good) {
-			t.Fatalf("expected v2.43.0 patched main.js to contain %q", good)
+			t.Fatalf("expected v2.43.x patched main.js to contain %q", good)
 		}
 	}
 }
@@ -411,6 +435,16 @@ func TestContextIndicatorV243UsesSafeAgentStateProvider(t *testing.T) {
 	}
 	if !mod {
 		t.Fatal("expected PatchMainContent to modify web/main.js")
+	}
+	if strings.Contains(string(raw), "function Z8d(a){a=yJ(a);return Ml(a,{selector:U8d,equalityFn:V8d})};") {
+		if strings.Contains(patched, `function Z8d(a){a=yJ(a);`) || strings.Contains(patched, `function Z8d(a){/*__agContextIndicatorPatch*/var b=yJ(a)`) {
+			t.Fatal("v2.43.1 Z8d patch must not call throwing yJ(a) hook")
+		}
+		want := `function Z8d(a){/*__agContextIndicatorPatch*/var b=(0,I.useContext)(xJ),c=(0,I.useCallback)(f=>b?b.listen(a,f):CGb,[b,a]),d=(0,I.useCallback)(()=>(b?b.peek(a):void 0)??EGb,[b,a]);return Ml((0,I.useSyncExternalStore)(c,d),{selector:U8d,equalityFn:V8d})};`
+		if !strings.Contains(patched, want) {
+			t.Fatalf("expected v2.43.1 patched main.js to contain %q", want)
+		}
+		return
 	}
 	if strings.Contains(patched, `var b=AJ(a);return Nl(b??yJ,{selector:S8d,equalityFn:T8d})`) {
 		t.Fatal("v2.43.0 X8d patch must not pass selected state AJ(a) or React context yJ into Nl")
@@ -434,11 +468,11 @@ func TestV243StrictModeVarDeclarations(t *testing.T) {
 	if !mod {
 		t.Fatal("expected PatchMainContent to modify web/main.js")
 	}
-	if strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}Y=B&&O?kBd(`) {
+	if strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}Y=B&&O?kBd(`) || strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}Y=B&&O?mBd(`) {
 		t.Fatal("oBd hybrid quota patch must declare Y with var after if block")
 	}
-	if !strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}var Y=B&&O?kBd(`) {
-		t.Fatal("expected oBd hybrid quota patch to emit var Y=B&&O?kBd(")
+	if !strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}var Y=B&&O?kBd(`) && !strings.Contains(patched, `_agQS=_agG||_agQ[0]||S}}var Y=B&&O?mBd(`) {
+		t.Fatal("expected hybrid quota patch to emit var Y=B&&O?kBd( or var Y=B&&O?mBd(")
 	}
 	if !strings.Contains(patched, `var h;if(!g){try{return f(await d(navigator.mediaDevices.getUserMedia({audio:a})))}`) {
 		t.Fatal("expected voice Ibb patch to preserve hoisted var h; declaration")

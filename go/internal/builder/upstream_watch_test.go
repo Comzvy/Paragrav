@@ -442,6 +442,9 @@ func TestBumpAppPatchVersion(t *testing.T) {
 	if !strings.Contains(string(preErgJS), "Version 1.1.5-rc.22 (Core 2.43.0)") {
 		t.Fatalf("pre-release desktop ergonomics.js not bumped: %s", string(preErgJS))
 	}
+	if _, drifts, vErr := VerifyUpstreamConsistency(tmpPre); vErr != nil || len(drifts) != 0 {
+		t.Fatalf("expected 0 drifts after pre-release bump, got err=%v drifts=%+v", vErr, drifts)
+	}
 
 	// Non-numeric / non-incrementable versions must fail closed.
 	for _, badVer := range []string{"1.1.5-custom", "dev"} {

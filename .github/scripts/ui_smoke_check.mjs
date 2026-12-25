@@ -8,6 +8,7 @@
  */
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -91,12 +92,21 @@ function startStaticServer(rootDir) {
 }
 
 function runChrome(chromeBin, args) {
-  return execFileSync(chromeBin, args, {
-    encoding: 'utf8',
-    timeout: 90000,
-    maxBuffer: 16 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  try {
+    return execFileSync(chromeBin, args, {
+      encoding: 'utf8',
+      timeout: 90000,
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: '/dev/null' },
+    });
+  } catch (err) {
+    const stderr = String((err && err.stderr) || '').trim();
+    if (stderr) {
+      err.message = `${err.message}\n[chrome stderr] ${stderr.slice(0, 600)}`;
+    }
+    throw err;
+  }
 }
 
 async function main() {
@@ -126,6 +136,7 @@ async function main() {
     { name: 'mobile', width: 390, height: 844, screenshot: path.join(outDir, 'ui-mobile.png') },
   ];
 
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paragrav-ui-smoke-'));
   const baseFlags = [
     '--headless=new',
     '--no-sandbox',
@@ -135,6 +146,13 @@ async function main() {
     '--disable-background-networking',
     '--no-first-run',
     '--mute-audio',
+    '--disable-extensions',
+    '--disable-component-update',
+    '--disable-crash-reporter',
+    '--disable-breakpad',
+    '--disable-sync',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    `--user-data-dir=${userDataDir}`,
     '--virtual-time-budget=5000',
   ];
 
@@ -186,7 +204,9 @@ async function main() {
       );
     }
   } finally {
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 
   fs.writeFileSync(path.join(outDir, 'ui-smoke.json'), JSON.stringify(report, null, 2) + '\n');

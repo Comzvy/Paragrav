@@ -575,6 +575,71 @@ func PatchContextQuotaIndicator(content string) (string, bool) {
 		return content, false
 	}
 
+	jydTargetV2431 := `function Z8d(a){a=yJ(a);return Ml(a,{selector:U8d,equalityFn:V8d})};`
+	jydReplV2431 := `function Z8d(a){/*__agContextIndicatorPatch*/var b=(0,I.useContext)(xJ),c=(0,I.useCallback)(f=>b?b.listen(a,f):CGb,[b,a]),d=(0,I.useCallback)(()=>(b?b.peek(a):void 0)??EGb,[b,a]);return Ml((0,I.useSyncExternalStore)(c,d),{selector:U8d,equalityFn:V8d})};`
+	ehdTargetV2431 := `contextUsageIndicator:seb&&d?I.createElement(a9d,{conversationId:d}):void 0,`
+	ehdReplV2431 := `contextUsageIndicator:seb?I.createElement(a9d,{conversationId:d,currentModelConfig:typeof Ba!=="undefined"?Ba:void 0,quotaScope:typeof Da!=="undefined"?Da:void 0}):void 0,`
+	lydTargetV2431 := `function a9d({conversationId:a}){var b=Z8d(a),c=AE();a=HX(a);c=c?a:void 0;a=wk().get("inputComponent")?.showModelUsage===!0;` +
+		`var [d,f]=(0,I.useState)(!1),g=Y8d(),h=(0,I.useCallback)(p=>{p&&g();f(p)},[g]);if(!b)return null;` +
+		`var k=Math.round(b.usedFraction*100),l=String(k),m=b.usedFraction>=.8,n=chrome.i18n.getMessage("4258947925331040149",[l]);` +
+		`l=chrome.i18n.getMessage("3770515900952177614",[l]);return I.createElement(xU,{open:d,onOpenChange:h,placement:"top-end"},` +
+		"I.createElement(yU,{asChild:!0},I.createElement(WI,\n{variant:\"ghost\",size:\"icon-lg\"," +
+		`"data-testid":"context-usage-indicator","aria-label":b.compactedSinceLastCall?n:l,` +
+		`className:sj("rounded-full",m?"text-warning":"text-muted-foreground")},` +
+		`I.createElement(b9d,{fraction:b.usedFraction}))),I.createElement(zU,{className:"w-80 !p-0",scrollable:!0,"data-testid":"context-usage-popover"},` +
+		"I.createElement(c9d,{summary:b,percent:k}),a&&I.createElement(d9d,{quotaScope:c})))}\n" +
+		`function d9d({quotaScope:a}){return YBd(a)?null:I.createElement("div",{className:"border-t border-border px-1 py-2"},I.createElement(AX.Provider,{value:a},I.createElement(fPc,null)))}`
+	lydReplV2431 := `function a9d({conversationId:a,currentModelConfig:_mc,quotaScope:_qs}){` +
+		`var _cid=a,b=Z8d(a),c=AE();` +
+		`var _bs=HX(a);c=_qs!==void 0?_qs:(c?_bs:void 0);` +
+		`a=wk().get("inputComponent")?.showModelUsage===!0;` +
+		`var [d,f]=(0,I.useState)(!1),g=Y8d(),h=(0,I.useCallback)(p=>{p&&g();f(p)},[g]);` +
+		`var _isMobSheet=CM(),` +
+		`_agByokOnly=typeof window!=="undefined"&&!window.__APP_CONFIG__?.isRemoteControl&&typeof window.__agIsByokOnlyMode==="function"&&window.__agIsByokOnlyMode()===!0,` +
+		`_isLocalHf=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::local-huggingface::")===0||/^(?:models\/)?local-huggingface::/.test(_mc.modelId)))||(typeof _mc.label==="string"&&/^(?:models\/)?local-huggingface::/.test(_mc.label))||(_agByokOnly&&typeof window.__agIsLocalHfModel==="function"&&window.__agIsLocalHfModel(_mc.label,_mc.modelId)))),` +
+		`_isByok=!!(_mc&&((typeof _mc.modelId==="string"&&(_mc.modelId.indexOf("agy-byok::")===0||/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.modelId)||_mc.modelId==="byok-setup-required"))||(typeof _mc.label==="string"&&(/^(?:models\/)?(?:prof_[A-Za-z0-9_-]+|local-huggingface)::/.test(_mc.label)||_mc.label==="byok-setup-required"))||` +
+		byokValueRangeJS("_mc") +
+		`||_agByokOnly)),` +
+		`_frac=b?b.usedFraction:0,k=b?Math.round(b.usedFraction*100):0,l=String(k),m=!!(b&&b.usedFraction>=.8),` +
+		`n=chrome.i18n.getMessage("4258947925331040149",[l]),_l2=chrome.i18n.getMessage("3770515900952177614",[l]),` +
+		`_aria=b?(b.compactedSinceLastCall?n:_l2):"Context window and model quota";` +
+		`if(typeof window!=="undefined"&&_mc&&typeof _mc.modelId==="string"){window.__agActiveModelId=_mc.modelId;if(_cid)(window.__agConvModelIds=window.__agConvModelIds||{})[_cid]=_mc.modelId}` +
+		`return I.createElement(xU,{open:d,onOpenChange:h,placement:"top-end"},` +
+		`I.createElement(yU,{asChild:!0},I.createElement(WI,{type:"button",variant:"ghost",size:"icon-lg",` +
+		`"data-testid":"context-usage-indicator","aria-label":_aria,` +
+		`className:sj("rounded-full agy-ctx-indicator-btn",m?"text-warning":"text-muted-foreground")},` +
+		`I.createElement(b9d,{fraction:_frac}))),` +
+		`I.createElement(zU,{className:"w-80 max-w-[calc(100vw-16px)] !p-0 agy-ctx-popover",scrollable:!0,finalFocus:!1,"data-testid":"context-usage-popover"},` +
+		`b?I.createElement(c9d,{summary:b,percent:k}):` +
+		`I.createElement("div",{className:"flex flex-col gap-2 p-3 text-sm","data-testid":"context-usage-panel"},` +
+		`I.createElement("div",{className:"font-medium text-muted-foreground"},"Context Window"),` +
+		`I.createElement("div",{className:"flex items-center justify-between text-foreground tabular-nums"},` +
+		`I.createElement("span",null,"0% used")," ",` +
+		`I.createElement("span",{className:"text-muted-foreground"},"Waiting for first response")),` +
+		`I.createElement("div",{className:"flex h-1.5 w-full overflow-hidden rounded-full bg-muted",role:"img","aria-label":"0% of the context window used"})),` +
+		`_isByok&&I.createElement("div",{className:"px-3 pb-2"},` +
+		`I.createElement("div",{"data-testid":"context-usage-byok-note"},` +
+		`I.createElement("span",null,_isLocalHf?"Local":"Custom API Key"),` +
+		`I.createElement("span",{className:"agy-ctx-byok-model"},typeof _agFmtModel==="function"?_agFmtModel(_mc.label,_mc):(_mc.label||(_isLocalHf?"Local":"BYOK"))))),` +
+		"a&&I.createElement(d9d,{quotaScope:c,isMobSheet:_isMobSheet})))}" + "\n" +
+		`function d9d({quotaScope:a,isMobSheet:_ms}){return YBd(a)?null:I.createElement("div",{className:"border-t border-border px-1 py-2"},_ms&&I.createElement("div",{"data-testid":"context-quota-mobile-header",className:"px-2 pb-1 text-sm font-medium text-muted-foreground"},"Model Quota"),I.createElement(AX.Provider,{value:a},I.createElement(fPc,null)))}`
+	atTargetV2431 := `function xU({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=I.useState(b),q=a!==void 0,r=q?a:n,t=CM()&&!m,`
+	atReplV2431 := `function xU({open:a,defaultOpen:b=!1,onOpenChange:c,onOpenChangeComplete:d,placement:f="bottom-start",matchTriggerWidth:g=!1,children:h,openOnMouseDown:k=!1,modal:l,disableMobileSheet:m=!1}){var [n,p]=I.useState(b),q=a!==void 0,r=q?a:n,_agNarrowPop=typeof window!=="undefined"&&window.innerWidth<640,t=(CM()||_agNarrowPop)&&!m,`
+	vweTargetV2431 := "b?.store(\"contextUsageIndicatorEnabled\",\nString(c)),f(await d(W7(a,{contextUsageIndicatorEnabled:c})))"
+	vweReplV2431 := "b?.store(\"contextUsageIndicatorEnabled\",\nString(c));try{f(await d(W7(a,{contextUsageIndicatorEnabled:c})))}catch(_){f()}"
+
+	if strings.Contains(content, jydTargetV2431) && strings.Contains(content, ehdTargetV2431) &&
+		strings.Contains(content, lydTargetV2431) && strings.Contains(content, atTargetV2431) &&
+		strings.Contains(content, vweTargetV2431) {
+		content = strings.Replace(content, jydTargetV2431, jydReplV2431, 1)
+		content = strings.Replace(content, ehdTargetV2431, ehdReplV2431, 1)
+		content = strings.Replace(content, lydTargetV2431, lydReplV2431, 1)
+		content = strings.Replace(content, atTargetV2431, atReplV2431, 1)
+		content = strings.Replace(content, vweTargetV2431, vweReplV2431, 1)
+		fmt.Println("[web-patch] Successfully patched Context & quota indicator (v2.43.1 __agContextIndicatorPatch)")
+		return content, true
+	}
+
 	jydTargetV243 := `function X8d(a){a=zJ(a);return Nl(a,{selector:S8d,equalityFn:T8d})};`
 	jydReplV243 := `function X8d(a){/*__agContextIndicatorPatch*/var b=(0,I.useContext)(yJ),c=(0,I.useCallback)(f=>b?b.listen(a,f):zGb,[b,a]),d=(0,I.useCallback)(()=>(b?b.peek(a):void 0)??BGb,[b,a]);return Nl((0,I.useSyncExternalStore)(c,d),{selector:S8d,equalityFn:T8d})};`
 	ehdTargetV243 := `contextUsageIndicator:seb&&d?I.createElement(Z8d,{conversationId:d}):void 0,`

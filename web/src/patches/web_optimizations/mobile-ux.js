@@ -1082,7 +1082,18 @@ function installAndroidBackHandler(global, doc) {
         return true;
       }
 
-      // 1. Close Remote Desktop, Google Accounts, Skills & Plugins Catalogue, or AI Models modal if open
+      // 1. Close full-screen QR scanner overlay before closing Remote Desktop modal
+      var scannerOverlay = doc.querySelector('.agy-remote-scanner-overlay');
+      if (scannerOverlay) {
+        if (global.__agRemoteDesktop && typeof global.__agRemoteDesktop.closeScanner === 'function') {
+          global.__agRemoteDesktop.closeScanner();
+          return true;
+        }
+        scannerOverlay.remove();
+        return true;
+      }
+
+      // 1b. Close Remote Desktop, Google Accounts, Skills & Plugins Catalogue, or AI Models modal if open
       var remoteBackdrop = doc.querySelector('.agy-remote-backdrop');
       if (remoteBackdrop) {
         if (global.__agRemoteDesktop && typeof global.__agRemoteDesktop.closeModal === 'function') {

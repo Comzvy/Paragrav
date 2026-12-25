@@ -5,6 +5,7 @@
 window.__agRemoteDesktop = {
   openModal: function () { openRemoteModal(false); },
   openScanner: function () { openRemoteModal(true); },
+  closeScanner: closeFullscreenQrScanner,
   mountEmbedded: mountRemoteEmbedded,
   closeModal: closeRemoteModal,
   switchToLocal: switchToLocalWorkspace,

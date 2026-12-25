@@ -122,6 +122,7 @@ function scanAndInjectRemote() {
 function installBackDismissHook() {
   var prevBack = window.__agHandleAndroidBack;
   window.__agHandleAndroidBack = function () {
+    if (closeFullscreenQrScanner()) return true;
     if (closeRemoteModal()) return true;
     return typeof prevBack === 'function' ? !!prevBack() : false;
   };

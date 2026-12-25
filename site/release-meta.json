@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.5-rc.25",
-  "version_code": 31,
+  "version": "v1.1.5-rc.26",
+  "version_code": 32,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Android Kotlin Compilation in OpenCode Engine: Fixed nested block comment in OpenCodeEngineProxy.kt KDoc (/__oc_api/* → /__oc_api/...) that cascaded into unresolved references in EngineManager.kt.",
+    "Updated Android Unit Test Contract Counts: Updated AndroidBridgeSecurityTest to assert exact 116 @JavascriptInterface methods (including the 6 Dual-Engine OpenCode Switcher methods) and NativeBottomSheetTest to assert 6 canonical native sheets (SHEET_ENGINE) with alias checks. - Fixed Android Kotlin Compilation in OpenCode Engine",
     "Dual-Engine Support: Antigravity & OpenCode (3c421b6): Added mutually exclusive engine switching (Antigravity language_server ↔ OpenCode opencode serve, loopback port 45273 / dev 45274) in Engine Switcher (Settings ➔ Engine / Native Engine Sheet) on Android and Windows 11 Desktop.",
     "Seamless Paragrav UI for OpenCode (web/opencode/): Kept Paragrav's exact UI/UX shell (Light/Dark/System/Ambient Glass, Lite Motion, floating capsule pill composer, push-drawers, mobile FABs, right side panel, Settings overlay) with adapted OpenCode Android features",
     "Bridge Parity & Docs: Zero @JavascriptInterface regression (AndroidBridge stays at 116 methods / 6 native sheets; Desktop dispatcher stays at 120 methods), zero :has() CSS, updated docs/ARCHITECTURE.md and docs/usage.md."

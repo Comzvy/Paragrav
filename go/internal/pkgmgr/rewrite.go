@@ -152,7 +152,13 @@ func BridgeCreate(prefix string, pkgFiles []string, stderr io.Writer) {
 PREFIX=%s
 export PREFIX
 if [ -f "$PREFIX/lib/libtermux-exec.so" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then
-  export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
+  if [ -f "$PREFIX/lib/libparagrav-exec.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/libparagrav-exec.so:$PREFIX/lib/libtermux-exec.so"
+  else
+    export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
+  fi
+elif [ -f "$PREFIX/lib/libparagrav-exec.so" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then
+  export LD_PRELOAD="$PREFIX/lib/libparagrav-exec.so"
 else
   unset LD_PRELOAD
 fi

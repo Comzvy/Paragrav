@@ -374,7 +374,12 @@ object EnvInstaller {
             env["LD_LIBRARY_PATH"] = File(prefix, "lib").absolutePath
             val preload = File(prefix, "lib/libtermux-exec.so")
             if (preload.isFile && EnvPaths.shouldUseTermuxExecPreload()) {
-                env["LD_PRELOAD"] = preload.absolutePath
+                val paragravExec = File(prefix, "lib/libparagrav-exec.so")
+                env["LD_PRELOAD"] = if (paragravExec.isFile) {
+                    "${paragravExec.absolutePath}:${preload.absolutePath}"
+                } else {
+                    preload.absolutePath
+                }
             } else {
                 env.remove("LD_PRELOAD")
             }

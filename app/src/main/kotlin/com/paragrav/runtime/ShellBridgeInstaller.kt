@@ -39,14 +39,20 @@ object ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private const val BRIDGE_MARKER = ".agy-bridges"
-    private const val BRIDGE_FORMAT = 10
+    private const val BRIDGE_FORMAT = 11
 
     private const val FALLBACK_SHELL_SCRIPT =
         "#!/system/bin/sh\n# AGY fallback shell\nexec /system/bin/sh \"\$@\"\n"
 
     private const val BRIDGE_PRELOAD_GUARD =
         "if [ -f \"\$PREFIX/lib/libtermux-exec.so\" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /system/bin/houdini ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then\n" +
-            "  export LD_PRELOAD=\"\$PREFIX/lib/libtermux-exec.so\"\n" +
+            "  if [ -f \"\$PREFIX/lib/libparagrav-exec.so\" ]; then\n" +
+            "    export LD_PRELOAD=\"\$PREFIX/lib/libparagrav-exec.so:\$PREFIX/lib/libtermux-exec.so\"\n" +
+            "  else\n" +
+            "    export LD_PRELOAD=\"\$PREFIX/lib/libtermux-exec.so\"\n" +
+            "  fi\n" +
+            "elif [ -f \"\$PREFIX/lib/libparagrav-exec.so\" ] && [ ! -e /system/bin/houdini64 ] && [ ! -e /system/bin/houdini ] && [ ! -e /vendor/bin/houdini64 ] && [ ! -e /system/bin/ndk_translation_program_runner_binfmt_misc_arm64 ]; then\n" +
+            "  export LD_PRELOAD=\"\$PREFIX/lib/libparagrav-exec.so\"\n" +
             "else\n" +
             "  unset LD_PRELOAD\n" +
             "fi\n"

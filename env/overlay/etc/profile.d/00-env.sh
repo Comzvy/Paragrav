@@ -5,8 +5,16 @@ export HOME="${HOME:-$(dirname -- "$PREFIX")}"
 export TMPDIR="$PREFIX/tmp"
 export PATH="$PREFIX/bin:/system/bin"
 export LD_LIBRARY_PATH="$PREFIX/lib"
-if [ -f "$PREFIX/lib/liblse_compat.so" ] && [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
+if [ -f "$PREFIX/lib/liblse_compat.so" ] && [ -f "$PREFIX/lib/libparagrav-exec.so" ] && [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/liblse_compat.so:$PREFIX/lib/libparagrav-exec.so:$PREFIX/lib/libtermux-exec.so"
+elif [ -f "$PREFIX/lib/liblse_compat.so" ] && [ -f "$PREFIX/lib/libparagrav-exec.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/liblse_compat.so:$PREFIX/lib/libparagrav-exec.so"
+elif [ -f "$PREFIX/lib/liblse_compat.so" ] && [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
     export LD_PRELOAD="$PREFIX/lib/liblse_compat.so:$PREFIX/lib/libtermux-exec.so"
+elif [ -f "$PREFIX/lib/libparagrav-exec.so" ] && [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/libparagrav-exec.so:$PREFIX/lib/libtermux-exec.so"
+elif [ -f "$PREFIX/lib/libparagrav-exec.so" ]; then
+    export LD_PRELOAD="$PREFIX/lib/libparagrav-exec.so"
 elif [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
     export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
 elif [ -f "$PREFIX/lib/liblse_compat.so" ]; then

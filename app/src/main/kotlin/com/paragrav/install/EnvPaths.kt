@@ -115,7 +115,9 @@ object EnvPaths {
         for (i in lines.indices) {
             val line = lines[i]
             val trimmed = line.trim()
-            if (trimmed.startsWith("export LD_PRELOAD=") && trimmed.contains("libtermux-exec.so")) {
+            if (trimmed.startsWith("export LD_PRELOAD=") &&
+                (trimmed.contains("libtermux-exec.so") || trimmed.contains("libparagrav-exec.so"))
+            ) {
                 sb.append("    unset LD_PRELOAD")
             } else {
                 sb.append(line)

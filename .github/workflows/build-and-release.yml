@@ -330,6 +330,15 @@ jobs:
           (cd rust && cargo build --release --target aarch64-linux-android -p libagy_native)
           install -m 0755 rust/target/aarch64-linux-android/release/libagy_native.so app/src/main/jniLibs/arm64-v8a/libagy_native.so
 
+          # 2b. Android ARMv8.0-A Bionic LD_PRELOAD shim (Termux prefix rewrite, 16 KiB PT_LOAD, full RELRO + BIND_NOW)
+          "$NDK_CLANG" -shared -fPIC -O2 -Wall -Wextra -Werror \
+            -march=armv8-a \
+            -Wl,-soname,libparagrav-exec.so \
+            -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 \
+            -Wl,-z,relro,-z,now \
+            -o env/overlay/lib/libparagrav-exec.so \
+            native/paragrav-exec/paragrav_exec.c -ldl
+
           # 3. ARMv8.0-A glibc liblse_compat.so (64 KiB PT_LOAD, 0 LSE, full RELRO + BIND_NOW)
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=generic -C target-feature=-lse,-outline-atomics -C link-arg=-Wl,-z,max-page-size=65536 -C link-arg=-Wl,-z,relro,-z,now"

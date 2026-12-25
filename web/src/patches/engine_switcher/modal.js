@@ -8,14 +8,55 @@
 var engineSwitcherState = {
   activeEngine: 'antigravity',
   installed: false,
+  incompatible: false,
   version: '',
   elfKind: '',
   installState: 'idle',
+  message: '',
   lastError: '',
   statusTone: '',
   downloading: false,
   percent: 0
 };
+
+var enginePollTimer = 0;
+
+function stopEngineDownloadPolling() {
+  if (enginePollTimer) {
+    clearInterval(enginePollTimer);
+    enginePollTimer = 0;
+  }
+}
+
+function startEngineDownloadPolling() {
+  if (enginePollTimer) return;
+  enginePollTimer = setInterval(function () {
+    var modalOpen = Boolean(document.getElementById(ENGINE_SWITCHER_MODAL_ID));
+    var pane = document.getElementById(ENGINE_SWITCHER_PANE_ID);
+    var paneOpen = Boolean(pane && pane.isConnected);
+    if (!engineSwitcherState.downloading && !modalOpen && !paneOpen) {
+      stopEngineDownloadPolling();
+      return;
+    }
+    var wasDownloading = engineSwitcherState.downloading;
+    refreshEngineSwitcherCard().then(function () {
+      var st = engineSwitcherState;
+      if (st.installState === 'error') {
+        st.statusTone = 'err';
+      } else if (st.installState === 'installed') {
+        st.statusTone = 'ok';
+      } else if (st.downloading) {
+        st.statusTone = '';
+      }
+      if (!st.downloading) {
+        stopEngineDownloadPolling();
+      }
+      if (wasDownloading || st.downloading || modalOpen || paneOpen) {
+        rerenderActiveEngineViews();
+      }
+    });
+  }, 500);
+}
 
 function hydrateEngineStateFromAndroidSync() {
   if (isEngineSwitcherWindowsDesktop()) return false;
@@ -26,6 +67,14 @@ function hydrateEngineStateFromAndroidSync() {
     if (st && typeof st === 'object') {
       engineSwitcherState = Object.assign(engineSwitcherState, st);
       engineSwitcherState.downloading = (st.installState === 'downloading' || st.installState === 'checking' || st.installState === 'verifying');
+      if (st.installState === 'error' || st.incompatible) {
+        engineSwitcherState.statusTone = 'err';
+      } else if (st.installState === 'installed') {
+        engineSwitcherState.statusTone = 'ok';
+      }
+      if (engineSwitcherState.downloading) {
+        startEngineDownloadPolling();
+      }
       return true;
     }
   } catch (_) {}
@@ -35,6 +84,9 @@ function hydrateEngineStateFromAndroidSync() {
 function closeEngineSwitcherModal() {
   var el = document.getElementById(ENGINE_SWITCHER_MODAL_ID);
   if (el && el.parentNode) el.parentNode.removeChild(el);
+  if (!engineSwitcherState.downloading) {
+    stopEngineDownloadPolling();
+  }
 }
 
 function rerenderActiveEngineViews() {
@@ -98,8 +150,14 @@ function buildEngineControlsContent(container, options) {
   ocMain.appendChild(makeEngineEl('div', 'agy-eng-title', 'OpenCode'));
   ocMain.appendChild(makeEngineEl('div', 'agy-eng-desc', 'Open-source coding agent runtime with LSP, MCP, PTY, and Paragrav Workbench.'));
   ocHead.appendChild(ocMain);
-  var ocPillText = isOcActive ? 'Active' : (installed ? 'Installed' : 'Not Installed');
-  var ocPillCls = 'agy-eng-pill' + (isOcActive ? '' : (installed ? ' agy-eng-pill-ok' : ' agy-eng-pill-warn'));
+  var ocPillText = (isOcActive && installed)
+    ? 'Active'
+    : (engineSwitcherState.incompatible ? 'MUSL · Reinstall' : (installed ? 'Installed' : 'Not Installed'));
+  var ocPillCls = 'agy-eng-pill' + (
+    engineSwitcherState.incompatible
+      ? ' agy-eng-pill-err'
+      : ((isOcActive && installed) ? '' : (installed ? ' agy-eng-pill-ok' : ' agy-eng-pill-warn'))
+  );
   ocHead.appendChild(makeEngineEl('span', ocPillCls, ocPillText));
   ocBox.appendChild(ocHead);
 
@@ -135,14 +193,11 @@ function buildEngineControlsContent(container, options) {
 
   if (isBusy) {
     var pct = Math.max(0, Math.min(100, Number(engineSwitcherState.percent) || 0));
-    manageCard.appendChild(makeEngineEl(
-      'div',
-      'agy-eng-status',
-      'Installing OpenCode… ' + (pct > 0 ? (pct + '%') : '')
-    ));
+    var busyText = engineSwitcherState.message || ('Installing OpenCode… ' + (pct > 0 ? (pct + '%') : ''));
+    manageCard.appendChild(makeEngineEl('div', 'agy-eng-status', busyText));
     var track = makeEngineEl('div', 'agy-eng-progress-track');
-    var fill = makeEngineEl('div', 'agy-eng-progress-fill');
-    fill.style.width = pct + '%';
+    var fill = makeEngineEl('div', 'agy-eng-progress-fill' + (pct <= 0 ? ' is-indeterminate' : ''));
+    if (pct > 0) fill.style.width = pct + '%';
     track.appendChild(fill);
     manageCard.appendChild(track);
     if (!isWin) {
@@ -154,7 +209,11 @@ function buildEngineControlsContent(container, options) {
         if (b && typeof b.cancelOpenCodeInstall === 'function') {
           b.cancelOpenCodeInstall(getEngineSwitcherBridgeToken());
         }
+        stopEngineDownloadPolling();
         engineSwitcherState.downloading = false;
+        engineSwitcherState.installState = 'idle';
+        engineSwitcherState.percent = 0;
+        engineSwitcherState.message = '';
         engineSwitcherState.lastError = 'Download cancelled.';
         engineSwitcherState.statusTone = '';
         rerenderActiveEngineViews();
@@ -287,11 +346,13 @@ function buildEngineControlsContent(container, options) {
 
   container.appendChild(manageCard);
 
-  if (engineSwitcherState.lastError) {
+  var statusBanner = engineSwitcherState.lastError ||
+    (!isBusy && engineSwitcherState.installState === 'installed' ? engineSwitcherState.message : '');
+  if (statusBanner) {
     var stCls = 'agy-eng-status';
     if (engineSwitcherState.statusTone === 'ok') stCls += ' agy-eng-status-ok';
     else if (engineSwitcherState.statusTone === 'err') stCls += ' agy-eng-status-err';
-    container.appendChild(makeEngineEl('div', stCls, engineSwitcherState.lastError));
+    container.appendChild(makeEngineEl('div', stCls, statusBanner));
   }
 }
 
@@ -365,7 +426,10 @@ function performEngineSwitch(engineId) {
 
 function startEngineDownload(customUrl, sha) {
   engineSwitcherState.downloading = true;
-  engineSwitcherState.lastError = 'Starting download…';
+  engineSwitcherState.installState = 'checking';
+  engineSwitcherState.percent = 0;
+  engineSwitcherState.message = 'Starting download…';
+  engineSwitcherState.lastError = '';
   engineSwitcherState.statusTone = '';
   rerenderActiveEngineViews();
   if (!isEngineSwitcherWindowsDesktop()) {
@@ -373,12 +437,22 @@ function startEngineDownload(customUrl, sha) {
     if (b && typeof b.installOpenCodeBinary === 'function') {
       var ok = b.installOpenCodeBinary(getEngineSwitcherBridgeToken(), customUrl || '', sha || '');
       if (!ok) {
+        stopEngineDownloadPolling();
         engineSwitcherState.downloading = false;
+        engineSwitcherState.installState = 'error';
+        engineSwitcherState.message = '';
         engineSwitcherState.lastError = 'Download request failed.';
         engineSwitcherState.statusTone = 'err';
       } else {
-        engineSwitcherState.lastError = 'Downloading OpenCode binary…';
+        engineSwitcherState.message = 'Checking GitHub Releases…';
+        startEngineDownloadPolling();
       }
+      rerenderActiveEngineViews();
+    } else {
+      engineSwitcherState.downloading = false;
+      engineSwitcherState.installState = 'error';
+      engineSwitcherState.lastError = 'Installer bridge unavailable.';
+      engineSwitcherState.statusTone = 'err';
       rerenderActiveEngineViews();
     }
     return;
@@ -386,7 +460,9 @@ function startEngineDownload(customUrl, sha) {
   callEngineDesktopApi('install', 'POST', { url: customUrl || '', sha256: sha || '' }).then(function (res) {
     engineSwitcherState.downloading = false;
     var ok = Boolean(res && res.ok);
-    engineSwitcherState.lastError = ok ? 'Download completed.' : ((res && res.error) || 'Download failed.');
+    engineSwitcherState.installState = ok ? 'installed' : 'error';
+    engineSwitcherState.message = ok ? 'Download completed.' : '';
+    engineSwitcherState.lastError = ok ? '' : ((res && res.error) || 'Download failed.');
     engineSwitcherState.statusTone = ok ? 'ok' : 'err';
     rerenderActiveEngineViews();
   });

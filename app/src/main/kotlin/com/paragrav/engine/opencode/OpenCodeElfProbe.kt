@@ -11,6 +11,7 @@ import java.nio.ByteOrder
  *  - [ElfKind.BIONIC]: Android Bionic binary (`PT_INTERP = /system/bin/linker64`)
  *  - [ElfKind.STATIC]: static Linux ELF64 binary (no `PT_INTERP`)
  *  - [ElfKind.GLIBC]: glibc dynamic binary (launch through Paragrav's glibc loader + `liblse_compat.so`)
+ *  - [ElfKind.MUSL]: musl dynamic binary (incompatible with Paragrav's bundled glibc loader)
  *  - [ElfKind.INVALID]: non-ELF64, non-ARM64, or malformed header
  */
 object OpenCodeElfProbe {
@@ -19,6 +20,7 @@ object OpenCodeElfProbe {
         BIONIC,
         STATIC,
         GLIBC,
+        MUSL,
         INVALID
     }
 
@@ -123,6 +125,7 @@ object OpenCodeElfProbe {
         val kind = when {
             interp.isEmpty() -> ElfKind.STATIC
             interp.contains("linker64") || interp.startsWith("/system/") -> ElfKind.BIONIC
+            interp.contains("musl", ignoreCase = true) -> ElfKind.MUSL
             else -> ElfKind.GLIBC
         }
         return ProbeResult(kind, interp, minAlign, "")

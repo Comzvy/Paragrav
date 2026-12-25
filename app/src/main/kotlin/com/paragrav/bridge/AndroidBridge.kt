@@ -131,6 +131,35 @@ class AndroidBridge {
         dispatchWebJs("window.__onAgAppUpdateState && window.__onAgAppUpdateState($safeState);")
     }
 
+    @Volatile
+    private var lastOpenCodeBroadcastPct: Int = -1
+    @Volatile
+    private var lastOpenCodeBroadcastState: String = ""
+
+    private val openCodeInstallerListener = OpenCodeInstaller.Listener { st ->
+        val ctx = appContext ?: return@Listener
+        if (st.state == "downloading" && st.state == lastOpenCodeBroadcastState &&
+            st.percent == lastOpenCodeBroadcastPct && st.percent > 0
+        ) {
+            return@Listener
+        }
+        lastOpenCodeBroadcastState = st.state
+        lastOpenCodeBroadcastPct = st.percent
+        val payload = try {
+            val statusJson = EngineManager.getStatusJson(ctx)
+            org.json.JSONObject(statusJson).apply {
+                put("state", st.state)
+                put("percent", st.percent)
+                put("message", st.message.ifEmpty { st.lastError })
+                put("lastError", st.lastError)
+            }.toString()
+        } catch (_: Throwable) {
+            return@Listener
+        }
+        val safePayload = escapeJsonForEvaluateJavascript(payload)
+        dispatchWebJs("window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent($safePayload);")
+    }
+
     constructor(
         context: Context,
         runtime: RuntimeManager,
@@ -150,6 +179,7 @@ class AndroidBridge {
         this.clipboardOps = null
         this.nativeSheetOpener = null
         AppUpdateManager.addStateListener(appCtx, appUpdateListener)
+        OpenCodeInstaller.addListener(openCodeInstallerListener)
     }
 
     /** Internal constructor for pure-JVM token-gate unit tests without Android stubs. */
@@ -195,8 +225,10 @@ class AndroidBridge {
         if (ctx != null) {
             if (activity != null) {
                 AppUpdateManager.addStateListener(ctx, appUpdateListener)
+                OpenCodeInstaller.addListener(openCodeInstallerListener)
             } else {
                 AppUpdateManager.removeStateListener(ctx, appUpdateListener)
+                OpenCodeInstaller.removeListener(openCodeInstallerListener)
             }
         }
     }
@@ -2018,6 +2050,8 @@ class AndroidBridge {
     fun installOpenCodeBinary(token: String?, customUrl: String?, expectedSha256: String?): Boolean {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        OpenCodeInstaller.addListener(openCodeInstallerListener)
+        if (OpenCodeInstaller.isRunning()) return true
         return OpenCodeInstaller.installAsync(ctx, customUrl, expectedSha256, null)
     }
 

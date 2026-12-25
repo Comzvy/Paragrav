@@ -94,14 +94,27 @@ object EngineManager {
     fun getStatusJson(context: Context?): String {
         val ctx = context?.applicationContext ?: context
         val engine = if (ctx != null) OpenCodePrefs.getActiveEngine(ctx) else OpenCodePrefs.ENGINE_ANTIGRAVITY
+        val probe = if (ctx != null) OpenCodeInstaller.probeInstalledBinary(ctx) else null
+        val incompatible = probe?.kind == OpenCodeElfProbe.ElfKind.MUSL || probe?.kind == OpenCodeElfProbe.ElfKind.INVALID
         val installed = if (ctx != null) OpenCodeInstaller.isBinaryInstalled(ctx) else false
         val version = if (ctx != null) OpenCodePrefs.getInstalledVersion(ctx) else ""
         val sha = if (ctx != null) OpenCodePrefs.getInstalledSha256(ctx) else ""
-        val kind = if (ctx != null) OpenCodePrefs.getInstalledElfKind(ctx) else ""
+        val kind = when {
+            probe != null -> probe.kind.name
+            ctx != null -> OpenCodePrefs.getInstalledElfKind(ctx)
+            else -> ""
+        }
         val st = OpenCodeInstaller.getState()
+        val effectiveError = when {
+            st.lastError.isNotEmpty() -> st.lastError
+            probe?.kind == OpenCodeElfProbe.ElfKind.MUSL && !OpenCodeInstaller.isRunning() ->
+                "Installed binary is a musl build (incompatible with glibc runtime). Tap Download/Reinstall OpenCode to install the glibc ARM64 build."
+            else -> ""
+        }
         return org.json.JSONObject().apply {
             put("activeEngine", engine)
             put("installed", installed)
+            put("incompatible", incompatible)
             put("version", version)
             put("sha256", sha)
             put("elfKind", kind)
@@ -111,7 +124,7 @@ object EngineManager {
             put("installState", st.state)
             put("percent", st.percent)
             put("message", st.message)
-            put("lastError", st.lastError)
+            put("lastError", effectiveError)
         }.toString()
     }
 }

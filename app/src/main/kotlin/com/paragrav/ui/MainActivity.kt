@@ -1905,11 +1905,21 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 val appCtx = applicationContext ?: this
                 Thread({
                     val ok = com.paragrav.engine.opencode.OpenCodeInstaller.importFromUriOrPath(appCtx, uri.toString())
+                    val st = com.paragrav.engine.opencode.OpenCodeInstaller.getState()
+                    val payload = try {
+                        org.json.JSONObject(com.paragrav.engine.opencode.EngineManager.getStatusJson(appCtx)).apply {
+                            put("state", if (ok) "installed" else "error")
+                            put("message", if (ok) st.message.ifEmpty { "Binary imported" } else "")
+                            put("lastError", if (ok) "" else st.lastError.ifEmpty { "Import failed" })
+                        }.toString()
+                    } catch (_: Throwable) {
+                        if (ok) "{\"state\":\"installed\",\"message\":\"Binary imported\"}" else "{\"state\":\"error\",\"lastError\":\"Import failed\"}"
+                    }
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             try {
                                 webViewHost?.getWebView()?.evaluateJavascript(
-                                    "window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent({state:'${if (ok) "installed" else "error"}', message:'${if (ok) "Binary imported" else "Import failed"}'});",
+                                    "window.__onAgOpenCodeEngineEvent && window.__onAgOpenCodeEngineEvent($payload);",
                                     null
                                 )
                             } catch (_: Throwable) {

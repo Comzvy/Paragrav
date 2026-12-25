@@ -62,8 +62,10 @@ object NativeEngineSheet {
             val active = OpenCodePrefs.getActiveEngine(ctx)
             val isOpenCodeActive = active == OpenCodePrefs.ENGINE_OPENCODE
             val installed = OpenCodeInstaller.isBinaryInstalled(ctx)
+            val probe = OpenCodeInstaller.probeInstalledBinary(ctx)
+            val incompatibleMusl = probe?.kind == com.paragrav.engine.opencode.OpenCodeElfProbe.ElfKind.MUSL
             val version = OpenCodePrefs.getInstalledVersion(ctx)
-            val kind = OpenCodePrefs.getInstalledElfKind(ctx)
+            val kind = probe?.kind?.name ?: OpenCodePrefs.getInstalledElfKind(ctx)
             val st = OpenCodeInstaller.getState()
             val isBusy = OpenCodeInstaller.isRunning() ||
                 st.state == "downloading" || st.state == "checking" || st.state == "verifying"
@@ -146,12 +148,14 @@ object NativeEngineSheet {
                 }
             )
             val ocBadgeText = when {
-                isOpenCodeActive -> "Active"
+                isOpenCodeActive && installed -> "Active"
+                incompatibleMusl -> "MUSL · Reinstall"
                 installed -> "Installed"
                 else -> "Not Installed"
             }
             val ocBadgeTone = when {
-                isOpenCodeActive -> NativeBottomSheet.BadgeTone.ACCENT
+                incompatibleMusl -> NativeBottomSheet.BadgeTone.DANGER
+                isOpenCodeActive && installed -> NativeBottomSheet.BadgeTone.ACCENT
                 installed -> NativeBottomSheet.BadgeTone.SUCCESS
                 else -> NativeBottomSheet.BadgeTone.WARNING
             }
@@ -403,7 +407,11 @@ object NativeEngineSheet {
             sheet.addBodyView(manageCard)
 
             val bannerMsg = feedbackMsg.ifEmpty {
-                if (st.state == "error" && st.lastError.isNotEmpty()) st.lastError else ""
+                when {
+                    st.state == "error" && st.lastError.isNotEmpty() -> st.lastError
+                    incompatibleMusl && !isBusy -> "Installed OpenCode binary is a musl build (incompatible with Paragrav's glibc runtime). Tap Download ARM64 to install the glibc build."
+                    else -> ""
+                }
             }
             if (bannerMsg.isNotEmpty()) {
                 val tone = if (feedbackMsg.isNotEmpty()) feedbackTone else NativeBottomSheet.BadgeTone.DANGER

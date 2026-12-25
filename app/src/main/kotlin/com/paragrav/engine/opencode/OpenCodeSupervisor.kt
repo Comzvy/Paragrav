@@ -112,6 +112,14 @@ class OpenCodeSupervisor(
                 Log.w(TAG, err)
                 return
             }
+            if (probe.kind == OpenCodeElfProbe.ElfKind.MUSL) {
+                val err = "Installed OpenCode binary is a musl build (${probe.interp}), which is incompatible with Paragrav's glibc runtime. Switch to Antigravity and reinstall OpenCode (glibc ARM64)."
+                errorMessage = err
+                lastError = err
+                appendLogLine(logFile, err)
+                Log.w(TAG, err)
+                return
+            }
 
             // Ensure bundled glibc loader + liblse_compat.so are extracted before spawning a GLIBC binary.
             if (probe.kind == OpenCodeElfProbe.ElfKind.GLIBC) {
@@ -158,8 +166,14 @@ class OpenCodeSupervisor(
             if (!gwToken.isNullOrBlank()) {
                 env["PARAGRAV_GATEWAY_TOKEN"] = gwToken
             }
-            env["XDG_CONFIG_HOME"] = File(ctx.filesDir, ".config").absolutePath
-            env["XDG_DATA_HOME"] = File(ctx.filesDir, ".local/share").absolutePath
+            val xdgConfig = File(ctx.filesDir, ".config").apply { if (!isDirectory) mkdirs() }
+            val xdgData = File(ctx.filesDir, ".local/share").apply { if (!isDirectory) mkdirs() }
+            val xdgState = File(ctx.filesDir, ".local/state").apply { if (!isDirectory) mkdirs() }
+            val xdgCache = File(ctx.cacheDir, "xdg-cache").apply { if (!isDirectory) mkdirs() }
+            env["XDG_CONFIG_HOME"] = xdgConfig.absolutePath
+            env["XDG_DATA_HOME"] = xdgData.absolutePath
+            env["XDG_STATE_HOME"] = xdgState.absolutePath
+            env["XDG_CACHE_HOME"] = xdgCache.absolutePath
             env["NO_PROXY"] = "127.0.0.1,localhost,::1"
             env["no_proxy"] = "127.0.0.1,localhost,::1"
             if (probe.kind == OpenCodeElfProbe.ElfKind.GLIBC) {
@@ -252,7 +266,7 @@ class OpenCodeSupervisor(
     }
 
     private fun probeHealth(port: Int, auth: String): Boolean {
-        val paths = arrayOf("/global/health", "/api/info")
+        val paths = arrayOf("/api/info", "/global/health")
         for (p in paths) {
             var conn: HttpURLConnection? = null
             try {
@@ -261,9 +275,12 @@ class OpenCodeSupervisor(
                     readTimeout = 700
                     requestMethod = "GET"
                     setRequestProperty("Authorization", auth)
+                    setRequestProperty("Accept", "application/json")
                     instanceFollowRedirects = false
                 }
-                if (conn.responseCode in 200..299) return true
+                val code = conn.responseCode
+                val contentType = conn.contentType
+                if (isReadyJsonResponse(code, contentType)) return true
             } catch (_: Throwable) {
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
@@ -342,6 +359,17 @@ class OpenCodeSupervisor(
         }
 
         /**
+         * Returns true only for HTTP 2xx JSON responses so OpenCode v2's HTML SPA
+         * fallback on unknown paths (e.g. `/global/health`) does not trigger false readiness.
+         */
+        @JvmStatic
+        internal fun isReadyJsonResponse(statusCode: Int, contentType: String?): Boolean {
+            if (statusCode !in 200..299) return false
+            val ct = contentType?.lowercase(java.util.Locale.US).orEmpty()
+            return ct.contains("json")
+        }
+
+        /**
          * Builds the launch command for [binary]. For [OpenCodeElfProbe.ElfKind.GLIBC],
          * uses Paragrav's bundled glibc loader ([RuntimePaths.LOADER_NAME] = `libloader.so`,
          * falling back to `ld-linux-aarch64.so.1` only if present) and fails fast when missing.
@@ -354,6 +382,11 @@ class OpenCodeSupervisor(
             binDir: File,
             libDir: File
         ): List<String> {
+            if (kind == OpenCodeElfProbe.ElfKind.MUSL) {
+                throw IllegalStateException(
+                    "OpenCode binary is a musl build, which is incompatible with Paragrav's glibc runtime. Reinstall OpenCode (glibc ARM64)."
+                )
+            }
             val serveArgs = listOf(
                 binary.absolutePath,
                 "serve",

@@ -1,6 +1,10 @@
 package com.paragrav.engine.opencode
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class OpenCodeEngineProxyTest {
 
@@ -12,6 +16,25 @@ class OpenCodeEngineProxyTest {
     private fun assertFalse(label: String, cond: Boolean) {
         if (cond) throw AssertionError("$label: expected false")
         passed++
+    }
+
+    private fun buildMinimalElf64(interp: String): ByteArray {
+        val interpBytes = (interp + "\u0000").toByteArray(Charsets.UTF_8)
+        val buf = ByteArray(256)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+        buf[0] = 0x7f; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+        buf[4] = 2; buf[5] = 1
+        bb.putShort(16, 3)    // ET_DYN
+        bb.putShort(18, 183)  // EM_AARCH64
+        bb.putLong(32, 64L)   // e_phoff
+        bb.putShort(54, 56)   // e_phentsize
+        bb.putShort(56, 1)    // e_phnum
+        // PT_INTERP at offset 64 pointing to offset 128
+        bb.putInt(64, 3)
+        bb.putLong(64 + 8, 128L)
+        bb.putLong(64 + 32, interpBytes.size.toLong())
+        System.arraycopy(interpBytes, 0, buf, 128, interpBytes.size)
+        return buf
     }
 
     @Test
@@ -29,12 +52,63 @@ class OpenCodeEngineProxyTest {
         assertFalse("empty rejected", OpenCodeInstaller.isAllowedUrl(""))
         assertFalse("blank rejected", OpenCodeInstaller.isAllowedUrl("   "))
 
+        // Asset selection MUST skip musl even when musl appears alphabetically first (v2.6.7 regression)
+        val mixedAssets = JSONArray().apply {
+            put(JSONObject().apply {
+                put("name", "opencode-desktop-linux-arm64.AppImage")
+                put("browser_download_url", "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-arm64.AppImage")
+            })
+            put(JSONObject().apply {
+                put("name", "opencode-linux-arm64-musl.tar.gz")
+                put("browser_download_url", "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64-musl.tar.gz")
+                put("digest", "sha256:5395ecbc685f6ead39d783c8fbb9cbdd0fbbd09b6435283e1ca7cb15f96074cc")
+            })
+            put(JSONObject().apply {
+                put("name", "opencode-linux-arm64.tar.gz")
+                put("browser_download_url", "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz")
+                put("digest", "sha256:0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184")
+            })
+        }
+        val selected = OpenCodeInstaller.selectLinuxArm64Asset(mixedAssets)
+        assertTrue("selects glibc tar.gz over musl", selected != null && selected.downloadUrl.endsWith("/opencode-linux-arm64.tar.gz"))
+        assertTrue("preserves glibc sha256", selected != null && selected.expectedSha == "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184")
+
+        val muslOnlyAssets = JSONArray().apply {
+            put(JSONObject().apply {
+                put("name", "opencode-linux-arm64-musl.tar.gz")
+                put("browser_download_url", "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64-musl.tar.gz")
+            })
+        }
+        assertTrue("rejects musl-only release", OpenCodeInstaller.selectLinuxArm64Asset(muslOnlyAssets) == null)
+
+        // ELF probe distinguishes MUSL vs GLIBC vs BIONIC
+        val muslProbe = OpenCodeElfProbe.probeBytes(buildMinimalElf64("/lib/ld-musl-aarch64.so.1"))
+        assertTrue("detects MUSL interp", muslProbe.kind == OpenCodeElfProbe.ElfKind.MUSL)
+        val glibcProbe = OpenCodeElfProbe.probeBytes(buildMinimalElf64("/lib/ld-linux-aarch64.so.1"))
+        assertTrue("detects GLIBC interp", glibcProbe.kind == OpenCodeElfProbe.ElfKind.GLIBC)
+        val bionicProbe = OpenCodeElfProbe.probeBytes(buildMinimalElf64("/system/bin/linker64"))
+        assertTrue("detects BIONIC interp", bionicProbe.kind == OpenCodeElfProbe.ElfKind.BIONIC)
+
+        // Readiness probe rejects OpenCode v2 HTML SPA fallback
+        assertTrue("accepts 200 application/json", OpenCodeSupervisor.isReadyJsonResponse(200, "application/json; charset=utf-8"))
+        assertFalse("rejects 200 text/html", OpenCodeSupervisor.isReadyJsonResponse(200, "text/html; charset=utf-8"))
+        assertFalse("rejects 503 application/json", OpenCodeSupervisor.isReadyJsonResponse(503, "application/json"))
+
         // OpenCodeSupervisor.buildCommand loader resolution
         val tmpDir = java.nio.file.Files.createTempDirectory("oc-sup-test").toFile()
         try {
             val binDir = java.io.File(tmpDir, "bin").apply { mkdirs() }
             val libDir = java.io.File(tmpDir, "lib").apply { mkdirs() }
             val ocBin = java.io.File(tmpDir, "opencode").apply { writeBytes(ByteArray(4)) }
+
+            // Fail-fast when MUSL binary passed to buildCommand
+            var muslThrew = false
+            try {
+                OpenCodeSupervisor.buildCommand(ocBin, OpenCodeElfProbe.ElfKind.MUSL, 45273, binDir, libDir)
+            } catch (_: IllegalStateException) {
+                muslThrew = true
+            }
+            assertTrue("MUSL binary throws in buildCommand", muslThrew)
 
             // Fail-fast when GLIBC binary has no loader
             var threw = false

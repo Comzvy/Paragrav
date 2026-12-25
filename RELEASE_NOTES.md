@@ -4,6 +4,25 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.29
+
+Paragrav `v1.1.5-rc.29` (`versionCode 35`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.28`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed OpenCode Engine Switch Exit 127 (`libstdc++.so.6` missing):**
+  - Fixed `OpenCodeInstaller.selectLinuxArm64Asset()` to prefer exact glibc `opencode-linux-arm64.tar.gz` and strictly reject `-musl` builds (which matched alphabetically first on `v2.6.7` and required `libstdc++.so.6` / `ld-musl-aarch64.so.1`).
+  - Added `ElfKind.MUSL` detection in `OpenCodeElfProbe`; rejected `MUSL` binaries during install/import, `isBinaryInstalled()`, and `OpenCodeSupervisor` startup with clear reinstall guidance so stale `rc.27`/`rc.28` musl installs are flagged immediately.
+  - Staged archive extraction atomically and ensured `XDG_STATE_HOME` and `XDG_CACHE_HOME` are configured for OpenCode.
+- **Fixed Stuck OpenCode Download Progress UI:**
+  - Added multi-listener support in `OpenCodeInstaller` (with byte progress when `Content-Length` is missing and preserved GitHub API errors), pushed `window.__onAgOpenCodeEngineEvent` updates from `AndroidBridge` (still exact 116 `@JavascriptInterface` methods), and added a 500 ms polling fallback + indeterminate progress bar in the Engine Switcher web UI.
+  - Properly JSON-escaped `MainActivity` binary import callback events and surfaced actual error details.
+- **Fixed OpenCode `v2.6.7` Readiness & API Compatibility:**
+  - Updated `OpenCodeSupervisor.probeHealth()` to probe `/api/info` first and require `2xx` JSON (preventing false readiness on OpenCode v2's HTML SPA fallback).
+  - Updated `web/opencode/api.js` and `web/opencode/app.js` to treat HTML responses as 404 in `tryPaths`, auto-detect OpenCode v2 `/api/*` routes (including `/api/event`, `/api/pty`, and `location[directory]`), and unwrap `data.data` in `loadProviders()`.
+- **Expanded Unit Tests (`OpenCodeEngineProxyTest.kt`):**
+  - Added coverage for glibc-over-musl asset selection, `MUSL`/`GLIBC`/`BIONIC` ELF probing, JSON readiness checks, and fail-fast `MUSL` command rejection.
+
+---
+
 ## v1.1.5-rc.28
 
 Paragrav `v1.1.5-rc.28` (`versionCode 34`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.26`, `v1.1.4`, and earlier `v1.x` releases (`v1.1.5-rc.27` failed to compile due to `FileWriter.write('\n')` in `OpenCodeSupervisor.kt`).

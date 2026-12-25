@@ -3,6 +3,7 @@ package com.paragrav.engine.opencode
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -12,6 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 
@@ -60,10 +62,30 @@ object OpenCodeInstaller {
     private var lastState: State = State()
     @Volatile
     private var listener: Listener? = null
+    private val extraListeners = CopyOnWriteArraySet<Listener>()
+
+    @Volatile
+    private var cachedProbePath: String = ""
+    @Volatile
+    private var cachedProbeLength: Long = -1L
+    @Volatile
+    private var cachedProbeMtime: Long = -1L
+    @Volatile
+    private var cachedProbeResult: OpenCodeElfProbe.ProbeResult? = null
 
     @JvmStatic
     fun setListener(l: Listener?) {
         listener = l
+    }
+
+    @JvmStatic
+    fun addListener(l: Listener) {
+        extraListeners.add(l)
+    }
+
+    @JvmStatic
+    fun removeListener(l: Listener) {
+        extraListeners.remove(l)
     }
 
     @JvmStatic
@@ -72,7 +94,7 @@ object OpenCodeInstaller {
     @JvmStatic
     fun cancel() {
         cancelled.set(true)
-        publish(lastState.copy(state = "idle", message = "Cancelled"))
+        publish(State(state = "idle", percent = 0, message = "Cancelled", version = lastState.version, lastError = ""))
     }
 
     @JvmStatic
@@ -93,8 +115,37 @@ object OpenCodeInstaller {
 
     @JvmStatic
     fun isBinaryInstalled(context: Context?): Boolean {
-        val f = resolveBinaryFile(context)
-        return f != null && f.isFile && f.canExecute()
+        val f = resolveBinaryFile(context) ?: return false
+        if (!f.isFile || !f.canExecute()) return false
+        val probe = probeInstalledBinary(context) ?: return false
+        return probe.kind != OpenCodeElfProbe.ElfKind.INVALID &&
+            probe.kind != OpenCodeElfProbe.ElfKind.MUSL
+    }
+
+    @JvmStatic
+    fun probeInstalledBinary(context: Context?): OpenCodeElfProbe.ProbeResult? {
+        val f = resolveBinaryFile(context) ?: return null
+        if (!f.isFile) return null
+        val path = f.absolutePath
+        val len = f.length()
+        val mtime = f.lastModified()
+        val cached = cachedProbeResult
+        if (cached != null && path == cachedProbePath && len == cachedProbeLength && mtime == cachedProbeMtime) {
+            return cached
+        }
+        val res = OpenCodeElfProbe.probeFile(f)
+        cachedProbePath = path
+        cachedProbeLength = len
+        cachedProbeMtime = mtime
+        cachedProbeResult = res
+        return res
+    }
+
+    private fun invalidateProbeCache() {
+        cachedProbePath = ""
+        cachedProbeLength = -1L
+        cachedProbeMtime = -1L
+        cachedProbeResult = null
     }
 
     @JvmStatic
@@ -149,7 +200,9 @@ object OpenCodeInstaller {
                     publish(State(state = "checking", message = "Checking GitHub Releases..."))
                     val rel = fetchLatestRelease()
                     if (rel == null) {
-                        publish(State(state = "error", lastError = "Could not resolve official opencode-linux-arm64.tar.gz asset"))
+                        if (lastState.state != "error" || lastState.lastError.isBlank()) {
+                            publish(State(state = "error", lastError = "Could not resolve official glibc opencode-linux-arm64.tar.gz asset"))
+                        }
                         return@Thread
                     }
                     downloadAndInstall(ctx, rel.downloadUrl, rel.version, sha.ifEmpty { rel.expectedSha })
@@ -193,11 +246,45 @@ object OpenCodeInstaller {
         }
     }
 
-    private data class ReleaseAsset(
+    internal data class ReleaseAsset(
         val downloadUrl: String,
         val version: String,
         val expectedSha: String = ""
     )
+
+    /**
+     * Selects the glibc Linux ARM64 `.tar.gz` release asset, preferring the exact
+     * `opencode-linux-arm64.tar.gz` name and strictly rejecting `-musl`, desktop,
+     * `.AppImage`, `.deb`, and `.rpm` artifacts (which fail under Paragrav's glibc loader).
+     */
+    @JvmStatic
+    internal fun selectLinuxArm64Asset(assets: JSONArray?): ReleaseAsset? {
+        if (assets == null) return null
+        var fallback: ReleaseAsset? = null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name", "").trim().lowercase(Locale.US)
+            if (!name.endsWith(".tar.gz")) continue
+            if (!name.contains("linux") || !name.contains("arm64")) continue
+            if (name.contains("musl") || name.contains("desktop") || name.contains("baseline")) continue
+            val u = a.optString("browser_download_url", "").trim()
+            if (!isAllowedUrl(u)) continue
+            val digest = a.optString("digest", "").trim()
+            val sha = if (digest.startsWith("sha256:", ignoreCase = true)) {
+                digest.substring(7).lowercase(Locale.US)
+            } else {
+                ""
+            }
+            val candidate = ReleaseAsset(u, "", sha)
+            if (name == "opencode-linux-arm64.tar.gz") {
+                return candidate
+            }
+            if (fallback == null) {
+                fallback = candidate
+            }
+        }
+        return fallback
+    }
 
     private fun fetchLatestRelease(): ReleaseAsset? {
         var conn: HttpURLConnection? = null
@@ -211,35 +298,23 @@ object OpenCodeInstaller {
                 setRequestProperty("User-Agent", USER_AGENT)
                 instanceFollowRedirects = true
             }
-            if (conn.responseCode != 200) {
-                publish(State(state = "error", lastError = "GitHub Releases API returned HTTP ${conn.responseCode}"))
+            val code = conn.responseCode
+            if (code != 200) {
+                val hint = if (code == 403 || code == 429) " (GitHub API rate limit; try again shortly)" else ""
+                publish(State(state = "error", lastError = "GitHub Releases API returned HTTP $code$hint"))
                 return null
             }
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val json = JSONObject(body)
             val tag = json.optString("tag_name", "").removePrefix("v")
-            val assets = json.optJSONArray("assets") ?: return null
-            var chosenUrl = ""
-            var chosenSha = ""
-            for (i in 0 until assets.length()) {
-                val a = assets.optJSONObject(i) ?: continue
-                val name = a.optString("name", "").lowercase(Locale.US)
-                if (name.contains("linux") && name.contains("arm64") && name.endsWith(".tar.gz")) {
-                    val u = a.optString("browser_download_url", "")
-                    if (isAllowedUrl(u)) {
-                        chosenUrl = u
-                        val digest = a.optString("digest", "")
-                        if (digest.startsWith("sha256:")) {
-                            chosenSha = digest.removePrefix("sha256:").lowercase(Locale.US)
-                        }
-                        break
-                    }
-                }
+            val selected = selectLinuxArm64Asset(json.optJSONArray("assets")) ?: run {
+                publish(State(state = "error", lastError = "Latest OpenCode release does not provide a glibc opencode-linux-arm64.tar.gz asset"))
+                return null
             }
-            if (chosenUrl.isEmpty()) return null
-            return ReleaseAsset(chosenUrl, tag, chosenSha)
+            return selected.copy(version = tag)
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to query GitHub Releases", t)
+            publish(State(state = "error", lastError = "Failed to query GitHub Releases: ${t.message ?: t}"))
             return null
         } finally {
             conn?.disconnect()
@@ -249,9 +324,11 @@ object OpenCodeInstaller {
     private fun downloadAndInstall(ctx: Context, urlStr: String, cmdVersion: String, expectedSha: String) {
         val dir = defaultInstallDir(ctx)
         if (!dir.isDirectory) dir.mkdirs()
+        val stagingDir = File(dir, ".staging-${System.currentTimeMillis()}")
         val tmpArchive = File(ctx.cacheDir, "opencode-arm64.tar.gz.tmp")
         var conn: HttpURLConnection? = null
         try {
+            publish(State(state = "downloading", percent = 0, message = "Connecting to download server...", version = cmdVersion))
             val firstConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20000
                 readTimeout = 30000
@@ -263,7 +340,11 @@ object OpenCodeInstaller {
             var hops = 0
             var activeConn: HttpURLConnection = firstConn
             while (activeConn.responseCode in 301..308 && hops < 5) {
-                val location = activeConn.getHeaderField("Location") ?: return
+                val location = activeConn.getHeaderField("Location")
+                if (location.isNullOrBlank()) {
+                    publish(State(state = "error", lastError = "Redirect missing Location header"))
+                    return
+                }
                 if (!isAllowedUrl(location)) {
                     publish(State(state = "error", lastError = "Blocked redirect to untrusted host"))
                     return
@@ -291,12 +372,13 @@ object OpenCodeInstaller {
             val md = MessageDigest.getInstance("SHA-256")
             var readBytes = 0L
             var lastPct = -1
+            var lastReportedBytes = 0L
             BufferedInputStream(activeConn.inputStream).use { ins ->
                 FileOutputStream(tmpArchive).use { outs ->
                     val buf = ByteArray(32768)
                     while (true) {
                         if (cancelled.get()) {
-                            publish(State(state = "idle", message = "Cancelled"))
+                            publish(State(state = "idle", percent = 0, message = "Cancelled", version = cmdVersion))
                             return
                         }
                         val n = ins.read(buf)
@@ -312,8 +394,25 @@ object OpenCodeInstaller {
                             val pct = ((readBytes * 100L) / total).toInt().coerceIn(0, 100)
                             if (pct != lastPct) {
                                 lastPct = pct
-                                publish(State(state = "downloading", percent = pct, message = "Downloading OpenCode... ${pct}%", version = cmdVersion))
+                                publish(
+                                    State(
+                                        state = "downloading",
+                                        percent = pct,
+                                        message = "Downloading OpenCode... ${pct}% (${formatMiB(readBytes)} / ${formatMiB(total)})",
+                                        version = cmdVersion
+                                    )
+                                )
                             }
+                        } else if (readBytes - lastReportedBytes >= 512L * 1024L) {
+                            lastReportedBytes = readBytes
+                            publish(
+                                State(
+                                    state = "downloading",
+                                    percent = 0,
+                                    message = "Downloading OpenCode... ${formatMiB(readBytes)}",
+                                    version = cmdVersion
+                                )
+                            )
                         }
                     }
                 }
@@ -323,21 +422,63 @@ object OpenCodeInstaller {
                 publish(State(state = "error", lastError = "SHA-256 mismatch (expected $expectedSha, got $actualSha)"))
                 return
             }
-            publish(State(state = "verifying", message = "Verifying & extracting archive...", version = cmdVersion))
-            extractTarGz(tmpArchive, dir)
-            val bin = findExtractedBinary(dir, "opencode")
-            val pty = findExtractedBinary(dir, "opencode-pty")
-            if (bin == null || !finalizeBinary(ctx, bin, cmdVersion, actualSha, pty)) {
+            publish(State(state = "verifying", percent = 100, message = "Verifying & extracting archive...", version = cmdVersion))
+            if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
+                publish(State(state = "error", lastError = "Failed to create staging directory"))
+                return
+            }
+            extractTarGz(tmpArchive, stagingDir)
+            val stagedBin = findExtractedBinary(stagingDir, "opencode")
+            val stagedPty = findExtractedBinary(stagingDir, "opencode-pty")
+            if (stagedBin == null) {
                 publish(State(state = "error", lastError = "Archive did not contain opencode binary"))
                 return
             }
-            publish(State(state = "installed", percent = 100, message = "OpenCode installed", version = cmdVersion))
+            val probe = OpenCodeElfProbe.probeFile(stagedBin)
+            if (probe.kind == OpenCodeElfProbe.ElfKind.INVALID) {
+                publish(State(state = "error", lastError = "Invalid binary: ${probe.error}"))
+                return
+            }
+            if (probe.kind == OpenCodeElfProbe.ElfKind.MUSL) {
+                publish(
+                    State(
+                        state = "error",
+                        lastError = "Unsupported musl build (${probe.interp}). Use the glibc opencode-linux-arm64.tar.gz release."
+                    )
+                )
+                return
+            }
+            val targetBin = File(dir, "opencode")
+            val targetPty = if (stagedPty != null) File(dir, "opencode-pty") else null
+            moveAtomically(stagedBin, targetBin)
+            if (stagedPty != null && targetPty != null) {
+                moveAtomically(stagedPty, targetPty)
+            }
+            finalizeBinary(ctx, targetBin, cmdVersion, actualSha, targetPty)
         } catch (t: Throwable) {
-            publish(State(state = "error", lastError = t.message ?: "Download failed"))
+            if (cancelled.get()) {
+                publish(State(state = "idle", percent = 0, message = "Cancelled", version = cmdVersion))
+            } else {
+                publish(State(state = "error", lastError = t.message ?: "Download failed"))
+            }
         } finally {
             try { conn?.disconnect() } catch (_: Throwable) {}
             try { if (tmpArchive.exists()) tmpArchive.delete() } catch (_: Throwable) {}
+            try { if (stagingDir.exists()) stagingDir.deleteRecursively() } catch (_: Throwable) {}
         }
+    }
+
+    private fun moveAtomically(src: File, dst: File) {
+        if (dst.exists()) dst.delete()
+        if (!src.renameTo(dst)) {
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+        }
+    }
+
+    private fun formatMiB(bytes: Long): String {
+        val mib = bytes.toDouble() / (1024.0 * 1024.0)
+        return String.format(Locale.US, "%.1f MB", mib)
     }
 
     private fun finalizeBinary(ctx: Context, bin: File, version: String, sha: String, pty: File?): Boolean {
@@ -349,6 +490,18 @@ object OpenCodeInstaller {
         if (probe.kind == OpenCodeElfProbe.ElfKind.INVALID) {
             publish(State(state = "error", lastError = "Invalid binary: ${probe.error}"))
             bin.delete()
+            invalidateProbeCache()
+            return false
+        }
+        if (probe.kind == OpenCodeElfProbe.ElfKind.MUSL) {
+            publish(
+                State(
+                    state = "error",
+                    lastError = "Unsupported musl build (${probe.interp}). Use the glibc opencode-linux-arm64.tar.gz release."
+                )
+            )
+            bin.delete()
+            invalidateProbeCache()
             return false
         }
         try {
@@ -365,12 +518,14 @@ object OpenCodeInstaller {
             binaryPath = bin.absolutePath,
             ptyPath = pty?.absolutePath ?: ""
         )
+        invalidateProbeCache()
         publish(
             State(
                 state = "installed",
                 percent = 100,
                 message = "OpenCode installed (${probe.kind.name})",
-                version = version
+                version = version,
+                lastError = ""
             )
         )
         return true
@@ -474,5 +629,8 @@ object OpenCodeInstaller {
     private fun publish(st: State) {
         lastState = st
         try { listener?.onState(st) } catch (_: Throwable) {}
+        for (l in extraListeners) {
+            try { l.onState(st) } catch (_: Throwable) {}
+        }
     }
 }

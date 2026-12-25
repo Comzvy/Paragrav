@@ -676,7 +676,7 @@
 
   function loadProviders() {
     return client.getProviders().then(function (data) {
-      var list = (data && (data.all || data.providers)) || [];
+      var list = (data && (data.all || data.providers || data.data)) || [];
       if (!Array.isArray(list) && list && typeof list === 'object') {
         list = Object.keys(list).map(function (k) { return Object.assign({ id: k }, list[k]); });
       }

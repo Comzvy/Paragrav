@@ -1,15 +1,13 @@
 {
-  "version": "v1.1.5-rc.37",
-  "version_code": 43,
+  "version": "v1.1.5-rc.38",
+  "version_code": 44,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Settings Sidebar Cleanup: Removed the AG / OpenCode pill badge next to the Engine item in the Settings sidebar.",
-    "OpenCode Model Picker & Engine Switcher: Removed the floating top-right • AG pill in OpenCode and moved its 4 actions (Switch to Antigravity, Engine Settings, AI Models & API Keys, Sync BYOK & MCP) into the OpenCode Model AI picker sheet.",
-    "OpenCode System Color Scheme Sync: Added systemTheme and resolvedTheme to the OpenCode boot payload and installed a window.matchMedia('(prefers-color-scheme: ...)') shim + __agOnSystemThemeChanged handler so System follows the device's real Light/Dark theme on Android WebView.",
-    "CommandCode Multi-Account Fix & Tests: Preserves existing/legacy CommandCode accounts when adding a new account and aligns CommandCodeAuthManagerTest so legacy null metadata stays untouched."
+    "OpenCode Model Picker Engine Menu Layout Fix: Fixed findModelPickerContainers() and mountModelPickerEngineSection() in web/opencode/__oc_android_boot.js to target the innermost [data-slot=\"dialog-content\"] container and insert the Paragrav Engine card directly above the footer (Manage models / Connect an integration) instead of overlaying Search models and model rows.",
+    "Fixed Switch to Antigravity Action & Proxy Race: Stopped pointerdown/mousedown propagation on the injected panel so sheet drag/focus handlers do not swallow button taps, closed the native dialog on success, and reset the button with Switch failed / Gagal beralih feedback if a request fails."
   ]
 }

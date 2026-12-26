@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Serves `assets/web/opencode/__oc_android_boot.js` at `/__oc_android_boot.js`.
  * - Intercepts token-gated `/__paragrav_engine/...` actions (switch back to
  *   Antigravity, sync BYOK/MCP, workspace, theme sync, splash dismiss).
- * - Forwards HTML navigations, static SPA assets, `/api/*` REST/SSE, legacy
- *   `/__oc_api/*`, and WebSocket upgrades (`/api/pty`, etc.) to `opencode serve`
+ * - Forwards HTML navigations, static SPA assets, `/api/...` REST/SSE, legacy
+ *   `/__oc_api/...`, and WebSocket upgrades (`/api/pty`, etc.) to `opencode serve`
  *   while injecting `Authorization: Basic` server-side so
  *   `OPENCODE_SERVER_PASSWORD` never reaches JS.
  * - Injects `window.__PARAGRAV_OC_BOOT__` + `<script src="/__oc_android_boot.js"></script>`
@@ -650,7 +650,7 @@ class OpenCodeEngineProxy(
      * Proxies a GET request for OpenCode's native v2 web SPA or static assets.
      * Strips Accept-Encoding so HTML responses arrive uncompressed, injects
      * Paragrav's OpenCode Android boot script on `text/html` documents, and
-     * sets the `HttpOnly; SameSite=Strict` session cookie for `/api/*` calls.
+     * sets the `HttpOnly; SameSite=Strict` session cookie for `/api/...` calls.
      */
     private fun forwardHtmlOrStatic(
         method: String,

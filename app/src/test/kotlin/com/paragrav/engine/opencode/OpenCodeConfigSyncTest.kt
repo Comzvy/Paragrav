@@ -158,7 +158,7 @@ class OpenCodeConfigSyncTest {
                 put("wireProtocol", "openai")
                 put("apiKey", "sk-secret")
                 put("enabled", true)
-                put("enabledModelIds", org.json.JSONArray().put("gpt-4o"))
+                put("models", org.json.JSONArray().put(JSONObject().put("modelId", "gpt-4o").put("enabled", true)))
             }))
         }
         assertEq("enabled=false yields empty models", 0, OpenCodeConfigSync.extractByokModelsFromConfig(cfgDisabled).size)
@@ -177,8 +177,12 @@ class OpenCodeConfigSyncTest {
                     put("wireProtocol", "commandcode")
                     put("apiKey", "cc-secret-key")
                     put("enabled", true)
-                    put("enabledModelIds", org.json.JSONArray().put("cc-model-a"))
-                    put("allModelIds", org.json.JSONArray().put("cc-model-a").put("cc-model-disabled"))
+                    put(
+                        "models",
+                        org.json.JSONArray()
+                            .put(JSONObject().put("modelId", "cc-model-a").put("enabled", true))
+                            .put(JSONObject().put("modelId", "cc-model-disabled").put("enabled", false))
+                    )
                 })
                 put(JSONObject().apply {
                     put("id", "p2")
@@ -187,7 +191,7 @@ class OpenCodeConfigSyncTest {
                     put("wireProtocol", "anthropic")
                     put("apiKey", "sk-ant-secret")
                     put("enabled", true)
-                    put("enabledModelIds", org.json.JSONArray().put("claude-sonnet"))
+                    put("models", org.json.JSONArray().put(JSONObject().put("modelId", "claude-sonnet").put("enabled", true)))
                 })
             })
         }

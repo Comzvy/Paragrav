@@ -1322,7 +1322,7 @@ func PatchEmbeddedSettingsScreens(content string) (string, bool) {
 		},
 		{
 			`case "Customizations":return"extension";case "Environments":case "Credentials":return"terminal";`,
-			`case "Account":return"person";case "Engine":return"memory";case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
+			`case "Account":return"person";case "Engine":return"deployed_code";case "Customizations":return"extension";case "Catalogue":return"apps";case "Environments":case "Credentials":return"terminal";case "Remote":return"computer";`,
 		},
 		{
 			`Voice:["speech","audio"]};function K0c(a){`,
@@ -1674,7 +1674,7 @@ func VerifyPatchedContent(content string) []string {
 		// Embedded Settings screens for Engine, Catalogue & Remote
 		{"embedded_settings:marker", strings.Contains(content, "__agEmbeddedSettingsScreensPatch")},
 		{"embedded_settings:registry", strings.Contains(content, `{screen:"Engine",section:"preferences"}`) && strings.Contains(content, `{screen:"Catalogue",section:"agent"}`) && strings.Contains(content, `{screen:"Remote",section:"system"}`)},
-		{"embedded_settings:icons", strings.Contains(content, `case "Account":return"person";`) && strings.Contains(content, `case "Engine":return"memory";`) && strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
+		{"embedded_settings:icons", strings.Contains(content, `case "Account":return"person";`) && strings.Contains(content, `case "Engine":return"deployed_code";`) && strings.Contains(content, `case "Catalogue":return"apps";`) && strings.Contains(content, `case "Remote":return"computer";`)},
 		{"embedded_settings:screens", strings.Contains(content, `function _AgAccountSettingsScreen(`) && strings.Contains(content, `function _AgEngineSettingsScreen(`) && strings.Contains(content, `function _AgCatalogueSettingsScreen(`) && strings.Contains(content, `function _AgRemoteSettingsScreen(`) && strings.Contains(content, `"settings-account-screen"`) && strings.Contains(content, `"settings-engine-screen"`) && strings.Contains(content, `"settings-catalogue-screen"`) && strings.Contains(content, `"settings-remote-screen"`)},
 		{"embedded_settings:section_wrapper", secComp != "" &&
 			strings.Contains(content, fmt.Sprintf(`.createElement(%s,{title:"Account",description:"Manage your plan, credentials, and account connections."},`, secComp)) &&

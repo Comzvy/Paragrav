@@ -165,11 +165,12 @@ class CommandCodeAuthManagerTest {
 
         val profiles = commandCodeProfiles(cfg)
         assertEq("account count preserved with nulls", 2, profiles.size)
-        val firstEmail = profiles[0].optString("commandCodeEmail")
+        assertEq("first profile id preserved", "prof_commandcode_null", profiles[0].optString("id"))
+        assertTrue("first profile null metadata preserved untouched", profiles[0].isNull("commandCodeEmail"))
+        assertTrue("first profile null userId preserved untouched", profiles[0].isNull("commandCodeUserId"))
         val secondEmail = profiles[1].optString("commandCodeEmail")
-        assertTrue("first identity hash uses cc- prefix", firstEmail.startsWith("cc-"))
         assertTrue("second identity hash uses cc- prefix", secondEmail.startsWith("cc-"))
-        assertTrue("distinct hashed identities", firstEmail != secondEmail)
+        assertTrue("second profile userId omitted for literal null", profiles[1].isNull("commandCodeUserId"))
         assertEq("first apiKey preserved", "cc_key_first", profiles[0].optString("apiKey"))
         assertEq("second apiKey", "cc_key_second", profiles[1].optString("apiKey"))
     }

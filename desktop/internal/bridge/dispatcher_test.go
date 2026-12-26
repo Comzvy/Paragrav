@@ -2044,3 +2044,232 @@ func TestPureBYOKSaveLiveRefreshNoReloadAndProtocolGuards(t *testing.T) {
 		t.Fatalf("expected restart when exiting login gate into BYOK mode, got %d", core.restartCount)
 	}
 }
+
+func TestSaveAndSwitchMultipleCommandCodeAccounts(t *testing.T) {
+	paths := setupBridgeTestPaths(t)
+	prefs, err := config.LoadPrefsStore(paths.PrefsFile)
+	if err != nil {
+		t.Fatalf("LoadPrefsStore: %v", err)
+	}
+	tokens, err := config.GenerateSessionTokens()
+	if err != nil {
+		t.Fatalf("GenerateSessionTokens: %v", err)
+	}
+	hub := NewEventHub(nil)
+	core := &mockCoreSupervisor{
+		ready:               true,
+		running:             true,
+		mode:                contracts.CoreModeReal,
+		gatewayMode:         true,
+		gatewayWireProtocol: "openai",
+	}
+	initialCfg := map[string]any{
+		"enabled":         false,
+		"activeProvider":  "gemini",
+		"activeProfileId": "",
+		"profiles": []any{
+			map[string]any{
+				"id":            "prof_commandcode_legacy",
+				"name":          "CommandCode Account",
+				"providerId":    "commandcode",
+				"apiKey":        "cc_key_legacy",
+				"baseUrl":       byok.CommandCodeAPIBaseURL,
+				"wireProtocol":  "commandcode",
+				"enabled":       true,
+				"priority":      0,
+				"customHeaders": map[string]any{},
+				"models":        []any{},
+			},
+		},
+	}
+	initialJSON, _ := json.Marshal(initialCfg)
+	gw := &mockGatewayService{cfg: initialCfg, cfgJSON: string(initialJSON)}
+	cat := catalogue.NewManager(paths, hub)
+
+	d := NewDispatcher(Options{
+		Paths:     paths,
+		Prefs:     prefs,
+		Tokens:    tokens,
+		Events:    hub,
+		Core:      core,
+		Gateway:   gw,
+		Catalogue: cat,
+	})
+	tok := tokens.BridgeToken
+
+	type ccAccountResp struct {
+		ID     string `json:"id"`
+		APIKey string `json:"apiKey"`
+		Email  string `json:"email"`
+		UserID string `json:"userId"`
+		Active bool   `json:"active"`
+	}
+	getAccounts := func() []ccAccountResp {
+		t.Helper()
+		res := d.Dispatch(context.Background(), "getCommandCodeAccounts", rawArgs(tok), tok)
+		if !res.OK {
+			t.Fatalf("getCommandCodeAccounts failed: %+v", res)
+		}
+		var payload struct {
+			OK       bool            `json:"ok"`
+			Accounts []ccAccountResp `json:"accounts"`
+		}
+		if err := json.Unmarshal([]byte(res.Value.(string)), &payload); err != nil {
+			t.Fatalf("unmarshal getCommandCodeAccounts: %v", err)
+		}
+		return payload.Accounts
+	}
+	activeProfile := func() (id, apiKey string) {
+		t.Helper()
+		raw := gw.GetAIConfigJSON()
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatalf("unmarshal saved config: %v", err)
+		}
+		activeID, _ := cfg["activeProfileId"].(string)
+		profiles, _ := cfg["profiles"].([]any)
+		for _, r := range profiles {
+			p, _ := r.(map[string]any)
+			if asStringValue(p["id"]) == activeID {
+				return activeID, asStringValue(p["apiKey"])
+			}
+		}
+		return activeID, ""
+	}
+	switchAccount := func(id string) {
+		t.Helper()
+		res := d.Dispatch(context.Background(), "switchCommandCodeAccount", rawArgs(tok, id), tok)
+		if !res.OK || res.Value != true {
+			t.Fatalf("switchCommandCodeAccount(%s) failed: %+v", id, res)
+		}
+	}
+
+	// 1. Add account A: legacy preserved, total = 2.
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_a",
+		UserID:   "u1",
+		UserName: "alice@example.com",
+	}) {
+		t.Fatalf("saveCommandCodeAccount A failed")
+	}
+	accts := getAccounts()
+	if len(accts) != 2 {
+		t.Fatalf("expected 2 accounts after adding A (legacy + A), got %d: %+v", len(accts), accts)
+	}
+	if accts[0].ID != "prof_commandcode_legacy" || accts[0].Active {
+		t.Fatalf("expected legacy profile first and inactive, got %+v", accts[0])
+	}
+	if !accts[1].Active || accts[1].Email != "alice@example.com" || accts[1].UserID != "u1" {
+		t.Fatalf("expected account A active, got %+v", accts[1])
+	}
+	idA := accts[1].ID
+
+	// 2. Add account B: total = 3 (legacy + A + B).
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_b",
+		UserID:   "u2",
+		UserName: "bob@example.com",
+	}) {
+		t.Fatalf("saveCommandCodeAccount B failed")
+	}
+	accts = getAccounts()
+	if len(accts) != 3 {
+		t.Fatalf("expected 3 accounts after adding B, got %d: %+v", len(accts), accts)
+	}
+	if !accts[2].Active || accts[2].Email != "bob@example.com" || accts[2].UserID != "u2" {
+		t.Fatalf("expected account B active, got %+v", accts[2])
+	}
+
+	// 3. Add account C sharing B's email but different userId: total = 4.
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_c",
+		UserID:   "u3",
+		UserName: "bob@example.com",
+	}) {
+		t.Fatalf("saveCommandCodeAccount C failed")
+	}
+	accts = getAccounts()
+	if len(accts) != 4 {
+		t.Fatalf("expected 4 accounts after adding C with same email/different userId, got %d: %+v", len(accts), accts)
+	}
+	if accts[3].UserID != "u3" || !accts[3].Active {
+		t.Fatalf("expected account C active with u3, got %+v", accts[3])
+	}
+
+	// 4. Re-save account A with rotated API key: updates in place, total stays 4.
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_a_new",
+		UserID:   "u1",
+		UserName: "alice@example.com",
+	}) {
+		t.Fatalf("re-save commandcode A failed")
+	}
+	accts = getAccounts()
+	if len(accts) != 4 {
+		t.Fatalf("expected still 4 accounts after rotating A key, got %d: %+v", len(accts), accts)
+	}
+	if accts[1].ID != idA || !accts[1].Active {
+		t.Fatalf("expected account A (%s) updated & active, got %+v", idA, accts[1])
+	}
+	if activeID, activeKey := activeProfile(); activeID != idA || activeKey != "cc_key_a_new" {
+		t.Fatalf("expected rotated key cc_key_a_new for %s, got id=%q key=%q", idA, activeID, activeKey)
+	}
+
+	// 5. Switch to account A via bridge: all 4 remain saved, only A active.
+	switchAccount(idA)
+	accts = getAccounts()
+	if len(accts) != 4 {
+		t.Fatalf("expected 4 accounts after switch to A, got %d", len(accts))
+	}
+	activeCount := 0
+	for _, a := range accts {
+		if a.Active {
+			activeCount++
+			if a.ID != idA {
+				t.Fatalf("expected only %s active, got %s active", idA, a.ID)
+			}
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected exactly 1 active account, got %d", activeCount)
+	}
+
+	// 6. Switch back to legacy profile ID: active moves to legacy, all 4 remain saved.
+	switchAccount("prof_commandcode_legacy")
+	accts = getAccounts()
+	if len(accts) != 4 {
+		t.Fatalf("expected 4 accounts after switch to legacy, got %d", len(accts))
+	}
+	activeCount = 0
+	for _, a := range accts {
+		if a.Active {
+			activeCount++
+			if a.ID != "prof_commandcode_legacy" {
+				t.Fatalf("expected legacy profile active, got %s", a.ID)
+			}
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected exactly 1 active account after legacy switch, got %d", activeCount)
+	}
+
+	// 7. Distinct JSON null / literal "null" identities do not collide.
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_null_1",
+		UserID:   "null",
+		UserName: "null",
+	}) {
+		t.Fatalf("save null 1 failed")
+	}
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc_key_null_2",
+		UserID:   "null",
+		UserName: "null",
+	}) {
+		t.Fatalf("save null 2 failed")
+	}
+	accts = getAccounts()
+	if len(accts) != 6 {
+		t.Fatalf("expected 6 accounts after adding 2 null-metadata accounts, got %d: %+v", len(accts), accts)
+	}
+}

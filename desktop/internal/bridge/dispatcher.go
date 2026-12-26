@@ -2090,49 +2090,72 @@ func (d *Dispatcher) handleRemoveCommandCodeAccount(_ context.Context, args []js
 	return okBool(ok)
 }
 
+func cleanCommandCodeStr(raw string) string {
+	v := strings.TrimSpace(raw)
+	if strings.EqualFold(v, "null") {
+		return ""
+	}
+	return v
+}
+
 func (d *Dispatcher) saveCommandCodeAccount(creds byok.CommandCodeCredentials) bool {
 	return d.updateCommandCodeConfig(func(cfg map[string]any) bool {
 		profiles, _ := cfg["profiles"].([]any)
-		email := strings.TrimSpace(creds.UserName)
+		apiKey := cleanCommandCodeStr(creds.APIKey)
+		uid := cleanCommandCodeStr(creds.UserID)
+		userName := cleanCommandCodeStr(creds.UserName)
+		keyName := cleanCommandCodeStr(creds.KeyName)
+		email := userName
 		identity := email
 		if identity == "" || !strings.Contains(identity, "@") {
-			if uid := strings.TrimSpace(creds.UserID); uid != "" {
+			if uid != "" {
 				identity = uid
 			} else if identity == "" {
 				identity = "cc-" + shortCommandCodeHash(creds.APIKey)
 			}
 		}
 		displayName := "CommandCode Account"
-		if strings.TrimSpace(creds.UserName) != "" {
-			displayName = "CommandCode (" + strings.TrimSpace(creds.UserName) + ")"
+		if userName != "" {
+			displayName = "CommandCode (" + userName + ")"
 		} else if strings.Contains(identity, "@") {
 			displayName = "CommandCode (" + identity + ")"
 		}
 		var target map[string]any
-		firstLegacyIdx := -1
-		for i, raw := range profiles {
-			p, ok := raw.(map[string]any)
-			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "commandcode") {
-				continue
-			}
-			pUser := strings.TrimSpace(asStringValue(p["commandCodeUserId"]))
-			pEmail := strings.TrimSpace(asStringValue(p["commandCodeEmail"]))
-			if pUser != "" || pEmail != "" {
-				if (creds.UserID != "" && pUser == strings.TrimSpace(creds.UserID)) ||
-					(email != "" && strings.EqualFold(pEmail, email)) {
-					target = p
-					break
+		// Pass 1: exact API key match updates in place and backfills legacy metadata.
+		if apiKey != "" {
+			for _, raw := range profiles {
+				p, ok := raw.(map[string]any)
+				if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "commandcode") {
+					continue
 				}
-			} else if firstLegacyIdx < 0 {
-				firstLegacyIdx = i
-				if strings.TrimSpace(asStringValue(p["apiKey"])) == strings.TrimSpace(creds.APIKey) {
+				if cleanCommandCodeStr(asStringValue(p["apiKey"])) == apiKey {
 					target = p
 					break
 				}
 			}
 		}
-		if target == nil && firstLegacyIdx >= 0 {
-			target, _ = profiles[firstLegacyIdx].(map[string]any)
+		// Pass 2: identity match on saved metadata; never overwrite unmatched legacy profiles.
+		if target == nil {
+			for _, raw := range profiles {
+				p, ok := raw.(map[string]any)
+				if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "commandcode") {
+					continue
+				}
+				pUser := cleanCommandCodeStr(asStringValue(p["commandCodeUserId"]))
+				pEmail := cleanCommandCodeStr(asStringValue(p["commandCodeEmail"]))
+				if pUser == "" && pEmail == "" {
+					continue
+				}
+				if uid != "" && pUser != "" {
+					if pUser == uid {
+						target = p
+						break
+					}
+				} else if email != "" && pEmail != "" && strings.EqualFold(pEmail, email) {
+					target = p
+					break
+				}
+			}
 		}
 		var defaultModels []any
 		if providers, ok := cfg["providers"].(map[string]any); ok {
@@ -2145,6 +2168,9 @@ func (d *Dispatcher) saveCommandCodeAccount(creds byok.CommandCodeCredentials) b
 		if defaultModels == nil {
 			defaultModels = []any{}
 		}
+		cloneModels := func() []any {
+			return append([]any(nil), defaultModels...)
+		}
 		if target == nil {
 			base := "prof_commandcode_" + shortCommandCodeHash(identity)
 			unique := base
@@ -2155,34 +2181,34 @@ func (d *Dispatcher) saveCommandCodeAccount(creds byok.CommandCodeCredentials) b
 				"id":            unique,
 				"name":          displayName,
 				"providerId":    "commandcode",
-				"apiKey":        strings.TrimSpace(creds.APIKey),
+				"apiKey":        apiKey,
 				"baseUrl":       byok.CommandCodeAPIBaseURL,
 				"wireProtocol":  "commandcode",
 				"enabled":       true,
 				"priority":      len(profiles),
 				"customHeaders": map[string]any{},
-				"models":        defaultModels,
+				"models":        cloneModels(),
 			}
 			profiles = append(profiles, target)
 		}
 		target["name"] = displayName
 		target["providerId"] = "commandcode"
-		target["apiKey"] = strings.TrimSpace(creds.APIKey)
+		target["apiKey"] = apiKey
 		target["baseUrl"] = byok.CommandCodeAPIBaseURL
 		target["wireProtocol"] = "commandcode"
 		target["enabled"] = true
 		if ms, ok := target["models"].([]any); !ok || len(ms) == 0 {
-			target["models"] = defaultModels
+			target["models"] = cloneModels()
 		}
 		target["commandCodeEmail"] = identity
-		if strings.TrimSpace(creds.UserID) != "" {
-			target["commandCodeUserId"] = strings.TrimSpace(creds.UserID)
+		if uid != "" {
+			target["commandCodeUserId"] = uid
 		}
-		if strings.TrimSpace(creds.UserName) != "" {
-			target["commandCodeUserName"] = strings.TrimSpace(creds.UserName)
+		if userName != "" {
+			target["commandCodeUserName"] = userName
 		}
-		if strings.TrimSpace(creds.KeyName) != "" {
-			target["commandCodeKeyName"] = strings.TrimSpace(creds.KeyName)
+		if keyName != "" {
+			target["commandCodeKeyName"] = keyName
 		}
 		authAt := strings.TrimSpace(creds.AuthenticatedAt)
 		if authAt == "" {

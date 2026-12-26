@@ -108,19 +108,30 @@ object CommandCodeAuthManager {
         return null
     }
 
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        val v = optString(key, "").trim()
+        return if (v.equals("null", ignoreCase = true)) "" else v
+    }
+
+    private fun cleanStringOrEmpty(raw: String?): String {
+        val v = raw?.trim().orEmpty()
+        return if (v.equals("null", ignoreCase = true)) "" else v
+    }
+
     @JvmStatic
     fun readLocalAuthFile(context: Context?): Credentials? {
         val file = findLocalAuthFile(context) ?: return null
         return try {
             val json = JSONObject(file.readText(StandardCharsets.UTF_8))
-            val key = json.optString("apiKey", "").trim()
+            val key = json.optCleanString("apiKey")
             if (key.isEmpty()) return null
             Credentials(
                 apiKey = key,
-                userId = json.optString("userId", "").trim(),
-                userName = json.optString("userName", "").trim(),
-                keyName = json.optString("keyName", "").trim(),
-                authenticatedAt = json.optString("authenticatedAt", "").trim(),
+                userId = json.optCleanString("userId"),
+                userName = json.optCleanString("userName"),
+                keyName = json.optCleanString("keyName"),
+                authenticatedAt = json.optCleanString("authenticatedAt"),
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read CommandCode auth.json: ${e.message}")
@@ -154,10 +165,10 @@ object CommandCodeAuthManager {
         for (spec in AiProfileStore.extractSpecs(cfg)) {
             if (!"commandcode".equals(spec.providerId, ignoreCase = true) || spec.apiKey.isEmpty()) continue
             val raw = spec.rawJson ?: JSONObject()
-            val userId = raw.optString("commandCodeUserId", raw.optString("userId", "")).trim()
-            val email = raw.optString("commandCodeEmail", raw.optString("email", "")).trim()
-            val keyName = raw.optString("commandCodeKeyName", "").trim()
-            val authAt = raw.optString("commandCodeAuthenticatedAt", "").trim()
+            val userId = raw.optCleanString("commandCodeUserId").ifBlank { raw.optCleanString("userId") }
+            val email = raw.optCleanString("commandCodeEmail").ifBlank { raw.optCleanString("email") }
+            val keyName = raw.optCleanString("commandCodeKeyName")
+            val authAt = raw.optCleanString("commandCodeAuthenticatedAt")
             out.add(
                 Account(
                     id = spec.id,
@@ -223,16 +234,16 @@ object CommandCodeAuthManager {
     }
 
     private fun normalizeCommandCodeEmail(rawEmail: String?, userName: String?, userId: String?, apiKey: String): String {
-        val email = rawEmail?.trim().orEmpty()
+        val email = cleanStringOrEmpty(rawEmail)
         if (email.isNotEmpty()) return email
-        val name = userName?.trim().orEmpty()
+        val name = cleanStringOrEmpty(userName)
         if (name.contains("@")) return name
         val snapshot = if (apiKey.isNotBlank()) {
             val bytes = MessageDigest.getInstance("SHA-256")
                 .digest(apiKey.trim().toByteArray(StandardCharsets.UTF_8))
             bytes.take(6).joinToString("") { String.format(Locale.US, "%02x", it) }
         } else {
-            userId?.trim().orEmpty().ifEmpty { "account" }
+            cleanStringOrEmpty(userId).ifEmpty { "account" }
         }
         return "cc-$snapshot"
     }
@@ -243,25 +254,111 @@ object CommandCodeAuthManager {
         email: String,
         userId: String,
     ): JSONObject? {
-        val apiKey = creds.apiKey.trim()
-        var firstLegacy: JSONObject? = null
+        val apiKey = cleanStringOrEmpty(creds.apiKey)
+        val cleanEmail = cleanStringOrEmpty(email)
+        val cleanUserId = cleanStringOrEmpty(userId)
+
+        // Pass 1: exact API key match updates in place and backfills legacy metadata.
+        if (apiKey.isNotEmpty()) {
+            for (i in 0 until profiles.length()) {
+                val p = profiles.optJSONObject(i) ?: continue
+                if (!"commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) continue
+                if (p.optCleanString("apiKey") == apiKey) return p
+            }
+        }
+
+        // Pass 2: identity match on saved metadata; never overwrite unmatched legacy profiles.
         for (i in 0 until profiles.length()) {
             val p = profiles.optJSONObject(i) ?: continue
             if (!"commandcode".equals(p.optString("providerId", ""), ignoreCase = true)) continue
-            if (p.has("commandCodeUserId") || p.has("commandCodeEmail")) {
-                val pUser = p.optString("commandCodeUserId", "").trim()
-                val pEmail = p.optString("commandCodeEmail", "").trim()
-                if ((userId.isNotEmpty() && pUser == userId) ||
-                    (email.isNotEmpty() && pEmail.equals(email, ignoreCase = true))
-                ) {
-                    return p
-                }
-            } else {
-                if (firstLegacy == null) firstLegacy = p
-                if (p.optString("apiKey", "").trim() == apiKey) return p
+            val pUser = p.optCleanString("commandCodeUserId")
+            val pEmail = p.optCleanString("commandCodeEmail")
+            if (pUser.isEmpty() && pEmail.isEmpty()) continue
+            if (cleanUserId.isNotEmpty() && pUser.isNotEmpty()) {
+                if (pUser == cleanUserId) return p
+            } else if (cleanEmail.isNotEmpty() && pEmail.isNotEmpty() &&
+                pEmail.equals(cleanEmail, ignoreCase = true)
+            ) {
+                return p
             }
         }
-        return firstLegacy
+        return null
+    }
+
+    internal fun upsertCredentialsInConfig(
+        cfg: JSONObject,
+        creds: Credentials,
+        enableByok: Boolean = true,
+        emailOverride: String? = null,
+        userIdOverride: String? = null,
+        keyNameOverride: String? = null,
+    ): JSONObject {
+        val cleanApiKey = cleanStringOrEmpty(creds.apiKey)
+        val cleanCredUserName = cleanStringOrEmpty(creds.userName)
+        val cleanCredUserId = cleanStringOrEmpty(creds.userId)
+        val cleanCredKeyName = cleanStringOrEmpty(creds.keyName)
+        val cleanCredAuthAt = cleanStringOrEmpty(creds.authenticatedAt)
+
+        val resolvedUserId = cleanStringOrEmpty(userIdOverride).ifBlank { cleanCredUserId }
+        val resolvedEmail = cleanStringOrEmpty(emailOverride).ifBlank { cleanCredUserName }
+        val identityKey = normalizeCommandCodeEmail(resolvedEmail, cleanCredUserName, resolvedUserId, cleanApiKey)
+        val resolvedUserName = cleanCredUserName.ifBlank {
+            if (identityKey.isNotEmpty() && !identityKey.startsWith("cc-")) identityKey else ""
+        }
+        val displayName = if (resolvedUserName.isNotBlank()) {
+            "CommandCode ($resolvedUserName)"
+        } else if (identityKey.isNotBlank() && !identityKey.startsWith("cc-")) {
+            "CommandCode ($identityKey)"
+        } else {
+            "CommandCode Account"
+        }
+        val resolvedKeyName = cleanStringOrEmpty(keyNameOverride).ifBlank { cleanCredKeyName }
+        val authAt = cleanCredAuthAt.ifBlank { nowIsoUtc() }
+
+        val profiles = cfg.optJSONArray("profiles") ?: JSONArray().also { cfg.put("profiles", it) }
+        val defaultModels = ensureCommandCodeModels(cfg)
+        val matched = findMatchingCommandCodeProfile(profiles, creds, identityKey, resolvedUserId)
+        val target: JSONObject
+        if (matched != null) {
+            target = matched
+        } else {
+            val profileId = "prof_commandcode_" + Integer.toHexString(identityKey.hashCode())
+            var uniqueId = profileId
+            var suffix = 1
+            while (findProfileById(profiles, uniqueId) != null) {
+                uniqueId = "${profileId}_$suffix"
+                suffix += 1
+            }
+            target = JSONObject().apply {
+                put("id", uniqueId)
+                put("priority", profiles.length())
+                put("customHeaders", JSONObject())
+                put("models", JSONArray(defaultModels.toString()))
+                put("enabled", true)
+            }
+            profiles.put(target)
+        }
+        target.put("name", displayName)
+        target.put("providerId", "commandcode")
+        target.put("apiKey", cleanApiKey)
+        target.put("baseUrl", DEFAULT_API_BASE_URL)
+        target.put("wireProtocol", "commandcode")
+        target.put("enabled", true)
+        if ((target.optJSONArray("models")?.length() ?: 0) == 0) {
+            target.put("models", JSONArray(defaultModels.toString()))
+        }
+        target.put("commandCodeEmail", identityKey)
+        if (resolvedUserId.isNotEmpty()) target.put("commandCodeUserId", resolvedUserId)
+        if (resolvedUserName.isNotEmpty()) target.put("commandCodeUserName", resolvedUserName)
+        if (resolvedKeyName.isNotEmpty()) target.put("commandCodeKeyName", resolvedKeyName)
+        target.put("commandCodeAuthenticatedAt", authAt)
+        for (i in 0 until profiles.length()) {
+            profiles.optJSONObject(i)?.put("priority", i)
+        }
+        cfg.put("activeProfileId", target.optString("id", ""))
+        cfg.put("activeProvider", "commandcode")
+        if (enableByok) cfg.put("enabled", true)
+        return cfg
     }
 
     /** Saves or updates a CommandCode account profile and makes it active. */
@@ -274,67 +371,15 @@ object CommandCodeAuthManager {
         userIdOverride: String? = null,
         keyNameOverride: String? = null,
     ): Boolean {
-        val resolvedUserId = userIdOverride?.trim().orEmpty().ifBlank { creds.userId.trim() }
-        val resolvedEmail = emailOverride?.trim().orEmpty().ifBlank { creds.userName.trim() }
-        val identityKey = normalizeCommandCodeEmail(resolvedEmail, creds.userName, resolvedUserId, creds.apiKey)
-        val resolvedUserName = creds.userName.trim().ifBlank {
-            if (identityKey.isNotEmpty() && !identityKey.startsWith("cc-")) identityKey else ""
-        }
-        val displayName = if (resolvedUserName.isNotBlank()) {
-            "CommandCode ($resolvedUserName)"
-        } else if (identityKey.isNotBlank() && !identityKey.startsWith("cc-")) {
-            "CommandCode ($identityKey)"
-        } else {
-            "CommandCode Account"
-        }
-        val resolvedKeyName = keyNameOverride?.trim().orEmpty().ifBlank { creds.keyName.trim() }
-        val authAt = creds.authenticatedAt.trim().ifBlank { nowIsoUtc() }
-
         return AiModelManager.updateConfigLocked(context) { cfg ->
-            val profiles = cfg.optJSONArray("profiles") ?: JSONArray().also { cfg.put("profiles", it) }
-            val defaultModels = ensureCommandCodeModels(cfg)
-            val matched = findMatchingCommandCodeProfile(profiles, creds, identityKey, resolvedUserId)
-            val target: JSONObject
-            if (matched != null) {
-                target = matched
-            } else {
-                val profileId = "prof_commandcode_" + Integer.toHexString(identityKey.hashCode())
-                var uniqueId = profileId
-                var suffix = 1
-                while (findProfileById(profiles, uniqueId) != null) {
-                    uniqueId = "${profileId}_$suffix"
-                    suffix += 1
-                }
-                target = JSONObject().apply {
-                    put("id", uniqueId)
-                    put("priority", profiles.length())
-                    put("customHeaders", JSONObject())
-                    put("models", defaultModels)
-                    put("enabled", true)
-                }
-                profiles.put(target)
-            }
-            target.put("name", displayName)
-            target.put("providerId", "commandcode")
-            target.put("apiKey", creds.apiKey.trim())
-            target.put("baseUrl", DEFAULT_API_BASE_URL)
-            target.put("wireProtocol", "commandcode")
-            target.put("enabled", true)
-            if ((target.optJSONArray("models")?.length() ?: 0) == 0) {
-                target.put("models", defaultModels)
-            }
-            target.put("commandCodeEmail", identityKey)
-            if (resolvedUserId.isNotEmpty()) target.put("commandCodeUserId", resolvedUserId)
-            if (resolvedUserName.isNotEmpty()) target.put("commandCodeUserName", resolvedUserName)
-            if (resolvedKeyName.isNotEmpty()) target.put("commandCodeKeyName", resolvedKeyName)
-            target.put("commandCodeAuthenticatedAt", authAt)
-            for (i in 0 until profiles.length()) {
-                profiles.optJSONObject(i)?.put("priority", i)
-            }
-            cfg.put("activeProfileId", target.optString("id", ""))
-            cfg.put("activeProvider", "commandcode")
-            if (enableByok) cfg.put("enabled", true)
-            cfg
+            upsertCredentialsInConfig(
+                cfg = cfg,
+                creds = creds,
+                enableByok = enableByok,
+                emailOverride = emailOverride,
+                userIdOverride = userIdOverride,
+                keyNameOverride = keyNameOverride,
+            )
         }
     }
 
@@ -506,12 +551,12 @@ object CommandCodeAuthManager {
             val obj = JSONObject(body)
             val userObj = obj.optJSONObject("user")
             val orgObj = obj.optJSONObject("org")
-            val userId = userObj?.optString("id", "").orEmpty().ifBlank { obj.optString("userId", obj.optString("id", "")) }
-            val userName = userObj?.optString("name", "").orEmpty()
-                .ifBlank { userObj?.optString("userName", "").orEmpty() }
-                .ifBlank { obj.optString("userName", obj.optString("name", "")) }
-            val email = userObj?.optString("email", "").orEmpty().ifBlank { obj.optString("email", "") }
-            val planId = orgObj?.optString("planId", "").orEmpty().ifBlank { orgObj?.optString("plan", "").orEmpty() }
+            val userId = userObj?.optCleanString("id").orEmpty().ifBlank { obj.optCleanString("userId").ifBlank { obj.optCleanString("id") } }
+            val userName = userObj?.optCleanString("name").orEmpty()
+                .ifBlank { userObj?.optCleanString("userName").orEmpty() }
+                .ifBlank { obj.optCleanString("userName").ifBlank { obj.optCleanString("name") } }
+            val email = userObj?.optCleanString("email").orEmpty().ifBlank { obj.optCleanString("email") }
+            val planId = orgObj?.optCleanString("planId").orEmpty().ifBlank { orgObj?.optCleanString("plan").orEmpty() }
             ValidationResult(
                 ok = true,
                 userId = userId.trim(),
@@ -787,7 +832,7 @@ object CommandCodeAuthManager {
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    fields[k] = obj.optString(k, "")
+                    fields[k] = obj.optCleanString(k)
                 }
             }
 
@@ -801,9 +846,9 @@ object CommandCodeAuthManager {
                 return Pair(null, null)
             }
 
-            val errCode = fields["error"].orEmpty()
+            val errCode = cleanStringOrEmpty(fields["error"])
             if (errCode.isNotEmpty()) {
-                val msg = fields["error_description"].orEmpty().ifBlank { errCode }
+                val msg = cleanStringOrEmpty(fields["error_description"]).ifBlank { errCode }
                 if (isForm) {
                     writeHttp(socket, 200, "text/html; charset=utf-8", callbackHtml("Sign-in cancelled", msg, false), corsOrigin)
                 } else {
@@ -812,7 +857,7 @@ object CommandCodeAuthManager {
                 return Pair(null, msg)
             }
 
-            val apiKey = fields["apiKey"].orEmpty().trim()
+            val apiKey = cleanStringOrEmpty(fields["apiKey"])
             if (apiKey.isEmpty()) {
                 if (isForm) {
                     writeHttp(socket, 400, "text/html; charset=utf-8", callbackHtml("Missing API key", "Required parameters are missing.", false), corsOrigin)
@@ -824,9 +869,9 @@ object CommandCodeAuthManager {
 
             val creds = Credentials(
                 apiKey = apiKey,
-                userId = fields["userId"].orEmpty().trim(),
-                userName = fields["userName"].orEmpty().trim(),
-                keyName = fields["keyName"].orEmpty().trim(),
+                userId = cleanStringOrEmpty(fields["userId"]),
+                userName = cleanStringOrEmpty(fields["userName"]),
+                keyName = cleanStringOrEmpty(fields["keyName"]),
                 authenticatedAt = nowIsoUtc(),
             )
             if (isForm) {

@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.34
+
+Paragrav `v1.1.5-rc.34` (`versionCode 40`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Kotlin Compilation in OpenCode AI Models Dialog:**
+  - Imported `OpenCodeAiModelsDialog` in `MainActivity.kt`, fixed `ConsoleMessage.message()` invocation and `resolveIsDark(Context, ThemeManager?)` parameter type in `OpenCodeAiModelsDialog.kt`, and aligned backdrop close selector.
+- **Includes all OpenCode AI Models & API Keys parity/sync features from `v1.1.5-rc.33`.**
+
+---
+
 ## v1.1.5-rc.33
 
 Paragrav `v1.1.5-rc.33` (`versionCode 39`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

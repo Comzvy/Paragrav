@@ -3,6 +3,7 @@ package com.paragrav.ui.sheets
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -200,7 +201,7 @@ object OpenCodeAiModelsDialog {
             }
 
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                val msg = consoleMessage?.message.orEmpty()
+                val msg = consoleMessage?.message().orEmpty()
                 if (msg.startsWith("__PARAGRAV_AI_MODAL_SAVED__")) {
                     changed.set(true)
                     return true
@@ -226,7 +227,7 @@ object OpenCodeAiModelsDialog {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                 val js = "(function(){try{" +
                     "if(window.__agAiModels&&typeof window.__agAiModels.closeModal==='function'){" +
-                    "var m=document.querySelector('.agy-ai-backdrop,.agy-ai-modal-shell');" +
+                    "var m=document.querySelector('.agy-ai-backdrop,.agy-ai-modal');" +
                     "if(m){window.__agAiModels.closeModal();return 'closed';}" +
                     "}if(typeof window.__agHandleBackPress==='function'&&window.__agHandleBackPress()){return 'handled';}" +
                     "}catch(e){}return 'dismiss';})()"
@@ -257,7 +258,7 @@ object OpenCodeAiModelsDialog {
         return true
     }
 
-    private fun resolveIsDark(context: Activity, themeManager: ThemeManager?): Boolean {
+    private fun resolveIsDark(context: Context, themeManager: ThemeManager?): Boolean {
         val ambient = AmbientThemePrefs.load(context)
         if (ambient.enabled) return !ambient.isLightMode
         val tm = themeManager ?: ThemeManager(context.applicationContext)

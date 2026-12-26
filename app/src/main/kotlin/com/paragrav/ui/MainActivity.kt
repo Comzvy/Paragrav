@@ -56,6 +56,7 @@ import com.paragrav.ui.sheets.NativeEngineSheet
 import com.paragrav.ui.sheets.NativeRemoteSheet
 import com.paragrav.ui.sheets.NativeSheetRouter
 import com.paragrav.ui.sheets.NativeSheetTheme
+import com.paragrav.ui.sheets.OpenCodeAiModelsDialog
 import com.paragrav.ui.sheets.SheetHostContext
 import com.paragrav.ui.splash.SplashController
 import com.paragrav.ui.touch.TouchHapticsPrefs

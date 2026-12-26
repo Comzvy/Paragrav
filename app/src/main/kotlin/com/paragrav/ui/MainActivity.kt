@@ -381,6 +381,13 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
             }
         }
+        com.paragrav.engine.opencode.EngineManager.onOpenAiModelsSheet = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    openOpenCodeAiModelsDialog()
+                }
+            }
+        }
         captureNotificationIntent(intent)
 
         if (!storageSettled) {
@@ -1117,6 +1124,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             com.paragrav.engine.opencode.EngineManager.onUiReady = null
             com.paragrav.engine.opencode.EngineManager.onThemeChanged = null
             com.paragrav.engine.opencode.EngineManager.onOpenEngineSheet = null
+            com.paragrav.engine.opencode.EngineManager.onOpenAiModelsSheet = null
+            OpenCodeAiModelsDialog.dismissActive()
         }
         AppLifecycle.destroy(handler)
         filePathCallback?.let { cb ->
@@ -1501,6 +1510,31 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
     }
 
+    /** Opens the isolated WebView AI Models & API Keys modal while OpenCode is active. */
+    fun openOpenCodeAiModelsDialog(): Boolean {
+        if (isFinishing || isDestroyed) return false
+        val bridge = androidBridge ?: return false
+        return OpenCodeAiModelsDialog.show(
+            activity = this,
+            bridge = bridge,
+            themeManager = themeManager,
+            onClosed = {
+                runOnUiThread {
+                    val wv = webViewHost?.getWebView()
+                    if (wv != null && !isFinishing && !isDestroyed) {
+                        try {
+                            wv.evaluateJavascript(
+                                "(function(){try{if(typeof window.__agRefreshOpenCodeAiCard==='function'){window.__agRefreshOpenCodeAiCard();}}catch(e){}})();",
+                                null
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        )
+    }
+
     /** Thread-safe capability query called by [AndroidBridge.openNativeSheet] before UI dispatch. */
     fun canOpenNativeSheet(sheetId: String?): Boolean {
         if (isFinishing || isDestroyed) return false
@@ -1558,7 +1592,22 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             NativeSheetRouter.SHEET_REMOTE_DESKTOP ->
                 "window.dispatchEvent(new Event('agy:remote-workspace-changed'));"
             NativeSheetRouter.SHEET_AI_MODELS ->
-                "window.dispatchEvent(new Event('agy:ai-config-changed'));" +
+                (if (com.paragrav.engine.opencode.OpenCodePrefs.getActiveEngine(this) == com.paragrav.engine.opencode.OpenCodePrefs.ENGINE_OPENCODE) {
+                    val appCtx = applicationContext
+                    try {
+                        Thread({
+                            com.paragrav.engine.opencode.EngineManager.syncAndReloadOpenCode(appCtx)
+                        }, "OpenCodeSheetSync").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    "if(typeof window.__agRefreshOpenCodeAiCard==='function'){window.__agRefreshOpenCodeAiCard();}"
+                } else {
+                    ""
+                }) +
+                    "window.dispatchEvent(new Event('agy:ai-config-changed'));" +
                     "if(typeof window.__agUserStatusRefresh==='function'){window.__agUserStatusRefresh();}"
             else -> ""
         }

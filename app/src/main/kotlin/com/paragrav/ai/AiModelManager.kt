@@ -5,6 +5,8 @@ import android.util.Base64
 import android.util.Log
 import android.widget.Toast
 import com.paragrav.BuildConfig
+import com.paragrav.engine.opencode.EngineManager
+import com.paragrav.engine.opencode.OpenCodeSupervisor
 import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthTokenStore
@@ -242,6 +244,15 @@ object AiModelManager {
                         GoByokSidecar.syncConfigFile(appContext.filesDir, mergedJson)
                     } catch (_: Throwable) {
                     }
+                }
+                try {
+                    if (com.paragrav.engine.opencode.OpenCodePrefs.isAutoSyncByok(appContext)) {
+                        OpenCodeSupervisor.syncConfigForContext(appContext)
+                        if (EngineManager.isOpenCodeRunning()) {
+                            EngineManager.reloadOpenCodeUpstreamAsync()
+                        }
+                    }
+                } catch (_: Throwable) {
                 }
                 true
             }
@@ -2169,10 +2180,10 @@ object AiModelManager {
                 )
                 attemptReq.put("model", actualModelId)
 
-                val res = if ("anthropic" == cand.wireProtocol) {
-                    attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
-                } else {
-                    attemptOpenAiChat(context, cand, attemptReq, cooldownMs, trackedOut)
+                val res = when (cand.wireProtocol) {
+                    "anthropic" -> attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
+                    "commandcode" -> attemptCommandCodeChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
+                    else -> attemptOpenAiChat(context, cand, attemptReq, cooldownMs, trackedOut)
                 }
 
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
@@ -2931,6 +2942,477 @@ object AiModelManager {
             AttemptResult.success()
         } catch (e: Exception) {
             logWarnSafe("attemptAnthropicChatViaOpenAi error (${cand.providerId}): ${e.message}")
+            if (clientOut.isCommitted()) {
+                AttemptResult.committedError()
+            } else {
+                AttemptResult.retryable(AiProfileHealth.classifyNetworkFailure(e, cooldownMs), 502, "")
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun buildCommandCodeRequestFromOpenAi(
+        openAiReq: JSONObject,
+        actualModelId: String
+    ): JSONObject {
+        val wireMessages = JSONArray()
+        var systemText = ""
+        val messages = openAiReq.optJSONArray("messages")
+        var callSeq = 0
+
+        if (messages != null) {
+            for (i in 0 until messages.length()) {
+                val m = messages.optJSONObject(i) ?: continue
+                val role = m.optString("role", "user").trim().lowercase(Locale.US)
+                if (role == "system") {
+                    val sysText = extractOpenAiContentText(m.opt("content"))
+                    if (sysText.isNotEmpty()) {
+                        if (systemText.isNotEmpty()) systemText += "\n"
+                        systemText += sysText
+                    }
+                    continue
+                }
+                if (role == "tool") {
+                    val callId = m.optString("tool_call_id", "").trim()
+                    val toolName = m.optString("name", "").trim().ifEmpty { "tool" }
+                    val outText = extractOpenAiContentText(m.opt("content"))
+                    val toolPart = JSONObject()
+                        .put("type", "tool-result")
+                        .put("toolCallId", callId.ifEmpty { "call_${++callSeq}" })
+                        .put("toolName", toolName)
+                        .put("output", JSONObject().put("type", "text").put("value", outText))
+                    wireMessages.put(
+                        JSONObject().put("role", "tool").put("content", JSONArray().put(toolPart))
+                    )
+                    continue
+                }
+                val outParts = JSONArray()
+                val rawContent = m.opt("content")
+                if (rawContent is JSONArray) {
+                    for (j in 0 until rawContent.length()) {
+                        val part = rawContent.optJSONObject(j) ?: continue
+                        val pType = part.optString("type", "")
+                        if ("text" == pType || "input_text" == pType) {
+                            val txt = part.optString("text", "")
+                            if (txt.isNotEmpty()) {
+                                outParts.put(JSONObject().put("type", "text").put("text", txt))
+                            }
+                        } else if ("image_url" == pType) {
+                            val imgUrl = if (part.opt("image_url") is JSONObject) {
+                                part.optJSONObject("image_url")?.optString("url", "").orEmpty()
+                            } else {
+                                part.optString("image_url", "")
+                            }
+                            val dataIdx = imgUrl.indexOf("data:")
+                            val semiIdx = imgUrl.indexOf(";base64,")
+                            if (dataIdx == 0 && semiIdx > 5) {
+                                val mime = imgUrl.substring(5, semiIdx)
+                                val b64 = imgUrl.substring(semiIdx + 8)
+                                outParts.put(
+                                    JSONObject()
+                                        .put("type", "image")
+                                        .put("image", "data:$mime;base64,$b64")
+                                        .put("mimeType", mime)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val txt = extractOpenAiContentText(rawContent)
+                    if (txt.isNotEmpty()) {
+                        outParts.put(JSONObject().put("type", "text").put("text", txt))
+                    }
+                }
+                if (role == "assistant") {
+                    val toolCalls = m.optJSONArray("tool_calls")
+                    if (toolCalls != null) {
+                        for (j in 0 until toolCalls.length()) {
+                            val tc = toolCalls.optJSONObject(j) ?: continue
+                            val fn = tc.optJSONObject("function") ?: continue
+                            val fnName = fn.optString("name", "").trim()
+                            if (fnName.isEmpty()) continue
+                            val callId = tc.optString("id", "").trim().ifEmpty { "call_${++callSeq}" }
+                            val rawArgs = fn.opt("arguments")
+                            val inputObj = when (rawArgs) {
+                                is JSONObject -> rawArgs
+                                is String -> try { JSONObject(rawArgs) } catch (_: Exception) { JSONObject() }
+                                else -> JSONObject()
+                            }
+                            outParts.put(
+                                JSONObject()
+                                    .put("type", "tool-call")
+                                    .put("toolCallId", callId)
+                                    .put("toolName", fnName)
+                                    .put("input", inputObj)
+                            )
+                        }
+                    }
+                }
+                if (outParts.length() > 0) {
+                    wireMessages.put(
+                        JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", outParts)
+                    )
+                }
+            }
+        }
+
+        val wireTools = JSONArray()
+        val tools = openAiReq.optJSONArray("tools")
+        if (tools != null) {
+            for (i in 0 until tools.length()) {
+                val toolObj = tools.optJSONObject(i) ?: continue
+                val fn = toolObj.optJSONObject("function") ?: toolObj
+                val name = fn.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val schema = fn.optJSONObject("parameters")
+                    ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                wireTools.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("description", fn.optString("description", ""))
+                        .put("input_schema", schema)
+                )
+            }
+        }
+
+        val maxTokens = openAiReq.optInt("max_tokens", 0).let { mt ->
+            if (mt > 0) mt else openAiReq.optInt("max_completion_tokens", 16384).let { if (it > 0) it else 16384 }
+        }
+        val params = JSONObject()
+            .put("model", actualModelId)
+            .put("messages", wireMessages)
+            .put("tools", wireTools)
+            .put("system", systemText)
+            .put("max_tokens", maxTokens)
+            .put("stream", true)
+        if (openAiReq.has("temperature")) {
+            params.put("temperature", openAiReq.optDouble("temperature"))
+        }
+        if (openAiReq.has("reasoning_effort")) {
+            val eff = openAiReq.optString("reasoning_effort", "").trim().lowercase(Locale.US)
+            if (eff.isNotEmpty()) params.put("reasoning_effort", if (eff == "none") "off" else eff)
+        }
+        val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date())
+        val config = JSONObject()
+            .put("workingDir", "")
+            .put("date", dateStr)
+            .put("environment", "android")
+            .put("structure", JSONArray())
+            .put("isGitRepo", false)
+            .put("currentBranch", "")
+            .put("mainBranch", "")
+            .put("gitStatus", "")
+            .put("recentCommits", JSONArray())
+        return JSONObject()
+            .put("config", config)
+            .put("memory", JSONObject.NULL)
+            .put("taste", JSONObject.NULL)
+            .put("skills", JSONObject.NULL)
+            .put("permissionMode", "standard")
+            .put("params", params)
+    }
+
+    private fun extractOpenAiContentText(raw: Any?): String {
+        if (raw == null || raw === JSONObject.NULL) return ""
+        if (raw is String) return raw
+        if (raw is JSONArray) {
+            val sb = StringBuilder()
+            for (i in 0 until raw.length()) {
+                val part = raw.optJSONObject(i) ?: continue
+                val txt = part.optString("text", "")
+                if (txt.isNotEmpty()) {
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(txt)
+                }
+            }
+            return sb.toString()
+        }
+        return raw.toString()
+    }
+
+    private fun mapCommandCodeFinishReasonToOpenAi(raw: String): String {
+        val r = raw.trim().lowercase(Locale.US)
+        return when {
+            r.contains("length") || r.contains("max_token") -> "length"
+            r.contains("tool") -> "tool_calls"
+            r.contains("content_filter") || r.contains("filter") -> "content_filter"
+            else -> "stop"
+        }
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    internal fun attemptCommandCodeChatViaOpenAi(
+        cand: AiProfileStore.ProfileSpec,
+        actualModelId: String,
+        openAiReq: JSONObject,
+        cooldownMs: Long,
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+    ): AttemptResult {
+        var conn: HttpURLConnection? = null
+        val isStream = openAiReq.optBoolean("stream", false)
+        return try {
+            val rawBase = if (cand.baseUrl.isEmpty()) "https://api.commandcode.ai" else cand.baseUrl
+            val cleanBase = AiProfileStore.trimTrailingSlashes(rawBase)
+            val targetEndpoint = if (cleanBase.lowercase(Locale.US).endsWith("/v1/generate")) {
+                cleanBase
+            } else {
+                "$cleanBase/v1/generate"
+            }
+            val ccReq = buildCommandCodeRequestFromOpenAi(openAiReq, actualModelId)
+            val outBytes = ccReq.toString().toByteArray(StandardCharsets.UTF_8)
+
+            conn = (URL(targetEndpoint).openConnection() as HttpURLConnection).apply {
+                CloudCodeHybridProxy.applyKeepAliveSslFactory(this)
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CloudCodeHybridProxy.CONNECT_TIMEOUT_MS
+                readTimeout = if (isStream) {
+                    CloudCodeHybridProxy.STREAM_READ_TIMEOUT_MS
+                } else {
+                    CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
+                }
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("User-Agent", "cli")
+                setRequestProperty("x-command-code-version", "1.99.0")
+                setRequestProperty("x-cli-environment", "production")
+                setRequestProperty("x-cli-surface", "desktop")
+                setRequestProperty("x-cli-surface-version", "0.2.8")
+                setRequestProperty("Accept", if (isStream) "application/x-ndjson, text/event-stream" else "application/json, application/x-ndjson")
+                if (cand.apiKey.isNotEmpty()) {
+                    setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                }
+            }
+            cand.rawJson?.optJSONObject("customHeaders")?.let { applyCustomHeaders(conn, it) }
+
+            conn.outputStream.use { os ->
+                os.write(outBytes)
+                os.flush()
+            }
+
+            val status = conn.responseCode
+            if (status !in 200..299) {
+                val errBody = readStreamToString(conn.errorStream)
+                val retryAfter = conn.getHeaderField("Retry-After")
+                val decision = AiProfileHealth.classifyHttpFailure(status, errBody, retryAfter, cooldownMs)
+                if (decision.shouldFailover) {
+                    return AttemptResult.retryable(decision, status, errBody)
+                }
+                val inner = JSONObject().apply {
+                    put("message", "CommandCode endpoint error ($status): ${formatHttpErrorPreview(errBody)}")
+                    put("type", "gateway_error")
+                }
+                val errJson = JSONObject().put("error", inner)
+                return AttemptResult.terminal(status, "application/json; charset=utf-8", errJson.toString())
+            }
+
+            if (isStream) {
+                clientOut.write(SSE_HEADERS_BYTES)
+                clientOut.flush()
+                val msgId = "chatcmpl-${System.currentTimeMillis()}"
+                val created = System.currentTimeMillis() / 1000L
+                var sentRole = false
+                var toolIndex = -1
+                var inputTokens = 0
+                var outputTokens = 0
+                var finishSeen = false
+                var lastFinishReason = "stop"
+                var emittedOutput = false
+
+                try {
+                    BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8), SSE_READER_BUF_CHARS).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            val trimmed = line.trim()
+                            if (trimmed.isEmpty()) continue
+                            val jsonCandidate = if (trimmed.startsWith("data:")) trimmed.substring(5).trim() else trimmed
+                            if (jsonCandidate.isEmpty() || "[DONE]" == jsonCandidate) continue
+                            val ev = try { JSONObject(jsonCandidate) } catch (_: Exception) { continue }
+                            when (ev.optString("type", "")) {
+                                "text-delta" -> {
+                                    val txt = ev.optString("text", "")
+                                    if (txt.isNotEmpty()) {
+                                        val delta = JSONObject()
+                                        if (!sentRole) { sentRole = true; delta.put("role", "assistant") }
+                                        delta.put("content", txt)
+                                        writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, delta, null, null)
+                                        emittedOutput = true
+                                    }
+                                }
+                                "reasoning-delta" -> {
+                                    val txt = ev.optString("text", "")
+                                    if (txt.isNotEmpty()) {
+                                        val delta = JSONObject()
+                                        if (!sentRole) { sentRole = true; delta.put("role", "assistant") }
+                                        delta.put("reasoning_content", txt)
+                                        writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, delta, null, null)
+                                        emittedOutput = true
+                                    }
+                                }
+                                "tool-call" -> {
+                                    val toolName = ev.optString("toolName", "").trim()
+                                    if (toolName.isNotEmpty()) {
+                                        toolIndex++
+                                        val callId = ev.optString("toolCallId", "").trim().ifEmpty { "call_$toolIndex" }
+                                        val rawArgs = ev.opt("input") ?: ev.opt("args")
+                                        val argsStr = when (rawArgs) {
+                                            is String -> rawArgs
+                                            null, JSONObject.NULL -> "{}"
+                                            else -> rawArgs.toString()
+                                        }
+                                        val tc = JSONObject()
+                                            .put("index", toolIndex)
+                                            .put("id", callId)
+                                            .put("type", "function")
+                                            .put("function", JSONObject().put("name", toolName).put("arguments", argsStr))
+                                        val delta = JSONObject()
+                                        if (!sentRole) { sentRole = true; delta.put("role", "assistant") }
+                                        delta.put("tool_calls", JSONArray().put(tc))
+                                        writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, delta, null, null)
+                                        emittedOutput = true
+                                        lastFinishReason = "tool_calls"
+                                    }
+                                }
+                                "finish" -> {
+                                    finishSeen = true
+                                    val rawReason = ev.optString("rawFinishReason", "").ifBlank { ev.optString("finishReason", "") }
+                                    lastFinishReason = mapCommandCodeFinishReasonToOpenAi(rawReason)
+                                    if (lastFinishReason == "stop" && toolIndex >= 0) lastFinishReason = "tool_calls"
+                                    val total = ev.optJSONObject("totalUsage")
+                                    if (total != null) {
+                                        val inTok = total.optInt("inputTokens", 0)
+                                        val outTok = total.optInt("outputTokens", 0)
+                                        if (inTok > 0) inputTokens = inTok
+                                        if (outTok > 0) outputTokens = outTok
+                                    }
+                                }
+                                "error" -> {
+                                    val errObj = ev.optJSONObject("error")
+                                    val msg = errObj?.optString("message", "").orEmpty().ifBlank { ev.optString("error", "CommandCode stream error") }
+                                    val delta = JSONObject().put("content", "\n\n[CommandCode Error: $msg]")
+                                    writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, delta, "stop", null)
+                                    CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+                                    CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+                                    return AttemptResult.success()
+                                }
+                                "abort" -> {
+                                    finishSeen = true
+                                    lastFinishReason = "stop"
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (!emittedOutput) throw Exception("CommandCode stream failed before emitting output")
+                }
+                val usageObj = if (inputTokens > 0 || outputTokens > 0) {
+                    JSONObject().put("prompt_tokens", inputTokens)
+                        .put("completion_tokens", outputTokens)
+                        .put("total_tokens", inputTokens + outputTokens)
+                } else null
+                writeOpenAiSseChunk(clientOut, msgId, created, actualModelId, JSONObject(), if (finishSeen || emittedOutput) lastFinishReason else "stop", usageObj)
+                CloudCodeHybridProxy.writeHttpChunk(clientOut, SSE_DONE_BYTES)
+                CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
+            } else {
+                val bodyText = readStreamToString(conn.inputStream)
+                val textBuf = StringBuilder()
+                val reasoningBuf = StringBuilder()
+                val toolCalls = JSONArray()
+                var toolIdx = 0
+                var finishReason = "stop"
+                var inputTokens = 0
+                var outputTokens = 0
+                if (bodyText.isNotBlank()) {
+                    // Try single JSON object first; otherwise parse NDJSON lines.
+                    val trimmedBody = bodyText.trim()
+                    val lines = if (trimmedBody.startsWith("{") && !trimmedBody.contains("\n{")) {
+                        listOf(trimmedBody)
+                    } else {
+                        trimmedBody.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    }
+                    for (ln in lines) {
+                        val ev = try { JSONObject(ln) } catch (_: Exception) { continue }
+                        when (ev.optString("type", "")) {
+                            "text-delta" -> textBuf.append(ev.optString("text", ""))
+                            "reasoning-delta" -> reasoningBuf.append(ev.optString("text", ""))
+                            "tool-call" -> {
+                                val toolName = ev.optString("toolName", "").trim()
+                                if (toolName.isNotEmpty()) {
+                                    val callId = ev.optString("toolCallId", "").trim().ifEmpty { "call_$toolIdx" }
+                                    val rawArgs = ev.opt("input") ?: ev.opt("args")
+                                    val argsStr = when (rawArgs) {
+                                        is String -> rawArgs
+                                        null, JSONObject.NULL -> "{}"
+                                        else -> rawArgs.toString()
+                                    }
+                                    toolCalls.put(
+                                        JSONObject()
+                                            .put("id", callId)
+                                            .put("type", "function")
+                                            .put("function", JSONObject().put("name", toolName).put("arguments", argsStr))
+                                    )
+                                    toolIdx++
+                                    finishReason = "tool_calls"
+                                }
+                            }
+                            "finish" -> {
+                                val rawReason = ev.optString("rawFinishReason", "").ifBlank { ev.optString("finishReason", "") }
+                                finishReason = mapCommandCodeFinishReasonToOpenAi(rawReason)
+                                if (finishReason == "stop" && toolCalls.length() > 0) finishReason = "tool_calls"
+                                val total = ev.optJSONObject("totalUsage")
+                                if (total != null) {
+                                    inputTokens = total.optInt("inputTokens", inputTokens)
+                                    outputTokens = total.optInt("outputTokens", outputTokens)
+                                }
+                            }
+                        }
+                    }
+                }
+                val messageObj = JSONObject().apply {
+                    put("role", "assistant")
+                    put("content", if (textBuf.isNotEmpty()) textBuf.toString() else "")
+                    if (reasoningBuf.isNotEmpty()) put("reasoning_content", reasoningBuf.toString())
+                    if (toolCalls.length() > 0) put("tool_calls", toolCalls)
+                }
+                val oaiResp = JSONObject()
+                    .put("id", "chatcmpl-${System.currentTimeMillis()}")
+                    .put("object", "chat.completion")
+                    .put("created", System.currentTimeMillis() / 1000L)
+                    .put("model", actualModelId)
+                    .put(
+                        "choices",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("index", 0)
+                                .put("message", messageObj)
+                                .put("finish_reason", finishReason)
+                        )
+                    )
+                if (inputTokens > 0 || outputTokens > 0) {
+                    oaiResp.put(
+                        "usage",
+                        JSONObject()
+                            .put("prompt_tokens", inputTokens)
+                            .put("completion_tokens", outputTokens)
+                            .put("total_tokens", inputTokens + outputTokens)
+                    )
+                }
+                val respBytes = oaiResp.toString().toByteArray(StandardCharsets.UTF_8)
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${respBytes.size}\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                clientOut.write(header.toByteArray(StandardCharsets.UTF_8))
+                clientOut.write(respBytes)
+                clientOut.flush()
+            }
+            AttemptResult.success()
+        } catch (e: Exception) {
+            logWarnSafe("attemptCommandCodeChatViaOpenAi error: ${e.message}")
             if (clientOut.isCommitted()) {
                 AttemptResult.committedError()
             } else {

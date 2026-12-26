@@ -83,6 +83,57 @@
         "  align-items: center;",
         "  gap: 8px;",
         "}",
+        ".paragrav-oc-ai-card {",
+        "  margin-top: 12px;",
+        "  padding: 14px 16px;",
+        "  border-radius: 16px;",
+        "  border: 1px solid var(--v2-border-border-base, rgba(128,128,128,0.22));",
+        "  background: var(--v2-surface-surface-base, rgba(128,128,128,0.06));",
+        "  display: flex;",
+        "  flex-direction: column;",
+        "  align-items: flex-start;",
+        "  gap: 8px;",
+        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+        "}",
+        ".paragrav-oc-ai-title {",
+        "  font-size: 15px;",
+        "  font-weight: 700;",
+        "  line-height: 1.25;",
+        "  color: var(--v2-text-text-base, #f2f2f7);",
+        "}",
+        ".paragrav-oc-ai-desc {",
+        "  font-size: 12.5px;",
+        "  line-height: 1.4;",
+        "  color: var(--v2-text-text-secondary, rgba(235,235,245,0.72));",
+        "}",
+        ".paragrav-oc-ai-btn {",
+        "  appearance: none;",
+        "  border: 0;",
+        "  border-radius: 999px;",
+        "  background: #3185ff;",
+        "  color: #ffffff;",
+        "  font: inherit;",
+        "  font-size: 13px;",
+        "  font-weight: 600;",
+        "  padding: 9px 16px;",
+        "  cursor: pointer;",
+        "  line-height: 1.2;",
+        "}",
+        ".paragrav-oc-ai-btn:active { transform: scale(0.97); }",
+        "html[data-color-scheme='light'] .paragrav-oc-ai-card {",
+        "  background: rgba(255,255,255,0.92);",
+        "  border-color: rgba(0,0,0,0.12);",
+        "}",
+        "html[data-color-scheme='light'] .paragrav-oc-ai-title {",
+        "  color: #111111;",
+        "}",
+        "html[data-color-scheme='light'] .paragrav-oc-ai-desc {",
+        "  color: #6E6E73;",
+        "}",
+        "html[data-color-scheme='light'] .paragrav-oc-ai-btn {",
+        "  background: #3185ff;",
+        "  color: #ffffff;",
+        "}",
         ".paragrav-oc-switch-wrap {",
         "  position: fixed;",
         "  top: calc(env(safe-area-inset-top, 0px) + 8px);",
@@ -527,11 +578,36 @@
   } catch (e) {}
 
   // Background resume guard (reconnects /api/event SSE & /api/pty WS after Android Doze)
+  function refreshAiModelsCard() {
+    enginePost("aiSummary", {}).then(function (res) {
+      if (!res || typeof res.summaryText !== "string") return;
+      var nodes = document.querySelectorAll('[data-paragrav-oc-ai-summary="1"]');
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].textContent !== res.summaryText) {
+          nodes[i].textContent = res.summaryText;
+        }
+      }
+    });
+  }
+
+  window.__agRefreshOpenCodeAiCard = function () {
+    refreshAiModelsCard();
+    try {
+      fetch("/api/location/reload", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      }).catch(function () {});
+    } catch (e) {}
+  };
+
   function onHostResume() {
     try {
       window.dispatchEvent(new Event("online"));
       window.dispatchEvent(new Event("focus"));
       syncHostTheme();
+      refreshAiModelsCard();
     } catch (e) {}
   }
   window.addEventListener("oc:host-resume", onHostResume);
@@ -611,6 +687,37 @@
     return btn;
   }
 
+  function buildAiModelsCardNode() {
+    var aiCard = document.createElement("div");
+    aiCard.className = "paragrav-oc-ai-card";
+    aiCard.setAttribute("data-paragrav-ai-card", "1");
+
+    var aiTitle = document.createElement("div");
+    aiTitle.className = "paragrav-oc-ai-title";
+    aiTitle.textContent = "AI Models & API Keys";
+    aiCard.appendChild(aiTitle);
+
+    var aiDesc = document.createElement("div");
+    aiDesc.className = "paragrav-oc-ai-desc";
+    aiDesc.setAttribute("data-paragrav-oc-ai-summary", "1");
+    aiDesc.textContent = "Loading AI profiles…";
+    aiCard.appendChild(aiDesc);
+
+    var manageKeysBtn = document.createElement("button");
+    manageKeysBtn.type = "button";
+    manageKeysBtn.className = "paragrav-oc-ai-btn";
+    manageKeysBtn.textContent = tr("Manage Keys", "Kelola API Key");
+    manageKeysBtn.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      enginePost("openAiModelsSheet", {}).then(function () {
+        refreshAiModelsCard();
+      });
+    });
+    aiCard.appendChild(manageKeysBtn);
+    return aiCard;
+  }
+
   // Native Paragrav Engine card inside OpenCode Settings (zero foreign floating buttons)
   function mountParagravSettingsCard() {
     var target = document.querySelector(".settings-about-details")
@@ -619,6 +726,19 @@
     var parent = target.classList && target.classList.contains("settings-about-details")
       ? target
       : (target.parentElement || target);
+
+    if (!parent.querySelector('[data-paragrav-ai-card="1"]')) {
+      var aiCard = buildAiModelsCardNode();
+      if (target.classList && target.classList.contains("settings-about-details")) {
+        target.appendChild(aiCard);
+      } else if (target.nextSibling) {
+        parent.insertBefore(aiCard, target.nextSibling);
+      } else {
+        parent.appendChild(aiCard);
+      }
+      refreshAiModelsCard();
+    }
+
     if (parent.querySelector('[data-paragrav-engine-card="1"]')) return;
 
     var card = document.createElement("div");
@@ -837,6 +957,21 @@
       });
       menu.appendChild(panelItem);
 
+      var aiModelsItem = document.createElement("button");
+      aiModelsItem.type = "button";
+      aiModelsItem.className = "paragrav-oc-switch-item";
+      aiModelsItem.setAttribute("role", "menuitem");
+      aiModelsItem.textContent = tr("AI Models & API Keys", "AI Models & API Keys");
+      aiModelsItem.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeQuickEngineMenu();
+        enginePost("openAiModelsSheet", {}).then(function () {
+          refreshAiModelsCard();
+        });
+      });
+      menu.appendChild(aiModelsItem);
+
       var syncItem = document.createElement("button");
       syncItem.type = "button";
       syncItem.className = "paragrav-oc-switch-item";
@@ -898,7 +1033,7 @@
     if (!node) return false;
     var el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-    return !!el.closest("[data-paragrav-engine-card], [data-paragrav-engine-switch-wrap], [data-oc-android-dir-btn]");
+    return !!el.closest("[data-paragrav-engine-card], [data-paragrav-ai-card], [data-paragrav-engine-switch-wrap], [data-oc-android-dir-btn]");
   }
 
   function hasActionableMutation(mutations) {

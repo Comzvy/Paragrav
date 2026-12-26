@@ -158,63 +158,153 @@ func loadDesktopByokModelEntries(byokFile string) []opencode.ModelEntry {
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
+	type profile struct {
+		ID                string   `json:"id"`
+		Name              string   `json:"name"`
+		ProviderID        string   `json:"providerId"`
+		Enabled           *bool    `json:"enabled"`
+		BaseURL           string   `json:"baseUrl"`
+		APIKey            string   `json:"apiKey"`
+		HasCustomHeaders  bool     `json:"hasCustomHeaders"`
+		CustomHeaders     map[string]string `json:"customHeaders"`
+		WireProtocol      string   `json:"wireProtocol"`
+		EnabledModelIDs   []string `json:"enabledModelIds"`
+		AllModelIDs       []string `json:"allModelIds"`
+		Models            []struct {
+			ModelID string `json:"modelId"`
+			ID      string `json:"id"`
+			Enabled *bool  `json:"enabled"`
+		} `json:"models"`
+	}
 	var cfg struct {
-		Profiles []struct {
-			ID                string   `json:"id"`
-			Name              string   `json:"name"`
-			ProviderID        string   `json:"providerId"`
-			Enabled           *bool    `json:"enabled"`
-			WireProtocol      string   `json:"wireProtocol"`
-			EnabledModelIDs   []string `json:"enabledModelIds"`
-			AllModelIDs       []string `json:"allModelIds"`
-		} `json:"profiles"`
-		Providers []struct {
-			ID                string   `json:"id"`
-			Name              string   `json:"name"`
-			ProviderID        string   `json:"providerId"`
-			Enabled           *bool    `json:"enabled"`
-			WireProtocol      string   `json:"wireProtocol"`
-			EnabledModelIDs   []string `json:"enabledModelIds"`
-			AllModelIDs       []string `json:"allModelIds"`
-		} `json:"providers"`
+		Enabled           *bool     `json:"enabled"`
+		ActiveProfileID   string    `json:"activeProfileId"`
+		ActiveProvider    string    `json:"activeProvider"`
+		MultiProviderMode bool      `json:"multiProviderMode"`
+		Profiles          []profile `json:"profiles"`
+		Providers         []profile `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil
 	}
-	out := []opencode.ModelEntry{}
-	seen := map[string]bool{}
-	addProfile := func(id, name, providerID, proto string, enabled *bool, enabledIDs, allIDs []string) {
-		if enabled != nil && !*enabled {
+	if cfg.Enabled != nil && !*cfg.Enabled {
+		return nil
+	}
+	collect := []profile{}
+	seenProf := map[string]bool{}
+	addCandidate := func(p profile) {
+		if p.Enabled != nil && !*p.Enabled {
 			return
 		}
-		if proto != "" && proto != "openai" {
+		usable := strings.TrimSpace(p.APIKey) != "" || p.HasCustomHeaders || len(p.CustomHeaders) > 0
+		if !usable && (p.ProviderID == "custom" || p.ProviderID == "custom_anthropic") && strings.TrimSpace(p.BaseURL) != "" {
+			usable = true
+		}
+		if !usable {
 			return
 		}
-		if id == "" {
-			id = providerID
+		pid := strings.TrimSpace(p.ID)
+		if pid == "" {
+			pid = strings.TrimSpace(p.ProviderID)
 		}
-		label := name
-		if label == "" {
-			label = providerID
+		if pid == "" {
+			return
 		}
-		for _, mid := range append(append([]string{}, enabledIDs...), allIDs...) {
-			mid = strings.TrimSpace(mid)
-			if mid == "" || strings.Contains(mid, "::effort=") {
-				continue
-			}
-			key := id + "::" + mid
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, opencode.ModelEntry{ID: key, Name: label + ": " + mid})
+		p.ID = pid
+		if seenProf[pid] {
+			return
 		}
+		seenProf[pid] = true
+		collect = append(collect, p)
 	}
 	for _, p := range cfg.Profiles {
-		addProfile(p.ID, p.Name, p.ProviderID, p.WireProtocol, p.Enabled, p.EnabledModelIDs, p.AllModelIDs)
+		addCandidate(p)
 	}
 	for _, p := range cfg.Providers {
-		addProfile(p.ID, p.Name, p.ProviderID, p.WireProtocol, p.Enabled, p.EnabledModelIDs, p.AllModelIDs)
+		addCandidate(p)
+	}
+	if len(collect) == 0 {
+		return nil
+	}
+
+	modelIDsFor := func(p profile) []string {
+		ids := []string{}
+		seen := map[string]bool{}
+		add := func(id string) {
+			id = strings.TrimSpace(id)
+			if id == "" || strings.Contains(id, "::effort=") || seen[id] {
+				return
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(p.EnabledModelIDs) > 0 {
+			for _, mid := range p.EnabledModelIDs {
+				add(mid)
+			}
+		} else if len(p.AllModelIDs) > 0 {
+			for _, mid := range p.AllModelIDs {
+				add(mid)
+			}
+		} else if len(p.Models) > 0 {
+			for _, m := range p.Models {
+				if m.Enabled != nil && !*m.Enabled {
+					continue
+				}
+				mid := m.ModelID
+				if mid == "" {
+					mid = m.ID
+				}
+				add(mid)
+			}
+		}
+		return ids
+	}
+	labelFor := func(p profile) string {
+		lbl := strings.TrimSpace(p.Name)
+		if lbl == "" {
+			lbl = strings.TrimSpace(p.ProviderID)
+		}
+		return lbl
+	}
+
+	out := []opencode.ModelEntry{}
+	seenOut := map[string]bool{}
+	appendEntry := func(e opencode.ModelEntry) {
+		if e.ID == "" || seenOut[e.ID] {
+			return
+		}
+		seenOut[e.ID] = true
+		out = append(out, e)
+	}
+
+	appendEntry(opencode.ModelEntry{ID: "gemini-pro-orchestrator-hybrid", Name: "Hybrid Orchestrator"})
+
+	multiMode := cfg.MultiProviderMode || strings.EqualFold(strings.TrimSpace(cfg.ActiveProvider), "multi")
+	activeID := strings.TrimSpace(cfg.ActiveProfileID)
+	if multiMode || activeID == "auto" {
+		for _, p := range collect {
+			lbl := labelFor(p)
+			for _, mid := range modelIDsFor(p) {
+				key := p.ID + "::" + mid
+				appendEntry(opencode.ModelEntry{ID: key, Name: lbl + ": " + mid})
+			}
+		}
+		return out
+	}
+
+	activeProf := collect[0]
+	if activeID != "" {
+		for _, p := range collect {
+			if p.ID == activeID {
+				activeProf = p
+				break
+			}
+		}
+	}
+	lbl := labelFor(activeProf)
+	for _, mid := range modelIDsFor(activeProf) {
+		appendEntry(opencode.ModelEntry{ID: mid, Name: mid + " (" + lbl + ")"})
 	}
 	return out
 }

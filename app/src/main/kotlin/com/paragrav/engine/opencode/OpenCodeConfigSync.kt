@@ -1,5 +1,6 @@
 package com.paragrav.engine.opencode
 
+import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -267,25 +268,136 @@ object OpenCodeConfigSync {
     }
 
     @JvmStatic
-    fun extractByokModelsFromConfig(cfg: JSONObject?): List<ModelEntry> {
+    @JvmOverloads
+    fun extractByokModelsFromConfig(
+        cfg: JSONObject?,
+        includeOrchestrator: Boolean = true
+    ): List<ModelEntry> {
         if (cfg == null) return emptyList()
+        if (!cfg.optBoolean("enabled", false)) return emptyList()
+        val allSpecs = AiProfileStore.extractSpecs(cfg)
+        val usable = allSpecs.filter { it.enabled && AiProfileStore.isUsableProfile(it) }
+        if (usable.isEmpty()) return emptyList()
+
         val out = LinkedHashMap<String, ModelEntry>()
-        val specs = AiProfileStore.extractSpecs(cfg)
-        for (spec in specs) {
-            if (!spec.enabled) continue
-            if (!AiProfileStore.isUsableProfile(spec)) continue
-            if (spec.wireProtocol != "openai") continue
+        if (includeOrchestrator) {
+            val orchId = AiModelManager.BYOK_ORCHESTRATOR_MODEL_ID
+            out[orchId] = ModelEntry(orchId, "Hybrid Orchestrator")
+        }
+
+        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
+            "multi" == cfg.optString("activeProvider", "").trim().lowercase(Locale.US)
+
+        fun modelIdsFor(spec: AiProfileStore.ProfileSpec): List<String> {
+            val source = if (spec.enabledModelIds.isNotEmpty()) spec.enabledModelIds else spec.allModelIds
             val ids = LinkedHashSet<String>()
-            ids.addAll(spec.enabledModelIds)
-            ids.addAll(spec.allModelIds)
-            for (raw in ids) {
+            for (raw in source) {
                 val clean = raw.trim()
-                if (clean.isEmpty() || clean.contains("::effort=")) continue
-                val key = "${spec.id}::$clean"
-                out[key] = ModelEntry(key, "${spec.name.ifEmpty { spec.providerId }}: $clean")
+                if (clean.isEmpty() || clean.contains(AiProfileStore.BYOK_EFFORT_MARKER)) continue
+                ids.add(clean)
+            }
+            return ids.toList()
+        }
+
+        if (multiMode) {
+            for (spec in usable) {
+                val label = spec.name.ifEmpty { spec.providerId }
+                for (clean in modelIdsFor(spec)) {
+                    val key = "${spec.id}::$clean"
+                    out[key] = ModelEntry(key, "$label: $clean")
+                }
+            }
+        } else {
+            val activeId = cfg.optString("activeProfileId", "").trim()
+            if (AiProfileStore.AUTO_PROFILE_ID == activeId) {
+                for (spec in usable) {
+                    val label = spec.name.ifEmpty { spec.providerId }
+                    for (clean in modelIdsFor(spec)) {
+                        val key = "${spec.id}::$clean"
+                        out[key] = ModelEntry(key, "$label: $clean")
+                    }
+                }
+            } else {
+                val activeSpec = usable.firstOrNull { it.id == activeId } ?: usable.first()
+                val label = activeSpec.name.ifEmpty { activeSpec.providerId }
+                for (clean in modelIdsFor(activeSpec)) {
+                    out[clean] = ModelEntry(clean, "$clean ($label)")
+                }
             }
         }
         return out.values.toList()
+    }
+
+    @JvmStatic
+    fun formatAiSummary(cfg: JSONObject?, hybridMode: Boolean): JSONObject {
+        val enabled = cfg?.optBoolean("enabled", false) ?: false
+        val activeProfileId = cfg?.optString("activeProfileId", "")?.trim().orEmpty()
+        val autoFailover = cfg?.optBoolean("autoFailover", true) ?: true
+        val cooldownSeconds = cfg?.optLong(
+            "failoverCooldownSeconds",
+            AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong()
+        ) ?: AiProfileStore.DEFAULT_COOLDOWN_SECONDS.toLong()
+        val multiProviderMode = (cfg?.optBoolean("multiProviderMode", false) ?: false) ||
+            "multi" == cfg?.optString("activeProvider", "")?.trim()?.lowercase(Locale.US)
+
+        val profiles = cfg?.optJSONArray("profiles") ?: JSONArray()
+        var enabledCount = 0
+        var totalCount = 0
+        var activeName = ""
+        var activeProviderId = ""
+        var firstProfileName = ""
+        var firstProviderId = ""
+
+        for (i in 0 until profiles.length()) {
+            val p = profiles.optJSONObject(i) ?: continue
+            totalCount++
+            val id = p.optString("id", "").trim()
+            val name = p.optString("name", "").trim()
+            val providerId = p.optString("providerId", "").trim()
+            val isEnabled = !p.has("enabled") || p.optBoolean("enabled", true)
+            if (isEnabled) enabledCount++
+            if (firstProfileName.isEmpty()) {
+                firstProfileName = name
+                firstProviderId = providerId
+            }
+            if (activeProfileId.isNotEmpty() && id == activeProfileId) {
+                activeName = name
+                activeProviderId = providerId
+            }
+        }
+        if (activeName.isEmpty()) {
+            activeName = firstProfileName
+            activeProviderId = firstProviderId
+        }
+        if (activeName.isEmpty()) {
+            activeName = activeProviderId.ifEmpty { cfg?.optString("activeProvider", "")?.ifEmpty { "BYOK" } ?: "BYOK" }
+        }
+
+        val summaryText = when {
+            !enabled && hybridMode ->
+                "Google Account active — Enable Custom API Key models to use both side-by-side"
+            !enabled && !hybridMode ->
+                "No-Login BYOK Mode — Tap Manage Keys to add your API key (no Google login required)"
+            else -> {
+                val prefix = if (hybridMode) "Hybrid (Google + API Key): " else "Active: "
+                "$prefix$activeName ($enabledCount profile(s))"
+            }
+        }
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("enabled", enabled)
+            put("hybridMode", hybridMode)
+            put("activeProfileId", activeProfileId)
+            put("activeProfileName", activeName)
+            put("activeProviderId", activeProviderId)
+            put("enabledCount", enabledCount)
+            put("totalCount", totalCount)
+            put("autoFailover", autoFailover)
+            put("cooldownSeconds", cooldownSeconds)
+            put("multiProviderMode", multiProviderMode)
+            put("summaryText", summaryText)
+        }
     }
 
     @JvmStatic

@@ -147,6 +147,92 @@ class OpenCodeConfigSyncTest {
         assertTrue("rejected evil id", !importedRoot.has("evil-id/../x"))
         assertTrue("rejected bad scheme", !importedRoot.has("bad-scheme"))
 
+        // Multi-protocol, Active Pool vs Combine All, enabled master flag, orchestrator, and formatAiSummary
+        val cfgDisabled = JSONObject().apply {
+            put("enabled", false)
+            put("activeProfileId", "p1")
+            put("profiles", org.json.JSONArray().put(JSONObject().apply {
+                put("id", "p1")
+                put("name", "Primary")
+                put("providerId", "openai")
+                put("wireProtocol", "openai")
+                put("apiKey", "sk-secret")
+                put("enabled", true)
+                put("enabledModelIds", org.json.JSONArray().put("gpt-4o"))
+            }))
+        }
+        assertEq("enabled=false yields empty models", 0, OpenCodeConfigSync.extractByokModelsFromConfig(cfgDisabled).size)
+
+        val cfgPool = JSONObject().apply {
+            put("enabled", true)
+            put("activeProfileId", "p1")
+            put("multiProviderMode", false)
+            put("autoFailover", true)
+            put("failoverCooldownSeconds", 300L)
+            put("profiles", org.json.JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", "p1")
+                    put("name", "CommandCode")
+                    put("providerId", "commandcode")
+                    put("wireProtocol", "commandcode")
+                    put("apiKey", "cc-secret-key")
+                    put("enabled", true)
+                    put("enabledModelIds", org.json.JSONArray().put("cc-model-a"))
+                    put("allModelIds", org.json.JSONArray().put("cc-model-a", "cc-model-disabled"))
+                })
+                put(JSONObject().apply {
+                    put("id", "p2")
+                    put("name", "Anthropic")
+                    put("providerId", "anthropic")
+                    put("wireProtocol", "anthropic")
+                    put("apiKey", "sk-ant-secret")
+                    put("enabled", true)
+                    put("enabledModelIds", org.json.JSONArray().put("claude-sonnet"))
+                })
+            })
+        }
+        val poolModels = OpenCodeConfigSync.extractByokModelsFromConfig(cfgPool)
+        val poolIds = poolModels.map { it.id }
+        assertTrue("pool includes orchestrator", poolIds.contains("gemini-pro-orchestrator-hybrid"))
+        assertTrue("pool uses unprefixed active model", poolIds.contains("cc-model-a"))
+        assertTrue("pool excludes disabled allModelIds", !poolIds.contains("cc-model-disabled"))
+        assertTrue("pool does not prefix with active::", poolModels.none { it.id.startsWith("active::") })
+
+        val cfgMulti = JSONObject(cfgPool.toString()).apply { put("multiProviderMode", true) }
+        val multiIds = OpenCodeConfigSync.extractByokModelsFromConfig(cfgMulti).map { it.id }
+        assertTrue("combine all includes orchestrator", multiIds.contains("gemini-pro-orchestrator-hybrid"))
+        assertTrue("combine all includes commandcode prefixed", multiIds.contains("p1::cc-model-a"))
+        assertTrue("combine all includes anthropic prefixed", multiIds.contains("p2::claude-sonnet"))
+
+        // formatAiSummary: Hybrid ON, Pure BYOK, Hybrid OFF, BYOK OFF, and zero secret fields
+        val sumHybrid = OpenCodeConfigSync.formatAiSummary(cfgPool, true)
+        assertEq(
+            "hybrid summary text",
+            "Hybrid (Google + API Key): CommandCode (2 profile(s))",
+            sumHybrid.getString("summaryText")
+        )
+        assertEq("hybrid enabledCount", 2, sumHybrid.getInt("enabledCount"))
+        assertEq("hybrid totalCount", 2, sumHybrid.getInt("totalCount"))
+        val rawSum = sumHybrid.toString()
+        assertTrue("summary leaks no apiKey", !rawSum.contains("cc-secret-key") && !rawSum.contains("apiKey"))
+        assertTrue("summary leaks no customHeaders", !rawSum.contains("customHeaders"))
+
+        val sumPure = OpenCodeConfigSync.formatAiSummary(cfgPool, false)
+        assertEq("pure byok summary text", "Active: CommandCode (2 profile(s))", sumPure.getString("summaryText"))
+
+        val sumHybridOff = OpenCodeConfigSync.formatAiSummary(cfgDisabled, true)
+        assertEq(
+            "hybrid disabled summary text",
+            "Google Account active — Enable Custom API Key models to use both side-by-side",
+            sumHybridOff.getString("summaryText")
+        )
+        val sumByokOff = OpenCodeConfigSync.formatAiSummary(cfgDisabled, false)
+        assertEq(
+            "byok disabled summary text",
+            "No-Login BYOK Mode — Tap Manage Keys to add your API key (no Google login required)",
+            sumByokOff.getString("summaryText")
+        )
+
         println("OpenCodeConfigSyncTest: ALL $passed ASSERTIONS PASSED")
     }
 

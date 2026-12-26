@@ -4,6 +4,20 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.33
+
+Paragrav `v1.1.5-rc.33` (`versionCode 39`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Added Full "AI Models & API Keys" Parity & Live Sync to OpenCode Engine:**
+  - Added **AI Models & API Keys** summary card (`Hybrid (Google + API Key): <profile> (N profile(s))` / `Active: ...` / `No-Login BYOK Mode...`) with **Manage Keys** button in OpenCode Settings (`web/opencode/__oc_android_boot.js` and `web/opencode/app.js`) plus quick-switcher menu entry on Android.
+  - Added isolated full-featured WebView modal dialog (`OpenCodeAiModelsDialog.kt`) hosting `ai_models_menu.js` with existing `AndroidBridge` (zero new `@JavascriptInterface` methods), Light/Dark/Ambient theme parity, Hybrid Orchestrator support, and automatic sync-on-dismiss.
+  - Added non-secret `/__paragrav_engine/aiSummary`, `/__paragrav_engine/openAiModelsSheet`, live upstream reload (`/api/location/reload` + `/instance/dispose`), and Windows Desktop parity (`opencode_http.go`, `opencode_switcher.go`, `opencode_switcher_test.go`).
+  - Updated `OpenCodeConfigSync` and `AiModelManager` to sync **all** wire protocols (`openai`, `anthropic`, `genai`, `commandcode`), respect master `enabled`, support `Models: Active Pool` (unprefixed auto-failover) vs `Models: Combine All`, include `gemini-pro-orchestrator-hybrid`, route `commandcode` `/v1/generate` requests through OpenAI-compatible SSE/JSON, and auto-sync `opencode.json` on config save.
+- **Fixed Settings Sidebar Engine Icon:**
+  - Uses `deployed_code` icon instead of missing `memory` glyph.
+
+---
+
 ## v1.1.5-rc.32
 
 Paragrav `v1.1.5-rc.32` (`versionCode 38`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.31`, `v1.1.4`, and earlier `v1.x` releases.

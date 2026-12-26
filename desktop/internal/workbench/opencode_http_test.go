@@ -344,4 +344,65 @@ func TestOpenCodeEngineWorkspacesHandoffSkillsAndTraversal(t *testing.T) {
 	if list, ok := out["openCodeSkills"].([]any); !ok || len(list) != 1 {
 		t.Fatalf("expected 1 openCode skill, got %v", out["openCodeSkills"])
 	}
+
+	// 6. aiSummary endpoint returns non-secret summary and summaryText matches profile state
+	byokCfg := map[string]any{
+		"enabled":                 true,
+		"activeProfileId":         "p1",
+		"activeProvider":          "openai",
+		"autoFailover":            true,
+		"failoverCooldownSeconds": 300,
+		"multiProviderMode":       false,
+		"profiles": []any{
+			map[string]any{
+				"id":         "p1",
+				"name":       "CommandCode",
+				"providerId": "commandcode",
+				"apiKey":     "cc-super-secret-key",
+				"enabled":    true,
+			},
+			map[string]any{
+				"id":         "p2",
+				"name":       "Backup",
+				"providerId": "openai",
+				"apiKey":     "sk-another-secret",
+				"enabled":    true,
+			},
+		},
+	}
+	byokRaw, _ := json.Marshal(byokCfg)
+	if err := os.WriteFile(paths.BYOKConfigFile, byokRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, sumOut := callEngine("aiSummary", "{}")
+	if code != http.StatusOK || sumOut["ok"] != true {
+		t.Fatalf("aiSummary failed: %d (%v)", code, sumOut)
+	}
+	if sumOut["summaryText"] != "Active: CommandCode (2 profile(s))" {
+		t.Fatalf("unexpected summaryText: %v", sumOut["summaryText"])
+	}
+	if sumOut["enabledCount"] != float64(2) || sumOut["totalCount"] != float64(2) {
+		t.Fatalf("unexpected profile counts: %v", sumOut)
+	}
+	sumRaw, _ := json.Marshal(sumOut)
+	if strings.Contains(string(sumRaw), "cc-super-secret-key") || strings.Contains(string(sumRaw), "apiKey") || strings.Contains(string(sumRaw), "customHeaders") {
+		t.Fatalf("aiSummary leaked secrets: %s", string(sumRaw))
+	}
+
+	// 7. /__paragrav_opencode/ai_models_menu.js serves generated/patches/ai_models_menu.js
+	patchesDir := filepath.Join(webDir, "generated", "patches")
+	if err := os.MkdirAll(patchesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(patchesDir, "ai_models_menu.js"), []byte("window.__agOpenAiModelsModal=function(){};"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	menuResp, err := http.Get(ts.URL + "/__paragrav_opencode/ai_models_menu.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer menuResp.Body.Close()
+	if menuResp.StatusCode != http.StatusOK || !strings.Contains(menuResp.Header.Get("Content-Type"), "javascript") {
+		t.Fatalf("expected 200 JS for ai_models_menu.js, got %d (%s)", menuResp.StatusCode, menuResp.Header.Get("Content-Type"))
+	}
 }

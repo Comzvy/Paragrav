@@ -1169,9 +1169,103 @@
     applyLiteMotion($('oc-toggle-lite-motion').checked);
   });
 
+  var aiSummaryTimer = null;
+  function refreshAiSummaryCard() {
+    if (aiSummaryTimer) {
+      clearTimeout(aiSummaryTimer);
+      aiSummaryTimer = null;
+    }
+    client.engineAction('aiSummary', {}).then(function (res) {
+      if (!res || typeof res.summaryText !== 'string') return;
+      var nodes = document.querySelectorAll('[data-oc-ai-summary="1"]');
+      Array.prototype.forEach.call(nodes, function (n) {
+        if (n.textContent !== res.summaryText) n.textContent = res.summaryText;
+      });
+    }).catch(function () {});
+  }
+
+  function resolveManagedAiSummaryFallback() {
+    var list = Array.isArray(state.providers) ? state.providers : [];
+    var byok = list.find(function (p) { return p && (p.id === 'paragrav-byok' || p.id === 'paragrav-local'); });
+    if (byok) {
+      var mc = byok.models ? Object.keys(byok.models).length : 0;
+      return 'Active: ' + (byok.name || byok.id) + ' (' + mc + ' model(s))';
+    }
+    return 'Multi-profile BYOK & Local AI (' + list.length + ' provider(s))';
+  }
+
+  function openManagedAiModal() {
+    if (boot.platform === 'android') {
+      client.engineAction('openAiModelsSheet', {}).then(function () {
+        setTimeout(refreshAiSummaryCard, 250);
+      }).catch(function (err) {
+        toast('Failed to open AI Models: ' + (err.message || err), true);
+      });
+      return;
+    }
+    if (typeof window.__agOpenAiModelsModal === 'function') {
+      window.__agOpenAiModelsModal();
+      return;
+    }
+    var script = document.querySelector('script[data-oc-ai-models-script="1"]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = '/__paragrav_opencode/ai_models_menu.js';
+      script.setAttribute('data-oc-ai-models-script', '1');
+      script.addEventListener('load', function () {
+        if (typeof window.__agOpenAiModelsModal === 'function') {
+          window.__agOpenAiModelsModal();
+        } else {
+          toast('AI Models & API Keys UI unavailable', true);
+        }
+      });
+      script.addEventListener('error', function () {
+        toast('Failed to load AI Models & API Keys UI', true);
+      });
+      document.head.appendChild(script);
+    } else {
+      toast('AI Models & API Keys UI is loading…');
+    }
+  }
+
+  window.__agRefreshOpenCodeAiCard = function () {
+    refreshAiSummaryCard();
+    client.engineAction('syncConfig', {}).then(function () {
+      client.reloadLocation().catch(function () {});
+      loadProviders();
+    }).catch(function () {});
+  };
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:ai-config-changed', function () {
+      window.__agRefreshOpenCodeAiCard();
+    });
+  }
+
   function renderProvidersTab() {
     var pane = $('oc-set-providers');
     pane.innerHTML = '';
+
+    var summaryCard = document.createElement('div');
+    summaryCard.className = 'oc-ai-summary-card';
+    var sTitle = document.createElement('div');
+    sTitle.className = 'oc-ai-summary-title';
+    sTitle.textContent = 'AI Models & API Keys';
+    var sDesc = document.createElement('div');
+    sDesc.className = 'oc-ai-summary-desc';
+    sDesc.setAttribute('data-oc-ai-summary', '1');
+    sDesc.textContent = resolveManagedAiSummaryFallback();
+    var sBtn = document.createElement('button');
+    sBtn.type = 'button';
+    sBtn.className = 'oc-btn-pill-primary';
+    sBtn.textContent = 'Manage Keys';
+    sBtn.addEventListener('click', openManagedAiModal);
+    summaryCard.appendChild(sTitle);
+    summaryCard.appendChild(sDesc);
+    summaryCard.appendChild(sBtn);
+    pane.appendChild(summaryCard);
+    refreshAiSummaryCard();
+
     var card = document.createElement('div');
     card.className = 'oc-card';
     card.innerHTML = '<div class="oc-card-title">Paragrav BYOK &amp; Local AI</div>'

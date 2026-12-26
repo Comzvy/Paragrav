@@ -244,6 +244,7 @@ class OpenCodeEngineProxy(
                 put("skills", true)
                 put("plugins", true)
                 put("nativeSpa", true)
+                put("aiModelsSync", true)
             })
             put("ambientTheme", resolveAmbientThemeJson())
         }
@@ -323,12 +324,21 @@ class OpenCodeEngineProxy(
                     EngineManager.notifyOpenEngineSheet()
                     JSONObject().put("ok", true)
                 }
+                "openAiModelsSheet" -> {
+                    EngineManager.notifyOpenAiModelsSheet()
+                    JSONObject().put("ok", true)
+                }
+                "aiSummary" -> handleAiSummaryAction()
                 "install" -> JSONObject().put("ok", OpenCodeInstaller.installAsync(appContext, req.optString("url", ""), req.optString("sha256", ""), null))
                 "cancel" -> {
                     OpenCodeInstaller.cancel()
                     JSONObject().put("ok", true)
                 }
-                "syncConfig" -> JSONObject().put("ok", OpenCodeSupervisor.syncConfigForContext(appContext))
+                "syncConfig" -> {
+                    val ok = OpenCodeSupervisor.syncConfigForContext(appContext)
+                    if (ok) reloadUpstreamAsync()
+                    JSONObject().put("ok", ok)
+                }
                 "workspaces", "setWorkspace" -> handleWorkspacesAction(req)
                 "importMcp" -> handleImportMcpAction()
                 "readRules" -> handleReadRulesAction(req)
@@ -349,6 +359,58 @@ class OpenCodeEngineProxy(
         outs.write(head.toByteArray(Charsets.US_ASCII))
         outs.write(bytes)
         outs.flush()
+    }
+
+    private fun handleAiSummaryAction(): JSONObject {
+        val cfg = try {
+            com.paragrav.ai.AiModelManager.getConfig(appContext)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        val hybrid = try {
+            com.paragrav.oauth.OAuthTokenStore.hasToken(appContext)
+        } catch (_: Throwable) {
+            false
+        }
+        return OpenCodeConfigSync.formatAiSummary(cfg, hybrid)
+    }
+
+    fun reloadUpstreamAsync() {
+        val port = upstreamPort
+        val auth = upstreamAuth
+        if (port <= 0 || !running.get()) return
+        try {
+            pool.execute {
+                postUpstreamReload(port, auth, "/api/location/reload")
+                postUpstreamReload(port, auth, "/instance/dispose")
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun postUpstreamReload(port: Int, auth: String, path: String) {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            conn = (java.net.URL("http://127.0.0.1:$port$path").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 2000
+                readTimeout = 4000
+                setRequestProperty("Authorization", auth)
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                instanceFollowRedirects = false
+            }
+            val body = "{}".toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { it.write(body) }
+            val code = conn.responseCode
+            val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+            Log.d(TAG, "Upstream reload $path -> HTTP $code ($ct)")
+        } catch (t: Throwable) {
+            Log.d(TAG, "Upstream reload $path skipped: ${t.message}")
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
     }
 
     private fun activeWorkspaceDir(): File {

@@ -18,6 +18,7 @@ object EngineManager {
     @Volatile var onUiReady: (() -> Unit)? = null
     @Volatile var onThemeChanged: ((mode: String, visual: String) -> Unit)? = null
     @Volatile var onOpenEngineSheet: (() -> Unit)? = null
+    @Volatile var onOpenAiModelsSheet: (() -> Unit)? = null
 
     @JvmStatic
     fun notifyUiReady() {
@@ -32,6 +33,28 @@ object EngineManager {
     @JvmStatic
     fun notifyOpenEngineSheet() {
         onOpenEngineSheet?.invoke()
+    }
+
+    @JvmStatic
+    fun notifyOpenAiModelsSheet() {
+        onOpenAiModelsSheet?.invoke()
+    }
+
+    @JvmStatic
+    fun reloadOpenCodeUpstreamAsync() {
+        proxy?.reloadUpstreamAsync()
+    }
+
+    @JvmStatic
+    fun syncAndReloadOpenCode(context: Context) {
+        val ctx = context.applicationContext ?: context
+        try {
+            if (OpenCodePrefs.isAutoSyncByok(ctx)) {
+                OpenCodeSupervisor.syncConfigForContext(ctx)
+            }
+        } catch (_: Throwable) {
+        }
+        reloadOpenCodeUpstreamAsync()
     }
 
     @JvmStatic

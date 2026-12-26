@@ -62,6 +62,29 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Web directory unavailable", http.StatusNotFound)
 		return
 	}
+	if rel == "ai_models_menu.js" {
+		patchesBase := filepath.Join(s.webDirCanon, "generated", "patches")
+		patchedTarget := filepath.Clean(filepath.Join(patchesBase, "ai_models_menu.js"))
+		if patchedTarget != patchesBase && !strings.HasPrefix(patchedTarget, patchesBase+string(filepath.Separator)) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		menuRaw, menuErr := os.ReadFile(patchedTarget)
+		if menuErr != nil {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(menuRaw)
+		return
+	}
+
 	base := filepath.Join(s.webDirCanon, "opencode")
 	target := filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
 	if target != base && !strings.HasPrefix(target, base+string(filepath.Separator)) {
@@ -78,11 +101,12 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 	if rel == "index.html" {
 		defaultWs := s.defaultOpenCodeWorkspace()
 		activeWs := s.activeOpenCodeWorkspace()
+		bridgeTok := s.bridgeToken()
 		boot := map[string]any{
 			"platform":         "windows",
 			"activeEngine":     "opencode",
 			"useHttpEngineApi": true,
-			"bridgeToken":      s.bridgeToken(),
+			"bridgeToken":      bridgeTok,
 			"ocToken":          tok,
 			"theme":            s.resolveOpenCodeTheme(),
 			"ambientTheme":     s.resolveOpenCodeAmbientTheme(),
@@ -91,14 +115,20 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 			"activeWorkspace":  activeWs,
 			"recentWorkspaces": s.recentOpenCodeWorkspaces(),
 			"capabilities": map[string]any{
-				"mcpSync":  true,
-				"handoff":  true,
-				"skills":   true,
-				"plugins":  true,
+				"mcpSync":      true,
+				"handoff":      true,
+				"skills":       true,
+				"plugins":      true,
+				"aiModelsSync": true,
 			},
 		}
 		bootJSON, _ := json.Marshal(boot)
-		html := strings.Replace(string(raw), "</head>", "<script>window.__PARAGRAV_OPENCODE_BOOT__="+string(bootJSON)+";</script></head>", 1)
+		bridgeTokJSON, _ := json.Marshal(bridgeTok)
+		injected := "<script>window.__PARAGRAV_OPENCODE_BOOT__=" + string(bootJSON) +
+			";window.__AG_NATIVE_BRIDGE_TOKEN__=" + string(bridgeTokJSON) + ";" +
+			"window.__AG_DESKTOP_PLATFORM__=\"windows\";</script>" +
+			"<script src=\"/__paragrav_assets/desktop-bridge.js\"></script>"
+		html := strings.Replace(string(raw), "</head>", injected+"</head>", 1)
 		raw = []byte(html)
 		http.SetCookie(w, &http.Cookie{
 			Name:     "paragrav_oc_token",
@@ -582,6 +612,8 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		raw := s.opts.OpenCodeDownloader.SyncConfigJSON()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(raw))
+	case "aiSummary":
+		writeJSON(w, http.StatusOK, s.buildDesktopAiSummary())
 	case "workspaces":
 		defaultDir := s.defaultOpenCodeWorkspace()
 		if r.Method == http.MethodPost {
@@ -857,3 +889,112 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 
 // silence unused warnings on platforms if needed
 var _ = bufio.NewReader
+
+func (s *Server) buildDesktopAiSummary() map[string]any {
+	hybrid := false
+	if s.opts.Paths != nil {
+		for _, f := range []string{s.opts.Paths.OAuthUnifiedTokenFile, s.opts.Paths.GoogleAccountsFile} {
+			if strings.TrimSpace(f) == "" {
+				continue
+			}
+			if info, err := os.Stat(f); err == nil && !info.IsDir() && info.Size() > 0 {
+				hybrid = true
+				break
+			}
+		}
+	}
+	var cfg map[string]any
+	if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.BYOKConfigFile) != "" {
+		if raw, err := os.ReadFile(s.opts.Paths.BYOKConfigFile); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &cfg)
+		}
+	}
+	enabled, _ := cfg["enabled"].(bool)
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeID = strings.TrimSpace(activeID)
+	autoFailover := true
+	if v, ok := cfg["autoFailover"].(bool); ok {
+		autoFailover = v
+	}
+	cooldown := 300
+	if v, ok := cfg["failoverCooldownSeconds"].(float64); ok && v > 0 {
+		cooldown = int(v)
+	}
+	activeProvider, _ := cfg["activeProvider"].(string)
+	multiMode, _ := cfg["multiProviderMode"].(bool)
+	if strings.EqualFold(strings.TrimSpace(activeProvider), "multi") {
+		multiMode = true
+	}
+
+	profiles, _ := cfg["profiles"].([]any)
+	enabledCount := 0
+	totalCount := 0
+	activeName := ""
+	activeProvID := ""
+	firstName := ""
+	firstProvID := ""
+	for _, rawP := range profiles {
+		p, ok := rawP.(map[string]any)
+		if !ok {
+			continue
+		}
+		totalCount++
+		id, _ := p["id"].(string)
+		name, _ := p["name"].(string)
+		provID, _ := p["providerId"].(string)
+		isEnabled := true
+		if en, has := p["enabled"].(bool); has {
+			isEnabled = en
+		}
+		if isEnabled {
+			enabledCount++
+		}
+		if firstName == "" {
+			firstName = strings.TrimSpace(name)
+			firstProvID = strings.TrimSpace(provID)
+		}
+		if activeID != "" && strings.TrimSpace(id) == activeID {
+			activeName = strings.TrimSpace(name)
+			activeProvID = strings.TrimSpace(provID)
+		}
+	}
+	if activeName == "" {
+		activeName = firstName
+		activeProvID = firstProvID
+	}
+	if activeName == "" {
+		activeName = strings.TrimSpace(activeProvider)
+		if activeName == "" {
+			activeName = "BYOK"
+		}
+	}
+
+	var summary string
+	switch {
+	case !enabled && hybrid:
+		summary = "Google Account active — Enable Custom API Key models to use both side-by-side"
+	case !enabled && !hybrid:
+		summary = "No-Login BYOK Mode — Tap Manage Keys to add your API key (no Google login required)"
+	default:
+		prefix := "Active: "
+		if hybrid {
+			prefix = "Hybrid (Google + API Key): "
+		}
+		summary = fmt.Sprintf("%s%s (%d profile(s))", prefix, activeName, enabledCount)
+	}
+
+	return map[string]any{
+		"ok":                true,
+		"enabled":           enabled,
+		"hybridMode":        hybrid,
+		"activeProfileId":   activeID,
+		"activeProfileName": activeName,
+		"activeProviderId":  activeProvID,
+		"enabledCount":      enabledCount,
+		"totalCount":        totalCount,
+		"autoFailover":      autoFailover,
+		"cooldownSeconds":   cooldown,
+		"multiProviderMode": multiMode,
+		"summaryText":       summary,
+	}
+}

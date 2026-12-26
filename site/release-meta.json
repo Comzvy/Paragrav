@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.5-rc.39",
-  "version_code": 45,
+  "version": "v1.1.5-rc.40",
+  "version_code": 46,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "OpenCode Model Picker Inline Manage Button: Replaced the injected multi-row Paragrav Engine card inside OpenCode's model picker sheet (which overlapped the sheet header/rows and blocked touches on Android WebView) with a single compact inline Manage (Kelola) button on the Paragrav BYOK header row — matching Paragrav's own model picker UX.",
-    "Native Engine Sheet Shortcut: Added an AI Models & API Keys button in NativeEngineSheet right below Sync Config Now, giving one-tap access to Switch to Antigravity, Engine Settings, AI Models & API Keys, and Sync Config Now from OpenCode's model picker."
+    "Fixed Manage Button Touch Handling in OpenCode Model Picker: Added a window-level capture-phase touch/pointer/click interceptor (installManageCaptureInterceptor) with bounding-rect hit-testing (+12px touch slop) and drag-scroll filtering so tapping Manage (Kelola) next to Paragrav BYOK registers reliably even if an invisible overlay, pointer-events: none, or Kobalte/SolidJS capture handler intercepts normal button events."
   ]
 }

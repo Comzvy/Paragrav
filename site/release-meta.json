@@ -1,13 +1,15 @@
 {
-  "version": "v1.1.5-rc.30",
-  "version_code": 36,
+  "version": "v1.1.5-rc.31",
+  "version_code": 37,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Native OpenCode Android Experience (\"Two Apps in One\"): Replaced the custom OpenCode Workbench landing UI with a full same-origin loopback reverse proxy (OpenCodeEngineProxy) that serves OpenCode's official built-in v2 web SPA directly from opencode serve, matching the architecture of OpenCode Android (OpenCode-v2.6.4-r1.apk).",
-    "Tests: Added OpenCodeEngineProxy.injectBootIntoHtml() unit tests in OpenCodeEngineProxyTest.kt."
+    "Fixed OpenCode Workspace \"Project folder not found\": OpenCodeEngineProxy.resolveDefaultWorkspace() now creates /storage/emulated/0/Documents/Paragrav (mkdirs()) and verifies write access, falling back to runtime.getProjectsDir() when unavailable.",
+    "Fixed OpenCode AI Responses Stuck at \"Working\": Fixed OpenCodeEngineProxy.copyChunkedDecoded() to flush after every chunk so long-lived SSE (/api/event) streams deliver tokens immediately instead of stalling in BufferedOutputStream.",
+    "Added Quick Switch Back to Antigravity in OpenCode Mode: Added compact AG quick-switch pill in web/opencode/__oc_android_boot.js with popover menu (Switch to Antigravity, Engine Settings, Sync BYOK & MCP) and outside-tap / Escape / Android back-press dismissal.",
+    "Refactored Paragrav Engine Settings & Sidebar UX: Removed duplicate Engine card from Settings → General; Engine controls now live solely under the left sidebar Engine tab."
   ]
 }

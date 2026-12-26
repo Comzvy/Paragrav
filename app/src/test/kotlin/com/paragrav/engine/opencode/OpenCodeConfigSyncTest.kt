@@ -178,7 +178,7 @@ class OpenCodeConfigSyncTest {
                     put("apiKey", "cc-secret-key")
                     put("enabled", true)
                     put("enabledModelIds", org.json.JSONArray().put("cc-model-a"))
-                    put("allModelIds", org.json.JSONArray().put("cc-model-a", "cc-model-disabled"))
+                    put("allModelIds", org.json.JSONArray().put("cc-model-a").put("cc-model-disabled"))
                 })
                 put(JSONObject().apply {
                     put("id", "p2")

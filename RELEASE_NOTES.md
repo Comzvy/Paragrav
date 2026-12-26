@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.35
+
+Paragrav `v1.1.5-rc.35` (`versionCode 41`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Unit Test `JSONArray.put` Call in `OpenCodeConfigSyncTest`:**
+  - Replaced `JSONArray().put("cc-model-a", "cc-model-disabled")` with chained `.put("cc-model-a").put("cc-model-disabled")`.
+- **Includes all OpenCode AI Models & API Keys parity/sync features from `v1.1.5-rc.33` and dialog fixes from `v1.1.5-rc.34`.**
+
+---
+
 ## v1.1.5-rc.34
 
 Paragrav `v1.1.5-rc.34` (`versionCode 40`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

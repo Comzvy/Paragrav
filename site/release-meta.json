@@ -1,12 +1,13 @@
 {
-  "version": "v1.1.5-rc.32",
-  "version_code": 38,
+  "version": "v1.1.5-rc.33",
+  "version_code": 39,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Settings Sidebar \"Engine\" Button Delay & Tap Not Opening: Promoted Engine into a first-class native React Settings screen inside PatchEmbeddedSettingsScreens (__agEmbeddedSettingsScreensPatch, matching Account, Catalogue, and Remote), registered directly under preferences right after General with native \"memory\" icon and search keywords."
+    "Added Full \"AI Models & API Keys\" Parity & Live Sync to OpenCode Engine: Added AI Models & API Keys summary card (Hybrid (Google + API Key): <profile> (N profile(s)) / Active: ... / No-Login BYOK Mode...) with Manage Keys button in OpenCode Settings (web/opencode/__oc_android_boot.js and web/opencode/app.js) plus quick-switcher menu entry on Android.",
+    "Fixed Settings Sidebar Engine Icon: Uses deployed_code icon instead of missing memory glyph."
   ]
 }

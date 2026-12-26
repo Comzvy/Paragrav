@@ -431,14 +431,22 @@ object OpenCodeConfigSync {
         return false
     }
 
-    private fun buildModelsObject(models: List<ModelEntry>): JSONObject {
+    @JvmStatic
+    internal fun toOpenCodeModelKey(modelId: String): String =
+        modelId.trim().replace("/", "__")
+
+    @JvmStatic
+    internal fun buildModelsObject(models: List<ModelEntry>): JSONObject {
         val obj = JSONObject()
         for (m in models) {
             val cleanId = m.id.trim()
             if (cleanId.isEmpty()) continue
+            val key = toOpenCodeModelKey(cleanId)
+            if (key.isEmpty()) continue
             obj.put(
-                cleanId,
+                key,
                 JSONObject().apply {
+                    put("id", cleanId)
                     put("name", m.name.ifEmpty { cleanId })
                 }
             )

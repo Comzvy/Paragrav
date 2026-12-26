@@ -224,6 +224,13 @@ class OpenCodeEngineProxy(
         } catch (_: Throwable) {
             "en"
         }
+        val mode = try {
+            com.paragrav.theme.ThemePrefs.load(appContext)
+        } catch (_: Throwable) {
+            com.paragrav.theme.ThemeColors.MODE_SYSTEM
+        }
+        val sysDark = com.paragrav.theme.ThemeResolver.isSystemDark(appContext)
+        val resolvedDark = com.paragrav.theme.ThemeResolver.isDark(mode, appContext)
         return JSONObject().apply {
             put("platform", "android")
             put("activeEngine", OpenCodePrefs.ENGINE_OPENCODE)
@@ -237,6 +244,8 @@ class OpenCodeEngineProxy(
             }
             put("recentWorkspaces", OpenCodePrefs.getRecentWorkspaces(appContext))
             put("hostTheme", resolveThemeName())
+            put("systemTheme", if (sysDark) "dark" else "light")
+            put("resolvedTheme", if (resolvedDark) "dark" else "light")
             put("hostLocale", hostLocale)
             put("capabilities", JSONObject().apply {
                 put("mcpSync", true)

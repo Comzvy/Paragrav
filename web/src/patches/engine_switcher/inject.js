@@ -78,19 +78,14 @@ function showEngineSettingsPane() {
 
 function syncEngineNavBadges() {
   if (typeof document === 'undefined') return;
-  var active = engineSwitcherState.activeEngine === 'opencode' ? 'OpenCode' : 'AG';
   var navBtns = document.querySelectorAll('[data-testid="' + ENGINE_SWITCHER_NAV_TESTID + '"]');
   for (var i = 0; i < navBtns.length; i++) {
     var btn = navBtns[i];
-    var tag = btn.querySelector('.agy-eng-nav-tag');
-    if (!tag) {
-      ensureEngineSwitcherStyles();
-      tag = document.createElement('span');
-      tag.className = 'agy-eng-nav-tag';
-      btn.appendChild(tag);
-    }
-    if (tag.textContent !== active) {
-      tag.textContent = active;
+    var tags = btn.querySelectorAll('.agy-eng-nav-tag');
+    for (var j = 0; j < tags.length; j++) {
+      if (tags[j].parentNode) {
+        tags[j].parentNode.removeChild(tags[j]);
+      }
     }
   }
 }

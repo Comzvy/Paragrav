@@ -49,6 +49,22 @@ class OpenCodeConfigSyncTest {
             byokProv.getJSONObject("options").getString("apiKey")
         )
         assertTrue("byok models present", byokProv.getJSONObject("models").has("p1::gpt-4o"))
+        val gptEntry = byokProv.getJSONObject("models").getJSONObject("p1::gpt-4o")
+        assertEq("preserves id without slash", "p1::gpt-4o", gptEntry.getString("id"))
+        assertEq("preserves display name", "OpenAI: gpt-4o", gptEntry.getString("name"))
+
+        // Slash-containing model IDs are flattened for OpenCode's providerID/modelID map key while retaining exact upstream id
+        val slashByok = listOf(
+            OpenCodeConfigSync.ModelEntry("deepseek/deepseek-v4.1-flash", "CommandCode: deepseek/deepseek-v4.1-flash")
+        )
+        val slashMerged = OpenCodeConfigSync.merge(null, 45260, 45272, slashByok, emptyList())
+        val slashModels = slashMerged.getJSONObject("provider")
+            .getJSONObject(OpenCodeConfigSync.PROVIDER_BYOK_ID)
+            .getJSONObject("models")
+        assertTrue("slash id flattened to __ key", slashModels.has("deepseek__deepseek-v4.1-flash"))
+        val slashEntry = slashModels.getJSONObject("deepseek__deepseek-v4.1-flash")
+        assertEq("slash model keeps exact upstream id", "deepseek/deepseek-v4.1-flash", slashEntry.getString("id"))
+        assertEq("slash model keeps display name", "CommandCode: deepseek/deepseek-v4.1-flash", slashEntry.getString("name"))
         val localProv = providers.getJSONObject(OpenCodeConfigSync.PROVIDER_LOCAL_ID)
         assertEq(
             "local baseURL",

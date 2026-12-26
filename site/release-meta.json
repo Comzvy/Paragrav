@@ -1,13 +1,15 @@
 {
-  "version": "v1.1.5-rc.36",
-  "version_code": 42,
+  "version": "v1.1.5-rc.37",
+  "version_code": 43,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Test Fixture in OpenCodeConfigSyncTest: Updated profile fixtures to canonical models: [{modelId, enabled}] array read by AiProfileStore.extractSpecs.",
-    "Includes all OpenCode AI Models & API Keys parity/sync features from v1.1.5-rc.33–v1.1.5-rc.35."
+    "Settings Sidebar Cleanup: Removed the AG / OpenCode pill badge next to the Engine item in the Settings sidebar.",
+    "OpenCode Model Picker & Engine Switcher: Removed the floating top-right • AG pill in OpenCode and moved its 4 actions (Switch to Antigravity, Engine Settings, AI Models & API Keys, Sync BYOK & MCP) into the OpenCode Model AI picker sheet.",
+    "OpenCode System Color Scheme Sync: Added systemTheme and resolvedTheme to the OpenCode boot payload and installed a window.matchMedia('(prefers-color-scheme: ...)') shim + __agOnSystemThemeChanged handler so System follows the device's real Light/Dark theme on Android WebView.",
+    "CommandCode Multi-Account Fix & Tests: Preserves existing/legacy CommandCode accounts when adding a new account and aligns CommandCodeAuthManagerTest so legacy null metadata stays untouched."
   ]
 }

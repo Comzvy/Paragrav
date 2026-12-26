@@ -95,7 +95,11 @@ function rerenderActiveEngineViews() {
   }
   var pane = document.getElementById(ENGINE_SWITCHER_PANE_ID);
   if (pane && pane.isConnected) {
-    renderEnginePaneBody(pane);
+    if (pane.classList.contains('agy-eng-pane-embedded') && typeof renderEngineEmbeddedBody === 'function') {
+      renderEngineEmbeddedBody(pane);
+    } else {
+      renderEnginePaneBody(pane);
+    }
   }
   if (typeof refreshEngineSwitcherSectionUI === 'function') {
     refreshEngineSwitcherSectionUI();

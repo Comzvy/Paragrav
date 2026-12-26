@@ -4,6 +4,18 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.32
+
+Paragrav `v1.1.5-rc.32` (`versionCode 38`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.31`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed Settings Sidebar "Engine" Button Delay & Tap Not Opening:**
+  - Promoted **Engine** into a first-class **native React Settings screen** inside `PatchEmbeddedSettingsScreens` (`__agEmbeddedSettingsScreensPatch`, matching `Account`, `Catalogue`, and `Remote`), registered directly under `preferences` right after `General` with native `"memory"` icon and search keywords.
+  - Appears instantaneously on frame 0 when opening Settings (zero DOM/MutationObserver pop-in delay).
+  - Clicking **Engine** now navigates natively on both **mobile drill-down** and **desktop/tablet split-pane**, mounting `window.__agEngineSwitcher.mountEmbedded()` inside the native Settings section wrapper.
+  - Removed duplicate DOM sidebar button injection from `web/src/patches/engine_switcher/inject.js`; kept lightweight badge sync (`AG` / `OpenCode`) onto React's native button without intercepting clicks.
+
+---
+
 ## v1.1.5-rc.31
 
 Paragrav `v1.1.5-rc.31` (`versionCode 37`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.30`, `v1.1.4`, and earlier `v1.x` releases.

@@ -34,6 +34,7 @@ if (typeof window !== 'undefined' && !window.__AG_ENGINE_SWITCHER_INSTALLED__) {
   installEngineSwitcherInjector();
   window.__agEngineSwitcher = {
     installed: true,
+    mountEmbedded: mountEngineEmbedded,
     openPane: showEngineSettingsPane,
     hidePane: hideEngineSettingsPane,
     openModal: function () {

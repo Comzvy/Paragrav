@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.5-rc.34",
-  "version_code": 40,
+  "version": "v1.1.5-rc.35",
+  "version_code": 41,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Fixed Kotlin Compilation in OpenCode AI Models Dialog: Imported OpenCodeAiModelsDialog in MainActivity.kt, fixed ConsoleMessage.message() invocation and resolveIsDark(Context, ThemeManager?) parameter type in OpenCodeAiModelsDialog.kt, and aligned backdrop close selector.",
-    "Includes all OpenCode AI Models & API Keys parity/sync features from v1.1.5-rc.33."
+    "Fixed Unit Test JSONArray.put Call in OpenCodeConfigSyncTest: Replaced JSONArray().put(\"cc-model-a\", \"cc-model-disabled\") with chained .put(\"cc-model-a\").put(\"cc-model-disabled\").",
+    "Includes all OpenCode AI Models & API Keys parity/sync features from v1.1.5-rc.33 and dialog fixes from v1.1.5-rc.34."
   ]
 }

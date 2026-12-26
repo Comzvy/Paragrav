@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.5-rc.38",
-  "version_code": 44,
+  "version": "v1.1.5-rc.39",
+  "version_code": 45,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "OpenCode Model Picker Engine Menu Layout Fix: Fixed findModelPickerContainers() and mountModelPickerEngineSection() in web/opencode/__oc_android_boot.js to target the innermost [data-slot=\"dialog-content\"] container and insert the Paragrav Engine card directly above the footer (Manage models / Connect an integration) instead of overlaying Search models and model rows.",
-    "Fixed Switch to Antigravity Action & Proxy Race: Stopped pointerdown/mousedown propagation on the injected panel so sheet drag/focus handlers do not swallow button taps, closed the native dialog on success, and reset the button with Switch failed / Gagal beralih feedback if a request fails."
+    "OpenCode Model Picker Inline Manage Button: Replaced the injected multi-row Paragrav Engine card inside OpenCode's model picker sheet (which overlapped the sheet header/rows and blocked touches on Android WebView) with a single compact inline Manage (Kelola) button on the Paragrav BYOK header row — matching Paragrav's own model picker UX.",
+    "Native Engine Sheet Shortcut: Added an AI Models & API Keys button in NativeEngineSheet right below Sync Config Now, giving one-tap access to Switch to Antigravity, Engine Settings, AI Models & API Keys, and Sync Config Now from OpenCode's model picker."
   ]
 }

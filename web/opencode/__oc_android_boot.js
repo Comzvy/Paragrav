@@ -100,12 +100,20 @@
     return fetch("/__paragrav_engine/" + action, {
       method: "POST",
       credentials: "include",
+      cache: "no-store",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {})
     }).then(function (r) {
-      return r.json().catch(function () { return {}; });
-    }).catch(function () {
-      return { ok: false };
+      return r.json().catch(function () {
+        return { ok: r.ok, status: r.status };
+      }).then(function (data) {
+        if (!data || typeof data !== "object") data = {};
+        if (typeof data.status !== "number") data.status = r.status;
+        if (!r.ok && typeof data.ok !== "boolean") data.ok = false;
+        return data;
+      });
+    }).catch(function (err) {
+      return { ok: false, error: (err && err.message) ? String(err.message) : "network_error" };
     });
   }
 
@@ -229,21 +237,43 @@
         "  background: transparent;",
         "  color: #3185ff;",
         "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
-        "  font-size: 12.5px;",
+        "  font-size: 13px;",
         "  font-weight: 600;",
         "  line-height: 1.2;",
-        "  padding: 4px 8px;",
+        "  padding: 6px 10px;",
         "  margin-left: auto;",
-        "  border-radius: 6px;",
+        "  border-radius: 8px;",
         "  flex-shrink: 0;",
         "  cursor: pointer;",
         "  white-space: nowrap;",
         "  user-select: none;",
+        "  -webkit-user-select: none;",
+        "  touch-action: manipulation;",
         "  -webkit-tap-highlight-color: transparent;",
-        "  pointer-events: auto;",
+        "  pointer-events: auto !important;",
+        "  position: relative;",
+        "  z-index: 10;",
         "}",
-        ".paragrav-oc-manage-btn:active { background: rgba(49,133,255,0.12); }",
-        "html[data-color-scheme='light'] .paragrav-oc-manage-btn { color: #2563eb; }"
+        ".paragrav-oc-manage-btn:active { background: rgba(49,133,255,0.14); }",
+        "html[data-color-scheme='light'] .paragrav-oc-manage-btn { color: #2563eb; }",
+        ".paragrav-oc-toast {",
+        "  position: fixed;",
+        "  left: 50%;",
+        "  bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);",
+        "  transform: translateX(-50%);",
+        "  z-index: 2147483647;",
+        "  background: rgba(24,24,27,0.94);",
+        "  color: #f4f4f5;",
+        "  padding: 9px 14px;",
+        "  border-radius: 10px;",
+        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+        "  font-size: 12.5px;",
+        "  font-weight: 500;",
+        "  max-width: calc(100vw - 32px);",
+        "  text-align: center;",
+        "  pointer-events: none;",
+        "  box-shadow: 0 6px 20px rgba(0,0,0,0.3);",
+        "}"
       ].join("\n");
       (document.head || document.documentElement).appendChild(style);
     } catch (e) {}
@@ -954,7 +984,186 @@
     } catch (e) {}
   }
 
+  var toastTimer = null;
+  function showOcToast(msg) {
+    try {
+      var existing = document.querySelector('[data-paragrav-oc-toast="1"]');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      var el = document.createElement("div");
+      el.className = "paragrav-oc-toast";
+      el.setAttribute("data-paragrav-oc-toast", "1");
+      el.textContent = String(msg || "");
+      (document.body || document.documentElement).appendChild(el);
+      if (toastTimer !== null) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        if (el.parentNode) el.parentNode.removeChild(el);
+        toastTimer = null;
+      }, 2800);
+    } catch (e) {}
+  }
+
+  var lastManageActivateTs = 0;
+  function activateManageTrigger(btn) {
+    var now = Date.now();
+    if (now - lastManageActivateTs < 500) return;
+    lastManageActivateTs = now;
+
+    var baseLabel = tr("Manage", "Kelola");
+    if (btn && btn.isConnected) {
+      btn.style.opacity = "";
+      btn.textContent = tr("Opening…", "Membuka…");
+    }
+
+    enginePost("openEngineSheet", {}).then(function (res) {
+      if (btn && btn.isConnected) {
+        btn.textContent = baseLabel;
+      }
+      if (res && res.ok) {
+        dismissOpenCodeNativeDialog();
+        return;
+      }
+      var detail = "";
+      if (res && typeof res.status === "number" && res.status > 0) detail = "HTTP " + res.status;
+      else if (res && res.error) detail = String(res.error);
+      showOcToast(
+        tr("Failed to open Engine menu", "Gagal membuka menu Engine") +
+        (detail ? " (" + detail + ")" : "")
+      );
+    });
+  }
+
+  function findManageBtnAtEvent(ev) {
+    try {
+      var t = ev && ev.target;
+      var el = t && t.nodeType === 1 ? t : (t && t.parentElement);
+      if (el && typeof el.closest === "function") {
+        var direct = el.closest('[data-paragrav-manage-btn="1"]');
+        if (direct) return direct;
+      }
+      var pt = null;
+      if (ev && ev.changedTouches && ev.changedTouches.length > 0) {
+        pt = ev.changedTouches[0];
+      } else if (ev && ev.touches && ev.touches.length > 0) {
+        pt = ev.touches[0];
+      } else if (ev && typeof ev.clientX === "number" && typeof ev.clientY === "number") {
+        pt = ev;
+      }
+      if (!pt) return null;
+      var x = pt.clientX;
+      var y = pt.clientY;
+      var btns = document.querySelectorAll('[data-paragrav-manage-btn="1"]');
+      var pad = 12;
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        var r = b.getBoundingClientRect();
+        if (!r || r.width <= 0 || r.height <= 0) continue;
+        if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
+          return b;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function getEventPoint(ev) {
+    if (ev && ev.changedTouches && ev.changedTouches.length > 0) {
+      return { x: ev.changedTouches[0].clientX, y: ev.changedTouches[0].clientY };
+    }
+    if (ev && ev.touches && ev.touches.length > 0) {
+      return { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+    }
+    if (ev && typeof ev.clientX === "number" && typeof ev.clientY === "number") {
+      return { x: ev.clientX, y: ev.clientY };
+    }
+    return null;
+  }
+
+  function stopEventHard(e) {
+    if (!e) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+  }
+
+  var manageCaptureInstalled = false;
+  function installManageCaptureInterceptor() {
+    if (manageCaptureInstalled) return;
+    manageCaptureInstalled = true;
+    var pending = null;
+
+    function clearPending() {
+      if (pending && pending.btn) {
+        try { pending.btn.style.opacity = ""; } catch (e) {}
+      }
+      pending = null;
+    }
+
+    function onPressStart(e) {
+      var btn = findManageBtnAtEvent(e);
+      if (!btn) return;
+      var pt = getEventPoint(e);
+      pending = {
+        btn: btn,
+        x: pt ? pt.x : 0,
+        y: pt ? pt.y : 0,
+        moved: false,
+        ts: Date.now()
+      };
+      try { btn.style.opacity = "0.45"; } catch (err) {}
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    }
+
+    function onPressMove(e) {
+      if (!pending) return;
+      var pt = getEventPoint(e);
+      if (!pt) return;
+      var dx = pt.x - pending.x;
+      var dy = pt.y - pending.y;
+      if (dx * dx + dy * dy > 16 * 16) {
+        pending.moved = true;
+        try { pending.btn.style.opacity = ""; } catch (err) {}
+      }
+    }
+
+    function onPressEnd(e) {
+      if (pending && pending.moved) {
+        clearPending();
+        return;
+      }
+      var match = pending && (Date.now() - pending.ts < 800) ? pending.btn : null;
+      var targetBtn = match || findManageBtnAtEvent(e);
+      if (!targetBtn) {
+        clearPending();
+        return;
+      }
+      stopEventHard(e);
+      clearPending();
+      activateManageTrigger(targetBtn);
+    }
+
+    function onClickCapture(e) {
+      var btn = findManageBtnAtEvent(e);
+      if (!btn) return;
+      stopEventHard(e);
+      activateManageTrigger(btn);
+    }
+
+    window.addEventListener("touchstart", onPressStart, true);
+    window.addEventListener("touchmove", onPressMove, true);
+    window.addEventListener("touchend", onPressEnd, true);
+    window.addEventListener("touchcancel", clearPending, true);
+    window.addEventListener("pointerdown", onPressStart, true);
+    window.addEventListener("pointermove", onPressMove, true);
+    window.addEventListener("pointerup", onPressEnd, true);
+    window.addEventListener("pointercancel", clearPending, true);
+    window.addEventListener("mousedown", onPressStart, true);
+    window.addEventListener("mouseup", onPressEnd, true);
+    window.addEventListener("click", onClickCapture, true);
+  }
+
   function buildManageTrigger(isInsideButton) {
+    installManageCaptureInterceptor();
     var btn = document.createElement(isInsideButton ? "span" : "button");
     if (!isInsideButton) btn.type = "button";
     btn.className = "paragrav-oc-manage-btn";
@@ -962,26 +1171,11 @@
     btn.setAttribute("role", "button");
     btn.setAttribute("tabindex", "0");
     btn.textContent = tr("Manage", "Kelola");
-
-    function handleActivate(e) {
-      if (e) {
-        if (e.cancelable) e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      }
-      dismissOpenCodeNativeDialog();
-      enginePost("openEngineSheet", {});
-    }
-
-    ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach(function (evtName) {
-      btn.addEventListener(evtName, function (e) {
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-      });
-    });
-    btn.addEventListener("click", handleActivate);
     btn.addEventListener("keydown", function (e) {
-      if (e && (e.key === "Enter" || e.key === " ")) handleActivate(e);
+      if (e && (e.key === "Enter" || e.key === " ")) {
+        stopEventHard(e);
+        activateManageTrigger(btn);
+      }
     });
     return btn;
   }

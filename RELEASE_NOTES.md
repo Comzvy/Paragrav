@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.40
+
+Paragrav `v1.1.5-rc.40` (`versionCode 46`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.39`, `v1.1.5-rc.38`, `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed `Manage` Button Touch Handling in OpenCode Model Picker:**
+  - Added a `window`-level capture-phase touch/pointer/click interceptor (`installManageCaptureInterceptor`) with bounding-rect hit-testing (+12px touch slop) and drag-scroll filtering so tapping **Manage** (`Kelola`) next to `Paragrav BYOK` registers reliably even if an invisible overlay, `pointer-events: none`, or Kobalte/SolidJS capture handler intercepts normal button events.
+  - Added immediate tap feedback (`Opening…` / `Membuka…`), preserved HTTP status/error details in `enginePost()` (`cache: "no-store"`), dismissed OpenCode's model picker only after `{ ok: true }`, and surfaced an explicit toast message if the proxy call fails instead of failing silently.
+
+---
+
 ## v1.1.5-rc.39
 
 Paragrav `v1.1.5-rc.39` (`versionCode 45`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.38`, `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

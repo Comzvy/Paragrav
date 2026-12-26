@@ -331,6 +331,16 @@ object NativeEngineSheet {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = sheet.dp(6) }
                 )
+                manageCard.addView(
+                    sheet.createCompactButton("AI Models & API Keys", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                        sheet.dismiss(animated = true)
+                        EngineManager.notifyOpenAiModelsSheet()
+                    },
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = sheet.dp(8) }
+                )
 
                 manageCard.addView(
                     sheet.createDivider(),

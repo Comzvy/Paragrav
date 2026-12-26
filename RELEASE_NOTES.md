@@ -4,6 +4,18 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.39
+
+Paragrav `v1.1.5-rc.39` (`versionCode 45`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.38`, `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **OpenCode Model Picker Inline `Manage` Button:**
+  - Replaced the injected multi-row `Paragrav Engine` card inside OpenCode's model picker sheet (which overlapped the sheet header/rows and blocked touches on Android WebView) with a single compact inline **Manage** (`Kelola`) button on the `Paragrav BYOK` header row — matching Paragrav's own model picker UX.
+  - Tapping **Manage** cleanly closes the OpenCode dialog and opens the native Android **Engine** bottom sheet (`NativeEngineSheet`), where all controls are 100% touchable without any WebView overlay interference.
+- **Native Engine Sheet Shortcut:**
+  - Added an **AI Models & API Keys** button in `NativeEngineSheet` right below **Sync Config Now**, giving one-tap access to **Switch to Antigravity**, **Engine Settings**, **AI Models & API Keys**, and **Sync Config Now** from OpenCode's model picker.
+
+---
+
 ## v1.1.5-rc.38
 
 Paragrav `v1.1.5-rc.38` (`versionCode 44`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

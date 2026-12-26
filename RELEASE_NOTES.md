@@ -4,6 +4,19 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.38
+
+Paragrav `v1.1.5-rc.38` (`versionCode 44`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **OpenCode Model Picker Engine Menu Layout Fix:**
+  - Fixed `findModelPickerContainers()` and `mountModelPickerEngineSection()` in `web/opencode/__oc_android_boot.js` to target the innermost `[data-slot="dialog-content"]` container and insert the Paragrav Engine card directly above the footer (`Manage models` / `Connect an integration`) instead of overlaying `Search models` and model rows.
+  - Redesigned `.paragrav-oc-model-engine-panel` as a compact, opaque light/dark card with a `Paragrav Engine` header, primary **Switch to Antigravity** button, and cleanly separated **Engine Settings**, **AI Models & API Keys**, and **Sync BYOK & MCP** rows.
+- **Fixed `Switch to Antigravity` Action & Proxy Race:**
+  - Stopped `pointerdown`/`mousedown` propagation on the injected panel so sheet drag/focus handlers do not swallow button taps, closed the native dialog on success, and reset the button with `Switch failed` / `Gagal beralih` feedback if a request fails.
+  - Updated `OpenCodeEngineProxy.kt` to defer `EngineManager.switchEngine(...)` until after the HTTP `200 {"ok":true}` response is written and flushed so stopping the proxy does not drop the response in flight.
+
+---
+
 ## v1.1.5-rc.37
 
 Paragrav `v1.1.5-rc.37` (`versionCode 43`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

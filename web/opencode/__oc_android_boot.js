@@ -224,47 +224,80 @@
         "  color: #ffffff;",
         "}",
         ".paragrav-oc-model-engine-panel {",
-        "  margin-top: 10px;",
-        "  padding: 6px;",
-        "  border-radius: 14px;",
-        "  border: 1px solid var(--v2-border-border-base, rgba(160,160,160,0.22));",
-        "  background: var(--v2-surface-surface-base, rgba(128,128,128,0.08));",
+        "  position: relative;",
+        "  z-index: 2;",
+        "  flex-shrink: 0;",
+        "  width: calc(100% - 24px);",
+        "  max-width: 100%;",
+        "  margin: 8px 12px 6px;",
+        "  padding: 4px;",
+        "  border-radius: 12px;",
+        "  border: 1px solid var(--v2-border-border-base, rgba(160,160,160,0.24));",
+        "  background: var(--v2-surface-surface-raised-base, #1c1c1e);",
         "  color: var(--v2-text-text-base, #f4f4f5);",
         "  display: flex;",
         "  flex-direction: column;",
-        "  gap: 2px;",
+        "  gap: 0;",
         "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
         "  box-sizing: border-box;",
+        "  overflow: hidden;",
         "}",
         "html[data-color-scheme='light'] .paragrav-oc-model-engine-panel {",
-        "  background: rgba(0,0,0,0.035);",
+        "  background: #f5f5f7;",
         "  color: #18181b;",
-        "  border-color: rgba(0,0,0,0.12);",
+        "  border-color: rgba(0,0,0,0.1);",
+        "}",
+        ".paragrav-oc-model-engine-header {",
+        "  font-size: 11px;",
+        "  font-weight: 600;",
+        "  letter-spacing: 0.02em;",
+        "  text-transform: uppercase;",
+        "  opacity: 0.55;",
+        "  padding: 6px 10px 4px;",
+        "  line-height: 1.2;",
+        "  user-select: none;",
         "}",
         ".paragrav-oc-model-engine-item {",
         "  appearance: none;",
         "  width: 100%;",
+        "  min-height: 36px;",
         "  border: 0;",
         "  background: transparent;",
         "  color: inherit;",
         "  font: inherit;",
         "  font-size: 13px;",
         "  font-weight: 500;",
+        "  line-height: 1.25;",
         "  text-align: left;",
-        "  padding: 10px 12px;",
-        "  border-radius: 10px;",
+        "  padding: 8px 10px;",
+        "  border-radius: 8px;",
         "  cursor: pointer;",
         "  display: flex;",
         "  align-items: center;",
         "  justify-content: space-between;",
         "  gap: 8px;",
         "  box-sizing: border-box;",
+        "  -webkit-tap-highlight-color: transparent;",
         "}",
-        ".paragrav-oc-model-engine-item:active { background: rgba(128,128,128,0.18); }",
+        ".paragrav-oc-model-engine-item:active { background: rgba(128,128,128,0.16); }",
         ".paragrav-oc-model-engine-item:disabled { opacity: 0.6; cursor: default; }",
-        ".paragrav-oc-model-engine-item-primary { color: #3185ff; font-weight: 600; }",
-        "html[data-color-scheme='light'] .paragrav-oc-model-engine-item-primary { color: #1d6fe8; }",
-        ".paragrav-oc-model-engine-sep { height: 1px; background: rgba(128,128,128,0.2); margin: 3px 6px; }"
+        ".paragrav-oc-model-engine-item-primary {",
+        "  color: #ffffff;",
+        "  background: #3185ff;",
+        "  font-weight: 600;",
+        "  margin: 2px 2px 4px;",
+        "  width: calc(100% - 4px);",
+        "}",
+        ".paragrav-oc-model-engine-item-primary:active { background: #1d6fe8; }",
+        "html[data-color-scheme='light'] .paragrav-oc-model-engine-item-primary {",
+        "  color: #ffffff;",
+        "  background: #2563eb;",
+        "}",
+        ".paragrav-oc-model-engine-sep {",
+        "  height: 1px;",
+        "  background: rgba(128,128,128,0.16);",
+        "  margin: 0 10px;",
+        "}"
       ].join("\n");
       (document.head || document.documentElement).appendChild(style);
     } catch (e) {}
@@ -981,23 +1014,45 @@
     panel.setAttribute("data-paragrav-model-engine-panel", "1");
     panel.setAttribute("role", "menu");
 
+    // Prevent bottom-sheet drag/focus/dismiss handlers from stealing button taps.
+    ["pointerdown", "mousedown"].forEach(function (evtName) {
+      panel.addEventListener(evtName, function (e) {
+        e.stopPropagation();
+      });
+    });
+
+    var header = document.createElement("div");
+    header.className = "paragrav-oc-model-engine-header";
+    header.textContent = "Paragrav Engine";
+    panel.appendChild(header);
+
     var switchItem = document.createElement("button");
     switchItem.type = "button";
     switchItem.className = "paragrav-oc-model-engine-item paragrav-oc-model-engine-item-primary";
     switchItem.setAttribute("role", "menuitem");
-    switchItem.textContent = tr("Switch to Antigravity", "Pindah ke Antigravity");
+    var switchLabel = tr("Switch to Antigravity", "Pindah ke Antigravity");
+    switchItem.textContent = switchLabel;
     switchItem.addEventListener("click", function (e) {
       e.preventDefault();
       e.stopPropagation();
+      if (switchItem.disabled) return;
       switchItem.disabled = true;
       switchItem.textContent = tr("Switching…", "Beralih…");
-      enginePost("switch", { engine: "antigravity" });
+      enginePost("switch", { engine: "antigravity" }).then(function (res) {
+        if (res && res.ok) {
+          dismissOpenCodeNativeDialog();
+          return;
+        }
+        switchItem.textContent = tr("Switch failed", "Gagal beralih");
+        setTimeout(function () {
+          switchItem.disabled = false;
+          if (switchItem.isConnected) {
+            switchItem.textContent = switchLabel;
+          }
+        }, 1600);
+      });
     });
     panel.appendChild(switchItem);
-
-    var sep = document.createElement("div");
-    sep.className = "paragrav-oc-model-engine-sep";
-    panel.appendChild(sep);
 
     var panelItem = document.createElement("button");
     panelItem.type = "button";
@@ -1011,6 +1066,10 @@
       enginePost("openEngineSheet", {});
     });
     panel.appendChild(panelItem);
+
+    var sep1 = document.createElement("div");
+    sep1.className = "paragrav-oc-model-engine-sep";
+    panel.appendChild(sep1);
 
     var aiModelsItem = document.createElement("button");
     aiModelsItem.type = "button";
@@ -1027,6 +1086,10 @@
     });
     panel.appendChild(aiModelsItem);
 
+    var sep2 = document.createElement("div");
+    sep2.className = "paragrav-oc-model-engine-sep";
+    panel.appendChild(sep2);
+
     var syncItem = document.createElement("button");
     syncItem.type = "button";
     syncItem.className = "paragrav-oc-model-engine-item";
@@ -1035,6 +1098,7 @@
     syncItem.addEventListener("click", function (e) {
       e.preventDefault();
       e.stopPropagation();
+      if (syncItem.disabled) return;
       syncItem.disabled = true;
       enginePost("syncConfig", {}).then(function (res) {
         syncItem.textContent = res && res.ok ? tr("Synced", "Tersinkron") : tr("Sync failed", "Gagal sinkron");
@@ -1053,14 +1117,15 @@
 
   function findModelPickerContainers() {
     var nodes = document.querySelectorAll(
-      '[data-component="dialog"], [data-slot="dialog-content"], [role="dialog"], ' +
-      '[data-component="popover-content"], [data-slot="popover-content"]'
+      '[data-slot="dialog-content"], [data-slot="popover-content"], ' +
+      '[data-component="popover-content"], [role="dialog"], [data-component="dialog"]'
     );
     var out = [];
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (!el || isInsideInjectedNode(el)) continue;
       if (el.querySelector('[data-paragrav-model-engine-panel="1"]')) continue;
+      if (el.closest && el.closest('[data-paragrav-model-engine-panel="1"]')) continue;
       if (el.querySelector(".directory-picker")) continue;
       var hasSearch = !!el.querySelector('input[placeholder*="Search models" i], input[placeholder*="Cari model" i]');
       var txt = hasSearch ? "" : (el.textContent || "");
@@ -1069,13 +1134,35 @@
         /Manage models|Kelola model|Connect an integration/i.test(txt) ||
         /Search models|Cari model/i.test(txt);
       if (!isModelPicker) continue;
-      if (out.length > 0) {
-        var prev = out[out.length - 1];
-        if (prev.contains && prev.contains(el)) continue;
+
+      // Prefer the innermost matching dialog/sheet content container so we never
+      // insert the panel as a sibling of an overlaid dialog-content wrapper.
+      var replaced = false;
+      var nested = false;
+      for (var k = 0; k < out.length; k++) {
+        var existing = out[k];
+        if (existing.contains && existing.contains(el)) {
+          out[k] = el;
+          replaced = true;
+          break;
+        }
+        if (el.contains && el.contains(existing)) {
+          nested = true;
+          break;
+        }
       }
-      out.push(el);
+      if (!replaced && !nested) {
+        out.push(el);
+      }
     }
     return out;
+  }
+
+  function isSmallFooterWrapper(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.querySelector("input, textarea, select")) return false;
+    var actionCount = el.querySelectorAll('button, [role="menuitem"], [role="option"], a').length;
+    return actionCount > 0 && actionCount <= 3;
   }
 
   function mountModelPickerEngineSection() {
@@ -1086,24 +1173,28 @@
       if (!container || container.querySelector('[data-paragrav-model-engine-panel="1"]')) continue;
       var panel = buildModelEnginePanel();
 
-      var footer = null;
+      var anchor = null;
       var buttons = container.querySelectorAll('button, [role="menuitem"], [role="option"], a');
       for (var j = 0; j < buttons.length; j++) {
         var b = buttons[j];
         if (b.closest && b.closest('[data-paragrav-model-engine-panel="1"]')) continue;
         var label = (b.textContent || "").trim();
-        if (/^(?:\+\s*)?(?:Manage models|Kelola model|Connect an integration|Hubungkan integrasi)/i.test(label)) {
+        if (/^(?:\+\s*|[^\w\s]\s*)?(?:Manage models|Kelola model|Connect an integration|Hubungkan integrasi)/i.test(label)) {
           var candidate = b;
-          while (candidate.parentElement && candidate.parentElement !== container && candidate.parentElement.parentElement !== container) {
+          while (
+            candidate.parentElement &&
+            candidate.parentElement !== container &&
+            isSmallFooterWrapper(candidate.parentElement)
+          ) {
             candidate = candidate.parentElement;
           }
-          footer = { anchor: candidate, firstButton: b };
+          anchor = candidate;
           break;
         }
       }
 
-      if (footer && footer.anchor && footer.anchor.parentNode) {
-        footer.anchor.parentNode.insertBefore(panel, footer.anchor);
+      if (anchor && anchor.parentNode && anchor.parentNode !== document.body) {
+        anchor.parentNode.insertBefore(panel, anchor);
       } else {
         container.appendChild(panel);
       }

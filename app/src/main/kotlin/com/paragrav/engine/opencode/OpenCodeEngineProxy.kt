@@ -314,11 +314,25 @@ class OpenCodeEngineProxy(
     }
 
     private fun handleEngineAction(action: String, bodyBytes: ByteArray, outs: BufferedOutputStream) {
+        var deferredSwitchTarget: String? = null
         val json = try {
             val req = parseBody(bodyBytes)
             when (action) {
                 "status" -> JSONObject().put("ok", true).put("status", JSONObject(EngineManager.getStatusJson(appContext)))
-                "switch" -> JSONObject().put("ok", EngineManager.switchEngine(appContext, req.optString("engine", OpenCodePrefs.ENGINE_ANTIGRAVITY)))
+                "switch" -> {
+                    val requested = req.optString("engine", OpenCodePrefs.ENGINE_ANTIGRAVITY)
+                    val target = if (requested == OpenCodePrefs.ENGINE_OPENCODE) {
+                        OpenCodePrefs.ENGINE_OPENCODE
+                    } else {
+                        OpenCodePrefs.ENGINE_ANTIGRAVITY
+                    }
+                    if (target == OpenCodePrefs.ENGINE_OPENCODE && !OpenCodeInstaller.isBinaryInstalled(appContext)) {
+                        JSONObject().put("ok", false).put("error", "OpenCode binary not installed")
+                    } else {
+                        deferredSwitchTarget = target
+                        JSONObject().put("ok", true)
+                    }
+                }
                 "ready" -> {
                     EngineManager.notifyUiReady()
                     JSONObject().put("ok", true)
@@ -361,6 +375,7 @@ class OpenCodeEngineProxy(
                 else -> JSONObject().put("ok", false).put("error", "Unknown action")
             }
         } catch (t: Throwable) {
+            deferredSwitchTarget = null
             JSONObject().put("ok", false).put("error", t.message ?: "Engine action failed")
         }
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
@@ -368,6 +383,13 @@ class OpenCodeEngineProxy(
         outs.write(head.toByteArray(Charsets.US_ASCII))
         outs.write(bytes)
         outs.flush()
+        deferredSwitchTarget?.let { target ->
+            try {
+                EngineManager.switchEngine(appContext, target)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Deferred switchEngine($target) failed: ${t.message}")
+            }
+        }
     }
 
     private fun handleAiSummaryAction(): JSONObject {

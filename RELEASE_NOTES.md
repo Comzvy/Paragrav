@@ -4,6 +4,26 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.31
+
+Paragrav `v1.1.5-rc.31` (`versionCode 37`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.30`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Fixed OpenCode Workspace "Project folder not found":**
+  - `OpenCodeEngineProxy.resolveDefaultWorkspace()` now creates `/storage/emulated/0/Documents/Paragrav` (`mkdirs()`) and verifies write access, falling back to `runtime.getProjectsDir()` when unavailable.
+  - Added `resolveValidActiveWorkspace()` and stale workspace migration in `web/opencode/__oc_android_boot.js` (`fallbackFromWorkspace`) to rewrite old missing paths in `tabs`, `tabs.recent`, and `server.projects.local`.
+- **Fixed OpenCode AI Responses Stuck at "Working":**
+  - Fixed `OpenCodeEngineProxy.copyChunkedDecoded()` to flush after every chunk so long-lived SSE (`/api/event`) streams deliver tokens immediately instead of stalling in `BufferedOutputStream`.
+  - Added `Cache-Control: no-cache, no-transform` / `X-Accel-Buffering: no` headers for `text/event-stream` responses and chunked request body support in `readRequestBodyOr413()`.
+  - Added regression test in `OpenCodeEngineProxyTest.kt`.
+- **Added Quick Switch Back to Antigravity in OpenCode Mode:**
+  - Added compact `AG` quick-switch pill in `web/opencode/__oc_android_boot.js` with popover menu (**Switch to Antigravity**, **Engine Settings**, **Sync BYOK & MCP**) and outside-tap / `Escape` / Android back-press dismissal.
+- **Refactored Paragrav Engine Settings & Sidebar UX:**
+  - Removed duplicate Engine card from **Settings → General**; Engine controls now live solely under the left sidebar **Engine** tab.
+  - Registered `injectEngineSidebarNavItem` in `window.__agSettingsNavInjectors` for zero-delay synchronous rendering when Settings opens, and registered `agy-eng-*` / Engine IDs in `dom-scheduler.js`.
+  - Polished Engine Settings UI with a responsive 2-column runtime card grid, aligned card footers, and grouped primary vs utility runtime action rows.
+
+---
+
 ## v1.1.5-rc.30
 
 Paragrav `v1.1.5-rc.30` (`versionCode 36`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.29`, `v1.1.4`, and earlier `v1.x` releases.

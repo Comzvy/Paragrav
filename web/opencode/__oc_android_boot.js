@@ -82,7 +82,96 @@
         "  flex-wrap: wrap;",
         "  align-items: center;",
         "  gap: 8px;",
-        "}"
+        "}",
+        ".paragrav-oc-switch-wrap {",
+        "  position: fixed;",
+        "  top: calc(env(safe-area-inset-top, 0px) + 8px);",
+        "  right: 54px;",
+        "  z-index: 2147483000;",
+        "  display: flex;",
+        "  flex-direction: column;",
+        "  align-items: flex-end;",
+        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+        "  pointer-events: none;",
+        "}",
+        ".paragrav-oc-switch-pill {",
+        "  pointer-events: auto;",
+        "  appearance: none;",
+        "  display: inline-flex;",
+        "  align-items: center;",
+        "  gap: 5px;",
+        "  height: 28px;",
+        "  padding: 0 10px;",
+        "  border-radius: 999px;",
+        "  border: 1px solid var(--v2-border-border-base, rgba(160,160,160,0.28));",
+        "  background: var(--v2-surface-surface-base, rgba(28,28,30,0.88));",
+        "  color: var(--v2-text-text-base, #f2f2f7);",
+        "  font-size: 11.5px;",
+        "  font-weight: 600;",
+        "  line-height: 1;",
+        "  letter-spacing: 0.01em;",
+        "  cursor: pointer;",
+        "  box-shadow: 0 2px 8px rgba(0,0,0,0.18);",
+        "  backdrop-filter: blur(10px);",
+        "  -webkit-backdrop-filter: blur(10px);",
+        "}",
+        "html[data-color-scheme='light'] .paragrav-oc-switch-pill {",
+        "  background: rgba(255,255,255,0.9);",
+        "  color: #18181b;",
+        "  border-color: rgba(0,0,0,0.14);",
+        "  box-shadow: 0 2px 8px rgba(0,0,0,0.08);",
+        "}",
+        ".paragrav-oc-switch-pill:active { transform: scale(0.96); }",
+        ".paragrav-oc-switch-dot {",
+        "  width: 6px;",
+        "  height: 6px;",
+        "  border-radius: 999px;",
+        "  background: #3185ff;",
+        "  flex-shrink: 0;",
+        "}",
+        ".paragrav-oc-switch-menu {",
+        "  pointer-events: auto;",
+        "  margin-top: 6px;",
+        "  min-width: 196px;",
+        "  padding: 6px;",
+        "  border-radius: 14px;",
+        "  border: 1px solid var(--v2-border-border-base, rgba(160,160,160,0.26));",
+        "  background: var(--v2-surface-surface-base, rgba(24,24,27,0.96));",
+        "  color: var(--v2-text-text-base, #f4f4f5);",
+        "  box-shadow: 0 12px 30px rgba(0,0,0,0.34);",
+        "  display: flex;",
+        "  flex-direction: column;",
+        "  gap: 2px;",
+        "  backdrop-filter: blur(14px);",
+        "  -webkit-backdrop-filter: blur(14px);",
+        "}",
+        "html[data-color-scheme='light'] .paragrav-oc-switch-menu {",
+        "  background: rgba(255,255,255,0.97);",
+        "  color: #18181b;",
+        "  border-color: rgba(0,0,0,0.14);",
+        "  box-shadow: 0 12px 28px rgba(0,0,0,0.14);",
+        "}",
+        ".paragrav-oc-switch-item {",
+        "  appearance: none;",
+        "  width: 100%;",
+        "  border: 0;",
+        "  background: transparent;",
+        "  color: inherit;",
+        "  font: inherit;",
+        "  font-size: 12.5px;",
+        "  font-weight: 500;",
+        "  text-align: left;",
+        "  padding: 9px 10px;",
+        "  border-radius: 10px;",
+        "  cursor: pointer;",
+        "  display: flex;",
+        "  align-items: center;",
+        "  justify-content: space-between;",
+        "  gap: 8px;",
+        "}",
+        ".paragrav-oc-switch-item:active { background: rgba(128,128,128,0.18); }",
+        ".paragrav-oc-switch-item-primary { color: #3185ff; font-weight: 600; }",
+        ".paragrav-oc-switch-sep { height: 1px; background: rgba(128,128,128,0.2); margin: 3px 6px; }"
       ].join("\n");
       (document.head || document.documentElement).appendChild(style);
     } catch (e) {}
@@ -241,9 +330,12 @@
       var workspaceDir = (typeof boot.activeWorkspace === "string" && boot.activeWorkspace.trim())
         || (typeof boot.defaultWorkspace === "string" && boot.defaultWorkspace.trim())
         || "/storage/emulated/0/Documents/Paragrav";
+      var fallbackFrom = (typeof boot.fallbackFromWorkspace === "string" && boot.fallbackFromWorkspace.trim())
+        ? boot.fallbackFromWorkspace.trim()
+        : "";
       var currentOrigin = window.location.origin;
 
-      // Keep persisted local loopback tabs aligned with current proxy port
+      // Keep persisted local loopback tabs aligned with current proxy port and migrate missing workspace paths
       var rawTabs = localStorage.getItem("opencode.window.browser.dat:tabs");
       var parsedTabs = null;
       if (rawTabs) {
@@ -251,8 +343,13 @@
         if (Array.isArray(parsedTabs) && parsedTabs.length > 0) {
           var tabsRewritten = false;
           parsedTabs.forEach(function (t) {
-            if (t && isLoopbackOrigin(t.server) && t.server !== currentOrigin) {
+            if (!t) return;
+            if (isLoopbackOrigin(t.server) && t.server !== currentOrigin) {
               t.server = currentOrigin;
+              tabsRewritten = true;
+            }
+            if (fallbackFrom && t.directory === fallbackFrom) {
+              t.directory = workspaceDir;
               tabsRewritten = true;
             }
           });
@@ -265,21 +362,26 @@
       if (rawRecent) {
         try {
           var parsedRecent = JSON.parse(rawRecent);
-          if (
-            parsedRecent &&
-            parsedRecent.target &&
-            isLoopbackOrigin(parsedRecent.target.server) &&
-            parsedRecent.target.server !== currentOrigin
-          ) {
-            parsedRecent.target.server = currentOrigin;
+          var recentRewritten = false;
+          if (parsedRecent && parsedRecent.target) {
+            if (isLoopbackOrigin(parsedRecent.target.server) && parsedRecent.target.server !== currentOrigin) {
+              parsedRecent.target.server = currentOrigin;
+              recentRewritten = true;
+            }
+            if (fallbackFrom && parsedRecent.target.directory === fallbackFrom) {
+              parsedRecent.target.directory = workspaceDir;
+              recentRewritten = true;
+            }
+          }
+          if (recentRewritten) {
             localStorage.setItem("opencode.window.browser.dat:tabs.recent", JSON.stringify(parsedRecent));
           }
         } catch (e) {}
       }
 
-      // Register default workspace so New Session doesn't fall back to app sandbox root
+      // Register default workspace and prune missing fallback workspace so New Session opens cleanly
       var seededKey = "__paragrav_oc_ws_seeded_v1:" + workspaceDir;
-      if (localStorage.getItem(seededKey) !== "1") {
+      if (localStorage.getItem(seededKey) !== "1" || fallbackFrom) {
         var rawServer = localStorage.getItem("opencode.global.dat:server");
         var serverObj = null;
         try { serverObj = rawServer ? JSON.parse(rawServer) : null; } catch (e) { serverObj = null; }
@@ -298,6 +400,9 @@
         var legacyLocal = Array.isArray(serverObj.projects.local)
           ? serverObj.projects.local.slice()
           : [];
+        if (fallbackFrom) {
+          legacyLocal = legacyLocal.filter(function (p) { return !(p && p.worktree === fallbackFrom); });
+        }
         if (!legacyLocal.some(function (p) { return p && p.worktree === workspaceDir; })) {
           legacyLocal.push({ worktree: workspaceDir });
         }
@@ -437,6 +542,13 @@
   // Android back press handler: dismiss open OpenCode dialogs/menus first
   window.__agHandleBackPress = function () {
     try {
+      var quickMenu = document.querySelector('[data-paragrav-engine-menu="1"]');
+      if (quickMenu) {
+        quickMenu.parentNode && quickMenu.parentNode.removeChild(quickMenu);
+        var pill = document.querySelector('[data-paragrav-engine-switch="1"]');
+        if (pill) pill.setAttribute("aria-expanded", "false");
+        return true;
+      }
       var closeBtn = document.querySelector(
         '[data-component="dialog"] [data-slot="dialog-close-button"], ' +
         '[role="dialog"] button[aria-label="Close"], ' +
@@ -649,6 +761,122 @@
     }
   }
 
+  function closeQuickEngineMenu() {
+    var existing = document.querySelector('[data-paragrav-engine-menu="1"]');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    var pill = document.querySelector('[data-paragrav-engine-switch="1"]');
+    if (pill) pill.setAttribute("aria-expanded", "false");
+  }
+
+  function mountQuickEngineSwitcher() {
+    if (!document.body) return;
+    if (document.querySelector('[data-paragrav-engine-switch-wrap="1"]')) return;
+
+    var wrap = document.createElement("div");
+    wrap.className = "paragrav-oc-switch-wrap";
+    wrap.setAttribute("data-paragrav-engine-switch-wrap", "1");
+
+    var pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "paragrav-oc-switch-pill";
+    pill.setAttribute("data-paragrav-engine-switch", "1");
+    pill.setAttribute("aria-haspopup", "menu");
+    pill.setAttribute("aria-expanded", "false");
+    pill.setAttribute("aria-label", tr("Switch Engine", "Ganti Engine"));
+
+    var dot = document.createElement("span");
+    dot.className = "paragrav-oc-switch-dot";
+    pill.appendChild(dot);
+
+    var lbl = document.createElement("span");
+    lbl.textContent = "AG";
+    pill.appendChild(lbl);
+
+    pill.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var openMenu = wrap.querySelector('[data-paragrav-engine-menu="1"]');
+      if (openMenu) {
+        closeQuickEngineMenu();
+        return;
+      }
+
+      var menu = document.createElement("div");
+      menu.className = "paragrav-oc-switch-menu";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("data-paragrav-engine-menu", "1");
+
+      var switchItem = document.createElement("button");
+      switchItem.type = "button";
+      switchItem.className = "paragrav-oc-switch-item paragrav-oc-switch-item-primary";
+      switchItem.setAttribute("role", "menuitem");
+      switchItem.textContent = tr("Switch to Antigravity", "Pindah ke Antigravity");
+      switchItem.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        switchItem.disabled = true;
+        switchItem.textContent = tr("Switching…", "Beralih…");
+        enginePost("switch", { engine: "antigravity" });
+      });
+      menu.appendChild(switchItem);
+
+      var sep = document.createElement("div");
+      sep.className = "paragrav-oc-switch-sep";
+      menu.appendChild(sep);
+
+      var panelItem = document.createElement("button");
+      panelItem.type = "button";
+      panelItem.className = "paragrav-oc-switch-item";
+      panelItem.setAttribute("role", "menuitem");
+      panelItem.textContent = tr("Engine Settings", "Pengaturan Engine");
+      panelItem.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeQuickEngineMenu();
+        enginePost("openEngineSheet", {});
+      });
+      menu.appendChild(panelItem);
+
+      var syncItem = document.createElement("button");
+      syncItem.type = "button";
+      syncItem.className = "paragrav-oc-switch-item";
+      syncItem.setAttribute("role", "menuitem");
+      syncItem.textContent = tr("Sync BYOK & MCP", "Sinkron BYOK & MCP");
+      syncItem.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        syncItem.disabled = true;
+        enginePost("syncConfig", {}).then(function (res) {
+          syncItem.textContent = res && res.ok ? tr("Synced", "Tersinkron") : tr("Sync failed", "Gagal sinkron");
+          setTimeout(function () {
+            closeQuickEngineMenu();
+          }, 900);
+        });
+      });
+      menu.appendChild(syncItem);
+
+      wrap.appendChild(menu);
+      pill.setAttribute("aria-expanded", "true");
+    });
+
+    wrap.appendChild(pill);
+    document.body.appendChild(wrap);
+
+    if (!window.__paragravOcSwitchOutsideBound) {
+      window.__paragravOcSwitchOutsideBound = true;
+      document.addEventListener("click", function (ev) {
+        var t = ev && ev.target;
+        var el = t && t.nodeType === 1 ? t : t && t.parentElement;
+        if (!el || typeof el.closest !== "function" || !el.closest('[data-paragrav-engine-switch-wrap="1"]')) {
+          closeQuickEngineMenu();
+        }
+      }, true);
+      document.addEventListener("keydown", function (ev) {
+        if (ev && ev.key === "Escape") closeQuickEngineMenu();
+      }, true);
+    }
+  }
+
   var syncScheduled = false;
   function scheduleNativeUiSync() {
     if (syncScheduled) return;
@@ -656,6 +884,7 @@
     requestAnimationFrame(function () {
       syncScheduled = false;
       installBidiRtlStyles();
+      mountQuickEngineSwitcher();
       if (document.querySelector(".settings-about-details") || document.querySelector(".settings-tab-header")) {
         mountParagravSettingsCard();
       }
@@ -669,7 +898,7 @@
     if (!node) return false;
     var el = node.nodeType === 1 ? node : node.parentElement;
     if (!el || typeof el.closest !== "function") return false;
-    return !!el.closest("[data-paragrav-engine-card], [data-oc-android-dir-btn]");
+    return !!el.closest("[data-paragrav-engine-card], [data-paragrav-engine-switch-wrap], [data-oc-android-dir-btn]");
   }
 
   function hasActionableMutation(mutations) {

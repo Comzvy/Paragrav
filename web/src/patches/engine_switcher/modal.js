@@ -134,7 +134,7 @@ function buildEngineControlsContent(container, options) {
   antHead.appendChild(makeEngineEl('span', 'agy-eng-pill' + (!isOcActive ? '' : ' agy-eng-pill-muted'), !isOcActive ? 'Active' : 'Ready'));
   antBox.appendChild(antHead);
   if (isOcActive) {
-    var antActions = makeEngineEl('div', 'agy-eng-actions');
+    var antActions = makeEngineEl('div', 'agy-eng-card-footer');
     var antBtn = makeEngineEl('button', 'agy-eng-btn agy-eng-btn-primary', 'Switch to Antigravity');
     antBtn.type = 'button';
     antBtn.addEventListener('click', function () { performEngineSwitch('antigravity'); });
@@ -148,7 +148,7 @@ function buildEngineControlsContent(container, options) {
   var ocHead = makeEngineEl('div', 'agy-eng-head');
   var ocMain = makeEngineEl('div', 'agy-eng-head-main');
   ocMain.appendChild(makeEngineEl('div', 'agy-eng-title', 'OpenCode'));
-  ocMain.appendChild(makeEngineEl('div', 'agy-eng-desc', 'Open-source coding agent runtime with LSP, MCP, PTY, and Paragrav Workbench.'));
+  ocMain.appendChild(makeEngineEl('div', 'agy-eng-desc', 'Open-source coding agent runtime with native web UI, LSP, MCP, and PTY.'));
   ocHead.appendChild(ocMain);
   var ocPillText = (isOcActive && installed)
     ? 'Active'
@@ -173,7 +173,7 @@ function buildEngineControlsContent(container, options) {
   }
 
   if (installed && !isBusy) {
-    var ocSwitchActions = makeEngineEl('div', 'agy-eng-actions');
+    var ocSwitchActions = makeEngineEl('div', 'agy-eng-card-footer');
     var switchBtn = makeEngineEl(
       'button',
       'agy-eng-btn ' + (isOcActive ? '' : 'agy-eng-btn-primary'),
@@ -222,7 +222,6 @@ function buildEngineControlsContent(container, options) {
       manageCard.appendChild(cancelActions);
     }
   } else {
-    var manageActions = makeEngineEl('div', 'agy-eng-actions');
     var dlBtn = makeEngineEl(
       'button',
       'agy-eng-btn ' + (installed ? '' : 'agy-eng-btn-primary'),
@@ -310,19 +309,27 @@ function buildEngineControlsContent(container, options) {
       }
     });
 
-    manageActions.appendChild(dlBtn);
-    manageActions.appendChild(importBtn);
-    manageActions.appendChild(syncBtn);
-    manageActions.appendChild(handoffBtn);
+    var actionGroup = makeEngineEl('div', 'agy-eng-action-group');
+    var primaryRow = makeEngineEl('div', 'agy-eng-action-row');
+    primaryRow.appendChild(dlBtn);
+    primaryRow.appendChild(importBtn);
+    actionGroup.appendChild(primaryRow);
+
+    actionGroup.appendChild(makeEngineEl('div', 'agy-eng-divider'));
+
+    var utilRow = makeEngineEl('div', 'agy-eng-action-row agy-eng-action-row-utils');
+    utilRow.appendChild(syncBtn);
+    utilRow.appendChild(handoffBtn);
     if (opts.showNativeSheetButton && isNativeEngineSheetSupported()) {
-      var nativeBtn = makeEngineEl('button', 'agy-eng-btn', 'Open Native Sheet');
+      var nativeBtn = makeEngineEl('button', 'agy-eng-btn', 'Quick Sheet');
       nativeBtn.type = 'button';
       nativeBtn.addEventListener('click', function () {
         openEngineNativeSheet();
       });
-      manageActions.appendChild(nativeBtn);
+      utilRow.appendChild(nativeBtn);
     }
-    manageCard.appendChild(manageActions);
+    actionGroup.appendChild(utilRow);
+    manageCard.appendChild(actionGroup);
 
     // Collapsible advanced install options
     var adv = makeEngineEl('details', 'agy-eng-adv');

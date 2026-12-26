@@ -215,7 +215,9 @@ class OpenCodeEngineProxy(
 
     private fun buildBootJson(): JSONObject {
         val defaultWs = resolveDefaultWorkspace()
-        val activeWs = OpenCodePrefs.getActiveWorkspace(appContext).ifEmpty { defaultWs }
+        val savedWs = OpenCodePrefs.getActiveWorkspace(appContext).trim()
+        val activeWs = resolveValidActiveWorkspace(savedWs, defaultWs)
+        val staleWs = if (savedWs.isNotEmpty() && savedWs != activeWs && !File(savedWs).isDirectory) savedWs else ""
         val hostLocale = try {
             val lang = Locale.getDefault().language.lowercase(Locale.US)
             if (lang.isNotEmpty()) lang else "en"
@@ -230,6 +232,9 @@ class OpenCodeEngineProxy(
             put("workspaceRoot", activeWs)
             put("defaultWorkspace", defaultWs)
             put("activeWorkspace", activeWs)
+            if (staleWs.isNotEmpty()) {
+                put("fallbackFromWorkspace", staleWs)
+            }
             put("recentWorkspaces", OpenCodePrefs.getRecentWorkspaces(appContext))
             put("hostTheme", resolveThemeName())
             put("hostLocale", hostLocale)
@@ -244,12 +249,37 @@ class OpenCodeEngineProxy(
         }
     }
 
+    private fun resolveValidActiveWorkspace(savedWs: String, defaultWs: String): String {
+        if (savedWs.isNotEmpty()) {
+            val ensured = validateAndEnsureWorkspace(savedWs, defaultWs)
+            if (ensured != null && ensured.isDirectory) {
+                return ensured.absolutePath
+            }
+            OpenCodePrefs.setActiveWorkspace(appContext, defaultWs)
+        }
+        return defaultWs
+    }
+
     private fun resolveDefaultWorkspace(): String {
         val docs = File("/storage/emulated/0/Documents")
         if (docs.isDirectory && docs.canWrite()) {
-            return File(docs, "Paragrav").absolutePath
+            val paragravDocs = File(docs, "Paragrav")
+            if (paragravDocs.isDirectory && paragravDocs.canWrite()) {
+                return paragravDocs.absolutePath
+            }
+            try {
+                if ((paragravDocs.mkdirs() || paragravDocs.isDirectory) && paragravDocs.canWrite()) {
+                    return paragravDocs.absolutePath
+                }
+            } catch (_: Throwable) {
+            }
         }
-        return runtime.getProjectsDir().absolutePath
+        val projectsDir = runtime.getProjectsDir()
+        try {
+            if (!projectsDir.isDirectory) projectsDir.mkdirs()
+        } catch (_: Throwable) {
+        }
+        return projectsDir.absolutePath
     }
 
     private fun resolveThemeName(): String {
@@ -630,6 +660,35 @@ class OpenCodeEngineProxy(
         headers: Map<String, String>,
         outs: BufferedOutputStream
     ): ByteArray? {
+        val te = headers["transfer-encoding"]?.lowercase(Locale.US).orEmpty()
+        if (te.contains("chunked")) {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val sizeLine = readLineCrLf(ins) ?: break
+                val hex = sizeLine.substringBefore(';').trim()
+                if (hex.isEmpty()) continue
+                val chunkLen = hex.toIntOrNull(16) ?: break
+                if (chunkLen <= 0) {
+                    // consume trailing empty line / trailers
+                    readLineCrLf(ins)
+                    break
+                }
+                if (out.size().toLong() + chunkLen > MAX_BODY_BYTES) {
+                    writeHttpError(outs, 413, "Payload Too Large")
+                    return null
+                }
+                var remaining = chunkLen
+                while (remaining > 0) {
+                    val n = ins.read(buf, 0, minOf(remaining, buf.size))
+                    if (n <= 0) return out.toByteArray()
+                    out.write(buf, 0, n)
+                    remaining -= n
+                }
+                readLineCrLf(ins)
+            }
+            return out.toByteArray()
+        }
         val cl = headers["content-length"]?.toLongOrNull() ?: 0L
         if (cl > MAX_BODY_BYTES) {
             writeHttpError(outs, 413, "Payload Too Large")
@@ -755,29 +814,8 @@ class OpenCodeEngineProxy(
 
     private fun readChunkedDecoded(ins: InputStream): ByteArray {
         val out = ByteArrayOutputStream()
-        copyChunkedDecoded(ins, out)
+        copyChunkedDecoded(ins, out, flushPerChunk = false)
         return out.toByteArray()
-    }
-
-    private fun copyChunkedDecoded(ins: InputStream, outs: java.io.OutputStream) {
-        val buf = ByteArray(8192)
-        while (true) {
-            val sizeLine = readLineCrLf(ins) ?: break
-            val hex = sizeLine.substringBefore(';').trim()
-            if (hex.isEmpty()) continue
-            val chunkLen = hex.toIntOrNull(16) ?: break
-            if (chunkLen <= 0) break
-            var remaining = chunkLen
-            while (remaining > 0) {
-                val n = ins.read(buf, 0, minOf(remaining, buf.size))
-                if (n <= 0) return
-                outs.write(buf, 0, n)
-                remaining -= n
-            }
-            // consume trailing CRLF after chunk payload
-            readLineCrLf(ins)
-        }
-        outs.flush()
     }
 
     private fun forwardHttp(
@@ -797,7 +835,7 @@ class OpenCodeEngineProxy(
             sb.append("Authorization: $upstreamAuth\r\n")
             sb.append("Connection: close\r\n")
             for ((k, v) in headers) {
-                if (k == "host" || k == "authorization" || k == "connection" || k == "cookie" || k == "content-length") continue
+                if (k == "host" || k == "authorization" || k == "connection" || k == "cookie" || k == "content-length" || k == "transfer-encoding") continue
                 sb.append("$k: $v\r\n")
             }
             if (body.isNotEmpty()) sb.append("Content-Length: ${body.size}\r\n")
@@ -811,6 +849,7 @@ class OpenCodeEngineProxy(
             val status = respLine
             val respHeaders = ArrayList<String>()
             var isChunked = false
+            var isEventStream = false
             while (true) {
                 val l = readLineCrLf(upIn) ?: break
                 if (l.isEmpty()) break
@@ -819,22 +858,31 @@ class OpenCodeEngineProxy(
                     isChunked = true
                     continue
                 }
+                if (lower.startsWith("content-type:") && lower.contains("text/event-stream")) {
+                    isEventStream = true
+                }
                 if (lower.startsWith("transfer-encoding:") || lower.startsWith("connection:")) continue
                 respHeaders.add(l)
             }
             val outHead = StringBuilder()
             outHead.append(status).append("\r\n")
             for (h in respHeaders) {
-                if (isChunked && h.lowercase(Locale.US).startsWith("content-length:")) continue
+                val lower = h.lowercase(Locale.US)
+                if (isChunked && lower.startsWith("content-length:")) continue
+                if (isEventStream && (lower.startsWith("cache-control:") || lower.startsWith("x-accel-buffering:"))) continue
                 outHead.append(h).append("\r\n")
+            }
+            if (isEventStream) {
+                outHead.append("Cache-Control: no-cache, no-transform\r\n")
+                outHead.append("X-Accel-Buffering: no\r\n")
             }
             outHead.append("Connection: close\r\n\r\n")
             outs.write(outHead.toString().toByteArray(Charsets.ISO_8859_1))
             outs.flush()
 
-            // Stream response chunks verbatim (supports SSE long-lived streams with low latency).
+            // Stream response chunks verbatim (flush per chunk so SSE events arrive immediately).
             if (isChunked) {
-                copyChunkedDecoded(upIn, outs)
+                copyChunkedDecoded(upIn, outs, flushPerChunk = true)
             } else {
                 val buf = ByteArray(8192)
                 while (true) {
@@ -946,6 +994,57 @@ class OpenCodeEngineProxy(
         private const val MAX_RULES_BYTES = 256L * 1024L
         private const val MAX_HANDOFF_BYTES = 128L * 1024L
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+        private fun readLineCrLfStatic(ins: InputStream): String? {
+            val sb = StringBuilder()
+            var prev = -1
+            while (true) {
+                val c = ins.read()
+                if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+                if (c == '\n'.code) {
+                    if (prev == '\r'.code && sb.isNotEmpty()) sb.setLength(sb.length - 1)
+                    return sb.toString()
+                }
+                sb.append(c.toChar())
+                prev = c
+            }
+        }
+
+        /**
+         * Decodes HTTP `Transfer-Encoding: chunked` payloads. When [flushPerChunk] is true,
+         * flushes [outs] immediately after every chunk so long-lived SSE streams (`/api/event`)
+         * deliver AI response tokens without waiting in `BufferedOutputStream`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        internal fun copyChunkedDecoded(
+            ins: InputStream,
+            outs: java.io.OutputStream,
+            flushPerChunk: Boolean = true
+        ) {
+            val buf = ByteArray(8192)
+            while (true) {
+                val sizeLine = readLineCrLfStatic(ins) ?: break
+                val hex = sizeLine.substringBefore(';').trim()
+                if (hex.isEmpty()) continue
+                val chunkLen = hex.toIntOrNull(16) ?: break
+                if (chunkLen <= 0) break
+                var remaining = chunkLen
+                while (remaining > 0) {
+                    val n = ins.read(buf, 0, minOf(remaining, buf.size))
+                    if (n <= 0) {
+                        if (flushPerChunk) outs.flush()
+                        return
+                    }
+                    outs.write(buf, 0, n)
+                    remaining -= n
+                }
+                // consume trailing CRLF after chunk payload
+                readLineCrLfStatic(ins)
+                if (flushPerChunk) outs.flush()
+            }
+            outs.flush()
+        }
 
         /**
          * Injects Paragrav's OpenCode Android boot metadata and loader script

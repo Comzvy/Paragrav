@@ -163,6 +163,30 @@ class OpenCodeEngineProxyTest {
             injectedOpenHead.startsWith("<html><HEAD><script>window.__PARAGRAV_OC_BOOT__=")
         )
 
+        // Chunked SSE decoding MUST flush after every chunk (prevents AI responses stalling at "Working")
+        val chunkedPayload = "10\r\ndata: hello sse\n\r\n10\r\ndata: world sse\n\r\n0\r\n\r\n"
+            .toByteArray(Charsets.UTF_8)
+        var flushCount = 0
+        val baos = java.io.ByteArrayOutputStream()
+        val countingOut = object : java.io.OutputStream() {
+            override fun write(b: Int) { baos.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { baos.write(b, off, len) }
+            override fun flush() { flushCount++ }
+        }
+        OpenCodeEngineProxy.copyChunkedDecoded(
+            java.io.ByteArrayInputStream(chunkedPayload),
+            countingOut,
+            flushPerChunk = true
+        )
+        assertTrue(
+            "copyChunkedDecoded decodes both SSE chunks",
+            baos.toString("UTF-8") == "data: hello sse\ndata: world sse\n"
+        )
+        assertTrue(
+            "copyChunkedDecoded flushes per chunk (count=$flushCount)",
+            flushCount >= 2
+        )
+
         println("OpenCodeEngineProxyTest: ALL $passed ASSERTIONS PASSED")
     }
 

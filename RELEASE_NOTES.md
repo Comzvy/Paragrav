@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.37
+
+Paragrav `v1.1.5-rc.37` (`versionCode 43`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.36`, `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Settings Sidebar Cleanup:**
+  - Removed the `AG` / `OpenCode` pill badge next to the **Engine** item in the Settings sidebar.
+- **OpenCode Model Picker & Engine Switcher:**
+  - Removed the floating top-right `• AG` pill in OpenCode and moved its 4 actions (`Switch to Antigravity`, `Engine Settings`, `AI Models & API Keys`, `Sync BYOK & MCP`) into the OpenCode **Model AI** picker sheet.
+  - Sanitized `/` in `Paragrav BYOK` `opencode.json` model map keys (`/` → `__`) while keeping the exact upstream `"id"` and `"name"` so selecting slash-containing models (e.g. `deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`) preserves their labels.
+- **OpenCode System Color Scheme Sync:**
+  - Added `systemTheme` and `resolvedTheme` to the OpenCode boot payload and installed a `window.matchMedia('(prefers-color-scheme: ...)')` shim + `__agOnSystemThemeChanged` handler so `System` follows the device's real Light/Dark theme on Android WebView.
+- **CommandCode Multi-Account Fix & Tests:**
+  - Preserves existing/legacy CommandCode accounts when adding a new account and aligns `CommandCodeAuthManagerTest` so legacy `null` metadata stays untouched.
+
+---
+
 ## v1.1.5-rc.36
 
 Paragrav `v1.1.5-rc.36` (`versionCode 42`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.35`, `v1.1.5-rc.34`, `v1.1.5-rc.33`, `v1.1.5-rc.32`, `v1.1.4`, and earlier `v1.x` releases.

@@ -1,5 +1,6 @@
 package com.paragrav.ai.local
 
+import android.annotation.TargetApi
 import android.content.Context
 import android.os.Build
 import android.system.Os
@@ -468,14 +469,14 @@ object LiteRtLmEngineHost {
                 } catch (_: Throwable) {
                 }
             }
-            // Fallback for pure JVM tests (SDK_INT == 0) or API 26+ NIO symlink
-            if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    java.nio.file.Files.createSymbolicLink(linkFile.toPath(), modelFile.toPath())
-                    if (linkFile.exists()) {
-                        return linkFile
-                    }
-                } catch (_: Throwable) {
+            // Fallback for API 26+ NIO symlink, plus pure JVM tests (SDK_INT == 0).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (NioApi26.createSymbolicLink(linkFile, modelFile)) {
+                    return linkFile
+                }
+            } else if (Build.VERSION.SDK_INT == 0) {
+                if (JvmNio.createSymbolicLink(linkFile, modelFile)) {
+                    return linkFile
                 }
             }
         } catch (_: Throwable) {
@@ -488,8 +489,10 @@ object LiteRtLmEngineHost {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val st = Os.lstat(file.path)
                 st != null && android.system.OsConstants.S_ISLNK(st.st_mode)
-            } else if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                java.nio.file.Files.isSymbolicLink(file.toPath())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NioApi26.isSymbolicLink(file)
+            } else if (Build.VERSION.SDK_INT == 0) {
+                JvmNio.isSymbolicLink(file)
             } else {
                 false
             }
@@ -996,6 +999,49 @@ object LiteRtLmEngineHost {
             "vulkan", "opencl", "gpu" -> "gpu"
             "cpu" -> "cpu"
             else -> "npu"
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private object NioApi26 {
+        fun createSymbolicLink(linkFile: File, modelFile: File): Boolean {
+            return try {
+                java.nio.file.Files.createSymbolicLink(linkFile.toPath(), modelFile.toPath())
+                linkFile.exists()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun isSymbolicLink(file: File): Boolean =
+            java.nio.file.Files.isSymbolicLink(file.toPath())
+    }
+
+    /** JVM unit-test fallback: Android stubs report SDK_INT 0, where NIO is present. */
+    private object JvmNio {
+        fun createSymbolicLink(linkFile: File, modelFile: File): Boolean {
+            return try {
+                val pathClass = Class.forName("java.nio.file.Path")
+                val linkPath = File::class.java.getMethod("toPath").invoke(linkFile)
+                val targetPath = File::class.java.getMethod("toPath").invoke(modelFile)
+                Class.forName("java.nio.file.Files")
+                    .getMethod("createSymbolicLink", pathClass, pathClass, Class.forName("[Ljava.nio.file.attribute.FileAttribute;"))
+                    .invoke(null, linkPath, targetPath, java.lang.reflect.Array.newInstance(Class.forName("java.nio.file.attribute.FileAttribute"), 0))
+                linkFile.exists()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun isSymbolicLink(file: File): Boolean {
+            return try {
+                val path = File::class.java.getMethod("toPath").invoke(file)
+                Class.forName("java.nio.file.Files")
+                    .getMethod("isSymbolicLink", Class.forName("java.nio.file.Path"))
+                    .invoke(null, path) as Boolean
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.paragrav.browser
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
@@ -269,6 +270,7 @@ class AgentBrowserActivity : Activity(), AgentBrowserTabManager.UiListener {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.R)
     private object Api30ImeInsets {
         fun install(root: View) {
             fun applyBottomInset(insets: WindowInsets) {

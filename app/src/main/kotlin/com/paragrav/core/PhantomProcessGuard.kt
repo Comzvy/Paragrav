@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.paragrav.shell.RishLocator
+import com.paragrav.util.ProcessUtils
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -119,9 +120,9 @@ object PhantomProcessGuard {
             ""
         }
 
-        val finished = proc.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        val finished = ProcessUtils.waitFor(proc, COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         if (!finished) {
-            proc.destroyForcibly()
+            ProcessUtils.destroyForciblyCompat(proc)
             Log.w(TAG, "rish phantom process command timed out after ${COMMAND_TIMEOUT_SECONDS}s")
             return
         }

@@ -1,5 +1,6 @@
 package com.paragrav.theme
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -164,6 +165,7 @@ object ActivityPainter {
         }
 
     /** Isolated API 30+ helper so API 24-29 ART verification never resolves WindowInsetsController. */
+    @TargetApi(Build.VERSION_CODES.R)
     private object Api30 {
         private const val LIGHT_BARS_MASK: Int =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or

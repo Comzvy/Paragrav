@@ -724,19 +724,13 @@ class CoreServerService : Service() {
 
         /**
          * Configures a child process so stdout/stderr are merged and routed to `/dev/null`
-         * (API 24+ safe) when available, preventing a 64 KiB pipe buffer deadlock if the child
-         * writes output nobody reads.
+         * on API 26+ when `/dev/null` is available. On API 24/25, returns false so
+         * [runDaemonCommand] drains the pipes instead of calling `ProcessBuilder.Redirect`.
          */
         @JvmStatic
         internal fun configureDetachedIo(pb: ProcessBuilder): Boolean {
             pb.redirectErrorStream(true)
-            val devNull = File("/dev/null")
-            if (devNull.exists()) {
-                pb.redirectInput(ProcessBuilder.Redirect.from(devNull))
-                pb.redirectOutput(ProcessBuilder.Redirect.to(devNull))
-                return true
-            }
-            return false
+            return ProcessUtils.redirectDetachedToDevNull(pb)
         }
 
         /**

@@ -1,6 +1,7 @@
 package com.paragrav.ui.webview
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -185,6 +186,7 @@ class PopupWindowHandler(
                 cleanup.run()
             }
 
+            @TargetApi(Build.VERSION_CODES.O)
             override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 Log.w(TAG, "popup WebView renderer gone (didCrash=${detail?.didCrash()})")
                 cleanup.run()

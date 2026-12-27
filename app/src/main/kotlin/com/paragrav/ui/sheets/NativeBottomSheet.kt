@@ -1,5 +1,6 @@
 package com.paragrav.ui.sheets
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
@@ -1385,6 +1386,7 @@ open class NativeBottomSheet(
     }
 
     /** Isolated API 30+ inset extraction so API 24–29 ART never resolves WindowInsets.Type. */
+    @TargetApi(Build.VERSION_CODES.R)
     private object Api30 {
         fun extractSheetInsets(
             insets: WindowInsets,

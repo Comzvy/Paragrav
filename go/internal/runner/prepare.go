@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	TargetSHAFull      = "acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1"
-	TargetSHANoBypass  = "db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62"
-	DefaultRuntimeDest = "/data/user/0/com.paragrav/files/standalone_runtime"
+	TargetSHAFull       = "acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1"
+	TargetSHANoBypass   = "db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62"
+	DefaultRuntimeDest  = "/data/user/0/com.paragrav/files/standalone_runtime"
+	runtimeManifestName = "manifest.json"
 )
 
 // PrepareOptions configures standalone runtime assembly.
@@ -218,6 +219,9 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 		dest = DefaultRuntimeDest
 	}
 	dest, _ = filepath.Abs(dest)
+	if err := assertReplaceableRuntimeDest(dest); err != nil {
+		return err
+	}
 
 	projectRoot := opts.ProjectRoot
 	if projectRoot == "" {
@@ -328,7 +332,9 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 	}
 
 	fmt.Fprintf(stdout, "\n[3/4] Assembling runtime assets -> %s...\n", dest)
-	_ = os.RemoveAll(dest)
+	if err := replaceRuntimeDest(dest); err != nil {
+		return err
+	}
 	if err := runSubCmd(coreKit, []string{"assemble", "--core-bin", stagedBin, "--module-root", coreDir, "--out-dir", dest}, stdout, stderr); err != nil {
 		return fmt.Errorf("agy-core-kit assemble failed: %w", err)
 	}
@@ -347,6 +353,86 @@ func PrepareRuntime(opts PrepareOptions, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stdout, "  RUNTIME PREPARED AND READY FOR EXECUTION!")
 	}
 	fmt.Fprintln(stdout, strings.Repeat("=", 60)+"\n")
+	return nil
+}
+
+// assertReplaceableRuntimeDest allows a missing path, an empty directory, or a
+// directory that already looks like a Paragrav runtime (schema-1 manifest.json).
+func assertReplaceableRuntimeDest(dest string) error {
+	if strings.TrimSpace(dest) == "" {
+		return fmt.Errorf("runtime destination is empty")
+	}
+	abs, err := filepath.Abs(dest)
+	if err != nil {
+		return err
+	}
+	clean := filepath.Clean(abs)
+	if isFilesystemRoot(clean) {
+		return fmt.Errorf("refusing to replace filesystem root %s", clean)
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to replace symlink destination %s", clean)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to replace %s: destination is not a directory", clean)
+	}
+	entries, err := os.ReadDir(clean)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if isMarkedRuntimeDir(clean) {
+		return nil
+	}
+	return fmt.Errorf("refusing to delete %s: destination is not an empty folder or a marked runtime directory", clean)
+}
+
+func isFilesystemRoot(path string) bool {
+	clean := filepath.Clean(path)
+	if clean == string(filepath.Separator) {
+		return true
+	}
+	vol := filepath.VolumeName(clean)
+	return vol != "" && (clean == vol || clean == vol+string(filepath.Separator))
+}
+
+func isMarkedRuntimeDir(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, runtimeManifestName))
+	if err != nil {
+		return false
+	}
+	var manifest struct {
+		Schema int               `json:"schema"`
+		Files  map[string]string `json:"files"`
+	}
+	if json.Unmarshal(raw, &manifest) != nil {
+		return false
+	}
+	return manifest.Schema >= 1 && manifest.Files != nil
+}
+
+func replaceRuntimeDest(dest string) error {
+	if err := assertReplaceableRuntimeDest(dest); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dest); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		return fmt.Errorf("could not clear runtime destination %s: %w", dest, err)
+	}
 	return nil
 }
 

@@ -1,12 +1,10 @@
 package envkit
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,10 +50,6 @@ func resolveLogDir() string {
 		return filepath.Join(paths["app_root"], "logs")
 	}
 	return "/data/user/0/com.paragrav/files/logs"
-}
-
-func commandsLogFile() string {
-	return filepath.Join(resolveLogDir(), "commands.jsonl")
 }
 
 func randomHex4() string {
@@ -235,15 +229,7 @@ func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec 
 		Stderr:     strings.TrimSpace(stderrStr),
 	}
 
-	logDir := resolveLogDir()
-	if err := os.MkdirAll(logDir, 0o700); err == nil {
-		if line, err := json.Marshal(rec); err == nil {
-			if f, err := os.OpenFile(filepath.Join(logDir, "commands.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-				_, _ = f.Write(append(line, '\n'))
-				_ = f.Close()
-			}
-		}
-	}
+	appendCommandLog(resolveLogDir(), rec)
 
 	if isVerbose {
 		statCol := clrRed
@@ -284,41 +270,5 @@ func RunShellCommand(cmdStr, cwd string, extraEnv map[string]string, timeoutSec 
 
 // ListRecentCommands loads the last `limit` records from commands.jsonl using bounded O(limit) memory.
 func ListRecentCommands(limit int) []CommandRecord {
-	if limit <= 0 {
-		limit = 20
-	}
-	f, err := os.Open(commandsLogFile())
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
-	ring := make([]CommandRecord, limit)
-	count := 0
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var rec CommandRecord
-		if err := json.Unmarshal([]byte(line), &rec); err == nil {
-			ring[count%limit] = rec
-			count++
-		}
-	}
-	if count == 0 {
-		return nil
-	}
-	if count <= limit {
-		out := make([]CommandRecord, count)
-		copy(out, ring[:count])
-		return out
-	}
-	start := count % limit
-	out := make([]CommandRecord, 0, limit)
-	out = append(out, ring[start:]...)
-	out = append(out, ring[:start]...)
-	return out
+	return loadRecentCommandsFromDir(resolveLogDir(), limit)
 }

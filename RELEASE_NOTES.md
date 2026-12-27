@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.43
+
+Paragrav `v1.1.5-rc.43` (`versionCode 49`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.42`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Model Icon Sizing & Custom API Key Menu Icons:**
+  - Enlarged the active AI model icon on narrow screens (`≤ 600px`) from `20px` to `24px` (`22×22px` SVG, `min-width: 48px`, `gap: 3px`) with `overflow: visible` so icons are no longer clipped (`composer.js`).
+  - Displayed AI model icons on Custom API Key / BYOK rows in both the Model Selector dropdown (`model-selector-item`, `model-selector-effort-group-row`) and the Orchestrator picker (`orchestrator-picker-row`, including portaled submenus) by replacing empty `<span data-icon>` placeholder slots with `.agy-model-menu-icon` while keeping rows with real `<img>` icons untouched (`dom-hooks.js`, `composer.js`).
+  - Registered `data-agy-empty-icon-slot` in `UPSTREAM_DECORATOR_ATTRS` and broadened `SEL_MODEL_PICKER` / `SEL_GEMINI_UI` to include `[data-testid="orchestrator-picker-row"]` (`dom-scheduler.js`).
+
+---
+
 ## v1.1.5-rc.42
 
 Paragrav `v1.1.5-rc.42` (`versionCode 48`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.41`, `v1.1.4`, and earlier `v1.x` releases.

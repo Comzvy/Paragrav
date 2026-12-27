@@ -89,8 +89,57 @@ var modalState = {
   statusKind: '',
   selectedGoogleId: '',
   selectedCcId: '',
-  selectedOcId: ''
+  selectedOcId: '',
+  pendingRemoveId: ''
 };
+
+function getAccountInitial(acct) {
+  var raw = '';
+  if (acct) {
+    raw = String(acct.email || acct.displayName || acct.name || acct.id || '').trim();
+  }
+  if (!raw) return '?';
+  raw = raw.replace(/^[^a-zA-Z0-9]+/, '');
+  return raw ? raw.charAt(0).toUpperCase() : '?';
+}
+
+function splitQuotaLabel(label) {
+  var formatted = typeof formatQuotaLabel === 'function'
+    ? formatQuotaLabel(label)
+    : String(label || '').trim();
+  if (!formatted) {
+    return { group: 'MODEL', windowLabel: 'Quota' };
+  }
+  var parts = formatted.split(/\s*[•·]\s*/).filter(function (p) { return !!p; });
+  if (parts.length >= 2) {
+    return {
+      group: parts[0],
+      windowLabel: parts.slice(1).join(' • ')
+    };
+  }
+  return {
+    group: 'MODEL',
+    windowLabel: parts[0]
+  };
+}
+
+function getAvatarToneClass(acct) {
+  var seed = '';
+  if (acct) {
+    seed = String(acct.email || acct.displayName || acct.name || acct.id || '').trim().toLowerCase();
+  }
+  if (!seed) return 'tone-slate';
+  var hash = 0;
+  for (var i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) - hash) + seed.charCodeAt(i);
+    hash |= 0;
+  }
+  var idx = Math.abs(hash) % 4;
+  if (idx === 0) return 'tone-blue';
+  if (idx === 1) return 'tone-teal';
+  if (idx === 2) return 'tone-indigo';
+  return 'tone-slate';
+}
 
 function resolveDisplayedAccountId(requestedId, accounts, activeId) {
   var list = Array.isArray(accounts) ? accounts : [];

@@ -256,12 +256,47 @@ function updateEmbeddedAccountTabs() {
   var cCount = getCommandCodeCount();
   var ocCount = getOpenCodeCount();
   var tab = embeddedAccountState.tab || 'google';
-  var activeCount = tab === 'opencode' ? ocCount : (tab === 'commandcode' ? cCount : gCount);
+  var ccState = (tab === 'commandcode' && typeof fetchCommandCodeState === 'function') ? fetchCommandCodeState() : null;
+  var ocState = (tab === 'opencode' && typeof fetchOpenCodeState === 'function') ? fetchOpenCodeState() : null;
   var activeLabel = tab === 'opencode'
     ? ('OpenCode (' + ocCount + ')')
     : (tab === 'commandcode' ? ('CommandCode (' + cCount + ')') : ('Google (' + gCount + ')'));
-  var activeBadgeCls = tab === 'opencode' ? 'oc' : (tab === 'commandcode' ? 'cc' : 'google');
-  var activeBadgeText = activeCount > 0 ? (activeCount + ' saved') : 'Not connected';
+  var activeDotCls = tab === 'opencode' ? 'oc' : (tab === 'commandcode' ? 'cc' : 'google');
+  var metaText = '';
+  var addDisabled = false;
+  if (tab === 'google') {
+    if (data && data.pendingAddAccount) {
+      metaText = 'Adding account...';
+      addDisabled = true;
+    } else if (data && data.ok === false) {
+      metaText = 'Bridge unavailable';
+      addDisabled = true;
+    } else if (!data.hasDiskToken && gCount > 0) {
+      metaText = 'BYOK Only • ' + gCount + ' saved';
+    } else {
+      metaText = gCount > 0 ? (gCount + ' saved') : 'Not connected';
+    }
+  } else if (tab === 'commandcode') {
+    if (ccState && ccState.loginInProgress) {
+      metaText = 'Signing in...';
+      addDisabled = true;
+    } else if (ccState && ccState.ok === false) {
+      metaText = 'Bridge unavailable';
+      addDisabled = true;
+    } else {
+      metaText = cCount > 0 ? (cCount + ' saved') : 'Not connected';
+    }
+  } else {
+    if (ocState && ocState.loginInProgress) {
+      metaText = 'Signing in...';
+      addDisabled = true;
+    } else if (ocState && ocState.ok === false) {
+      metaText = 'Bridge unavailable';
+      addDisabled = true;
+    } else {
+      metaText = ocCount > 0 ? (ocCount + ' saved') : 'Not connected';
+    }
+  }
   var providerItems = [
     {
       value: 'google',
@@ -286,12 +321,11 @@ function updateEmbeddedAccountTabs() {
     }
   ];
   embeddedAccountState.providerSlotHost.innerHTML = '';
-  embeddedAccountState.providerSlotHost.appendChild(createGaAccountPickerSlot({
-    title: 'Account Provider',
-    badgeText: activeBadgeText,
-    badgeCls: activeBadgeCls,
-    selectedLabel: activeLabel,
-    onClick: function () {
+  embeddedAccountState.providerSlotHost.appendChild(createGaProviderToolbar({
+    metaText: metaText,
+    providerLabel: activeLabel,
+    providerDotCls: activeDotCls,
+    onSelectProvider: function () {
       openGaAccountPicker({
         title: 'Select Account Provider',
         subtitle: 'Choose which account provider to manage',
@@ -300,9 +334,37 @@ function updateEmbeddedAccountTabs() {
         groups: [{ label: 'Providers', items: providerItems }],
         onSelect: function (val) {
           embeddedAccountState.tab = String(val || 'google');
+          if (typeof modalState === 'object' && modalState) modalState.pendingRemoveId = '';
+          if (typeof modalState === 'object' && modalState) modalState.statusMsg = '';
+          if (typeof modalState === 'object' && modalState) modalState.statusKind = '';
           renderEmbeddedAccountActive(embeddedAccountState.tab === 'google');
         }
       });
+    },
+    addDisabled: addDisabled,
+    onAdd: function () {
+      if (tab === 'google') {
+        if (data && (data.pendingAddAccount || data.ok === false)) return;
+        if (typeof modalState === 'object' && modalState) modalState.isActionPending = true;
+        callBridge('beginAddGoogleAccount');
+      } else if (tab === 'commandcode') {
+        if (ccState && ccState.loginInProgress) return;
+        try {
+          if (window.Android && typeof window.Android.beginCommandCodeLogin === 'function') {
+            window.Android.beginCommandCodeLogin(getBridgeToken());
+          }
+        } catch (_) {}
+      } else {
+        var body = embeddedAccountState.body;
+        if (!body) return;
+        var input = body.querySelector('input[type="password"]') || body.querySelector('.agy-ga-input');
+        if (input && typeof input.focus === 'function') {
+          try {
+            input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } catch (_) {}
+          input.focus();
+        }
+      }
     }
   }));
 }

@@ -178,30 +178,38 @@ object FileDownloader {
             awaitingAllFilesAccess.set(true)
             Toast.makeText(
                 activity,
-                "All Files Access permission is required to download files",
+                com.paragrav.ui.NativeCopy.text(activity, "storage_download_blocked"),
                 Toast.LENGTH_SHORT,
             ).show()
-            try {
-                MainActivity.suppressNextLauncherIconSwitch()
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                intent.data = Uri.parse("package:${activity.packageName}")
-                activity.startActivity(intent)
-            } catch (_: Exception) {
+            if (activity is MainActivity) {
+                activity.promptStorageAccessForDownload()
+            } else {
                 try {
                     MainActivity.suppressNextLauncherIconSwitch()
-                    activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                    intent.data = Uri.parse("package:${activity.packageName}")
+                    activity.startActivity(intent)
                 } catch (_: Exception) {
-                    awaitingAllFilesAccess.set(false)
-                    clearPendingTasks()
+                    try {
+                        MainActivity.suppressNextLauncherIconSwitch()
+                        activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    } catch (_: Exception) {
+                        awaitingAllFilesAccess.set(false)
+                        clearPendingTasks()
+                    }
                 }
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             enqueuePendingTask(task)
             Toast.makeText(
                 activity,
-                "Storage permission is required to download files",
+                com.paragrav.ui.NativeCopy.text(activity, "storage_download_blocked"),
                 Toast.LENGTH_SHORT,
             ).show()
+            if (activity is MainActivity) {
+                activity.promptStorageAccessForDownload()
+                return
+            }
             MainActivity.suppressNextLauncherIconSwitch()
             activity.requestPermissions(
                 arrayOf(
@@ -230,6 +238,11 @@ object FileDownloader {
             }
         } else {
             clearPendingTasks()
+            Toast.makeText(
+                activity,
+                com.paragrav.ui.NativeCopy.text(activity, "storage_download_denied"),
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
@@ -251,7 +264,11 @@ object FileDownloader {
         } else {
             clearPendingTasks()
             if (activity != null) {
-                Toast.makeText(activity, "Storage permission denied", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    activity,
+                    com.paragrav.ui.NativeCopy.text(activity, "storage_download_denied"),
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }

@@ -1,15 +1,12 @@
 {
-  "version": "v1.1.5-rc.41",
-  "version_code": 47,
+  "version": "v1.1.5-rc.42",
+  "version_code": 48,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 116,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Security & Release Hardening: Isolated the Android release signing key to protected tag/workflow_dispatch release builds only (#13).",
-    "Android & Web UX Fixes: Added core install recovery (keeping the previous runtime until ready) and preserved OpenCode across runtime swaps (#19).",
-    "Desktop & OpenCode Improvements: Restarted the desktop core automatically after unexpected exits with a recovery screen (#18).",
-    "BYOK, Daemon, Upgrade & Tooling: Fixed BYOK proxy correctness for CommandCode NDJSON replies, health checks, timeouts, and login (#26)."
+    "Composer Voice Icon & Active AI Model Icons: Fixed voice mode icon overlay sizing and centering inside the 48×48px blue circle on touch/mobile viewports (composer.js)."
   ]
 }

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,5 +94,14 @@ func TestStageLogoSecurity(t *testing.T) {
 	_ = os.WriteFile(src2, []byte("PNG_BYTES"), 0o644)
 	if err := exec.Command("sh", "-c", buildStageLogoCmd(src2, symCache, filepath.Join(symCache, "agy_logo.png"))).Run(); err == nil {
 		t.Fatal("expected symlink cache dir rejection")
+	}
+}
+
+func TestPostFailsWhenNoNotifierAvailable(t *testing.T) {
+	t.Setenv("PREFIX", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	rc := Run([]string{"post", "-t", "Title", "-m", "Body"}, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatalf("expected non-zero exit when every post method failed, stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }

@@ -8,8 +8,9 @@ import (
 	"syscall"
 )
 
-func flockEx(*os.File) error { return nil }
-func flockUn(*os.File)       {}
+func flockEx(*os.File) error   { return nil }
+func flockExNB(*os.File) error { return nil }
+func flockUn(*os.File)         {}
 
 func setDetachSysProcAttr(*exec.Cmd)       {}
 func setProcessGroupSysProcAttr(*exec.Cmd) {}

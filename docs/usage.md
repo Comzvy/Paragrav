@@ -150,9 +150,12 @@ agy-system status
 agy-logs --tail 50
 
 # Back up / restore agent brain, skills, configs & pkg manifests (secrets excluded by default; add --include-secrets to include)
+# Restore without a path uses only $HOME/agy-backups/latest.tar.gz. Shared-storage archives need an explicit path and --yes.
+# Shell startup files (.bashrc, .profile) are skipped unless --include-shell-startup is set.
 agy-upgrade backup
 agy-upgrade backup /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz
-agy-upgrade restore /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz
+agy-upgrade restore
+agy-upgrade restore --yes /storage/emulated/0/Documents/paragrav-backup/latest.tar.gz
 ```
 
 ### Voice Mode, Notifications & Shizuku

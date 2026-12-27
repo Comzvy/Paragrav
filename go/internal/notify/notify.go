@@ -306,6 +306,6 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	_, _ = fmt.Fprintf(stdout, "[agy-notify] notification queued: %s - %s\n", title, message)
-	return 0
+	_, _ = fmt.Fprintf(stderr, "[agy-notify] failed to post notification: %s - %s\n", title, message)
+	return 1
 }

@@ -18,6 +18,16 @@ func flockEx(f *os.File) error {
 	}
 }
 
+func flockExNB(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == syscall.EINTR {
+			continue
+		}
+		return err
+	}
+}
+
 func flockUn(f *os.File) {
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }

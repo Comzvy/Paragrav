@@ -859,14 +859,20 @@ object NativeAiModelsSheet {
                 )
             } else {
                 val modelsCard = sheet.createCard(elevated = false)
-                val maxDisplay = minOf(draft.models.length(), 40)
-                for (i in 0 until maxDisplay) {
-                    val m = draft.models.optJSONObject(i) ?: continue
+                val indexedModels = ArrayList<Pair<Int, JSONObject>>()
+                for (mi in 0 until draft.models.length()) {
+                    val mm = draft.models.optJSONObject(mi) ?: continue
+                    if (mm.optString("modelId", "").trim().isNotEmpty()) indexedModels.add(Pair(mi, mm))
+                }
+                indexedModels.sortWith(compareBy<Pair<Int, JSONObject>> { if (it.second.optBoolean("enabled", true)) 0 else 1 }.thenBy { it.first })
+                val maxDisplay = minOf(indexedModels.size, 40)
+                for (di in 0 until maxDisplay) {
+                    val m = indexedModels[di].second
                     val mid = m.optString("modelId", "").trim()
                     if (mid.isEmpty()) continue
                     val disp = m.optString("displayName", mid).ifBlank { mid }
                     val mEnabled = m.optBoolean("enabled", true)
-                    if (i > 0) modelsCard.addView(sheet.createDivider())
+                    if (di > 0) modelsCard.addView(sheet.createDivider())
                     modelsCard.addView(
                         sheet.createToggleRow(
                             title = disp,
@@ -874,12 +880,13 @@ object NativeAiModelsSheet {
                             checked = mEnabled,
                         ) { checked ->
                             m.put("enabled", checked)
+                            render()
                         },
                     )
                 }
-                if (draft.models.length() > maxDisplay) {
+                if (indexedModels.size > maxDisplay) {
                     val moreTv = TextView(sheet.activity).apply {
-                        text = "+ ${draft.models.length() - maxDisplay} more models saved on this profile"
+                        text = "+ ${indexedModels.size - maxDisplay} more models saved on this profile"
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                         setTextColor(sheet.palette.textMuted)
                         setPadding(sheet.dp(4), sheet.dp(8), sheet.dp(4), 0)

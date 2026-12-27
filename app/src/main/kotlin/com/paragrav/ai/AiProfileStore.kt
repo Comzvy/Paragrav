@@ -14,6 +14,7 @@ import java.util.regex.Pattern
 object AiProfileStore {
 
     const val CURRENT_SCHEMA_VERSION = 2
+    const val CAPABILITIES_SCHEMA_VERSION = 2
     const val DEFAULT_COOLDOWN_SECONDS = 300
     const val BYOK_MODEL_PREFIX = "agy-byok::"
     const val AUTO_PROFILE_ID = "auto"
@@ -330,7 +331,14 @@ object AiProfileStore {
             lower.contains("claude-3-7") || lower.contains("claude-sonnet-4") ||
             lower.contains("claude-opus-4") || lower.contains("claude-4") ||
             lower.contains("gemini-2.5") || lower.contains("gemini-3") ||
-            lower.contains("grok-3-mini")
+            lower.contains("grok-3-mini") ||
+            lower.contains("gpt-5") || lower.contains("gpt-6") ||
+            lower.contains("claude-sonnet-5") || lower.contains("claude-opus-5") ||
+            lower.contains("claude-5") || lower.contains("claude-fable") ||
+            lower.contains("grok-4") || lower.contains("qwen3") ||
+            lower.contains("deepseek-v4") || lower.contains("kimi-k3") ||
+            lower.contains("glm-4.5") || lower.contains("glm-5") ||
+            lower.contains("magistral")
     }
 
     @JvmStatic
@@ -940,6 +948,10 @@ object AiProfileStore {
                 maxLocalTools = MAX_LOCAL_TOOLS
             }
             out.put("maxLocalTools", maxLocalTools)
+        }
+        if (src.has("capabilitiesSchemaVersion")) {
+            val v = src.optInt("capabilitiesSchemaVersion", 0)
+            if (v > 0) out.put("capabilitiesSchemaVersion", v)
         }
         // Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
         for (metaKey in ACCOUNT_PROFILE_META_KEYS) {

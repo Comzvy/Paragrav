@@ -182,6 +182,93 @@ func (s *Server) GetAIConfig() map[string]any {
 	return cloneMap(s.aiConfig)
 }
 
+// ensureCapabilitiesSyncedOnce backfills legacy supportedEfforts on the saved
+// Desktop BYOK config before fetchAvailableModels injects BYOK models.
+// Runs outside HybridProxyServer stateMu; capSyncMu serializes concurrent
+// catalog refreshes and syncedCapKeys prevents repeat provider fetches.
+func (s *Server) ensureCapabilitiesSyncedOnce(ctx context.Context) {
+	s.capSyncMu.Lock()
+	defer s.capSyncMu.Unlock()
+	if s.syncedCapKeys == nil {
+		s.syncedCapKeys = map[string]bool{}
+	}
+	snap := s.GetAIConfig()
+	if !byok.EnsureConfigCapabilitiesSynced(ctx, snap, s.syncedCapKeys) {
+		return
+	}
+	updated := map[string]map[string]any{}
+	if profs, ok := snap["profiles"].([]any); ok {
+		for _, raw := range profs {
+			prof, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if id, _ := prof["id"].(string); strings.TrimSpace(id) != "" {
+				updated[strings.TrimSpace(id)] = prof
+			}
+		}
+	}
+	if len(updated) == 0 {
+		return
+	}
+	s.aiWriteMu.Lock()
+	defer s.aiWriteMu.Unlock()
+	fresh := s.GetAIConfig()
+	if profs, ok := fresh["profiles"].([]any); ok {
+		for _, raw := range profs {
+			prof, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := prof["id"].(string)
+			upd, found := updated[strings.TrimSpace(id)]
+			if !found {
+				continue
+			}
+			if v, has := upd["capabilitiesSchemaVersion"]; has {
+				prof["capabilitiesSchemaVersion"] = v
+			}
+			updModels := map[string]map[string]any{}
+			if ums, ok := upd["models"].([]any); ok {
+				for _, uraw := range ums {
+					um, ok := uraw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if mid, _ := um["modelId"].(string); strings.TrimSpace(mid) != "" {
+						updModels[strings.TrimSpace(mid)] = um
+					}
+				}
+			}
+			if fms, ok := prof["models"].([]any); ok {
+				for _, fraw := range fms {
+					fm, ok := fraw.(map[string]any)
+					if !ok {
+						continue
+					}
+					mid, _ := fm["modelId"].(string)
+					um, found := updModels[strings.TrimSpace(mid)]
+					if !found {
+						continue
+					}
+					for _, k := range []string{"supportedEfforts", "defaultEffort", "supportsThinking", "maxTokens", "maxOutputTokens"} {
+						if v, has := um[k]; has {
+							fm[k] = v
+						} else if k == "defaultEffort" {
+							delete(fm, k)
+						}
+					}
+				}
+			}
+		}
+	}
+	merged := byok.MigrateAndNormalizeConfig(fresh)
+	_ = s.applyAndPersistAIConfigLocked(merged, nil)
+	if s.logs != nil {
+		s.logs.Append("byok", "INFO", "Backfilled legacy BYOK supportedEfforts from provider catalogs")
+	}
+}
+
 // GetAIConfigJSON serializes the active AI config to JSON.
 func (s *Server) GetAIConfigJSON() string {
 	cfg := s.GetAIConfig()

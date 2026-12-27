@@ -479,6 +479,7 @@ var PROVIDER_ORDER = [
   'groq',
   'xai',
   'mistral',
+  'commandcode',
   'opencode',
   'custom'
 ];
@@ -546,6 +547,13 @@ var PROVIDER_META = {
     badge: 'Coding',
     placeholderKey: '...',
     helpText: 'Get your API key from console.mistral.ai'
+  },
+  commandcode: {
+    id: 'commandcode',
+    shortName: 'CommandCode',
+    badge: 'Account Sign-In',
+    placeholderKey: 'cc-...',
+    helpText: 'Sign in with your CommandCode account (commandcode.ai) to use included AI models'
   },
   opencode: {
     id: 'opencode',
@@ -632,9 +640,9 @@ function getDefaultConfig() {
         wireProtocol: 'genai',
         customHeaders: {},
         models: [
-          { modelId: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
-          { modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
-          { modelId: 'gemini-2.5-flash-lite-preview-06-17', displayName: 'Gemini 2.5 Flash-Lite', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
+          { modelId: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'gemini-2.5-flash-lite-preview-06-17', displayName: 'Gemini 2.5 Flash-Lite', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
           { modelId: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash', supportsThinking: false, enabled: true, maxTokens: 1048576, maxOutputTokens: 8192 }
         ]
       },
@@ -646,14 +654,14 @@ function getDefaultConfig() {
         wireProtocol: 'openai',
         customHeaders: {},
         models: [
-          { modelId: 'anthropic/claude-sonnet-4', displayName: 'Claude 4 Sonnet (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'anthropic/claude-3.7-sonnet', displayName: 'Claude 3.7 Sonnet (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'google/gemini-2.5-pro-preview', displayName: 'Gemini 2.5 Pro (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
-          { modelId: 'google/gemini-2.5-flash-preview', displayName: 'Gemini 2.5 Flash (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
+          { modelId: 'anthropic/claude-sonnet-4', displayName: 'Claude 4 Sonnet (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'anthropic/claude-3.7-sonnet', displayName: 'Claude 3.7 Sonnet (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'google/gemini-2.5-pro-preview', displayName: 'Gemini 2.5 Pro (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'google/gemini-2.5-flash-preview', displayName: 'Gemini 2.5 Flash (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
           { modelId: 'openai/gpt-4.1', displayName: 'GPT-4.1 (OpenRouter)', supportsThinking: false, enabled: true, maxTokens: 1047576, maxOutputTokens: 32768 },
-          { modelId: 'deepseek/deepseek-r1', displayName: 'DeepSeek R1 (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 32768 },
+          { modelId: 'deepseek/deepseek-r1', displayName: 'DeepSeek R1 (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 32768, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
           { modelId: 'deepseek/deepseek-chat-v3-0324', displayName: 'DeepSeek V3 (OpenRouter)', supportsThinking: false, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 },
-          { modelId: 'qwen/qwq-32b', displayName: 'Qwen QwQ 32B (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 }
+          { modelId: 'qwen/qwq-32b', displayName: 'Qwen QwQ 32B (OpenRouter)', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       openai: {
@@ -667,8 +675,8 @@ function getDefaultConfig() {
           { modelId: 'gpt-4.1', displayName: 'GPT-4.1', supportsThinking: false, enabled: true, maxTokens: 1047576, maxOutputTokens: 32768 },
           { modelId: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', supportsThinking: false, enabled: true, maxTokens: 1047576, maxOutputTokens: 32768 },
           { modelId: 'gpt-4o', displayName: 'GPT-4o', supportsThinking: false, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 },
-          { modelId: 'o4-mini', displayName: 'OpenAI o4-mini (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 100000 },
-          { modelId: 'o3', displayName: 'OpenAI o3 (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 100000 }
+          { modelId: 'o4-mini', displayName: 'OpenAI o4-mini (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 100000, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'o3', displayName: 'OpenAI o3 (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 100000, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       anthropic: {
@@ -679,10 +687,10 @@ function getDefaultConfig() {
         wireProtocol: 'anthropic',
         customHeaders: {},
         models: [
-          { modelId: 'claude-sonnet-4-5-20250929', displayName: 'Claude 4.5 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'claude-sonnet-4-20250514', displayName: 'Claude 4 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'claude-opus-4-20250514', displayName: 'Claude 4 Opus', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000 },
-          { modelId: 'claude-3-7-sonnet-latest', displayName: 'Claude 3.7 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
+          { modelId: 'claude-sonnet-4-5-20250929', displayName: 'Claude 4.5 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-sonnet-4-20250514', displayName: 'Claude 4 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-opus-4-20250514', displayName: 'Claude 4 Opus', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-3-7-sonnet-latest', displayName: 'Claude 3.7 Sonnet', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
           { modelId: 'claude-3-5-haiku-latest', displayName: 'Claude 3.5 Haiku', supportsThinking: false, enabled: true, maxTokens: 200000, maxOutputTokens: 8192 }
         ]
       },
@@ -694,10 +702,10 @@ function getDefaultConfig() {
         wireProtocol: 'anthropic',
         customHeaders: {},
         models: [
-          { modelId: 'claude-sonnet-4-5-20250929', displayName: 'Claude 4.5 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'claude-sonnet-4-20250514', displayName: 'Claude 4 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'claude-opus-4-20250514', displayName: 'Claude 4 Opus (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000 },
-          { modelId: 'claude-3-7-sonnet-latest', displayName: 'Claude 3.7 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 }
+          { modelId: 'claude-sonnet-4-5-20250929', displayName: 'Claude 4.5 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-sonnet-4-20250514', displayName: 'Claude 4 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-opus-4-20250514', displayName: 'Claude 4 Opus (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'claude-3-7-sonnet-latest', displayName: 'Claude 3.7 Sonnet (Custom)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['none', 'low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       deepseek: {
@@ -709,7 +717,7 @@ function getDefaultConfig() {
         customHeaders: {},
         models: [
           { modelId: 'deepseek-chat', displayName: 'DeepSeek V3 (Chat)', supportsThinking: false, enabled: true, maxTokens: 64000, maxOutputTokens: 8192 },
-          { modelId: 'deepseek-reasoner', displayName: 'DeepSeek R1 (Reasoner)', supportsThinking: true, enabled: true, maxTokens: 64000, maxOutputTokens: 8192 }
+          { modelId: 'deepseek-reasoner', displayName: 'DeepSeek R1 (Reasoner)', supportsThinking: true, enabled: true, maxTokens: 64000, maxOutputTokens: 8192, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       groq: {
@@ -721,8 +729,8 @@ function getDefaultConfig() {
         customHeaders: {},
         models: [
           { modelId: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B Versatile', supportsThinking: false, enabled: true, maxTokens: 128000, maxOutputTokens: 32768 },
-          { modelId: 'deepseek-r1-distill-llama-70b', displayName: 'DeepSeek R1 Distill Llama 70B', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 },
-          { modelId: 'qwen-qwq-32b', displayName: 'Qwen QwQ 32B', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 },
+          { modelId: 'deepseek-r1-distill-llama-70b', displayName: 'DeepSeek R1 Distill Llama 70B', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'qwen-qwq-32b', displayName: 'Qwen QwQ 32B', supportsThinking: true, enabled: true, maxTokens: 128000, maxOutputTokens: 16384, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
           { modelId: 'llama-3.1-8b-instant', displayName: 'Llama 3.1 8B Instant', supportsThinking: false, enabled: true, maxTokens: 128000, maxOutputTokens: 8192 }
         ]
       },
@@ -735,7 +743,7 @@ function getDefaultConfig() {
         customHeaders: {},
         models: [
           { modelId: 'grok-3-beta', displayName: 'Grok 3', supportsThinking: false, enabled: true, maxTokens: 131072, maxOutputTokens: 16384 },
-          { modelId: 'grok-3-mini-beta', displayName: 'Grok 3 Mini (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 131072, maxOutputTokens: 16384 }
+          { modelId: 'grok-3-mini-beta', displayName: 'Grok 3 Mini (Reasoning)', supportsThinking: true, enabled: true, maxTokens: 131072, maxOutputTokens: 16384, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       mistral: {
@@ -750,6 +758,22 @@ function getDefaultConfig() {
           { modelId: 'mistral-large-latest', displayName: 'Mistral Large', supportsThinking: false, enabled: true, maxTokens: 128000, maxOutputTokens: 16384 }
         ]
       },
+      commandcode: {
+        name: 'CommandCode Account',
+        description: 'Sign in with your CommandCode account (commandcode.ai) to use included AI models',
+        apiKey: '',
+        baseUrl: 'https://api.commandcode.ai',
+        wireProtocol: 'commandcode',
+        customHeaders: {},
+        models: [
+          { modelId: 'deepseek/deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['none', 'low', 'high', 'max'], defaultEffort: 'high' },
+          { modelId: 'deepseek/deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['none', 'high', 'max'], defaultEffort: 'high' },
+          { modelId: 'moonshotai/Kimi-K3.1-Pro', displayName: 'Kimi K3.1 Pro', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+          { modelId: 'z-ai/glm-5.3-flash', displayName: 'GLM-5.3 Flash', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+          { modelId: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+          { modelId: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 32768, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }
+        ]
+      },
       opencode: {
         name: 'OpenCode Account',
         description: 'Sign in with an OpenCode Console API key (opencode.ai/console)',
@@ -758,10 +782,10 @@ function getDefaultConfig() {
         wireProtocol: 'openai',
         customHeaders: {},
         models: [
-          { modelId: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000 },
-          { modelId: 'gpt-5.2', displayName: 'GPT-5.2 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 400000, maxOutputTokens: 32768 },
-          { modelId: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536 },
-          { modelId: 'glm-5.3', displayName: 'GLM-5.3 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32768 }
+          { modelId: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 64000, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'gpt-5.2', displayName: 'GPT-5.2 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 400000, maxOutputTokens: 32768, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 1048576, maxOutputTokens: 65536, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+          { modelId: 'glm-5.3', displayName: 'GLM-5.3 (OpenCode)', supportsThinking: true, enabled: true, maxTokens: 200000, maxOutputTokens: 32768, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
         ]
       },
       custom: {

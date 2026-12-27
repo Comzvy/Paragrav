@@ -237,7 +237,7 @@ func FetchModelsFromProvider(
 		}
 	}
 
-	models := parseDiscoveredModels(bodyText, isAnthropic)
+	models := parseDiscoveredModelsWithOptions(bodyText, isAnthropic, ib.IsLoopbackBaseURL(cleanURL))
 	return FetchModelsResult{
 		OK:     true,
 		Status: resp.StatusCode,
@@ -346,6 +346,10 @@ func capPublishedMaxOutputTokens(outTok, inTok int) int {
 }
 
 func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel {
+	return parseDiscoveredModelsWithOptions(bodyText, isAnthropic, false)
+}
+
+func parseDiscoveredModelsWithOptions(bodyText string, isAnthropic bool, isLoopback bool) []DiscoveredModel {
 	out := make([]DiscoveredModel, 0)
 	if bodyText == "" {
 		return out
@@ -354,7 +358,7 @@ func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel 
 	if strings.HasPrefix(bodyText, "[") {
 		var arr []any
 		if err := json.Unmarshal([]byte(bodyText), &arr); err == nil {
-			return appendOpenAIOrAnthropicModels(out, arr, isAnthropic)
+			return appendOpenAIOrAnthropicModels(out, arr, isAnthropic, isLoopback)
 		}
 		return out
 	}
@@ -397,9 +401,14 @@ func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel 
 			thinking := boolField(m, "thinking") || IsReasoningModelID(name)
 			inLimit := intField(m, 1048576, "inputTokenLimit", "context_length")
 			outLimit := capPublishedMaxOutputTokens(intField(m, 65536, "outputTokenLimit", "max_output_tokens"), inLimit)
+			explicitEfforts, explicitDisabled := extractDiscoveredModelEfforts(m)
+			thinking = thinking && !explicitDisabled
 			efforts := []string{}
 			defEffort := ""
-			if thinking {
+			if len(explicitEfforts) > 0 {
+				efforts = explicitEfforts
+				defEffort = PickDefaultEffort(efforts, extractDiscoveredDefaultEffort(m))
+			} else if thinking && !isLoopback {
 				nl := strings.ToLower(name)
 				if strings.Contains(nl, "2.5") || strings.Contains(nl, "3") || strings.Contains(nl, "flash") {
 					efforts = append(efforts, "none")
@@ -422,12 +431,12 @@ func parseDiscoveredModels(bodyText string, isAnthropic bool) []DiscoveredModel 
 	}
 
 	if rawData, ok := obj["data"].([]any); ok {
-		return appendOpenAIOrAnthropicModels(out, rawData, isAnthropic)
+		return appendOpenAIOrAnthropicModels(out, rawData, isAnthropic, isLoopback)
 	}
 	return out
 }
 
-func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthropic bool) []DiscoveredModel {
+func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthropic bool, isLoopback bool) []DiscoveredModel {
 	seen := make(map[string]bool, len(rawArr))
 	for _, item := range rawArr {
 		m, ok := item.(map[string]any)
@@ -470,14 +479,20 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 				outLimit = limOut
 			}
 		}
-		efforts := ExtractCanonicalEfforts(m)
-		if efforts == nil {
-			efforts = extractOpenCodeModelEfforts(m)
-		}
+		efforts, explicitDisabled := extractDiscoveredModelEfforts(m)
 		if efforts == nil {
 			efforts = []string{}
 		}
-		thinking := boolField(m, "supportsThinking") || len(efforts) > 0 || IsReasoningModelID(id) || hasOpenCodeReasoning(m)
+		apiSupportsReasoning := hasAPISupportedReasoning(m, efforts)
+		thinking := apiSupportsReasoning || (!explicitDisabled && IsReasoningModelID(id))
+		if len(efforts) == 0 && thinking && !explicitDisabled && !isLoopback {
+			if isAnthropic {
+				efforts = []string{"none", "low", "medium", "high"}
+			} else {
+				efforts = []string{"low", "medium", "high"}
+			}
+		}
+		defEffort := PickDefaultEffort(efforts, extractDiscoveredDefaultEffort(m))
 		out = append(out, DiscoveredModel{
 			ModelID:          id,
 			DisplayName:      disp,
@@ -485,6 +500,7 @@ func appendOpenAIOrAnthropicModels(out []DiscoveredModel, rawArr []any, isAnthro
 			Enabled:          true,
 			MaxTokens:        inLimit,
 			MaxOutputTokens:  capPublishedMaxOutputTokens(outLimit, inLimit),
+			DefaultEffort:    defEffort,
 			SupportedEfforts: efforts,
 		})
 	}
@@ -511,8 +527,11 @@ func hasOpenCodeReasoning(m map[string]any) bool {
 	case bool:
 		return r
 	case map[string]any:
-		if supported, ok := r["supported"].(bool); ok {
-			return supported
+		if supported, ok := r["supported"].(bool); ok && !supported {
+			return false
+		}
+		if _, has := r["supported"]; has {
+			return true
 		}
 		return true
 	}
@@ -541,6 +560,463 @@ func extractOpenCodeModelEfforts(m map[string]any) []string {
 		}
 	}
 	return CanonicalizeEfforts(efforts)
+}
+
+
+// extractEffortListFromAny canonicalizes an effort list supplied either as
+// plain strings ("high", "off", "extra_high") or as objects
+// ({"id":"high"}, {"value":"low"}, {"level":"max"}, {"name":"medium"}).
+func extractEffortListFromAny(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	raw := make([]string, 0, len(arr))
+	for _, item := range arr {
+		switch t := item.(type) {
+		case string:
+			if s := strings.TrimSpace(t); s != "" {
+				raw = append(raw, s)
+			}
+		case map[string]any:
+			for _, k := range []string{"id", "value", "level", "name"} {
+				if s, ok := t[k].(string); ok && strings.TrimSpace(s) != "" {
+					raw = append(raw, strings.TrimSpace(s))
+					break
+				}
+			}
+		}
+	}
+	return CanonicalizeEfforts(raw)
+}
+
+var discoveredEffortListKeys = []string{
+	"supportedEfforts", "supported_efforts",
+	"reasoningEfforts", "reasoning_efforts",
+	"effortLevels", "effort_levels",
+	"reasoningEffortLevels", "reasoning_effort_levels",
+	"efforts", "effort",
+}
+
+var discoveredEffortLevelKeys = []string{"levels"}
+
+// extractDiscoveredModelEfforts extracts explicit reasoning effort tiers from
+// any provider /models schema variant (CommandCode "reasoningEfforts",
+// OpenRouter/OpenAI "supportedEfforts", OpenCode "capabilities.reasoning.effort",
+// and common snake_case aliases). explicitDisabled is true when the provider
+// explicitly declares "no effort support" (null/empty effort list, or
+// reasoning:false / reasoning.supported:false) so callers never fabricate a
+// fallback tier set for such models.
+func extractDiscoveredModelEfforts(m map[string]any) (efforts []string, explicitDisabled bool) {
+	if m == nil {
+		return nil, false
+	}
+	seenEmpty := false
+	scan := func(obj map[string]any, keys []string) {
+		if obj == nil {
+			return
+		}
+		for _, k := range keys {
+			v, has := obj[k]
+			if !has {
+				continue
+			}
+			if v == nil {
+				seenEmpty = true
+				continue
+			}
+			if lst := extractEffortListFromAny(v); len(lst) > 0 {
+				if efforts == nil {
+					efforts = lst
+				}
+			} else if arr, isArr := v.([]any); isArr && len(arr) == 0 {
+				seenEmpty = true
+			}
+		}
+	}
+	scan(m, discoveredEffortListKeys)
+	if caps, ok := m["capabilities"].(map[string]any); ok {
+		scan(caps, discoveredEffortListKeys)
+		if r, ok := caps["reasoning"].(map[string]any); ok {
+			scan(r, append(append([]string{}, discoveredEffortListKeys...), discoveredEffortLevelKeys...))
+		}
+	}
+	if r, ok := m["reasoning"].(map[string]any); ok {
+		scan(r, append(append([]string{}, discoveredEffortListKeys...), discoveredEffortLevelKeys...))
+	}
+	if t, ok := m["thinking"].(map[string]any); ok {
+		scan(t, append(append([]string{}, discoveredEffortListKeys...), discoveredEffortLevelKeys...))
+	}
+	if caps, ok := m["capabilities"].(map[string]any); ok {
+		if b, ok := caps["reasoning"].(bool); ok && !b {
+			explicitDisabled = true
+		}
+		if b, ok := caps["reasoning_text"].(bool); ok && !b {
+			explicitDisabled = true
+		}
+		if r, ok := caps["reasoning"].(map[string]any); ok {
+			if sup, ok := r["supported"].(bool); ok && !sup {
+				explicitDisabled = true
+			}
+		}
+	}
+	if r, ok := m["reasoning"].(map[string]any); ok {
+		if sup, ok := r["supported"].(bool); ok && !sup {
+			explicitDisabled = true
+		}
+	}
+	if len(efforts) == 0 && seenEmpty && hasAnyEffortListKey(m) {
+		explicitDisabled = true
+	}
+	if len(efforts) > 0 {
+		explicitDisabled = false
+	}
+	return efforts, explicitDisabled
+}
+
+func hasAnyEffortListKey(m map[string]any) bool {
+	for _, k := range discoveredEffortListKeys {
+		if _, has := m[k]; has {
+			return true
+		}
+	}
+	if caps, ok := m["capabilities"].(map[string]any); ok {
+		for _, k := range discoveredEffortListKeys {
+			if _, has := caps[k]; has {
+				return true
+			}
+		}
+		if r, ok := caps["reasoning"].(map[string]any); ok {
+			for _, k := range discoveredEffortListKeys {
+				if _, has := r[k]; has {
+					return true
+				}
+			}
+		}
+	}
+	if r, ok := m["reasoning"].(map[string]any); ok {
+		for _, k := range discoveredEffortListKeys {
+			if _, has := r[k]; has {
+				return true
+			}
+		}
+	}
+	if t, ok := m["thinking"].(map[string]any); ok {
+		for _, k := range discoveredEffortListKeys {
+			if _, has := t[k]; has {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extractDiscoveredDefaultEffort reads the provider-declared default effort
+// tier across all supported schema locations.
+func extractDiscoveredDefaultEffort(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	keys := []string{"defaultEffort", "default_effort", "defaultReasoningEffort", "default_reasoning_effort", "default"}
+	scan := func(obj map[string]any) string {
+		if obj == nil {
+			return ""
+		}
+		for _, k := range keys {
+			if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	if d := scan(m); d != "" {
+		return d
+	}
+	if caps, ok := m["capabilities"].(map[string]any); ok {
+		if d := scan(caps); d != "" {
+			return d
+		}
+		if r, ok := caps["reasoning"].(map[string]any); ok {
+			if d := scan(r); d != "" {
+				return d
+			}
+		}
+	}
+	if r, ok := m["reasoning"].(map[string]any); ok {
+		if d := scan(r); d != "" {
+			return d
+		}
+	}
+	if t, ok := m["thinking"].(map[string]any); ok {
+		if d := scan(t); d != "" {
+			return d
+		}
+	}
+	return ""
+}
+
+// hasAPISupportedReasoning reports whether the catalog entry itself declares
+// reasoning support (independent of the model-ID heuristic).
+func hasAPISupportedReasoning(m map[string]any, efforts []string) bool {
+	for _, e := range efforts {
+		if e != "none" {
+			return true
+		}
+	}
+	if boolField(m, "supportsThinking") || boolField(m, "thinking") {
+		return true
+	}
+	if hasOpenCodeReasoning(m) {
+		return true
+	}
+	if caps, ok := m["capabilities"].(map[string]any); ok {
+		if boolField(caps, "reasoning_text") || boolField(caps, "reasoning") {
+			return true
+		}
+	}
+	if r, ok := m["reasoning"].(map[string]any); ok {
+		if boolField(r, "mandatory") || boolField(r, "supported") {
+			return true
+		}
+	}
+	if params, ok := m["supported_parameters"].([]any); ok {
+		for _, p := range params {
+			if s, ok := p.(string); ok {
+				low := strings.ToLower(strings.TrimSpace(s))
+				if low == "reasoning" || low == "reasoning_effort" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// EnsureConfigCapabilitiesSynced backfills supportedEfforts/defaultEffort (and
+// thinking/context metadata) onto an existing saved BYOK config from each
+// profile's provider /models catalog, stamping capabilitiesSchemaVersion.
+// It is a no-op for managed/local profiles and for providers already synced
+// (tracked via syncedKeys, keyed "baseUrl|providerId|wireProtocol"). Returns
+// true when cfg was mutated.
+func EnsureConfigCapabilitiesSynced(ctx context.Context, cfg map[string]any, syncedKeys map[string]bool) bool {
+	if cfg == nil {
+		return false
+	}
+	profilesRaw, ok := cfg["profiles"].([]any)
+	if !ok || len(profilesRaw) == 0 {
+		return false
+	}
+	if syncedKeys == nil {
+		syncedKeys = map[string]bool{}
+	}
+	changed := false
+	for _, rawProf := range profilesRaw {
+		prof, ok := rawProf.(map[string]any)
+		if !ok {
+			continue
+		}
+		spec := ProfileSpec{
+			ID:           firstNonEmptyString(prof, "id"),
+			ProviderID:   strings.TrimSpace(asString(prof["providerId"])),
+			BaseURL:      strings.TrimSpace(asString(prof["baseUrl"])),
+			WireProtocol: strings.TrimSpace(asString(prof["wireProtocol"])),
+			RawJSON:      prof,
+		}
+		if spec.ProviderID == "" {
+			spec.ProviderID = "custom"
+		}
+		if spec.WireProtocol == "" {
+			spec.WireProtocol = NormalizeWireProtocol("", spec.ProviderID)
+		}
+		// Local LLM servers never receive synthetic efforts.
+		if ib.IsManagedLocalProfile(&spec) || ib.IsLocalProfile(&spec) {
+			continue
+		}
+		key := TrimTrailingSlashes(spec.BaseURL) + "|" + spec.ProviderID + "|" + spec.WireProtocol
+		if syncedKeys[key] {
+			continue
+		}
+		modelsRaw, ok := prof["models"].([]any)
+		if !ok || len(modelsRaw) == 0 {
+			syncedKeys[key] = true
+			continue
+		}
+		schemaVer := 0
+		if n, ok2 := asInt(prof["capabilitiesSchemaVersion"]); ok2 {
+			schemaVer = n
+		}
+		needsSync := false
+		for _, rawM := range modelsRaw {
+			mm, ok3 := rawM.(map[string]any)
+			if !ok3 {
+				continue
+			}
+			if enabled, has := mm["enabled"].(bool); has && !enabled {
+				continue
+			}
+			if _, hasEfforts := mm["supportedEfforts"]; !hasEfforts {
+				needsSync = true
+				break
+			}
+			if schemaVer < ib.CapabilitiesSchemaVersion {
+				if strings.EqualFold(spec.ProviderID, "commandcode") {
+					needsSync = true
+					break
+				}
+				if asBool(mm["supportsThinking"], false) {
+					if arr, ok4 := mm["supportedEfforts"].([]any); !ok4 || len(arr) == 0 {
+						needsSync = true
+						break
+					}
+				}
+			}
+		}
+		if !needsSync {
+			continue
+		}
+		syncCtx := ctx
+		var cancel context.CancelFunc
+		if syncCtx == nil {
+			syncCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		}
+		res := FetchModelsFromProvider(syncCtx, spec.ProviderID, spec.BaseURL, strings.TrimSpace(asString(prof["apiKey"])), spec.WireProtocol)
+		if cancel != nil {
+			cancel()
+		}
+		if !res.OK || len(res.Models) == 0 {
+			// Retry on a later catalog refresh instead of permanently skipping.
+			continue
+		}
+		byID := make(map[string]DiscoveredModel, len(res.Models))
+		for _, dm := range res.Models {
+			byID[strings.ToLower(strings.TrimSpace(dm.ModelID))] = dm
+		}
+		for _, rawM := range modelsRaw {
+			mm, ok3 := rawM.(map[string]any)
+			if !ok3 {
+				continue
+			}
+			mid := strings.TrimSpace(asString(mm["modelId"]))
+			if mid == "" {
+				continue
+			}
+			dm, found := byID[strings.ToLower(mid)]
+			if !found {
+				continue
+			}
+			// Preserve the user's enabled flag and display name.
+			efforts := dm.SupportedEfforts
+			if efforts == nil {
+				efforts = []string{}
+			}
+			anyEfforts := make([]any, len(efforts))
+			for i, e := range efforts {
+				anyEfforts[i] = e
+			}
+			if cur, ok4 := mm["supportedEfforts"].([]any); !ok4 || len(cur) != len(anyEfforts) || !anyEffortsEqual(cur, anyEfforts) {
+				mm["supportedEfforts"] = anyEfforts
+				changed = true
+			}
+			if dm.DefaultEffort != "" && asString(mm["defaultEffort"]) != dm.DefaultEffort {
+				mm["defaultEffort"] = dm.DefaultEffort
+				changed = true
+			}
+			if cur, ok4 := mm["supportedEfforts"].([]any); ok4 && len(cur) == 0 {
+				if _, hasDef := mm["defaultEffort"]; hasDef {
+					delete(mm, "defaultEffort")
+					changed = true
+				}
+			}
+			if b, has := mm["supportsThinking"].(bool); !has || b != dm.SupportsThinking {
+				// Only raise to true automatically; never clobber an explicit user toggle to false
+				// when discovery still reports thinking (user may have disabled it deliberately).
+				if dm.SupportsThinking && !has {
+					mm["supportsThinking"] = true
+					changed = true
+				} else if dm.SupportsThinking && !b && len(efforts) > 0 {
+					mm["supportsThinking"] = true
+					changed = true
+				}
+			}
+			if dm.MaxTokens > 0 && asIntVal(mm["maxTokens"]) != dm.MaxTokens {
+				mm["maxTokens"] = dm.MaxTokens
+				changed = true
+			}
+			if dm.MaxOutputTokens > 0 && asIntVal(mm["maxOutputTokens"]) != dm.MaxOutputTokens {
+				mm["maxOutputTokens"] = dm.MaxOutputTokens
+				changed = true
+			}
+		}
+		if schemaVer != ib.CapabilitiesSchemaVersion {
+			prof["capabilitiesSchemaVersion"] = ib.CapabilitiesSchemaVersion
+			changed = true
+		}
+		syncedKeys[key] = true
+	}
+	return changed
+}
+
+func anyEffortsEqual(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		as, aok := a[i].(string)
+		bs, bok := b[i].(string)
+		if !aok || !bok || as != bs {
+			return false
+		}
+	}
+	return true
+}
+
+func asString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func asBool(v any, def bool) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return def
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if !math.IsNaN(n) && !math.IsInf(n, 0) {
+			return int(n), true
+		}
+	case float32:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		if n >= math.MinInt && n <= math.MaxInt {
+			return int(n), true
+		}
+	case uint64:
+		if n <= uint64(math.MaxInt) {
+			return int(n), true
+		}
+	case uint:
+		if uint64(n) <= uint64(math.MaxInt) {
+			return int(n), true
+		}
+	case json.Number:
+		if iv, err := n.Int64(); err == nil {
+			return int(iv), true
+		}
+	}
+	return 0, false
+}
+
+func asIntVal(v any) int {
+	n, _ := asInt(v)
+	return n
 }
 
 func firstNonEmptyString(m map[string]any, keys ...string) string {

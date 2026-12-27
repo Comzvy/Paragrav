@@ -109,6 +109,8 @@ type Server struct {
 	aiConfig              map[string]any
 	pendingSlotMap        map[string]int
 	aiConfigFilePath      string
+	capSyncMu             sync.Mutex
+	syncedCapKeys         map[string]bool
 	aiConfigExists        bool
 	aiConfigMtimeNs       int64
 	aiConfigSize          int64
@@ -240,6 +242,10 @@ func New(opts Options) (*Server, error) {
 	}
 
 	persistSlots := cfgPath != ""
+	var beforeCatalog func(context.Context)
+	if opts.Paths != nil {
+		beforeCatalog = s.ensureCapabilitiesSyncedOnce
+	}
 	hybrid, err := byok.NewHybridProxyServer(byok.ServerOptions{
 		Host:                "127.0.0.1",
 		Port:                opts.PortPlan.GatewayPort,
@@ -254,6 +260,7 @@ func New(opts Options) (*Server, error) {
 		Health:              health,
 		Logger:              gatewayByokLogger{logs: logs},
 		EnsureLocalModel:    s.ensureLocalAIForModel,
+		BeforeCatalogInject: beforeCatalog,
 		AuthToken:           gwToken,
 	})
 	if err != nil {

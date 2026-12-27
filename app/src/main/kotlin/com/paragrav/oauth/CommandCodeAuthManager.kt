@@ -954,23 +954,31 @@ object CommandCodeAuthManager {
 
     fun buildDefaultModelsArray(): JSONArray {
         val arr = JSONArray()
-        fun add(id: String, name: String, thinking: Boolean, ctx: Int, outTok: Int) {
-            arr.put(
-                JSONObject()
-                    .put("modelId", id)
-                    .put("displayName", name)
-                    .put("supportsThinking", thinking)
-                    .put("enabled", true)
-                    .put("maxTokens", ctx)
-                    .put("maxOutputTokens", outTok),
-            )
+        fun add(
+            id: String, name: String, thinking: Boolean, ctx: Int, outTok: Int,
+            efforts: List<String> = emptyList(), defaultEffort: String = ""
+        ) {
+            val obj = JSONObject()
+                .put("modelId", id)
+                .put("displayName", name)
+                .put("supportsThinking", thinking)
+                .put("enabled", true)
+                .put("maxTokens", ctx)
+                .put("maxOutputTokens", outTok)
+            if (efforts.isNotEmpty()) {
+                val ea = JSONArray()
+                for (e in efforts) ea.put(e)
+                obj.put("supportedEfforts", ea)
+                if (defaultEffort.isNotEmpty()) obj.put("defaultEffort", defaultEffort)
+            }
+            arr.put(obj)
         }
-        add("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, 1048576, 32768)
-        add("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, 1048576, 32768)
-        add("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, 1048576, 32768)
-        add("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, 1048576, 32768)
-        add("claude-sonnet-5-5", "Claude Sonnet 5.5", true, 1048576, 32768)
-        add("gpt-6.2-sol", "GPT-6.2 Sol", true, 1048576, 32768)
+        add("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, 1048576, 32768, listOf("none", "low", "high", "max"), "high")
+        add("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, 1048576, 32768, listOf("none", "high", "max"), "high")
+        add("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, 1048576, 32768, listOf("low", "high", "max"), "high")
+        add("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, 1048576, 32768, listOf("low", "high", "max"), "high")
+        add("claude-sonnet-5-5", "Claude Sonnet 5.5", true, 1048576, 32768, listOf("low", "medium", "high", "xhigh", "max"), "medium")
+        add("gpt-6.2-sol", "GPT-6.2 Sol", true, 1048576, 32768, listOf("low", "medium", "high", "xhigh", "max"), "medium")
         return arr
     }
 }

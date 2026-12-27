@@ -66,6 +66,7 @@ const (
 	ByokSetupError          = ib.ByokSetupError
 	ByokRemoteSetupError    = ib.ByokRemoteSetupError
 	MaxJSONNestingDepth     = ib.MaxJSONNestingDepth
+	CapabilitiesSchemaVersion = ib.CapabilitiesSchemaVersion
 )
 
 // Wire translation limits.
@@ -160,6 +161,9 @@ func BuildExhaustedPoolErrorMessage(usable []ProfileSpec, health *AiProfileHealt
 func IsUsableProfile(p *ProfileSpec) bool     { return ib.IsUsableProfile(p) }
 func IsKeylessAllowed(providerID string) bool { return ib.IsKeylessAllowed(providerID) }
 func IsReasoningModelID(id string) bool       { return ib.IsReasoningModelID(id) }
+func DefaultEffortsForProtocol(wireProtocol string) []string {
+	return ib.DefaultEffortsForProtocol(wireProtocol)
+}
 func IsValidModelID(modelID string, allowSlash bool) bool {
 	return ib.IsValidModelID(modelID, allowSlash)
 }

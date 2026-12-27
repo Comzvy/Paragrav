@@ -2082,6 +2082,88 @@ class HybridProxyTest {
         }
     }
 
+    @Throws(Exception::class)
+    private fun testUniversalReasoningEffortDiscovery() {
+        fun effortsOf(discovered: JSONArray, idx: Int): String {
+            val arr = discovered.optJSONObject(idx)?.optJSONArray("supportedEfforts") ?: return "<missing>"
+            val out = ArrayList<String>()
+            for (j in 0 until arr.length()) out.add(arr.optString(j, ""))
+            return out.joinToString(",")
+        }
+        fun discoveredFor(body: String, isAnthropic: Boolean = false, isLoopback: Boolean = false): JSONArray {
+            val disc = JSONArray()
+            AiModelManager.parseOpenAiOrAnthropicModelArray(JSONArray(body), disc, isAnthropic, isLoopback, 0L)
+            return disc
+        }
+
+        // CommandCode live schema: reasoningEfforts camelCase, "off" -> "none".
+        val cc = discoveredFor("""[{"id":"claude-sonnet-5-6","name":"Claude Sonnet 5.6","type":"chat","reasoningEfforts":["low","medium","high","xhigh","max"]},{"id":"deepseek/deepseek-v4-pro","name":"DeepSeek V4 Pro","type":"chat","reasoningEfforts":["off","high","max"]},{"id":"amazon/ergo-1.0","name":"Ergo 1.0","type":"chat","reasoningEfforts":null}]""")
+        assertEq("cc parsed count", 3, cc.length())
+        assertEq("cc sonnet efforts", "low,medium,high,xhigh,max", effortsOf(cc, 0))
+        assertEq("cc sonnet default", "medium", cc.optJSONObject(0)!!.optString("defaultEffort", ""))
+        assertEq("cc sonnet thinking", true, cc.optJSONObject(0)!!.optBoolean("supportsThinking", false))
+        assertEq("cc v4pro efforts", "none,high,max", effortsOf(cc, 1))
+        assertEq("cc v4pro default", "high", cc.optJSONObject(1)!!.optString("defaultEffort", ""))
+        assertEq("cc ergo efforts empty", "", effortsOf(cc, 2))
+        assertEq("cc ergo default empty", "", cc.optJSONObject(2)!!.optString("defaultEffort", ""))
+        assertEq("cc ergo thinking false", false, cc.optJSONObject(2)!!.optBoolean("supportsThinking", true))
+
+        // OpenRouter: supported_parameters declares reasoning, no explicit list -> fallback.
+        val orDisc = discoveredFor("""[{"id":"openai/o3","type":"chat","supported_parameters":["reasoning","reasoning_effort"]}]""")
+        assertEq("or efforts", "low,medium,high", effortsOf(orDisc, 0))
+        assertEq("or default", "medium", orDisc.optJSONObject(0)!!.optString("defaultEffort", ""))
+
+        // Bare OpenAI -> LMH; bare Anthropic -> none+LMH.
+        val bareOai = discoveredFor("""[{"id":"gpt-5.2","type":"chat"}]""")
+        assertEq("bare gpt-5.2 efforts", "low,medium,high", effortsOf(bareOai, 0))
+        assertEq("bare gpt-5.2 thinking", true, bareOai.optJSONObject(0)!!.optBoolean("supportsThinking", false))
+        val bareAnth = discoveredFor("""[{"id":"claude-sonnet-4-5-20250929","type":"chat"}]""", isAnthropic = true)
+        assertEq("bare anthropic efforts", "none,low,medium,high", effortsOf(bareAnth, 0))
+        assertEq("bare anthropic default", "medium", bareAnth.optJSONObject(0)!!.optString("defaultEffort", ""))
+
+        // Custom schema variants.
+        val c1 = discoveredFor("""[{"id":"custom-a","type":"chat","effortLevels":["low","high"]}]""")
+        assertEq("effortLevels", "low,high", effortsOf(c1, 0))
+        val c2 = discoveredFor("""[{"id":"custom-b","type":"chat","reasoning_efforts":["medium","max"]}]""")
+        assertEq("reasoning_efforts", "medium,max", effortsOf(c2, 0))
+        val c3 = discoveredFor("""[{"id":"custom-c","type":"chat","thinking":{"efforts":["low","medium"]}}]""")
+        assertEq("thinking.efforts", "low,medium", effortsOf(c3, 0))
+        val c4 = discoveredFor("""[{"id":"custom-d","type":"chat","supportedEfforts":[{"id":"low"},{"id":"high"}]}]""")
+        assertEq("object effort items", "low,high", effortsOf(c4, 0))
+
+        // Explicitly disabled reasoning never gets a fabricated fallback.
+        val d1 = discoveredFor("""[{"id":"o3","type":"chat","capabilities":{"reasoning":false}}]""")
+        assertEq("disabled bool efforts empty", "", effortsOf(d1, 0))
+        assertEq("disabled bool thinking false", false, d1.optJSONObject(0)!!.optBoolean("supportsThinking", true))
+        val d2 = discoveredFor("""[{"id":"o3","type":"chat","capabilities":{"reasoning":{"supported":false}}}]""")
+        assertEq("disabled supported=false efforts empty", "", effortsOf(d2, 0))
+        assertEq("disabled supported=false thinking false", false, d2.optJSONObject(0)!!.optBoolean("supportsThinking", true))
+
+        // Loopback models never receive synthetic efforts.
+        val lb = discoveredFor("""[{"id":"o3","type":"chat"}]""", isLoopback = true)
+        assertEq("loopback efforts empty", "", effortsOf(lb, 0))
+
+        // applyCapabilitiesToModelsArray copies efforts/defaultEffort onto saved profiles.
+        val profModels = JSONArray().put(
+            JSONObject().put("modelId", "deepseek/deepseek-v4.1-flash").put("displayName", "DeepSeek V4.1 Flash")
+                .put("enabled", true).put("supportedEfforts", JSONArray())
+        )
+        val byId = HashMap<String, JSONObject>()
+        byId["deepseek/deepseek-v4.1-flash"] = JSONObject()
+            .put("modelId", "deepseek/deepseek-v4.1-flash")
+            .put("supportsThinking", true)
+            .put("supportedEfforts", JSONArray().put("none").put("low").put("high").put("max"))
+            .put("defaultEffort", "high")
+        val changed = AiModelManager.applyCapabilitiesToModelsArray(profModels, byId, false)
+        assertEq("applyCapabilities changed", true, changed)
+        val pm0 = profModels.optJSONObject(0)!!
+        val pmEfforts = ArrayList<String>()
+        val pmArr = pm0.optJSONArray("supportedEfforts") ?: JSONArray()
+        for (j in 0 until pmArr.length()) pmEfforts.add(pmArr.optString(j, ""))
+        assertEq("applyCapabilities efforts", "none,low,high,max", pmEfforts.joinToString(","))
+        assertEq("applyCapabilities default", "high", pm0.optString("defaultEffort", ""))
+    }
+
     @Test
     @Throws(Exception::class)
     fun runSuite() {
@@ -2117,6 +2199,7 @@ class HybridProxyTest {
         testBoundedGatewayExecutor()
         testOAuthRefreshStatusAndOrchestratorV242()
         testPostForceRefreshUserStatusHttp()
+        testUniversalReasoningEffortDiscovery()
         println("HybridProxyTest: $passed assertions passed.")
     }
 

@@ -158,6 +158,10 @@ type ServerOptions struct {
 	// auto-start llama-server.exe on demand.
 	EnsureLocalModel func(ctx context.Context, modelID string) error
 
+	// BeforeCatalogInject runs outside stateMu right before fetchAvailableModels
+	// injects BYOK models; hosts use it to backfill legacy supportedEfforts.
+	BeforeCatalogInject func(ctx context.Context)
+
 	// AuthToken is the per-start sidecar secret. Empty values are resolved from
 	// AGY_BYOK_TOKEN or generated. The secret is never taken from argv.
 	AuthToken string
@@ -1391,6 +1395,7 @@ type HybridProxyServer struct {
 
 	ensureMu         sync.RWMutex
 	ensureLocalModel func(ctx context.Context, modelID string) error
+	beforeCatalogInject func(ctx context.Context)
 
 	stateMu      sync.Mutex
 	persistMu    sync.Mutex
@@ -1486,6 +1491,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		health:              health,
 		logger:              logger,
 		ensureLocalModel:    opts.EnsureLocalModel,
+		beforeCatalogInject: opts.BeforeCatalogInject,
 		state: serverState{
 			config:  MigrateAndNormalizeConfig(opts.InitialConfig),
 			slotMap: SanitizeSlotMapInt(opts.InitialSlotMap),
@@ -2127,6 +2133,9 @@ func (s *HybridProxyServer) handleFetchAvailableModels(
 	}
 
 	shouldPersist := false
+	if s.beforeCatalogInject != nil {
+		s.beforeCatalogInject(ctx)
+	}
 	s.stateMu.Lock()
 	warn := s.reloadStateLocked()
 	_, slotMapChanged := InjectHybridModelsIntoCatalog(

@@ -91,6 +91,15 @@ object AiModelManager {
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val CAPABILITY_SYNC_IN_FLIGHT: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val DISCOVERED_EFFORT_LIST_KEYS = arrayOf(
+        "supportedEfforts", "supported_efforts",
+        "reasoningEfforts", "reasoning_efforts",
+        "effortLevels", "effort_levels",
+        "reasoningEffortLevels", "reasoning_effort_levels",
+        "efforts", "effort"
+    )
+    private val DISCOVERED_EFFORT_LEVEL_KEYS = arrayOf("levels")
+
     private val CACHED_MODEL_CAPABILITIES: ConcurrentHashMap<String, Map<String, JSONObject>> =
         ConcurrentHashMap()
 
@@ -459,11 +468,23 @@ object AiModelManager {
             return false
         }
         var missingMetadata = false
+        val schemaVer = spec.rawJson.optInt("capabilitiesSchemaVersion", 0)
+        val isNonLocal = !CloudCodeHybridProxy.isLocalProfile(spec)
         for (i in 0 until mArr.length()) {
             val m = mArr.optJSONObject(i)
             if (m != null && m.optBoolean("enabled", true) && !m.has("supportedEfforts")) {
                 missingMetadata = true
                 break
+            }
+            if (isNonLocal && schemaVer < AiProfileStore.CAPABILITIES_SCHEMA_VERSION && m != null && m.optBoolean("enabled", true)) {
+                if ("commandcode".equals(spec.providerId, ignoreCase = true)) {
+                    missingMetadata = true
+                    break
+                }
+                if (m.optBoolean("supportsThinking", false) && (m.optJSONArray("supportedEfforts")?.length() ?: 0) == 0) {
+                    missingMetadata = true
+                    break
+                }
             }
         }
         if (!missingMetadata) {
@@ -514,6 +535,9 @@ object AiModelManager {
 
             val specManagedLocal = CloudCodeHybridProxy.isManagedLocalProfile(spec)
             val inPlaceUpdated = applyCapabilitiesToModelsArray(mArr, byId, specManagedLocal)
+            if (spec.rawJson.optInt("capabilitiesSchemaVersion", 0) != AiProfileStore.CAPABILITIES_SCHEMA_VERSION) {
+                spec.rawJson.put("capabilitiesSchemaVersion", AiProfileStore.CAPABILITIES_SCHEMA_VERSION)
+            }
 
             val appContext = context.applicationContext ?: context
             var configChanged = false
@@ -532,12 +556,22 @@ object AiModelManager {
                             if (applyCapabilitiesToModelsArray(pmArr, byId, pManagedLocal)) {
                                 configChanged = true
                             }
+                            if (p.optInt("capabilitiesSchemaVersion", 0) != AiProfileStore.CAPABILITIES_SCHEMA_VERSION) {
+                                p.put("capabilitiesSchemaVersion", AiProfileStore.CAPABILITIES_SCHEMA_VERSION)
+                                configChanged = true
+                            }
                         }
                     }
                 }
                 if (configChanged) {
                     val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     prefs.edit().putString(KEY_CONFIG_JSON, cfg.toString()).commit()
+                    try {
+                        if (GoByokSidecar.isRunning()) {
+                            GoByokSidecar.syncConfigFile(appContext.filesDir, cfg.toString())
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             CAPABILITY_SYNCED_PROFILES.add(spec.id)
@@ -1546,7 +1580,7 @@ object AiModelManager {
                             if (!supportsGen) continue
                         }
                         val disp = item.optString("displayName", item.optString("display_name", name))
-                        val thinking = item.optBoolean("thinking", false) || isReasoningModelId(name)
+                        val thinking = item.optBoolean("thinking", false) || AiProfileStore.isReasoningModelId(name)
                         val mObj = JSONObject()
                         mObj.put("modelId", name)
                         mObj.put("displayName", disp)
@@ -1557,8 +1591,13 @@ object AiModelManager {
                         mObj.put("maxOutputTokens", capPublishedMaxOutputTokens(
                             item.optLong("outputTokenLimit", 65536L), gInputLimit
                         ))
+                        val (gExplicitEfforts, gExplicitDisabled) = extractEffortsWithDisabled(item)
                         val gEfforts = JSONArray()
-                        if (thinking) {
+                        if (gExplicitEfforts.isNotEmpty()) {
+                            for (ef in gExplicitEfforts) gEfforts.put(ef)
+                            val gDef = AiProfileStore.pickDefaultEffort(gExplicitEfforts, extractDefaultEffortFromModelJson(item))
+                            if (gDef.isNotEmpty()) mObj.put("defaultEffort", gDef)
+                        } else if (thinking && !gExplicitDisabled) {
                             val nLower = name.lowercase(Locale.US)
                             if (nLower.contains("2.5") || nLower.contains("3") || nLower.contains("flash")) {
                                 gEfforts.put("none")
@@ -1592,33 +1631,112 @@ object AiModelManager {
         }
     }
 
-    private fun extractEffortsFromModelJson(item: JSONObject?): List<String> {
-        if (item == null) return Collections.emptyList()
-        val caps = item.optJSONObject("capabilities")
-        val reasoningObj = item.optJSONObject("reasoning")
-        var src: JSONArray? = null
-        if (caps != null) {
-            src = caps.optJSONArray("efforts") ?: caps.optJSONArray("supported_efforts")
-        }
-        if (src == null && reasoningObj != null) {
-            src = reasoningObj.optJSONArray("supported_efforts") ?: reasoningObj.optJSONArray("efforts")
-        }
-        if (src == null && caps != null) {
-            src = caps.optJSONObject("reasoning")?.optJSONArray("effort")
-                ?: caps.optJSONObject("reasoning")?.optJSONArray("efforts")
-        }
-        if (src == null) src = item.optJSONArray("supported_efforts")
-        if (src == null) src = item.optJSONArray("efforts")
-        if (src == null) src = item.optJSONArray("reasoning_efforts")
-        if (src == null || src.length() == 0) return Collections.emptyList()
-        val raw = ArrayList<String>(src.length())
-        for (i in 0 until src.length()) {
-            val v = src.optString(i, "").trim()
-            if (v.isNotEmpty()) raw.add(v)
+    private fun extractEffortStringsFromArray(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return Collections.emptyList()
+        val raw = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val el = arr.opt(i)
+            when (el) {
+                is String -> {
+                    val v = el.trim()
+                    if (v.isNotEmpty()) raw.add(v)
+                }
+                is JSONObject -> {
+                    for (k in arrayOf("id", "value", "level", "name")) {
+                        val v = el.optString(k, "").trim()
+                        if (v.isNotEmpty()) {
+                            raw.add(v)
+                            break
+                        }
+                    }
+                }
+            }
         }
         return AiProfileStore.canonicalizeEfforts(raw)
     }
 
+    private fun extractEffortsWithDisabled(item: JSONObject?): Pair<List<String>, Boolean> {
+        if (item == null) return Pair(Collections.emptyList(), false)
+        var efforts: List<String> = Collections.emptyList()
+        var seenEmpty = false
+        fun hasEffortListKey(obj: JSONObject?, keys: Array<String>): Boolean {
+            if (obj == null) return false
+            for (k in keys) if (obj.has(k)) return true
+            return false
+        }
+        val baseKeys = DISCOVERED_EFFORT_LIST_KEYS
+        val levelKeys = DISCOVERED_EFFORT_LEVEL_KEYS
+        fun scan(obj: JSONObject?, keys: Array<String>) {
+            if (obj == null) return
+            for (k in keys) {
+                if (!obj.has(k)) continue
+                val v = obj.opt(k)
+                if (v == null || v === JSONObject.NULL) {
+                    seenEmpty = true
+                    continue
+                }
+                val arr = obj.optJSONArray(k)
+                if (arr != null) {
+                    val lst = extractEffortStringsFromArray(arr)
+                    if (lst.isNotEmpty() && efforts.isEmpty()) efforts = lst
+                    else if (arr.length() == 0) seenEmpty = true
+                }
+            }
+        }
+        val caps = item.optJSONObject("capabilities")
+        val capReasoning = caps?.optJSONObject("reasoning")
+        scan(item, baseKeys)
+        scan(caps, baseKeys)
+        scan(capReasoning, baseKeys + levelKeys)
+        scan(item.optJSONObject("reasoning"), baseKeys + levelKeys)
+        scan(item.optJSONObject("thinking"), baseKeys + levelKeys)
+        var explicitDisabled = false
+        if (caps != null) {
+            if (caps.has("reasoning") && caps.opt("reasoning") is Boolean && !caps.optBoolean("reasoning", false)) explicitDisabled = true
+            if (caps.has("reasoning_text") && !caps.optBoolean("reasoning_text", false)) explicitDisabled = true
+            if (capReasoning != null && capReasoning.has("supported") && !capReasoning.optBoolean("supported", true)) explicitDisabled = true
+        }
+        val reasoningObj = item.optJSONObject("reasoning")
+        if (reasoningObj != null && reasoningObj.has("supported") && !reasoningObj.optBoolean("supported", true)) explicitDisabled = true
+        if (efforts.isEmpty() && seenEmpty) {
+            val anyKey = hasEffortListKey(item, baseKeys) || hasEffortListKey(caps, baseKeys) ||
+                hasEffortListKey(capReasoning, baseKeys + levelKeys) ||
+                hasEffortListKey(reasoningObj, baseKeys + levelKeys) ||
+                hasEffortListKey(item.optJSONObject("thinking"), baseKeys + levelKeys)
+            if (anyKey) explicitDisabled = true
+        }
+        if (efforts.isNotEmpty()) explicitDisabled = false
+        return Pair(efforts, explicitDisabled)
+    }
+
+    private fun extractEffortsFromModelJson(item: JSONObject?): List<String> {
+        return extractEffortsWithDisabled(item).first
+    }
+
+    private fun hasExplicitlyDisabledEfforts(item: JSONObject?): Boolean {
+        return extractEffortsWithDisabled(item).second
+    }
+
+    private fun extractDefaultEffortFromModelJson(item: JSONObject?): String {
+        if (item == null) return ""
+        val keys = arrayOf("defaultEffort", "default_effort", "defaultReasoningEffort", "default_reasoning_effort", "default")
+        fun scan(obj: JSONObject?): String {
+            if (obj == null) return ""
+            for (k in keys) {
+                val v = obj.optString(k, "").trim()
+                if (v.isNotEmpty()) return v
+            }
+            return ""
+        }
+        var d = scan(item)
+        if (d.isNotEmpty()) return d
+        val caps = item.optJSONObject("capabilities")
+        d = scan(caps); if (d.isNotEmpty()) return d
+        d = scan(caps?.optJSONObject("reasoning")); if (d.isNotEmpty()) return d
+        d = scan(item.optJSONObject("reasoning")); if (d.isNotEmpty()) return d
+        d = scan(item.optJSONObject("thinking")); if (d.isNotEmpty()) return d
+        return ""
+    }
     private fun containsStringInJsonArray(arr: JSONArray?, targetLower: String?): Boolean {
         if (arr == null || targetLower == null) return false
         for (i in 0 until arr.length()) {
@@ -1753,20 +1871,17 @@ object AiModelManager {
             ).trim()
             if (disp.isEmpty()) disp = id
 
-            val efforts = extractEffortsFromModelJson(item)
+            val (rawEfforts, rawExplicitDisabled) = extractEffortsWithDisabled(item)
+            var efforts = rawEfforts
             val caps = item.optJSONObject("capabilities")
             val reasoningObj = item.optJSONObject("reasoning")
             val supportedParams = item.optJSONArray("supported_parameters")
 
-            var apiDefault = caps?.optString("default_effort", "") ?: ""
-            if (apiDefault.isEmpty() && reasoningObj != null) {
-                apiDefault = reasoningObj.optString("default_effort", "")
-            }
-            if (apiDefault.isEmpty()) {
-                apiDefault = item.optString("default_effort", "")
-            }
-            val defEffort = AiProfileStore.pickDefaultEffort(efforts, apiDefault)
+            val apiDefault = extractDefaultEffortFromModelJson(item)
+            var defEffort = AiProfileStore.pickDefaultEffort(efforts, apiDefault)
 
+            val capReasoningObj = caps?.optJSONObject("reasoning")
+            val capReasoningSupported = capReasoningObj != null && capReasoningObj.optBoolean("supported", true)
             var hasNonNoneEffort = false
             for (e in efforts) {
                 if ("none" != e) {
@@ -1774,17 +1889,20 @@ object AiModelManager {
                     break
                 }
             }
-            val explicitCapNoReasoning = caps != null &&
-                caps.has("reasoning_text") &&
-                !caps.optBoolean("reasoning_text", false) &&
-                efforts.isEmpty()
             val apiSupportsReasoning = hasNonNoneEffort ||
+                item.optBoolean("supportsThinking", false) ||
+                item.optBoolean("thinking", false) ||
                 (caps != null && (caps.optBoolean("reasoning_text", false) || caps.optBoolean("reasoning", false))) ||
-                (caps?.optJSONObject("reasoning") != null) ||
-                (reasoningObj != null && reasoningObj.optBoolean("mandatory", false)) ||
+                capReasoningSupported ||
+                (reasoningObj != null && (reasoningObj.optBoolean("mandatory", false) || reasoningObj.optBoolean("supported", false))) ||
                 containsStringInJsonArray(supportedParams, "reasoning") ||
                 containsStringInJsonArray(supportedParams, "reasoning_effort")
-            val thinking = apiSupportsReasoning || (!explicitCapNoReasoning && isReasoningModelId(id))
+            val explicitDisabled = rawExplicitDisabled && efforts.isEmpty()
+            var thinking = apiSupportsReasoning || (!explicitDisabled && AiProfileStore.isReasoningModelId(id))
+            if (efforts.isEmpty() && thinking && !explicitDisabled && !isLoopback) {
+                efforts = if (isAnthropic) listOf("none", "low", "medium", "high") else listOf("low", "medium", "high")
+                defEffort = AiProfileStore.pickDefaultEffort(efforts, apiDefault)
+            }
 
             val defaultCtx = if (isLoopback) {
                 8192L
@@ -1853,18 +1971,6 @@ object AiModelManager {
             }
             discovered.put(mObj)
         }
-    }
-
-    private fun isReasoningModelId(id: String?): Boolean {
-        if (id == null) return false
-        val lower = id.lowercase(Locale.US)
-        return lower.contains("o1") || lower.contains("o3") || lower.contains("o4") ||
-            lower.contains("reasoner") || lower.contains("-r1") || lower.contains("/r1") ||
-            lower.contains("qwq") || lower.contains("thinking") ||
-            lower.contains("claude-3-7") || lower.contains("claude-sonnet-4") ||
-            lower.contains("claude-opus-4") || lower.contains("claude-4") ||
-            lower.contains("gemini-2.5") || lower.contains("gemini-3") ||
-            lower.contains("grok-3-mini")
     }
 
     private fun probeAnthropicEndpoint(
@@ -4681,10 +4787,10 @@ object AiModelManager {
     @Throws(Exception::class)
     private fun buildDefaultAnthropicModelsArray(): JSONArray {
         val arr = JSONArray()
-        arr.put(makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L))
-        arr.put(makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L))
-        arr.put(makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L))
-        arr.put(makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L))
+        arr.put(makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"))
+        arr.put(makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"))
+        arr.put(makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L, listOf("none", "low", "medium", "high"), "medium"))
+        arr.put(makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"))
         arr.put(makeModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, 200000L, 8192L))
         return arr
     }
@@ -4706,9 +4812,9 @@ object AiModelManager {
                     "https://generativelanguage.googleapis.com",
                     "genai",
                     arrayOf(
-                        makeModel("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576L, 65536L),
-                        makeModel("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576L, 65536L),
-                        makeModel("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576L, 65536L),
+                        makeModel("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576L, 65536L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576L, 65536L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576L, 65536L, listOf("none", "low", "medium", "high"), "medium"),
                         makeModel("gemini-2.0-flash", "Gemini 2.0 Flash", false, true, 1048576L, 8192L)
                     )
                 )
@@ -4726,8 +4832,8 @@ object AiModelManager {
                         makeModel("gpt-4.1", "GPT-4.1", false, true, 1047576L, 32768L),
                         makeModel("gpt-4.1-mini", "GPT-4.1 Mini", false, true, 1047576L, 32768L),
                         makeModel("gpt-4o", "GPT-4o", false, true, 128000L, 16384L),
-                        makeModel("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000L, 100000L),
-                        makeModel("o3", "OpenAI o3 (Reasoning)", true, true, 200000L, 100000L)
+                        makeModel("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000L, 100000L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("o3", "OpenAI o3 (Reasoning)", true, true, 200000L, 100000L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4741,10 +4847,10 @@ object AiModelManager {
                     "https://api.anthropic.com/v1",
                     "anthropic",
                     arrayOf(
-                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L),
-                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L),
-                        makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L),
-                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L),
+                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000L, 32000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"),
                         makeModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, 200000L, 8192L)
                     )
                 )
@@ -4759,10 +4865,10 @@ object AiModelManager {
                     "https://api.anthropic.com/v1",
                     "anthropic",
                     arrayOf(
-                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet (Custom)", true, true, 200000L, 64000L),
-                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet (Custom)", true, true, 200000L, 64000L),
-                        makeModel("claude-opus-4-20250514", "Claude 4 Opus (Custom)", true, true, 200000L, 32000L),
-                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet (Custom)", true, true, 200000L, 64000L)
+                        makeModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet (Custom)", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-sonnet-4-20250514", "Claude 4 Sonnet (Custom)", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-opus-4-20250514", "Claude 4 Opus (Custom)", true, true, 200000L, 32000L, listOf("none", "low", "medium", "high"), "medium"),
+                        makeModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet (Custom)", true, true, 200000L, 64000L, listOf("none", "low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4776,14 +4882,14 @@ object AiModelManager {
                     "https://openrouter.ai/api/v1",
                     "openai",
                     arrayOf(
-                        makeModel("anthropic/claude-sonnet-4", "Claude 4 Sonnet (OpenRouter)", true, true, 200000L, 64000L),
-                        makeModel("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet (OpenRouter)", true, true, 200000L, 64000L),
-                        makeModel("google/gemini-2.5-pro-preview", "Gemini 2.5 Pro (OpenRouter)", true, true, 1048576L, 65536L),
-                        makeModel("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576L, 65536L),
+                        makeModel("anthropic/claude-sonnet-4", "Claude 4 Sonnet (OpenRouter)", true, true, 200000L, 64000L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet (OpenRouter)", true, true, 200000L, 64000L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("google/gemini-2.5-pro-preview", "Gemini 2.5 Pro (OpenRouter)", true, true, 1048576L, 65536L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576L, 65536L, listOf("low", "medium", "high"), "medium"),
                         makeModel("openai/gpt-4.1", "GPT-4.1 (OpenRouter)", false, true, 1047576L, 32768L),
-                        makeModel("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000L, 32768L),
+                        makeModel("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000L, 32768L, listOf("low", "medium", "high"), "medium"),
                         makeModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000L, 16384L),
-                        makeModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000L, 16384L)
+                        makeModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4798,7 +4904,7 @@ object AiModelManager {
                     "openai",
                     arrayOf(
                         makeModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 64000L, 8192L),
-                        makeModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000L, 8192L)
+                        makeModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000L, 8192L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4813,8 +4919,8 @@ object AiModelManager {
                     "openai",
                     arrayOf(
                         makeModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, 128000L, 32768L),
-                        makeModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000L, 16384L),
-                        makeModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000L, 16384L),
+                        makeModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000L, 16384L, listOf("low", "medium", "high"), "medium"),
                         makeModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, 128000L, 8192L)
                     )
                 )
@@ -4830,7 +4936,7 @@ object AiModelManager {
                     "openai",
                     arrayOf(
                         makeModel("grok-3-beta", "Grok 3", false, true, 131072L, 16384L),
-                        makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 16384L)
+                        makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 16384L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4859,12 +4965,12 @@ object AiModelManager {
                     "https://api.commandcode.ai",
                     "commandcode",
                     arrayOf(
-                        makeModel("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576L, 32768L),
-                        makeModel("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576L, 32768L),
-                        makeModel("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576L, 32768L),
-                        makeModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576L, 32768L),
-                        makeModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576L, 32768L),
-                        makeModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576L, 32768L)
+                        makeModel("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576L, 32768L, listOf("none", "low", "high", "max"), "high"),
+                        makeModel("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576L, 32768L, listOf("none", "high", "max"), "high"),
+                        makeModel("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576L, 32768L, listOf("low", "high", "max"), "high"),
+                        makeModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576L, 32768L, listOf("low", "high", "max"), "high"),
+                        makeModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576L, 32768L, listOf("low", "medium", "high", "xhigh", "max"), "medium"),
+                        makeModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576L, 32768L, listOf("low", "medium", "high", "xhigh", "max"), "medium")
                     )
                 )
             )
@@ -4879,10 +4985,10 @@ object AiModelManager {
                     "openai",
                     arrayOf(
                         // Paid Console / Go models
-                        makeModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000L, 64000L),
-                        makeModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000L, 32768L),
-                        makeModel("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576L, 65536L),
-                        makeModel("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000L, 32768L)
+                        makeModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000L, 64000L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000L, 32768L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576L, 65536L, listOf("low", "medium", "high"), "medium"),
+                        makeModel("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000L, 32768L, listOf("low", "medium", "high"), "medium")
                     )
                 )
             )
@@ -4937,7 +5043,9 @@ object AiModelManager {
         supportsThinking: Boolean,
         enabled: Boolean,
         maxTokens: Long,
-        maxOutputTokens: Long
+        maxOutputTokens: Long,
+        supportedEfforts: List<String>? = null,
+        defaultEffort: String? = null
     ): JSONObject {
         val m = JSONObject()
         m.put("modelId", modelId)
@@ -4946,6 +5054,12 @@ object AiModelManager {
         m.put("enabled", enabled)
         m.put("maxTokens", maxTokens)
         m.put("maxOutputTokens", capPublishedMaxOutputTokens(maxOutputTokens, maxTokens))
+        if (!supportedEfforts.isNullOrEmpty()) {
+            val arr = JSONArray()
+            for (e in supportedEfforts) arr.put(e)
+            m.put("supportedEfforts", arr)
+            if (!defaultEffort.isNullOrEmpty()) m.put("defaultEffort", defaultEffort)
+        }
         return m
     }
 }

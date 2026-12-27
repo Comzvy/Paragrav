@@ -27,6 +27,10 @@ const (
 	ByokSetupError          = "No API key configured yet. Import your Android BYOK bundle (`agy-byok-proxy import <bundle.json>`) to enable Custom API Key models."
 	ByokRemoteSetupError    = "No API key configured yet. Enable Remote BYOK from the Paragrav Android app (Remote Desktop -> BYOK -> Enable) so the proxy receives its config.json and API keys automatically."
 	MaxJSONNestingDepth     = 16
+	// CapabilitiesSchemaVersion is bumped whenever the discovery/static effort
+	// metadata interpretation changes so saved profiles re-sync their
+	// supportedEfforts automatically.
+	CapabilitiesSchemaVersion = 2
 )
 
 // CanonicalEffortOrder defines the canonical ascending reasoning effort tiers.
@@ -74,7 +78,11 @@ type ProfileSpec struct {
 }
 
 func makeDefaultModel(modelID, displayName string, supportsThinking, enabled bool, maxTokens, maxOutputTokens int) map[string]any {
-	return map[string]any{
+	return makeDefaultModelWithEfforts(modelID, displayName, supportsThinking, enabled, maxTokens, maxOutputTokens, nil, "")
+}
+
+func makeDefaultModelWithEfforts(modelID, displayName string, supportsThinking, enabled bool, maxTokens, maxOutputTokens int, efforts []string, defaultEffort string) map[string]any {
+	m := map[string]any{
 		"modelId":          modelID,
 		"displayName":      displayName,
 		"supportsThinking": supportsThinking,
@@ -82,6 +90,17 @@ func makeDefaultModel(modelID, displayName string, supportsThinking, enabled boo
 		"maxTokens":        maxTokens,
 		"maxOutputTokens":  maxOutputTokens,
 	}
+	if len(efforts) > 0 {
+		anyEff := make([]any, len(efforts))
+		for i, e := range efforts {
+			anyEff[i] = e
+		}
+		m["supportedEfforts"] = anyEff
+		if defaultEffort != "" {
+			m["defaultEffort"] = defaultEffort
+		}
+	}
+	return m
 }
 
 func makeDefaultProvider(name, description, baseURL, wireProtocol string, models []any) map[string]any {
@@ -114,9 +133,9 @@ func BuildDefaultConfig() map[string]any {
 				"https://generativelanguage.googleapis.com",
 				"genai",
 				[]any{
-					makeDefaultModel("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576, 65536),
-					makeDefaultModel("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576, 65536),
-					makeDefaultModel("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576, 65536),
+					makeDefaultModelWithEfforts("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("gemini-2.5-flash-lite-preview-06-17", "Gemini 2.5 Flash-Lite", true, true, 1048576, 65536, []string{"none", "low", "medium", "high"}, "medium"),
 					makeDefaultModel("gemini-2.0-flash", "Gemini 2.0 Flash", false, true, 1048576, 8192),
 				},
 			),
@@ -129,8 +148,8 @@ func BuildDefaultConfig() map[string]any {
 					makeDefaultModel("gpt-4.1", "GPT-4.1", false, true, 1047576, 32768),
 					makeDefaultModel("gpt-4.1-mini", "GPT-4.1 Mini", false, true, 1047576, 32768),
 					makeDefaultModel("gpt-4o", "GPT-4o", false, true, 128000, 16384),
-					makeDefaultModel("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000, 100000),
-					makeDefaultModel("o3", "OpenAI o3 (Reasoning)", true, true, 200000, 100000),
+					makeDefaultModelWithEfforts("o4-mini", "OpenAI o4-mini (Reasoning)", true, true, 200000, 100000, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("o3", "OpenAI o3 (Reasoning)", true, true, 200000, 100000, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"anthropic": makeDefaultProvider(
@@ -139,10 +158,10 @@ func BuildDefaultConfig() map[string]any {
 				"https://api.anthropic.com/v1",
 				"anthropic",
 				[]any{
-					makeDefaultModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000, 64000),
-					makeDefaultModel("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000, 64000),
-					makeDefaultModel("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000, 32000),
-					makeDefaultModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000, 64000),
+					makeDefaultModelWithEfforts("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-sonnet-4-20250514", "Claude 4 Sonnet", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-opus-4-20250514", "Claude 4 Opus", true, true, 200000, 32000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
 					makeDefaultModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, 200000, 8192),
 				},
 			),
@@ -152,10 +171,10 @@ func BuildDefaultConfig() map[string]any {
 				"https://api.anthropic.com/v1",
 				"anthropic",
 				[]any{
-					makeDefaultModel("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet (Custom)", true, true, 200000, 64000),
-					makeDefaultModel("claude-sonnet-4-20250514", "Claude 4 Sonnet (Custom)", true, true, 200000, 64000),
-					makeDefaultModel("claude-opus-4-20250514", "Claude 4 Opus (Custom)", true, true, 200000, 32000),
-					makeDefaultModel("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet (Custom)", true, true, 200000, 64000),
+					makeDefaultModelWithEfforts("claude-sonnet-4-5-20250929", "Claude 4.5 Sonnet (Custom)", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-sonnet-4-20250514", "Claude 4 Sonnet (Custom)", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-opus-4-20250514", "Claude 4 Opus (Custom)", true, true, 200000, 32000, []string{"none", "low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet (Custom)", true, true, 200000, 64000, []string{"none", "low", "medium", "high"}, "medium"),
 				},
 			),
 			"openrouter": makeDefaultProvider(
@@ -164,14 +183,14 @@ func BuildDefaultConfig() map[string]any {
 				"https://openrouter.ai/api/v1",
 				"openai",
 				[]any{
-					makeDefaultModel("anthropic/claude-sonnet-4", "Claude 4 Sonnet (OpenRouter)", true, true, 200000, 64000),
-					makeDefaultModel("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet (OpenRouter)", true, true, 200000, 64000),
-					makeDefaultModel("google/gemini-2.5-pro-preview", "Gemini 2.5 Pro (OpenRouter)", true, true, 1048576, 65536),
-					makeDefaultModel("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576, 65536),
+					makeDefaultModelWithEfforts("anthropic/claude-sonnet-4", "Claude 4 Sonnet (OpenRouter)", true, true, 200000, 64000, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("anthropic/claude-3.7-sonnet", "Claude 3.7 Sonnet (OpenRouter)", true, true, 200000, 64000, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("google/gemini-2.5-pro-preview", "Gemini 2.5 Pro (OpenRouter)", true, true, 1048576, 65536, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("google/gemini-2.5-flash-preview", "Gemini 2.5 Flash (OpenRouter)", true, true, 1048576, 65536, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModel("openai/gpt-4.1", "GPT-4.1 (OpenRouter)", false, true, 1047576, 32768),
-					makeDefaultModel("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000, 32768),
+					makeDefaultModelWithEfforts("deepseek/deepseek-r1", "DeepSeek R1 (OpenRouter)", true, true, 128000, 32768, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModel("deepseek/deepseek-chat-v3-0324", "DeepSeek V3 (OpenRouter)", false, true, 128000, 16384),
-					makeDefaultModel("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000, 16384),
+					makeDefaultModelWithEfforts("qwen/qwq-32b", "Qwen QwQ 32B (OpenRouter)", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"deepseek": makeDefaultProvider(
@@ -181,7 +200,7 @@ func BuildDefaultConfig() map[string]any {
 				"openai",
 				[]any{
 					makeDefaultModel("deepseek-chat", "DeepSeek V3 (Chat)", false, true, 64000, 8192),
-					makeDefaultModel("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000, 8192),
+					makeDefaultModelWithEfforts("deepseek-reasoner", "DeepSeek R1 (Reasoner)", true, true, 64000, 8192, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"groq": makeDefaultProvider(
@@ -191,8 +210,8 @@ func BuildDefaultConfig() map[string]any {
 				"openai",
 				[]any{
 					makeDefaultModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, 128000, 32768),
-					makeDefaultModel("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000, 16384),
-					makeDefaultModel("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000, 16384),
+					makeDefaultModelWithEfforts("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill Llama 70B", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
+					makeDefaultModelWithEfforts("qwen-qwq-32b", "Qwen QwQ 32B", true, true, 128000, 16384, []string{"low", "medium", "high"}, "medium"),
 					makeDefaultModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, 128000, 8192),
 				},
 			),
@@ -203,7 +222,7 @@ func BuildDefaultConfig() map[string]any {
 				"openai",
 				[]any{
 					makeDefaultModel("grok-3-beta", "Grok 3", false, true, 131072, 16384),
-					makeDefaultModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072, 16384),
+					makeDefaultModelWithEfforts("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072, 16384, []string{"low", "medium", "high"}, "medium"),
 				},
 			),
 			"mistral": makeDefaultProvider(
@@ -222,12 +241,12 @@ func BuildDefaultConfig() map[string]any {
 				CommandCodeAPIBaseURL,
 				"commandcode",
 				[]any{
-					makeDefaultModel("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576, 32768),
-					makeDefaultModel("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576, 32768),
-					makeDefaultModel("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576, 32768),
-					makeDefaultModel("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576, 32768),
-					makeDefaultModel("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576, 32768),
-					makeDefaultModel("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576, 32768),
+					makeDefaultModelWithEfforts("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", true, true, 1048576, 32768, []string{"none", "low", "high", "max"}, "high"),
+					makeDefaultModelWithEfforts("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", true, true, 1048576, 32768, []string{"none", "high", "max"}, "high"),
+					makeDefaultModelWithEfforts("moonshotai/Kimi-K3.1-Pro", "Kimi K3.1 Pro", true, true, 1048576, 32768, []string{"low", "high", "max"}, "high"),
+					makeDefaultModelWithEfforts("z-ai/glm-5.3-flash", "GLM-5.3 Flash", true, true, 1048576, 32768, []string{"low", "high", "max"}, "high"),
+					makeDefaultModelWithEfforts("claude-sonnet-5-5", "Claude Sonnet 5.5", true, true, 1048576, 32768, []string{"low", "medium", "high", "xhigh", "max"}, "medium"),
+					makeDefaultModelWithEfforts("gpt-6.2-sol", "GPT-6.2 Sol", true, true, 1048576, 32768, []string{"low", "medium", "high", "xhigh", "max"}, "medium"),
 				},
 			),
 			"opencode": makeDefaultProvider(
@@ -334,7 +353,32 @@ func IsReasoningModelID(id string) bool {
 		strings.Contains(lower, "claude-4") ||
 		strings.Contains(lower, "gemini-2.5") ||
 		strings.Contains(lower, "gemini-3") ||
-		strings.Contains(lower, "grok-3-mini")
+		strings.Contains(lower, "grok-3-mini") ||
+		strings.Contains(lower, "gpt-5") ||
+		strings.Contains(lower, "gpt-6") ||
+		strings.Contains(lower, "claude-sonnet-5") ||
+		strings.Contains(lower, "claude-opus-5") ||
+		strings.Contains(lower, "claude-5") ||
+		strings.Contains(lower, "claude-fable") ||
+		strings.Contains(lower, "grok-4") ||
+		strings.Contains(lower, "qwen3") ||
+		strings.Contains(lower, "deepseek-v4") ||
+		strings.Contains(lower, "kimi-k3") ||
+		strings.Contains(lower, "glm-4.5") ||
+		strings.Contains(lower, "glm-5") ||
+		strings.Contains(lower, "magistral")
+}
+
+// DefaultEffortsForProtocol returns the mandatory reasoning-effort fallback tiers
+// for a remote (non-loopback) wire protocol when the provider /models catalog
+// exposes reasoning support but no explicit effort list.
+func DefaultEffortsForProtocol(wireProtocol string) []string {
+	switch strings.TrimSpace(strings.ToLower(wireProtocol)) {
+	case "anthropic", "genai":
+		return []string{"none", "low", "medium", "high"}
+	default:
+		return []string{"low", "medium", "high"}
+	}
 }
 
 // NormalizeEffortValue maps user/API effort strings into canonical tiers.
@@ -1092,6 +1136,9 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 	if n, ok := asInt(src["maxLocalTools"]); ok && n > 0 {
 		out["maxLocalTools"] = n
 	}
+	if n, ok := asInt(src["capabilitiesSchemaVersion"]); ok && n > 0 {
+		out["capabilitiesSchemaVersion"] = n
+	}
 	// Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
 	for _, metaKey := range []string{
 		"commandCodeEmail",
@@ -1770,19 +1817,22 @@ func ExtractCanonicalEfforts(modelJSON map[string]any) []string {
 	if modelJSON == nil {
 		return nil
 	}
-	arr, ok := modelJSON["supportedEfforts"].([]any)
-	if !ok {
-		return nil
-	}
-	raw := make([]string, 0, len(arr))
-	for _, x := range arr {
-		if s, ok := x.(string); ok {
-			if t := strings.TrimSpace(s); t != "" {
-				raw = append(raw, t)
+	switch arr := modelJSON["supportedEfforts"].(type) {
+	case []string:
+		return CanonicalizeEfforts(arr)
+	case []any:
+		raw := make([]string, 0, len(arr))
+		for _, x := range arr {
+			if s, ok := x.(string); ok {
+				if t := strings.TrimSpace(s); t != "" {
+					raw = append(raw, t)
+				}
 			}
 		}
+		return CanonicalizeEfforts(raw)
+	default:
+		return nil
 	}
-	return CanonicalizeEfforts(raw)
 }
 
 // FindModelSupportedEfforts locates supportedEfforts for modelID on spec.

@@ -69,10 +69,10 @@ func OpenCodeSessionID() string {
 // OpenCodeDefaultModels returns the default OpenCode model catalog.
 func OpenCodeDefaultModels() []any {
 	return []any{
-		makeDefaultModel("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000, 64000),
-		makeDefaultModel("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000, 32768),
-		makeDefaultModel("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576, 65536),
-		makeDefaultModel("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000, 32768),
+		makeDefaultModelWithEfforts("claude-sonnet-4-6", "Claude Sonnet 4.6 (OpenCode)", true, true, 200000, 64000, []string{"low", "medium", "high"}, "medium"),
+		makeDefaultModelWithEfforts("gpt-5.2", "GPT-5.2 (OpenCode)", true, true, 400000, 32768, []string{"low", "medium", "high"}, "medium"),
+		makeDefaultModelWithEfforts("gemini-3.5-flash", "Gemini 3.5 Flash (OpenCode)", true, true, 1048576, 65536, []string{"low", "medium", "high"}, "medium"),
+		makeDefaultModelWithEfforts("glm-5.3", "GLM-5.3 (OpenCode)", true, true, 200000, 32768, []string{"low", "medium", "high"}, "medium"),
 	}
 }
 

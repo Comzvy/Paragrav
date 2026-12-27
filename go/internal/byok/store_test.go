@@ -27,6 +27,83 @@ func TestDefaultProvidersCatalog(t *testing.T) {
 	}
 }
 
+
+func TestDefaultReasoningModelsCarryEffortsAndSchemaVersionPreserved(t *testing.T) {
+	cfg := BuildDefaultConfig()
+	providers, _ := cfg["providers"].(map[string]any)
+
+	// Every reasoning default model must carry supportedEfforts + defaultEffort.
+	checked := 0
+	for pid, rawProv := range providers {
+		prov, _ := rawProv.(map[string]any)
+		models, _ := prov["models"].([]any)
+		for _, rawM := range models {
+			m, _ := rawM.(map[string]any)
+			if !asBool(m["supportsThinking"], false) {
+				continue
+			}
+			effs := ExtractCanonicalEfforts(m)
+			if len(effs) == 0 {
+				t.Fatalf("provider %s model %v missing supportedEfforts", pid, m["modelId"])
+			}
+			if def, _ := m["defaultEffort"].(string); def == "" {
+				t.Fatalf("provider %s model %v missing defaultEffort", pid, m["modelId"])
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("expected at least one reasoning default model checked")
+	}
+
+	// Exact live CommandCode preset values.
+	ccProv, _ := providers["commandcode"].(map[string]any)
+	ccModels, _ := ccProv["models"].([]any)
+	wantCC := map[string]string{
+		"deepseek/deepseek-v4.1-flash": "none,low,high,max",
+		"deepseek/deepseek-v4-pro":     "none,high,max",
+		"moonshotai/Kimi-K3.1-Pro":      "low,high,max",
+		"z-ai/glm-5.3-flash":            "low,high,max",
+		"claude-sonnet-5-5":             "low,medium,high,xhigh,max",
+		"gpt-6.2-sol":                   "low,medium,high,xhigh,max",
+	}
+	if len(ccModels) != len(wantCC) {
+		t.Fatalf("commandcode default models = %d, want %d", len(ccModels), len(wantCC))
+	}
+	for _, rawM := range ccModels {
+		m, _ := rawM.(map[string]any)
+		id, _ := m["modelId"].(string)
+		want, ok := wantCC[id]
+		if !ok {
+			t.Fatalf("unexpected commandcode default model %q", id)
+		}
+		if got := strings.Join(ExtractCanonicalEfforts(m), ","); got != want {
+			t.Fatalf("commandcode %s efforts = %s, want %s", id, got, want)
+		}
+	}
+
+	// capabilitiesSchemaVersion survives normalization.
+	in := map[string]any{
+		"profiles": []any{
+			map[string]any{
+				"id": "prof_cc_keep", "name": "CommandCode", "providerId": "commandcode",
+				"apiKey": "cc-key", "baseUrl": "https://api.commandcode.ai", "wireProtocol": "commandcode",
+				"enabled": true, "capabilitiesSchemaVersion": CapabilitiesSchemaVersion,
+				"models": []any{map[string]any{"modelId": "deepseek/deepseek-v4.1-flash", "enabled": true}},
+			},
+		},
+	}
+	out := MigrateAndNormalizeConfig(in)
+	profs, _ := out["profiles"].([]any)
+	if len(profs) != 1 {
+		t.Fatalf("expected 1 normalized profile, got %+v", out["profiles"])
+	}
+	prof, _ := profs[0].(map[string]any)
+	if v, ok := asInt(prof["capabilitiesSchemaVersion"]); !ok || v != CapabilitiesSchemaVersion {
+		t.Fatalf("capabilitiesSchemaVersion after normalize = %v, want %d", prof["capabilitiesSchemaVersion"], CapabilitiesSchemaVersion)
+	}
+}
+
 func TestModelKeysEffortsProtocolsAndURLs(t *testing.T) {
 	key := MakeByokModelKey("auto", "deepseek-v4", "EXTRA_HIGH")
 	if key != "agy-byok::auto::deepseek-v4::effort=xhigh" {

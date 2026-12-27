@@ -969,6 +969,41 @@ function openAiModelsModal(initialProvider, initialTab) {
     return Boolean(health.recentSwitches && health.recentSwitches.length > 0);
   }
 
+  var savedThinkingEfforts = (typeof WeakMap === 'function') ? new WeakMap() : null;
+
+  function isLocalProfileObj(prof) {
+    if (!prof) return false;
+    if (prof.managedLocalLlm === true || prof.id === 'local-huggingface') return true;
+    var url = String(prof.baseUrl || '').trim();
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?:\:\d+)?(\/|$)/i.test(url);
+  }
+
+  function defaultEffortsForProfile(prof) {
+    if (isLocalProfileObj(prof)) return [];
+    if (prof && (prof.wireProtocol === 'anthropic' || prof.wireProtocol === 'genai')) {
+      return ['none', 'low', 'medium', 'high'];
+    }
+    return ['low', 'medium', 'high'];
+  }
+
+  function isReasoningModelIdJs(idVal) {
+    var low = String(idVal || '').toLowerCase();
+    if (!low) return false;
+    return low.indexOf('o1') !== -1 || low.indexOf('o3') !== -1 || low.indexOf('o4') !== -1
+      || low.indexOf('reasoner') !== -1 || low.indexOf('-r1') !== -1 || low.indexOf('/r1') !== -1
+      || low.indexOf('qwq') !== -1 || low.indexOf('qwen3') !== -1 || low.indexOf('thinking') !== -1
+      || low.indexOf('claude-3-7') !== -1 || low.indexOf('claude-sonnet-4') !== -1
+      || low.indexOf('claude-opus-4') !== -1 || low.indexOf('claude-4') !== -1
+      || low.indexOf('claude-sonnet-5') !== -1 || low.indexOf('claude-opus-5') !== -1
+      || low.indexOf('claude-5') !== -1 || low.indexOf('claude-fable') !== -1
+      || low.indexOf('gemini-2.5') !== -1 || low.indexOf('gemini-3') !== -1
+      || low.indexOf('grok-3-mini') !== -1 || low.indexOf('grok-4') !== -1
+      || low.indexOf('gpt-5') !== -1 || low.indexOf('gpt-6') !== -1
+      || low.indexOf('deepseek-v4') !== -1 || low.indexOf('kimi-k3') !== -1
+      || low.indexOf('glm-4.5') !== -1 || low.indexOf('glm-5') !== -1
+      || low.indexOf('magistral') !== -1 || low.indexOf('2.5') !== -1;
+  }
+
   function formatEffortLabelJs(ef) {
     var s = String(ef || '').trim().toLowerCase();
     if (s === 'none' || s === 'off') return 'Off';
@@ -983,6 +1018,10 @@ function openAiModelsModal(initialProvider, initialTab) {
 
   function applyTestResultToProfile(targetProf, res) {
     if (!targetProf || !res || !res.ok) return 0;
+    if (targetProf.capabilitiesSchemaVersion !== 2) {
+      targetProf.capabilitiesSchemaVersion = 2;
+      profilesDirty = true;
+    }
     var existingMap = {};
     (targetProf.models || []).forEach(function (m) {
       if (m && m.modelId) existingMap[m.modelId] = m;
@@ -1004,6 +1043,10 @@ function openAiModelsModal(initialProvider, initialTab) {
         }
         if (m.defaultEffort && ex.defaultEffort !== m.defaultEffort) {
           ex.defaultEffort = m.defaultEffort;
+          profilesDirty = true;
+        }
+        if (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length === 0 && !m.defaultEffort && ex.defaultEffort) {
+          delete ex.defaultEffort;
           profilesDirty = true;
         }
         if (typeof m.supportsThinking === 'boolean' && ex.supportsThinking !== m.supportsThinking) {
@@ -3300,12 +3343,25 @@ function openAiModelsModal(initialProvider, initialTab) {
         modList.removeChild(modList.firstChild);
       }
       var qLower = (modelFilterQuery || '').trim().toLowerCase();
-      allModels.forEach(function (m, idx) {
-        if (!m) return;
+      var visibleModels = [];
+      for (var vi = 0; vi < allModels.length; vi++) {
+        var vm = allModels[vi];
+        if (!vm) continue;
         if (qLower) {
-          var hay = ((m.displayName || '') + ' ' + (m.modelId || '')).toLowerCase();
-          if (hay.indexOf(qLower) === -1) return;
+          var vhay = ((vm.displayName || '') + ' ' + (vm.modelId || '')).toLowerCase();
+          if (vhay.indexOf(qLower) === -1) continue;
         }
+        visibleModels.push({ m: vm, idx: vi });
+      }
+      visibleModels.sort(function (a, b) {
+        var aEn = a.m.enabled !== false ? 0 : 1;
+        var bEn = b.m.enabled !== false ? 0 : 1;
+        if (aEn !== bEn) return aEn - bEn;
+        return a.idx - b.idx;
+      });
+      visibleModels.forEach(function (entry) {
+        var m = entry.m;
+        var idx = entry.idx;
         var item = document.createElement('div');
         item.className = 'agy-ai-model-item';
 
@@ -3410,6 +3466,28 @@ function openAiModelsModal(initialProvider, initialTab) {
         thinkTag.title = 'Click to toggle Thinking/Reasoning support for this model';
         thinkTag.addEventListener('click', function () {
           m.supportsThinking = !m.supportsThinking;
+          if (m.supportsThinking) {
+            if (!isLocalProfileObj(curProf) && (!Array.isArray(m.supportedEfforts) || m.supportedEfforts.length === 0)) {
+              var cached = savedThinkingEfforts ? savedThinkingEfforts.get(m) : null;
+              if (cached && Array.isArray(cached.efforts) && cached.efforts.length > 0) {
+                m.supportedEfforts = cached.efforts.slice();
+                if (cached.defaultEffort) m.defaultEffort = cached.defaultEffort;
+                else if (!m.defaultEffort) m.defaultEffort = 'medium';
+              } else {
+                var defEffs = defaultEffortsForProfile(curProf);
+                if (defEffs.length > 0) {
+                  m.supportedEfforts = defEffs;
+                  if (!m.defaultEffort) m.defaultEffort = 'medium';
+                }
+              }
+            }
+          } else {
+            if (savedThinkingEfforts && Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0) {
+              savedThinkingEfforts.set(m, { efforts: m.supportedEfforts.slice(), defaultEffort: m.defaultEffort || '' });
+            }
+            m.supportedEfforts = [];
+            delete m.defaultEffort;
+          }
           profilesDirty = true;
           render();
         });
@@ -3499,22 +3577,25 @@ function openAiModelsModal(initialProvider, initialTab) {
         return;
       }
       var nameVal = (newNameInput.value || '').trim() || idVal;
-      var isThink = idVal.indexOf('2.5') !== -1 || idVal.indexOf('o1') !== -1
-        || idVal.indexOf('o3') !== -1 || idVal.indexOf('o4') !== -1
-        || idVal.indexOf('reasoner') !== -1 || idVal.indexOf('r1') !== -1
-        || idVal.indexOf('thinking') !== -1 || idVal.indexOf('claude-3-7') !== -1
-        || idVal.indexOf('claude-sonnet-4') !== -1 || idVal.indexOf('claude-opus-4') !== -1
-        || idVal.indexOf('claude-4') !== -1;
+      var isThink = isReasoningModelIdJs(idVal);
       var isClaude = idVal.indexOf('claude') !== -1 || curProf.wireProtocol === 'anthropic';
       curProf.models = curProf.models || [];
-      curProf.models.unshift({
+      var newModel = {
         modelId: idVal,
         displayName: nameVal,
         supportsThinking: isThink,
         enabled: true,
         maxTokens: isClaude ? 200000 : 128000,
         maxOutputTokens: isClaude ? 64000 : 16384
-      });
+      };
+      if (isThink && !isLocalProfileObj(curProf)) {
+        var addEffs = defaultEffortsForProfile(curProf);
+        if (addEffs.length > 0) {
+          newModel.supportedEfforts = addEffs;
+          newModel.defaultEffort = 'medium';
+        }
+      }
+      curProf.models.unshift(newModel);
       profilesDirty = true;
       setStatus('ok', 'Model "' + nameVal + '" added to list.');
     });

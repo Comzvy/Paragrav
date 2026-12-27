@@ -299,7 +299,20 @@ func extractRCRollup(rnText, baseVer, curTag string) (labels string, body string
 		}
 	}
 	flush()
-	return strings.Join(labelList, ", "), strings.Join(bodyParts, "\n\n")
+	return formatRCLabels(labelList), strings.Join(bodyParts, "\n\n")
+}
+
+func formatRCLabels(labelList []string) string {
+	switch len(labelList) {
+	case 0:
+		return ""
+	case 1, 2:
+		return strings.Join(labelList, ", ")
+	default:
+		newest := labelList[0]
+		oldest := labelList[len(labelList)-1]
+		return fmt.Sprintf("%s–%s, %d releases", oldest, newest, len(labelList))
+	}
 }
 
 func stripTags(s string) string {

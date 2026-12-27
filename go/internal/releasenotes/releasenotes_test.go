@@ -19,3 +19,29 @@ func TestExtractSectionAndLegacySigning(t *testing.T) {
 		t.Fatal("legacy signing check mismatch")
 	}
 }
+
+func TestFormatRCLabelsCompactRange(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"v1.1.5-rc.1"}, "v1.1.5-rc.1"},
+		{[]string{"v1.1.5-rc.2", "v1.1.5-rc.1"}, "v1.1.5-rc.2, v1.1.5-rc.1"},
+		{[]string{"v1.1.5-rc.39", "v1.1.5-rc.38", "v1.1.5-rc.1"}, "v1.1.5-rc.1–v1.1.5-rc.39, 3 releases"},
+	}
+	for _, tc := range cases {
+		if got := formatRCLabels(tc.in); got != tc.want {
+			t.Fatalf("formatRCLabels(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	rn := "## v1.1.5-rc.4\n\n- Latest\n\n## v1.1.5-rc.3\n\n- C\n\n## v1.1.5-rc.2\n\n- B\n\n## v1.1.5-rc.1\n\n- A\n"
+	labels, body := extractRCRollup(rn, "1.1.5", "v1.1.5-rc.4")
+	if labels != "v1.1.5-rc.1–v1.1.5-rc.3, 3 releases" {
+		t.Fatalf("unexpected compact labels: %q", labels)
+	}
+	if !strings.Contains(body, "#### v1.1.5-rc.3") || !strings.Contains(body, "#### v1.1.5-rc.1") {
+		t.Fatalf("expected all RC sections in body, got %q", body)
+	}
+}

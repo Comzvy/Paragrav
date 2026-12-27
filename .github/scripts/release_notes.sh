@@ -214,11 +214,14 @@ RC_LABELS="$(awk -v prefix="## v" -v base="$BASE_VER" -v cur="v$V" '
     if (index(trimmed, target) == 1) {
       lbl = substr(trimmed, 4)
       if (lbl == cur) next
-      if (out != "") out = out ", "
-      out = out lbl
+      labels[++count] = lbl
     }
   }
-  END { print out }
+  END {
+    if (count == 1) print labels[1]
+    else if (count == 2) print labels[1] ", " labels[2]
+    else if (count >= 3) printf "%s–%s, %d releases\n", labels[count], labels[1], count
+  }
 ' "$REPO_ROOT/RELEASE_NOTES.md")"
 
 if [ -n "$RC_LABELS" ]; then

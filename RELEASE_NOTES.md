@@ -4,6 +4,26 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.2
+
+Paragrav `v1.1.6-rc.2` (`versionCode 52`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.1`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **AI Models Menu Redesign (`ai_models_menu`):**
+  - Added pill toggle switches, profile monogram avatars, and a `More actions` overflow menu (`View Logs`, `Delete Profile`) on provider profile cards (`modal.js`, `styles.js`).
+  - Split profile editing into `Connection` and `Models` sub-tabs with `All`, `Enabled`, and `Thinking` filter chips, `Enable All` / `Disable All` / `Reset Defaults` actions, and explicit `Clear` API key control.
+  - Added Orchestrator dirty-state tracking with a unified `Save & Apply` / `Apply & Use Orchestrator` footer action and dirty indicator badge.
+- **Engine Settings Redesign (Concept A):**
+  - Redesigned Engine settings across WebView (`engine_switcher`), Android (`NativeEngineSheet.kt`, `EngineManager.kt`, `OpenCodeInstaller.kt`, `OpenCodePrefs.kt`, `OpenCodeSupervisor.kt`), and Windows Desktop (`downloader.go`, `opencode_http.go`, `opencode_switcher.go`, `prefs.go`, `contracts.go`) with full Android & Desktop parity.
+- **Manage Account Bento Dashboard Redesign:**
+  - Redesigned the Manage Account screen with a Bento dashboard layout (`google_accounts` config/inject/modal/styles) and `ambient_theme` styling parity.
+- **Local AI Sub-Tab Unification & Hardware Tuning:**
+  - Unified Local AI sub-tabs (`local_hf.js`) and expanded Android & Desktop hardware tuning with accelerator detection (`LocalAcceleratorDetector.kt`, Desktop CPU/GPU tuning) and updated bridge/service controls.
+- **Pure BYOK Reasoning/Thinking Effort & Model Selector Icons:**
+  - Exposed reasoning/thinking effort options in Pure BYOK mode across Android, Desktop gateway, Go BYOK store/webpatch, and WebView config (`0d92b76`), with unit tests.
+  - Enlarged the active model trigger icon, chevron, and menu icons (`composer.js`).
+
+---
+
 ## v1.1.6-rc.1
 
 Paragrav `v1.1.6-rc.1` (`versionCode 51`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5`, `v1.1.5-rc.*`, and earlier `v1.x` releases.

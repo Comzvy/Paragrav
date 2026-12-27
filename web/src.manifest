@@ -68,6 +68,7 @@ src/patches/ai_models_menu/local_hf.js
 src/patches/ai_models_menu/modal.js
 src/patches/ai_models_menu/inject.js
 src/patches/ai_models_menu/mcp_plugins_fallback.js
+src/patches/ai_models_menu/first_run.js
 src/patches/ai_models_menu/public-api.js
 
 bundle iife patches/google_accounts.js

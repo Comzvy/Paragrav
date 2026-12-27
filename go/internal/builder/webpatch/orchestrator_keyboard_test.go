@@ -137,6 +137,7 @@ func TestOrchestratorModalActionsDoNotOpenKeyboardInNode(t *testing.T) {
 		"web/src/patches/ai_models_menu/modal.js",
 		"web/src/patches/ai_models_menu/inject.js",
 		"web/src/patches/ai_models_menu/mcp_plugins_fallback.js",
+		"web/src/patches/ai_models_menu/first_run.js",
 		"web/src/patches/ai_models_menu/public-api.js",
 	}
 	var bundle bytes.Buffer

@@ -2,12 +2,12 @@ package com.paragrav.ai.local
 
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.AiProfileStore
 import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.core.CoreServerService
+import com.paragrav.util.ProcessUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -2011,7 +2011,7 @@ object LocalLlmManager {
         }
         pb.directory(ctx.filesDir)
         pb.redirectErrorStream(true)
-        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+        val redirected = ProcessUtils.redirectOutputAppend(pb, logFile)
 
         if (probeHealth(port, 400)) {
             lastError = "Port $port is already occupied by another server process."
@@ -2019,6 +2019,9 @@ object LocalLlmManager {
         }
 
         val proc = pb.start()
+        if (!redirected) {
+            ProcessUtils.drainMergedOutputToFile(proc, logFile, "AgyLlamaLogDrain")
+        }
         serverProcess = proc
 
         val deadline = System.currentTimeMillis() + maxOf(5_000, timeoutMs)
@@ -2191,47 +2194,14 @@ object LocalLlmManager {
         return http != null && http.isRunning() && LiteRtLmEngineHost.isEngineLoaded()
     }
 
-    private fun isAlive(proc: Process): Boolean {
-        return try {
-            proc.isAlive
-        } catch (_: Throwable) {
-            try {
-                proc.exitValue()
-                false
-            } catch (_: IllegalThreadStateException) {
-                true
-            }
-        }
-    }
+    private fun isAlive(proc: Process): Boolean = ProcessUtils.isAlive(proc)
 
     @Throws(InterruptedException::class)
-    private fun waitForCompat(proc: Process, timeoutMs: Long): Boolean {
-        if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                return proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            } catch (_: NoSuchMethodError) {
-            }
-        }
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (!isAlive(proc)) return true
-            Thread.sleep(50L)
-        }
-        return !isAlive(proc)
-    }
+    private fun waitForCompat(proc: Process, timeoutMs: Long): Boolean =
+        ProcessUtils.waitFor(proc, timeoutMs, TimeUnit.MILLISECONDS)
 
     private fun destroyForciblyCompat(proc: Process) {
-        if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                proc.destroyForcibly()
-                return
-            } catch (_: Throwable) {
-            }
-        }
-        try {
-            proc.destroy()
-        } catch (_: Throwable) {
-        }
+        ProcessUtils.destroyForciblyCompat(proc)
     }
 
     private fun rotateLogIfNeeded(logFile: File) {

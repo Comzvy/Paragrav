@@ -1,5 +1,6 @@
 package com.paragrav.ai.local
 
+import android.annotation.TargetApi
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
@@ -1396,11 +1397,17 @@ object LocalModelStore {
             } catch (_: Throwable) {
             }
         }
-        return try {
-            Files.isSymbolicLink(f.toPath())
-        } catch (_: Throwable) {
-            false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return try {
+                NioApi26.isSymbolicLink(f)
+            } catch (_: Throwable) {
+                false
+            }
         }
+        if (Build.VERSION.SDK_INT == 0) {
+            return JvmNio.isSymbolicLink(f)
+        }
+        return false
     }
 
     @JvmStatic
@@ -1966,7 +1973,10 @@ object LocalModelStore {
         }
     }
 
-    private object NioMoveHelper {
+    @TargetApi(Build.VERSION_CODES.O)
+    private object NioApi26 {
+        fun isSymbolicLink(f: File): Boolean = Files.isSymbolicLink(f.toPath())
+
         fun tryAtomicMove(src: File, dest: File): Boolean {
             return try {
                 Files.move(
@@ -1975,6 +1985,41 @@ object LocalModelStore {
                     StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE
                 )
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    /** JVM unit-test fallback: Android stubs report SDK_INT 0, where NIO is present. */
+    private object JvmNio {
+        fun isSymbolicLink(f: File): Boolean {
+            return try {
+                val path = File::class.java.getMethod("toPath").invoke(f)
+                Class.forName("java.nio.file.Files")
+                    .getMethod("isSymbolicLink", Class.forName("java.nio.file.Path"))
+                    .invoke(null, path) as Boolean
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun tryAtomicMove(src: File, dest: File): Boolean {
+            return try {
+                val pathClass = Class.forName("java.nio.file.Path")
+                val copyOptionClass = Class.forName("java.nio.file.CopyOption")
+                val std = Class.forName("java.nio.file.StandardCopyOption")
+                val replace = std.getField("REPLACE_EXISTING").get(null)
+                val atomic = std.getField("ATOMIC_MOVE").get(null)
+                val options = java.lang.reflect.Array.newInstance(copyOptionClass, 2)
+                java.lang.reflect.Array.set(options, 0, replace)
+                java.lang.reflect.Array.set(options, 1, atomic)
+                val srcPath = File::class.java.getMethod("toPath").invoke(src)
+                val destPath = File::class.java.getMethod("toPath").invoke(dest)
+                Class.forName("java.nio.file.Files")
+                    .getMethod("move", pathClass, pathClass, Class.forName("[Ljava.nio.file.CopyOption;"))
+                    .invoke(null, srcPath, destPath, options)
                 true
             } catch (_: Throwable) {
                 false
@@ -1993,9 +2038,10 @@ object LocalModelStore {
             } catch (_: Throwable) {
             }
         }
-        if ((Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) &&
-            NioMoveHelper.tryAtomicMove(src, dest)
-        ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && NioApi26.tryAtomicMove(src, dest)) {
+            return
+        }
+        if (Build.VERSION.SDK_INT == 0 && JvmNio.tryAtomicMove(src, dest)) {
             return
         }
         if (dest.exists()) {

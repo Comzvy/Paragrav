@@ -1,5 +1,6 @@
 package com.paragrav.ai.local
 
+import android.annotation.TargetApi
 import android.content.Context
 import android.os.Build
 import org.json.JSONArray
@@ -212,8 +213,8 @@ object LocalAcceleratorDetector {
 
     internal fun collectDeviceSignals(): DeviceHardwareSignals {
         val sdkInt = safeSdkInt()
-        val socMfgBuild = if (sdkInt >= 31) safeBuildField { Build.SOC_MANUFACTURER } else ""
-        val socModelBuild = if (sdkInt >= 31) safeBuildField { Build.SOC_MODEL } else ""
+        val socMfgBuild = if (sdkInt >= 31) Api31.socManufacturer() else ""
+        val socModelBuild = if (sdkInt >= 31) Api31.socModel() else ""
         val socMfg = firstNonBlank(socMfgBuild, readSystemProperty("ro.soc.manufacturer"))
         val socModel = firstNonBlank(socModelBuild, readSystemProperty("ro.soc.model"))
         val hardware = firstNonBlank(safeBuildField { Build.HARDWARE }, readSystemProperty("ro.hardware"))
@@ -761,5 +762,11 @@ object LocalAcceleratorDetector {
             }
         }
         return ""
+    }
+
+    @TargetApi(Build.VERSION_CODES.S)
+    private object Api31 {
+        fun socManufacturer(): String = safeBuildField { Build.SOC_MANUFACTURER }
+        fun socModel(): String = safeBuildField { Build.SOC_MODEL }
     }
 }

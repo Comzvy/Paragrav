@@ -1,6 +1,7 @@
 package com.paragrav.ai
 
 import android.util.Log
+import com.paragrav.util.ProcessUtils
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
@@ -285,7 +286,7 @@ object GoByokSidecar {
     fun currentEndpoint(): StartupInfo? {
         val proc = process
         val info = endpoint
-        return if (proc != null && proc.isAlive && info != null) info else null
+        return if (proc != null && ProcessUtils.isAlive(proc) && info != null) info else null
     }
 
     @JvmStatic
@@ -373,8 +374,8 @@ object GoByokSidecar {
             val info = parseStartupLine(line)
             if (info == null || !checkHealth(info.healthUrl)) {
                 proc.destroy()
-                proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                if (proc.isAlive) proc.destroyForcibly()
+                ProcessUtils.waitFor(proc, STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (ProcessUtils.isAlive(proc)) ProcessUtils.destroyForciblyCompat(proc)
                 return null
             }
             process = proc
@@ -400,12 +401,12 @@ object GoByokSidecar {
         if (proc == null) return
         try {
             proc.destroy()
-            if (!proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                proc.destroyForcibly()
+            if (!ProcessUtils.waitFor(proc, STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                ProcessUtils.destroyForciblyCompat(proc)
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            proc.destroyForcibly()
+            ProcessUtils.destroyForciblyCompat(proc)
         } catch (_: Throwable) {
         }
     }

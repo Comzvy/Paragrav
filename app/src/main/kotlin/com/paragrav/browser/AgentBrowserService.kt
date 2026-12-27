@@ -1,5 +1,6 @@
 package com.paragrav.browser
 
+import android.annotation.TargetApi
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -155,6 +156,7 @@ class AgentBrowserService : Service() {
         super.onDestroy()
     }
 
+    @TargetApi(Build.VERSION_CODES.O)
     private object Api26 {
         fun ensureChannel(nm: NotificationManager) {
             val channel = NotificationChannel(

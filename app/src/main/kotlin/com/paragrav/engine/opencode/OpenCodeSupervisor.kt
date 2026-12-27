@@ -78,11 +78,11 @@ class OpenCodeSupervisor(
         if (p != null) {
             try { p.destroy() } catch (_: Throwable) {}
             try {
-                if (!p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    p.destroyForcibly()
+                if (!ProcessUtils.waitFor(p, 1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    ProcessUtils.destroyForciblyCompat(p)
                 }
             } catch (_: Throwable) {
-                try { p.destroyForcibly() } catch (_: Throwable) {}
+                ProcessUtils.destroyForciblyCompat(p)
             }
         }
     }

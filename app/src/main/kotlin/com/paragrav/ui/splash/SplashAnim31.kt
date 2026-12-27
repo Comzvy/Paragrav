@@ -1,6 +1,8 @@
 package com.paragrav.ui.splash
 
+import android.annotation.TargetApi
 import android.app.Activity
+import android.os.Build
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.window.SplashScreen
@@ -32,6 +34,7 @@ object SplashAnim31 {
         splashView != null && DISMISSED_TAG == splashView.tag
 
     @JvmStatic
+    @TargetApi(Build.VERSION_CODES.S)
     fun install(activity: Activity, dotSplash: View?) {
         try {
             val screen = activity.splashScreen

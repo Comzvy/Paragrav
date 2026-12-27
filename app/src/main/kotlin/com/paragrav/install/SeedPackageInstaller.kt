@@ -187,7 +187,7 @@ object SeedPackageInstaller {
             val builder = ProcessBuilder(command)
             builder.directory(context.filesDir)
             builder.redirectErrorStream(true)
-            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+            val redirected = ProcessUtils.redirectOutputAppend(builder, logFile)
             val env = builder.environment()
             env["PREFIX"] = prefix.absolutePath
             env["HOME"] = home.absolutePath
@@ -215,11 +215,18 @@ object SeedPackageInstaller {
             applyProxyEnv(env, AiModelManager.resolveGatewayPort(context))
             process = builder.start()
             IoUtil.closeQuietly(process.outputStream)
+            val drainer = if (redirected) {
+                null
+            } else {
+                ProcessUtils.drainMergedOutputToFile(process, logFile, "AgySeedPkgDrain")
+            }
             if (!ProcessUtils.waitFor(process, COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
                 ProcessUtils.destroyForciblyCompat(process)
+                ProcessUtils.joinQuietly(drainer, 1000L)
                 appendLog(logFile, "\n[AGY] timed out running: $command\n")
                 return false
             }
+            ProcessUtils.joinQuietly(drainer, 1000L)
             val result = process.exitValue()
             if (result != 0) {
                 appendLog(logFile, "\n[AGY] exit=$result command=$command\n")
@@ -249,7 +256,7 @@ object SeedPackageInstaller {
             val builder = ProcessBuilder(binary.absolutePath, "--version")
             builder.directory(context.filesDir)
             builder.redirectErrorStream(true)
-            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+            val redirected = ProcessUtils.redirectOutputAppend(builder, logFile)
             val env = builder.environment()
             env["PREFIX"] = prefix.absolutePath
             env["HOME"] = File(context.filesDir, "home").absolutePath
@@ -268,10 +275,17 @@ object SeedPackageInstaller {
             }
             process = builder.start()
             IoUtil.closeQuietly(process.outputStream)
+            val drainer = if (redirected) {
+                null
+            } else {
+                ProcessUtils.drainMergedOutputToFile(process, logFile, "AgySeedVerDrain")
+            }
             if (!ProcessUtils.waitFor(process, 10, TimeUnit.SECONDS)) {
                 ProcessUtils.destroyForciblyCompat(process)
+                ProcessUtils.joinQuietly(drainer, 1000L)
                 return false
             }
+            ProcessUtils.joinQuietly(drainer, 1000L)
             process.exitValue() == 0
         } catch (_: Exception) {
             ProcessUtils.destroyForciblyCompat(process)

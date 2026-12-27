@@ -1,5 +1,6 @@
 package com.paragrav.ui.touch
 
+import android.annotation.TargetApi
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -532,6 +533,7 @@ object TouchMotionHelper {
     }
 
     /** Isolated API 30+ helper so API 24–29 ART verification never resolves WindowInsetsAnimation. */
+    @TargetApi(Build.VERSION_CODES.R)
     private object Api30 {
         fun clear(rootView: View) {
             try {

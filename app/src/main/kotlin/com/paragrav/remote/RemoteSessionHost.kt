@@ -1,7 +1,9 @@
 package com.paragrav.remote
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.content.ComponentCallbacks2
+import android.os.Build
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
@@ -1140,6 +1142,7 @@ class RemoteSessionHost(
                 }
             }
 
+            @TargetApi(Build.VERSION_CODES.O)
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 Log.e(TAG, "Remote Desktop WebView renderer gone (didCrash=${detail?.didCrash()}); returning to local")
                 if (!destroyed && !activity.isFinishing && !activity.isDestroyed) {

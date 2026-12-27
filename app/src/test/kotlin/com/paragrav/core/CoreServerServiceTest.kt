@@ -31,6 +31,15 @@ class CoreServerServiceTest {
     private fun isWindows(): Boolean =
         (System.getProperty("os.name") ?: "").lowercase(java.util.Locale.US).contains("win")
 
+    private fun testConfigureDetachedIoAvoidsApi26RedirectOnLegacySdk() {
+        val pb = ProcessBuilder("true")
+        val redirected = CoreServerService.configureDetachedIo(pb)
+        assertFalse(
+            "API 24/25 unit-test stubs must not call ProcessBuilder.Redirect",
+            redirected,
+        )
+    }
+
     private fun testRunDaemonCommandDrainsLargeOutputWithoutDeadlock() {
         val pb = if (isWindows()) {
             val line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -136,6 +145,7 @@ class CoreServerServiceTest {
     @Test
     fun runSuite() {
         passed = 0
+        testConfigureDetachedIoAvoidsApi26RedirectOnLegacySdk()
         testRunDaemonCommandDrainsLargeOutputWithoutDeadlock()
         testRunDaemonCommandEnforcesTimeout()
         testTaskRemovedLauncherIconSyncGuard()

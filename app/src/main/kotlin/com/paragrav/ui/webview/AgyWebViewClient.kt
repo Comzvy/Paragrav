@@ -1,6 +1,8 @@
 package com.paragrav.ui.webview
 
+import android.annotation.TargetApi
 import android.content.Context
+import android.os.Build
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -211,6 +213,7 @@ class AgyWebViewClient @JvmOverloads constructor(
         listener?.onPageFinished(url)
     }
 
+    @TargetApi(Build.VERSION_CODES.O)
     override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
         val didCrash = detail?.didCrash() == true
         Log.e(TAG, "Main WebView render process gone (didCrash=$didCrash); recovering")

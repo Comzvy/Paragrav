@@ -1,6 +1,7 @@
 package com.paragrav.ui.download
 
 import android.Manifest
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
@@ -151,7 +152,7 @@ object FileDownloader {
         if (sdkInt >= Build.VERSION_CODES.R) {
             var manager = false
             try {
-                manager = Environment.isExternalStorageManager()
+                manager = Api30.isExternalStorageManager()
             } catch (_: Throwable) {
             }
             return isStoragePermissionGrantedForSdk(sdkInt, manager, false)
@@ -755,5 +756,10 @@ object FileDownloader {
             }
         }
         throw IOException("too many duplicate filenames for $name")
+    }
+
+    @TargetApi(Build.VERSION_CODES.R)
+    private object Api30 {
+        fun isExternalStorageManager(): Boolean = Environment.isExternalStorageManager()
     }
 }

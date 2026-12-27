@@ -283,7 +283,7 @@ func TestHTMLInjectionOrderAndBootConfig(t *testing.T) {
 	}
 	defer srv.Stop(context.Background())
 
-	resp, err := http.Get(srv.BaseURL() + "/")
+	resp, err := http.Get(srv.NativeStartURL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,6 +729,7 @@ func TestCoreReverseProxyAndStreaming(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/exa.language_server_pb.LanguageServerService/StreamTest", strings.NewReader(`{}`))
 	req.Header.Set("Origin", srv.BaseURL())
 	req.Header.Set("Connect-Protocol-Version", "1")
+	req.AddCookie(&http.Cookie{Name: uiSessionCookieName, Value: srv.UISessionCookieValue()})
 	client := &http.Client{}
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
@@ -871,7 +872,7 @@ func TestWebSocketUpgradeTunnel(t *testing.T) {
 		"Sec-WebSocket-Key: %s\r\n"+
 		"Sec-WebSocket-Version: 13\r\n"+
 		"Sec-WebSocket-Protocol: connect-ws\r\n"+
-		"Cookie: session=abc\r\n\r\n", srv.Port(), srv.Port(), wsKey)
+		"Cookie: session=abc; paragrav_ui=%s\r\n\r\n", srv.Port(), srv.Port(), wsKey, srv.UISessionCookieValue())
 	if _, err := conn.Write([]byte(rawReq)); err != nil {
 		t.Fatal(err)
 	}
@@ -1020,7 +1021,7 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 	}
 
 	// 2. GET / automatically serves Standalone UI with boot injection and bridge script.
-	rootResp, err := http.Get(srv.BaseURL() + "/")
+	rootResp, err := http.Get(srv.NativeStartURL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,7 +1120,12 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 		t.Fatalf("unregistered sidecar port without token = %d, want 403", unregResp.StatusCode)
 	}
 
-	scDocResp, err := http.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/?token=%s", srv.BaseURL(), scPort, sidecarTok))
+	scSecret, err := srv.registerSidecar(scPort, sidecarTok)
+	if err != nil {
+		t.Fatalf("register sidecar: %v", err)
+	}
+
+	scDocResp, err := http.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/?token=%s&ag_wb=%s", srv.BaseURL(), scPort, sidecarTok, scSecret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1131,9 +1137,13 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 	if scDocResp.Header.Get("Set-Cookie") != "" {
 		t.Fatalf("sidecar Set-Cookie should be stripped from browser response")
 	}
+	if !strings.Contains(scDocResp.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("sidecar HTML missing sandbox CSP: %q", scDocResp.Header.Get("Content-Security-Policy"))
+	}
 
-	// Follow-up subresource request WITHOUT ?token= replays captured Cookie automatically!
-	scSubResp, err := http.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/app.js", srv.BaseURL(), scPort))
+	// Follow-up subresource request WITHOUT ?token= still needs the per-port secret
+	// and replays the captured sidecar Cookie automatically.
+	scSubResp, err := http.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/app.js?ag_wb=%s", srv.BaseURL(), scPort, scSecret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1159,7 +1169,7 @@ func TestRealRepoWebIndexInjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45259/", nil)
+	req := httptest.NewRequest(http.MethodGet, srv.WithBootSecret("http://127.0.0.1:45259/"), nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1328,7 +1338,7 @@ func TestMainJSTouchGateWindowsTransformAndTitlebarFlags(t *testing.T) {
 	}
 
 	// 4. NativeTitlebar=true injects window.__AG_NATIVE_TITLEBAR__=true and reports it in health.
-	idxReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45259/", nil)
+	idxReq := httptest.NewRequest(http.MethodGet, srv.WithBootSecret("http://127.0.0.1:45259/"), nil)
 	idxRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(idxRec, idxReq)
 	idxHTML := idxRec.Body.String()
@@ -1471,11 +1481,16 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	}
 	defer srv.Stop(context.Background())
 
+	scSecret, err := srv.registerSidecar(scPort, sidecarTok)
+	if err != nil {
+		t.Fatalf("register sidecar: %v", err)
+	}
+
 	// 1. Token exchange 302 redirect Location header is rewritten inside /__paragrav_sidecar/<port>/
 	noRedirClient := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	r1, err := noRedirClient.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/swarm_board/?token=%s", srv.BaseURL(), scPort, sidecarTok))
+	r1, err := noRedirClient.Get(fmt.Sprintf("%s/__paragrav_sidecar/%d/swarm_board/?token=%s&ag_wb=%s", srv.BaseURL(), scPort, sidecarTok, scSecret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1484,7 +1499,7 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	if r1.StatusCode != http.StatusFound {
 		t.Fatalf("sidecar redirect status = %d, want 302", r1.StatusCode)
 	}
-	wantLoc := fmt.Sprintf("/__paragrav_sidecar/%d/swarm_board/ui", scPort)
+	wantLoc := fmt.Sprintf("/__paragrav_sidecar/%d/swarm_board/ui?ag_wb=%s", scPort, scSecret)
 	if gotLoc := r1.Header.Get("Location"); gotLoc != wantLoc {
 		t.Fatalf("rewritten Location = %q, want %q", gotLoc, wantLoc)
 	}
@@ -1505,8 +1520,8 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	htmlStr := string(htmlBytes)
 	prefix := fmt.Sprintf("/__paragrav_sidecar/%d", scPort)
 	for _, needle := range []string{
-		`href="` + prefix + `/styles.css"`,
-		`src="` + prefix + `/app.js"`,
+		`href="` + prefix + `/styles.css?ag_wb=` + scSecret + `"`,
+		`src="` + prefix + `/app.js?ag_wb=` + scSecret + `"`,
 		`window.__agSidecarShim`,
 	} {
 		if !strings.Contains(htmlStr, needle) {
@@ -1515,7 +1530,7 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	}
 
 	// 3. CSS asset replays captured cookie and rewrites url(/bg.png) -> url(/__paragrav_sidecar/<port>/bg.png)!
-	r3, err := http.Get(fmt.Sprintf("%s%s/styles.css", srv.BaseURL(), prefix))
+	r3, err := http.Get(fmt.Sprintf("%s%s/styles.css?ag_wb=%s", srv.BaseURL(), prefix, scSecret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1524,7 +1539,7 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	if r3.StatusCode != http.StatusOK {
 		t.Fatalf("sidecar CSS status = %d, want 200", r3.StatusCode)
 	}
-	if !strings.Contains(string(cssBytes), "url("+prefix+"/bg.png)") {
+	if !strings.Contains(string(cssBytes), "url("+prefix+"/bg.png?ag_wb="+scSecret+")") {
 		t.Errorf("rewritten sidecar CSS = %q, want prefixed url()", string(cssBytes))
 	}
 
@@ -1537,8 +1552,8 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	wsReq := fmt.Sprintf(
-		"GET %s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
-		prefix, wbURL.Host,
+		"GET %s/ws?ag_wb=%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		prefix, scSecret, wbURL.Host,
 	)
 	if _, err := conn.Write([]byte(wsReq)); err != nil {
 		t.Fatal(err)
@@ -1778,6 +1793,9 @@ func TestWorkbenchSecurityHardeningAIProxyCoreProxyAndSidecar(t *testing.T) {
 	// C5: Sidecar rejects privileged ports < 1024 and prevents token overwrite on already-registered ports.
 	if srv.isAllowedSidecarPort(80) || srv.isAllowedSidecarPort(1023) {
 		t.Fatalf("C5 regression: ports < 1024 must be rejected by sidecar proxy")
+	}
+	if srv.isAllowedSidecarPort(config.DefaultOpenCodePort) || srv.isAllowedSidecarPort(config.DefaultOpenCodeDevPort) {
+		t.Fatalf("C5 regression: OpenCode ports must be rejected by sidecar proxy")
 	}
 	if !srv.isAllowedSidecarPort(33573) {
 		t.Fatalf("C5 regression: unprivileged sidecar port 33573 must be allowed")

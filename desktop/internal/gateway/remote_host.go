@@ -102,16 +102,17 @@ type RemoteHost struct {
 	logFn            func(source, level, msg string)
 	authModeProvider func() string
 
-	mu               sync.RWMutex
-	enabled          bool
-	boundPort        int
-	pairingToken     string
-	workbenchBaseURL string
-	deviceName       string
-	lastError        string
-	listener         net.Listener
-	httpServer       *http.Server
-	serverCancel     context.CancelFunc
+	mu                sync.RWMutex
+	enabled           bool
+	boundPort         int
+	pairingToken      string
+	workbenchBaseURL  string
+	workbenchUICookie string
+	deviceName        string
+	lastError         string
+	listener          net.Listener
+	httpServer        *http.Server
+	serverCancel      context.CancelFunc
 
 	sessionsMu    sync.Mutex
 	sessions      map[string]*remoteSession
@@ -172,6 +173,29 @@ func (rh *RemoteHost) SetWorkbenchBaseURL(rawURL string) {
 	rh.mu.Lock()
 	rh.workbenchBaseURL = strings.TrimSpace(rawURL)
 	rh.mu.Unlock()
+}
+
+// SetWorkbenchUICookie attaches the loopback workbench session cookie when
+// proxying already-paired remote clients. Other local accounts never see it.
+func (rh *RemoteHost) SetWorkbenchUICookie(value string) {
+	rh.mu.Lock()
+	rh.workbenchUICookie = strings.TrimSpace(value)
+	rh.mu.Unlock()
+}
+
+func (rh *RemoteHost) workbenchCookieHeader(existing string) string {
+	rh.mu.RLock()
+	secret := rh.workbenchUICookie
+	rh.mu.RUnlock()
+	stripped := stripCookieFromHeader(existing, remoteSessionCookieName)
+	if secret == "" {
+		return stripped
+	}
+	pair := "paragrav_ui=" + secret
+	if stripped == "" {
+		return pair
+	}
+	return stripped + "; " + pair
 }
 
 // SetDeviceName updates the friendly PC name advertised on /__paragrav_remote_info.
@@ -861,8 +885,8 @@ func (rh *RemoteHost) handleHTTPProxy(w http.ResponseWriter, r *http.Request, ta
 				config.ConstantTimeEqual(pairingToken, strings.TrimSpace(auth[7:])) {
 				pr.Out.Header.Del("Authorization")
 			}
-			if stripped := stripCookieFromHeader(pr.In.Header.Get("Cookie"), remoteSessionCookieName); stripped != "" {
-				pr.Out.Header.Set("Cookie", stripped)
+			if cookieHdr := rh.workbenchCookieHeader(pr.In.Header.Get("Cookie")); cookieHdr != "" {
+				pr.Out.Header.Set("Cookie", cookieHdr)
 			} else {
 				pr.Out.Header.Del("Cookie")
 			}
@@ -979,8 +1003,8 @@ func (rh *RemoteHost) handleWebSocketProxy(w http.ResponseWriter, r *http.Reques
 			upReq.Header.Add(h, v)
 		}
 	}
-	if stripped := stripCookieFromHeader(r.Header.Get("Cookie"), remoteSessionCookieName); stripped != "" {
-		upReq.Header.Set("Cookie", stripped)
+	if cookieHdr := rh.workbenchCookieHeader(r.Header.Get("Cookie")); cookieHdr != "" {
+		upReq.Header.Set("Cookie", cookieHdr)
 	}
 	// Rewrite Origin to match loopback Workbench so Workbench's origin guard permits the tunnel.
 	upReq.Header.Set("Origin", target.Scheme+"://"+target.Host)

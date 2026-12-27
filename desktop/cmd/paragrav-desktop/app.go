@@ -160,8 +160,9 @@ type App struct {
 	Updater        *updater.Service
 	CoreDownloader *core.Downloader
 	Workbench      *workbench.Server
-	StartURL  string
-	StartedAt time.Time
+	StartURL       string
+	NativeStartURL string
+	StartedAt      time.Time
 
 	logger        *log.Logger
 	logFile       *os.File
@@ -618,7 +619,9 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 	app.Workbench = wb
 	app.Ports.WorkbenchPort = wb.Port()
 	remoteHost.SetWorkbenchBaseURL(wb.BaseURL())
+	remoteHost.SetWorkbenchUICookie(wb.UISessionCookieValue())
 	app.StartURL = resolveStartURL(wb, bridgeDisp, cfg.URLPath)
+	app.NativeStartURL = wb.WithBootSecret(app.StartURL)
 	logger.Printf("workbench listening on %s (startURL=%s)", wb.BaseURL(), app.StartURL)
 
 	// Apply persisted KeepScreenOn state.

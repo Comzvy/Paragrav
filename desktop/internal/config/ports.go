@@ -33,10 +33,11 @@ type PortPlan struct {
 	OpenCodePort  int `json:"openCodePort"`
 }
 
-// IsReservedLoopbackPort returns true if port falls in Paragrav's (45257..45272)
-// or the legacy (45157..45172) reserved service port blocks.
+// IsReservedLoopbackPort returns true if port falls in Paragrav's (45257..45274)
+// or the legacy (45157..45172) reserved service port blocks. 45273 and 45274
+// are the OpenCode engine ports and must never be sidecar proxy targets.
 func IsReservedLoopbackPort(port int) bool {
-	return (port >= 45257 && port <= 45272) || (port >= 45157 && port <= 45172)
+	return (port >= 45257 && port <= 45274) || (port >= 45157 && port <= 45172)
 }
 
 // CanBindLoopbackPort probes whether 127.0.0.1:<port> can be bound right now.

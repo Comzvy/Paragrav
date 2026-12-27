@@ -1,8 +1,31 @@
 # Release Notes — Paragrav
 
-> **Paragrav `v1.1.4` (`versionCode 6`, upstream `language_server` `v2.43.0`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, standalone Android Core + Web bundle updates, 1-click Windows core downloading, dedicated `45257..45272` loopback ports with dynamic free-port fallback, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
+> **Paragrav `v1.1.5` (`versionCode 50`, upstream `language_server` `v2.43.1`):** Unified AI workbench for **Android (ARM64)** and **Windows 11 Desktop (x64)** featuring Dual-Engine **Antigravity & OpenCode** switching, Paragrav Light/Dark/System & custom theme parity, Paragrav 3D-faceted wing emblem iconography, on-device Local AI, BYOK & Hybrid Orchestrator routing, standalone Android Core + Web bundle updates, Windows Installer (`.exe`) + portable ZIP, dedicated `45257..45274` loopback ports with dynamic free-port fallback, security hardening, and native mobile & desktop ergonomics. See [Architecture](docs/ARCHITECTURE.md) and [Usage Guide](docs/usage.md).
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
+
+## v1.1.5
+
+Paragrav `v1.1.5` (`versionCode 50`, upstream `language_server` `v2.43.1`). Upgrades seamlessly in place over `v1.1.5-rc.*`, `v1.1.4`, `v1.1.3`, `v1.1.2`, `v1.1.1`, `v1.1.0`, and `v1.0.0`.
+
+- **Upstream Antigravity Core & Web UI `v2.43.1`:**
+  - Synced core runtime (`2.43.1-4643048328658944`) and adapted all Web UI patches, fixing blank `ManageAccount`/`Remote`/`Catalogue` screens, Side Question insert (`↵`), and nested-route i18n loading.
+- **Dual-Engine Mode — Antigravity & OpenCode (Android & Windows 11):**
+  - Added mutually exclusive engine switching (`language_server` ↔ `opencode serve`, loopback `45273`/`45274`) inside the native React Settings **Engine** screen and OpenCode's inline **Manage** button in the model picker.
+  - Added on-demand official GitHub Releases binary download/import with ELF Bionic/glibc probing (`liblse_compat.so`) on Android and Windows Job Object (`KILL_ON_JOB_CLOSE`) supervision on Desktop, plus crash restart and SHA-256 verification.
+  - Added full multi-protocol **AI Models & API Keys** sync (BYOK, Local AI, Hybrid Orchestrator, slash-ID sanitization, `mcp_config.json` ↔ `opencode.json`), System theme sync, SSE chunk flushing, and Context Handoff between engines.
+- **Android & Web UI/UX Refinements:**
+  - Enlarged active AI model trigger icons on narrow screens (`≤ 600px`) and added model-name-matched icons on Custom API Key / BYOK rows in both the Model Selector dropdown and Orchestrator picker (`composer.js`, `dom-hooks.js`, `dom-scheduler.js`).
+  - Fixed centered voice icon overlay on touch/mobile viewports, added a full-screen QR scanner overlay with gallery picker for Remote Desktop, and added a Hybrid-style account picker in Manage Account.
+  - Added splash preparation progress, clearer All Files Access / missing API key / Turbo mode copy, and larger mobile touch targets.
+- **Security, Packaging & Reliability Hardening:**
+  - Isolated the Android release signing key to protected tag/`workflow_dispatch` release builds only (`#13`), required per-start auth secrets on BYOK sidecars and gateway `CONNECT` proxy tokens (`#21`), locked down the desktop loopback workbench and sidecar proxy with boot-secret auth (`#14`), and verified Termux `pkg` repository signatures with `gpgv` (`#15`).
+  - Required human approval for upstream core updates (`#20`), added core install recovery preserving OpenCode across runtime swaps (`#19`), automatic desktop core restart with recovery UI (`#18`), desktop OpenCode download/SHA-256/crash-restart fixes (`#17`), and Android 7.0/7.1 (`minSdk 24`) safe process I/O (`#23`).
+  - Fixed BYOK CommandCode NDJSON replies, timeouts, health checks, and login (`#26`); made `agy-upgrade` backups restorable and kept `agy-daemon` non-blocking (`#24`); hardened `envkit`/`runner` (`#25`); and added the `libparagrav-exec.so` `LD_PRELOAD` prefix rewrite shim.
+- **Size & Tooling Optimizations:**
+  - Consolidated Android Go tools into unified multicall `agy-svc` (`-62.4%` / `-13.19 MiB` in `env/overlay/bin/`), migrated 6 Android CLI tools and 2 CI scripts (`sync_meta`, `release_notes`) to pure Go, compacted pre-release rollup summaries, pinned the CI Rust toolchain to `1.100.1` for ARMv8.0-A compatibility, and bumped `softprops/action-gh-release` to `3.1.0` (`#10`).
+
+---
 
 ## v1.1.5-rc.43
 

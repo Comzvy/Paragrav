@@ -35,7 +35,7 @@
 
 **[Download Latest Release](https://github.com/Comzvy/Paragrav/releases/latest)**:
 - **Android:** `Paragrav-vX.Y.Z-arm64.apk` — Android 7.0 or newer (64-bit). Installs like a normal app, no root needed.
-- **Windows 11:** `Paragrav-desktop-portable-vX.Y.Z-windows-amd64.zip` — 64-bit PC. Just extract the ZIP and open `paragrav-desktop.exe`.
+- **Windows 11:** `Paragrav-setup-vX.Y.Z-windows-amd64.exe` (recommended installer — installs per-machine with Start Menu shortcut and uninstaller) or `Paragrav-desktop-portable-vX.Y.Z-windows-amd64.zip` (portable ZIP — extract and run `paragrav-desktop.exe`).
 
 <details><summary>Auto-Updates — Android &amp; Windows 11 Desktop</summary>
 
@@ -66,6 +66,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 - **Connect Phone & PC:** Pair your Android phone and Windows PC by scanning a QR code to continue your work across devices over Wi-Fi.
 - **Clean, Comfortable Interface:** Light, Dark, System, and custom themes in **30 languages**, smooth swipe menus and pinch-zoom on Android, plus a modern borderless window and system tray on Windows 11.
 - **Power Tools When You Want Them:** Built-in terminal, package manager, scheduled background tasks, voice mode, and optional Shizuku support on Android.
+- **Dual-Engine (Antigravity & OpenCode):** Switch between Google's Antigravity core and OpenCode right from **Settings ➔ Engine** (or OpenCode's model picker) with automatic BYOK/Local AI/MCP sync and Markdown Context Handoff.
 
 <details><summary>Technical Comparison — Android (ARM64) vs. Windows 11 Desktop (x64)</summary>
 
@@ -77,7 +78,7 @@ Signer: `CN=Paragrav Release, O=Comzvy, C=ID` · RSA-4096 SHA-256: `08:06:EC:BC:
 | **Native Integration** | Bionic `$PREFIX` terminal, `pkg`, event-driven `agy-daemon`, `agy-upgrade`, `:browser` CDP, Voice Mode, optional Shizuku (`rish`) | 38px DWM frameless titlebar (`--native-titlebar`), Per-Monitor V2 DPI, system tray, Explorer pickers, Action Center notifications, `--headless` |
 | **Remote Control** | Dual-WebView **Android ⇄ Desktop** switcher, QR/link pairing, Android BYOK bridge (Loopback / LAN) | Opt-in LAN **Remote Control Host** (`0.0.0.0:45263`) with 64-hex pairing token, QR/link sharing & `HttpOnly; SameSite=Strict` cookies |
 | **Isolated Data** | App-private sandbox (`/data/user/0/com.paragrav/files`) | `%LOCALAPPDATA%\Paragrav` (or `--data-dir` / `PARAGRAV_DATA_DIR`) with owner-only Windows ACLs |
-| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`Paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`Paragrav-desktop-portable-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
+| **Auto-Updates** | Built-in **Software Update** dialog via GitHub Releases (`Paragrav-v*-arm64.apk`, SHA-256 verified) | Built-in **GitHub Releases Updater** (`Paragrav-setup-v*-windows-amd64.exe` / `Paragrav-desktop-portable-v*-windows-amd64.zip`, `SHA256SUMS.txt` fail-closed swap) |
 
 </details>
 
@@ -108,7 +109,7 @@ agy-fix-paths   # rewrite hardcoded shebangs after global pip/npm installs
 > [!TIP]
 > **Android shared storage (`noexec`):** Run scripts in `/storage/emulated/0` via `bash script.sh` or `python script.py` (never `./script.sh`); see [`docs/usage.md`](docs/usage.md#package-management-pkg--agy-pkg--shared-storage-noexec) for `GIT_CONFIG_NOSYSTEM=1` git setup.
 
-See [**`docs/usage.md`**](docs/usage.md) for [Install & First Launch](docs/usage.md#1-install--first-launch), [BYOK, Local AI & Hybrid Orchestrator](docs/usage.md#2-byok-keys-local-ai--hybrid-orchestrator), [UI, Themes, Touch & Desktop Shortcuts](docs/usage.md#3-ui-custom-themes-touch--desktop-ergonomics), [Multi-Account OAuth](docs/usage.md#4-managing-multiple-google-accounts), [Remote Control & Pairing](docs/usage.md#5-remote-control--android--desktop-pairing), [Catalogue (Plugins, Skills & MCP)](docs/usage.md#6-catalogue-plugins-skills--mcp-servers), [Android CLI, `agy-daemon`, Voice & Shizuku](docs/usage.md#7-android-terminal-pkg-agy-daemon-voice--shizuku), and [Troubleshooting & Upgrades](docs/usage.md#8-troubleshooting--upgrades).
+See [**`docs/usage.md`**](docs/usage.md) for [Install & First Launch](docs/usage.md#1-install--first-launch), [BYOK, Local AI & Hybrid Orchestrator](docs/usage.md#2-byok-keys-local-ai--hybrid-orchestrator), [Dual-Engine (Antigravity & OpenCode)](docs/usage.md#3-dual-engine-mode-antigravity--opencode), [UI, Themes, Touch & Desktop Shortcuts](docs/usage.md#4-ui-custom-themes-touch--desktop-ergonomics), [Multi-Account OAuth](docs/usage.md#5-managing-multiple-google-accounts), [Remote Control & Pairing](docs/usage.md#6-remote-control--android--desktop-pairing), [Catalogue (Plugins, Skills & MCP)](docs/usage.md#7-catalogue-plugins-skills--mcp-servers), [Android CLI, `agy-daemon`, Voice & Shizuku](docs/usage.md#8-android-terminal-pkg-agy-daemon-voice--shizuku), and [Troubleshooting & Upgrades](docs/usage.md#9-troubleshooting--upgrades).
 
 </details>
 

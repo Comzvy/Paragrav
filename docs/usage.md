@@ -14,9 +14,9 @@
 ### Paragrav for Desktop (Windows 11)
 1. Ensure Microsoft Edge WebView2 Runtime is installed (included by default on Windows 11), then download either:
    - **Installer (recommended):** `Paragrav-setup-vX.Y.Z-windows-amd64.exe` from [GitHub Releases](https://github.com/Comzvy/Paragrav/releases) (verifying `SHA256SUMS.txt`). Installs per-machine to `C:\Program Files\Paragrav` (UAC admin prompt) with Start Menu shortcuts, optional Desktop shortcut, and an uninstaller (supports silent install with `/S` and `/D=<path>`). During interactive uninstall you can choose whether to keep or remove your user data in `%LOCALAPPDATA%\Paragrav` (kept by default).
-   - **Portable ZIP:** Extract `Paragrav-desktop-vX.Y.Z-windows-amd64.zip` and launch `paragrav-desktop.exe` directly.
+   - **Portable ZIP:** Extract `Paragrav-desktop-portable-vX.Y.Z-windows-amd64.zip` and launch `paragrav-desktop.exe` directly.
 2. **Automatic updates (GitHub Releases):** Paragrav Desktop periodically checks `Comzvy/Paragrav` GitHub Releases in the background. Open **Settings ➔ General ➔ Updates** (or **Settings ➔ Auto-Updates** in Standalone Mode, or **Paragrav App Menu ➔ Check for Updates**) to check immediately, download & verify SHA-256 against `SHA256SUMS.txt`, and install cleanly — or run `.\paragrav-desktop.exe --check-update` from PowerShell.
-3. **Core Binary (`language_server.exe`):** Paragrav Desktop automatically checks `--core-bin`, saved preferences, `%LOCALAPPDATA%\Paragrav\core\v2.42.0\language_server.exe`, `<exeDir>\core\language_server.exe`, and any existing host Antigravity install (`%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe`). Without installing Antigravity, you can either click **Install Core (1-Click)** inside **Settings ➔ Antigravity Core** in Standalone Mode (downloads the official installer from Google's auto-updater feed, verifies SHA-512, and safely extracts `language_server.exe` without executing the installer), or extract from a local installer via PowerShell:
+3. **Core Binary (`language_server.exe`):** Paragrav Desktop automatically checks `--core-bin`, saved preferences, `%LOCALAPPDATA%\Paragrav\core\v2.43.1\language_server.exe`, `<exeDir>\core\language_server.exe`, and any existing host Antigravity install (`%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe`). Without installing Antigravity, you can either click **Install Core (1-Click)** inside **Settings ➔ Antigravity Core** in Standalone Mode (downloads the official installer from Google's auto-updater feed, verifies SHA-512, and safely extracts `language_server.exe` without executing the installer), or extract from a local installer via PowerShell:
    ```powershell
    .\paragrav-desktop.exe --install-core C:\path\to\AntigravitySetup.exe
    ```
@@ -43,13 +43,12 @@ Shared across Android and Windows 11 Desktop:
 
 ## 3. Dual-Engine Mode: Antigravity & OpenCode
 
-Paragrav supports switching between two mutually exclusive engines from **Settings ➔ General ➔ Engine** (or **Settings ➔ Engine**):
+Paragrav supports switching between two mutually exclusive engines from the native React **Settings ➔ Engine** screen (also accessible from OpenCode's inline **Manage** button in the model picker):
 
 - **Antigravity Engine (default):** Google's patched `language_server` core.
-- **OpenCode Engine:** Optional open-source coding agent runtime (`opencode serve`, loopback port `45273` / dev `45274`) presented in a **seamless Paragrav shell** matching the current UI/UX (exact Light/Dark/System/Ambient Glass palette, floating capsule pill composer, push-drawers, mobile FABs, Lite Motion), with session management, streaming chat, interactive permission cards, and OpenCode's extra tools (Files & Search, File Preview, Diff Viewer, multi-tab PTY Terminal) tucked cleanly inside the right side panel (`Ctrl+\`) and Settings (`Ctrl+,`).
-- **On-Demand Binary (Zero APK Bloat):** Download the official ARM64 / Windows x64 archive from GitHub Releases (`anomalyco/opencode`) or import a local binary. On Android, the binary's ELF64/AArch64 header is inspected automatically to launch Bionic/static binaries directly or glibc binaries via Paragrav's bundled glibc loader + `liblse_compat.so`. On Windows Desktop, `opencode.exe` runs inside a Windows Job Object (`KILL_ON_JOB_CLOSE`).
-- **Automatic BYOK, Local AI & MCP Sync:** Paragrav non-destructively upserts `paragrav-byok` and `paragrav-local` into `~/.config/opencode/opencode.json` using `{env:PARAGRAV_GATEWAY_TOKEN}` (never persisting plaintext tokens to disk), syncs `mcp_config.json` ↔ `opencode.json` (non-destructive merge + `Import to Paragrav`), and preserves user-owned config (`permission`, custom providers, OpenCode-only MCP entries).
-- **Adapted OpenCode Features in Paragrav UI:** Bottom-sheet Model Picker (`Search models`, `OpenCode Free` grouping, `Free` badge, `Manage models` pin/hide, `+ Connect an integration` API key/OAuth, reasoning variants & dynamic agents), slash commands & `@` file mentions, file/image attachments, interactive question cards, todo checklist dock, subagent child sessions, Undo/Redo/Fork/Share, multi-project Workspace switcher, VCS branch & file status badges, Settings tabs for **Skills & Rules** (`AGENTS.md` + OpenCode skills) and **Plugins & LSP**, plus SSE & PTY auto-reconnect after background/Doze.
+- **OpenCode Engine:** Optional open-source coding agent runtime (`opencode serve`, loopback port `45273` / dev `45274`) powered by OpenCode's official web SPA embedded cleanly inside Paragrav with full theme parity (Light/Dark/System), native Android AI Models & API Keys dialog, and Engine Settings controls.
+- **On-Demand Binary (Zero APK Bloat):** Download the official ARM64 / Windows x64 archive from GitHub Releases (`anomalyco/opencode`) or import a local binary. On Android, the binary's ELF64/AArch64 header is inspected automatically to launch Bionic/static binaries directly or glibc binaries via Paragrav's bundled glibc loader + `liblse_compat.so` (strictly rejecting musl builds). On Windows Desktop, `opencode.exe` runs inside a Windows Job Object (`KILL_ON_JOB_CLOSE`) with SHA-256 verification and automatic crash restart.
+- **Automatic BYOK, Local AI & MCP Sync:** Paragrav pulls all enabled BYOK wire protocols (`openai`, `anthropic`, `genai`, `commandcode`), Local AI, and Hybrid Orchestrator profiles into `opencode.json` using `{env:PARAGRAV_GATEWAY_TOKEN}` (never persisting plaintext tokens to disk), sanitizes `/` in model map keys while preserving exact upstream model IDs, syncs `mcp_config.json` ↔ `opencode.json`, and preserves user-owned config.
 - **Context Handoff (Antigravity ↔ OpenCode):** Because the two engines store conversations in separate internal formats, use **Send context to OpenCode** (in Engine Switcher) or **Context Handoff** (in the OpenCode `+` menu) to export/import a bounded Markdown summary of the conversation. Project files on disk and `AGENTS.md` are shared automatically.
 - **Security Isolation:** `OPENCODE_SERVER_PASSWORD` is generated per boot and passed only via process environment; the loopback reverse proxy injects `Authorization: Basic` server-side after constant-time session cookie/header/token checks and rejects foreign `Origin` headers with `403`. Starting one engine automatically stops the other to prevent memory exhaustion.
 
@@ -77,13 +76,13 @@ Paragrav defaults to **System** theme and delivers crisp **Light** (`#FBF9F7` / 
 | `Ctrl+\` | Toggle right panel | `F12` | Toggle WebView2 DevTools |
 | `Ctrl+,` | Open Settings | `Esc` | Dismiss active modal / popover |
 
-## 4. Managing Multiple Google Accounts
+## 5. Managing Multiple Google Accounts
 
 1. Open **Settings ➔ Account ➔ Google Accounts** (or **Saved Accounts** on the sign-in screen).
 2. Click/tap **+ Add Account** to sign in via Chrome Custom Tabs (Android) or your default browser (Windows); switching back from **Use BYOK Only** via **Sign in with Google** automatically resumes your saved account without a fresh login.
 3. View isolated **Weekly** and **5-Hour** quota bars per account and switch instantly without restarting the core server.
 
-## 5. Remote Control & Android ⇄ Desktop Pairing
+## 6. Remote Control & Android ⇄ Desktop Pairing
 
 Paragrav Remote Control works in **both** **BYOK-Only / Without Account** mode and signed-in **Google Account (Hybrid)** mode across all combinations (Android BYOK-only ⇄ Desktop BYOK-only, Android BYOK-only ⇄ Desktop Google, Android Google ⇄ Desktop BYOK-only, and Google ⇄ Google):
 
@@ -95,7 +94,7 @@ Paragrav Remote Control works in **both** **BYOK-Only / Without Account** mode a
   - When signed into the same Google account on both Android and Windows Desktop, enable **Cloud WebRTC Remote Control (This PC)** in **Settings ➔ Remote** for automatic Cloud WebRTC discovery and remote access across networks.
 - **Desktop API Keys (BYOK) from Remote Workspace:** Open **Settings ➔ Remote** or the Model Picker inside the Remote Desktop workspace to view, configure, or test BYOK API keys and Local AI directly on Desktop.
 
-## 6. Catalogue (Plugins, Skills & MCP Servers)
+## 7. Catalogue (Plugins, Skills & MCP Servers)
 
 1. Open **Settings ➔ Catalogue** (under **Agent**, rendered inline) or open **Plugins** (Marketplace) in the sidebar and select **Catalogue** for the modal sheet.
 2. Browse **Installed**, **Plugins**, **Skills**, and **MCP** (18 non-Marketplace plugins, 48 curated skills, and 29 Android-ARM64-safe MCP servers) with 15-category filtering.
@@ -124,7 +123,7 @@ npm install -g @modelcontextprotocol/server-github
 }
 ```
 
-## 7. Android Terminal, `pkg`, `agy-daemon`, Voice & Shizuku
+## 8. Android Terminal, `pkg`, `agy-daemon`, Voice & Shizuku
 
 ### Package Management (`pkg` / `agy-pkg`) & Shared Storage (`noexec`)
 ```bash
@@ -165,7 +164,7 @@ agy-upgrade restore --yes /storage/emulated/0/Documents/paragrav-backup/latest.t
 - **Agent Notifications & Clean Stop:** Tap a finished-agent notification to jump directly to that conversation; tap **Stop** on the persistent status notification to cleanly stop the core server, gateway, wake locks, and `agy-daemon`.
 - **Shizuku (`rish`):** Start [Shizuku](https://shizuku.rikka.app/), then run `rish -c "pm list packages -3"` or `rish -c "logcat -d -t 100"` in the terminal.
 
-## 8. Troubleshooting & Upgrades
+## 9. Troubleshooting & Upgrades
 
 - **Upgrading Android automatically & without data loss:** Paragrav checks `Comzvy/Paragrav` GitHub Releases automatically on launch and presents an in-app **Software Update** modal with release notes, resumable download, SHA-256 verification, and **Install Now** (also accessible under **Settings ➔ General ➔ Updates**). Official Paragrav `v1.0.0+` APKs are signed with the production RSA-4096 key and upgrade seamlessly in place.
 - **Upgrading Windows 11 Desktop automatically:** Open **Settings ➔ General ➔ Updates** (or **Settings ➔ Auto-Updates** in Standalone Mode) to check, verify `SHA256SUMS.txt`, and install new releases in place; if Paragrav is installed in a read-only folder (e.g., `Program Files`), Paragrav stages the verified archive under `%LOCALAPPDATA%\Paragrav\updates\` with an **Open Update Folder** button.
@@ -175,5 +174,5 @@ agy-upgrade restore --yes /storage/emulated/0/Documents/paragrav-backup/latest.t
 - **Windows Desktop starts in Standalone Mode:** Paragrav did not find `language_server.exe`; either keep using Standalone Mode for BYOK/Local AI or run `paragrav-desktop.exe --install-core <installer.exe>` / pass `--core-bin <path>`.
 - **Windows Desktop logs & diagnostics:** Inspect `%LOCALAPPDATA%\Paragrav\logs\desktop.log`, `core.log`, `llama-server.log`, and the secret-free status file `desktop-runtime.json`.
 - **UI Safe Mode & Patch Health Diagnostics:** Each Paragrav web patch runs inside an isolated runtime fault boundary (`window.__AG_GET_PATCH_HEALTH__()`). Append `?safeMode=1` (or set `sessionStorage.ag_safe_mode = '1'`; auto-armed after repeated failed boots with errors) to skip non-essential cosmetic UI patches while keeping core chat, BYOK, OAuth, and theme sync active; pass `?safeMode=0` to return to normal mode.
-- **Automated Upstream Antigravity Tracking & Sync (CI + CLI):** [`.github/workflows/upstream-watch.yml`](../.github/workflows/upstream-watch.yml) polls Google's official Antigravity Hub auto-updater feed every 6 hours (or manually via **Workflow Dispatch**). When Google publishes a newer release, CI automatically evaluates all 11 `agy-patcher` binary patches and all 37 `web/main.js` patches against the embedded web bundle: if everything passes and the full verification gate succeeds, CI opens a ready Pull Request that shows the old and new core version and hashes. A person reviews that PR, merges it, and then publishes a pre-release or stable release if users should receive the new core. Merging to `main` does not publish. If any patch fails, CI leaves `main` untouched and opens/updates a deduplicated `upstream-update` diagnostic issue with exact module failures. Locally, run `(cd go && go run ./cmd/agy-build upstream watch)` to check Google's latest release, `(cd go && go run ./cmd/agy-build upstream evaluate [--build-id <id>] [--apply] [--bump-patch] [--json])` to evaluate or apply a verified upgrade, `(cd go && go run ./cmd/agy-build upstream sync)` to propagate `config/upstream.lock.json` metadata across Android, Core, Desktop, Runner, and CI, or `(cd go && go run ./cmd/agy-build upstream diagnose [--main-js <new_main.js>] [--json])` for a non-fail-fast `web/main.js` report.
+- **Automated Upstream Antigravity Tracking & Sync (CI + CLI):** [`.github/workflows/upstream-watch.yml`](../.github/workflows/upstream-watch.yml) polls Google's official Antigravity Hub auto-updater feed every 6 hours (or manually via **Workflow Dispatch**). When Google publishes a newer release, CI automatically evaluates all 11 `agy-patcher` binary patches and all 40 `web/main.js` patches against the embedded web bundle: if everything passes and the full verification gate succeeds, CI opens a ready Pull Request that shows the old and new core version and hashes. A person reviews that PR, merges it, and then publishes a pre-release or stable release if users should receive the new core. Merging to `main` does not publish. If any patch fails, CI leaves `main` untouched and opens/updates a deduplicated `upstream-update` diagnostic issue with exact module failures. Locally, run `(cd go && go run ./cmd/agy-build upstream watch)` to check Google's latest release, `(cd go && go run ./cmd/agy-build upstream evaluate [--build-id <id>] [--apply] [--bump-patch] [--json])` to evaluate or apply a verified upgrade, `(cd go && go run ./cmd/agy-build upstream sync)` to propagate `config/upstream.lock.json` metadata across Android, Core, Desktop, Runner, and CI, or `(cd go && go run ./cmd/agy-build upstream diagnose [--main-js <new_main.js>] [--json])` for a non-fail-fast `web/main.js` report.
 - **Remote Desktop offline recovery:** Confirm the host machine is awake and reachable, then tap retry on the recovery overlay.

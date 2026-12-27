@@ -550,11 +550,20 @@
         var androidAsset = assets.find(function (a) {
           return /^paragrav-v.*-arm64\.apk$/i.test(a.name || "");
         });
-        var windowsAsset = assets.find(function (a) {
-          return /^paragrav-desktop-v.*-windows-amd64\.(zip|exe)$/i.test(
-            a.name || ""
-          );
+        var windowsInstallerAsset = assets.find(function (a) {
+          return /^paragrav-setup-v.*-windows-amd64\.exe$/i.test(a.name || "");
         });
+        var windowsPortableAsset =
+          assets.find(function (a) {
+            return /^paragrav-desktop-portable-v.*-windows-amd64\.zip$/i.test(
+              a.name || ""
+            );
+          }) ||
+          assets.find(function (a) {
+            return /^paragrav-desktop-v.*-windows-amd64\.(zip|exe)$/i.test(
+              a.name || ""
+            );
+          });
 
         var androidBtn = document.getElementById("btn-download-android");
         if (androidBtn && androidAsset && androidAsset.browser_download_url) {
@@ -562,8 +571,25 @@
         }
 
         var windowsBtn = document.getElementById("btn-download-windows");
-        if (windowsBtn && windowsAsset && windowsAsset.browser_download_url) {
-          windowsBtn.href = windowsAsset.browser_download_url;
+        var windowsFallback = windowsPortableAsset || windowsInstallerAsset;
+        if (
+          windowsBtn &&
+          windowsFallback &&
+          windowsFallback.browser_download_url
+        ) {
+          windowsBtn.href = windowsFallback.browser_download_url;
+        }
+
+        var windowsSetupBtn = document.getElementById(
+          "btn-download-windows-setup"
+        );
+        var windowsSetupFallback = windowsInstallerAsset || windowsPortableAsset;
+        if (
+          windowsSetupBtn &&
+          windowsSetupFallback &&
+          windowsSetupFallback.browser_download_url
+        ) {
+          windowsSetupBtn.href = windowsSetupFallback.browser_download_url;
         }
       })
       .catch(function () {

@@ -59,7 +59,7 @@
         <img class="brand-mark brand-logo-light" src="./assets/logo-light.png" alt="" width="28" height="28" />
         <img class="brand-mark brand-logo-dark" src="./assets/logo-dark.png" alt="" width="28" height="28" />
         <span>Paragrav</span>
-        <span class="version-pill" data-release-version>v1.1.5-rc.43</span>
+        <span class="version-pill" data-release-version>v1.1.5</span>
       </a>
 
       <nav class="site-nav" aria-label="Primary">
@@ -131,7 +131,7 @@
         <div class="hero-top">
           <div class="hero-badge">
             <span class="status-dot" aria-hidden="true"></span>
-            <span data-release-version>v1.1.5-rc.43</span>
+            <span data-release-version>v1.1.5</span>
             <span>·</span>
             <span>Core <span data-core-version>v2.43.1</span></span>
             <span>·</span>
@@ -151,7 +151,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              Download <span data-release-version>v1.1.5-rc.43</span>
+              Download <span data-release-version>v1.1.5</span>
             </a>
 
             <a class="btn btn-secondary btn-lg" href="https://github.com/Comzvy/Paragrav" target="_blank" rel="noopener noreferrer">
@@ -436,7 +436,7 @@
             <ul class="check-list">
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                <span><strong>Ready Out of the Box:</strong> Unzip and open right away — works immediately with your API keys or local AI.</span>
+                <span><strong>Ready Out of the Box:</strong> Unzip or run the installer — works immediately with your API keys, local AI, or Dual-Engine Antigravity &amp; OpenCode switching.</span>
               </li>
               <li>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
@@ -636,9 +636,9 @@
                 <polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" />
               </svg>
             </div>
-            <h3>Extra Power Tools When You Want Them</h3>
+              <h3>Extra Power Tools When You Want Them</h3>
             <p>
-              For power users: install tools like Git, Python, or Node.js inside Android, schedule background reminders or automated tasks that barely touch battery, and back up your workspace anytime.
+              For power users: switch between <strong>Antigravity</strong> and <strong>OpenCode</strong> engines with automatic BYOK/MCP sync and Context Handoff, install tools like Git, Python, or Node.js inside Android, schedule background reminders or automated tasks that barely touch battery, and back up your workspace anytime.
             </p>
           </article>
         </div>
@@ -690,7 +690,7 @@
                   <strong>Windows 11 Desktop</strong>
                   <span class="port-badge">:45259</span>
                 </div>
-                <span>Win32/WebView2 + 103-Method Bridge + SSE Hub + DWM Chrome</span>
+                <span>Win32/WebView2 + 120-Method Bridge + SSE Hub + DWM Chrome</span>
               </div>
             </div>
 
@@ -806,7 +806,7 @@
         <div class="security-grid reveal">
           <div class="security-card">
             <h4>Constant-Time Token Bridges</h4>
-            <p>All mutating JS bridge methods (<span data-android-bridge-count>116</span> Android / 103 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
+            <p>All mutating JS bridge methods (<span data-android-bridge-count>116</span> Android / 120 Desktop) validate per-session 64-hex tokens in constant time with zero overloaded bridge names.</p>
           </div>
           <div class="security-card">
             <h4>Zero-Orphan &amp; ACL Isolation</h4>
@@ -850,7 +850,7 @@
 
         <div class="release-banner reveal">
           <div class="release-banner-left">
-            <span class="release-tag" data-release-version>v1.1.5-rc.43</span>
+            <span class="release-tag" data-release-version>v1.1.5</span>
             <span id="release-status-text">Official release channel · Upstream Core <span data-core-version>v2.43.1</span> · Android ARM64 &amp; Windows 11 x64</span>
           </div>
           <a class="btn btn-ghost btn-sm" id="release-notes-link" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
@@ -871,7 +871,7 @@
           <article class="download-card">
             <div>
               <h3>Paragrav for Android</h3>
-              <div class="platform-meta">Android 7.0+ · arm64-v8a · paragrav-v*-arm64.apk</div>
+              <div class="platform-meta">Android 7.0+ · arm64-v8a · Paragrav-v*-arm64.apk</div>
             </div>
             <p>
               Install directly from GitHub Releases. Paragrav Android includes a built-in GitHub Releases Software Update dialog with SHA-256 verification, release notes, and one-tap install.
@@ -896,24 +896,27 @@
           <article class="download-card">
             <div>
               <h3>Paragrav for Desktop</h3>
-              <div class="platform-meta">Windows 11 x64 · Edge WebView2 · Paragrav-desktop-portable-v*-windows-amd64.zip</div>
+              <div class="platform-meta">Windows 11 x64 · Edge WebView2 · Paragrav-setup-v*-windows-amd64.exe · Paragrav-desktop-portable-v*-windows-amd64.zip</div>
             </div>
             <p>
-              Portable Win32 + WebView2 bundle with a built-in GitHub Releases auto-updater, fail-closed <code class="inline-code">SHA256SUMS.txt</code> verification, and atomic rollback.
+              Native Win32 + WebView2 app available as a Windows Installer (<code class="inline-code">.exe</code>) or portable ZIP, with Dual-Engine Antigravity &amp; OpenCode support, a built-in GitHub Releases auto-updater, fail-closed <code class="inline-code">SHA256SUMS.txt</code> verification, and atomic rollback.
             </p>
             <div class="download-actions">
-              <a class="btn btn-primary" id="btn-download-windows" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
+              <a class="btn btn-primary" id="btn-download-windows-setup" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
-                Download Windows ZIP
+                Download Installer (.exe)
+              </a>
+              <a class="btn btn-secondary" id="btn-download-windows" href="https://github.com/Comzvy/Paragrav/releases" target="_blank" rel="noopener noreferrer">
+                Portable ZIP
               </a>
               <a class="btn btn-secondary" href="https://github.com/Comzvy/Paragrav/blob/main/docs/usage.md#paragrav-for-desktop-windows-11" target="_blank" rel="noopener noreferrer">
                 Setup Guide
               </a>
             </div>
             <div class="download-note">
-              <strong>Instant Standalone Mode:</strong> Launches immediately for BYOK &amp; Local AI even without <code class="inline-code">language_server.exe</code>, or run <code class="inline-code">--install-core</code> once to extract the full core.
+              <strong>Instant Standalone Mode:</strong> Launches immediately for BYOK &amp; Local AI even without <code class="inline-code">language_server.exe</code>, or run <code class="inline-code">--install-core</code> once to extract the full core. Switch between Antigravity and OpenCode engines anytime under Settings → Engine.
             </div>
           </article>
         </div>
@@ -975,10 +978,10 @@ gradle :app:testStandardDebugUnitTest
 sha256sum -c SHA256SUMS.txt
 
 <span class="code-comment"># 2. Verify official RSA-4096 Android APK signature (v2 + v3)</span>
-apksigner verify --verbose --print-certs <span data-release-apk>Paragrav-v1.1.5-rc.43-arm64.apk</span>
+apksigner verify --verbose --print-certs <span data-release-apk>Paragrav-v1.1.5-arm64.apk</span>
 
 <span class="code-comment"># 3. Verify GitHub Actions SLSA build provenance attestation</span>
-gh attestation verify <span data-release-apk>Paragrav-v1.1.5-rc.43-arm64.apk</span> --repo Comzvy/Paragrav</code></pre>
+gh attestation verify <span data-release-apk>Paragrav-v1.1.5-arm64.apk</span> --repo Comzvy/Paragrav</code></pre>
         </div>
           </div>
         </details>
@@ -1020,7 +1023,7 @@ gh attestation verify <span data-release-apk>Paragrav-v1.1.5-rc.43-arm64.apk</sp
               <h3>Release Notes</h3>
               <span aria-hidden="true">↗</span>
             </div>
-            <p>Detailed changelog covering <span data-release-version>v1.1.5-rc.43</span> Android + Windows 11 Desktop features, core <span data-core-version>v2.43.1</span> sync, and migration guides.</p>
+            <p>Detailed changelog covering <span data-release-version>v1.1.5</span> Android + Windows 11 Desktop features, core <span data-core-version>v2.43.1</span> sync, and migration guides.</p>
             <div class="doc-path">RELEASE_NOTES.md</div>
           </a>
 
@@ -1125,6 +1128,6 @@ gh attestation verify <span data-release-apk>Paragrav-v1.1.5-rc.43-arm64.apk</sp
     </div>
   </footer>
 
-  <script src="./app.js?v=3" defer></script>
+  <script src="./app.js?v=4" defer></script>
 </body>
 </html>

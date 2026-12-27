@@ -134,7 +134,7 @@ def main() -> int:
         "splash_bridge_methods": splash_bridge,
         "highlights": highlights,
     }
-    update_file(ROOT / "site/release-meta.json", json.dumps(meta, indent=2) + "\n", check_only, changed)
+    update_file(ROOT / "site/release-meta.json", json.dumps(meta, indent=2, ensure_ascii=False) + "\n", check_only, changed)
 
     # 3. docs/ARCHITECTURE.md
     arch_path = ROOT / "docs/ARCHITECTURE.md"

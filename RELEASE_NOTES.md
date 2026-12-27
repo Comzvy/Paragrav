@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.42
+
+Paragrav `v1.1.5-rc.42` (`versionCode 48`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.41`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Composer Voice Icon & Active AI Model Icons:**
+  - Fixed voice mode icon overlay sizing and centering inside the `48×48px` blue circle on touch/mobile viewports (`composer.js`).
+  - Replaced the truncated AI model label on narrow screens (`≤ 600px`) with the active AI model's icon while keeping full text on wide screens and in the `title` tooltip (`composer.js`, `dom-hooks.js`, `dom-scheduler.js`).
+  - Added model-name-matched icons for Custom API Key / BYOK models (DeepSeek, Claude, OpenAI/GPT, Gemini/Gemma/Helium/Neon/Carbon/Hydrogen, Llama, Qwen/QwQ, Mistral/Mixtral, GLM, Kimi, Grok/xAI, Perplexity, Cohere, Nvidia/Nemotron, MiniMax, Local AI, Groq, OpenRouter, OpenCode, plus `api_key` fallback and Hybrid accent color) both on the composer trigger and on iconless rows inside the model selector menu.
+
+---
+
 ## v1.1.5-rc.41
 
 Paragrav `v1.1.5-rc.41` (`versionCode 47`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.40`, `v1.1.4`, and earlier `v1.x` releases.

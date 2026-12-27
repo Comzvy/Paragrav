@@ -363,4 +363,6 @@ type OpenCodeSwitcher interface {
 	SwitchEngine(engineID string) error
 	ActiveEngine() string
 	EngineStatusJSON() string
+	// OpenCode returns the live supervisor, or nil when OpenCode is not running.
+	OpenCode() OpenCodeService
 }

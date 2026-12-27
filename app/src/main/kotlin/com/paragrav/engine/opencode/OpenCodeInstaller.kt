@@ -20,7 +20,7 @@ import java.util.zip.GZIPInputStream
 /**
  * Downloads the official OpenCode ARM64 release from GitHub Releases
  * (`https://api.github.com/repos/anomalyco/opencode/releases/latest`) or from a
- * user-supplied HTTPS archive URL, verifies optional SHA-256, safely extracts
+ * user-supplied HTTPS archive URL, verifies required SHA-256, safely extracts
  * `tar.gz`, validates the ELF64/AArch64 header, and installs it under
  * `$HOME/runtime/opencode/` with permissions `0755`.
  *
@@ -321,7 +321,16 @@ object OpenCodeInstaller {
         }
     }
 
+    @JvmStatic
+    internal fun sha256Required(expectedSha: String?): Boolean {
+        return expectedSha?.trim().orEmpty().isNotEmpty()
+    }
+
     private fun downloadAndInstall(ctx: Context, urlStr: String, cmdVersion: String, expectedSha: String) {
+        if (!sha256Required(expectedSha)) {
+            publish(State(state = "error", lastError = "SHA-256 is required for OpenCode downloads"))
+            return
+        }
         val dir = defaultInstallDir(ctx)
         if (!dir.isDirectory) dir.mkdirs()
         val stagingDir = File(dir, ".staging-${System.currentTimeMillis()}")
@@ -418,7 +427,7 @@ object OpenCodeInstaller {
                 }
             }
             val actualSha = md.digest().joinToString("") { "%02x".format(it) }
-            if (expectedSha.isNotEmpty() && !actualSha.equals(expectedSha, ignoreCase = true)) {
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                 publish(State(state = "error", lastError = "SHA-256 mismatch (expected $expectedSha, got $actualSha)"))
                 return
             }

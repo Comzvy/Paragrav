@@ -72,6 +72,9 @@ class OpenCodeEngineProxyTest {
         val selected = OpenCodeInstaller.selectLinuxArm64Asset(mixedAssets)
         assertTrue("selects glibc tar.gz over musl", selected != null && selected.downloadUrl.endsWith("/opencode-linux-arm64.tar.gz"))
         assertTrue("preserves glibc sha256", selected != null && selected.expectedSha == "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184")
+        assertFalse("blank SHA-256 is rejected", OpenCodeInstaller.sha256Required(""))
+        assertFalse("missing SHA-256 is rejected", OpenCodeInstaller.sha256Required(null))
+        assertTrue("present SHA-256 is accepted", OpenCodeInstaller.sha256Required("0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184"))
 
         val muslOnlyAssets = JSONArray().apply {
             put(JSONObject().apply {

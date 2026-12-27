@@ -153,8 +153,9 @@ type App struct {
 	LocalAI       *localai.Service
 	Catalogue     *catalogue.Manager
 	Core       *core.Supervisor
-	OpenCode   *opencode.Supervisor
-	OpenCodeDL *opencode.Downloader
+	OpenCode       *opencode.Supervisor
+	OpenCodeDL     *opencode.Downloader
+	engineSwitch   *openCodeEngineSwitcher
 	Bridge     *bridge.Dispatcher
 	RemoteLocalAI  *bridge.RemoteLocalAIBridge
 	Updater        *updater.Service
@@ -569,6 +570,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		ocSup:        ocSup,
 		ocInstallDir: ocInstallDir,
 		exeDir:       exeDir,
+		homeDir:      paths.HomeDir,
 		ocPort:       app.Ports.OpenCodePort,
 		gwToken:      tokens.GatewayToken,
 		gwPort:       app.Ports.GatewayPort,
@@ -576,8 +578,16 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		syncConfig:   syncOCConfigFn,
 		ctx:          ctx,
 		logger:       logger.Printf,
+		onSupervisor: func(sup *opencode.Supervisor) {
+			app.OpenCode = sup
+		},
 	}
-	bridgeDisp.SetOpenCodeServices(ocSup, openCodeDL, engineSw)
+	app.engineSwitch = engineSw
+	var ocSvc contracts.OpenCodeService
+	if ocSup != nil {
+		ocSvc = ocSup
+	}
+	bridgeDisp.SetOpenCodeServices(ocSvc, openCodeDL, engineSw)
 	if ocSup != nil {
 		// Skip starting language_server while OpenCode is active (exclusive mode).
 	} else if err := coreSup.Start(ctx); err != nil {
@@ -601,7 +611,7 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 		Notifications:      proxy,
 		Updater:            upd,
 		CoreDownloader:     coreDL,
-		OpenCode:           ocSup,
+		OpenCode:           ocSvc,
 		OpenCodeDownloader: openCodeDL,
 		OpenCodeSwitcher:   engineSw,
 		ForceStandalone:    cfg.NoCore || coreSup.Mode() == contracts.CoreModeStandalone,
@@ -841,7 +851,9 @@ func (a *App) Stop(ctx context.Context) {
 				a.logger.Printf("core stop warning: %v", err)
 			}
 		}
-		if a.OpenCode != nil {
+		if a.engineSwitch != nil {
+			a.engineSwitch.StopOpenCode()
+		} else if a.OpenCode != nil {
 			a.OpenCode.Stop()
 		}
 		if a.Bridge != nil {

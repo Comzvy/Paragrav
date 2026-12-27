@@ -34,6 +34,7 @@ var _ contracts.OpenCodeService = (*mockOpenCode)(nil)
 
 type mockOpenCodeSwitcher struct {
 	engine string
+	oc     contracts.OpenCodeService
 }
 
 func (s *mockOpenCodeSwitcher) SwitchEngine(engineID string) error {
@@ -47,6 +48,9 @@ func (s *mockOpenCodeSwitcher) ActiveEngine() string {
 	return s.engine
 }
 func (s *mockOpenCodeSwitcher) EngineStatusJSON() string { return `{"openCode":{"running":true}}` }
+func (s *mockOpenCodeSwitcher) OpenCode() contracts.OpenCodeService {
+	return s.oc
+}
 
 var _ contracts.OpenCodeSwitcher = (*mockOpenCodeSwitcher)(nil)
 
@@ -404,5 +408,131 @@ func TestOpenCodeEngineWorkspacesHandoffSkillsAndTraversal(t *testing.T) {
 	defer menuResp.Body.Close()
 	if menuResp.StatusCode != http.StatusOK || !strings.Contains(menuResp.Header.Get("Content-Type"), "javascript") {
 		t.Fatalf("expected 200 JS for ai_models_menu.js, got %d (%s)", menuResp.StatusCode, menuResp.Header.Get("Content-Type"))
+	}
+}
+
+type stubDownloader struct {
+	status string
+}
+
+func (d *stubDownloader) StatusJSON() string { return d.status }
+func (d *stubDownloader) StartAsync(string, string) bool { return true }
+func (d *stubDownloader) Cancel()                        {}
+func (d *stubDownloader) ImportLocal(string) (string, error) {
+	return "", nil
+}
+func (d *stubDownloader) SyncConfigJSON() string { return `{"ok":true}` }
+
+func TestOpenCodeAPIUsesLiveSupervisorAfterAntigravityStart(t *testing.T) {
+	webDir := t.TempDir()
+	ocDir := filepath.Join(webDir, "opencode")
+	if err := os.MkdirAll(ocDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ocDir, "index.html"), []byte("<!doctype html><html><head></head><body>oc</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(up.Close)
+	uPort := 0
+	if idx := strings.LastIndex(up.URL, ":"); idx >= 0 {
+		_, _ = fmt.Sscanf(up.URL[idx+1:], "%d", &uPort)
+	}
+	live := &mockOpenCode{baseURL: up.URL, authHeader: "Basic b3BlbmNvZGU6c2VjcmV0", port: uPort}
+	sw := &mockOpenCodeSwitcher{engine: "antigravity"}
+
+	var typedNil *mockOpenCode
+	tokens := &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	srv, err := New(Options{
+		Port:             0,
+		WebDir:           webDir,
+		Tokens:           tokens,
+		OpenCode:         typedNil,
+		OpenCodeSwitcher: sw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	idxResp, err := http.Get(ts.URL + "/__paragrav_opencode/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxResp.Body.Close()
+	var tok string
+	for _, c := range idxResp.Cookies() {
+		if c.Name == "paragrav_oc_token" {
+			tok = c.Value
+		}
+	}
+	if tok == "" {
+		t.Fatal("missing session cookie")
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/__oc_api/session", nil)
+	req.Header.Set("X-Paragrav-OC-Token", tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("typed-nil supervisor should be 503, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	sw.oc = live
+	sw.engine = "opencode"
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/__oc_api/session", nil)
+	req2.Header.Set("X-Paragrav-OC-Token", tok)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("live supervisor after switch should proxy, got %d", resp2.StatusCode)
+	}
+}
+
+func TestEngineStatusExposesDownloaderProgress(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webDir, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tokens := &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	srv, err := New(Options{
+		Port:               0,
+		WebDir:             webDir,
+		Tokens:             tokens,
+		OpenCodeDownloader: &stubDownloader{status: `{"ok":true,"state":"downloading","percent":42,"message":"Downloading OpenCode... 42%","installed":false}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/__paragrav_engine/status", nil)
+	req.Header.Set("X-Paragrav-Bridge-Token", tokens.BridgeToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out["installState"] != "downloading" {
+		t.Fatalf("expected top-level installState from downloader, got %v", out)
+	}
+	if int(out["percent"].(float64)) != 42 {
+		t.Fatalf("expected percent 42, got %v", out["percent"])
 	}
 }

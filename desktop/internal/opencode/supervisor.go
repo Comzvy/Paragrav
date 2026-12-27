@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +16,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	defaultReadyTimeout     = 30 * time.Second
+	defaultMaxRestarts      = 3
+	defaultRestartBaseDelay = time.Second
+	defaultRestartMaxDelay  = 8 * time.Second
+	sustainedReadyReset     = 60 * time.Second
 )
 
 // SupervisorOptions configures the Windows opencode.exe process supervisor.
@@ -27,6 +36,10 @@ type SupervisorOptions struct {
 	LocalAIPort  int
 	ConfigSync   func()
 	Logger       func(string, ...any)
+
+	ReadyTimeout     time.Duration
+	MaxRestarts      int
+	RestartBaseDelay time.Duration
 }
 
 // SupervisorStatus reports live process state for status endpoints and health.
@@ -38,6 +51,7 @@ type SupervisorStatus struct {
 	Port        int    `json:"port"`
 	PID         int    `json:"pid,omitempty"`
 	LastError   string `json:"lastError,omitempty"`
+	Restarts    int    `json:"restarts,omitempty"`
 }
 
 // Supervisor runs `opencode.exe serve --hostname 127.0.0.1 --port <port>` inside
@@ -45,16 +59,22 @@ type SupervisorStatus struct {
 type Supervisor struct {
 	opts SupervisorOptions
 
-	mu         sync.RWMutex
-	cmd        *exec.Cmd
-	job        *processJob
-	port       int
-	authHeader string
-	password   string
-	running    bool
-	ready      bool
-	cancel     context.CancelFunc
-	lastError  string
+	mu           sync.RWMutex
+	cmd          *exec.Cmd
+	job          *processJob
+	port         int
+	authHeader   string
+	password     string
+	running      bool
+	ready        bool
+	wantRunning  bool
+	cancel       context.CancelFunc
+	runCtx       context.Context
+	lastError    string
+	restarts     int
+	generation   uint64
+	waitDone     chan struct{}
+	readyAt      time.Time
 }
 
 // NewSupervisor builds an OpenCode Supervisor.
@@ -62,20 +82,60 @@ func NewSupervisor(opts SupervisorOptions) *Supervisor {
 	if opts.Port <= 0 {
 		opts.Port = 45273
 	}
+	if opts.ReadyTimeout <= 0 {
+		opts.ReadyTimeout = defaultReadyTimeout
+	}
+	if opts.MaxRestarts <= 0 {
+		opts.MaxRestarts = defaultMaxRestarts
+	}
+	if opts.RestartBaseDelay <= 0 {
+		opts.RestartBaseDelay = defaultRestartBaseDelay
+	}
 	return &Supervisor{opts: opts}
 }
 
 // SetOptions configures/reconfigures target options before starting.
 func (s *Supervisor) SetOptions(opts SupervisorOptions) {
+	if opts.Port <= 0 {
+		opts.Port = 45273
+	}
+	if opts.ReadyTimeout <= 0 {
+		opts.ReadyTimeout = defaultReadyTimeout
+	}
+	if opts.MaxRestarts <= 0 {
+		opts.MaxRestarts = defaultMaxRestarts
+	}
+	if opts.RestartBaseDelay <= 0 {
+		opts.RestartBaseDelay = defaultRestartBaseDelay
+	}
 	s.mu.Lock()
 	s.opts = opts
 	s.mu.Unlock()
 }
+
+// HomeDir returns the isolated home directory passed to the OpenCode process.
+func (s *Supervisor) HomeDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.opts.HomeDir
+}
+
 func (s *Supervisor) Start(ctx context.Context) error {
+	return s.start(ctx, true)
+}
+
+func (s *Supervisor) start(ctx context.Context, resetBudget bool) error {
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
 		return nil
+	}
+	if !resetBudget && !s.wantRunning {
+		s.mu.Unlock()
+		return fmt.Errorf("OpenCode stopped")
+	}
+	if resetBudget {
+		s.restarts = 0
 	}
 	bin := strings.TrimSpace(s.opts.BinaryPath)
 	if bin == "" || !fileExists(bin) {
@@ -90,6 +150,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:"+secret))
 	runCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
+	s.runCtx = runCtx
+	s.wantRunning = true
+	s.generation++
+	gen := s.generation
 
 	args := []string{"serve", "--hostname", "127.0.0.1", "--port", fmt.Sprintf("%d", s.opts.Port)}
 	cmd := exec.CommandContext(runCtx, bin, args...)
@@ -119,12 +183,14 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
+		s.wantRunning = false
 		s.mu.Unlock()
 		return err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		cancel()
+		s.wantRunning = false
 		s.lastError = err.Error()
 		s.mu.Unlock()
 		return err
@@ -133,6 +199,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	if job != nil && cmd.Process != nil {
 		_ = job.AssignPID(cmd.Process.Pid)
 	}
+	done := make(chan struct{})
 	s.cmd = cmd
 	s.job = job
 	s.port = s.opts.Port
@@ -141,21 +208,12 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.running = true
 	s.ready = false
 	s.lastError = ""
-	pid := 0
-	if cmd.Process != nil {
-		pid = cmd.Process.Pid
-	}
+	s.waitDone = done
 	p := s.port
 	s.mu.Unlock()
 
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			if s.opts.Logger != nil {
-				s.opts.Logger("[opencode] %s", sc.Text())
-			}
-		}
-	}()
+	go s.drainOutput(stdout)
+	go s.waitProcess(cmd, job, done, gen)
 
 	// Sync opencode.json if enabled (best-effort).
 	if s.opts.ConfigSync != nil {
@@ -170,27 +228,154 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	ready := s.waitReady(ctx, p, auth)
 	s.mu.Lock()
-	if ready {
-		s.ready = true
-	} else {
-		s.lastError = fmt.Sprintf("OpenCode server did not become ready on 127.0.0.1:%d", p)
+	if s.generation != gen {
 		s.mu.Unlock()
-		s.Stop()
-		return fmt.Errorf("%s", s.lastError)
+		return fmt.Errorf("OpenCode start superseded")
+	}
+	if ready && s.running {
+		s.ready = true
+		s.readyAt = time.Now()
+		s.mu.Unlock()
+		return nil
+	}
+	s.lastError = fmt.Sprintf("OpenCode server did not become ready on 127.0.0.1:%d", p)
+	s.mu.Unlock()
+	s.Stop()
+	return fmt.Errorf("%s", s.lastError)
+}
+
+func (s *Supervisor) drainOutput(stdout io.Reader) {
+	r := bufio.NewReader(stdout)
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 && s.opts.Logger != nil {
+			s.opts.Logger("[opencode] %s", strings.TrimRight(line, "\r\n"))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (s *Supervisor) waitProcess(cmd *exec.Cmd, job *processJob, done chan struct{}, gen uint64) {
+	err := cmd.Wait()
+	close(done)
+
+	s.mu.Lock()
+	if s.generation != gen || s.cmd != cmd {
+		s.mu.Unlock()
+		if job != nil {
+			_ = job.Close()
+		}
+		return
+	}
+	unexpected := s.wantRunning
+	s.running = false
+	s.ready = false
+	s.port = 0
+	s.authHeader = ""
+	s.cmd = nil
+	s.job = nil
+	if err != nil {
+		s.lastError = fmt.Sprintf("OpenCode exited: %v", err)
+	} else {
+		s.lastError = "OpenCode exited unexpectedly"
+	}
+	readyAt := s.readyAt
+	restarts := s.restarts
+	maxRestarts := s.opts.MaxRestarts
+	baseDelay := s.opts.RestartBaseDelay
+	runCtx := s.runCtx
+	s.mu.Unlock()
+
+	if job != nil {
+		_ = job.Close()
+	}
+	if !unexpected {
+		return
+	}
+	if !readyAt.IsZero() && time.Since(readyAt) >= sustainedReadyReset {
+		restarts = 0
+	}
+	next := restarts + 1
+	if next > maxRestarts {
+		s.mu.Lock()
+		if s.generation == gen {
+			s.wantRunning = false
+			s.lastError = fmt.Sprintf("OpenCode crashed %d times; restart limit reached", maxRestarts)
+		}
+		s.mu.Unlock()
+		if s.opts.Logger != nil {
+			s.opts.Logger("[opencode] crash restart limit reached (%d)", maxRestarts)
+		}
+		return
+	}
+	s.mu.Lock()
+	if s.generation == gen {
+		s.restarts = next
 	}
 	s.mu.Unlock()
-	_ = pid
-	return nil
+
+	delay := restartDelay(next, baseDelay)
+	if s.opts.Logger != nil {
+		s.opts.Logger("[opencode] crashed; restarting in %s (attempt %d/%d)", delay, next, maxRestarts)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	select {
+	case <-runCtx.Done():
+		return
+	case <-timer.C:
+	}
+	s.mu.RLock()
+	stillWanted := s.wantRunning && s.generation == gen
+	s.mu.RUnlock()
+	if !stillWanted {
+		return
+	}
+	if startErr := s.start(runCtx, false); startErr != nil && s.opts.Logger != nil {
+		s.opts.Logger("[opencode] restart failed: %v", startErr)
+	}
+}
+
+func restartDelay(attempt int, base time.Duration) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		delay *= 2
+		if delay >= defaultRestartMaxDelay {
+			return defaultRestartMaxDelay
+		}
+	}
+	if delay > defaultRestartMaxDelay {
+		return defaultRestartMaxDelay
+	}
+	return delay
 }
 
 func (s *Supervisor) waitReady(ctx context.Context, port int, auth string) bool {
-	deadline := time.Now().Add(30 * time.Second)
+	timeout := s.opts.ReadyTimeout
+	if timeout <= 0 {
+		timeout = defaultReadyTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 700 * time.Millisecond}
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return false
 		default:
+		}
+		s.mu.RLock()
+		alive := s.running
+		s.mu.RUnlock()
+		if !alive {
+			return false
 		}
 		for _, p := range []string{"/global/health", "/api/info"} {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, p), nil)
@@ -214,12 +399,16 @@ func (s *Supervisor) waitReady(ctx context.Context, port int, auth string) bool 
 // Stop cleanly terminates opencode.exe and closes its Job Object.
 func (s *Supervisor) Stop() {
 	s.mu.Lock()
+	s.wantRunning = false
+	s.generation++
 	cancel := s.cancel
 	cmd := s.cmd
 	job := s.job
+	done := s.waitDone
 	s.cancel = nil
 	s.cmd = nil
 	s.job = nil
+	s.waitDone = nil
 	s.running = false
 	s.ready = false
 	s.port = 0
@@ -231,7 +420,12 @@ func (s *Supervisor) Stop() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
 	}
 	if job != nil {
 		_ = job.Close()
@@ -260,6 +454,7 @@ func (s *Supervisor) Status() SupervisorStatus {
 		Port:       s.port,
 		PID:        pid,
 		LastError:  s.lastError,
+		Restarts:   s.restarts,
 	}
 }
 

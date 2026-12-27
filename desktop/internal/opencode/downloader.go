@@ -25,6 +25,9 @@ const (
 	maxUncompressedBytes = 450 * 1024 * 1024
 	maxZipEntries        = 128
 	installerUserAgent   = "Paragrav-OpenCode-Installer/1.0"
+	defaultStallTimeout  = 30 * time.Second
+	defaultDownloadLimit = 15 * time.Minute
+	releaseLookupTimeout = 25 * time.Second
 )
 
 var allowedHosts = map[string]bool{
@@ -63,6 +66,8 @@ type DownloaderOptions struct {
 	HTTPClient     *http.Client
 	AllowTestHosts bool
 	Logger         func(string, ...any)
+	StallTimeout   time.Duration
+	DownloadLimit  time.Duration
 }
 
 // Downloader fetches and extracts opencode.exe on demand with SHA-256 verification.
@@ -80,7 +85,7 @@ func NewDownloader(opts DownloaderOptions) *Downloader {
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: 0, // stall timeout + per-phase context, not a whole-body deadline
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
@@ -91,6 +96,12 @@ func NewDownloader(opts DownloaderOptions) *Downloader {
 				return nil
 			},
 		}
+	}
+	if opts.StallTimeout <= 0 {
+		opts.StallTimeout = defaultStallTimeout
+	}
+	if opts.DownloadLimit <= 0 {
+		opts.DownloadLimit = defaultDownloadLimit
 	}
 	return &Downloader{opts: opts}
 }
@@ -262,6 +273,10 @@ func (d *Downloader) run(ctx context.Context, customURL, expectedSHA string) {
 			return
 		}
 	}
+	if sha == "" {
+		d.fail("SHA-256 is required for OpenCode downloads")
+		return
+	}
 	if err := d.downloadExtract(ctx, archiveURL, targetDir, version, sha); err != nil {
 		d.fail(err.Error())
 		return
@@ -285,7 +300,9 @@ func (d *Downloader) fail(msg string) {
 }
 
 func (d *Downloader) fetchLatestRelease(ctx context.Context) (string, string, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.opts.ReleasesAPIURL, nil)
+	lookupCtx, cancel := context.WithTimeout(ctx, releaseLookupTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(lookupCtx, http.MethodGet, d.opts.ReleasesAPIURL, nil)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -316,7 +333,7 @@ func (d *Downloader) fetchLatestRelease(ctx context.Context) (string, string, st
 			if !IsAllowedURL(a.BrowserDownloadURL, d.opts.AllowTestHosts) {
 				continue
 			}
-			digest := strings.TrimPrefix(strings.ToLower(a.Digest), "sha256:")
+			digest := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(a.Digest)), "sha256:")
 			return a.BrowserDownloadURL, strings.TrimPrefix(payload.TagName, "v"), digest, nil
 		}
 	}
@@ -324,12 +341,17 @@ func (d *Downloader) fetchLatestRelease(ctx context.Context) (string, string, st
 }
 
 func (d *Downloader) downloadExtract(ctx context.Context, archiveURL, targetDir, version, expectedSHA string) error {
+	if strings.TrimSpace(expectedSHA) == "" {
+		return errors.New("SHA-256 is required for OpenCode downloads")
+	}
 	d.update(func(st *DownloadStatus) {
 		st.State = "downloading"
 		st.Message = "Downloading OpenCode..."
 		st.Version = version
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
+	dlCtx, cancel := context.WithTimeout(ctx, d.opts.DownloadLimit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, archiveURL, nil)
 	if err != nil {
 		return err
 	}
@@ -354,14 +376,19 @@ func (d *Downloader) downloadExtract(ctx context.Context, archiveURL, targetDir,
 	h := sha256.New()
 	var readBytes int64
 	buf := make([]byte, 32*1024)
+	body := newStallReader(resp.Body, d.opts.StallTimeout, cancel)
+	defer body.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-dlCtx.Done():
 			f.Close()
-			return ctx.Err()
+			if body.Stalled() {
+				return fmt.Errorf("download stalled for %s", d.opts.StallTimeout)
+			}
+			return dlCtx.Err()
 		default:
 		}
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := body.Read(buf)
 		if n > 0 {
 			readBytes += int64(n)
 			if readBytes > maxDownloadBytes {
@@ -373,31 +400,102 @@ func (d *Downloader) downloadExtract(ctx context.Context, archiveURL, targetDir,
 				return werr
 			}
 			h.Write(buf[:n])
+			pct := 0
 			if resp.ContentLength > 0 {
-				pct := int(readBytes * 100 / resp.ContentLength)
-				d.update(func(st *DownloadStatus) {
-					st.Percent = pct
-					st.DownloadedBytes = readBytes
-					st.TotalBytes = resp.ContentLength
-					st.Message = fmt.Sprintf("Downloading OpenCode... %d%%", pct)
-				})
+				pct = int(readBytes * 100 / resp.ContentLength)
 			}
+			d.update(func(st *DownloadStatus) {
+				st.Percent = pct
+				st.DownloadedBytes = readBytes
+				st.TotalBytes = resp.ContentLength
+				if resp.ContentLength > 0 {
+					st.Message = fmt.Sprintf("Downloading OpenCode... %d%%", pct)
+				} else {
+					st.Message = fmt.Sprintf("Downloading OpenCode... %d bytes", readBytes)
+				}
+			})
 		}
 		if rerr != nil {
 			if rerr == io.EOF {
 				break
 			}
 			f.Close()
+			if body.Stalled() {
+				return fmt.Errorf("download stalled for %s", d.opts.StallTimeout)
+			}
 			return rerr
 		}
 	}
 	f.Close()
 	actualSHA := hex.EncodeToString(h.Sum(nil))
-	if expectedSHA != "" && !strings.EqualFold(actualSHA, expectedSHA) {
+	if !strings.EqualFold(actualSHA, expectedSHA) {
 		return fmt.Errorf("SHA-256 mismatch (expected %s, got %s)", expectedSHA, actualSHA)
 	}
 	d.update(func(st *DownloadStatus) { st.State = "verifying"; st.Message = "Extracting opencode.exe..." })
 	return extractZipSafe(tmpZip, targetDir)
+}
+
+type stallReader struct {
+	r       io.ReadCloser
+	timeout time.Duration
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	timer   *time.Timer
+	stalled bool
+	stopped bool
+}
+
+func newStallReader(r io.ReadCloser, timeout time.Duration, cancel context.CancelFunc) *stallReader {
+	s := &stallReader{r: r, timeout: timeout, cancel: cancel}
+	if timeout > 0 {
+		s.timer = time.AfterFunc(timeout, s.onStall)
+	}
+	return s
+}
+
+func (s *stallReader) onStall() {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	s.stalled = true
+	cancel := s.cancel
+	body := s.r
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if body != nil {
+		_ = body.Close()
+	}
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.mu.Lock()
+		if s.timer != nil && !s.stopped && !s.stalled {
+			s.timer.Reset(s.timeout)
+		}
+		s.mu.Unlock()
+	}
+	return n, err
+}
+
+func (s *stallReader) Stalled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stalled
+}
+
+func (s *stallReader) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.mu.Unlock()
 }
 
 func extractZipSafe(zipPath, destDir string) error {

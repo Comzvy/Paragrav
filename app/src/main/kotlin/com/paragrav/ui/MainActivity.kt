@@ -59,6 +59,12 @@ import com.paragrav.ui.sheets.NativeSheetTheme
 import com.paragrav.ui.sheets.OpenCodeAiModelsDialog
 import com.paragrav.ui.sheets.SheetHostContext
 import com.paragrav.ui.splash.SplashController
+import com.paragrav.ui.startup.FilesystemStartupProgress
+import com.paragrav.ui.startup.SplashTimeoutPolicy
+import com.paragrav.ui.startup.StartupProgress
+import com.paragrav.ui.storage.StorageAccessPolicy
+import com.paragrav.ui.storage.StorageAccessPrefs
+import com.paragrav.ui.storage.StorageAccessScreen
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.ui.touch.TouchMotionHelper
 import com.paragrav.ui.webview.AgyWebChromeClient
@@ -98,6 +104,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private var androidBridge: AndroidBridge? = null
     private var webViewHost: WebViewHost? = null
     private var splash: SplashController? = null
+    private var storageAccessScreen: StorageAccessScreen? = null
+    private var startupProgress: StartupProgress? = null
+    private var splashTimeoutState: SplashTimeoutPolicy.State? = null
+    private var storagePromptFromDownload: Boolean = false
     private var rootLayout: FrameLayout? = null
     @Volatile
     private var nativeSheetRouter: NativeSheetRouter? = null
@@ -219,6 +229,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
             }
             return
         }
+        updateSplashPreparation()
         if (CoreRuntimeState.serverUrl != null) {
             val host = ensureWebViewHost() ?: return
             splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
@@ -273,11 +284,41 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         if (appLoaded && CoreRuntimeState.restarting && sp != null && !sp.isFatalShown()) {
             sp.showLoading()
         }
-        if (CoreRuntimeState.serverUrl == null && sp != null && !sp.isFatalShown() &&
-            WakeLockHolder.monotonicNowMs() > splashDeadline
-        ) {
-            sp.showFatalError("core did not start within ${SPLASH_TIMEOUT_MS / 1000L}s")
+        if (CoreRuntimeState.serverUrl == null && sp != null && !sp.isFatalShown()) {
+            val now = WakeLockHolder.monotonicNowMs()
+            val snapshot = currentStartupSnapshot()
+            val state = splashTimeoutState ?: SplashTimeoutPolicy.initial(now).also {
+                splashTimeoutState = it
+            }
+            val next = SplashTimeoutPolicy.onProgress(state, now, snapshot)
+            splashTimeoutState = next
+            if (SplashTimeoutPolicy.shouldShowFatal(next, now, snapshot, SPLASH_TIMEOUT_MS)) {
+                sp.showFatalError("core did not start within ${SPLASH_TIMEOUT_MS / 1000L}s")
+            }
         }
+    }
+
+    private fun currentStartupSnapshot(): StartupProgress.Snapshot {
+        val progress = startupProgress ?: FilesystemStartupProgress.observe(filesDir, applicationContext).also {
+            startupProgress = it
+        }
+        return progress.snapshot()
+    }
+
+    private fun updateSplashPreparation() {
+        val sp = splash ?: return
+        if (sp.isFatalShown() || storageAccessScreen?.isVisible() == true) {
+            return
+        }
+        val now = WakeLockHolder.monotonicNowMs()
+        val state = splashTimeoutState ?: SplashTimeoutPolicy.initial(now).also {
+            splashTimeoutState = it
+        }
+        sp.updatePreparation(
+            currentStartupSnapshot(),
+            SplashTimeoutPolicy.showPreparingCopy(state, now),
+            SplashTimeoutPolicy.showLongerThanUsual(state, now),
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -306,8 +347,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         } catch (_: Throwable) {
         }
 
-        val storageSettled = isStoragePermissionSettled()
-        if (storageSettled) {
+        val storageGranted = isStorageAccessGranted()
+        val storagePostponed = StorageAccessPrefs.isPostponed(this)
+        val storageStartup = StorageAccessPolicy.startupAction(storageGranted, storagePostponed)
+        if (storageStartup == StorageAccessPolicy.StartupAction.START_CORE) {
             // Start CoreServerService FIRST before heavy UI/WebView work so Android AMS
             // dispatches the service immediately and core boot overlaps WebView init.
             startCoreServiceOnce()
@@ -356,6 +399,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
 
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+        splashTimeoutState = SplashTimeoutPolicy.initial(WakeLockHolder.monotonicNowMs())
+        startupProgress = FilesystemStartupProgress.observe(filesDir, applicationContext)
         CoreRuntimeState.addStateListener(coreStateListener)
         com.paragrav.engine.opencode.EngineManager.onUiReady = {
             runOnUiThread {
@@ -391,11 +436,10 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
         captureNotificationIntent(intent)
 
-        if (!storageSettled) {
-            // Defer CoreServerService until the storage-permission screen returns so
-            // Android 13+'s automatic notification permission prompt (triggered by
-            // notification channel creation on targetSdk 28) never stacks on top of
-            // "All files access" Settings or races with MANAGE_EXTERNAL_STORAGE.
+        if (storageStartup == StorageAccessPolicy.StartupAction.SHOW_EXPLANATION) {
+            // Explain All files access before opening Settings. Core stays deferred
+            // until the user continues, postpones, or returns from Settings so the
+            // Android 13+ notification prompt never stacks on top of that flow.
             requestStoragePermissions()
         }
 
@@ -521,6 +565,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         loadedGeneration = -1
         preloadedLaunchGeneration = -1
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+        splashTimeoutState = SplashTimeoutPolicy.initial(WakeLockHolder.monotonicNowMs())
         splash?.showLoading()
         CoreRuntimeState.markStopped()
         CoreServiceLauncher.stop(this)
@@ -598,6 +643,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         splash?.clearFatal()
         splash?.showLoading()
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+        splashTimeoutState = SplashTimeoutPolicy.initial(WakeLockHolder.monotonicNowMs())
         handler.post {
             if (!isFinishing && !isDestroyed) {
                 ensureWebViewHost()
@@ -1154,6 +1200,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         nativeSheetRouter = null
         splash?.destroy()
         splash = null
+        storageAccessScreen?.hide()
+        storageAccessScreen = null
         remoteSessionHost?.destroy()
         remoteSessionHost = null
         rootLayout?.removeAllViews()
@@ -1314,12 +1362,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         foregroundActive = true
         webViewTimersSuspended = false
         activeActivity = this
-        if (awaitingStoragePermissionResult &&
-            (sawStopWhileAwaitingStorage || isStoragePermissionSettled())
-        ) {
-            awaitingStoragePermissionResult = false
-            sawStopWhileAwaitingStorage = false
-        }
+        handleStorageReturnIfNeeded()
         if (!awaitingStoragePermissionResult && !awaitingNotificationSettingsResult) {
             suppressLauncherSwitchOnStop = false
         }
@@ -1331,7 +1374,9 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         applyKeepScreenOnWindowFlag()
         GoogleAccountManager.syncActiveTokenFromDiskAsync(this)
         AppUpdateManager.onHostResumed(applicationContext)
-        FileDownloader.onHostResumed(this, webViewHost?.getWebView())
+        if (storageAccessScreen?.isVisible() != true) {
+            FileDownloader.onHostResumed(this, webViewHost?.getWebView())
+        }
         syncRemoteDesktopShowingOnUiThread()
         resumeDeferredForKeyguard = !remoteDesktopShowing && isDeviceKeyguardLocked()
         webViewHost?.let { host ->
@@ -1411,6 +1456,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         }
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
+        storageAccessScreen?.refresh()
         remoteSessionHost?.applyTheme(tm)
         nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
     }
@@ -1418,6 +1464,8 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     private fun refreshTheme(config: Configuration? = null) {
         val tm = themeManager
         ThemeRefresher.refresh(this, tm, rootLayout, splash, webViewHost)
+        storageAccessScreen?.refresh()
+        splash?.refresh()
         remoteSessionHost?.applyTheme(tm)
         nativeSheetRouter?.refreshTheme(NativeSheetTheme.resolve(this, tm))
         LauncherIconSwitcher.scheduleSwitch(ThemeController.resolveLauncherVariant(this, config))
@@ -1627,13 +1675,60 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
 
     @Suppress("DEPRECATION")
     private fun requestStoragePermissions() {
+        if (isStorageAccessGranted()) {
+            startCoreServiceOnce()
+            return
+        }
+        showStorageAccessScreen(StorageAccessScreen.Mode.EXPLAIN)
+    }
+
+    /** Called from [FileDownloader] when a download needs shared-storage access. */
+    fun promptStorageAccessForDownload() {
+        if (isFinishing || isDestroyed) {
+            return
+        }
+        if (isStorageAccessGranted()) {
+            return
+        }
+        storagePromptFromDownload = true
+        showStorageAccessScreen(StorageAccessScreen.Mode.EXPLAIN)
+    }
+
+    private fun showStorageAccessScreen(mode: StorageAccessScreen.Mode) {
+        awaitingStoragePermissionResult = true
+        sawStopWhileAwaitingStorage = false
+        suppressLauncherSwitchOnStop = true
+        val root = rootLayout ?: return
+        val screen = storageAccessScreen ?: StorageAccessScreen(this, themeManager).also { created ->
+            created.setListener(object : StorageAccessScreen.Listener {
+                override fun onContinue() {
+                    openStorageSettings()
+                }
+
+                override fun onPostpone() {
+                    if (StorageAccessPolicy.persistPostponeOnLater()) {
+                        StorageAccessPrefs.setPostponed(this@MainActivity, true)
+                    }
+                    finishStorageFlow(granted = false)
+                }
+            })
+            storageAccessScreen = created
+            root.addView(created.view(), ViewParams.full())
+        }
+        screen.setLegacyRuntimePermission(Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+        screen.show(mode)
+        root.bringChildToFront(screen.view())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openStorageSettings() {
+        awaitingStoragePermissionResult = true
+        sawStopWhileAwaitingStorage = false
+        suppressLauncherSwitchOnStop = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             var launched = false
             try {
                 if (!Environment.isExternalStorageManager()) {
-                    awaitingStoragePermissionResult = true
-                    sawStopWhileAwaitingStorage = false
-                    suppressLauncherSwitchOnStop = true
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                     intent.data = Uri.parse("package:$packageName")
                     startActivityForResult(intent, REQUEST_MANAGE_ALL_FILES)
@@ -1641,9 +1736,6 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
             } catch (_: Exception) {
                 try {
-                    awaitingStoragePermissionResult = true
-                    sawStopWhileAwaitingStorage = false
-                    suppressLauncherSwitchOnStop = true
                     startActivityForResult(
                         Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
                         REQUEST_MANAGE_ALL_FILES,
@@ -1653,34 +1745,69 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 }
             }
             if (!launched) {
-                awaitingStoragePermissionResult = false
-                sawStopWhileAwaitingStorage = false
-                suppressLauncherSwitchOnStop = false
-                startCoreServiceOnce()
+                showStorageAccessScreen(StorageAccessScreen.Mode.REFUSED)
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) !=
-                PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                awaitingStoragePermissionResult = true
-                sawStopWhileAwaitingStorage = false
-                suppressLauncherSwitchOnStop = true
-                requestPermissions(
-                    arrayOf(
-                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                    ),
-                    REQUEST_STORAGE,
-                )
-            } else {
-                startCoreServiceOnce()
-            }
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+                REQUEST_STORAGE,
+            )
         } else {
-            startCoreServiceOnce()
+            finishStorageFlow(granted = true)
         }
     }
+
+    private fun handleStorageReturnIfNeeded() {
+        if (!awaitingStoragePermissionResult) {
+            return
+        }
+        val granted = isStorageAccessGranted()
+        when (
+            StorageAccessPolicy.onSettingsReturn(
+                granted = granted,
+                sawStopWhileAwaiting = sawStopWhileAwaitingStorage,
+                currentlyAwaiting = awaitingStoragePermissionResult,
+            )
+        ) {
+            StorageAccessPolicy.ReturnAction.START_CORE -> finishStorageFlow(granted = true)
+            StorageAccessPolicy.ReturnAction.SHOW_REFUSAL -> {
+                sawStopWhileAwaitingStorage = false
+                showStorageAccessScreen(StorageAccessScreen.Mode.REFUSED)
+            }
+            StorageAccessPolicy.ReturnAction.KEEP_WAITING -> {
+            }
+        }
+    }
+
+    private fun finishStorageFlow(granted: Boolean) {
+        awaitingStoragePermissionResult = false
+        sawStopWhileAwaitingStorage = false
+        suppressLauncherSwitchOnStop = false
+        storageAccessScreen?.hide()
+        if (granted) {
+            StorageAccessPrefs.setPostponed(this, false)
+        }
+        val fromDownload = storagePromptFromDownload
+        storagePromptFromDownload = false
+        if (!coreServiceStarted) {
+            splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+            splashTimeoutState = SplashTimeoutPolicy.initial(WakeLockHolder.monotonicNowMs())
+            startCoreServiceOnce()
+        }
+        if (activityResumed) {
+            handler.removeCallbacks(pollServer)
+            handler.post(pollServer)
+            watchCore()
+        }
+        if (fromDownload) {
+            FileDownloader.onHostResumed(this, webViewHost?.getWebView())
+        }
+    }
+
+    private fun isStorageAccessGranted(): Boolean = isStoragePermissionSettled()
 
     @Suppress("DEPRECATION")
     override fun onShowFileChooser(
@@ -1981,9 +2108,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_MANAGE_ALL_FILES) {
-            awaitingStoragePermissionResult = false
-            sawStopWhileAwaitingStorage = false
-            suppressLauncherSwitchOnStop = false
+            handleStorageReturnIfNeeded()
             return
         }
         if (requestCode == REQUEST_VOICE_RECOGNITION) {
@@ -2145,15 +2270,12 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_STORAGE) {
-            awaitingStoragePermissionResult = false
-            sawStopWhileAwaitingStorage = false
-            suppressLauncherSwitchOnStop = false
-            if (!coreServiceStarted) {
-                splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
-                startCoreServiceOnce()
-                if (activityResumed) {
-                    handler.removeCallbacks(pollServer)
-                    handler.post(pollServer)
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            when (StorageAccessPolicy.onRuntimePermissionResult(granted)) {
+                StorageAccessPolicy.ReturnAction.START_CORE -> finishStorageFlow(granted = true)
+                StorageAccessPolicy.ReturnAction.SHOW_REFUSAL -> showStorageAccessScreen(StorageAccessScreen.Mode.REFUSED)
+                StorageAccessPolicy.ReturnAction.KEEP_WAITING -> {
                 }
             }
             return
@@ -2317,6 +2439,7 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
                 if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 act.handler.removeCallbacks(act.splashWatchdog)
                 act.splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
+                act.splashTimeoutState = SplashTimeoutPolicy.initial(WakeLockHolder.monotonicNowMs())
                 val sp = act.splash
                 if (sp != null && !sp.isFatalShown()) {
                     sp.showLoading()

@@ -1,0 +1,7 @@
+Termux repository public keys used by `pkg` to verify signed InRelease files.
+
+To trust an additional repository, copy that repository's public key here as a
+`.gpg` file, keep the repository on HTTPS, and run `pkg update` again.
+
+Unsigned repositories are rejected. Plain `http://` repositories are rejected
+unless `PKG_ALLOW_HTTP=1` is set in `$PREFIX/etc/pkg/repo.conf`.

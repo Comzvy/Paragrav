@@ -25,6 +25,7 @@ type Config struct {
 	Component string
 	Arch      string
 	DebStrip  int
+	AllowHTTP bool
 }
 
 // LoadConfig resolves PREFIX, PKG_ROOT, and $PREFIX/etc/pkg/repo.conf.
@@ -82,8 +83,47 @@ func LoadConfig(prefixOverride string) (*Config, error) {
 	if envArch := strings.TrimSpace(os.Getenv("PKG_ARCH")); envArch != "" {
 		cfg.Arch = envArch
 	}
+	if envHTTP := strings.TrimSpace(os.Getenv("PKG_ALLOW_HTTP")); envHTTP == "1" || strings.EqualFold(envHTTP, "true") || strings.EqualFold(envHTTP, "yes") {
+		cfg.AllowHTTP = true
+	}
+	if err := cfg.validateRepoURLs(); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
+}
+
+func truthyConf(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Config) validateRepoURLs() error {
+	var kept []string
+	for _, raw := range c.Repos {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		lower := strings.ToLower(u)
+		switch {
+		case strings.HasPrefix(lower, "https://"):
+			kept = append(kept, u)
+		case strings.HasPrefix(lower, "http://"):
+			if !c.AllowHTTP {
+				return fmt.Errorf("refusing http:// repository %s. pkg requires HTTPS. To use a local or legacy HTTP repo, set PKG_ALLOW_HTTP=1 in %s (or export PKG_ALLOW_HTTP=1) and run pkg update again", u, filepath.Join(c.PkgEtc, "repo.conf"))
+			}
+			kept = append(kept, u)
+		default:
+			return fmt.Errorf("unsupported repository URL %s (use https://, or http:// with PKG_ALLOW_HTTP=1)", u)
+		}
+	}
+	c.Repos = kept
+	return nil
 }
 
 func (c *Config) parseRepoConf(path string) error {
@@ -158,6 +198,10 @@ func (c *Config) parseRepoConf(path string) error {
 				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 					c.DebStrip = n
 				}
+			}
+		case "PKG_ALLOW_HTTP":
+			if truthyConf(unquoteShellValue(val)) {
+				c.AllowHTTP = true
 			}
 		}
 	}
@@ -237,6 +281,14 @@ func parseArrayTokens(s string) []string {
 	}
 	flush()
 	return out
+}
+
+func (c *Config) rejectHTTPURL(raw string) error {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasPrefix(lower, "http://") && !c.AllowHTTP {
+		return fmt.Errorf("refusing http:// URL %s. pkg requires HTTPS unless PKG_ALLOW_HTTP=1 is set", raw)
+	}
+	return nil
 }
 
 // EnsureDirs creates the installed DB, cache, index, and tmp directories.

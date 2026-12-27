@@ -713,12 +713,13 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 				extractErr = fmt.Errorf("resolved path escape during extraction: %q", rel)
 				break
 			}
-			_ = os.Remove(safeOut)
 			mode := os.FileMode(hdr.Mode & 0o777)
 			if mode == 0 {
 				mode = 0o644
 			}
-			outF, err := os.OpenFile(safeOut, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			tmpOut := safeOut + fmt.Sprintf(".pkg-tmp.%d", os.Getpid())
+			_ = os.Remove(tmpOut)
+			outF, err := os.OpenFile(tmpOut, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
 			if err != nil {
 				extractErr = err
 				break
@@ -726,27 +727,34 @@ func DebExtractData(debPath, destDir, prefix string, strip int) ([]string, error
 			written, err := io.Copy(outF, io.LimitReader(tr, maxExtractFileBytes+1))
 			if err != nil {
 				_ = outF.Close()
+				_ = os.Remove(tmpOut)
 				extractErr = err
 				break
 			}
 			if written > maxExtractFileBytes {
 				_ = outF.Close()
-				_ = os.Remove(safeOut)
+				_ = os.Remove(tmpOut)
 				extractErr = fmt.Errorf("archive entry %q exceeded %d byte limit", rel, maxExtractFileBytes)
 				break
 			}
 			totalExtracted += written
 			if totalExtracted > maxExtractTotalBytes {
 				_ = outF.Close()
-				_ = os.Remove(safeOut)
+				_ = os.Remove(tmpOut)
 				extractErr = fmt.Errorf("archive total extracted size exceeded %d byte limit", maxExtractTotalBytes)
 				break
 			}
 			if err := outF.Close(); err != nil {
+				_ = os.Remove(tmpOut)
 				extractErr = err
 				break
 			}
-			_ = os.Chmod(safeOut, mode)
+			_ = os.Chmod(tmpOut, mode)
+			if err := os.Rename(tmpOut, safeOut); err != nil {
+				_ = os.Remove(tmpOut)
+				extractErr = err
+				break
+			}
 		case tar.TypeSymlink:
 			safeParent, err := ensureSafeExtractDir(parentRel, 0o755)
 			if err != nil {

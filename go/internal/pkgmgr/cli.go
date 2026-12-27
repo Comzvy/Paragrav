@@ -1,10 +1,12 @@
 package pkgmgr
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +43,20 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "pkg: error: %v\n", err)
 		return 1
+	}
+
+	needsLock := false
+	switch cmd {
+	case "update", "upgrade", "install", "remove", "uninstall", "clean":
+		needsLock = true
+	}
+	if needsLock {
+		lk, lerr := acquirePkgLock(cfg)
+		if lerr != nil {
+			fmt.Fprintf(stderr, "pkg: error: %v\n", lerr)
+			return 1
+		}
+		defer lk.release()
 	}
 
 	var runErr error
@@ -107,14 +123,23 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 	if err := cfg.EnsureDirs(); err != nil {
 		return err
 	}
+	if err := cfg.validateRepoURLs(); err != nil {
+		return err
+	}
 	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 10*time.Second)
 	defer client.CloseIdleConnections()
 	relPath := fmt.Sprintf("%s/binary-%s/Packages.gz", cfg.Component, cfg.Arch)
 	got := 0
+	usedIdx := 0
+	var lastMeta *ReleaseMeta
 
 	for i, url := range cfg.Repos {
 		idxNum := i + 1
 		url = strings.TrimRight(url, "/")
+		if err := cfg.rejectHTTPURL(url); err != nil {
+			fmt.Fprintf(stderr, "pkg: warn: %v\n", err)
+			continue
+		}
 		gzPath := filepath.Join(cfg.PkgCache, fmt.Sprintf("repo.%d.Packages.gz", idxNum))
 		idxPath := filepath.Join(cfg.PkgIndex, fmt.Sprintf("repo.%d.Packages", idxNum))
 		relFile := filepath.Join(cfg.PkgCache, fmt.Sprintf("repo.%d.Release", idxNum))
@@ -122,25 +147,25 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 
 		fmt.Fprintf(stdout, "Get:%d %s %s/%s %s Packages\n", idxNum, url, cfg.Channel, cfg.Component, cfg.Arch)
 
-		relPart := relFile + ".part"
-		relURL := fmt.Sprintf("%s/dists/%s/Release", url, cfg.Channel)
-		if _, err := downloadToFile(client, relURL, relPart, 2); err != nil {
-			inRelURL := fmt.Sprintf("%s/dists/%s/InRelease", url, cfg.Channel)
-			if _, err2 := downloadToFile(client, inRelURL, relPart, 2); err2 != nil {
-				os.Remove(relPart)
-				fmt.Fprintf(stderr, "pkg: warn: unreachable Release/InRelease: %s\n", url)
-				continue
-			}
+		meta, relPart, err := fetchVerifiedRelease(cfg, client, url, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "pkg: warn: %v\n", err)
+			continue
 		}
-
-		wantSHA, err := ParseReleaseSHA256File(relPart, relPath)
-		if err != nil || !hex64Re.MatchString(wantSHA) {
+		if err := rejectRollback(cfg, meta, url); err != nil {
 			os.Remove(relPart)
-			fmt.Fprintf(stderr, "pkg: warn: missing or invalid SHA256 for %s in Release: %s\n", relPath, url)
+			fmt.Fprintf(stderr, "pkg: warn: %v\n", err)
 			continue
 		}
 
-		gzPart := gzPath + ".part"
+		wantSHA := ParseReleaseSHA256(bytes.NewReader(meta.Payload), relPath)
+		if !hex64Re.MatchString(wantSHA) {
+			os.Remove(relPart)
+			fmt.Fprintf(stderr, "pkg: warn: missing or invalid SHA256 for %s in signed Release: %s\n", relPath, url)
+			continue
+		}
+
+		gzPart := uniquePartPath(gzPath)
 		gotSHA, err := downloadToFile(client, repoURL, gzPart, 2)
 		if err != nil {
 			os.Remove(gzPart)
@@ -155,7 +180,7 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 			continue
 		}
 
-		idxTmp := idxPath + ".tmp"
+		idxTmp := uniquePartPath(idxPath)
 		if err := gunzipFile(gzPart, idxTmp); err != nil {
 			os.Remove(gzPart)
 			os.Remove(idxTmp)
@@ -177,19 +202,109 @@ func cmdUpdate(cfg *Config, stdout, stderr io.Writer) error {
 			return err
 		}
 		got++
+		usedIdx = idxNum
+		lastMeta = meta
 		break
 	}
 
 	if got == 0 {
-		return fmt.Errorf("update failed: no verified repository index fetched (repos: %s)", strings.Join(cfg.Repos, " "))
+		return fmt.Errorf("update failed: no verified repository index fetched (repos: %s). Unsigned, expired, tampered, rollback, or unreachable mirrors are rejected", strings.Join(cfg.Repos, " "))
+	}
+	if err := dropUnusedRepoIndexes(cfg, usedIdx); err != nil {
+		return err
+	}
+	if lastMeta != nil && lastMeta.HasDate {
+		if err := storeAcceptedReleaseDate(cfg, lastMeta.Date); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(stdout, "Reading package lists... Done")
 	fmt.Fprintln(stdout, "Building dependency tree... Done")
 	if err := IndexRebuildAll(cfg); err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, "All packages are up to date.")
+	n := countUpgradable(cfg)
+	if n == 0 {
+		fmt.Fprintln(stdout, "All packages are up to date.")
+	} else if n == 1 {
+		fmt.Fprintln(stdout, "1 package can be upgraded. Run 'pkg upgrade' to install it.")
+	} else {
+		fmt.Fprintf(stdout, "%d packages can be upgraded. Run 'pkg upgrade' to install them.\n", n)
+	}
 	return nil
+}
+
+func fetchVerifiedRelease(cfg *Config, client *http.Client, repoURL string, stderr io.Writer) (*ReleaseMeta, string, error) {
+	inRelURL := fmt.Sprintf("%s/dists/%s/InRelease", repoURL, cfg.Channel)
+	inPart := uniquePartPath(filepath.Join(cfg.PkgCache, "InRelease"))
+	if _, err := downloadToFile(client, inRelURL, inPart, 2); err == nil {
+		meta, verr := VerifyInRelease(cfg, inPart)
+		if verr != nil {
+			os.Remove(inPart)
+			return nil, "", fmt.Errorf("%s: %w", repoURL, verr)
+		}
+		return meta, inPart, nil
+	}
+	os.Remove(inPart)
+
+	relURL := fmt.Sprintf("%s/dists/%s/Release", repoURL, cfg.Channel)
+	sigURL := fmt.Sprintf("%s/dists/%s/Release.gpg", repoURL, cfg.Channel)
+	relPart := uniquePartPath(filepath.Join(cfg.PkgCache, "Release"))
+	sigPart := uniquePartPath(filepath.Join(cfg.PkgCache, "Release.gpg"))
+	if _, err := downloadToFile(client, relURL, relPart, 2); err != nil {
+		os.Remove(relPart)
+		return nil, "", fmt.Errorf("unreachable signed InRelease/Release: %s", repoURL)
+	}
+	if _, err := downloadToFile(client, sigURL, sigPart, 2); err != nil {
+		os.Remove(relPart)
+		os.Remove(sigPart)
+		return nil, "", fmt.Errorf("%s: %w", repoURL, unsignedRepoError())
+	}
+	meta, verr := VerifyDetachedRelease(cfg, relPart, sigPart)
+	os.Remove(sigPart)
+	if verr != nil {
+		os.Remove(relPart)
+		return nil, "", fmt.Errorf("%s: %w", repoURL, verr)
+	}
+	return meta, relPart, nil
+}
+
+func dropUnusedRepoIndexes(cfg *Config, keepIdx int) error {
+	keepPrefix := fmt.Sprintf("repo.%d.", keepIdx)
+	for _, dir := range []string{cfg.PkgIndex, cfg.PkgCache} {
+		matches, err := filepath.Glob(filepath.Join(dir, "repo.*"))
+		if err != nil {
+			return err
+		}
+		for _, p := range matches {
+			if strings.HasPrefix(filepath.Base(p), keepPrefix) {
+				continue
+			}
+			_ = os.Remove(p)
+		}
+	}
+	return nil
+}
+
+func countUpgradable(cfg *Config) int {
+	idx, err := LoadIndexCache(cfg)
+	if err != nil {
+		return 0
+	}
+	matches, _ := filepath.Glob(filepath.Join(cfg.PkgDB, "*.meta"))
+	n := 0
+	for _, mf := range matches {
+		name := strings.TrimSuffix(filepath.Base(mf), ".meta")
+		curVer := DBGet(cfg, name, "version")
+		entry := idx.Lookup(name)
+		if entry == nil || entry.Version == "" {
+			continue
+		}
+		if CompareVersion(entry.Version, curVer) == 1 {
+			n++
+		}
+	}
+	return n
 }
 
 func gunzipFile(srcPath, dstPath string) error {
@@ -262,8 +377,22 @@ func fetchOne(cfg *Config, idx *IndexCache, name string, getIdx int, stdout, std
 		return fmt.Errorf("%s: missing repo url for %s", name, entry.RepoBase)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(string(urlBytes)), "/")
-	url := baseURL + "/" + strings.TrimLeft(entry.Filename, "/")
-	if err := Fetch(cfg, url, entry.SHA256, cachePath, entry.SizeBytes(), getIdx, stdout, stderr); err != nil {
+	candidates := []string{baseURL}
+	for _, repo := range cfg.Repos {
+		repo = strings.TrimRight(strings.TrimSpace(repo), "/")
+		if repo != "" && repo != baseURL {
+			candidates = append(candidates, repo)
+		}
+	}
+	var fetchErr error
+	for _, base := range candidates {
+		url := base + "/" + strings.TrimLeft(entry.Filename, "/")
+		fetchErr = Fetch(cfg, url, entry.SHA256, cachePath, entry.SizeBytes(), getIdx, stdout, stderr)
+		if fetchErr == nil {
+			break
+		}
+	}
+	if fetchErr != nil {
 		return fmt.Errorf("%s: fetch failed", name)
 	}
 	if err := DebValidateData(cachePath, cfg.Prefix); err != nil {
@@ -290,6 +419,21 @@ func unpackOne(cfg *Config, idx *IndexCache, name string, stdout, stderr io.Writ
 		return fmt.Errorf("%s: missing cached archive %s", name, cachePath)
 	}
 
+	warnMaintainerScripts(cachePath, name, stderr)
+	newFilesPreview, err := DebFiles(cachePath, cfg.Prefix, cfg.DebStrip)
+	if err != nil {
+		return fmt.Errorf("%s: invalid archive data: %w", name, err)
+	}
+	if err := checkFileOwnership(cfg, idx, name, newFilesPreview); err != nil {
+		return err
+	}
+	conffiles := readConffiles(cachePath)
+	restore, _ := preserveConffiles(cfg, name, conffiles, stdout)
+	oldFiles, _ := DBReadFiles(cfg, name)
+	if err := writeJournal(cfg, name, entry.Version); err != nil {
+		return err
+	}
+
 	ver := entry.Version
 	if cver, err := DebField(cachePath, "Version"); err == nil && cver != "" {
 		ver = cver
@@ -312,15 +456,19 @@ func unpackOne(cfg *Config, idx *IndexCache, name string, stdout, stderr io.Writ
 	if err != nil {
 		return fmt.Errorf("%s: extract failed: %w", name, err)
 	}
+	applyConffileRestore(cfg, restore, stdout)
+	removeDroppedFiles(cfg, name, oldFiles, pkgFiles, stderr)
 
 	if len(pkgFiles) > 0 {
 		absTargets := make([]string, len(pkgFiles))
 		for i, rel := range pkgFiles {
 			absTargets[i] = filepath.Join(cfg.Prefix, filepath.FromSlash(rel))
 		}
-		_ = RewritePrefix(cfg.Prefix, absTargets...)
-	} else {
-		_ = RewritePrefix(cfg.Prefix, cfg.Prefix)
+		if err := RewritePrefix(cfg.Prefix, absTargets...); err != nil {
+			return fmt.Errorf("%s: prefix rewrite failed: %w", name, err)
+		}
+	} else if err := RewritePrefix(cfg.Prefix, cfg.Prefix); err != nil {
+		return fmt.Errorf("%s: prefix rewrite failed: %w", name, err)
 	}
 
 	meta := InstalledMeta{
@@ -335,6 +483,10 @@ func unpackOne(cfg *Config, idx *IndexCache, name string, stdout, stderr io.Writ
 	if err := DBPut(cfg, meta, pkgFiles); err != nil {
 		return err
 	}
+	if err := saveConffileHashes(cfg, name, conffiles); err != nil {
+		return err
+	}
+	clearJournal(cfg)
 	BridgeCreate(cfg.Prefix, pkgFiles, stderr)
 	fmt.Fprintf(stdout, "Setting up %s (%s) ...\n", name, ver)
 	return nil
@@ -347,6 +499,7 @@ func cmdInstall(cfg *Config, args []string, stdout, stderr io.Writer) error {
 	if err := DBSyncDpkg(cfg); err != nil {
 		return err
 	}
+	recoverJournal(cfg, stderr)
 	if err := IndexRebuildAll(cfg); err != nil {
 		return err
 	}
@@ -388,6 +541,9 @@ func cmdInstall(cfg *Config, args []string, stdout, stderr io.Writer) error {
 	order, err := resolveWithCache(cfg, idx, false, pkgs, stderr)
 	if err != nil {
 		return fmt.Errorf("dependency resolution failed; no packages were installed")
+	}
+	if err := checkInstallConflicts(cfg, idx, order, stderr); err != nil {
+		return err
 	}
 
 	inOrder := make(map[string]bool, len(order))
@@ -454,6 +610,7 @@ func cmdUpgrade(cfg *Config, stdout, stderr io.Writer) error {
 	if err := DBSyncDpkg(cfg); err != nil {
 		return err
 	}
+	recoverJournal(cfg, stderr)
 	if err := IndexRebuildAll(cfg); err != nil {
 		return err
 	}
@@ -489,6 +646,9 @@ func cmdUpgrade(cfg *Config, stdout, stderr io.Writer) error {
 	order, err := resolveWithCache(cfg, idx, true, toUpgrade, stderr)
 	if err != nil {
 		return fmt.Errorf("dependency resolution failed; no packages were upgraded")
+	}
+	if err := checkInstallConflicts(cfg, idx, order, stderr); err != nil {
+		return err
 	}
 
 	var newPkgs, upgradedPkgs []string
@@ -613,8 +773,8 @@ func cmdRemove(cfg *Config, args []string, stdout, stderr io.Writer) error {
 		removingSet[n] = struct{}{}
 	}
 	sharedFiles := make(map[string]struct{})
-	if installedList, lerr := DBList(cfg); lerr == nil {
-		for _, inst := range installedList {
+	if installedNames, lerr := DBNames(cfg); lerr == nil {
+		for _, inst := range installedNames {
 			if _, dropping := removingSet[inst]; dropping {
 				continue
 			}
@@ -663,6 +823,8 @@ func cmdRemove(cfg *Config, args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		DBRemove(cfg, name)
+		_ = os.Remove(conffileHashPath(cfg, name))
+		markDpkgRemoved(cfg, name)
 	}
 	return nil
 }

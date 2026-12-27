@@ -205,6 +205,20 @@ func DBRemove(cfg *Config, name string) {
 
 // DBList returns sorted "<name> <version>" lines for all installed packages.
 func DBList(cfg *Config) ([]string, error) {
+	names, err := DBNames(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range names {
+		ver := DBGet(cfg, name, "version")
+		out = append(out, fmt.Sprintf("%s %s", name, ver))
+	}
+	return out, nil
+}
+
+// DBNames returns sorted installed package names.
+func DBNames(cfg *Config) ([]string, error) {
 	matches, err := filepath.Glob(filepath.Join(cfg.PkgDB, "*.meta"))
 	if err != nil {
 		return nil, err
@@ -212,12 +226,9 @@ func DBList(cfg *Config) ([]string, error) {
 	var out []string
 	for _, mf := range matches {
 		base := strings.TrimSuffix(filepath.Base(mf), ".meta")
-		m, err := readMetaFile(mf)
-		ver := ""
-		if err == nil {
-			ver = m.Version
+		if ValidPackageName(base) {
+			out = append(out, base)
 		}
-		out = append(out, fmt.Sprintf("%s %s", base, ver))
 	}
 	sort.Strings(out)
 	return out, nil
@@ -293,7 +304,8 @@ func DBSyncDpkg(cfg *Config) error {
 			if cur.Arch == "" {
 				cur.Arch = "aarch64"
 			}
-			if err := DBPut(cfg, cur, nil); err != nil {
+			files := dpkgImportedFiles(cfg, cur.Name)
+			if err := DBPut(cfg, cur, files); err != nil {
 				return err
 			}
 		}
@@ -361,6 +373,75 @@ func DBSyncDpkg(cfg *Config) error {
 		return err
 	}
 	return flush()
+}
+
+func dpkgImportedFiles(cfg *Config, name string) []string {
+	listPath := filepath.Join(cfg.Prefix, "var", "lib", "dpkg", "info", name+".list")
+	data, err := os.ReadFile(listPath)
+	if err != nil {
+		return nil
+	}
+	prefixSlash := filepath.ToSlash(cfg.Prefix)
+	var out []string
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasSuffix(line, "/") {
+			continue
+		}
+		rel := ""
+		slash := filepath.ToSlash(line)
+		switch {
+		case strings.HasPrefix(slash, prefixSlash+"/"):
+			rel = strings.TrimPrefix(slash, prefixSlash+"/")
+		case strings.Contains(slash, "/files/usr/"):
+			rel = slash[strings.Index(slash, "/files/usr/")+len("/files/usr/"):]
+		default:
+			continue
+		}
+		if rel == "" || strings.Contains(rel, "..") || strings.HasPrefix(rel, "/") {
+			continue
+		}
+		if _, dup := seen[rel]; dup {
+			continue
+		}
+		seen[rel] = struct{}{}
+		out = append(out, rel)
+	}
+	return out
+}
+
+func markDpkgRemoved(cfg *Config, name string) {
+	statusPath := filepath.Join(cfg.Prefix, "var", "lib", "dpkg", "status")
+	data, err := os.ReadFile(statusPath)
+	if err != nil {
+		return
+	}
+	stanzas := strings.Split(string(data), "\n\n")
+	changed := false
+	for i, st := range stanzas {
+		pkg := ""
+		lines := strings.Split(st, "\n")
+		for _, line := range lines {
+			if strings.HasPrefix(line, "Package:") {
+				pkg = strings.TrimSpace(strings.TrimPrefix(line, "Package:"))
+			}
+		}
+		if pkg != name {
+			continue
+		}
+		for j, line := range lines {
+			if strings.HasPrefix(line, "Status:") {
+				lines[j] = "Status: deinstall ok config-files"
+				changed = true
+			}
+		}
+		stanzas[i] = strings.Join(lines, "\n")
+	}
+	if !changed {
+		return
+	}
+	_ = writeAtomicFile(statusPath, []byte(strings.Join(stanzas, "\n\n")), 0o644)
 }
 
 func stripSpacesTabs(s string) string {

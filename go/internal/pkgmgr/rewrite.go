@@ -97,22 +97,26 @@ func RewritePrefix(prefix string, targets ...string) error {
 			continue
 		}
 		if info.Mode().IsRegular() {
-			_ = rewriteSingleFile(t, targetBytes)
+			if err := rewriteSingleFile(t, targetBytes); err != nil {
+				return err
+			}
 			continue
 		}
 		if info.IsDir() {
-			_ = filepath.WalkDir(t, func(p string, d fs.DirEntry, walkErr error) error {
+			if err := filepath.WalkDir(t, func(p string, d fs.DirEntry, walkErr error) error {
 				if walkErr != nil {
-					return nil
+					return walkErr
 				}
 				if d.Type()&os.ModeSymlink != 0 {
 					return nil
 				}
 				if d.Type().IsRegular() {
-					_ = rewriteSingleFile(p, targetBytes)
+					return rewriteSingleFile(p, targetBytes)
 				}
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

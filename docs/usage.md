@@ -132,6 +132,8 @@ pkg update && pkg install git python nodejs bash
 agy-fix-paths   # rewrite hardcoded shebangs after global pip/npm installs
 ```
 
+`pkg update` verifies the mirror's signed `InRelease` with the bundled Termux keyring before trusting package hashes. Unsigned indexes, expired `Valid-Until` dates, tampered metadata, older-than-accepted indexes, and `http://` repositories are rejected. To keep a custom repository, serve a signed `InRelease` over HTTPS and drop that repository's public key into `$PREFIX/etc/pkg/trusted.gpg.d/`. Plain HTTP is allowed only after setting `PKG_ALLOW_HTTP=1` in `$PREFIX/etc/pkg/repo.conf`.
+
 > [!TIP]
 > **Scripts in `/storage/emulated/0/`:** Android mounts shared storage with `noexec`, so `./script.sh` fails with `Permission denied`. Run scripts via their interpreter (`bash script.sh`, `python script.py`) and keep compiled binaries inside `$PREFIX/bin` or `$HOME/`. For git repos on shared storage:
 > ```bash

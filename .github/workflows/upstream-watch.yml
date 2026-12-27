@@ -18,10 +18,6 @@ on:
         description: 'When opening an upstream sync PR, also bump APP_VERSION_NAME patch & APP_VERSION_CODE'
         type: boolean
         default: true
-      auto_prerelease:
-        description: 'Auto-merge PR and publish a GitHub Pre-release (keeps latest untouched) when all tests & UI smoke checks pass'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -148,15 +144,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   evaluate:
-    name: Evaluate, Diagnose & Sync Upstream
+    name: Evaluate Upstream Candidate
     needs: watch
     if: needs.watch.outputs.should_evaluate == 'true'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-      actions: write
+      contents: read
+    outputs:
+      eval_ok: ${{ steps.eval.outputs.eval_ok }}
+      applied: ${{ steps.eval.outputs.applied }}
+      candidate_version: ${{ steps.eval.outputs.candidate_version }}
+      tests_passed: ${{ steps.verify.outputs.tests_passed }}
+      failed_gates: ${{ steps.verify.outputs.failed_gates }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
 
     steps:
       - name: Checkout Source Code
@@ -189,6 +189,16 @@ jobs:
         with:
           gradle-version: '8.14.9'
 
+      - name: Record Current Upstream Hashes
+        id: meta
+        env:
+          CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/upstream-eval-report"
+          cp config/upstream.lock.json "$RUNNER_TEMP/upstream-eval-report/old-upstream.lock.json"
+          echo "artifact_name=upstream-eval-${CAND_BID}" >> "$GITHUB_OUTPUT"
+
       - name: Build Host Go Patcher & Core Kit
         run: |
           set -euo pipefail
@@ -202,7 +212,6 @@ jobs:
           CAND_URL: ${{ needs.watch.outputs.candidate_url }}
           SHOULD_APPLY: ${{ needs.watch.outputs.should_apply }}
           AUTO_BUMP_PATCH: ${{ github.event.inputs.auto_bump_patch }}
-          INPUT_AUTO_PRERELEASE: ${{ github.event.inputs.auto_prerelease }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -220,7 +229,7 @@ jobs:
           )
           if [ "$SHOULD_APPLY" = "true" ]; then
             EVAL_ARGS+=(--apply)
-            if [ "$EVENT_NAME" = "schedule" ] || [ "$AUTO_BUMP_PATCH" = "true" ] || [ "$INPUT_AUTO_PRERELEASE" = "true" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] || [ "$AUTO_BUMP_PATCH" = "true" ]; then
               EVAL_ARGS+=(--bump-patch)
             fi
           fi
@@ -315,6 +324,7 @@ jobs:
           run_gate "desktop-vet-and-updater-tests" bash -c 'cd desktop && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./... && go test -count=1 ./internal/updater/... ./assets/...'
           run_gate "android-kotlin-tests" gradle :app:testStandardDebugUnitTest --stacktrace
           run_gate "agy-test-unified" bash -c 'cd go && go run ./cmd/agy-test'
+          run_gate "ui-smoke-regression" bash -c 'node .github/scripts/ui_smoke_check.test.mjs && node .github/scripts/upstream_watch_contract.test.mjs'
           run_gate "ui-smoke-headless-chromium" bash -c 'node .github/scripts/ui_smoke_check.mjs web "$RUNNER_TEMP/upstream-eval-report"'
 
           if [ ${#FAILED_GATES[@]} -eq 0 ]; then
@@ -326,38 +336,10 @@ jobs:
             echo "failed_gates=$JOINED" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload Upstream Evaluation Diagnostic Artifact
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: upstream-eval-${{ needs.watch.outputs.candidate_build_id }}
-          path: ${{ runner.temp }}/upstream-eval-report/
-          retention-days: 30
-          if-no-files-found: warn
-
-      - name: Open or Update Upstream Sync Pull Request
-        id: pr
+      - name: Package Applied Upstream Diff
         if: steps.eval.outputs.eval_ok == 'true' && steps.eval.outputs.applied == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CAND_VER: ${{ steps.eval.outputs.candidate_version }}
-          CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
-          MD_PATH: ${{ steps.eval.outputs.md_path }}
-          TESTS_PASSED: ${{ steps.verify.outputs.tests_passed }}
-          FAILED_GATES: ${{ steps.verify.outputs.failed_gates }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          if ! [[ "$CAND_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Unsafe candidate_version: $CAND_VER" >&2
-            exit 1
-          fi
-
-          BRANCH="upstream/antigravity-${CAND_VER}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git checkout -B "$BRANCH"
           git add -A -- \
             config/upstream.lock.json \
             config/app.env \
@@ -372,28 +354,127 @@ jobs:
             go/internal/builder/apk.go \
             go/internal/runner/prepare.go \
             web/
+          git diff --cached --binary > "$RUNNER_TEMP/upstream-eval-report/upstream-sync.patch"
+          if [ ! -s "$RUNNER_TEMP/upstream-eval-report/upstream-sync.patch" ]; then
+            echo "[OK] Applied evaluation produced no repository diff."
+          fi
+          cp config/upstream.lock.json "$RUNNER_TEMP/upstream-eval-report/new-upstream.lock.json"
 
-          if git diff --cached --quiet; then
+      - name: Upload Upstream Evaluation Diagnostic Artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-eval-${{ needs.watch.outputs.candidate_build_id }}
+          path: ${{ runner.temp }}/upstream-eval-report/
+          retention-days: 30
+          if-no-files-found: warn
+
+  open-pr:
+    name: Open Upstream Sync Pull Request
+    needs: [watch, evaluate]
+    if: needs.evaluate.outputs.eval_ok == 'true' && needs.evaluate.outputs.applied == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Evaluated Upstream Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.evaluate.outputs.artifact_name }}
+          path: ${{ runner.temp }}/upstream-eval-report
+
+      - name: Open or Update Upstream Sync Pull Request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CAND_VER: ${{ needs.evaluate.outputs.candidate_version }}
+          CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
+          TESTS_PASSED: ${{ needs.evaluate.outputs.tests_passed }}
+          FAILED_GATES: ${{ needs.evaluate.outputs.failed_gates }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$CAND_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unsafe candidate_version: $CAND_VER" >&2
+            exit 1
+          fi
+
+          REPORT="$RUNNER_TEMP/upstream-eval-report"
+          PATCH="$REPORT/upstream-sync.patch"
+          MD_PATH="$REPORT/evaluate.md"
+          OLD_LOCK="$REPORT/old-upstream.lock.json"
+          NEW_LOCK="$REPORT/new-upstream.lock.json"
+          JSON_PATH="$REPORT/evaluate.json"
+
+          if [ ! -f "$PATCH" ] || [ ! -s "$PATCH" ]; then
             echo "[OK] No repository diff to commit for v${CAND_VER}; skipping PR creation."
             exit 0
           fi
+          if [ ! -f "$MD_PATH" ] || [ ! -f "$OLD_LOCK" ] || [ ! -f "$NEW_LOCK" ] || [ ! -f "$JSON_PATH" ]; then
+            echo "::error::Evaluated artifact is missing the patch, locks, or diagnostic report" >&2
+            exit 1
+          fi
 
+          git apply --index --binary "$PATCH"
+
+          BRANCH="upstream/antigravity-${CAND_VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
           git commit -m "chore(upstream): sync Antigravity core & web UI to v${CAND_VER}"
           gh auth setup-git
           git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null || true
           git push --force-with-lease -u origin "$BRANCH"
 
+          OLD_VER="$(jq -r '.core_version' "$OLD_LOCK")"
+          OLD_BID="$(jq -r '.build_id' "$OLD_LOCK")"
+          OLD_PRISTINE="$(jq -r '.linux_arm64.pristine_sha256' "$OLD_LOCK")"
+          OLD_ARCHIVE="$(jq -r '.linux_arm64.archive_sha256' "$OLD_LOCK")"
+          OLD_FULL="$(jq -r '.linux_arm64.patched_full_sha256' "$OLD_LOCK")"
+          OLD_NOBYPASS="$(jq -r '.linux_arm64.patched_nobypass_sha256' "$OLD_LOCK")"
+          NEW_VER="$(jq -r '.core_version' "$NEW_LOCK")"
+          NEW_BID="$(jq -r '.build_id' "$NEW_LOCK")"
+          NEW_PRISTINE="$(jq -r '.linux_arm64.pristine_sha256' "$NEW_LOCK")"
+          NEW_ARCHIVE="$(jq -r '.linux_arm64.archive_sha256' "$NEW_LOCK")"
+          NEW_FULL="$(jq -r '.linux_arm64.patched_full_sha256' "$NEW_LOCK")"
+          NEW_NOBYPASS="$(jq -r '.linux_arm64.patched_nobypass_sha256' "$NEW_LOCK")"
+          NEW_SIZE="$(jq -r '.linux_arm64.pristine_size' "$NEW_LOCK")"
+
           PR_BODY="$RUNNER_TEMP/pr-body.md"
           {
             cat "$MD_PATH"
             echo ""
+            echo "### Old and new core"
+            echo ""
+            echo "| Field | Old | New |"
+            echo "| :--- | :--- | :--- |"
+            echo "| Version | \`v${OLD_VER}\` | \`v${NEW_VER}\` |"
+            echo "| Build ID | \`${OLD_BID}\` | \`${NEW_BID}\` |"
+            echo "| Pristine size | | \`${NEW_SIZE}\` bytes |"
+            echo "| Old SHA-256 / new SHA-256 (pristine) | \`${OLD_PRISTINE}\` | \`${NEW_PRISTINE}\` |"
+            echo "| Archive SHA-256 | \`${OLD_ARCHIVE}\` | \`${NEW_ARCHIVE}\` |"
+            echo "| Patched full SHA-256 | \`${OLD_FULL}\` | \`${NEW_FULL}\` |"
+            echo "| Patched no-bypass SHA-256 | \`${OLD_NOBYPASS}\` | \`${NEW_NOBYPASS}\` |"
+            echo ""
+            echo "### Human approval required"
+            echo ""
+            echo "This workflow stops at a ready pull request. A person must review the old and new version and hashes, then merge this PR. Nothing in this workflow merges the PR or publishes a release."
+            echo ""
+            echo "After merge, publish a pre-release or stable release yourself if you want users to receive the new core."
+            echo ""
             echo "### Verification Gate"
             echo ""
             if [ "$TESTS_PASSED" = "true" ]; then
-              echo "- **Full CI Verification Gate:** PASS (upstream check, Rust 9 crates, Go platform, Desktop vet/updater, Web build/syntax/zero-\`:has()\`, Android Kotlin unit tests, \`agy-test\`, and **Headless Chromium UI smoke check** with Desktop/Mobile screenshots)"
-              echo ""
-              echo "### Pre-release & Promotion"
-              echo "When Auto Pre-release is enabled, this PR is merged automatically and published as a **GitHub Pre-release** (\`prerelease: true\`, \`make_latest: false\`) so normal users on \`releases/latest\` remain unaffected until you inspect the screenshots/APK and click **Set as latest release**."
+              echo "- **Full CI Verification Gate:** PASS (upstream check, Rust 9 crates, Go platform, Desktop vet/updater, Web build/syntax/zero-\`:has()\`, Android Kotlin unit tests, \`agy-test\`, smoke-check regression tests, and **Headless Chromium UI smoke check** with Desktop/Mobile screenshots)"
             else
               echo "- **Full CI Verification Gate:** FAILED (\`${FAILED_GATES}\`) — opened as **Draft PR** for maintainer inspection."
             fi
@@ -430,47 +511,40 @@ jobs:
             gh issue close "$OPEN_ISSUE" --comment "Superseded by automated upstream sync PR: ${PR_URL}" || true
           fi
 
-      - name: Auto-Merge & Dispatch Pre-release Build
-        if: >-
-          steps.eval.outputs.eval_ok == 'true' &&
-          steps.eval.outputs.applied == 'true' &&
-          steps.verify.outputs.tests_passed == 'true' &&
-          (github.event_name == 'schedule' || github.event.inputs.auto_prerelease == 'true') &&
-          steps.pr.outputs.pr_number != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
-        run: |
-          set -euo pipefail
-          APP_VER="$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
-          TAG="v${APP_VER}"
+  report-incompatible:
+    name: Report Incompatible Upstream Release
+    needs: [watch, evaluate]
+    if: needs.evaluate.outputs.eval_ok == 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
 
-          echo "[CI] All verification gates & headless UI smoke check passed — auto-merging PR #${PR_NUMBER}..."
-          if gh pr merge "$PR_NUMBER" --merge --delete-branch; then
-            echo "[OK] Merged PR #${PR_NUMBER} into main."
-          else
-            echo "::warning::Could not auto-merge PR #${PR_NUMBER} (check branch protection rules); skipping pre-release dispatch."
-            exit 0
-          fi
-
-          echo "[CI] Dispatching Build and Release Paragrav as Pre-release for ${TAG}..."
-          gh workflow run build-and-release.yml \
-            --ref main \
-            -f tag_name="$TAG" \
-            -f draft=false \
-            -f prerelease=true
-          echo "[OK] Auto Pre-release workflow dispatched for ${TAG} (prerelease=true, make_latest=false)."
+    steps:
+      - name: Download Evaluated Upstream Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.evaluate.outputs.artifact_name }}
+          path: ${{ runner.temp }}/upstream-eval-report
 
       - name: Open or Update Diagnostic Issue on Incompatible Upstream Release
-        if: steps.eval.outputs.eval_ok == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CAND_VER: ${{ steps.eval.outputs.candidate_version }}
+          CAND_VER: ${{ needs.evaluate.outputs.candidate_version }}
           CAND_BID: ${{ needs.watch.outputs.candidate_build_id }}
-          MD_PATH: ${{ steps.eval.outputs.md_path }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          if ! [[ "$CAND_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unsafe candidate_version: $CAND_VER" >&2
+            exit 1
+          fi
+          MD_PATH="$RUNNER_TEMP/upstream-eval-report/evaluate.md"
+          if [ ! -f "$MD_PATH" ]; then
+            echo "::error::Missing evaluate.md in diagnostic artifact" >&2
+            exit 1
+          fi
+
           LABEL="upstream-update"
           gh label create "$LABEL" --color "d93f0b" --description "Automated upstream Google Antigravity tracking" 2>/dev/null || true
 

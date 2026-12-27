@@ -71,10 +71,13 @@ func cmdStart(p Paths, foreground bool, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "[agy-daemon] Daemon is already running (PID: %d).\n", pid)
 		return 0
 	}
+	if daemonInstanceHeld(p) {
+		_, _ = fmt.Fprintln(stdout, "[agy-daemon] Daemon is already running.")
+		return 0
+	}
 	_ = os.MkdirAll(p.ConfigDir, 0o700)
 	if foreground {
 		_, _ = fmt.Fprintf(stdout, "[agy-daemon] Running in foreground (PID: %d). Press Ctrl+C to exit.\n", os.Getpid())
-		_ = os.WriteFile(p.PIDFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
 		daemonLoop(p)
 		return 0
 	}
@@ -267,13 +270,28 @@ func cmdTaskAdd(p Paths, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	failAdd := func(msg string) int {
+		if jsonOut {
+			_, _ = fmt.Fprintf(stdout, "{\"error\": %s}\n", agycommon.EscapeJSONString(msg))
+		} else {
+			_, _ = fmt.Fprintf(stderr, "[agy-daemon] error: %s\n", msg)
+		}
+		return 1
+	}
+	parseIntervalOr := func(raw string, fallback uint64) (uint64, error) {
+		if raw == "" {
+			return fallback, nil
+		}
+		return ParseDuration(raw)
+	}
+
 	now := float64(time.Now().UnixNano()) / 1e9
 	trig := make(map[string]any)
 	switch {
 	case delay != "":
 		sec, err := ParseDuration(delay)
 		if err != nil {
-			sec = 60
+			return failAdd(err.Error())
 		}
 		trig["type"] = "delay"
 		trig["run_at"] = now + float64(sec)
@@ -281,41 +299,39 @@ func cmdTaskAdd(p Paths, args []string, stdout, stderr io.Writer) int {
 	case interval != "" && githubPR == "" && githubIssue == "" && watchFile == "" && batteryBelow == "":
 		sec, err := ParseDuration(interval)
 		if err != nil {
-			sec = 300
+			return failAdd(err.Error())
 		}
 		trig["type"] = "interval"
 		trig["interval_sec"] = float64(sec)
 		trig["last_run"] = now
 	case cronExpr != "":
+		expr := strings.TrimSpace(cronExpr)
+		if err := ValidateCron(expr); err != nil {
+			return failAdd(err.Error())
+		}
 		trig["type"] = "cron"
-		trig["cron"] = strings.TrimSpace(cronExpr)
+		trig["cron"] = expr
 		trig["last_cron_min"] = float64(0)
 	case githubPR != "":
-		sec := uint64(180)
-		if interval != "" {
-			if v, err := ParseDuration(interval); err == nil {
-				sec = v
-			}
+		sec, err := parseIntervalOr(interval, 180)
+		if err != nil {
+			return failAdd(err.Error())
 		}
 		trig["type"] = "github_pr"
 		trig["repo"] = githubPR
 		trig["interval_sec"] = float64(sec)
 	case githubIssue != "":
-		sec := uint64(180)
-		if interval != "" {
-			if v, err := ParseDuration(interval); err == nil {
-				sec = v
-			}
+		sec, err := parseIntervalOr(interval, 180)
+		if err != nil {
+			return failAdd(err.Error())
 		}
 		trig["type"] = "github_issue"
 		trig["repo"] = githubIssue
 		trig["interval_sec"] = float64(sec)
 	case watchFile != "":
-		sec := uint64(15)
-		if interval != "" {
-			if v, err := ParseDuration(interval); err == nil {
-				sec = v
-			}
+		sec, err := parseIntervalOr(interval, 15)
+		if err != nil {
+			return failAdd(err.Error())
 		}
 		trig["type"] = "watch_file"
 		trig["path"] = watchFile
@@ -323,13 +339,11 @@ func cmdTaskAdd(p Paths, args []string, stdout, stderr io.Writer) int {
 	case batteryBelow != "":
 		lvl, err := strconv.ParseInt(batteryBelow, 10, 64)
 		if err != nil {
-			lvl = 15
+			return failAdd("invalid --battery-below value: " + batteryBelow)
 		}
-		sec := uint64(300)
-		if interval != "" {
-			if v, err := ParseDuration(interval); err == nil {
-				sec = v
-			}
+		sec, err := parseIntervalOr(interval, 300)
+		if err != nil {
+			return failAdd(err.Error())
 		}
 		trig["type"] = "battery"
 		trig["below_level"] = float64(lvl)
@@ -642,7 +656,6 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "--daemon-child":
 		p.IsDaemonChild = true
 		_ = os.MkdirAll(p.ConfigDir, 0o700)
-		_ = os.WriteFile(p.PIDFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
 		daemonLoop(p)
 		return 0
 	case "start":

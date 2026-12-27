@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -33,24 +34,28 @@ const (
 	watchHashMaxBytes     = 64 * 1024       // 64 KiB
 	defaultTaskTimeoutSec = 3600
 	taskTimeoutEnv        = "AGY_TASK_TIMEOUT_SECS"
+	batteryCheckTimeout   = 5 * time.Second
+	taskWaitDelay         = 500 * time.Millisecond
+	taskKillWait          = 2 * time.Second
 )
 
 var logMu sync.Mutex
 
 // Paths holds resolved daemon filesystem paths.
 type Paths struct {
-	Prefix        string
-	Home          string
-	AppID         string
-	RishBin       string
-	BashBin       string
-	NotifyBin     string
-	ConfigDir     string
-	TasksFile     string
-	TasksLockFile string
-	LogFile       string
-	PIDFile       string
-	IsDaemonChild bool
+	Prefix         string
+	Home           string
+	AppID          string
+	RishBin        string
+	BashBin        string
+	NotifyBin      string
+	ConfigDir      string
+	TasksFile      string
+	TasksLockFile  string
+	LogFile        string
+	PIDFile        string
+	DaemonLockFile string
+	IsDaemonChild  bool
 }
 
 func isValidAndroidAppID(s string) bool {
@@ -116,17 +121,18 @@ func ResolvePaths() Paths {
 	}
 	configDir := filepath.Join(home, ".gemini", "antigravity-app", "daemon")
 	return Paths{
-		Prefix:        prefix,
-		Home:          home,
-		AppID:         resolveAppID(os.Getenv("AGY_APPLICATION_ID"), os.Getenv("RISH_APPLICATION_ID"), prefix),
-		RishBin:       filepath.Join(prefix, "bin", "rish"),
-		BashBin:       filepath.Join(prefix, "bin", "bash"),
-		NotifyBin:     filepath.Join(prefix, "bin", "agy-notify"),
-		ConfigDir:     configDir,
-		TasksFile:     filepath.Join(configDir, "tasks.json"),
-		TasksLockFile: filepath.Join(configDir, "tasks.lock"),
-		LogFile:       filepath.Join(configDir, "daemon.log"),
-		PIDFile:       filepath.Join(configDir, "daemon.pid"),
+		Prefix:         prefix,
+		Home:           home,
+		AppID:          resolveAppID(os.Getenv("AGY_APPLICATION_ID"), os.Getenv("RISH_APPLICATION_ID"), prefix),
+		RishBin:        filepath.Join(prefix, "bin", "rish"),
+		BashBin:        filepath.Join(prefix, "bin", "bash"),
+		NotifyBin:      filepath.Join(prefix, "bin", "agy-notify"),
+		ConfigDir:      configDir,
+		TasksFile:      filepath.Join(configDir, "tasks.json"),
+		TasksLockFile:  filepath.Join(configDir, "tasks.lock"),
+		LogFile:        filepath.Join(configDir, "daemon.log"),
+		PIDFile:        filepath.Join(configDir, "daemon.pid"),
+		DaemonLockFile: filepath.Join(configDir, "daemon.lock"),
 	}
 }
 
@@ -202,6 +208,34 @@ func (l *tasksLock) Release() {
 	}
 	flockUn(l.f)
 	_ = l.f.Close()
+}
+
+func acquireDaemonInstanceLock(p Paths) (*os.File, error) {
+	if err := os.MkdirAll(p.ConfigDir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p.DaemonLockFile, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := flockExNB(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func daemonInstanceHeld(p Paths) bool {
+	f, err := os.OpenFile(p.DaemonLockFile, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := flockExNB(f); err != nil {
+		return true
+	}
+	flockUn(f)
+	return false
 }
 
 func loadTasksLocked(p Paths) ([]map[string]any, error) {
@@ -298,6 +332,7 @@ func runWithTimeout(cmd *exec.Cmd, timeout time.Duration) cmdOutcome {
 	cmd.Stdout = outBuf
 	cmd.Stderr = errBuf
 	setProcessGroupSysProcAttr(cmd)
+	cmd.WaitDelay = taskWaitDelay
 
 	if err := cmd.Start(); err != nil {
 		return cmdOutcome{output: err.Error()}
@@ -325,7 +360,11 @@ func runWithTimeout(cmd *exec.Cmd, timeout time.Duration) cmdOutcome {
 				if cmd.Process != nil {
 					killProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
 				}
-				waitErr = <-done
+				select {
+				case waitErr = <-done:
+				case <-time.After(taskKillWait):
+					waitErr = errors.New("timed out waiting for process exit")
+				}
 			}
 		}
 	} else {
@@ -502,18 +541,26 @@ func fileQuickHash(path string) (string, bool) {
 	return agycommon.SHA256Bytes(data), true
 }
 
+func parseBatteryLevel(out string) (int64, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "level:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "level:"))
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func readBatteryLevel(p Paths) (int64, bool) {
 	if info, err := os.Stat(p.RishBin); err == nil && info.Mode().IsRegular() {
-		out, err := exec.Command(p.RishBin, "-c", "dumpsys battery").Output()
-		if err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "level:") {
-					val := strings.TrimSpace(strings.TrimPrefix(line, "level:"))
-					if n, err := strconv.ParseInt(val, 10, 64); err == nil {
-						return n, true
-					}
-				}
+		cmd := exec.Command(p.RishBin, "-c", "dumpsys battery")
+		outcome := runWithTimeout(cmd, batteryCheckTimeout)
+		if outcome.success {
+			if n, ok := parseBatteryLevel(outcome.output); ok {
+				return n, true
 			}
 		}
 	}
@@ -544,6 +591,10 @@ func isValidGitHubRepo(repo string) bool {
 		}
 	}
 	return true
+}
+
+func githubIDIsNewer(prev, id int64) bool {
+	return prev != 0 && id > prev
 }
 
 func fetchGitHubTopID(repo, endpoint, token string) (int64, string, bool) {
@@ -578,7 +629,50 @@ func fetchGitHubTopID(repo, endpoint, token string) (int64, string, bool) {
 	return id, title, true
 }
 
+type dueProbe struct {
+	id    string
+	kind  string
+	below int64
+	repo  string
+}
+
+type probeResult struct {
+	id      string
+	kind    string
+	battery int64
+	battOK  bool
+	ghID    int64
+	ghOK    bool
+}
+
+func matchWebhookTask(tasks []map[string]any, port int) map[string]any {
+	for _, t := range tasks {
+		if !boolField(t, "enabled", true) {
+			continue
+		}
+		trig, ok := t["trigger"].(map[string]any)
+		if !ok || strField(trig, "type") != "webhook" {
+			continue
+		}
+		if int(floatField(trig, "port")) == port {
+			return t
+		}
+	}
+	return nil
+}
+
 func daemonLoop(p Paths) {
+	lockFile, err := acquireDaemonInstanceLock(p)
+	if err != nil {
+		logMsg(p, "Another agy-daemon instance holds the lock; exiting.")
+		return
+	}
+	defer func() {
+		flockUn(lockFile)
+		_ = lockFile.Close()
+	}()
+	_ = os.WriteFile(p.PIDFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
+
 	logMsg(p, fmt.Sprintf("Paragrav background micro-daemon started (PID: %d).", os.Getpid()))
 	sigCh := make(chan os.Signal, 4)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
@@ -617,8 +711,13 @@ func daemonLoop(p Paths) {
 		}(task)
 	}
 
-	ensureWebhook := func(port int, token, taskID string) {
+	ensureWebhook := func(port int) {
 		if _, exists := webhookServers[port]; exists {
+			return
+		}
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			logMsg(p, fmt.Sprintf("Webhook bind failed on port %d: %v", port, err))
 			return
 		}
 		mux := http.NewServeMux()
@@ -627,34 +726,34 @@ func daemonLoop(p Paths) {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			got := r.Header.Get("X-AGY-Token")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, webhookMaxBodyBytes))
+			got := r.Header.Get("X-AGY-Token")
 			tasksMu.Lock()
 			var matched map[string]any
 			if lock, err := acquireTasksLock(p); err == nil {
 				if all, err := loadTasksLocked(p); err == nil {
-					for _, t := range all {
-						if strField(t, "id") == taskID && boolField(t, "enabled", true) {
-							matched = t
-							break
-						}
-					}
+					matched = matchWebhookTask(all, port)
 				}
 				lock.Release()
 			}
 			tasksMu.Unlock()
-			if matched != nil {
-				launchAsync(matched)
+			if matched == nil {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
 			}
+			want := ""
+			if trig, ok := matched["trigger"].(map[string]any); ok {
+				want = strField(trig, "token")
+			}
+			if want == "" || len(got) != len(want) || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			launchAsync(matched)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"ok":true}`)
 		})
 		srv := &http.Server{
-			Addr:              fmt.Sprintf("127.0.0.1:%d", port),
 			Handler:           mux,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       5 * time.Second,
@@ -662,8 +761,13 @@ func daemonLoop(p Paths) {
 		}
 		webhookServers[port] = srv
 		go func() {
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logMsg(p, fmt.Sprintf("Webhook listener error on port %d: %v", port, err))
+				tasksMu.Lock()
+				if webhookServers[port] == srv {
+					delete(webhookServers, port)
+				}
+				tasksMu.Unlock()
 			}
 		}()
 	}
@@ -697,6 +801,8 @@ func daemonLoop(p Paths) {
 		now := time.Now()
 		nowF := float64(now.UnixNano()) / 1e9
 		var toRun []map[string]any
+		var probes []dueProbe
+		wantedPorts := make(map[int]struct{})
 
 		tasksMu.Lock()
 		lock, err := acquireTasksLock(p)
@@ -773,11 +879,11 @@ func daemonLoop(p Paths) {
 				if nowF-floatField(trig, "last_check_ts") >= iv {
 					trig["last_check_ts"] = nowF
 					changed = true
-					below := int64(floatField(trig, "below_level"))
-					if lvl, ok := readBatteryLevel(p); ok && lvl <= below {
-						task["enabled"] = false
-						toRun = append(toRun, task)
-					}
+					probes = append(probes, dueProbe{
+						id:    strField(task, "id"),
+						kind:  "battery",
+						below: int64(floatField(trig, "below_level")),
+					})
 				}
 			case "github_pr", "github_issue":
 				iv := floatField(trig, "interval_sec")
@@ -787,23 +893,17 @@ func daemonLoop(p Paths) {
 				if nowF-floatField(trig, "last_check_ts") >= iv {
 					trig["last_check_ts"] = nowF
 					changed = true
-					ep := "pulls"
-					if strField(trig, "type") == "github_issue" {
-						ep = "issues"
-					}
-					if id, _, ok := fetchGitHubTopID(strField(trig, "repo"), ep, os.Getenv("GITHUB_TOKEN")); ok {
-						prev := int64(floatField(trig, "last_seen_id"))
-						if prev != 0 && prev != id {
-							toRun = append(toRun, task)
-						}
-						trig["last_seen_id"] = float64(id)
-					}
+					probes = append(probes, dueProbe{
+						id:   strField(task, "id"),
+						kind: strField(trig, "type"),
+						repo: strField(trig, "repo"),
+					})
 				}
 			case "webhook":
 				port := int(floatField(trig, "port"))
 				tok := strField(trig, "token")
 				if port > 0 && tok != "" {
-					ensureWebhook(port, tok, strField(task, "id"))
+					wantedPorts[port] = struct{}{}
 				}
 			}
 		}
@@ -811,6 +911,77 @@ func daemonLoop(p Paths) {
 			_ = saveTasksLocked(p, tasks)
 		}
 		lock.Release()
+		tasksMu.Unlock()
+
+		var results []probeResult
+		for _, probe := range probes {
+			res := probeResult{id: probe.id, kind: probe.kind}
+			switch probe.kind {
+			case "battery":
+				res.battery, res.battOK = readBatteryLevel(p)
+			case "github_pr":
+				res.ghID, _, res.ghOK = fetchGitHubTopID(probe.repo, "pulls", os.Getenv("GITHUB_TOKEN"))
+			case "github_issue":
+				res.ghID, _, res.ghOK = fetchGitHubTopID(probe.repo, "issues", os.Getenv("GITHUB_TOKEN"))
+			}
+			results = append(results, res)
+		}
+
+		if len(results) > 0 {
+			tasksMu.Lock()
+			if lock, err := acquireTasksLock(p); err == nil {
+				if all, err := loadTasksLocked(p); err == nil {
+					probeChanged := false
+					byID := make(map[string]probeResult, len(results))
+					for _, res := range results {
+						byID[res.id] = res
+					}
+					for _, task := range all {
+						res, ok := byID[strField(task, "id")]
+						if !ok || !boolField(task, "enabled", true) {
+							continue
+						}
+						trig, ok := task["trigger"].(map[string]any)
+						if !ok {
+							continue
+						}
+						switch res.kind {
+						case "battery":
+							if res.battOK && res.battery <= int64(floatField(trig, "below_level")) {
+								task["enabled"] = false
+								toRun = append(toRun, task)
+								probeChanged = true
+							}
+						case "github_pr", "github_issue":
+							if res.ghOK {
+								prev := int64(floatField(trig, "last_seen_id"))
+								if githubIDIsNewer(prev, res.ghID) {
+									toRun = append(toRun, task)
+								}
+								trig["last_seen_id"] = float64(res.ghID)
+								probeChanged = true
+							}
+						}
+					}
+					if probeChanged {
+						_ = saveTasksLocked(p, all)
+					}
+				}
+				lock.Release()
+			}
+			tasksMu.Unlock()
+		}
+
+		tasksMu.Lock()
+		for port := range wantedPorts {
+			ensureWebhook(port)
+		}
+		for port, srv := range webhookServers {
+			if _, keep := wantedPorts[port]; !keep {
+				_ = srv.Close()
+				delete(webhookServers, port)
+			}
+		}
 		tasksMu.Unlock()
 
 		for _, t := range toRun {

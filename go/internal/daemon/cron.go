@@ -13,7 +13,7 @@ func FormatTimestamp(unixSecs int64) string {
 	return time.Unix(unixSecs, 0).Local().Format("2006-01-02 15:04:05")
 }
 
-// ParseDuration parses strings like "4h", "30m", "15s", or integer seconds.
+// ParseDuration parses strings like "2d", "4h", "30m", "15s", or integer seconds.
 func ParseDuration(s string) (uint64, error) {
 	t := strings.TrimSpace(s)
 	scale := func(num string, mult float64) (uint64, error) {
@@ -26,6 +26,9 @@ func ParseDuration(s string) (uint64, error) {
 			return 0, fmt.Errorf("duration out of range: %s", s)
 		}
 		return uint64(secs), nil
+	}
+	if strings.HasSuffix(t, "d") {
+		return scale(strings.TrimSuffix(t, "d"), 86400)
 	}
 	if strings.HasSuffix(t, "h") {
 		return scale(strings.TrimSuffix(t, "h"), 3600)
@@ -41,6 +44,74 @@ func ParseDuration(s string) (uint64, error) {
 		return 0, fmt.Errorf("invalid duration: %s", s)
 	}
 	return v, nil
+}
+
+func cronFieldSyntaxOK(pattern string) bool {
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return false
+	}
+	for _, part := range strings.Split(pat, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return false
+		}
+		if base, stepStr, hasStep := strings.Cut(part, "/"); hasStep {
+			step, err := strconv.Atoi(stepStr)
+			if err != nil || step <= 0 {
+				return false
+			}
+			part = base
+		}
+		if part == "*" {
+			continue
+		}
+		if startS, endS, hasRange := strings.Cut(part, "-"); hasRange {
+			if _, err := strconv.Atoi(startS); err != nil {
+				return false
+			}
+			if _, err := strconv.Atoi(endS); err != nil {
+				return false
+			}
+			continue
+		}
+		if _, err := strconv.Atoi(part); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateCron reports whether expr is a usable 5-field cron expression.
+func ValidateCron(expr string) error {
+	fields, ok := split5Fields(expr)
+	if !ok {
+		return fmt.Errorf("cron expression must have 5 fields")
+	}
+	mins := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
+	for i, field := range fields {
+		if !cronFieldSyntaxOK(field) {
+			return fmt.Errorf("invalid cron field %q", field)
+		}
+		matched := false
+		for v := mins[i][0]; v <= mins[i][1]; v++ {
+			if i == 4 {
+				if matchCronDOW(v, field) {
+					matched = true
+					break
+				}
+				continue
+			}
+			if matchCronField(v, field, mins[i][0]) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("cron field %q matches no valid values", field)
+		}
+	}
+	return nil
 }
 
 func split5Fields(expr string) ([5]string, bool) {
@@ -106,7 +177,7 @@ func matchCronDOW(wday int, pattern string) bool {
 // LocalMinuteKey returns a comparable integer YYYYMMDDHHMM for local time t.
 func LocalMinuteKey(t time.Time) int64 {
 	lt := t.Local()
-	return ((((int64(lt.Year())*100 + int64(lt.Month()))*100 + int64(lt.Day()))*100 + int64(lt.Hour()))*100 + int64(lt.Minute()))
+	return ((((int64(lt.Year())*100+int64(lt.Month()))*100+int64(lt.Day()))*100+int64(lt.Hour()))*100 + int64(lt.Minute()))
 }
 
 // MatchesCron reports whether t matches a 5-field cron expression in local time.

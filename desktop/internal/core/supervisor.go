@@ -38,6 +38,13 @@ type Options struct {
 	ReadyTimeout       time.Duration
 	StopGraceTimeout   time.Duration
 	HybridModeOverride *bool
+	// DisableAutoRestart turns off unexpected-exit recovery. Intended Stop,
+	// Restart, update, and engine-switch paths already suppress auto-restart.
+	DisableAutoRestart bool
+	MaxAutoRestarts    int
+	AutoRestartBase    time.Duration
+	AutoRestartMax     time.Duration
+	SustainedReady     time.Duration
 }
 
 type managedProcess struct {
@@ -95,6 +102,19 @@ type Supervisor struct {
 	logs           *logRing
 	openURL        *OpenURLWatcher
 	httpClient     *http.Client
+
+	autoRestart        bool
+	intentionalStop    bool
+	everReady          bool
+	recoveryStart      bool
+	restarting         bool
+	recoveryExhausted  bool
+	restartAttempt     int
+	autoRestartCount   int
+	restartGen         uint64
+	restartLoopRunning bool
+	readyAt            time.Time
+	holdAutoRestart    bool
 }
 
 // NewSupervisor creates a new language_server.exe supervisor.
@@ -104,6 +124,18 @@ func NewSupervisor(opts Options) *Supervisor {
 	}
 	if opts.StopGraceTimeout <= 0 {
 		opts.StopGraceTimeout = 1500 * time.Millisecond
+	}
+	if opts.MaxAutoRestarts <= 0 {
+		opts.MaxAutoRestarts = defaultMaxAutoRestarts
+	}
+	if opts.AutoRestartBase <= 0 {
+		opts.AutoRestartBase = defaultAutoRestartBase
+	}
+	if opts.AutoRestartMax <= 0 {
+		opts.AutoRestartMax = defaultAutoRestartMax
+	}
+	if opts.SustainedReady <= 0 {
+		opts.SustainedReady = defaultSustainedReady
 	}
 
 	var secrets []string
@@ -137,13 +169,15 @@ func NewSupervisor(opts Options) *Supervisor {
 	}
 
 	return &Supervisor{
-		opts:       opts,
-		mode:       contracts.CoreModeStandalone,
-		httpsPort:  opts.Ports.CorePort,
-		httpPort:   opts.Ports.CoreHTTPPort,
-		logs:       newLogRing(defaultLogRingCapacity, logPath, secrets),
-		openURL:    openWatcher,
-		httpClient: NewLoopbackHTTPClient(httpProbeTimeout),
+		opts:            opts,
+		mode:            contracts.CoreModeStandalone,
+		httpsPort:       opts.Ports.CorePort,
+		httpPort:        opts.Ports.CoreHTTPPort,
+		logs:            newLogRing(defaultLogRingCapacity, logPath, secrets),
+		openURL:         openWatcher,
+		httpClient:      NewLoopbackHTTPClient(httpProbeTimeout),
+		autoRestart:     !opts.DisableAutoRestart && !opts.NoCore,
+		intentionalStop: true,
 	}
 }
 
@@ -152,10 +186,25 @@ func NewSupervisor(opts Options) *Supervisor {
 // becomes responsive. If --no-core is set, the binary is absent, or startup fails,
 // Start transitions cleanly to CoreModeStandalone with a clear LastError reason.
 func (s *Supervisor) Start(ctx context.Context) error {
+	return s.startWithMode(ctx, false)
+}
+
+func (s *Supervisor) startWithMode(ctx context.Context, recovery bool) error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 
+	s.stateMu.Lock()
+	s.recoveryStart = recovery
+	if !recovery {
+		s.intentionalStop = false
+	}
+	s.stateMu.Unlock()
+
 	if s.IsRunning() && s.IsReady() {
+		s.stateMu.Lock()
+		s.recoveryStart = false
+		s.restarting = false
+		s.stateMu.Unlock()
 		return nil
 	}
 
@@ -173,7 +222,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 
 	if s.opts.NoCore {
-		s.enterStandaloneLocked("Core disabled via --no-core (Standalone mode)", "", "")
+		s.failLaunchLocked("Core disabled via --no-core (Standalone mode)", "", "")
 		return nil
 	}
 
@@ -184,13 +233,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	binPath, err := DiscoverBinary(s.opts.ExplicitCoreBin, prefsBin, s.opts.Paths)
 	if err != nil {
-		s.enterStandaloneLocked(err.Error(), "", "")
+		s.failLaunchLocked(err.Error(), "", "")
 		return nil
 	}
 
 	caps, err := s.probeFlagsCached(ctx, binPath)
 	if err != nil {
-		s.enterStandaloneLocked(fmt.Sprintf("failed to probe core binary flags: %v", err), binPath, "")
+		s.failLaunchLocked(fmt.Sprintf("failed to probe core binary flags: %v", err), binPath, "")
 		return nil
 	}
 	binVersion := ParseStampVersion(caps.StampOutput, binPath)
@@ -254,20 +303,20 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		s.enterStandaloneLocked(fmt.Sprintf("open core stdin pipe: %v", err), binPath, binVersion)
+		s.failLaunchLocked(fmt.Sprintf("open core stdin pipe: %v", err), binPath, binVersion)
 		return nil
 	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdinPipe.Close()
-		s.enterStandaloneLocked(fmt.Sprintf("open core stdout pipe: %v", err), binPath, binVersion)
+		s.failLaunchLocked(fmt.Sprintf("open core stdout pipe: %v", err), binPath, binVersion)
 		return nil
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdinPipe.Close()
 		_ = stdoutPipe.Close()
-		s.enterStandaloneLocked(fmt.Sprintf("open core stderr pipe: %v", err), binPath, binVersion)
+		s.failLaunchLocked(fmt.Sprintf("open core stderr pipe: %v", err), binPath, binVersion)
 		return nil
 	}
 
@@ -285,7 +334,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		if job != nil {
 			_ = job.Close()
 		}
-		s.enterStandaloneLocked(fmt.Sprintf("launch language_server failed: %v", err), binPath, binVersion)
+		s.failLaunchLocked(fmt.Sprintf("launch language_server failed: %v", err), binPath, binVersion)
 		return nil
 	}
 
@@ -323,15 +372,24 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		close(mp.done)
 
 		s.stateMu.Lock()
+		unexpected := false
 		if s.proc == mp {
 			s.running = false
 			s.ready = false
 			s.pid = 0
-			if waitErr != nil && s.lastError == "" {
+			s.backendBaseURL = ""
+			s.upstreamHTTPS = false
+			if waitErr != nil {
 				s.lastError = fmt.Sprintf("language_server exited: %v", waitErr)
+			} else if s.lastError == "" {
+				s.lastError = "language_server exited"
 			}
+			unexpected = s.autoRestart && !s.intentionalStop && !s.holdAutoRestart && s.everReady && !s.recoveryStart
 		}
 		s.stateMu.Unlock()
+		if unexpected {
+			s.noteUnexpectedExit()
+		}
 	}()
 
 	s.stateMu.Lock()
@@ -374,10 +432,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	if probeErr != nil {
 		s.terminateProcess(mp)
 		if ctx.Err() != nil {
-			s.enterStandaloneLocked(fmt.Sprintf("core startup cancelled: %v", ctx.Err()), binPath, binVersion)
+			s.failLaunchLocked(fmt.Sprintf("core startup cancelled: %v", ctx.Err()), binPath, binVersion)
 			return ctx.Err()
 		}
-		s.enterStandaloneLocked(probeErr.Error(), binPath, binVersion)
+		s.failLaunchLocked(probeErr.Error(), binPath, binVersion)
 		return nil
 	}
 
@@ -388,10 +446,16 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.backendBaseURL = res.BaseURL
 	s.upstreamHTTPS = res.IsHTTPS
 	s.lastError = ""
+	s.everReady = true
+	s.restarting = false
+	s.recoveryExhausted = false
+	s.recoveryStart = false
+	s.readyAt = time.Now()
 	readyPID := s.pid
 	s.stateMu.Unlock()
 
 	s.logs.Append("INFO", fmt.Sprintf("core ready at %s (pid=%d, https=%v)", res.BaseURL, readyPID, res.IsHTTPS))
+	s.scheduleBudgetRefill()
 	return nil
 }
 
@@ -400,16 +464,35 @@ func (s *Supervisor) Start(ctx context.Context) error {
 func (s *Supervisor) Stop() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
+	s.markIntentionalStop()
 	s.stopLocked()
 	return nil
 }
 
 // Restart cleanly stops any running core process and launches a fresh instance.
 func (s *Supervisor) Restart(ctx context.Context) error {
+	s.resetAutoRestartBudget()
 	if err := s.Stop(); err != nil {
 		return err
 	}
 	return s.Start(ctx)
+}
+
+// HoldAutoRestart suppresses unexpected-exit recovery until ReleaseAutoRestart.
+// Use around updates that stop the core without going through a long shutdown.
+func (s *Supervisor) HoldAutoRestart() {
+	s.stateMu.Lock()
+	s.holdAutoRestart = true
+	s.restartGen++
+	s.restarting = false
+	s.stateMu.Unlock()
+}
+
+// ReleaseAutoRestart allows unexpected-exit recovery again after HoldAutoRestart.
+func (s *Supervisor) ReleaseAutoRestart() {
+	s.stateMu.Lock()
+	s.holdAutoRestart = false
+	s.stateMu.Unlock()
 }
 
 func (s *Supervisor) stopLocked() {
@@ -661,6 +744,9 @@ func (s *Supervisor) Status() contracts.CoreStatus {
 		LastError:           s.lastError,
 		GatewayMode:         s.gatewayMode,
 		GatewayWireProtocol: s.gatewayWireProtocol,
+		Restarting:          s.restarting,
+		RecoveryExhausted:   s.recoveryExhausted,
+		RestartAttempt:      s.restartAttempt,
 	}
 }
 

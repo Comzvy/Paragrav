@@ -454,6 +454,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/__paragrav_health":
 		s.handleHealth(w, r)
 		return
+	case path == "/__paragrav_core_recovery":
+		s.handleCoreRecovery(w, r)
+		return
 	case path == "/__paragrav_standalone" || path == "/__paragrav_standalone/":
 		s.handleStandalonePage(w, r)
 		return

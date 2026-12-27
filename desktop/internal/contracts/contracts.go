@@ -32,6 +32,9 @@ type CoreStatus struct {
 	LastError           string   `json:"lastError,omitempty"`
 	GatewayMode         bool     `json:"gatewayMode,omitempty"`
 	GatewayWireProtocol string   `json:"gatewayWireProtocol,omitempty"`
+	Restarting          bool     `json:"restarting,omitempty"`
+	RecoveryExhausted   bool     `json:"recoveryExhausted,omitempty"`
+	RestartAttempt      int      `json:"restartAttempt,omitempty"`
 }
 
 // LogEntry represents a structured log line exposed via /gateway/logs.

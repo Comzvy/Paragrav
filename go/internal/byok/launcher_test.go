@@ -368,3 +368,74 @@ func TestLauncherHardeningNilGuardsDirectoryImportHostAndEnvOverride(t *testing.
 		t.Fatalf("resolveCLIConfigPath = %q, want %q", gotCfg, customCfg)
 	}
 }
+
+func TestLoginRefusesUnreadableConfigAndPrintsPath(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	original := []byte(`{"schemaVersion":2,"enabled":true,"profiles":[{"id":"keep","apiKey":"sk-keep-fake-key",}],"activeProfileId":"keep"}`)
+	if err := os.WriteFile(cfgPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"apiKey":"sk-oc-fake-login-key","email":"login@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := RunCLI(context.Background(), []string{"opencode-login", "--auth-file", authPath, "--config", cfgPath, "--json"}, CLIEnv{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Getenv: func(string) string { return "" },
+	})
+	if err == nil {
+		t.Fatalf("expected unreadable config to stop login, stdout=%s", stdout.String())
+	}
+	got, readErr := os.ReadFile(cfgPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("unreadable config was overwritten: %s", got)
+	}
+
+	goodCfg := map[string]any{
+		"schemaVersion":   2,
+		"enabled":         true,
+		"activeProfileId": "keep",
+		"profiles": []any{
+			map[string]any{"id": "keep", "name": "Keep", "providerId": "openai", "apiKey": "sk-keep-fake-key", "enabled": true, "models": []any{}},
+		},
+	}
+	if _, err := SaveStoredState(cfgPath, goodCfg, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := RunCLI(context.Background(), []string{"opencode-login", "--auth-file", authPath, "--config", cfgPath}, CLIEnv{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Getenv: func(string) string { return "" },
+	}); err != nil {
+		t.Fatalf("login on readable config: %v stderr=%s", err, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "&{") {
+		t.Fatalf("login printed a struct instead of a path: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), cfgPath) {
+		t.Fatalf("login did not print config path: %s", stdout.String())
+	}
+	if _, err := os.Stat(cfgPath + ".bak"); err != nil {
+		t.Fatalf("expected .bak copy: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	_ = RunCLI(context.Background(), []string{"opencode-login", "--api-key", "sk-oc-visible-fake", "--config", cfgPath}, CLIEnv{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Getenv: func(string) string { return "" },
+	})
+	if !strings.Contains(stderr.String(), "--api-key exposes secrets") {
+		t.Fatalf("expected --api-key warning, stderr=%s", stderr.String())
+	}
+}

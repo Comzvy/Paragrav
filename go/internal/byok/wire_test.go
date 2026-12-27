@@ -312,7 +312,9 @@ func TestAnthropicAndGenAIWireTranslation(t *testing.T) {
 	// Anthropic SSE EOF tool flush + fallback usage + error event
 	anthEofSSE :=
 		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_eof\",\"name\":\"lookup\"}}\n\n" +
-			"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"k\\\":\\\"v\\\"}\"}}\n\n"
+			"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"k\\\":\\\"v\\\"}\"}}\n\n" +
+			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n" +
+			"data: {\"type\":\"message_stop\"}\n\n"
 	var eofEvents []map[string]any
 	if err := StreamAnthropicSSEToCloudCode(strings.NewReader(anthEofSSE), func(ev map[string]any) error {
 		eofEvents = append(eofEvents, ev)
@@ -343,7 +345,7 @@ func TestAnthropicAndGenAIWireTranslation(t *testing.T) {
 		t.Fatalf("expected GenAI thinkingBudget=0 for none, got %+v", genOff)
 	}
 	var genEvents []map[string]any
-	if err := WrapGenAISSEToCloudCode(strings.NewReader("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n"), func(ev map[string]any) error {
+	if err := WrapGenAISSEToCloudCode(strings.NewReader("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}\n\n"), func(ev map[string]any) error {
 		genEvents = append(genEvents, ev)
 		return nil
 	}, StreamOptions{}); err != nil {
@@ -621,7 +623,8 @@ func TestWireHardeningReasoningParamsMixedTurnsInlineErrorsAndCaps(t *testing.T)
 		t.Fatalf("expected error on nil GenAI reader")
 	}
 	anthInlineSSE := "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_inline\",\"name\":\"ping\",\"input\":{\"host\":\"local\"}}}\n\n" +
-		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
 	var inlineEvs []map[string]any
 	if err := StreamAnthropicSSEToCloudCode(strings.NewReader(anthInlineSSE), func(ev map[string]any) error {
 		inlineEvs = append(inlineEvs, ev)

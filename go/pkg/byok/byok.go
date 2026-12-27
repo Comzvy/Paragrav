@@ -355,7 +355,7 @@ func GeminiToCommandCodeRequest(geminiReq map[string]any, actualModelID string, 
 func StreamCommandCodeNDJSONToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamOptions) error {
 	return ib.StreamCommandCodeNDJSONToCloudCode(upstream, emit, opts)
 }
-func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens int) map[string]any {
+func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens int) (map[string]any, error) {
 	return ib.ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes, approxPromptTokens)
 }
 

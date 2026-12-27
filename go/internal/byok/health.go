@@ -27,6 +27,10 @@ const (
 
 	maxSwitchEvents  = 10
 	maxParsedResetMs = 7 * 86_400_000
+
+	// PermanentBlockExpiryMs is the finite lifetime of a "permanent" auth/quota block.
+	// Keys recover after this window instead of staying disabled until process restart.
+	PermanentBlockExpiryMs int64 = 3_600_000
 )
 
 var (
@@ -137,6 +141,54 @@ func parseIntSafe(s string) int64 {
 		return 0
 	}
 	return n
+}
+
+func extractStructuredErrorCodes(responseBody string) []string {
+	trimmed := strings.TrimSpace(responseBody)
+	if trimmed == "" {
+		return nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || parsed == nil {
+		return nil
+	}
+	out := make([]string, 0, 6)
+	add := func(v any) {
+		s := strings.ToLower(strings.TrimSpace(asString(v)))
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	add(parsed["code"])
+	add(parsed["type"])
+	add(parsed["status"])
+	if errObj, ok := parsed["error"].(map[string]any); ok && errObj != nil {
+		add(errObj["code"])
+		add(errObj["type"])
+		add(errObj["status"])
+	} else {
+		add(parsed["error"])
+	}
+	return out
+}
+
+func structuredCodesMatch(codes []string, needles []string) bool {
+	for _, code := range codes {
+		for _, needle := range needles {
+			if code == needle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func finitePermanentCooldown(baseCd, floorMs int64) int64 {
+	cd := maxInt64(baseCd, floorMs)
+	if cd < PermanentBlockExpiryMs {
+		cd = PermanentBlockExpiryMs
+	}
+	return cd
 }
 
 func containsAny(haystack string, needles []string) bool {
@@ -456,9 +508,32 @@ func ClassifyHTTPFailure(
 	baseCd := clampCooldown(configuredCooldownMs)
 	bodyLower := strings.ToLower(responseBody)
 	preview := extractShortError(responseBody, extraSecrets)
+	codes := extractStructuredErrorCodes(responseBody)
+	quotaCodes := []string{
+		"insufficient_quota",
+		"insufficient_credits",
+		"billing_hard_limit_reached",
+		"credit_balance_too_low",
+		"payment_required",
+		"quota_exceeded",
+		"resource_exhausted",
+	}
+	authCodes := []string{
+		"invalid_api_key",
+		"api_key_invalid",
+		"authentication_error",
+		"invalid_authentication",
+		"unauthorized",
+		"invalid_api_key_error",
+	}
+	modelCodes := []string{
+		"model_not_found",
+		"not_found_error",
+		"model_not_available",
+	}
 
 	if statusCode == 401 {
-		cd := maxInt64(baseCd, 86_400_000)
+		cd := finitePermanentCooldown(baseCd, 86_400_000)
 		return FailoverDecision{
 			ShouldFailover: true,
 			Category:       StatusAuthError,
@@ -469,7 +544,7 @@ func ClassifyHTTPFailure(
 		}
 	}
 	if statusCode == 402 {
-		cd := maxInt64(baseCd, 86_400_000)
+		cd := finitePermanentCooldown(baseCd, 86_400_000)
 		return FailoverDecision{
 			ShouldFailover: true,
 			Category:       StatusExhausted,
@@ -480,20 +555,7 @@ func ClassifyHTTPFailure(
 		}
 	}
 	if statusCode == 403 {
-		isQuotaOrBilling := containsAny(bodyLower, []string{
-			"quota",
-			"credit",
-			"balance",
-			"billing",
-			"limit",
-			"exhausted",
-			"budget",
-			"suspended",
-			"used up",
-			"payment",
-			"resource_exhausted",
-		})
-		if isQuotaOrBilling {
+		if structuredCodesMatch(codes, quotaCodes) {
 			resetMs := ParseResetDurationMs(retryAfterHeader, responseBody, nowMs)
 			if resetMs > 0 {
 				return FailoverDecision{
@@ -508,7 +570,7 @@ func ClassifyHTTPFailure(
 			return FailoverDecision{
 				ShouldFailover: true,
 				Category:       StatusExhausted,
-				CooldownMs:     maxInt64(baseCd, 86_400_000),
+				CooldownMs:     finitePermanentCooldown(baseCd, 86_400_000),
 				ShortReason:    formatReason(statusCode, "Quota/access denied", preview),
 				StatusCode:     statusCode,
 				Permanent:      true,
@@ -517,7 +579,7 @@ func ClassifyHTTPFailure(
 		return FailoverDecision{
 			ShouldFailover: true,
 			Category:       StatusAuthError,
-			CooldownMs:     maxInt64(baseCd, 86_400_000),
+			CooldownMs:     finitePermanentCooldown(baseCd, PermanentBlockExpiryMs),
 			ShortReason:    formatReason(statusCode, "API key rejected", preview),
 			StatusCode:     statusCode,
 			Permanent:      true,
@@ -570,7 +632,7 @@ func ClassifyHTTPFailure(
 			return FailoverDecision{
 				ShouldFailover: true,
 				Category:       StatusExhausted,
-				CooldownMs:     maxInt64(baseCd, 21_600_000),
+				CooldownMs:     finitePermanentCooldown(baseCd, 21_600_000),
 				ShortReason:    formatReason(statusCode, "Quota/credit exhausted", preview),
 				StatusCode:     statusCode,
 				Permanent:      true,
@@ -602,61 +664,27 @@ func ClassifyHTTPFailure(
 		}
 	}
 	if statusCode == 400 || statusCode == 404 {
-		if containsAny(bodyLower, []string{
-			"credit balance",
-			"insufficient_quota",
-			"insufficient quota",
-			"insufficient credits",
-			"insufficient balance",
-			"insufficient funds",
-			"exceeded your current quota",
-			"quota exceeded",
-			"billing",
-			"payment required",
-			"spend limit",
-			"spending limit",
-			"account suspended",
-			"out of credits",
-			"no credits",
-			"credits used up",
-			"quota used up",
-		}) {
+		if structuredCodesMatch(codes, quotaCodes) {
 			return FailoverDecision{
 				ShouldFailover: true,
 				Category:       StatusExhausted,
-				CooldownMs:     maxInt64(baseCd, 86_400_000),
+				CooldownMs:     finitePermanentCooldown(baseCd, PermanentBlockExpiryMs),
 				ShortReason:    formatReason(statusCode, "Credit/billing exhausted", preview),
 				StatusCode:     statusCode,
 				Permanent:      true,
 			}
 		}
-		if containsAny(bodyLower, []string{
-			"api_key_invalid",
-			"api key not valid",
-			"invalid api key",
-			"invalid_api_key",
-			"key expired",
-			"unauthorized",
-			"permission denied",
-			"authentication",
-		}) {
+		if structuredCodesMatch(codes, authCodes) {
 			return FailoverDecision{
 				ShouldFailover: true,
 				Category:       StatusAuthError,
-				CooldownMs:     maxInt64(baseCd, 86_400_000),
+				CooldownMs:     finitePermanentCooldown(baseCd, PermanentBlockExpiryMs),
 				ShortReason:    formatReason(statusCode, "Invalid/expired API key", preview),
 				StatusCode:     statusCode,
 				Permanent:      true,
 			}
 		}
-		if containsAny(bodyLower, []string{
-			"model_not_found",
-			"model not found",
-			"not_found_error",
-			"does not exist",
-			"not supported",
-			"is not found for api version",
-		}) {
+		if statusCode == 404 || structuredCodesMatch(codes, modelCodes) {
 			return FailoverDecision{
 				ShouldFailover: true,
 				Category:       StatusModelError,
@@ -759,7 +787,15 @@ func (h *AiProfileHealth) RecordFailure(profileID string, decision FailoverDecis
 	st.ConsecutiveFailures = prevConsec + 1
 
 	if decision.Permanent {
-		st.CooldownUntilMs = math.MaxInt64
+		cd := decision.CooldownMs
+		if cd <= 0 {
+			cd = PermanentBlockExpiryMs
+		}
+		if cd > math.MaxInt64-nowMs {
+			st.CooldownUntilMs = math.MaxInt64
+		} else {
+			st.CooldownUntilMs = nowMs + cd
+		}
 	} else if decision.CooldownMs > 0 {
 		effectiveCd := decision.CooldownMs
 		if decision.Category != StatusExhausted && decision.Category != StatusAuthError {
@@ -868,10 +904,10 @@ func (h *AiProfileHealth) isHardBlockedLocked(profileID string, nowMs int64) boo
 	if !hardCategory {
 		return false
 	}
-	if st.Permanent {
+	if st.CooldownUntilMs > 0 && nowMs < st.CooldownUntilMs {
 		return true
 	}
-	if st.CooldownUntilMs > 0 && nowMs < st.CooldownUntilMs {
+	if st.Permanent && st.CooldownUntilMs <= 0 {
 		return true
 	}
 	st.Status = StatusHealthy
@@ -901,11 +937,8 @@ func (h *AiProfileHealth) isInCooldownLocked(profileID string, nowMs int64) bool
 	if !ok {
 		return false
 	}
-	if st.Permanent {
-		return true
-	}
 	if st.CooldownUntilMs <= 0 {
-		return false
+		return st.Permanent
 	}
 	if nowMs >= st.CooldownUntilMs {
 		st.Status = StatusHealthy
@@ -959,7 +992,7 @@ func (h *AiProfileHealth) GetEarliestHardBlockResetMs(profileIDs []string, nowMs
 			continue
 		}
 		st := h.states[id]
-		if st != nil && !st.Permanent && st.CooldownUntilMs > nowMs {
+		if st != nil && st.CooldownUntilMs > nowMs {
 			rem := st.CooldownUntilMs - nowMs
 			if earliest == 0 || rem < earliest {
 				earliest = rem
@@ -1037,7 +1070,7 @@ func (h *AiProfileHealth) ToStatusJSON(nowMs int64, activeProfileID string) Heal
 		inCd := h.isInCooldownLocked(pid, nowMs)
 		hardBlocked := h.isHardBlockedLocked(pid, nowMs)
 		var remainingMs int64
-		if inCd && !st.Permanent && st.CooldownUntilMs > nowMs {
+		if inCd && st.CooldownUntilMs > nowMs {
 			remainingMs = st.CooldownUntilMs - nowMs
 		}
 		status := StatusHealthy
@@ -1045,7 +1078,7 @@ func (h *AiProfileHealth) ToStatusJSON(nowMs int64, activeProfileID string) Heal
 			status = st.Status
 		}
 		var cooldownUntil int64
-		if inCd && !st.Permanent {
+		if inCd {
 			cooldownUntil = st.CooldownUntilMs
 		}
 		profiles[pid] = ProfileStatusSnapshot{

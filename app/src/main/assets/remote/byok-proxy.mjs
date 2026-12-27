@@ -1505,7 +1505,7 @@ export function redactSensitiveTokens(text, extraSecrets = []) {
   if (!text || typeof text !== 'string') return '';
   let out = text
     .replace(/(https?:\/\/)([^/@\s]+)@/gi, '$1[REDACTED]@')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
+    .replace(/((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
     .replace(/((?:x-api-key|x-goog-api-key|api[-_]?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{4,}/gi, '$1[REDACTED]')
     .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'"}\]]+/gi, '$1[REDACTED]')
     .replace(
@@ -1542,6 +1542,75 @@ function extractShortError(body, extraSecrets = []) {
 function formatReason(statusCode, label, preview) {
   if (!preview) return `HTTP ${statusCode} (${label})`;
   return `HTTP ${statusCode} (${label}): ${preview}`;
+}
+
+const PERMANENT_BLOCK_EXPIRY_MS = 3_600_000;
+const QUOTA_ERROR_CODES = [
+  'insufficient_quota',
+  'insufficient_credits',
+  'billing_hard_limit_reached',
+  'credit_balance_too_low',
+  'payment_required',
+  'quota_exceeded',
+  'resource_exhausted',
+];
+const AUTH_ERROR_CODES = [
+  'invalid_api_key',
+  'api_key_invalid',
+  'authentication_error',
+  'invalid_authentication',
+  'unauthorized',
+  'invalid_api_key_error',
+];
+const MODEL_ERROR_CODES = ['model_not_found', 'not_found_error', 'model_not_available'];
+
+function extractStructuredErrorCodes(responseBody) {
+  if (!responseBody || typeof responseBody !== 'string') return [];
+  try {
+    const parsed = JSON.parse(responseBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const out = [];
+    const add = (v) => {
+      if (typeof v === 'string' && v.trim()) out.push(v.trim().toLowerCase());
+    };
+    add(parsed.code);
+    add(parsed.type);
+    add(parsed.status);
+    if (parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)) {
+      add(parsed.error.code);
+      add(parsed.error.type);
+      add(parsed.error.status);
+    } else {
+      add(parsed.error);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function structuredCodesMatch(codes, needles) {
+  return codes.some((code) => needles.includes(code));
+}
+
+function finitePermanentCooldown(baseCd, floorMs) {
+  return Math.max(baseCd, floorMs, PERMANENT_BLOCK_EXPIRY_MS);
+}
+
+export function extractProviderJsonError(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  if (parsed.error != null) {
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+    if (typeof parsed.error === 'object' && typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
+      return parsed.error.message;
+    }
+    return 'Provider returned an error';
+  }
+  if (typeof parsed.type === 'string' && parsed.type.toLowerCase() === 'error') {
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message;
+    return 'Provider returned an error';
+  }
+  return '';
 }
 
 function parseRetryAfterMs(retryAfterHeader, nowMs) {
@@ -1630,9 +1699,10 @@ export function classifyHttpFailure(
   const baseCd = clampCooldown(configuredCooldownMs);
   const bodyLower = typeof responseBody === 'string' ? responseBody.toLowerCase() : '';
   const preview = extractShortError(responseBody, extraSecrets);
+  const codes = extractStructuredErrorCodes(responseBody);
 
   if (statusCode === 401) {
-    const cd = Math.max(baseCd, 86_400_000);
+    const cd = finitePermanentCooldown(baseCd, 86_400_000);
     return {
       shouldFailover: true,
       category: STATUS_AUTH_ERROR,
@@ -1643,7 +1713,7 @@ export function classifyHttpFailure(
     };
   }
   if (statusCode === 402) {
-    const cd = Math.max(baseCd, 86_400_000);
+    const cd = finitePermanentCooldown(baseCd, 86_400_000);
     return {
       shouldFailover: true,
       category: STATUS_EXHAUSTED,
@@ -1654,20 +1724,7 @@ export function classifyHttpFailure(
     };
   }
   if (statusCode === 403) {
-    const isQuotaOrBilling = containsAny(bodyLower, [
-      'quota',
-      'credit',
-      'balance',
-      'billing',
-      'limit',
-      'exhausted',
-      'budget',
-      'suspended',
-      'used up',
-      'payment',
-      'resource_exhausted',
-    ]);
-    if (isQuotaOrBilling) {
+    if (structuredCodesMatch(codes, QUOTA_ERROR_CODES)) {
       const resetMs = parseResetDurationMs(retryAfterHeader, responseBody, nowMs);
       if (resetMs > 0) {
         return {
@@ -1682,7 +1739,7 @@ export function classifyHttpFailure(
       return {
         shouldFailover: true,
         category: STATUS_EXHAUSTED,
-        cooldownMs: Math.max(baseCd, 86_400_000),
+        cooldownMs: finitePermanentCooldown(baseCd, 86_400_000),
         shortReason: formatReason(statusCode, 'Quota/access denied', preview),
         statusCode,
         permanent: true,
@@ -1691,7 +1748,7 @@ export function classifyHttpFailure(
     return {
       shouldFailover: true,
       category: STATUS_AUTH_ERROR,
-      cooldownMs: Math.max(baseCd, 86_400_000),
+      cooldownMs: finitePermanentCooldown(baseCd, PERMANENT_BLOCK_EXPIRY_MS),
       shortReason: formatReason(statusCode, 'API key rejected', preview),
       statusCode,
       permanent: true,
@@ -1744,7 +1801,7 @@ export function classifyHttpFailure(
       return {
         shouldFailover: true,
         category: STATUS_EXHAUSTED,
-        cooldownMs: Math.max(baseCd, 21_600_000),
+        cooldownMs: finitePermanentCooldown(baseCd, 21_600_000),
         shortReason: formatReason(statusCode, 'Quota/credit exhausted', preview),
         statusCode,
         permanent: true,
@@ -1779,67 +1836,27 @@ export function classifyHttpFailure(
     };
   }
   if (statusCode === 400 || statusCode === 404) {
-    if (
-      containsAny(bodyLower, [
-        'credit balance',
-        'insufficient_quota',
-        'insufficient quota',
-        'insufficient credits',
-        'insufficient balance',
-        'insufficient funds',
-        'exceeded your current quota',
-        'quota exceeded',
-        'billing',
-        'payment required',
-        'spend limit',
-        'spending limit',
-        'account suspended',
-        'out of credits',
-        'no credits',
-        'credits used up',
-        'quota used up',
-      ])
-    ) {
+    if (structuredCodesMatch(codes, QUOTA_ERROR_CODES)) {
       return {
         shouldFailover: true,
         category: STATUS_EXHAUSTED,
-        cooldownMs: Math.max(baseCd, 86_400_000),
+        cooldownMs: finitePermanentCooldown(baseCd, PERMANENT_BLOCK_EXPIRY_MS),
         shortReason: formatReason(statusCode, 'Credit/billing exhausted', preview),
         statusCode,
         permanent: true,
       };
     }
-    if (
-      containsAny(bodyLower, [
-        'api_key_invalid',
-        'api key not valid',
-        'invalid api key',
-        'invalid_api_key',
-        'key expired',
-        'unauthorized',
-        'permission denied',
-        'authentication',
-      ])
-    ) {
+    if (structuredCodesMatch(codes, AUTH_ERROR_CODES)) {
       return {
         shouldFailover: true,
         category: STATUS_AUTH_ERROR,
-        cooldownMs: Math.max(baseCd, 86_400_000),
+        cooldownMs: finitePermanentCooldown(baseCd, PERMANENT_BLOCK_EXPIRY_MS),
         shortReason: formatReason(statusCode, 'Invalid/expired API key', preview),
         statusCode,
         permanent: true,
       };
     }
-    if (
-      containsAny(bodyLower, [
-        'model_not_found',
-        'model not found',
-        'not_found_error',
-        'does not exist',
-        'not supported',
-        'is not found for api version',
-      ])
-    ) {
+    if (statusCode === 404 || structuredCodesMatch(codes, MODEL_ERROR_CODES)) {
       return {
         shouldFailover: true,
         category: STATUS_MODEL_ERROR,
@@ -1924,7 +1941,8 @@ export class AiProfileHealth {
     st.consecutiveFailures = prevConsec + 1;
 
     if (decision.permanent) {
-      st.cooldownUntilMs = Number.MAX_SAFE_INTEGER;
+      const cd = decision.cooldownMs > 0 ? decision.cooldownMs : PERMANENT_BLOCK_EXPIRY_MS;
+      st.cooldownUntilMs = nowMs + cd;
     } else if (decision.cooldownMs > 0) {
       let effectiveCd = decision.cooldownMs;
       if (decision.category !== STATUS_EXHAUSTED && decision.category !== STATUS_AUTH_ERROR) {
@@ -1996,8 +2014,8 @@ export class AiProfileHealth {
     if (!st) return false;
     const hardCategory = st.status === STATUS_EXHAUSTED || st.status === STATUS_AUTH_ERROR;
     if (!hardCategory) return false;
-    if (st.permanent) return true;
     if (st.cooldownUntilMs > 0 && nowMs < st.cooldownUntilMs) return true;
+    if (st.permanent && st.cooldownUntilMs <= 0) return true;
     st.status = STATUS_HEALTHY;
     st.cooldownUntilMs = 0;
     st.permanent = false;
@@ -2008,8 +2026,7 @@ export class AiProfileHealth {
     if (!profileId) return false;
     const st = this.states.get(profileId);
     if (!st) return false;
-    if (st.permanent) return true;
-    if (st.cooldownUntilMs <= 0) return false;
+    if (st.cooldownUntilMs <= 0) return Boolean(st.permanent);
     if (nowMs >= st.cooldownUntilMs) {
       st.status = STATUS_HEALTHY;
       st.cooldownUntilMs = 0;
@@ -2030,7 +2047,7 @@ export class AiProfileHealth {
     for (const id of profileIds) {
       if (!this.isHardBlocked(id, nowMs)) continue;
       const st = this.states.get(id);
-      if (st && !st.permanent && st.cooldownUntilMs > nowMs) {
+      if (st && st.cooldownUntilMs > nowMs) {
         const rem = st.cooldownUntilMs - nowMs;
         if (earliest === 0 || rem < earliest) earliest = rem;
       }
@@ -2061,14 +2078,14 @@ export class AiProfileHealth {
     for (const [pid, st] of this.states.entries()) {
       const inCd = this.isInCooldown(pid, nowMs);
       const hardBlocked = this.isHardBlocked(pid, nowMs);
-      const remainingMs = !inCd || st.permanent ? 0 : Math.max(0, st.cooldownUntilMs - nowMs);
+      const remainingMs = !inCd ? 0 : Math.max(0, st.cooldownUntilMs - nowMs);
       profiles[pid] = {
         status: inCd ? st.status : STATUS_HEALTHY,
         inCooldown: inCd,
         permanent: inCd && st.permanent,
         hardBlocked,
         cooldownRemainingMs: remainingMs,
-        cooldownUntilMs: inCd && !st.permanent ? st.cooldownUntilMs : 0,
+        cooldownUntilMs: inCd ? st.cooldownUntilMs : 0,
         lastError: st.lastError || '',
         lastErrorCode: st.lastErrorCode || 0,
         failedAtMs: st.failedAtMs || 0,
@@ -2786,6 +2803,7 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
   let toolCallsFlushed = false;
   let emittedUsage = false;
   let approxOutputChars = 0;
+  let sawTerminator = false;
 
   const flushPendingToolCalls = async (finishReason, usage) => {
     const parts = [];
@@ -2812,6 +2830,7 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
       const data = line.slice(5).trim();
       if (!data) return false;
       if (data === '[DONE]') {
+        sawTerminator = true;
         if (!toolCallsFlushed && tcNames.size > 0) {
           await flushPendingToolCalls('STOP', null);
           toolCallsFlushed = true;
@@ -2825,6 +2844,10 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
         return false;
       }
       if (!isPlainObject(chunk)) return false;
+      const providerErr = extractProviderJsonError(chunk);
+      if (providerErr && (!Array.isArray(chunk.choices) || chunk.choices.length === 0)) {
+        throw new Error(providerErr);
+      }
 
       let usage = isPlainObject(chunk.usage) ? chunk.usage : null;
       const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
@@ -2888,6 +2911,7 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
       }
 
       if (finishReason && finishReason !== 'null') {
+        sawTerminator = true;
         const gFinish = mapOpenAiFinishReason(finishReason);
         if (tcNames.size > 0 && !toolCallsFlushed) {
           await flushPendingToolCalls(gFinish, usage);
@@ -2910,6 +2934,10 @@ export async function streamOpenAiSseToCloudCode(upstreamReadable, emitEvent, op
     },
     { maxLineBytes },
   );
+
+  if (!sawTerminator) {
+    throw new Error('OpenAI SSE stream ended without a finish reason or [DONE]');
+  }
 
   if (!toolCallsFlushed && tcNames.size > 0) {
     await flushPendingToolCalls('STOP', null);
@@ -3249,6 +3277,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
   let outputTokens = 0;
   let approxOutputChars = 0;
   let emittedUsage = false;
+  let sawTerminator = false;
 
   const flushPendingToolBlocks = async () => {
     if (toolNames.size === 0) return;
@@ -3283,7 +3312,11 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
     async (line) => {
       if (!line.startsWith('data:')) return false;
       const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') return false;
+      if (!data) return false;
+      if (data === '[DONE]') {
+        sawTerminator = true;
+        return false;
+      }
       let ev;
       try {
         ev = JSON.parse(data);
@@ -3293,6 +3326,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
       if (!isPlainObject(ev)) return false;
 
       const type = typeof ev.type === 'string' ? ev.type : '';
+      if (type === 'message_stop') sawTerminator = true;
       if (type === 'error') {
         const msg =
           isPlainObject(ev.error) && typeof ev.error.message === 'string' && ev.error.message
@@ -3391,6 +3425,7 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
         }
         const stopReason = delta && typeof delta.stop_reason === 'string' ? delta.stop_reason : '';
         if (stopReason && stopReason !== 'null') {
+          sawTerminator = true;
           await flushPendingToolBlocks();
           const effIn = inputTokens > 0 ? inputTokens : approxPromptTokens;
           const effOut =
@@ -3420,6 +3455,10 @@ export async function streamAnthropicSseToCloudCode(upstreamReadable, emitEvent,
     },
     { maxLineBytes },
   );
+
+  if (!sawTerminator) {
+    throw new Error('Anthropic SSE stream ended without message_stop or stop_reason');
+  }
 
   // Flush any pending Anthropic tool_use blocks if stream reached EOF before content_block_stop
   await flushPendingToolBlocks();
@@ -3475,23 +3514,39 @@ export function applyGenAiThinkingEffort(innerGeminiReq, effectiveEffort) {
 
 export async function wrapGenAiSseToCloudCode(upstreamReadable, emitEvent, options = {}) {
   const { maxLineBytes } = parseStreamOptions(options);
+  let sawTerminator = false;
   await readSseLines(
     upstreamReadable,
     async (line) => {
       if (!line.startsWith('data:')) return false;
       const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') return false;
+      if (!data) return false;
+      if (data === '[DONE]') {
+        sawTerminator = true;
+        return false;
+      }
       let genResp;
       try {
         genResp = JSON.parse(data);
       } catch {
         return false;
       }
+      if (isPlainObject(genResp)) {
+        const providerErr = extractProviderJsonError(genResp);
+        if (providerErr) throw new Error(providerErr);
+        const cands = Array.isArray(genResp.candidates) ? genResp.candidates : [];
+        const cand = cands.length > 0 && isPlainObject(cands[0]) ? cands[0] : null;
+        const fr = cand && typeof cand.finishReason === 'string' ? cand.finishReason : cand && typeof cand.finish_reason === 'string' ? cand.finish_reason : '';
+        if (fr && fr !== 'null') sawTerminator = true;
+      }
       await emitEvent({ response: genResp });
       return false;
     },
     { maxLineBytes },
   );
+  if (!sawTerminator) {
+    throw new Error('GenAI SSE stream ended without a finish reason');
+  }
 }
 
 // ============================================================================
@@ -4651,6 +4706,7 @@ function openHttpRequest({ urlString, method, headers, bodyBuf, timeoutMs, signa
 
     let settled = false;
     let activeTimeoutMs = CONNECT_TIMEOUT_MS;
+    const headerWaitMs = timeoutMs > 0 ? timeoutMs : GENERATE_READ_TIMEOUT_MS;
     const upstreamReq = mod.request(
       {
         protocol: parsed.protocol,
@@ -4669,11 +4725,25 @@ function openHttpRequest({ urlString, method, headers, bodyBuf, timeoutMs, signa
           return;
         }
         settled = true;
-        activeTimeoutMs = timeoutMs;
-        upstreamReq.setTimeout(timeoutMs);
+        activeTimeoutMs = headerWaitMs;
+        upstreamReq.setTimeout(headerWaitMs);
         resolve({ upstreamReq, upstreamRes });
       },
     );
+
+    const bumpHeaderWait = () => {
+      if (settled) return;
+      activeTimeoutMs = headerWaitMs;
+      upstreamReq.setTimeout(headerWaitMs);
+    };
+    upstreamReq.on('socket', (socket) => {
+      const eventName = parsed.protocol === 'https:' ? 'secureConnect' : 'connect';
+      if (socket.connecting) {
+        socket.once(eventName, bumpHeaderWait);
+      } else {
+        bumpHeaderWait();
+      }
+    });
 
     const onAbort = () => {
       upstreamReq.destroy(new Error('Client cancelled request'));
@@ -4865,7 +4935,9 @@ export function createHybridProxyServer(options = {}) {
   function persistStateIfConfigured() {
     if (!persistSlots || !configPath) return;
     try {
-      const saved = saveStoredState(configPath, { config: state.config, slotMap: state.slotMap });
+      if (!fs.existsSync(configPath)) return;
+      const loaded = loadStoredState(configPath);
+      const saved = saveStoredState(configPath, { config: loaded.config, slotMap: state.slotMap });
       const st = fs.statSync(configPath);
       state.mtimeMs = st.mtimeMs;
       state.ctimeMs = st.ctimeMs;
@@ -5273,6 +5345,10 @@ export function createHybridProxyServer(options = {}) {
         const bodyBuf = await readStreamToBuffer(decodedStream, maxRequestBodyBytes);
         const bodyText = bodyBuf.toString('utf8');
         const parsed = bodyText.trim() ? JSON.parse(bodyText) : {};
+        const providerErr = extractProviderJsonError(parsed);
+        if (providerErr) {
+          throw new Error(providerErr);
+        }
         let ccObj;
         if (proto === 'genai') {
           ccObj = { response: parsed };
@@ -5476,7 +5552,16 @@ export function createHybridProxyServer(options = {}) {
 
     const placeholderSlot = parsePlaceholderSlot(model);
     if (placeholderSlot === BYOK_ORCHESTRATOR_SLOT) {
-      model = runtimeState.syntheticOrchestratorFallbackModel || BYOK_ORCHESTRATOR_MODEL_ID;
+      if (runtimeState.syntheticOrchestratorFallbackModel) {
+        model = runtimeState.syntheticOrchestratorFallbackModel;
+        if (!model.startsWith(BYOK_MODEL_PREFIX)) {
+          reqJson.model = model;
+          bodyStr = JSON.stringify(reqJson);
+          plainBodyBuf = Buffer.from(bodyStr, 'utf8');
+        }
+      } else {
+        model = BYOK_ORCHESTRATOR_MODEL_ID;
+      }
     } else if (placeholderSlot >= 0) {
       const placeholderKey = resolvePlaceholderModelKey(model, reloadStateIfNeeded().slotMap);
       if (!placeholderKey) {

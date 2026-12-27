@@ -1110,6 +1110,149 @@ function syncSettingsLayoutState(docArg, opts) {
   return settingsDrawerOpen;
 }
 
+var MODEL_TRIGGER_ICON_SVGS = {
+  hybrid: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10.5 3.5L12.2 8.3L17 10L12.2 11.7L10.5 16.5L8.8 11.7L4 10L8.8 8.3L10.5 3.5Z"/><path d="M17.5 12.8L18.6 15.9L21.7 17L18.6 18.1L17.5 21.2L16.4 18.1L13.3 17L16.4 15.9L17.5 12.8Z" opacity="0.85"/><circle cx="6.5" cy="18" r="1.8"/></svg>',
+  orchestrator: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L3 7.5L12 12L21 7.5L12 3Z"/><path d="M3 12.5L12 17L21 12.5"/><path d="M3 17L12 21.5L21 17"/></svg>',
+  gemini: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 2.5C12.6 7.4 16.6 11.4 21.5 12C16.6 12.6 12.6 16.6 12 21.5C11.4 16.6 7.4 12.6 2.5 12C7.4 11.4 11.4 7.4 12 2.5Z"/></svg>',
+  claude: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3V21M3 12H21M5.6 5.6L18.4 18.4M18.4 5.6L5.6 18.4"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/></svg>',
+  openai: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5L19.4 7.75V16.25L12 20.5L4.6 16.25V7.75L12 3.5Z"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5V9M19.4 7.75L14.6 10.5M19.4 16.25L14.6 13.5M12 20.5V15M4.6 16.25L9.4 13.5M4.6 7.75L9.4 10.5"/></svg>',
+  deepseek: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13C5.5 7.5 10 7 12.5 11.5C15 16 19 15.5 21 11"/><path d="M4 17C7.5 19.5 15.5 19.5 20 16.5"/><circle cx="8.5" cy="12.2" r="1.2" fill="currentColor" stroke="none"/></svg>',
+  groq: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M13.5 2.5L5 13.2H11.2L9.6 21.5L19 10.5H12.7L13.5 2.5Z"/></svg>',
+  xai: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 5L19 19M13 7L18 12M11 12L6 17"/><path d="M19 5L13 11M11 13L5 19"/></svg>',
+  openrouter: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7H9L14 17H20"/><path d="M17.5 14.5L20 17L17.5 19.5"/><path d="M4 17H9L14 7H20"/><path d="M17.5 4.5L20 7L17.5 9.5"/></svg>',
+  mistral: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3.5" y="6" width="4" height="11" rx="1"/><rect x="7.5" y="9" width="4" height="8" rx="1"/><rect x="12.5" y="9" width="4" height="8" rx="1"/><rect x="16.5" y="6" width="4" height="11" rx="1"/><rect x="7.5" y="16" width="9" height="3.5" rx="1"/></svg>',
+  opencode: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7L3.5 12L8.5 17"/><path d="M15.5 7L20.5 12L15.5 17"/><path d="M13.5 5.5L10.5 18.5"/></svg>',
+  qwen: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L19.8 7.5V16.5L12 21L4.2 16.5V7.5L12 3Z"/><path d="M14.5 15.5L19 20"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/></svg>',
+  llama: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 12C7.5 9.2 9.8 7 12.5 7C15.2 7 17 9.2 17 12C17 14.8 15.2 17 12.5 17C9.8 17 7.5 14.8 7.5 12Z"/><path d="M12 12C12 9.5 14 7 16.5 7C19 7 20.5 9 20.5 11.2C20.5 13.8 18.8 16 16.5 16"/><path d="M7.5 12C5.2 12 3.5 13.8 3.5 15.5C3.5 17.2 5 18.5 6.8 18.5"/></svg>',
+  glm: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3L17.5 8.5L12 14L6.5 8.5L12 3Z"/><path d="M12 10.5L17.5 16L12 21.5L6.5 16L12 10.5Z" opacity="0.7"/></svg>',
+  kimi: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M15.5 3.5C10.5 4.2 6.8 8.2 6.8 13C6.8 17.8 10.4 21 15 21C17.8 21 20.2 19.6 21.2 17.6C19.8 18.3 18.1 18.6 16.4 18.3C12.7 17.7 10 14.4 10 10.5C10 7.6 12 5.1 15.5 3.5Z"/></svg>',
+  perplexity: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4V20M6 8L12 12L18 8M6 16L12 12L18 16"/><path d="M4 6L6 8V16L4 18V6ZM20 6L18 8V16L20 18V6Z"/></svg>',
+  cohere: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="6" width="11" height="4.5" rx="2.25"/><rect x="9" y="13.5" width="11" height="4.5" rx="2.25"/><circle cx="18" cy="8.25" r="1.4" fill="currentColor" stroke="none"/><circle cx="6" cy="15.75" r="1.4" fill="currentColor" stroke="none"/></svg>',
+  nvidia: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12C4.5 8.5 8 7 12 7C16 7 19.5 8.5 21.5 12C19.5 15.5 16 17 12 17C8 17 4.5 15.5 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+  minimax: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 12H7M9 8V16M12 5V19M15 9V15M17 12H20"/></svg>',
+  local: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5V6M15 2.5V6M9 18V21.5M15 18V21.5M2.5 9H6M2.5 15H6M18 9H21.5M18 15H21.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
+  api_key: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.2" cy="11.8" r="3.2"/><path d="M11.4 11.8H20.2M17 11.8V14.6M14 11.8V14"/></svg>',
+  default: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3.5L13.8 9.2L19.5 11L13.8 12.8L12 18.5L10.2 12.8L4.5 11L10.2 9.2L12 3.5Z"/></svg>'
+};
+
+function classifyModelTriggerIcon(rawLabel, btn) {
+  var s = String(rawLabel || '').toLowerCase();
+  if (!s) return 'default';
+  if (s.indexOf('hybrid') !== -1 || s.indexOf('\u2192') !== -1 || s.indexOf('->') !== -1) return 'hybrid';
+  if (s.indexOf('orchestrator') !== -1) return 'orchestrator';
+  if (s.indexOf('deepseek') !== -1) return 'deepseek';
+  if (s.indexOf('claude') !== -1 || s.indexOf('anthropic') !== -1 || s.indexOf('sonnet') !== -1 || s.indexOf('opus') !== -1 || s.indexOf('haiku') !== -1) return 'claude';
+  if (s.indexOf('gpt') !== -1 || s.indexOf('openai') !== -1 || s.indexOf('chatgpt') !== -1 || s.indexOf('codex') !== -1 || /(?:^|[^a-z0-9])o[134](?:[^a-z0-9]|$)/.test(s)) return 'openai';
+  if (s.indexOf('grok') !== -1 || s.indexOf('xai') !== -1 || s.indexOf('x-ai') !== -1) return 'xai';
+  if (s.indexOf('mistral') !== -1 || s.indexOf('mixtral') !== -1 || s.indexOf('codestral') !== -1 || s.indexOf('pixtral') !== -1 || s.indexOf('devstral') !== -1) return 'mistral';
+  if (s.indexOf('qwen') !== -1 || s.indexOf('qwq') !== -1 || s.indexOf('alibaba') !== -1) return 'qwen';
+  if (s.indexOf('llama') !== -1 || s.indexOf('meta') !== -1) return 'llama';
+  if (s.indexOf('glm') !== -1 || s.indexOf('zhipu') !== -1 || s.indexOf('chatglm') !== -1) return 'glm';
+  if (s.indexOf('kimi') !== -1 || s.indexOf('moonshot') !== -1) return 'kimi';
+  if (s.indexOf('perplexity') !== -1 || s.indexOf('sonar') !== -1) return 'perplexity';
+  if (s.indexOf('cohere') !== -1 || s.indexOf('command') !== -1) return 'cohere';
+  if (s.indexOf('nvidia') !== -1 || s.indexOf('nemotron') !== -1) return 'nvidia';
+  if (s.indexOf('minimax') !== -1) return 'minimax';
+  if (s.indexOf('huggingface') !== -1 || s.indexOf('ollama') !== -1 || s.indexOf('gguf') !== -1 || s.indexOf('llama.cpp') !== -1 || s.indexOf('local') !== -1) return 'local';
+  if (s.indexOf('gemini') !== -1 || s.indexOf('gemma') !== -1 || s.indexOf('helium') !== -1 || s.indexOf('neon') !== -1 || s.indexOf('carbon') !== -1 || s.indexOf('hydrogen') !== -1) return 'gemini';
+  if (s.indexOf('groq') !== -1) return 'groq';
+  if (s.indexOf('openrouter') !== -1) return 'openrouter';
+  if (s.indexOf('opencode') !== -1) return 'opencode';
+  if (s.indexOf('google') !== -1) return 'gemini';
+  if (s.indexOf('agy-byok::') !== -1 || s.indexOf('prof_') !== -1 || s.indexOf('byok') !== -1 || s.indexOf('custom') !== -1 || s.indexOf('api key') !== -1 || s.indexOf('api-key') !== -1) return 'api_key';
+  try {
+    if (typeof window !== 'undefined' && typeof window.__agIsByokOnlyMode === 'function' && window.__agIsByokOnlyMode() === true) {
+      return 'api_key';
+    }
+  } catch (_) {}
+  return 'default';
+}
+
+function syncModelTriggerIcons(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+  try {
+    var triggers = doc.querySelectorAll('[data-testid="model-selector-trigger"]');
+    for (var i = 0; i < triggers.length; i++) {
+      var btn = triggers[i];
+      if (!btn || btn.nodeType !== 1) continue;
+      if (btn.getAttribute('data-agy-model-icon-only') !== '1') {
+        btn.setAttribute('data-agy-model-icon-only', '1');
+      }
+      var rawLabel = (btn.getAttribute('data-model-label') || '').trim();
+      if (!rawLabel) {
+        var lbl = btn.querySelector('[data-testid="model-selector-trigger-label"]');
+        if (lbl) rawLabel = (lbl.textContent || '').trim();
+      }
+      if (rawLabel && btn.getAttribute('title') !== rawLabel) {
+        btn.setAttribute('title', rawLabel);
+      }
+      var labelEl = btn.querySelector('[data-testid="model-selector-trigger-label"]');
+      var children = btn.children || [];
+      for (var c = 0; c < children.length; c++) {
+        var ch = children[c];
+        if (!ch || ch === labelEl) break;
+        var chCls = (typeof ch.className === 'string') ? ch.className : '';
+        if (chCls.indexOf('agy-model-trigger-icon') !== -1) continue;
+        if (ch.tagName && (ch.tagName || '').toUpperCase() === 'SVG') continue;
+        if (ch.getAttribute('data-agy-upstream-icon') !== '1') {
+          ch.setAttribute('data-agy-upstream-icon', '1');
+        }
+      }
+      var kind = classifyModelTriggerIcon(rawLabel, btn);
+      var iconEl = btn.querySelector('.agy-model-trigger-icon');
+      if (!iconEl) {
+        iconEl = doc.createElement('span');
+        iconEl.className = 'agy-model-trigger-icon';
+        iconEl.setAttribute('aria-hidden', 'true');
+        if (labelEl && labelEl.parentNode === btn) {
+          btn.insertBefore(iconEl, labelEl);
+        } else {
+          btn.appendChild(iconEl);
+        }
+      }
+      if (iconEl.getAttribute('data-agy-model-icon-kind') !== kind) {
+        iconEl.setAttribute('data-agy-model-icon-kind', kind);
+        iconEl.innerHTML = MODEL_TRIGGER_ICON_SVGS[kind] || MODEL_TRIGGER_ICON_SVGS.default;
+      }
+    }
+  } catch (_) {}
+}
+
+function syncModelMenuRowIcons(doc) {
+  if (!doc || typeof doc.querySelector !== 'function' || typeof doc.querySelectorAll !== 'function') return;
+  try {
+    if (!doc.querySelector('[data-testid="model-selector-panel"]')) return;
+    var rows = doc.querySelectorAll('[data-testid="model-selector-panel"] [data-testid="model-selector-item"], [data-testid="model-selector-panel"] [data-testid="model-selector-effort-group-row"]');
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (!row || row.nodeType !== 1) continue;
+      if (row.querySelector('img[src], [data-icon]')) continue;
+      var rowLabel = (row.getAttribute('data-model-label') || row.getAttribute('data-model-base') || row.textContent || '').trim();
+      var kind = classifyModelTriggerIcon(rowLabel, row);
+      var container = row;
+      var first = row.firstElementChild;
+      if (first && (first.tagName || '').toUpperCase() === 'SPAN' && typeof first.className === 'string' && first.className.indexOf('items-center') !== -1) {
+        container = first;
+      }
+      var iconEl = container.querySelector('.agy-model-menu-icon');
+      if (!iconEl) {
+        iconEl = doc.createElement('span');
+        iconEl.className = 'agy-model-menu-icon';
+        iconEl.setAttribute('aria-hidden', 'true');
+        if (container.firstChild) {
+          container.insertBefore(iconEl, container.firstChild);
+        } else {
+          container.appendChild(iconEl);
+        }
+      }
+      if (iconEl.getAttribute('data-agy-model-icon-kind') !== kind) {
+        iconEl.setAttribute('data-agy-model-icon-kind', kind);
+        iconEl.innerHTML = MODEL_TRIGGER_ICON_SVGS[kind] || MODEL_TRIGGER_ICON_SVGS.default;
+      }
+    }
+  } catch (_) {}
+}
+
 function syncGeminiDomState(docArg) {
   var doc = docArg || (typeof document !== 'undefined' ? document : null);
   if (!doc || !doc.body) return false;
@@ -1234,6 +1377,10 @@ function syncGeminiDomState(docArg) {
       gemToggleClass(pop, classes.POPOVER_CARD, isModelOrPerm);
     }
   } catch (_) {}
+
+  // 4b. Active AI model trigger icon sync (icon-only on narrow screens) & menu row icons
+  syncModelTriggerIcons(doc);
+  syncModelMenuRowIcons(doc);
 
   // 5. Chat / Task Aura Mode sync
   var targetAura = _gemManualAuraMode || detectAutoAuraMode(doc);
@@ -1734,6 +1881,7 @@ function installGeminiDomHooks(docArg) {
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('hashchange', function () { scheduleQuickDomSync(doc); }, { passive: true });
     window.addEventListener('popstate', function () { scheduleQuickDomSync(doc); }, { passive: true });
+    window.addEventListener('agy:hybrid-orch-changed', function () { scheduleQuickDomSync(doc); });
   }
 
   if (!subscribed || doc.body) {

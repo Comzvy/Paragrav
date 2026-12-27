@@ -125,7 +125,8 @@ var OWN_INJECTED_ATTRS = [
   'data-agy',
   'data-agy-gemini',
   'data-agy-aura',
-  'data-agy-desktop-native'
+  'data-agy-desktop-native',
+  'data-agy-model-icon-kind'
 ];
 
 var UPSTREAM_DECORATOR_ATTRS = {
@@ -1267,6 +1268,8 @@ function installDomScheduler(global, doc) {
         }
         if (attrTid === 'sidebar-popover-backdrop' ||
             attrTid === 'side-panel-popover' ||
+            attrTid === 'model-selector-trigger' ||
+            attrName === 'data-model-label' ||
             attrName === 'data-split-overlaid' ||
             attrName === 'data-side-panel-open' ||
             attrName === 'data-active-tab-id' ||
@@ -1494,7 +1497,7 @@ function installDomScheduler(global, doc) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-hidden', 'data-open', 'data-state', 'data-closed', 'data-browser-occluder', 'data-split-overlaid', 'data-side-panel-open', 'data-active-tab-id']
+      attributeFilter: ['aria-hidden', 'data-open', 'data-state', 'data-closed', 'data-browser-occluder', 'data-split-overlaid', 'data-side-panel-open', 'data-active-tab-id', 'data-model-label']
     });
     stats.observerCount++;
     ensureVisibilityListener();

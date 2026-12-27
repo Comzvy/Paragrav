@@ -334,12 +334,20 @@ function flushMicrotasks() {
       effectiveContextSize: 16384
     },
     settings: {
+      perfPreset: 'auto',
       backend: 'cuda',
       gpuLayers: -1,
       contextSize: 16384,
       kvCacheQuant: 'q8_0',
       threads: 0,
+      threadsBatch: 0,
+      batchSize: 512,
+      ubatchSize: 512,
       flashAttn: true,
+      flashAttnMode: 'on',
+      cacheReuse: 256,
+      mmapMode: 'auto',
+      mlock: false,
       idleTimeoutSec: 300,
       compactLocalPrompt: true,
       reasoningBudget: 0,
@@ -403,16 +411,32 @@ function flushMicrotasks() {
         return { ok: true, capable: true, byokSynced: true, state: cloneState() };
       }
       if (action === 'startModel') {
-        desktopState.server = { running: true, state: 'running', loadedModelId: params.modelId, loadedBackend: 'cuda', effectiveContextSize: 16384 };
+        desktopState.server = {
+          running: true, state: 'running', loadedModelId: params.modelId, loadedBackend: 'cuda',
+          requestedBackend: 'cuda', effectiveContextSize: 16384
+        };
         return { ok: true, capable: true, byokSynced: true, state: cloneState() };
       }
       if (action === 'stopRuntime') {
-        desktopState.server = { running: false, state: 'stopped', loadedModelId: '', effectiveContextSize: 0 };
+        desktopState.server = {
+          running: false, state: 'stopped', loadedModelId: '', loadedBackend: '',
+          requestedBackend: '', effectiveContextSize: 0
+        };
         return { ok: true, capable: true, state: cloneState() };
       }
       if (action === 'updateSettings') {
         if (params.backend) desktopState.settings.backend = params.backend;
         if (params.gpuLayers !== undefined) desktopState.settings.gpuLayers = params.gpuLayers;
+        if (params.perfPreset !== undefined) desktopState.settings.perfPreset = params.perfPreset;
+        if (params.threads !== undefined) desktopState.settings.threads = params.threads;
+        if (params.threadsBatch !== undefined) desktopState.settings.threadsBatch = params.threadsBatch;
+        if (params.batchSize !== undefined) desktopState.settings.batchSize = params.batchSize;
+        if (params.ubatchSize !== undefined) desktopState.settings.ubatchSize = params.ubatchSize;
+        if (params.flashAttn !== undefined) desktopState.settings.flashAttn = params.flashAttn;
+        if (params.flashAttnMode !== undefined) desktopState.settings.flashAttnMode = params.flashAttnMode;
+        if (params.cacheReuse !== undefined) desktopState.settings.cacheReuse = params.cacheReuse;
+        if (params.mmapMode !== undefined) desktopState.settings.mmapMode = params.mmapMode;
+        if (params.mlock !== undefined) desktopState.settings.mlock = params.mlock;
         return { ok: true, capable: true, data: { restartRequired: false }, state: cloneState() };
       }
       if (action === 'installRuntime') {
@@ -489,16 +513,28 @@ function flushMicrotasks() {
   env.win.__agOpenAiModelsModal(null, 'local');
   await flushMicrotasks();
 
-  assert.ok(env.doc.querySelector('[data-testid="agy-remote-localai-engine"]'), 'expected full interactive Desktop Local AI engine panel');
+  // === Scenario A: Full interactive Desktop Local AI over Remote ===
+  // Renders unified 3 sub-tabs: My Models | Gallery | Engines
+  assert.ok(env.doc.querySelector('[data-agy-hf-subtab="models"]'), 'expected My Models sub-tab');
+  assert.ok(env.doc.querySelector('[data-agy-hf-subtab="gallery"]'), 'expected Gallery sub-tab');
+  assert.ok(env.doc.querySelector('[data-agy-hf-subtab="engines"]'), 'expected Engines sub-tab');
   assert.strictEqual(env.doc.querySelector('[data-testid="agy-ai-remote-local-panel"]'), null, 'must NOT show read-only placeholder when Desktop supports Local AI');
-
-  const gpuEl = env.doc.querySelector('[data-testid="agy-remote-localai-gpu"]');
-  assert.ok(gpuEl && collectText(gpuEl).includes('RTX 4070'), 'expected GPU telemetry bar with RTX 4070');
 
   const ollamaPanel = env.doc.querySelector('[data-testid="agy-remote-ollama-panel"]');
   assert.ok(ollamaPanel && collectText(ollamaPanel).includes('qwen2.5-coder:7b'), 'expected Ollama model card');
 
   assert.ok(env.intervals.size >= 1, 'expected live auto-poll interval while download is active');
+
+  // 0. Desktop/Remote must never show LiteRT / NPU filter chip
+  const galleryTabBtn = env.doc.querySelector('[data-agy-hf-subtab="gallery"]');
+  assert.ok(galleryTabBtn, 'expected Gallery sub-tab button');
+  galleryTabBtn.click();
+  await flushMicrotasks();
+  assert.strictEqual(env.doc.querySelector('[data-agy-hf-format-filter="litert"]'), null, 'Desktop/Remote Gallery must omit LiteRT / NPU filter chip');
+
+  // Navigate back to My Models sub-tab for model/ollama/storage actions
+  env.doc.querySelector('[data-agy-hf-subtab="models"]').click();
+  await flushMicrotasks();
 
   // 1. Toggle model ON -> toggleModel + refresh BYOK / model picker
   const prevByokLoads = env.getByokLoadCalls();
@@ -517,35 +553,7 @@ function flushMicrotasks() {
   await flushMicrotasks();
   assert.ok(env.calls.some(c => c.action === 'startModel' && c.params.modelId === 'qwen3-1.7b'), 'expected startModel RPC');
 
-  // 3. Stop server -> stopRuntime
-  const stopBtn = env.doc.querySelector('[data-agy-hf-stop-server="1"]');
-  assert.ok(stopBtn, 'expected Stop Server button');
-  stopBtn.click();
-  await flushMicrotasks();
-  assert.ok(env.calls.some(c => c.action === 'stopRuntime'), 'expected stopRuntime RPC');
-
-  // 4. Switch accelerator to Vulkan -> updateSettings
-  const vulkanBtn = env.doc.querySelector('[data-agy-hf-accel="vulkan"]');
-  assert.ok(vulkanBtn, 'expected Vulkan accelerator button');
-  vulkanBtn.click();
-  await flushMicrotasks();
-  assert.ok(env.calls.some(c => c.action === 'updateSettings' && c.params.backend === 'vulkan'), 'expected updateSettings(vulkan) RPC');
-
-  // 5. Switch GPU offload layers -> updateSettings
-  const nglBtn = env.doc.querySelector('[data-agy-hf-ngl="0"]');
-  assert.ok(nglBtn, 'expected GPU layers button');
-  nglBtn.click();
-  await flushMicrotasks();
-  assert.ok(env.calls.some(c => c.action === 'updateSettings' && c.params.gpuLayers === 0), 'expected updateSettings(gpuLayers:0) RPC');
-
-  // 6. Install / Reinstall llama.cpp -> installRuntime
-  const instBtn = env.doc.querySelector('[data-agy-hf-install-runtime="1"]');
-  assert.ok(instBtn, 'expected Install/Update llama.cpp button');
-  instBtn.click();
-  await flushMicrotasks();
-  assert.ok(env.calls.some(c => c.action === 'installRuntime'), 'expected installRuntime RPC');
-
-  // 7. Scan Desktop Disk + 1-tap Add -> scanModels + importScannedModel
+  // 3. Scan Desktop Disk + 1-tap Add -> scanModels + importScannedModel
   const scanBtn = env.doc.querySelector('[data-agy-hf-scan-storage="1"]');
   assert.ok(scanBtn, 'expected Scan Desktop Disk button');
   scanBtn.click();
@@ -557,21 +565,115 @@ function flushMicrotasks() {
   await flushMicrotasks();
   assert.ok(env.calls.some(c => c.action === 'importScannedModel' && c.params.path.endsWith('phi-4-mini-Q4_K_M.gguf')), 'expected importScannedModel RPC');
 
-  // 8. Refresh Ollama -> discoverOllama
+  // 4. Refresh Ollama -> discoverOllama
   const ollamaBtn = env.doc.querySelector('[data-agy-hf-refresh-ollama="1"]');
   assert.ok(ollamaBtn, 'expected Refresh Ollama button');
   ollamaBtn.click();
   await flushMicrotasks();
   assert.ok(env.calls.some(c => c.action === 'discoverOllama'), 'expected discoverOllama RPC');
 
-  // 9. Cancel active download -> cancelDownload
+  // 5. Cancel active download -> cancelDownload
   const cancelBtn = env.doc.querySelector('[data-agy-hf-cancel-dl="gemma-3-4b"]');
   assert.ok(cancelBtn, 'expected Cancel download button');
   cancelBtn.click();
   await flushMicrotasks();
   assert.ok(env.calls.some(c => c.action === 'cancelDownload' && c.params.modelId === 'gemma-3-4b'), 'expected cancelDownload RPC');
 
-  // 10. Hugging Face search -> inspect repo files -> download
+  // 6. Delete model via card menu -> deleteModel
+  const moreMenuBtn = env.doc.querySelector('[data-agy-hf-model-menu="qwen3-1.7b"]');
+  assert.ok(moreMenuBtn, 'expected More menu button for qwen3-1.7b');
+  moreMenuBtn.click();
+  await flushMicrotasks();
+  const menuBtns = env.doc.querySelectorAll('.agy-picker-item').filter(b => /Delete Model|Remove From List/i.test(collectText(b).trim()));
+  assert.ok(menuBtns.length > 0, 'expected Delete Model option in model actions sheet');
+  menuBtns[menuBtns.length - 1].click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c => c.action === 'deleteModel' && c.params.modelId === 'qwen3-1.7b'), 'expected deleteModel RPC');
+
+  // 7. Engines sub-tab: verify GPU telemetry, Stop server, accel Vulkan, -ngl, installRuntime, and Settings save payload
+  env.doc.querySelector('[data-agy-hf-subtab="engines"]').click();
+  await flushMicrotasks();
+
+  assert.ok(env.doc.querySelector('[data-testid="agy-remote-localai-engine"]'), 'expected full interactive Desktop Local AI engine panel');
+  assert.strictEqual(env.doc.querySelector('[data-agy-hf-litert-panel="1"]'), null, 'Desktop/Remote Engines must omit LiteRT-LM panel');
+  assert.strictEqual(env.doc.querySelector('.agy-hf-engine-divider'), null, 'Desktop/Remote Engines must omit orphan engine divider');
+  assert.strictEqual(env.doc.querySelector('[data-agy-hf-npu-info="1"]'), null, 'Desktop/Remote Device Overview must omit NPU tile');
+  assert.strictEqual(env.doc.querySelector('[data-agy-hf-accel="npu"]'), null, 'Desktop/Remote must omit NPU accelerator button');
+
+  const gpuEl = env.doc.querySelector('[data-testid="agy-remote-localai-gpu"]');
+  assert.ok(gpuEl && collectText(gpuEl).includes('RTX 4070'), 'expected GPU telemetry bar with RTX 4070');
+
+  // 8. Stop server -> stopRuntime
+  const stopBtn = env.doc.querySelector('[data-agy-hf-stop-server="1"]');
+  assert.ok(stopBtn, 'expected Stop Server button');
+  stopBtn.click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c => c.action === 'stopRuntime'), 'expected stopRuntime RPC');
+
+  // 9. Switch accelerator to Vulkan -> updateSettings
+  const vulkanBtn = env.doc.querySelector('[data-agy-hf-accel="vulkan"]');
+  assert.ok(vulkanBtn, 'expected Vulkan accelerator button');
+  vulkanBtn.click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c => c.action === 'updateSettings' && c.params.backend === 'vulkan'), 'expected updateSettings(vulkan) RPC');
+
+  // 10. Switch GPU offload layers -> updateSettings
+  const nglBtn = env.doc.querySelector('[data-agy-hf-ngl="0"]');
+  assert.ok(nglBtn, 'expected GPU layers button');
+  nglBtn.click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c => c.action === 'updateSettings' && c.params.gpuLayers === 0), 'expected updateSettings(gpuLayers:0) RPC');
+
+  // 11. Install / Reinstall llama.cpp -> installRuntime
+  const instBtn = env.doc.querySelector('[data-agy-hf-install-runtime="1"]');
+  assert.ok(instBtn, 'expected Install/Update llama.cpp button');
+  instBtn.click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c => c.action === 'installRuntime'), 'expected installRuntime RPC');
+
+  // 12. Open Settings -> apply preset -> expand Advanced -> Save -> verify full tuning payload
+  const settingsToggle = env.doc.querySelector('.agy-hf-settings-toggle');
+  assert.ok(settingsToggle, 'expected Engine Settings toggle');
+  settingsToggle.click();
+  await flushMicrotasks();
+  const fastPresetBtn = env.doc.querySelector('[data-agy-hf-preset="fast"]');
+  assert.ok(fastPresetBtn, 'expected Fastest performance preset button');
+  fastPresetBtn.click();
+  await flushMicrotasks();
+  const advToggle = env.doc.querySelector('[data-agy-hf-advanced-toggle="1"]');
+  assert.ok(advToggle, 'expected Advanced Performance Tuning toggle');
+  advToggle.click();
+  await flushMicrotasks();
+  assert.ok(env.doc.querySelector('[data-agy-hf-advanced-box="1"]'), 'expected Advanced Performance Tuning controls visible');
+  assert.ok(env.doc.querySelector('[data-agy-hf-threads-batch="1"]'), 'expected Batch Threads (-tb) field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-batch-size="1"]'), 'expected Prompt Batch Size (-b) field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-ubatch-size="1"]'), 'expected Micro-batch Size (-ub) field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-flash-attn-mode="1"]'), 'expected Flash Attention mode field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-cache-reuse="1"]'), 'expected Prompt Cache Reuse field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-mmap-mode="1"]'), 'expected Memory Mapping field');
+  assert.ok(env.doc.querySelector('[data-agy-hf-mlock-cb="1"]'), 'expected mlock checkbox');
+
+  const saveBtn = env.doc.querySelector('[data-agy-hf-save-settings="1"]');
+  assert.ok(saveBtn, 'expected Save Local Settings button');
+  saveBtn.click();
+  await flushMicrotasks();
+  assert.ok(env.calls.some(c =>
+    c.action === 'updateSettings' &&
+    c.params.perfPreset === 'fast' &&
+    typeof c.params.threadsBatch === 'number' &&
+    typeof c.params.batchSize === 'number' &&
+    typeof c.params.ubatchSize === 'number' &&
+    typeof c.params.flashAttn === 'boolean' &&
+    typeof c.params.flashAttnMode === 'string' &&
+    typeof c.params.cacheReuse === 'number' &&
+    typeof c.params.mmapMode === 'string' &&
+    typeof c.params.mlock === 'boolean'
+  ), 'expected updateSettings RPC with full performance tuning payload');
+
+  // 13. Gallery sub-tab: Hugging Face search -> inspect repo files -> download
+  env.doc.querySelector('[data-agy-hf-subtab="gallery"]').click();
+  await flushMicrotasks();
+  assert.strictEqual(env.doc.querySelector('[data-agy-hf-format-filter="litert"]'), null, 'Desktop/Remote Gallery must not show LiteRT / NPU chip');
   const searchInput = env.doc.querySelector('[data-agy-hf-search="1"]');
   const searchBtn = env.doc.querySelector('[data-agy-hf-search-btn="1"]');
   assert.ok(searchInput && searchBtn, 'expected HF search input and button');
@@ -592,13 +694,6 @@ function flushMicrotasks() {
   dlFileBtn.click();
   await flushMicrotasks();
   assert.ok(env.calls.some(c => c.action === 'downloadModel' && c.params.repoId === 'Qwen/Qwen3-4B-GGUF' && c.params.filename === 'Qwen3-4B-Q4_K_M.gguf'), 'expected downloadModel RPC');
-
-  // 11. Delete model -> deleteModel
-  const delBtn = env.doc.querySelector('[data-agy-hf-delete-model="qwen3-1.7b"]');
-  assert.ok(delBtn, 'expected Delete button for qwen3-1.7b');
-  delBtn.click();
-  await flushMicrotasks();
-  assert.ok(env.calls.some(c => c.action === 'deleteModel' && c.params.modelId === 'qwen3-1.7b'), 'expected deleteModel RPC');
 
   // Close modal and verify polling intervals are cleaned up
   const closeBtn = env.doc.querySelector('[data-agy-hf-close="1"]');

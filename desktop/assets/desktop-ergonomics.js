@@ -4205,6 +4205,16 @@
     var metrics = aiModal.querySelector('.agy-hf-metrics');
     if (!metrics || !metrics.parentElement) return;
 
+    // Native Engines sub-tab GPU/VRAM + llama.cpp controls already cover CUDA/Vulkan/CPU
+    // on Windows Desktop; remove any legacy injected panel to avoid duplication.
+    if (aiModal.querySelector('[data-agy-hf-native-desktop-gpu="1"]')) {
+      var legacyPanel = aiModal.querySelector('#agy-desktop-cuda-panel');
+      if (legacyPanel && legacyPanel.parentNode) {
+        legacyPanel.parentNode.removeChild(legacyPanel);
+      }
+      return;
+    }
+
     var data = fetchLocalAiStateSync(false);
     if (!data) return;
 

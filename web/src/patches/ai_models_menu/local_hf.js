@@ -33,6 +33,10 @@ var localHfState = {
   lastDlFallbackRenderMs: 0,
   deletingModels: {},
   galleryFormatFilter: 'all', // all | litert | gguf
+  activeSubTab: 'models', // models | gallery | engines
+  gallerySort: 'fit', // fit | size
+  scrollToSettingsPending: false,
+  advancedSettingsOpen: false,
   searchQuery: '',
   searchLoading: false,
   searchError: '',
@@ -80,6 +84,10 @@ function isRemoteLocalAiMode() {
     typeof hasRemoteDesktopLocalAiBridge === 'function' &&
     hasRemoteDesktopLocalAiBridge()
   );
+}
+
+function isDesktopTargetMode() {
+  return isWindowsDesktopPlatform() || isRemoteLocalAiMode();
 }
 
 function getDesktopGpuInfo(data) {
@@ -255,12 +263,20 @@ function applyRemoteLocalAiEnvelope(env, skipRender) {
   if (!localHfState.settingsDraft) {
     localHfState.selectedBackend = settings.backend || gpuInfo.recommendedBackend || 'cpu';
     localHfState.settingsDraft = {
+      perfPreset: settings.perfPreset,
       contextSize: settings.contextSize,
       kvCacheQuant: settings.kvCacheQuant,
       backend: settings.backend,
       gpuLayers: settings.gpuLayers,
       threads: settings.threads,
+      threadsBatch: settings.threadsBatch,
+      batchSize: settings.batchSize,
+      ubatchSize: settings.ubatchSize,
       flashAttn: settings.flashAttn,
+      flashAttnMode: settings.flashAttnMode,
+      cacheReuse: settings.cacheReuse,
+      mmapMode: settings.mmapMode,
+      mlock: settings.mlock,
       liteRtBackend: settings.liteRtBackend,
       idleTimeoutSec: settings.idleTimeoutSec,
       compactLocalPrompt: settings.compactLocalPrompt,
@@ -326,13 +342,34 @@ function fetchRemoteDesktopLocalAiState(forceRefresh, skipRender) {
 }
 
 function applyDesktopQuickSetting(patchObj, okLabel) {
-  if (!isRemoteLocalAiMode() || !patchObj) return;
+  if (!patchObj) return;
   if (localHfState.acceleratorSaving || localHfState.serverStarting) return;
   var srvNow = getServerInfo(localHfState.data);
   var payload = Object.assign({}, patchObj, {
     autoRestart: Boolean(srvNow.running && srvNow.activeModelId)
   });
   localHfState.acceleratorSaving = true;
+  if (!isRemoteLocalAiMode()) {
+    var res = callLocalBridge('saveLocalLlmSettings', JSON.stringify(payload));
+    localHfState.acceleratorSaving = false;
+    var parsedRes = parseJsonSafe(res.value);
+    if (!res.available) {
+      setLocalStatus('err', 'Native Android bridge unavailable.');
+    } else if (res.error) {
+      setLocalStatus('err', String(res.error));
+    } else if (parsedRes && parsedRes.ok === false) {
+      setLocalStatus('err', String(parsedRes.error || 'Failed to update local setting.'));
+    } else {
+      localHfState.settingsDraft = null;
+      if (payload.backend) localHfState.selectedBackend = String(payload.backend);
+      var rrLocal = Boolean(parsedRes && parsedRes.restartRequired);
+      localHfState.restartRequired = rrLocal;
+      setLocalStatus('ok', okLabel + (rrLocal ? ' (tap Reload on the active model to apply)' : '.'));
+      fetchLocalLlmState(false);
+    }
+    rerenderLocalHf();
+    return;
+  }
   rerenderLocalHf();
   invokeRemoteDesktopLocalAi('updateSettings', payload, 20000).then(function (res) {
     localHfState.acceleratorSaving = false;
@@ -499,19 +536,35 @@ function normalizeCompatibility(rawCompat, fileMb, totalRamMb, availRamMb) {
 
 function getDeviceInfo(data) {
   var d = (data && data.device && typeof data.device === 'object') ? data.device : {};
-  var rtNpu = (data && data.runtime && data.runtime.npu && typeof data.runtime.npu === 'object')
-    ? data.runtime.npu
-    : {};
+  var rt = (data && data.runtime && typeof data.runtime === 'object') ? data.runtime : {};
+  var rtNpu = (rt.npu && typeof rt.npu === 'object') ? rt.npu : {};
+  var cpuFeatures = Array.isArray(d.cpuFeatures)
+    ? d.cpuFeatures.map(function (f) { return String(f || '').trim(); }).filter(Boolean)
+    : [];
   return {
     totalRamMb: Number(data && data.totalRamMb !== undefined ? data.totalRamMb : (d.totalRamMb || 0)),
     availRamMb: Number(data && data.availRamMb !== undefined ? data.availRamMb : (d.availRamMb || 0)),
     freeStorageMb: Number(data && data.freeStorageMb !== undefined ? data.freeStorageMb : (d.freeStorageMb || 0)),
-    cpuCores: Number(d.cpuCores || 0),
+    cpuCores: Number(d.cpuCores || d.logicalCores || 0),
+    logicalCores: Number(d.logicalCores || d.cpuCores || 0),
+    physicalCores: Number(d.physicalCores || 0),
+    perfCores: Number(d.perfCores || 0),
+    primeCores: Number(d.primeCores || 0),
+    maxCpuFreqMhz: Number(d.maxCpuFreqMhz || 0),
+    cpuFeatures: cpuFeatures,
+    cpuName: String(d.cpuName || ''),
+    swapFreeMb: Number(d.swapFreeMb || 0),
     npuDetected: Boolean(d.npuDetected !== undefined ? d.npuDetected : rtNpu.hardwareDetected),
     npuName: String(d.npuName || rtNpu.name || ''),
     npuVendor: String(d.npuVendor || rtNpu.vendor || ''),
     npuKind: String(d.npuKind || rtNpu.kind || ''),
-    socModel: String(d.socModel || rtNpu.socModel || '')
+    socModel: String(d.socModel || rtNpu.socModel || ''),
+    recommendedThreads: Number(d.recommendedThreads || rt.recommendedThreads || 0),
+    recommendedCtxSize: Number(d.recommendedCtxSize || rt.recommendedCtxSize || 0),
+    recommendedBatchSize: Number(d.recommendedBatchSize || rt.recommendedBatchSize || 0),
+    recommendedUbatchSize: Number(d.recommendedUbatchSize || rt.recommendedUbatchSize || 0),
+    rocmReady: Boolean(d.rocmReady || (rt.gpu && rt.gpu.rocm)),
+    syclReady: Boolean(d.syclReady || (rt.gpu && rt.gpu.sycl))
   };
 }
 
@@ -638,13 +691,47 @@ function getSettingsFromState(data) {
   if (!isFinite(rawGpuLayers)) rawGpuLayers = -1;
   var rawThreads = Number(s.threads || 0);
   if (!isFinite(rawThreads) || rawThreads < 0) rawThreads = 0;
+  var rawThreadsBatch = Number(s.threadsBatch !== undefined ? s.threadsBatch : 0);
+  if (!isFinite(rawThreadsBatch) || rawThreadsBatch < 0) rawThreadsBatch = 0;
+  var rawBatch = Number(s.batchSize !== undefined ? s.batchSize : 512);
+  if (!isFinite(rawBatch) || rawBatch < 64) rawBatch = 512;
+  var rawUBatch = Number(s.ubatchSize !== undefined ? s.ubatchSize : 256);
+  if (!isFinite(rawUBatch) || rawUBatch < 32) rawUBatch = 256;
+  var rawCacheReuse = Number(s.cacheReuse !== undefined ? s.cacheReuse : 256);
+  if (!isFinite(rawCacheReuse) || rawCacheReuse < 0) rawCacheReuse = 256;
+  var isDeskDefault = typeof isDesktopTargetMode === 'function' && isDesktopTargetMode();
+  var rawFaMode = String(s.flashAttnMode || '').trim().toLowerCase();
+  if (rawFaMode !== 'auto' && rawFaMode !== 'on' && rawFaMode !== 'off') {
+    var rawFaVal = s.flashAttn;
+    if (rawFaVal === 'auto' || rawFaVal === 'on' || rawFaVal === 'off') {
+      rawFaMode = rawFaVal;
+    } else if (s.flashAttn !== undefined) {
+      rawFaMode = Boolean(s.flashAttn) ? 'on' : 'off';
+    } else {
+      rawFaMode = isDeskDefault ? 'on' : 'auto';
+    }
+  }
+  var rawMmap = String(s.mmapMode || 'auto').trim().toLowerCase();
+  if (rawMmap !== 'auto' && rawMmap !== 'mmap' && rawMmap !== 'no_mmap') rawMmap = 'auto';
+  var rawPreset = String(s.perfPreset || 'auto').trim().toLowerCase();
+  if (rawPreset !== 'auto' && rawPreset !== 'fast' && rawPreset !== 'balanced' && rawPreset !== 'low_ram' && rawPreset !== 'quality' && rawPreset !== 'custom') {
+    rawPreset = 'auto';
+  }
   return {
+    perfPreset: rawPreset,
     contextSize: Number(s.contextSize || s.nCtx || (data && data.contextSize) || 8192),
     kvCacheQuant: String(s.kvCacheQuant || (data && data.kvCacheQuant) || 'q8_0'),
     backend: String(s.backend || (data && data.backend) || 'cpu'),
     gpuLayers: Math.round(rawGpuLayers),
     threads: Math.round(rawThreads),
-    flashAttn: (s.flashAttn !== undefined ? Boolean(s.flashAttn) : true),
+    threadsBatch: Math.round(rawThreadsBatch),
+    batchSize: Math.max(64, Math.min(4096, Math.round(rawBatch))),
+    ubatchSize: Math.max(32, Math.min(Math.max(64, Math.min(4096, Math.round(rawBatch))), Math.min(2048, Math.round(rawUBatch)))),
+    flashAttn: rawFaMode !== 'off',
+    flashAttnMode: rawFaMode,
+    cacheReuse: Math.max(0, Math.min(4096, Math.round(rawCacheReuse))),
+    mmapMode: rawMmap,
+    mlock: Boolean(s.mlock),
     liteRtBackend: String(s.liteRtBackend || (data && data.liteRtBackend) || 'npu'),
     idleTimeoutSec: (s.idleTimeoutSec !== undefined ? Number(s.idleTimeoutSec) : (data && data.idleTimeoutSec !== undefined ? Number(data.idleTimeoutSec) : 300)),
     compactLocalPrompt: (s.compactLocalPrompt !== undefined ? Boolean(s.compactLocalPrompt) : (data && data.compactLocalPrompt !== undefined ? Boolean(data.compactLocalPrompt) : true)),
@@ -654,11 +741,194 @@ function getSettingsFromState(data) {
   };
 }
 
-function estimateLocalRamUsageMb(data, contextSize, kvCacheQuant) {
+function computePerfPresetValues(presetId, data) {
+  var id = String(presetId || 'auto').trim().toLowerCase();
+  var dev = getDeviceInfo(data);
+  var gpu = getDesktopGpuInfo(data);
+  var rt = getRuntimeInfo(data);
+  var isDesk = isDesktopTargetMode();
+  var totalRam = dev.totalRamMb > 0 ? dev.totalRamMb : 4096;
+  var availRam = dev.availRamMb > 0 ? dev.availRamMb : totalRam;
+  var vramTotal = gpu.vramTotalMb > 0 ? gpu.vramTotalMb : 0;
+  var vramFree = gpu.vramFreeMb > 0 ? gpu.vramFreeMb : vramTotal;
+
+  var recThreads = dev.recommendedThreads > 0
+    ? dev.recommendedThreads
+    : (dev.physicalCores > 0 ? dev.physicalCores : (dev.perfCores > 0 ? dev.perfCores : Math.max(2, Math.min(6, Math.max(1, dev.cpuCores) - 2))));
+  if (isDesk) {
+    recThreads = Math.max(2, Math.min(24, recThreads || 4));
+  } else {
+    recThreads = Math.max(1, Math.min(16, recThreads || 4));
+  }
+
+  var baseBackend = 'cpu';
+  if (isDesk) {
+    if (gpu.cuda) baseBackend = 'cuda';
+    else if (gpu.vulkan && gpu.detected) baseBackend = 'vulkan';
+    else baseBackend = 'cpu';
+  } else {
+    baseBackend = 'cpu';
+  }
+
+  var recCtx = dev.recommendedCtxSize > 0
+    ? dev.recommendedCtxSize
+    : (isDesk
+        ? (vramFree >= 10000 ? 16384 : (vramFree >= 4000 ? 8192 : (totalRam > 12000 ? 8192 : 4096)))
+        : ((totalRam > 9000 && totalRam <= 12000) ? 8192 : 8192));
+  var recBatch = dev.recommendedBatchSize > 0
+    ? dev.recommendedBatchSize
+    : (isDesk ? (vramTotal >= 8000 ? 1024 : 512) : (totalRam >= 8192 ? 512 : 256));
+  var recUBatch = dev.recommendedUbatchSize > 0
+    ? dev.recommendedUbatchSize
+    : (isDesk ? (vramTotal >= 8000 ? 512 : (totalRam >= 16000 ? 512 : 256)) : (totalRam >= 8192 ? 256 : 128));
+
+  var base = {
+    perfPreset: id,
+    contextSize: recCtx,
+    kvCacheQuant: 'q8_0',
+    backend: baseBackend,
+    gpuLayers: isDesk ? -1 : -1,
+    threads: recThreads,
+    threadsBatch: 0,
+    batchSize: recBatch,
+    ubatchSize: recUBatch,
+    flashAttn: true,
+    flashAttnMode: isDesk ? 'on' : 'auto',
+    cacheReuse: 256,
+    mmapMode: 'auto',
+    mlock: false,
+    idleTimeoutSec: 300,
+    compactLocalPrompt: true,
+    reasoningBudget: 0,
+    maxLocalTools: 24
+  };
+
+  if (id === 'fast' || id === 'fastest') {
+    var fastBackend = baseBackend;
+    if (isDesk && !gpu.cuda && gpu.vulkan && gpu.detected) fastBackend = 'vulkan';
+    return Object.assign(base, {
+      perfPreset: 'fast',
+      backend: fastBackend,
+      contextSize: isDesk ? Math.min(8192, recCtx || 4096) : Math.min(4096, recCtx || 4096),
+      kvCacheQuant: 'q8_0',
+      gpuLayers: isDesk ? 99 : -1,
+      threads: Math.min(isDesk ? 24 : 16, Math.max(recThreads, isDesk ? Math.min(dev.logicalCores || recThreads, 16) : recThreads)),
+      threadsBatch: isDesk ? Math.min(dev.logicalCores || recThreads, 16) : 0,
+      batchSize: isDesk ? 512 : (totalRam >= 4096 ? 512 : 256),
+      ubatchSize: isDesk ? 512 : (totalRam >= 4096 ? 256 : 128),
+      flashAttn: true,
+      flashAttnMode: isDesk ? 'on' : 'auto',
+      cacheReuse: 256,
+      mmapMode: 'auto',
+      mlock: false,
+      reasoningBudget: 0,
+      compactLocalPrompt: true,
+      maxLocalTools: 16,
+      idleTimeoutSec: 120
+    });
+  }
+
+  if (id === 'balanced') {
+    return Object.assign(base, {
+      perfPreset: 'balanced',
+      contextSize: recCtx,
+      kvCacheQuant: 'q8_0',
+      gpuLayers: isDesk ? (vramFree >= 6000 ? -1 : 20) : -1,
+      threads: recThreads,
+      threadsBatch: 0,
+      batchSize: recBatch,
+      ubatchSize: recUBatch,
+      flashAttn: true,
+      flashAttnMode: isDesk ? 'on' : 'auto',
+      cacheReuse: 256,
+      mmapMode: 'auto',
+      mlock: false,
+      reasoningBudget: 0,
+      compactLocalPrompt: true,
+      maxLocalTools: 24,
+      idleTimeoutSec: 300
+    });
+  }
+
+  if (id === 'low_ram') {
+    return Object.assign(base, {
+      perfPreset: 'low_ram',
+      contextSize: Math.min(isDesk ? 8192 : 4096, recCtx || 4096),
+      kvCacheQuant: 'q4_0',
+      backend: 'cpu',
+      gpuLayers: isDesk ? (gpu.detected && (gpu.cuda || gpu.vulkan) ? -1 : 0) : 0,
+      threads: Math.max(2, Math.min(recThreads, 4)),
+      threadsBatch: 0,
+      batchSize: 256,
+      ubatchSize: 128,
+      flashAttn: true,
+      flashAttnMode: 'auto',
+      cacheReuse: 0,
+      mmapMode: 'auto',
+      mlock: false,
+      reasoningBudget: 0,
+      compactLocalPrompt: true,
+      maxLocalTools: 8,
+      idleTimeoutSec: 120
+    });
+  }
+
+  if (id === 'quality') {
+    var qCtx = isDesk
+      ? (vramFree >= 12000 ? 32768 : (totalRam >= 16000 ? 16384 : 8192))
+      : (totalRam >= 10000 ? 16384 : (totalRam >= 6000 ? 8192 : 4096));
+    var qKv = isDesk && vramFree >= 8000 ? 'f16' : 'q8_0';
+    return Object.assign(base, {
+      perfPreset: 'quality',
+      contextSize: qCtx,
+      kvCacheQuant: qKv,
+      gpuLayers: isDesk ? 99 : -1,
+      threads: recThreads,
+      threadsBatch: 0,
+      batchSize: isDesk ? Math.max(1024, recBatch) : recBatch,
+      ubatchSize: isDesk ? Math.max(512, recUBatch) : recUBatch,
+      flashAttn: true,
+      flashAttnMode: isDesk ? 'on' : 'auto',
+      cacheReuse: 512,
+      mmapMode: 'auto',
+      mlock: false,
+      reasoningBudget: 512,
+      compactLocalPrompt: false,
+      maxLocalTools: 32,
+      idleTimeoutSec: 600
+    });
+  }
+
+  // 'auto' or fallback
+  return Object.assign(base, {
+    perfPreset: 'auto',
+    contextSize: recCtx,
+    kvCacheQuant: (availRam < 2500 || totalRam <= 4096) ? 'q4_0' : 'q8_0',
+    backend: baseBackend,
+    gpuLayers: -1,
+    threads: recThreads,
+    threadsBatch: 0,
+    batchSize: recBatch,
+    ubatchSize: recUBatch,
+    flashAttn: true,
+    flashAttnMode: isDesk ? 'on' : 'auto',
+    cacheReuse: 256,
+    mmapMode: 'auto',
+    mlock: false,
+    reasoningBudget: 0,
+    compactLocalPrompt: true,
+    maxLocalTools: 24,
+    idleTimeoutSec: (availRam < 2500) ? 120 : 300
+  });
+}
+
+function estimateLocalRamUsageMb(data, contextSize, kvCacheQuant, batchSize) {
   var ctx = Number(contextSize || 8192);
   if (!isFinite(ctx) || ctx <= 0) ctx = 8192;
   var kv = String(kvCacheQuant || 'q8_0').toLowerCase();
   var kvBytesPerElem = kv === 'f16' ? 2.0 : (kv === 'q4_0' ? 0.5625 : 1.0625);
+  var batch = Number(batchSize || 512);
+  if (!isFinite(batch) || batch <= 0) batch = 512;
   var downloaded = getDownloadedModels(data);
   var srv = getServerInfo(data);
   var refModelMb = 0;
@@ -682,12 +952,21 @@ function estimateLocalRamUsageMb(data, contextSize, kvCacheQuant) {
   var baseModelMb = refModelMb > 0 ? refModelMb : 2048;
   var elemsPerTok = baseModelMb <= 1400 ? 57344 : (baseModelMb <= 3000 ? 73728 : 81920);
   var kvMb = Math.round((ctx * elemsPerTok * kvBytesPerElem) / (1024 * 1024));
-  var totalEstMb = Math.round(baseModelMb * 1.15 + kvMb + 350);
+  var computeOverheadMb = Math.round(350 + Math.max(0, batch - 256) * 0.6);
+  var totalEstMb = Math.round(baseModelMb * 1.15 + kvMb + computeOverheadMb);
+  var gpu = getDesktopGpuInfo(data);
+  var vramFreeMb = gpu.vramFreeMb > 0 ? gpu.vramFreeMb : gpu.vramTotalMb;
+  var vramTotalMb = gpu.vramTotalMb;
+  var vramFit = vramTotalMb > 0 ? (totalEstMb <= vramFreeMb * 0.85 ? 'fits_vram' : (totalEstMb <= vramTotalMb * 0.95 ? 'tight_vram' : 'spills_to_ram')) : 'none';
   return {
     modelMb: Math.round(baseModelMb),
     modelName: refModelName,
     kvMb: kvMb,
-    totalEstMb: totalEstMb
+    computeOverheadMb: computeOverheadMb,
+    totalEstMb: totalEstMb,
+    vramFreeMb: vramFreeMb,
+    vramTotalMb: vramTotalMb,
+    vramFit: vramFit
   };
 }
 
@@ -1012,6 +1291,7 @@ function clearThrottleTimers() {
 function updateInstallLogInDom() {
   var bodyEl = localHfState.activeBodyEl;
   if (!bodyEl || !isLocalModalOpen() || typeof bodyEl.querySelector !== 'function') return false;
+  if (!isRemoteLocalAiMode() && localHfState.activeSubTab !== 'engines') return true;
   var logPre = bodyEl.querySelector('[data-agy-hf-install-log="1"]');
   var statusEl = bodyEl.querySelector('[data-agy-hf-install-status="1"]');
   if (!logPre) return false;
@@ -1028,6 +1308,7 @@ function updateInstallLogInDom() {
 function updateLiteRtLogInDom() {
   var bodyEl = localHfState.activeBodyEl;
   if (!bodyEl || !isLocalModalOpen() || typeof bodyEl.querySelector !== 'function') return false;
+  if (!isRemoteLocalAiMode() && localHfState.activeSubTab !== 'engines') return true;
   var logPre = bodyEl.querySelector('[data-agy-hf-litert-log="1"]');
   var statusEl = bodyEl.querySelector('[data-agy-hf-litert-status="1"]');
   if (!logPre) return false;
@@ -1198,6 +1479,26 @@ function reconcileActiveDownloadKey(modelId, ev) {
     }
   }
   return existing;
+}
+
+function findActiveDownload(repoId, filename) {
+  var r = String(repoId || '');
+  var f = String(filename || '');
+  var derived = deriveLocalModelId(r, f);
+  var slashKey = (r && f) ? (r + '/' + f) : '';
+  var keys = Object.keys(localHfState.activeDownloads);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var dl = localHfState.activeDownloads[k];
+    if (!dl) continue;
+    if ((slashKey && k === slashKey) || (derived && (k === derived || dl._derivedModelId === derived))) {
+      return dl;
+    }
+    if (r && f && dl.repoId === r && dl.filename === f) {
+      return dl;
+    }
+  }
+  return null;
 }
 
 function isModelDownloading(repoId, filename) {
@@ -1903,8 +2204,189 @@ function createHfBadge(text, variant) {
   return span;
 }
 
-function buildBackendPickerItems(availBackends, npuInfo) {
+function isWindowsDesktopPlatform() {
+  return Boolean(
+    typeof document !== 'undefined' &&
+    document.documentElement &&
+    typeof document.documentElement.getAttribute === 'function' &&
+    document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows'
+  );
+}
+
+function switchLocalSubTab(tabId, opts) {
+  var valid = { models: true, gallery: true, engines: true };
+  var next = valid[tabId] ? tabId : 'models';
+  localHfState.activeSubTab = next;
+  if (opts && opts.openSettings) {
+    localHfState.settingsOpen = true;
+    localHfState.scrollToSettingsPending = true;
+  }
+  rerenderLocalHf();
+  var bodyEl = localHfState.activeBodyEl;
+  if (!bodyEl) return;
+  if (opts && opts.openSettings && typeof bodyEl.querySelector === 'function') {
+    localHfState.scrollToSettingsPending = false;
+    var sCard = bodyEl.querySelector('[data-agy-hf-settings-card="1"]');
+    if (sCard && typeof sCard.scrollIntoView === 'function') {
+      try { sCard.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (_) {}
+      return;
+    }
+  }
+  localHfState.scrollToSettingsPending = false;
+  try { bodyEl.scrollTop = 0; } catch (_) {}
+}
+
+function createLocalSvgIcon(kind) {
+  var ns = 'http://www.w3.org/2000/svg';
+  if (typeof document.createElementNS === 'function') {
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    function addPath(d) {
+      var p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+    function addCircle(cx, cy, r) {
+      var c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', cx);
+      c.setAttribute('cy', cy);
+      c.setAttribute('r', r);
+      svg.appendChild(c);
+    }
+    if (kind === 'search') {
+      addCircle('7', '7', '4.5');
+      addPath('M10.5 10.5L14 14');
+    } else if (kind === 'scan') {
+      addPath('M2.5 5.5V3.5H5.5M10.5 3.5H13.5V5.5M13.5 10.5V13.5H10.5M5.5 13.5H2.5V10.5M2.5 8H13.5');
+    } else if (kind === 'plus') {
+      addPath('M8 3.2V12.8M3.2 8H12.8');
+    } else if (kind === 'more-v') {
+      addCircle('8', '3.5', '1');
+      addCircle('8', '8', '1');
+      addCircle('8', '12.5', '1');
+    } else if (kind === 'more-h') {
+      addCircle('3.5', '8', '1');
+      addCircle('8', '8', '1');
+      addCircle('12.5', '8', '1');
+    } else if (kind === 'chevron-right') {
+      addPath('M6 3.5L10.5 8L6 12.5');
+    } else if (kind === 'warning') {
+      addPath('M8 2.2L14.2 13.2H1.8L8 2.2ZM8 6.2V9.3M8 11.2V11.4');
+    } else if (kind === 'close') {
+      addPath('M4 4L12 12M12 4L4 12');
+    } else if (kind === 'cpu') {
+      addPath('M5 5H11V11H5V5ZM3 5V11M13 5V11M5 3H11M5 13H11');
+    } else if (kind === 'disk') {
+      addPath('M2.2 10.8L4 4H12L13.8 10.8V12.8H2.2V10.8ZM2.2 10.8H13.8M11 11.8H12');
+    } else {
+      addPath('M3 8H13M8 3V13');
+    }
+    return svg;
+  }
+  var fallback = document.createElement('span');
+  fallback.className = 'agy-hf-icon-fallback';
+  fallback.textContent = kind === 'close' ? '\u00d7' : (kind === 'more-v' ? '\u22ee' : (kind === 'more-h' ? '\u22ef' : (kind === 'chevron-right' ? '\u203a' : '+')));
+  fallback.setAttribute('aria-hidden', 'true');
+  return fallback;
+}
+
+function createFormatTile(fmt) {
+  var tile = document.createElement('div');
+  var kind = fmt === 'litertlm' || fmt === 'litert' ? 'litert' : (fmt === 'llama' || fmt === 'gguf' ? 'gguf' : 'litert');
+  tile.className = 'agy-hf-fmt-tile ' + kind;
+  tile.setAttribute('aria-hidden', 'true');
+  tile.textContent = kind === 'litert' ? 'LR' : (fmt === 'llama' ? 'LC' : 'GG');
+  return tile;
+}
+
+function stripRedundantFormatSuffix(name) {
+  var s = String(name || '').trim();
+  if (!s) return '';
+  return s.replace(/\s*\((?:LiteRT(?:\s+NPU)?)\)\s*$/i, '').trim() || s;
+}
+
+function shortCompatLabel(compatCls) {
+  if (compatCls === 'fit') return 'Fits';
+  if (compatCls === 'tight') return 'Tight';
+  if (compatCls === 'too-large') return 'Too Large';
+  return 'Fits';
+}
+
+function sortCuratedModels(list, dev, sortMode) {
+  var arr = Array.isArray(list) ? list.slice() : [];
+  function rankCompat(item) {
+    var mb = item.sizeMb !== undefined ? Number(item.sizeMb) : (Number(item.sizeBytes || 0) / (1024 * 1024));
+    var c = normalizeCompatibility(item.compatibility, mb, dev && dev.totalRamMb, dev && dev.availRamMb);
+    if (c.cls === 'fit') return 0;
+    if (c.cls === 'tight') return 1;
+    return 2;
+  }
+  function getMb(item) {
+    var mb = item.sizeMb !== undefined ? Number(item.sizeMb) : (Number(item.sizeBytes || 0) / (1024 * 1024));
+    return isFinite(mb) && mb > 0 ? mb : Number.MAX_SAFE_INTEGER;
+  }
+  arr.sort(function (a, b) {
+    if (sortMode === 'size') {
+      var mbA = getMb(a);
+      var mbB = getMb(b);
+      if (mbA !== mbB) return mbA - mbB;
+      return rankCompat(a) - rankCompat(b);
+    }
+    var rA = rankCompat(a);
+    var rB = rankCompat(b);
+    if (rA !== rB) return rA - rB;
+    var recA = a.recommended ? 0 : 1;
+    var recB = b.recommended ? 0 : 1;
+    if (recA !== recB) return recA - recB;
+    return getMb(a) - getMb(b);
+  });
+  return arr;
+}
+
+function buildBackendPickerItems(availBackends, npuInfo, opts) {
   var avail = Array.isArray(availBackends) ? availBackends : ['cpu'];
+  var isDesk = Boolean((opts && opts.isDesktop) || isDesktopTargetMode());
+  if (isDesk) {
+    var hasCuda = Boolean((opts && opts.hasCuda) || avail.indexOf('cuda') !== -1);
+    var hasVulkan = Boolean((opts && opts.hasVulkan) || avail.indexOf('vulkan') !== -1);
+    var hasOpenCl = avail.indexOf('opencl') !== -1;
+    var deskItems = [];
+    if (hasCuda) {
+      deskItems.push({
+        value: 'cuda',
+        label: 'CUDA (NVIDIA GPU)',
+        sub: 'Hardware CUDA offload via llama-server.exe'
+      });
+    }
+    if (hasVulkan) {
+      deskItems.push({
+        value: 'vulkan',
+        label: 'Vulkan GPU',
+        sub: 'Hardware Vulkan GPU offload (NVIDIA / AMD / Intel)'
+      });
+    }
+    if (hasOpenCl) {
+      deskItems.push({
+        value: 'opencl',
+        label: 'OpenCL GPU',
+        sub: 'Optional GPU acceleration via OpenCL'
+      });
+    }
+    deskItems.push({
+      value: 'cpu',
+      label: 'CPU (x64)',
+      sub: 'Desktop CPU inference (maximum compatibility)'
+    });
+    return deskItems;
+  }
   return ['cpu', 'vulkan', 'opencl', 'npu'].map(function (b) {
     var isOpt = avail.indexOf(b) === -1 && b !== 'cpu';
     if (b === 'npu') {
@@ -1931,8 +2413,8 @@ function buildBackendPickerItems(availBackends, npuInfo) {
   });
 }
 
-function createBackendPickerButton(availBackends, ariaLabel, subtitleText, npuInfo) {
-  var items = buildBackendPickerItems(availBackends, npuInfo);
+function createBackendPickerButton(availBackends, ariaLabel, subtitleText, npuInfo, opts) {
+  var items = buildBackendPickerItems(availBackends, npuInfo, opts);
   var curVal = String(localHfState.selectedBackend || 'cpu').toLowerCase();
   var curObj = items.find(function (o) { return o.value === curVal; }) || items[0];
   var btn = createPickerButton({
@@ -2466,6 +2948,474 @@ function renderDesktopRemoteEngineSection(body, data) {
   body.appendChild(card);
 }
 
+function triggerStopServerAction() {
+  if (localHfState.serverStopping) return;
+  if (isRemoteLocalAiMode()) {
+    localHfState.serverStopping = true;
+    localHfState.serverStarting = false;
+    localHfState.startingModelId = '';
+    clearServerStartTimer();
+    setLocalStatus('ok', 'Stopping Desktop llama.cpp server...');
+    rerenderLocalHf();
+    invokeRemoteDesktopLocalAi('stopRuntime', {}, 15000).then(function (res) {
+      localHfState.serverStopping = false;
+      if (!res || res.ok === false) {
+        setLocalStatus('err', String((res && res.error) || 'Failed to stop Desktop llama.cpp server.'));
+        rerenderLocalHf();
+        return;
+      }
+      setLocalStatus('ok', 'Desktop llama.cpp server stopped.');
+      notifyRemoteLocalCatalogRefresh();
+      applyRemoteLocalAiEnvelope(res, false);
+    }, function (err) {
+      localHfState.serverStopping = false;
+      setLocalStatus('err', String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
+    return;
+  }
+  var stopRes = callLocalBridge('stopLocalLlmServer');
+  var stopParsed = parseJsonSafe(stopRes.value);
+  if (!stopRes.available) {
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+    rerenderLocalHf();
+  } else if (stopRes.error) {
+    setLocalStatus('err', 'Stop server failed: ' + stopRes.error);
+    rerenderLocalHf();
+  } else if (stopRes.value === false || (stopParsed && stopParsed.ok === false)) {
+    setLocalStatus('err', String((stopParsed && stopParsed.error) || 'Failed to stop local server.'));
+    rerenderLocalHf();
+  } else if (stopParsed && stopParsed.stopping === true) {
+    localHfState.serverStopping = true;
+    localHfState.serverStarting = false;
+    localHfState.startingModelId = '';
+    clearServerStartTimer();
+    setLocalStatus('ok', 'Stopping local server...');
+    rerenderLocalHf();
+  } else {
+    localHfState.serverStopping = false;
+    localHfState.serverStarting = false;
+    localHfState.restartRequired = false;
+    localHfState.startingModelId = '';
+    clearServerStartTimer();
+    applyServerStatusSnapshot({ state: 'stopped', running: false, loadedModelId: '' }, '');
+    setLocalStatus('ok', 'Stopping local server...');
+    notifyLocalModelCatalogChanged();
+    fetchLocalLlmState(false);
+  }
+}
+
+function triggerStartLocalModel(m, opts) {
+  if (!m) return;
+  var id = String(m.id || m.modelId || '');
+  if (!id || localHfState.serverStarting) return;
+  var displayName = String(m.displayName || m.name || m.filename || id);
+  if (isRemoteLocalAiMode()) {
+    localHfState.serverStarting = true;
+    localHfState.serverStopping = false;
+    localHfState.restartRequired = false;
+    localHfState.startingModelId = id;
+    applyServerStatusSnapshot({ state: 'starting', running: false, loadedModelId: id }, id);
+    setLocalStatus('ok', (opts && opts.isReload ? 'Reloading ' : 'Starting ') + displayName + ' on Desktop...');
+    rerenderLocalHf();
+    var startParams = { modelId: id };
+    if (opts && opts.runtimeMode) startParams.runtimeMode = String(opts.runtimeMode);
+    if (opts && opts.ctxOverride > 0) startParams.ctxOverride = Number(opts.ctxOverride);
+    invokeRemoteDesktopLocalAi('startModel', startParams, 20000).then(function (res) {
+      if (!res || res.ok === false) {
+        localHfState.serverStarting = false;
+        localHfState.startingModelId = '';
+        setLocalStatus('err', String((res && res.error) || 'Failed to start Desktop model server.'));
+        rerenderLocalHf();
+        return;
+      }
+      if (res.data && res.data.alreadyRunning) {
+        localHfState.serverStarting = false;
+        localHfState.startingModelId = '';
+        setLocalStatus('ok', displayName + ' is already running on Desktop.');
+      }
+      applyRemoteLocalAiEnvelope(res, false);
+      syncRemoteLocalAiPolling();
+    }, function (err) {
+      localHfState.serverStarting = false;
+      localHfState.startingModelId = '';
+      setLocalStatus('err', String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
+    return;
+  }
+  var android = getAndroidBridge();
+  var useOpts = opts && (opts.runtimeMode || opts.ctxOverride > 0)
+    && android && typeof android.startLocalLlmServerWithOptions === 'function';
+  var r = useOpts
+    ? callLocalBridge('startLocalLlmServerWithOptions', id, String(opts.runtimeMode || ''), Number(opts.ctxOverride || 0))
+    : callLocalBridge('startLocalLlmServer', id);
+  if (!r.available) {
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+    rerenderLocalHf();
+    return;
+  }
+  if (r.error) {
+    setLocalStatus('err', 'Failed to load model: ' + r.error);
+    rerenderLocalHf();
+    return;
+  }
+  var parsed = parseJsonSafe(r.value);
+  if (parsed && typeof parsed === 'object') {
+    if (parsed.ok === false) {
+      localHfState.serverStarting = false;
+      localHfState.startingModelId = '';
+      clearServerStartTimer();
+      setLocalStatus('err', String(parsed.error || 'Failed to start local model server.'));
+      rerenderLocalHf();
+      return;
+    }
+    if (parsed.starting === true) {
+      var targetId = String(parsed.modelId || id);
+      localHfState.serverStarting = true;
+      localHfState.serverStopping = false;
+      localHfState.restartRequired = false;
+      localHfState.startingModelId = targetId;
+      applyServerStatusSnapshot({ state: 'starting', running: false, loadedModelId: targetId }, targetId);
+      setLocalStatus('ok', (opts && opts.isReload ? 'Reloading ' : 'Starting ') + displayName + '...');
+      scheduleServerStartWatchdog(targetId);
+      rerenderLocalHf();
+      return;
+    }
+    if (parsed.alreadyRunning === true) {
+      localHfState.serverStarting = false;
+      localHfState.restartRequired = false;
+      localHfState.startingModelId = '';
+      clearServerStartTimer();
+      if (parsed.status && typeof parsed.status === 'object') {
+        applyServerStatusSnapshot(parsed.status, id);
+      }
+      setLocalStatus('ok', displayName + ' is already running.');
+      notifyLocalModelCatalogChanged();
+      fetchLocalLlmState(false);
+      return;
+    }
+    localHfState.serverStarting = false;
+    localHfState.restartRequired = false;
+    localHfState.startingModelId = '';
+    clearServerStartTimer();
+    if (parsed.status && typeof parsed.status === 'object') {
+      applyServerStatusSnapshot(parsed.status, id);
+    } else {
+      applyServerStatusSnapshot({ state: 'running', running: true, loadedModelId: id }, id);
+    }
+    setLocalStatus('ok', 'Local model server is running.');
+    notifyLocalModelCatalogChanged();
+    fetchLocalLlmState(false);
+    return;
+  }
+  setLocalStatus('ok', 'Loading ' + displayName + '...');
+  fetchLocalLlmState(false);
+}
+
+function triggerDeleteLocalModel(m) {
+  if (!m) return;
+  var id = String(m.id || m.modelId || '');
+  if (!id || localHfState.deletingModels[id]) return;
+  var displayName = String(m.displayName || m.name || m.filename || id);
+  var modelIsExternal = isExternalLinkedModel(m);
+  localHfState.deletingModels[id] = true;
+  if (isRemoteLocalAiMode()) {
+    rerenderLocalHf();
+    invokeRemoteDesktopLocalAi('deleteModel', { modelId: id }, 20000).then(function (res) {
+      delete localHfState.deletingModels[id];
+      if (!res || res.ok === false) {
+        setLocalStatus('err', String((res && res.error) || 'Failed to delete model on Desktop.'));
+        rerenderLocalHf();
+        return;
+      }
+      var preserved = Boolean(res.data && res.data.preservedExternalFile);
+      setLocalStatus(
+        'ok',
+        preserved
+          ? ('Removed ' + displayName + ' from Desktop Paragrav (original file preserved).')
+          : ('Deleted ' + displayName + ' on Desktop.')
+      );
+      notifyRemoteLocalCatalogRefresh();
+      applyRemoteLocalAiEnvelope(res, false);
+    }, function (err) {
+      delete localHfState.deletingModels[id];
+      setLocalStatus('err', String(err && err.message ? err.message : err));
+      rerenderLocalHf();
+    });
+    return;
+  }
+  var r = callLocalBridge('deleteLocalLlmModel', id);
+  var delParsed = parseJsonSafe(r.value);
+  if (!r.available) {
+    delete localHfState.deletingModels[id];
+    setLocalStatus('err', 'Native Android bridge unavailable.');
+    rerenderLocalHf();
+  } else if (r.error) {
+    delete localHfState.deletingModels[id];
+    setLocalStatus('err', 'Failed to remove model: ' + r.error);
+    rerenderLocalHf();
+  } else if (r.value === false || (delParsed && delParsed.ok === false)) {
+    delete localHfState.deletingModels[id];
+    setLocalStatus('err', String((delParsed && delParsed.error) || ('Failed to remove ' + displayName + '.')));
+    rerenderLocalHf();
+  } else if (delParsed && delParsed.deleting === true) {
+    setLocalStatus('ok', (modelIsExternal ? 'Removing ' : 'Deleting ') + displayName + '...');
+    rerenderLocalHf();
+  } else {
+    delete localHfState.deletingModels[id];
+    if (localHfState.startingModelId === id) {
+      localHfState.serverStarting = false;
+      localHfState.startingModelId = '';
+      clearServerStartTimer();
+    }
+    setLocalStatus(
+      'ok',
+      modelIsExternal
+        ? ('Removed ' + displayName + ' from Paragrav (original file preserved).')
+        : ('Deleted ' + displayName + '.')
+    );
+    notifyLocalModelCatalogChanged();
+    fetchLocalLlmState(false);
+  }
+}
+
+function openQuickContextSheet(data) {
+  var base = getSettingsFromState(data);
+  var curCtx = Number(base.contextSize || 8192);
+  var srvNow = getServerInfo(data);
+  var options = [
+    { value: '4096', label: '4096 tokens', sub: 'Saves RAM · Best for <= 1 GB models' },
+    { value: '8192', label: '8192 tokens', sub: 'Balanced default for most devices' },
+    { value: '16384', label: '16384 tokens', sub: 'Larger context · Higher RAM usage' },
+    { value: '32768', label: '32768 tokens', sub: 'High RAM usage · Use with q4_0 KV cache' }
+  ];
+  if (!options.some(function (o) { return Number(o.value) === curCtx; })) {
+    options.unshift({ value: String(curCtx), label: String(curCtx) + ' tokens', sub: 'Current setting' });
+  }
+  openOptionSheet({
+    title: 'Context Length',
+    subtitle: 'Maximum token context allocated by local server',
+    value: String(curCtx),
+    groups: [{ items: options }],
+    onSelect: function (val) {
+      var nextCtx = Number(val);
+      if (!isFinite(nextCtx) || nextCtx <= 0 || nextCtx === curCtx) return;
+      var payload = {
+        contextSize: nextCtx,
+        kvCacheQuant: String(base.kvCacheQuant || 'q8_0'),
+        backend: String(base.backend || 'cpu'),
+        liteRtBackend: String(base.liteRtBackend || 'npu'),
+        idleTimeoutSec: Number(base.idleTimeoutSec || 0),
+        compactLocalPrompt: Boolean(base.compactLocalPrompt),
+        reasoningBudget: Number(base.reasoningBudget !== undefined ? base.reasoningBudget : 0),
+        maxLocalTools: Number(base.maxLocalTools || 24),
+        autoRestart: Boolean(srvNow.running && srvNow.activeModelId)
+      };
+      var res = callLocalBridge('saveLocalLlmSettings', JSON.stringify(payload));
+      var parsedRes = parseJsonSafe(res.value);
+      if (!res.available) {
+        setLocalStatus('err', 'Native Android bridge unavailable.');
+        rerenderLocalHf();
+      } else if (res.error) {
+        setLocalStatus('err', 'Failed to save context length: ' + res.error);
+        rerenderLocalHf();
+      } else if (parsedRes && parsedRes.ok === false) {
+        setLocalStatus('err', 'Failed to save context length: ' + String(parsedRes.error || 'Unknown error'));
+        rerenderLocalHf();
+      } else {
+        if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
+          localHfState.data.settings.contextSize = nextCtx;
+        }
+        if (localHfState.settingsDraft) {
+          localHfState.settingsDraft.contextSize = nextCtx;
+        }
+        if (parsedRes && (parsedRes.restarting === true || parsedRes.starting === true)) {
+          var rModelId = String(parsedRes.modelId || srvNow.activeModelId || '');
+          localHfState.serverStarting = true;
+          localHfState.restartRequired = false;
+          localHfState.startingModelId = rModelId;
+          applyServerStatusSnapshot({ state: 'starting', running: false, loadedModelId: rModelId }, rModelId);
+          setLocalStatus('ok', 'Context set to ' + nextCtx + ' tokens. Restarting server...');
+          scheduleServerStartWatchdog(rModelId);
+        } else if (parsedRes && parsedRes.restartRequired === true) {
+          localHfState.restartRequired = true;
+          setLocalStatus('ok', 'Context set to ' + nextCtx + ' tokens. Tap Reload on the active model to apply.');
+        } else {
+          localHfState.restartRequired = false;
+          setLocalStatus('ok', 'Context length set to ' + nextCtx + ' tokens.');
+        }
+        notifyLocalModelCatalogChanged();
+        fetchLocalLlmState(false);
+      }
+    }
+  });
+}
+
+function openQuickBackendSheet(data) {
+  var rt = getRuntimeInfo(data);
+  var liteRt = rt.litert || getLiteRtInfo(data);
+  var npuInfo = rt.npu || getNpuInfo(data);
+  var curSettings = getSettingsFromState(data);
+  var baseVal = String(curSettings.backend || localHfState.selectedBackend || 'cpu').toLowerCase();
+  if (!rt.installed && !liteRt.installed && !isDesktopTargetMode()) {
+    switchLocalSubTab('engines');
+    return;
+  }
+  var groups = [];
+  var curVal = baseVal;
+  if (isDesktopTargetMode()) {
+    var gpu = getDesktopGpuInfo(data);
+    var deskItems = buildBackendPickerItems(rt.availableBackends, npuInfo, {
+      isDesktop: true,
+      hasCuda: gpu.cuda,
+      hasVulkan: gpu.vulkan && gpu.detected
+    }).map(function (it) {
+      return { value: 'llama:' + it.value, label: it.label, sub: it.sub };
+    });
+    curVal = 'llama:' + baseVal;
+    openOptionSheet({
+      title: 'Active Backend',
+      subtitle: 'Desktop llama.cpp compute accelerator',
+      value: curVal,
+      groups: [{ label: 'llama.cpp (.gguf)', items: deskItems }],
+      onSelect: function (val) {
+        var s = String(val || '');
+        if (s.indexOf('llama:') === 0) {
+          selectLocalAccelerator(s.slice(6));
+        }
+      }
+    });
+    return;
+  }
+  if (liteRt.installed) {
+    var lrVal = String(curSettings.liteRtBackend || 'npu').toLowerCase();
+    if (!rt.installed) curVal = 'litert:' + lrVal;
+    groups.push({
+      label: 'LiteRT-LM (.litertlm / .litert)',
+      items: [
+        { value: 'litert:npu', label: formatBackendLabel('npu', npuInfo) + ' (Auto Fallback)', sub: liteRt.npuReady ? (npuInfo.name + ' NPU ready') : 'Tries device NPU first, then GPU/CPU' },
+        { value: 'litert:gpu', label: 'GPU (LiteRT)', sub: 'Mobile GPU acceleration with CPU fallback' },
+        { value: 'litert:cpu', label: 'CPU (ARM64)', sub: 'Maximum compatibility' }
+      ]
+    });
+  }
+  if (rt.installed) {
+    var llamaItems = buildBackendPickerItems(rt.availableBackends, npuInfo).map(function (it) {
+      return { value: 'llama:' + it.value, label: it.label, sub: it.sub };
+    });
+    groups.push({
+      label: 'llama.cpp (.gguf)',
+      items: llamaItems
+    });
+  }
+  if (groups.length === 2) {
+    curVal = 'litert:' + String(curSettings.liteRtBackend || 'npu').toLowerCase();
+  } else if (rt.installed && !liteRt.installed) {
+    curVal = 'llama:' + baseVal;
+  }
+  openOptionSheet({
+    title: 'Active Backend',
+    subtitle: 'Quick compute accelerator selection',
+    value: curVal,
+    groups: groups,
+    onSelect: function (val) {
+      var s = String(val || '');
+      if (s.indexOf('litert:') === 0) {
+        selectLiteRtAccelerator(s.slice(7));
+      } else if (s.indexOf('llama:') === 0) {
+        selectLocalAccelerator(s.slice(6));
+      }
+    }
+  });
+}
+
+function openLocalModelActionsSheet(m, opts) {
+  if (!m) return;
+  var id = String(m.id || m.modelId || '');
+  if (!id) return;
+  var isLoaded = Boolean(opts && opts.isLoaded);
+  var isStarting = Boolean(opts && opts.isStarting);
+  var modelIsExternal = isExternalLinkedModel(m);
+  var items = [];
+  if (isLoaded && !isStarting) {
+    items.push({
+      value: 'reload',
+      label: 'Reload with Current Settings',
+      sub: 'Restart server using active backend and context'
+    });
+  }
+  if (modelIsExternal && (m.externalPath || m.filePath)) {
+    items.push({
+      value: 'noop-path',
+      label: 'Linked File Path',
+      sub: String(m.externalPath || m.filePath),
+      disabled: true
+    });
+  }
+  items.push({
+    value: 'delete',
+    label: localHfState.deletingModels[id]
+      ? (modelIsExternal ? 'Removing...' : 'Deleting...')
+      : (modelIsExternal ? 'Remove From List' : 'Delete Model'),
+    sub: modelIsExternal ? 'Keeps original file in internal storage' : 'Deletes downloaded model file',
+    disabled: Boolean(localHfState.deletingModels[id])
+  });
+  openOptionSheet({
+    title: resolveModelDisplayName(localHfState.data, id) || id,
+    subtitle: 'Model actions',
+    value: '',
+    groups: [{ items: items }],
+    onSelect: function (val) {
+      if (val === 'reload') {
+        var curSet = getSettingsFromState(localHfState.data);
+        var modelFormat = resolveModelFormatId(m);
+        var modelIsLiteRt = isLiteRtModelFormat(modelFormat);
+        triggerStartLocalModel(m, {
+          isReload: true,
+          runtimeMode: modelIsLiteRt ? curSet.liteRtBackend : curSet.backend,
+          ctxOverride: curSet.contextSize
+        });
+      } else if (val === 'delete') {
+        triggerDeleteLocalModel(m);
+      }
+    }
+  });
+}
+
+function confirmAndDownloadModel(spec, compat) {
+  if (!spec) return;
+  if (compat && compat.cls === 'too-large') {
+    var title = String(spec.displayName || spec.filename || spec.repoId || 'model');
+    openOptionSheet({
+      title: 'Download Anyway?',
+      subtitle: title + ' may exceed available device RAM and could run slowly or fail to load.',
+      value: '',
+      groups: [{
+        items: [
+          {
+            value: 'download',
+            label: 'Download Anyway',
+            sub: (Number(spec.sizeMb) > 0 ? (formatMb(Number(spec.sizeMb), false) + ' · ') : '') + 'Not recommended for this device'
+          },
+          {
+            value: 'cancel',
+            label: 'Cancel',
+            sub: 'Choose a smaller model instead'
+          }
+        ]
+      }],
+      onSelect: function (val) {
+        if (val === 'download') {
+          triggerDownload(spec);
+        }
+      }
+    });
+    return;
+  }
+  triggerDownload(spec);
+}
+
 function renderEngineSection(body, data) {
   if (isRemoteLocalAiMode()) {
     renderDesktopRemoteEngineSection(body, data);
@@ -2961,6 +3911,218 @@ function renderEngineSection(body, data) {
   }
 
   body.appendChild(card);
+}
+
+function renderRecommendedStorageSection(parentCard, data) {
+  var dev = getDeviceInfo(data);
+  var isRemoteLocal = isRemoteLocalAiMode();
+  var storageActions = document.createElement('div');
+  storageActions.className = 'agy-hf-storage-actions';
+
+  if (!isRemoteLocal) {
+    var openFileBtn = document.createElement('button');
+    openFileBtn.type = 'button';
+    openFileBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    openFileBtn.setAttribute('data-agy-hf-open-storage', '1');
+    openFileBtn.disabled = localHfState.localImporting;
+    openFileBtn.textContent = localHfState.localImporting ? 'Opening...' : 'Open From Storage';
+    openFileBtn.title = 'Open an existing .litertlm, .litert, or .gguf file from internal storage (zero-copy when readable)';
+    openFileBtn.addEventListener('click', triggerOpenLocalModelPicker);
+    storageActions.appendChild(openFileBtn);
+  }
+
+  var scanBtn = document.createElement('button');
+  scanBtn.type = 'button';
+  scanBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (isRemoteLocal ? ' agy-ai-btn-primary' : '');
+  scanBtn.setAttribute('data-agy-hf-scan-storage', '1');
+  scanBtn.disabled = localHfState.storageScanLoading;
+  scanBtn.textContent = localHfState.storageScanLoading
+    ? 'Scanning...'
+    : (isRemoteLocal
+        ? (localHfState.storageScanOpen ? 'Rescan Desktop Disk' : 'Scan Desktop Disk')
+        : (localHfState.storageScanOpen ? 'Rescan Storage' : 'Scan Storage'));
+  scanBtn.title = isRemoteLocal
+    ? 'Scan Desktop folders (Paragrav models, Downloads, Documents, Models, LM Studio) for .gguf files'
+    : 'Scan /storage/emulated/0 (Download, Documents, Models, LLM, AI) for local model files';
+  scanBtn.addEventListener('click', triggerScanExternalStorage);
+  storageActions.appendChild(scanBtn);
+
+  if (isRemoteLocal) {
+    var ollamaBtn = document.createElement('button');
+    ollamaBtn.type = 'button';
+    ollamaBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    ollamaBtn.setAttribute('data-agy-hf-refresh-ollama', '1');
+    ollamaBtn.disabled = localHfState.ollamaRefreshing;
+    ollamaBtn.textContent = localHfState.ollamaRefreshing ? 'Checking Ollama...' : 'Refresh Ollama';
+    ollamaBtn.addEventListener('click', triggerRefreshDesktopOllama);
+    storageActions.appendChild(ollamaBtn);
+  }
+
+  if (localHfState.storageScanOpen) {
+    var hideScanBtn = document.createElement('button');
+    hideScanBtn.type = 'button';
+    hideScanBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    hideScanBtn.textContent = 'Hide Scan';
+    hideScanBtn.addEventListener('click', function () {
+      localHfState.storageScanOpen = false;
+      rerenderLocalHf();
+    });
+    storageActions.appendChild(hideScanBtn);
+  }
+  parentCard.appendChild(storageActions);
+
+  if (localHfState.localImportMsg) {
+    var impBanner = document.createElement('div');
+    impBanner.className = 'agy-ai-status ok';
+    impBanner.textContent = localHfState.localImportMsg;
+    parentCard.appendChild(impBanner);
+  }
+
+  if (localHfState.storageScanOpen) {
+    var scanWrap = document.createElement('div');
+    scanWrap.className = 'agy-hf-subpanel';
+    scanWrap.setAttribute('data-agy-hf-scan-results', '1');
+    if (localHfState.storageScanLoading) {
+      var scanLoad = document.createElement('div');
+      scanLoad.className = 'agy-ai-hint';
+      scanLoad.textContent = 'Scanning internal storage for .litertlm, .litert, and .gguf files...';
+      scanWrap.appendChild(scanLoad);
+    } else if (localHfState.storageScanError) {
+      var scanErr = document.createElement('div');
+      scanErr.className = 'agy-ai-status err';
+      scanErr.textContent = localHfState.storageScanError;
+      scanWrap.appendChild(scanErr);
+    } else {
+      var scanFiles = Array.isArray(localHfState.storageScanFiles) ? localHfState.storageScanFiles : [];
+      if (scanFiles.length === 0) {
+        var scanEmpty = document.createElement('div');
+        scanEmpty.className = 'agy-ai-hint';
+        scanEmpty.textContent = 'No .litertlm, .litert, or .gguf files found in common storage folders. Use Open From Storage to pick any folder.';
+        scanWrap.appendChild(scanEmpty);
+      } else {
+        var scanSummary = document.createElement('div');
+        scanSummary.className = 'agy-ai-hint';
+        scanSummary.textContent = 'Found ' + scanFiles.length + ' model file' + (scanFiles.length === 1 ? '' : 's') + ' in internal storage (zero-copy link, originals untouched):';
+        scanWrap.appendChild(scanSummary);
+
+        scanFiles.forEach(function (sf) {
+          if (!sf || !sf.path) return;
+          var sRow = document.createElement('div');
+          sRow.className = 'agy-hf-file-row';
+
+          var sInfo = document.createElement('div');
+          sInfo.className = 'agy-hf-file-info';
+          var sName = document.createElement('div');
+          sName.className = 'agy-hf-file-name';
+          sName.textContent = String(sf.filename || sf.displayName || sf.path);
+          sInfo.appendChild(sName);
+
+          var sPathHint = document.createElement('div');
+          sPathHint.className = 'agy-hf-path-hint';
+          sPathHint.textContent = String(sf.path);
+          sInfo.appendChild(sPathHint);
+
+          var sPills = document.createElement('div');
+          sPills.className = 'agy-hf-pills';
+          var sFmt = resolveModelFormatId(sf);
+          sPills.appendChild(createHfBadge(
+            sFmt === 'litertlm' ? 'LiteRT-LM' : (sFmt === 'litert' ? 'LiteRT' : 'GGUF'),
+            isLiteRtModelFormat(sFmt) ? 'accent' : 'muted'
+          ));
+          if (sf.targetLabel && sf.targetLabel !== 'CPU / GPU') {
+            sPills.appendChild(createHfBadge(String(sf.targetLabel), 'fit'));
+          }
+          if (sf.sizeMb > 0) {
+            sPills.appendChild(createHfBadge(formatMb(sf.sizeMb, false), 'muted'));
+          }
+          var sCompat = normalizeCompatibility(sf.compatibility, sf.sizeMb, dev.totalRamMb, dev.availRamMb);
+          sPills.appendChild(createHfBadge(sCompat.label, sCompat.cls));
+          sInfo.appendChild(sPills);
+          sRow.appendChild(sInfo);
+
+          var addBtn = document.createElement('button');
+          addBtn.type = 'button';
+          addBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (sf.alreadyAdded ? '' : ' agy-ai-btn-primary');
+          addBtn.setAttribute('data-agy-hf-import-path', String(sf.path));
+          addBtn.disabled = Boolean(sf.alreadyAdded || localHfState.importingPaths[sf.path]);
+          addBtn.textContent = sf.alreadyAdded ? 'Added' : (localHfState.importingPaths[sf.path] ? 'Adding...' : 'Add');
+          addBtn.addEventListener('click', function () {
+            triggerImportExternalPath(sf.path, sf.displayName || sf.filename);
+          });
+          sRow.appendChild(addBtn);
+          scanWrap.appendChild(sRow);
+        });
+      }
+    }
+    parentCard.appendChild(scanWrap);
+  }
+}
+
+function renderRecommendedActiveDownloadCards(parentContainer) {
+  var dlKeys = Object.keys(localHfState.activeDownloads);
+  dlKeys.forEach(function (modelId) {
+    var dl = localHfState.activeDownloads[modelId];
+    if (!dl) return;
+    var dlCard = document.createElement('div');
+    dlCard.className = 'agy-hf-item-card';
+    dlCard.setAttribute('data-agy-hf-dl-card', modelId);
+
+    var dlHead = document.createElement('div');
+    dlHead.className = 'agy-hf-item-head';
+    var dlName = document.createElement('div');
+    dlName.className = 'agy-hf-item-title';
+    dlName.textContent = String(dl.displayName || dl.filename || modelId);
+    dlHead.appendChild(dlName);
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    cancelBtn.setAttribute('data-agy-hf-cancel-dl', modelId);
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', function () {
+      if (isRemoteLocalAiMode()) {
+        var targetCancelId = dl._derivedModelId || modelId;
+        delete localHfState.activeDownloads[modelId];
+        setLocalStatus('ok', 'Cancelling Desktop download...');
+        rerenderLocalHf();
+        invokeRemoteDesktopLocalAi('cancelDownload', { modelId: targetCancelId }, 15000).then(function (res) {
+          applyRemoteLocalAiEnvelope(res, false);
+        });
+        return;
+      }
+      var cRes = callLocalBridge('cancelLocalLlmDownload', modelId);
+      if (cRes.available && !cRes.error && cRes.value === false && dl._derivedModelId && dl._derivedModelId !== modelId) {
+        cRes = callLocalBridge('cancelLocalLlmDownload', dl._derivedModelId);
+      }
+      if (!cRes.available) {
+        setLocalStatus('err', 'Native Android bridge unavailable.');
+      } else if (cRes.error) {
+        setLocalStatus('err', 'Cancel download failed: ' + cRes.error);
+      } else {
+        delete localHfState.activeDownloads[modelId];
+        setLocalStatus('ok', 'Cancelling download...');
+      }
+      rerenderLocalHf();
+    });
+    dlHead.appendChild(cancelBtn);
+    dlCard.appendChild(dlHead);
+
+    var pct = computeDownloadPercent(dl);
+    var track = document.createElement('div');
+    track.className = 'agy-hf-progress-track';
+    var fill = document.createElement('div');
+    fill.className = 'agy-hf-progress-fill';
+    fill.style.width = pct + '%';
+    track.appendChild(fill);
+    dlCard.appendChild(track);
+
+    var meta = document.createElement('div');
+    meta.className = 'agy-ai-hint agy-hf-dl-meta';
+    meta.textContent = formatDownloadMeta(dl, pct);
+    dlCard.appendChild(meta);
+
+    parentContainer.appendChild(dlCard);
+  });
 }
 
 function renderDownloadedSection(body, data) {
@@ -3659,67 +4821,8 @@ function triggerDownload(spec) {
   rerenderLocalHf();
 }
 
-function renderGallerySection(body, data) {
-  var card = document.createElement('div');
-  card.className = 'agy-ai-section agy-hf-card';
-
-  var title = document.createElement('div');
-  title.className = 'agy-ai-label';
-  title.textContent = 'Hugging Face Model Gallery';
-  card.appendChild(title);
-
-  var isRemoteLocalGallery = isRemoteLocalAiMode();
-  if (!isRemoteLocalGallery) {
-    // Format filter chips (All | LiteRT / NPU | GGUF) — Android only
-    var filterRow = document.createElement('div');
-    filterRow.className = 'agy-hf-filter-row';
-    filterRow.setAttribute('data-agy-hf-format-filters', '1');
-    [
-      { id: 'all', label: 'All' },
-      { id: 'litert', label: 'LiteRT / NPU' },
-      { id: 'gguf', label: 'GGUF' }
-    ].forEach(function (flt) {
-      var chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'agy-hf-filter-chip' + (localHfState.galleryFormatFilter === flt.id ? ' active' : '');
-      chip.setAttribute('data-agy-hf-format-filter', flt.id);
-      chip.textContent = flt.label;
-      chip.addEventListener('click', function () {
-        if (localHfState.galleryFormatFilter === flt.id) return;
-        localHfState.galleryFormatFilter = flt.id;
-        if (localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
-          runSearch();
-        } else {
-          rerenderLocalHf();
-        }
-      });
-      filterRow.appendChild(chip);
-    });
-    card.appendChild(filterRow);
-  }
-
-  var searchRow = document.createElement('div');
-  searchRow.className = 'agy-ai-row';
-  searchRow.style.flexWrap = 'nowrap';
-  var searchInput = document.createElement('input');
-  searchInput.type = 'text';
-  searchInput.className = 'agy-ai-input';
-  searchInput.setAttribute('data-agy-hf-search', '1');
-  searchInput.placeholder = isRemoteLocalGallery
-    ? 'Search Hugging Face (.gguf) for Desktop...'
-    : 'Search Hugging Face (.litertlm, .litert, .gguf)...';
-  searchInput.value = localHfState.searchQuery;
-  searchInput.addEventListener('input', function (ev) {
-    localHfState.searchQuery = String(ev.target.value || '');
-    if (!localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
-      localHfState.searchResults = null;
-      localHfState.searchError = '';
-      localHfState.expandedRepoId = '';
-      rerenderLocalHf();
-    }
-  });
-
-  function runSearch() {
+function createGallerySearchRunner() {
+  return function runSearch() {
     var q = localHfState.searchQuery.trim();
     if (!q) {
       localHfState.searchResults = null;
@@ -3767,38 +4870,11 @@ function renderGallerySection(body, data) {
       localHfState.searchError = 'Search error: ' + call.error;
     }
     rerenderLocalHf();
-  }
+  };
+}
 
-  searchInput.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      runSearch();
-    }
-  });
-  searchRow.appendChild(searchInput);
-
-  var searchBtn = document.createElement('button');
-  searchBtn.type = 'button';
-  searchBtn.className = 'agy-ai-btn agy-ai-btn-primary';
-  searchBtn.setAttribute('data-agy-hf-search-btn', '1');
-  searchBtn.disabled = localHfState.searchLoading;
-  searchBtn.textContent = localHfState.searchLoading ? 'Searching...' : 'Search';
-  searchBtn.addEventListener('click', runSearch);
-  searchRow.appendChild(searchBtn);
-  card.appendChild(searchRow);
-
-  if (localHfState.searchError) {
-    var sErr = document.createElement('div');
-    sErr.className = 'agy-ai-status err';
-    sErr.textContent = localHfState.searchError;
-    card.appendChild(sErr);
-  }
-
-  var dev = getDeviceInfo(data);
-  var list = document.createElement('div');
-  list.className = 'agy-hf-list';
-
-  function renderExpandedRepoFiles(parentCard, repoId) {
+function createGalleryRepoFilesRenderer(data, dev) {
+  return function renderExpandedRepoFiles(parentCard, repoId) {
     var filesWrap = document.createElement('div');
     filesWrap.className = 'agy-hf-files-wrap';
     if (localHfState.repoFilesLoading[repoId]) {
@@ -3867,7 +4943,7 @@ function renderGallerySection(body, data) {
               repoId: repoId,
               filename: fname,
               format: fFmt,
-              displayName: repoId.split('/').pop() + (fQuant ? (' ' + fQuant) : ''),
+              displayName: (repoId.split('/').pop() || repoId) + (fQuant ? (' ' + fQuant) : ''),
               sizeBytes: Number(f.sizeBytes || 0),
               sizeMb: fMb,
               quantization: fQuant,
@@ -3881,9 +4957,11 @@ function renderGallerySection(body, data) {
       }
     }
     parentCard.appendChild(filesWrap);
-  }
+  };
+}
 
-  function toggleInspectRepoFiles(repoId) {
+function createGalleryRepoInspector() {
+  return function toggleInspectRepoFiles(repoId) {
     if (localHfState.expandedRepoId === repoId) {
       localHfState.expandedRepoId = '';
       rerenderLocalHf();
@@ -3925,7 +5003,90 @@ function renderGallerySection(body, data) {
       localHfState.repoFilesError[repoId] = 'Error: ' + call.error;
     }
     rerenderLocalHf();
+  };
+}
+
+function buildCuratedDownloadSpec(c, repoId, filename) {
+  var cFmt = resolveModelFormatId(c);
+  var cIsLiteRt = isLiteRtModelFormat(cFmt);
+  return {
+    repoId: repoId,
+    filename: filename,
+    format: cFmt,
+    displayName: c.displayName || c.name || repoId,
+    sizeBytes: Number(c.sizeBytes || 0),
+    sizeMb: Number(c.sizeMb || 0),
+    quantization: c.quant || c.quantization || (cIsLiteRt ? 'INT4' : 'Q4_K_M'),
+    thinking: Boolean(c.thinking),
+    vision: Boolean(c.vision)
+  };
+}
+
+function renderGallerySection(body, data) {
+  var isRemoteLocalGallery = isRemoteLocalAiMode();
+  var dev = getDeviceInfo(data);
+  var renderExpandedRepoFiles = createGalleryRepoFilesRenderer(data, dev);
+  var toggleInspectRepoFiles = createGalleryRepoInspector();
+  var runSearch = createGallerySearchRunner();
+
+  if (!isRemoteLocalGallery) {
+    renderLocalGallerySubTab(body, data);
+    return;
   }
+
+  var card = document.createElement('div');
+  card.className = 'agy-ai-section agy-hf-card';
+
+  var title = document.createElement('div');
+  title.className = 'agy-ai-label';
+  title.textContent = 'Hugging Face Model Gallery';
+  card.appendChild(title);
+
+  var searchRow = document.createElement('div');
+  searchRow.className = 'agy-ai-row';
+  searchRow.style.flexWrap = 'nowrap';
+  var searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'agy-ai-input';
+  searchInput.setAttribute('data-agy-hf-search', '1');
+  searchInput.placeholder = 'Search Hugging Face (.gguf) for Desktop...';
+  searchInput.value = localHfState.searchQuery;
+  searchInput.addEventListener('input', function (ev) {
+    localHfState.searchQuery = String(ev.target.value || '');
+    if (!localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
+      localHfState.searchResults = null;
+      localHfState.searchError = '';
+      localHfState.expandedRepoId = '';
+      rerenderLocalHf();
+    }
+  });
+  searchInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runSearch();
+    }
+  });
+  searchRow.appendChild(searchInput);
+
+  var searchBtn = document.createElement('button');
+  searchBtn.type = 'button';
+  searchBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+  searchBtn.setAttribute('data-agy-hf-search-btn', '1');
+  searchBtn.disabled = localHfState.searchLoading;
+  searchBtn.textContent = localHfState.searchLoading ? 'Searching...' : 'Search';
+  searchBtn.addEventListener('click', runSearch);
+  searchRow.appendChild(searchBtn);
+  card.appendChild(searchRow);
+
+  if (localHfState.searchError) {
+    var sErr = document.createElement('div');
+    sErr.className = 'agy-ai-status err';
+    sErr.textContent = localHfState.searchError;
+    card.appendChild(sErr);
+  }
+
+  var list = document.createElement('div');
+  list.className = 'agy-hf-list';
 
   if (localHfState.searchResults !== null) {
     if (localHfState.searchResults.length === 0 && !localHfState.searchLoading) {
@@ -3984,15 +5145,7 @@ function renderGallerySection(body, data) {
       });
     }
   } else {
-    var curatedAll = getCuratedModels(data);
-    var activeFilter = localHfState.galleryFormatFilter || 'all';
-    var curated = curatedAll.filter(function (c) {
-      if (!c) return false;
-      var cFmt = resolveModelFormatId(c);
-      if (activeFilter === 'litert') return isLiteRtModelFormat(cFmt);
-      if (activeFilter === 'gguf') return cFmt === 'gguf';
-      return true;
-    });
+    var curated = sortCuratedModels(getCuratedModels(data), dev, localHfState.gallerySort || 'fit');
     if (curated.length === 0) {
       var noCur = document.createElement('div');
       noCur.className = 'agy-ai-hint';
@@ -4040,17 +5193,7 @@ function renderGallerySection(body, data) {
         cBtn.disabled = downloaded || downloading;
         cBtn.textContent = downloaded ? 'Downloaded' : (downloading ? 'Downloading...' : 'Download');
         cBtn.addEventListener('click', function () {
-          triggerDownload({
-            repoId: repoId,
-            filename: filename,
-            format: cFmt,
-            displayName: c.displayName || c.name || repoId,
-            sizeBytes: Number(c.sizeBytes || 0),
-            sizeMb: Number(c.sizeMb || 0),
-            quantization: c.quant || c.quantization || (cIsLiteRt ? 'INT4' : 'Q4_K_M'),
-            thinking: Boolean(c.thinking),
-            vision: Boolean(c.vision)
-          });
+          triggerDownload(buildCuratedDownloadSpec(c, repoId, filename));
         });
         cActions.appendChild(cBtn);
         cHead.appendChild(cActions);
@@ -4088,6 +5231,7 @@ function renderGallerySection(body, data) {
 function renderSettingsSection(body, data) {
   var card = document.createElement('div');
   card.className = 'agy-ai-section agy-hf-card';
+  card.setAttribute('data-agy-hf-settings-card', '1');
 
   var headBtn = document.createElement('button');
   headBtn.type = 'button';
@@ -4113,15 +5257,24 @@ function renderSettingsSection(body, data) {
   }
 
   var isRemoteLocalSet = isRemoteLocalAiMode();
+  var isDeskSet = isDesktopTargetMode();
   var base = getSettingsFromState(data);
   if (!localHfState.settingsDraft) {
     localHfState.settingsDraft = {
+      perfPreset: base.perfPreset,
       contextSize: base.contextSize,
       kvCacheQuant: base.kvCacheQuant,
       backend: base.backend,
       gpuLayers: base.gpuLayers,
       threads: base.threads,
+      threadsBatch: base.threadsBatch,
+      batchSize: base.batchSize,
+      ubatchSize: base.ubatchSize,
       flashAttn: base.flashAttn,
+      flashAttnMode: base.flashAttnMode,
+      cacheReuse: base.cacheReuse,
+      mmapMode: base.mmapMode,
+      mlock: base.mlock,
       liteRtBackend: base.liteRtBackend,
       idleTimeoutSec: base.idleTimeoutSec,
       compactLocalPrompt: base.compactLocalPrompt,
@@ -4131,17 +5284,81 @@ function renderSettingsSection(body, data) {
     };
   }
   var draft = localHfState.settingsDraft;
+  // Ensure newly added fields exist if draft was initialized before upgrade
+  if (draft.perfPreset === undefined) draft.perfPreset = base.perfPreset;
+  if (draft.threadsBatch === undefined) draft.threadsBatch = base.threadsBatch;
+  if (draft.batchSize === undefined) draft.batchSize = base.batchSize;
+  if (draft.ubatchSize === undefined) draft.ubatchSize = base.ubatchSize;
+  if (draft.flashAttnMode === undefined) draft.flashAttnMode = base.flashAttnMode;
+  if (draft.cacheReuse === undefined) draft.cacheReuse = base.cacheReuse;
+  if (draft.mmapMode === undefined) draft.mmapMode = base.mmapMode;
+  if (draft.mlock === undefined) draft.mlock = base.mlock;
   var dev = getDeviceInfo(data);
+  var rtInfo = getRuntimeInfo(data);
+  var gpuInfo = getDesktopGpuInfo(data);
+  var npuInfo = rtInfo.npu || getNpuInfo(data);
+  var liteRtInfo = rtInfo.litert || getLiteRtInfo(data);
+  var availBackends = rtInfo.availableBackends || ['cpu'];
+
+  // 1. Performance Presets segmented bar
+  var presetWrap = document.createElement('div');
+  presetWrap.className = 'agy-hf-field';
+  var presetHead = document.createElement('div');
+  presetHead.className = 'agy-hf-card-head';
+  var presetLbl = document.createElement('label');
+  presetLbl.className = 'agy-ai-hint';
+  presetLbl.textContent = 'Performance Presets';
+  presetHead.appendChild(presetLbl);
+  var curPreset = String(draft.perfPreset || 'auto').toLowerCase();
+  if (curPreset === 'custom') {
+    presetHead.appendChild(createHfBadge('Custom', 'accent'));
+  }
+  presetWrap.appendChild(presetHead);
+
+  var presetBar = document.createElement('div');
+  presetBar.className = 'agy-hf-preset-bar';
+  presetBar.setAttribute('role', 'group');
+  presetBar.setAttribute('aria-label', 'Performance Presets');
+  [
+    { id: 'auto', label: 'Auto' },
+    { id: 'fast', label: 'Fastest' },
+    { id: 'balanced', label: 'Balanced' },
+    { id: 'low_ram', label: 'Low RAM' },
+    { id: 'quality', label: 'Max Quality' }
+  ].forEach(function (pr) {
+    var isAct = curPreset === pr.id;
+    var pBtn = document.createElement('button');
+    pBtn.type = 'button';
+    pBtn.className = 'agy-hf-preset-btn' + (isAct ? ' active' : '');
+    pBtn.setAttribute('data-agy-hf-preset', pr.id);
+    pBtn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    pBtn.textContent = pr.label;
+    pBtn.addEventListener('click', function () {
+      var computed = computePerfPresetValues(pr.id, data);
+      // Preserve token and liteRtBackend
+      computed.liteRtBackend = draft.liteRtBackend || base.liteRtBackend;
+      computed.hfToken = draft.hfToken || '';
+      Object.keys(computed).forEach(function (k) {
+        draft[k] = computed[k];
+      });
+      localHfState.selectedBackend = String(draft.backend || 'cpu');
+      rerenderLocalHf();
+    });
+    presetBar.appendChild(pBtn);
+  });
+  presetWrap.appendChild(presetBar);
+  card.appendChild(presetWrap);
 
   if (dev.totalRamMb > 0) {
     var liveRamNote = document.createElement('div');
     liveRamNote.className = 'agy-ai-hint';
     liveRamNote.setAttribute('data-agy-hf-live-ram', '1');
-    liveRamNote.textContent = 'Available RAM: ' + formatGb(dev.availRamMb) + ' / ' + formatGb(dev.totalRamMb);
+    liveRamNote.textContent = 'Available RAM: ' + formatGb(dev.availRamMb) + ' / ' + formatGb(dev.totalRamMb)
+      + (isDeskSet && gpuInfo.vramTotalMb > 0 ? (' \u00b7 VRAM ' + formatGb(gpuInfo.vramFreeMb > 0 ? gpuInfo.vramFreeMb : gpuInfo.vramTotalMb) + ' / ' + formatGb(gpuInfo.vramTotalMb)) : '');
     card.appendChild(liveRamNote);
   }
 
-  function addSelectField(labelText, attrName, options, currentVal, onChange, subtitleText) {
+  function addSelectField(labelText, attrName, options, currentVal, onChange, subtitleText, onChangeSetsCustom) {
     var wrap = document.createElement('div');
     wrap.className = 'agy-hf-field';
     var lbl = document.createElement('label');
@@ -4172,6 +5389,9 @@ function renderSettingsSection(body, data) {
               valEl.textContent = item.label;
               valEl.title = item.label;
             }
+            if (onChangeSetsCustom !== false) {
+              draft.perfPreset = 'custom';
+            }
             onChange(selectedStr);
           }
         });
@@ -4185,12 +5405,13 @@ function renderSettingsSection(body, data) {
   }
 
   var ctxOptions = [
+    { value: 2048, label: '2048 tokens (Ultra Low RAM)' },
     { value: 4096, label: '4096 tokens' },
     { value: 8192, label: '8192 tokens' },
     { value: 16384, label: '16384 tokens' },
     { value: 32768, label: '32768 tokens' }
   ];
-  if (isRemoteLocalSet) {
+  if (isDeskSet) {
     ctxOptions.push({ value: 65536, label: '65536 tokens' });
   }
   var draftCtxNum = Number(draft.contextSize || 8192);
@@ -4212,114 +5433,79 @@ function renderSettingsSection(body, data) {
     rerenderLocalHf();
   }, 'Quantization precision for KV cache memory usage');
 
-  var ramEst = estimateLocalRamUsageMb(data, draftCtxNum, draft.kvCacheQuant);
+  // Live RAM / VRAM Estimator
+  var ramEst = estimateLocalRamUsageMb(data, draftCtxNum, draft.kvCacheQuant, draft.batchSize);
   var exceedsAvail = dev.availRamMb > 0 && ramEst.totalEstMb > dev.availRamMb * 0.9;
   var exceedsTotal = dev.totalRamMb > 0 && ramEst.totalEstMb > dev.totalRamMb * 0.65;
-  if (exceedsAvail || exceedsTotal || (draftCtxNum >= 16384 && ramEst.modelMb >= 1800)) {
+  var exceedsVram = isDeskSet && gpuInfo.vramTotalMb > 0 && ramEst.vramFit === 'spills_to_ram';
+  var estBox = document.createElement('div');
+  estBox.className = 'agy-ai-hint';
+  estBox.setAttribute('data-agy-hf-ram-estimator', '1');
+  var modelLabel = ramEst.modelName ? (' (' + ramEst.modelName + ')') : '';
+  var estLine = 'Estimated RAM: ~' + formatGb(ramEst.totalEstMb) + modelLabel + ' \u00b7 KV ' + formatMb(ramEst.kvMb, false);
+  if (isDeskSet && gpuInfo.vramTotalMb > 0) {
+    var vramNote = ramEst.vramFit === 'fits_vram'
+      ? ' \u00b7 Fits VRAM'
+      : (ramEst.vramFit === 'tight_vram' ? ' \u00b7 Tight VRAM' : ' \u00b7 Spills to RAM (partial GPU offload)');
+    estLine += vramNote;
+  }
+  estBox.textContent = estLine;
+  card.appendChild(estBox);
+
+  if (exceedsAvail || exceedsTotal || exceedsVram || (!isDeskSet && draftCtxNum >= 16384 && ramEst.modelMb >= 1800)) {
     var ramWarn = document.createElement('div');
     ramWarn.className = 'agy-hf-ram-warn' + ((dev.availRamMb > 0 && ramEst.totalEstMb > dev.availRamMb * 1.15) ? ' danger' : '');
     ramWarn.setAttribute('data-agy-hf-ram-warning', '1');
-    var modelLabel = ramEst.modelName ? (' for ' + ramEst.modelName) : '';
     var availPart = dev.availRamMb > 0 ? (' vs ' + formatGb(dev.availRamMb) + ' available RAM') : '';
-    ramWarn.textContent = 'High RAM estimate (~' + formatGb(ramEst.totalEstMb) + modelLabel
-      + ', KV ~' + formatMb(ramEst.kvMb, false) + availPart
-      + '). Large context windows may trigger Android LMK crash or auto-clamp — prefer 4096–8192 or q4_0 KV cache.';
+    if (isDeskSet) {
+      ramWarn.textContent = 'High memory estimate (~' + formatGb(ramEst.totalEstMb) + modelLabel
+        + ', KV ~' + formatMb(ramEst.kvMb, false) + availPart
+        + '). VRAM/RAM pressure — may slow down (partial offload) or fail to load. Lower context, use q4_0 KV cache, or switch to Balanced/Low RAM preset.';
+    } else {
+      ramWarn.textContent = 'High RAM estimate (~' + formatGb(ramEst.totalEstMb) + modelLabel
+        + ', KV ~' + formatMb(ramEst.kvMb, false) + availPart
+        + '). Large context windows may trigger Android LMK crash or auto-clamp — prefer 4096–8192 or q4_0 KV cache.';
+    }
     card.appendChild(ramWarn);
   }
 
-  var rbOptions = [
-    { value: 0, label: 'Off / Fast CPU (0 tokens)' },
-    { value: 512, label: 'Short (512 tokens)' },
-    { value: 1024, label: 'Balanced (1024 tokens)' },
-    { value: -1, label: 'Unlimited (-1)' }
-  ];
-  var draftRbNum = Number(draft.reasoningBudget !== undefined ? draft.reasoningBudget : 0);
-  if (isFinite(draftRbNum) && !rbOptions.some(function (o) { return o.value === draftRbNum; })) {
-    rbOptions.push({ value: draftRbNum, label: draftRbNum + ' tokens' });
-  }
-  addSelectField('Thinking / Reasoning Budget', 'data-agy-hf-reasoning-budget', rbOptions, draftRbNum, function (v) {
-    draft.reasoningBudget = Number(v);
-  }, 'Token cap for chain-of-thought reasoning on local models');
-
-  var toolsOptions = [
-    { value: 8, label: '8 tools (Fastest CPU)' },
-    { value: 16, label: '16 tools (Low Context)' },
-    { value: 24, label: '24 tools (Balanced)' },
-    { value: 32, label: '32 tools (Full Agent)' }
-  ];
-  var draftToolsNum = Number(draft.maxLocalTools || 24);
-  if (isFinite(draftToolsNum) && draftToolsNum > 0
-      && !toolsOptions.some(function (o) { return o.value === draftToolsNum; })) {
-    toolsOptions.push({ value: draftToolsNum, label: draftToolsNum + ' tools' });
-  }
-  addSelectField('Max Local Tools', 'data-agy-hf-max-tools', toolsOptions, draftToolsNum, function (v) {
-    draft.maxLocalTools = Number(v);
-  }, 'Limit tool definitions sent to keep prompt processing fast');
-
-  var rtInfo = getRuntimeInfo(data);
-  var npuInfo = rtInfo.npu || getNpuInfo(data);
-  var liteRtInfo = rtInfo.litert || getLiteRtInfo(data);
-  var availBackends = rtInfo.availableBackends || ['cpu'];
-  if (isRemoteLocalSet) {
-    var dGpu = getDesktopGpuInfo(data);
-    var dBackends = [];
-    if (dGpu.cuda) dBackends.push({ value: 'cuda', label: 'CUDA (NVIDIA GPU)', sub: 'Hardware CUDA offload on Desktop' });
-    if (dGpu.vulkan && dGpu.detected) dBackends.push({ value: 'vulkan', label: 'Vulkan GPU', sub: 'Hardware Vulkan GPU offload on Desktop' });
-    dBackends.push({ value: 'cpu', label: 'CPU (x64)', sub: 'Desktop CPU execution' });
-    addSelectField('Desktop llama.cpp Backend (.gguf)', 'data-agy-hf-backend', dBackends, draft.backend || dGpu.recommendedBackend, function (v) {
+  if (isDeskSet) {
+    var deskBackendItems = buildBackendPickerItems(availBackends, npuInfo, {
+      isDesktop: true,
+      hasCuda: gpuInfo.cuda,
+      hasVulkan: gpuInfo.vulkan && gpuInfo.detected
+    }).map(function (it) {
+      return { value: it.value, label: it.label, sub: it.sub };
+    });
+    addSelectField('llama.cpp Backend (.gguf)', 'data-agy-hf-backend', deskBackendItems, draft.backend || gpuInfo.recommendedBackend, function (v) {
       draft.backend = v;
       localHfState.selectedBackend = String(v || 'cpu');
       rerenderLocalHf();
     }, 'Compute backend used on Desktop llama-server');
 
-    addSelectField('GPU Offload Layers (-ngl)', 'data-agy-hf-gpu-layers', [
-      { value: -1, label: 'Auto (Smart VRAM)' },
-      { value: 99, label: 'Full GPU (99 layers)' },
-      { value: 32, label: '32 layers' },
-      { value: 20, label: '20 layers' },
-      { value: 0, label: 'CPU Only (0 layers)' }
-    ], draft.gpuLayers !== undefined ? draft.gpuLayers : -1, function (v) {
-      draft.gpuLayers = Number(v);
-    }, 'Number of transformer layers offloaded to Desktop GPU VRAM');
-
-    var thOpts = [
-      { value: 2, label: '2 threads' },
-      { value: 4, label: '4 threads' },
-      { value: 6, label: '6 threads' },
-      { value: 8, label: '8 threads' },
-      { value: 12, label: '12 threads' },
-      { value: 16, label: '16 threads' }
-    ];
-    var curTh = Number(draft.threads || 4);
-    if (isFinite(curTh) && curTh > 0 && !thOpts.some(function (o) { return o.value === curTh; })) {
-      thOpts.unshift({ value: curTh, label: curTh + ' threads' });
+    if (gpuInfo.detected) {
+      var deskNglOpts = [
+        { value: -1, label: 'Auto (Smart VRAM)' },
+        { value: 99, label: 'Full GPU (99 layers)' },
+        { value: 32, label: '32 layers' },
+        { value: 20, label: '20 layers' },
+        { value: 0, label: 'CPU Only (0 layers)' }
+      ];
+      var curDeskNgl = Number(draft.gpuLayers !== undefined ? draft.gpuLayers : -1);
+      if (!isFinite(curDeskNgl) || !deskNglOpts.some(function (o) { return o.value === curDeskNgl; })) {
+        deskNglOpts.unshift({ value: curDeskNgl, label: curDeskNgl + ' layers' });
+      }
+      addSelectField('GPU Offload Layers (-ngl)', 'data-agy-hf-gpu-layers', deskNglOpts, curDeskNgl, function (v) {
+        draft.gpuLayers = Number(v);
+      }, 'Number of transformer layers offloaded to Desktop GPU VRAM');
     }
-    addSelectField('CPU Threads', 'data-agy-hf-threads', thOpts, curTh, function (v) {
-      draft.threads = Number(v);
-    }, 'CPU worker threads used by Desktop llama-server');
-
-    var faLabel = document.createElement('label');
-    faLabel.className = 'agy-hf-checkbox-row';
-    var faCb = document.createElement('input');
-    faCb.type = 'checkbox';
-    faCb.setAttribute('data-agy-hf-flash-attn-cb', '1');
-    faCb.checked = draft.flashAttn !== false;
-    faCb.addEventListener('change', function (ev) {
-      draft.flashAttn = Boolean(ev.target.checked);
-    });
-    var faTxt = document.createElement('span');
-    faTxt.className = 'agy-ai-hint';
-    faTxt.textContent = 'Flash Attention (faster prompt processing & lower VRAM usage)';
-    faLabel.appendChild(faCb);
-    faLabel.appendChild(faTxt);
-    card.appendChild(faLabel);
   } else {
     addSelectField('LiteRT-LM Accelerator (.litertlm / .litert)', 'data-agy-hf-litert-backend', [
       {
         value: 'npu',
         label: formatBackendLabel('npu', npuInfo) + ' (Auto Fallback)',
         sub: liteRtInfo.npuReady
-          ? (npuInfo.name + ' NPU ready · auto-falls back to GPU/CPU if unsupported by model')
+          ? (npuInfo.name + ' NPU ready \u00b7 auto-falls back to GPU/CPU if unsupported by model')
           : 'Tries device NPU first, then gracefully falls back to GPU or CPU'
       },
       { value: 'gpu', label: 'GPU (LiteRT OpenCL/GL)', sub: 'Runs LiteRT-LM on mobile GPU with CPU fallback' },
@@ -4359,9 +5545,63 @@ function renderSettingsSection(body, data) {
       npuHint.textContent = npuInfo.statusMessage;
       card.appendChild(npuHint);
     }
+
+    var androidBackendLower = String(draft.backend || 'cpu').toLowerCase();
+    if (androidBackendLower === 'vulkan' || androidBackendLower === 'opencl' || androidBackendLower === 'npu') {
+      var androidNglOpts = [
+        { value: -1, label: 'Auto (All Layers)' },
+        { value: 99, label: 'Full Offload (99 layers)' },
+        { value: 20, label: 'Partial (20 layers)' },
+        { value: 0, label: 'CPU Only (0 layers)' }
+      ];
+      var curAndroidNgl = Number(draft.gpuLayers !== undefined ? draft.gpuLayers : -1);
+      if (!isFinite(curAndroidNgl) || !androidNglOpts.some(function (o) { return o.value === curAndroidNgl; })) {
+        androidNglOpts.unshift({ value: curAndroidNgl, label: curAndroidNgl + ' layers' });
+      }
+      addSelectField('GPU Offload Layers (-ngl)', 'data-agy-hf-gpu-layers', androidNglOpts, curAndroidNgl, function (v) {
+        draft.gpuLayers = Number(v);
+      }, 'Number of model layers offloaded to GPU/NPU accelerator');
+    }
   }
 
-  if (rtInfo.installed) {
+  // CPU Threads (-t) with hardware recommendation
+  var fallbackCpus = Number(dev.cpuCores || 0);
+  var fallbackThreads = fallbackCpus > 0 ? Math.max(2, Math.min(6, fallbackCpus - 2)) : 4;
+  var recThreadsHint = dev.recommendedThreads > 0
+    ? dev.recommendedThreads
+    : (isDeskSet
+        ? Math.max(2, Math.min(24, dev.physicalCores || (Math.floor((dev.logicalCores || dev.cpuCores || 4) / 2) || 2)))
+        : (dev.perfCores > 0 ? dev.perfCores : (dev.physicalCores > 0 ? dev.physicalCores : fallbackThreads)));
+  var maxThreadOpt = isDeskSet ? 32 : 16;
+  var thOpts = [];
+  [1, 2, 4, 6, 8, 12, 16].forEach(function (tv) {
+    if (tv <= maxThreadOpt) {
+      thOpts.push({ value: tv, label: tv + ' threads' + (tv === recThreadsHint ? ' (Recommended)' : '') });
+    }
+  });
+  if (isDeskSet) {
+    [24, 32].forEach(function (tv) {
+      if ((dev.logicalCores || dev.cpuCores || 0) >= tv - 4 || tv === 24) {
+        thOpts.push({ value: tv, label: tv + ' threads' + (tv === recThreadsHint ? ' (Recommended)' : '') });
+      }
+    });
+  }
+  var curTh = Number(draft.threads || recThreadsHint || 4);
+  if (isFinite(curTh) && curTh > 0 && !thOpts.some(function (o) { return o.value === curTh; })) {
+    thOpts.unshift({ value: curTh, label: curTh + ' threads' + (curTh === recThreadsHint ? ' (Recommended)' : '') });
+  }
+  addSelectField(
+    'CPU Threads (-t)',
+    'data-agy-hf-threads',
+    thOpts,
+    curTh,
+    function (v) {
+      draft.threads = Number(v);
+    },
+    'CPU worker threads used by llama-server (recommended: ' + recThreadsHint + ')'
+  );
+
+  if (rtInfo.installed && !isDeskSet) {
     var rtPkgWrap = document.createElement('div');
     rtPkgWrap.className = 'agy-hf-field';
     var rtPkgLbl = document.createElement('label');
@@ -4390,12 +5630,164 @@ function renderSettingsSection(body, data) {
     card.appendChild(rtPkgWrap);
   }
 
+  // 2. Collapsible Advanced Performance Tuning
+  var advToggle = document.createElement('button');
+  advToggle.type = 'button';
+  advToggle.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-collapse-btn';
+  advToggle.setAttribute('data-agy-hf-advanced-toggle', '1');
+  advToggle.setAttribute('aria-expanded', localHfState.advancedSettingsOpen ? 'true' : 'false');
+  advToggle.textContent = localHfState.advancedSettingsOpen
+    ? 'Hide Advanced Performance Tuning'
+    : 'Advanced Performance Tuning';
+  advToggle.addEventListener('click', function () {
+    localHfState.advancedSettingsOpen = !localHfState.advancedSettingsOpen;
+    rerenderLocalHf();
+  });
+  card.appendChild(advToggle);
+
+  if (localHfState.advancedSettingsOpen) {
+    var advBox = document.createElement('div');
+    advBox.className = 'agy-hf-advanced-box';
+    advBox.setAttribute('data-agy-hf-advanced-box', '1');
+
+    var tbOpts = [
+      { value: 0, label: 'Auto (same as -t)' },
+      { value: 2, label: '2 batch threads' },
+      { value: 4, label: '4 batch threads' },
+      { value: 6, label: '6 batch threads' },
+      { value: 8, label: '8 batch threads' },
+      { value: 12, label: '12 batch threads' },
+      { value: 16, label: '16 batch threads' }
+    ];
+    if (isDeskSet && (dev.logicalCores || dev.cpuCores || 0) >= 20) {
+      tbOpts.push({ value: 24, label: '24 batch threads' });
+    }
+    var curTb = Number(draft.threadsBatch !== undefined ? draft.threadsBatch : 0);
+    if (isFinite(curTb) && curTb >= 0 && !tbOpts.some(function (o) { return o.value === curTb; })) {
+      tbOpts.push({ value: curTb, label: curTb + ' batch threads' });
+    }
+    addSelectField('Batch Threads (-tb)', 'data-agy-hf-threads-batch', tbOpts, curTb, function (v) {
+      draft.threadsBatch = Number(v);
+    }, 'Prompt-evaluation thread count; Auto uses the same value as CPU Threads');
+
+    var batchOpts = [
+      { value: 256, label: '256 (Low RAM)' },
+      { value: 512, label: '512 (Standard)' },
+      { value: 1024, label: '1024 (Fast Prompting)' },
+      { value: 2048, label: '2048 (High Throughput)' }
+    ];
+    var curBatch = Number(draft.batchSize || 512);
+    if (isFinite(curBatch) && curBatch >= 64 && !batchOpts.some(function (o) { return o.value === curBatch; })) {
+      batchOpts.unshift({ value: curBatch, label: curBatch + ' tokens' });
+    }
+    addSelectField('Prompt Batch Size (-b)', 'data-agy-hf-batch-size', batchOpts, curBatch, function (v) {
+      draft.batchSize = Number(v);
+      if (Number(draft.ubatchSize || 0) > draft.batchSize) {
+        draft.ubatchSize = draft.batchSize;
+      }
+      rerenderLocalHf();
+    }, 'Maximum logical batch size during prompt evaluation');
+
+    var ubatchOpts = [
+      { value: 128, label: '128 (Low RAM)' },
+      { value: 256, label: '256 (Mobile default)' },
+      { value: 512, label: '512 (Desktop / GPU)' },
+      { value: 1024, label: '1024 (High VRAM)' }
+    ];
+    var curUBatch = Number(draft.ubatchSize || 256);
+    if (isFinite(curUBatch) && curUBatch >= 32 && !ubatchOpts.some(function (o) { return o.value === curUBatch; })) {
+      ubatchOpts.unshift({ value: curUBatch, label: curUBatch + ' tokens' });
+    }
+    addSelectField('Micro-batch Size (-ub)', 'data-agy-hf-ubatch-size', ubatchOpts, curUBatch, function (v) {
+      var chosen = Number(v);
+      if (chosen > Number(draft.batchSize || 512)) {
+        draft.batchSize = chosen;
+      }
+      draft.ubatchSize = chosen;
+      rerenderLocalHf();
+    }, 'Physical micro-batch size; must not exceed Prompt Batch Size (-b)');
+
+    addSelectField('Flash Attention (--flash-attn)', 'data-agy-hf-flash-attn-mode', [
+      { value: 'auto', label: 'Auto (Runtime decides)', sub: 'Lets llama-server pick the best compatible mode' },
+      { value: 'on', label: 'On (Faster & less VRAM)', sub: 'Enables Flash Attention for faster prompt ingest' },
+      { value: 'off', label: 'Off (Compatibility)', sub: 'Disables Flash Attention if encountering artifacts' }
+    ], draft.flashAttnMode || 'on', function (v) {
+      draft.flashAttnMode = String(v || 'auto');
+      draft.flashAttn = draft.flashAttnMode !== 'off';
+    }, 'Flash Attention mode for faster prompt processing');
+
+    addSelectField('Prompt Cache Reuse (--cache-reuse)', 'data-agy-hf-cache-reuse', [
+      { value: 0, label: 'Off (0)' },
+      { value: 128, label: '128 tokens' },
+      { value: 256, label: '256 tokens (Recommended)' },
+      { value: 512, label: '512 tokens' },
+      { value: 1024, label: '1024 tokens' }
+    ], Number(draft.cacheReuse !== undefined ? draft.cacheReuse : 256), function (v) {
+      draft.cacheReuse = Number(v);
+    }, 'Reuses KV chunks across turns for faster follow-up prompts');
+
+    addSelectField('Memory Mapping (mmap)', 'data-agy-hf-mmap-mode', [
+      { value: 'auto', label: 'Auto (Recommended)', sub: 'OS-managed mmap; lowest startup RAM footprint' },
+      { value: 'no_mmap', label: 'Disabled (--no-mmap)', sub: 'Loads weights directly into RAM; faster on some filesystems, higher peak RAM' }
+    ], draft.mmapMode || 'auto', function (v) {
+      draft.mmapMode = String(v || 'auto');
+    }, 'How model weights are mapped into memory');
+
+    var mlockLabel = document.createElement('label');
+    mlockLabel.className = 'agy-hf-checkbox-row';
+    var mlockCb = document.createElement('input');
+    mlockCb.type = 'checkbox';
+    mlockCb.setAttribute('data-agy-hf-mlock-cb', '1');
+    mlockCb.checked = Boolean(draft.mlock);
+    mlockCb.addEventListener('change', function (ev) {
+      draft.mlock = Boolean(ev.target.checked);
+      draft.perfPreset = 'custom';
+    });
+    var mlockTxt = document.createElement('span');
+    mlockTxt.className = 'agy-ai-hint';
+    mlockTxt.textContent = 'Lock Model in RAM (--mlock) — prevents swapping; may trigger OOM / LMK on low RAM devices';
+    mlockLabel.appendChild(mlockCb);
+    mlockLabel.appendChild(mlockTxt);
+    advBox.appendChild(mlockLabel);
+
+    var rbOptions = [
+      { value: 0, label: 'Off / Fast CPU (0 tokens)' },
+      { value: 512, label: 'Short (512 tokens)' },
+      { value: 1024, label: 'Balanced (1024 tokens)' },
+      { value: -1, label: 'Unlimited (-1)' }
+    ];
+    var draftRbNum = Number(draft.reasoningBudget !== undefined ? draft.reasoningBudget : 0);
+    if (isFinite(draftRbNum) && !rbOptions.some(function (o) { return o.value === draftRbNum; })) {
+      rbOptions.push({ value: draftRbNum, label: draftRbNum + ' tokens' });
+    }
+    addSelectField('Thinking / Reasoning Budget', 'data-agy-hf-reasoning-budget', rbOptions, draftRbNum, function (v) {
+      draft.reasoningBudget = Number(v);
+    }, 'Token cap for chain-of-thought reasoning on local models');
+
+    var toolsOptions = [
+      { value: 8, label: '8 tools (Fastest CPU)' },
+      { value: 16, label: '16 tools (Low Context)' },
+      { value: 24, label: '24 tools (Balanced)' },
+      { value: 32, label: '32 tools (Full Agent)' }
+    ];
+    var draftToolsNum = Number(draft.maxLocalTools || 24);
+    if (isFinite(draftToolsNum) && draftToolsNum > 0
+        && !toolsOptions.some(function (o) { return o.value === draftToolsNum; })) {
+      toolsOptions.push({ value: draftToolsNum, label: draftToolsNum + ' tools' });
+    }
+    addSelectField('Max Local Tools', 'data-agy-hf-max-tools', toolsOptions, draftToolsNum, function (v) {
+      draft.maxLocalTools = Number(v);
+    }, 'Limit tool definitions sent to keep prompt processing fast');
+
+    card.appendChild(advBox);
+  }
+
   addSelectField('Auto-Unload Idle', 'data-agy-hf-idle', [
     { value: 120, label: '2 minutes (120s)' },
     { value: 300, label: '5 minutes (300s)' },
     { value: 600, label: '10 minutes (600s)' },
     { value: 0, label: 'Never' }
-  ], draft.idleTimeoutSec, function (v) { draft.idleTimeoutSec = Number(v); }, 'Automatically free RAM when the local model stays idle');
+  ], draft.idleTimeoutSec, function (v) { draft.idleTimeoutSec = Number(v); }, 'Automatically free RAM when the local model stays idle', false);
 
   var compactLabel = document.createElement('label');
   compactLabel.className = 'agy-hf-checkbox-row';
@@ -4405,6 +5797,7 @@ function renderSettingsSection(body, data) {
   compactCb.checked = Boolean(draft.compactLocalPrompt);
   compactCb.addEventListener('change', function (ev) {
     draft.compactLocalPrompt = Boolean(ev.target.checked);
+    draft.perfPreset = 'custom';
   });
   var compactTxt = document.createElement('span');
   compactTxt.className = 'agy-ai-hint';
@@ -4469,17 +5862,34 @@ function renderSettingsSection(body, data) {
   saveBtn.textContent = localHfState.settingsSaving ? 'Saving...' : 'Save Local Settings';
   saveBtn.addEventListener('click', function () {
     var srvNow = getServerInfo(localHfState.data);
+    var faMode = String(draft.flashAttnMode || (draft.flashAttn !== false ? 'on' : 'off')).trim().toLowerCase();
+    if (faMode !== 'auto' && faMode !== 'on' && faMode !== 'off') faMode = isDeskSet ? 'on' : 'auto';
     var payload = {
+      perfPreset: String(draft.perfPreset || 'auto'),
       contextSize: Number(draft.contextSize || 8192),
       kvCacheQuant: String(draft.kvCacheQuant || 'q8_0'),
       backend: String(draft.backend || 'cpu'),
-      liteRtBackend: String(draft.liteRtBackend || 'npu'),
+      gpuLayers: Number(draft.gpuLayers !== undefined ? draft.gpuLayers : -1),
+      threads: Number(draft.threads || 4),
+      threadsBatch: Number(draft.threadsBatch || 0),
+      batchSize: Number(draft.batchSize || 512),
+      ubatchSize: Math.min(Number(draft.batchSize || 512), Number(draft.ubatchSize || 256)),
+      cacheReuse: Number(draft.cacheReuse !== undefined ? draft.cacheReuse : 256),
+      mmapMode: String(draft.mmapMode || 'auto'),
+      mlock: Boolean(draft.mlock),
       idleTimeoutSec: Number(draft.idleTimeoutSec || 0),
       compactLocalPrompt: Boolean(draft.compactLocalPrompt),
       reasoningBudget: Number(draft.reasoningBudget !== undefined ? draft.reasoningBudget : 0),
       maxLocalTools: Number(draft.maxLocalTools || 24),
       autoRestart: Boolean(srvNow.running && srvNow.activeModelId)
     };
+    if (isDeskSet) {
+      payload.flashAttn = faMode !== 'off';
+      payload.flashAttnMode = faMode;
+    } else {
+      payload.flashAttn = faMode;
+      payload.liteRtBackend = String(draft.liteRtBackend || 'npu');
+    }
     if (localHfState.settingsTokenClear) {
       payload.clearHfToken = true;
     } else if (draft.hfToken && draft.hfToken.trim()) {
@@ -4487,9 +5897,6 @@ function renderSettingsSection(body, data) {
     }
     if (isRemoteLocalAiMode()) {
       delete payload.liteRtBackend;
-      if (draft.gpuLayers !== undefined) payload.gpuLayers = Number(draft.gpuLayers);
-      if (Number(draft.threads) > 0) payload.threads = Number(draft.threads);
-      payload.flashAttn = draft.flashAttn !== false;
       localHfState.settingsSaving = true;
       rerenderLocalHf();
       invokeRemoteDesktopLocalAi('updateSettings', payload, 20000).then(function (res) {
@@ -4530,7 +5937,9 @@ function renderSettingsSection(body, data) {
       localHfState.selectedBackend = payload.backend;
       if (localHfState.data && localHfState.data.settings && typeof localHfState.data.settings === 'object') {
         localHfState.data.settings.backend = payload.backend;
-        localHfState.data.settings.liteRtBackend = payload.liteRtBackend;
+        if (payload.liteRtBackend) {
+          localHfState.data.settings.liteRtBackend = payload.liteRtBackend;
+        }
       }
       localHfState.settingsTokenClear = false;
       localHfState.settingsDraft = null;
@@ -4575,6 +5984,1712 @@ function renderSettingsSection(body, data) {
   card.appendChild(saveRow);
 
   body.appendChild(card);
+}
+
+function getLocalEngineSummary(data) {
+  var rt = getRuntimeInfo(data);
+  var liteRt = rt.litert || getLiteRtInfo(data);
+  var isDesk = isDesktopTargetMode();
+  var isWin = isWindowsDesktopPlatform() || isDesk;
+  var anyRuntimeInstalled = isDesk ? Boolean(rt.installed) : Boolean(rt.installed || liteRt.installed);
+  var isInstallingAny = Boolean(rt.installing || (!isDesk && liteRt.installing) || localHfState.runtimeInstalling || (!isDesk && localHfState.liteRtInstalling));
+  return {
+    rt: rt,
+    liteRt: liteRt,
+    isWin: isWin,
+    isDesk: isDesk,
+    anyRuntimeInstalled: anyRuntimeInstalled,
+    isInstallingAny: isInstallingAny
+  };
+}
+
+function renderLocalSubTabs(body, data, opts) {
+  var info = getLocalEngineSummary(data);
+  var active = localHfState.activeSubTab || 'models';
+  var subTabSectionToggle = (opts && opts.sectionToggle) || '';
+  var bar = document.createElement('div');
+  bar.className = 'agy-hf-subtabs';
+  bar.setAttribute('role', 'tablist');
+  bar.setAttribute('data-agy-hf-subtabs', '1');
+
+  function addTab(id, label, showDot, dotKind) {
+    var isAct = active === id;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'agy-hf-subtab' + (isAct ? ' active' : '');
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    btn.setAttribute('data-agy-hf-subtab', id);
+    var txt = document.createElement('span');
+    txt.textContent = label;
+    btn.appendChild(txt);
+    if (showDot) {
+      var dot = document.createElement('span');
+      dot.className = 'agy-hf-subtab-dot ' + dotKind;
+      dot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dot);
+    }
+    var toggleSubDest = localHfState.activeSubTab === 'engines' ? 'gallery' : 'engines';
+    btn.addEventListener('click', function () {
+      if (active === id) {
+        if (subTabSectionToggle === 'engines') {
+          switchLocalSubTab(toggleSubDest);
+        }
+        return;
+      }
+      switchLocalSubTab(id);
+    });
+    bar.appendChild(btn);
+  }
+
+  addTab('models', 'My Models', false, '');
+  addTab('gallery', 'Gallery', false, '');
+  var engShowDot = false;
+  var engDotKind = '';
+  if (info.isInstallingAny) {
+    engShowDot = true;
+    engDotKind = 'accent';
+  } else if (!info.anyRuntimeInstalled || info.rt.needsRepair) {
+    engShowDot = true;
+    engDotKind = 'warn';
+  }
+  addTab('engines', 'Engines', engShowDot, engDotKind);
+  body.appendChild(bar);
+}
+
+function renderLocalModelsSubTab(body, data) {
+  var dev = getDeviceInfo(data);
+  var info = getLocalEngineSummary(data);
+  var rt = info.rt;
+  var liteRt = info.liteRt;
+  var npuInfo = rt.npu || getNpuInfo(data);
+  var srv = getServerInfo(data);
+  var isStarting = localHfState.serverStarting || srv.state === 'starting';
+  var serverStatus = isStarting ? 'starting' : srv.state;
+  var activeId = isStarting
+    ? String(localHfState.startingModelId || srv.activeModelId || '')
+    : srv.activeModelId;
+
+  // 1. Compact System Status Ribbon
+  var ribbon = document.createElement('div');
+  ribbon.className = 'agy-hf-ribbon';
+
+  var ribbonTop = document.createElement('div');
+  ribbonTop.className = 'agy-hf-ribbon-top';
+
+  var summary = document.createElement('div');
+  summary.className = 'agy-hf-ribbon-summary';
+  var summaryParts = [];
+  if (info.isDesk) {
+    var deskGpu = getDesktopGpuInfo(data);
+    if (deskGpu.detected && deskGpu.name) {
+      summaryParts.push(deskGpu.vramTotalMb > 0 ? (deskGpu.name + ' ' + formatGb(deskGpu.vramTotalMb) + ' VRAM') : deskGpu.name);
+    } else if (dev.totalRamMb > 0) {
+      summaryParts.push(formatGb(dev.availRamMb) + ' RAM free');
+    }
+  } else {
+    if (dev.totalRamMb > 0) {
+      summaryParts.push(formatGb(dev.availRamMb) + ' RAM free');
+    }
+    if (dev.freeStorageMb > 0) {
+      summaryParts.push(formatGb(dev.freeStorageMb) + ' disk');
+    }
+  }
+  summary.textContent = summaryParts.join('  \u00b7  ');
+  ribbonTop.appendChild(summary);
+
+  if (info.isDesk) {
+    var deskGpuChip = getDesktopGpuInfo(data);
+    if (deskGpuChip.detected && deskGpuChip.name) {
+      var gpuChip = document.createElement('span');
+      gpuChip.className = 'agy-hf-ribbon-npu';
+      gpuChip.setAttribute('data-agy-hf-gpu-info', '1');
+      gpuChip.textContent = deskGpuChip.cuda ? 'CUDA GPU' : (deskGpuChip.vulkan ? 'Vulkan GPU' : 'GPU');
+      ribbonTop.appendChild(gpuChip);
+    }
+  } else if (!info.isWin && npuInfo.hardwareDetected) {
+    var npuChip = document.createElement('span');
+    npuChip.className = 'agy-hf-ribbon-npu';
+    npuChip.setAttribute('data-agy-hf-npu-info', '1');
+    npuChip.textContent = npuInfo.name || 'NPU';
+    ribbonTop.appendChild(npuChip);
+  }
+
+  var engLink = document.createElement('button');
+  engLink.type = 'button';
+  engLink.className = 'agy-hf-link-btn';
+  engLink.setAttribute('data-agy-hf-open-engines', '1');
+  engLink.textContent = 'Engines \u203a';
+  engLink.addEventListener('click', function () {
+    switchLocalSubTab('engines');
+  });
+  ribbonTop.appendChild(engLink);
+  ribbon.appendChild(ribbonTop);
+
+  // Setup / Active / Error status strip
+  var strip = null;
+  if (!info.anyRuntimeInstalled) {
+    strip = document.createElement('div');
+    strip.className = 'agy-hf-setup-strip warn';
+    strip.setAttribute('data-agy-hf-setup-strip', '1');
+    var stripTxt = document.createElement('span');
+    stripTxt.className = 'agy-hf-setup-text';
+    stripTxt.textContent = info.isWin ? 'llama.cpp not installed yet' : 'LiteRT-LM & llama.cpp not installed yet';
+    strip.appendChild(stripTxt);
+    var setupBtn = document.createElement('button');
+    setupBtn.type = 'button';
+    setupBtn.className = 'agy-hf-strip-btn';
+    setupBtn.setAttribute('data-agy-hf-setup-btn', '1');
+    setupBtn.textContent = 'Setup';
+    setupBtn.addEventListener('click', function () {
+      switchLocalSubTab('engines');
+    });
+    strip.appendChild(setupBtn);
+  } else if (rt.needsRepair) {
+    strip = document.createElement('div');
+    strip.className = 'agy-hf-setup-strip warn';
+    strip.setAttribute('data-agy-hf-setup-strip', '1');
+    var stripTxt = document.createElement('span');
+    stripTxt.className = 'agy-hf-setup-text';
+    stripTxt.textContent = 'llama.cpp needs repair';
+    strip.appendChild(stripTxt);
+    var repairLink = document.createElement('button');
+    repairLink.type = 'button';
+    repairLink.className = 'agy-hf-strip-btn';
+    repairLink.textContent = 'Repair';
+    repairLink.addEventListener('click', function () {
+      switchLocalSubTab('engines');
+    });
+    strip.appendChild(repairLink);
+  } else if (isStarting && activeId) {
+    strip = document.createElement('div');
+    strip.className = 'agy-hf-setup-strip accent';
+    strip.setAttribute('data-agy-hf-active-strip', '1');
+    var stripTxt = document.createElement('span');
+    stripTxt.className = 'agy-hf-setup-text';
+    stripTxt.textContent = 'Starting: ' + (resolveModelDisplayName(data, activeId) || activeId) + '...';
+    strip.appendChild(stripTxt);
+    var stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'agy-hf-strip-btn';
+    stopBtn.disabled = localHfState.serverStopping;
+    stopBtn.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop';
+    stopBtn.addEventListener('click', triggerStopServerAction);
+    strip.appendChild(stopBtn);
+  } else if (srv.running && srv.activeModelId) {
+    strip = document.createElement('div');
+    strip.className = 'agy-hf-setup-strip fit';
+    strip.setAttribute('data-agy-hf-active-strip', '1');
+    var stripTxt = document.createElement('span');
+    stripTxt.className = 'agy-hf-setup-text';
+    var engPart = srv.engine === 'litert-lm'
+      ? 'LiteRT-LM'
+      : (srv.engine === 'llama.cpp' ? 'llama.cpp' : '');
+    var bePart = srv.npuActive ? 'NPU' : (srv.loadedBackend ? String(srv.loadedBackend).toUpperCase() : '');
+    var activeMeta = [engPart, bePart].filter(Boolean).join(' \u00b7 ');
+    stripTxt.textContent = 'Active: ' + (srv.activeModelName || srv.activeModelId) + (activeMeta ? (' \u00b7 ' + activeMeta) : '');
+    strip.appendChild(stripTxt);
+    var stopBtn2 = document.createElement('button');
+    stopBtn2.type = 'button';
+    stopBtn2.className = 'agy-hf-strip-btn';
+    stopBtn2.disabled = localHfState.serverStopping;
+    stopBtn2.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop';
+    stopBtn2.addEventListener('click', triggerStopServerAction);
+    strip.appendChild(stopBtn2);
+  } else if (serverStatus === 'error' && srv.lastError) {
+    strip = document.createElement('div');
+    strip.className = 'agy-hf-setup-strip err';
+    var stripTxt = document.createElement('span');
+    stripTxt.className = 'agy-hf-setup-text';
+    var errShort = String(srv.lastError);
+    if (errShort.length > 68) errShort = errShort.slice(0, 65) + '...';
+    stripTxt.textContent = errShort;
+    strip.appendChild(stripTxt);
+    var logBtn = document.createElement('button');
+    logBtn.type = 'button';
+    logBtn.className = 'agy-hf-strip-btn';
+    logBtn.textContent = 'Logs';
+    logBtn.addEventListener('click', function () {
+      localHfState.serverLogOpen = true;
+      switchLocalSubTab('engines');
+    });
+    strip.appendChild(logBtn);
+  }
+  if (strip) ribbon.appendChild(strip);
+  body.appendChild(ribbon);
+
+  // 2. Installed Models Header Row
+  var downloaded = getDownloadedModels(data);
+  var dlKeys = Object.keys(localHfState.activeDownloads);
+  var secHead = document.createElement('div');
+  secHead.className = 'agy-hf-section-head';
+
+  var secTitleWrap = document.createElement('div');
+  secTitleWrap.className = 'agy-hf-section-title-wrap';
+  var secTitle = document.createElement('span');
+  secTitle.className = 'agy-hf-section-title';
+  secTitle.textContent = 'Installed Models';
+  secTitleWrap.appendChild(secTitle);
+  if (downloaded.length > 0) {
+    var secCount = document.createElement('span');
+    secCount.className = 'agy-hf-section-count';
+    secCount.textContent = '(' + downloaded.length + ')';
+    secTitleWrap.appendChild(secCount);
+  }
+  secHead.appendChild(secTitleWrap);
+
+  var secActions = document.createElement('div');
+  secActions.className = 'agy-hf-section-actions';
+
+  if (!info.isDesk) {
+    var importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'agy-hf-pill-action-primary';
+    importBtn.setAttribute('data-agy-hf-open-storage', '1');
+    importBtn.disabled = localHfState.localImporting;
+    importBtn.appendChild(createLocalSvgIcon('plus'));
+    var importTxt = document.createElement('span');
+    importTxt.textContent = localHfState.localImporting ? 'Opening...' : 'Import';
+    importBtn.appendChild(importTxt);
+    importBtn.addEventListener('click', triggerOpenLocalModelPicker);
+    secActions.appendChild(importBtn);
+  }
+
+  var scanIconBtn = document.createElement('button');
+  scanIconBtn.type = 'button';
+  scanIconBtn.className = 'agy-hf-icon-btn';
+  scanIconBtn.setAttribute('data-agy-hf-scan-storage', '1');
+  scanIconBtn.setAttribute('aria-label', info.isDesk ? 'Scan Local Folders' : 'Scan Storage');
+  scanIconBtn.title = isRemoteLocalAiMode()
+    ? 'Scan Desktop folders (Paragrav models, Downloads, Documents, Models, LM Studio) for .gguf files'
+    : (info.isWin
+        ? 'Scan Windows folders for .gguf files'
+        : 'Scan storage for .litertlm, .litert, or .gguf files');
+  scanIconBtn.disabled = localHfState.storageScanLoading;
+  scanIconBtn.appendChild(createLocalSvgIcon('scan'));
+  scanIconBtn.addEventListener('click', triggerScanExternalStorage);
+  secActions.appendChild(scanIconBtn);
+
+  secHead.appendChild(secActions);
+  body.appendChild(secHead);
+
+  if (localHfState.localImportMsg) {
+    var impMsg = document.createElement('div');
+    impMsg.className = 'agy-ai-status ok';
+    impMsg.textContent = localHfState.localImportMsg;
+    body.appendChild(impMsg);
+  }
+
+  if (localHfState.storageScanOpen) {
+    renderRecommendedStorageSection(body, data);
+  }
+
+  if (dlKeys.length > 0) {
+    renderRecommendedActiveDownloadCards(body);
+  }
+
+  // Installed model cards
+  downloaded.forEach(function (m) {
+    if (!m) return;
+    var id = String(m.id || m.modelId || '');
+    if (!id) return;
+    var modelFormat = resolveModelFormatId(m);
+    var modelIsLiteRt = isLiteRtModelFormat(modelFormat);
+    var modelIsExternal = isExternalLinkedModel(m);
+    var isLoaded = srv.running && !isStarting && srv.activeModelId === id;
+    var isStartingThis = isStarting && activeId === id;
+
+    var card = document.createElement('div');
+    card.className = 'agy-hf-model-card';
+    card.setAttribute('data-agy-hf-local-model', id);
+
+    card.appendChild(createFormatTile(modelFormat));
+
+    var modelBody = document.createElement('div');
+    modelBody.className = 'agy-hf-model-body';
+
+    var titleRow = document.createElement('div');
+    titleRow.className = 'agy-hf-model-title-row';
+    var nameEl = document.createElement('div');
+    nameEl.className = 'agy-hf-model-title';
+    nameEl.textContent = stripRedundantFormatSuffix(m.displayName || m.name || m.filename || id);
+    titleRow.appendChild(nameEl);
+
+    var statusInline = document.createElement('span');
+    statusInline.className = 'agy-hf-status-inline';
+    var statusDot = document.createElement('span');
+    var statusLbl = document.createElement('span');
+    if (isStartingThis) {
+      statusDot.className = 'agy-hf-status-dot accent';
+      statusLbl.textContent = 'Starting';
+    } else if (isLoaded) {
+      statusDot.className = 'agy-hf-status-dot fit';
+      statusLbl.textContent = localHfState.restartRequired ? 'Active \u00b7 Reload' : 'Active';
+    } else {
+      statusDot.className = 'agy-hf-status-dot muted';
+      statusLbl.textContent = 'Ready';
+    }
+    statusInline.appendChild(statusDot);
+    statusInline.appendChild(statusLbl);
+    titleRow.appendChild(statusInline);
+    modelBody.appendChild(titleRow);
+
+    var metaParts = [];
+    metaParts.push(modelFormat === 'litertlm' ? 'LiteRT-LM' : (modelFormat === 'litert' ? 'LiteRT' : 'GGUF'));
+    var quant = m.quant || m.quantization || '';
+    if (quant) metaParts.push(String(quant));
+    var szMb = m.sizeMb !== undefined ? Number(m.sizeMb) : (Number(m.sizeBytes || 0) / (1024 * 1024));
+    if (szMb > 0) metaParts.push(formatMb(szMb, false));
+    if (m.targetLabel && m.targetLabel !== 'CPU / GPU') metaParts.push(String(m.targetLabel));
+    else metaParts.push(modelIsLiteRt ? 'NPU' : 'CPU');
+    if (modelIsExternal) metaParts.push('Storage');
+    var compat = normalizeCompatibility(m.compatibility, szMb, dev.totalRamMb, dev.availRamMb);
+    if (compat.cls === 'tight' || compat.cls === 'too-large') {
+      metaParts.push(shortCompatLabel(compat.cls));
+    }
+    var metaEl = document.createElement('div');
+    metaEl.className = 'agy-hf-model-meta';
+    metaEl.textContent = metaParts.join(' \u00b7 ');
+    modelBody.appendChild(metaEl);
+    card.appendChild(modelBody);
+
+    var cardActions = document.createElement('div');
+    cardActions.className = 'agy-hf-model-actions';
+
+    if (isRemoteLocalAiMode()) {
+      var modelEnabledCard = (m.enabled !== undefined) ? Boolean(m.enabled) : !Boolean(m.disabled);
+      var togCardBtn = document.createElement('button');
+      togCardBtn.type = 'button';
+      togCardBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-toggle-btn ' + (modelEnabledCard ? 'enabled' : 'disabled');
+      togCardBtn.setAttribute('data-agy-hf-toggle-model', id);
+      togCardBtn.setAttribute('aria-pressed', modelEnabledCard ? 'true' : 'false');
+      togCardBtn.disabled = Boolean(localHfState.togglingModels[id]);
+      togCardBtn.textContent = localHfState.togglingModels[id]
+        ? 'Saving...'
+        : (modelEnabledCard ? 'Enabled' : 'Disabled');
+      togCardBtn.title = modelEnabledCard
+        ? 'Disable this local model in Desktop Model Picker'
+        : 'Enable this local model in Desktop Model Picker';
+      togCardBtn.addEventListener('click', function () {
+        toggleRemoteLocalModelEnabled(id, !modelEnabledCard, m.displayName || m.filename || id);
+      });
+      cardActions.appendChild(togCardBtn);
+    }
+
+    var startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'agy-ai-btn agy-ai-btn-sm' + ((isLoaded || isStartingThis) ? '' : ' agy-ai-btn-primary');
+    startBtn.setAttribute('data-agy-hf-start-model', id);
+    startBtn.disabled = isStartingThis || isLoaded;
+    startBtn.textContent = isStartingThis ? 'Starting...' : (isLoaded ? 'Loaded' : 'Load');
+    startBtn.addEventListener('click', function () {
+      triggerStartLocalModel(m, null);
+    });
+    cardActions.appendChild(startBtn);
+
+    var moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'agy-hf-more-btn';
+    moreBtn.setAttribute('data-agy-hf-model-menu', id);
+    moreBtn.setAttribute('aria-label', 'More actions');
+    moreBtn.appendChild(createLocalSvgIcon('more-v'));
+    moreBtn.addEventListener('click', function () {
+      openLocalModelActionsSheet(m, { isLoaded: isLoaded, isStarting: isStartingThis });
+    });
+    cardActions.appendChild(moreBtn);
+    card.appendChild(cardActions);
+
+    body.appendChild(card);
+  });
+
+  // Desktop Ollama panel (Windows Desktop & Remote Desktop Control)
+  if (info.isDesk) {
+    var gpuInfoO = getDesktopGpuInfo(data);
+    if (gpuInfoO.ollamaInstalled || gpuInfoO.ollamaRunning || gpuInfoO.ollamaModels.length > 0 || isRemoteLocalAiMode()) {
+      var oWrap = document.createElement('div');
+      oWrap.className = 'agy-ai-section agy-hf-card';
+      oWrap.setAttribute('data-testid', 'agy-remote-ollama-panel');
+      var oHead = document.createElement('div');
+      oHead.className = 'agy-hf-card-head';
+      var oLbl = document.createElement('span');
+      oLbl.className = 'agy-ai-label';
+      oLbl.textContent = 'Desktop Ollama';
+      oHead.appendChild(oLbl);
+      if (!isRemoteLocalAiMode() || gpuInfoO.ollamaRunning || gpuInfoO.ollamaInstalled) {
+        oHead.appendChild(createHfBadge(
+          gpuInfoO.ollamaRunning
+            ? ('Running \u00b7 ' + gpuInfoO.ollamaModels.length + ' model' + (gpuInfoO.ollamaModels.length === 1 ? '' : 's'))
+            : (gpuInfoO.ollamaInstalled ? 'Installed (Stopped)' : 'Not detected'),
+          gpuInfoO.ollamaRunning ? 'fit' : 'muted'
+        ));
+      }
+      var oRefBtn = document.createElement('button');
+      oRefBtn.type = 'button';
+      oRefBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      oRefBtn.setAttribute('data-agy-hf-refresh-ollama', '1');
+      oRefBtn.disabled = localHfState.ollamaRefreshing;
+      oRefBtn.textContent = localHfState.ollamaRefreshing ? 'Checking...' : 'Refresh Ollama';
+      oRefBtn.addEventListener('click', function () {
+        if (isRemoteLocalAiMode()) {
+          triggerRefreshDesktopOllama();
+          return;
+        }
+        if (localHfState.ollamaRefreshing) return;
+        localHfState.ollamaRefreshing = true;
+        rerenderLocalHf();
+        fetchLocalLlmState(true);
+        localHfState.ollamaRefreshing = false;
+      });
+      oHead.appendChild(oRefBtn);
+      oWrap.appendChild(oHead);
+
+      if (gpuInfoO.ollamaModels.length === 0) {
+        var oEmpty = document.createElement('div');
+        oEmpty.className = 'agy-ai-hint';
+        oEmpty.textContent = gpuInfoO.ollamaRunning
+          ? 'Ollama is running on Desktop (' + gpuInfoO.ollamaBaseUrl + ') with no models pulled yet.'
+          : 'Ollama is not running on Desktop. Start Ollama on Desktop and tap Refresh Ollama to list its models.';
+        oWrap.appendChild(oEmpty);
+      } else {
+        gpuInfoO.ollamaModels.forEach(function (om) {
+          if (!om || !om.name) return;
+          var oRow = document.createElement('div');
+          oRow.className = 'agy-hf-file-row';
+          var oInfo = document.createElement('div');
+          oInfo.className = 'agy-hf-file-info';
+          var oName = document.createElement('div');
+          oName.className = 'agy-hf-file-name';
+          oName.textContent = String(om.name);
+          oInfo.appendChild(oName);
+          var oPills = document.createElement('div');
+          oPills.className = 'agy-hf-pills';
+          oPills.appendChild(createHfBadge('Ollama', 'accent'));
+          if (om.parameterSize) oPills.appendChild(createHfBadge(String(om.parameterSize), 'muted'));
+          if (om.quantizationLevel) oPills.appendChild(createHfBadge(String(om.quantizationLevel), 'muted'));
+          if (om.sizeMb > 0) oPills.appendChild(createHfBadge(formatMb(om.sizeMb, false), 'muted'));
+          oInfo.appendChild(oPills);
+          oRow.appendChild(oInfo);
+          oWrap.appendChild(oRow);
+        });
+      }
+      body.appendChild(oWrap);
+    }
+  }
+
+  // Dashed Add Zone
+  var dropZone = document.createElement('div');
+  dropZone.className = 'agy-hf-drop-zone';
+  var dropBtn = document.createElement('button');
+  dropBtn.type = 'button';
+  dropBtn.className = 'agy-hf-drop-btn';
+  dropBtn.setAttribute('data-agy-hf-drop-add', '1');
+  dropBtn.disabled = localHfState.localImporting;
+  var dropIcon = document.createElement('span');
+  dropIcon.className = 'agy-hf-drop-icon';
+  dropIcon.appendChild(createLocalSvgIcon(info.isDesk ? 'scan' : 'plus'));
+  dropBtn.appendChild(dropIcon);
+  var dropTxt = document.createElement('span');
+  dropTxt.textContent = info.isDesk
+    ? (isRemoteLocalAiMode() ? 'Scan Desktop Disk for .gguf models' : 'Scan Local Folders for .gguf models')
+    : (localHfState.localImporting ? 'Opening storage...' : 'Add .litertlm, .litert, or .gguf from storage');
+  dropBtn.appendChild(dropTxt);
+  dropBtn.addEventListener('click', info.isDesk ? triggerScanExternalStorage : triggerOpenLocalModelPicker);
+  dropZone.appendChild(dropBtn);
+
+  var dropLink = document.createElement('button');
+  dropLink.type = 'button';
+  dropLink.className = 'agy-hf-drop-link';
+  dropLink.setAttribute('data-agy-hf-goto-gallery', '1');
+  dropLink.textContent = 'or Browse Hugging Face Gallery \u2192';
+  dropLink.addEventListener('click', function () {
+    switchLocalSubTab('gallery');
+  });
+  dropZone.appendChild(dropLink);
+  body.appendChild(dropZone);
+
+  // 3. Quick Settings Grouped Card
+  var curSettings = getSettingsFromState(data);
+  var qsTitle = document.createElement('div');
+  qsTitle.className = 'agy-hf-section-title';
+  qsTitle.style.marginTop = '4px';
+  qsTitle.textContent = 'Quick Settings';
+  body.appendChild(qsTitle);
+
+  var groupCard = document.createElement('div');
+  groupCard.className = 'agy-hf-group-card';
+
+  function addGroupRow(rowTitle, valText, attrName, onClick) {
+    var rowBtn = document.createElement('button');
+    rowBtn.type = 'button';
+    rowBtn.className = 'agy-hf-group-row';
+    if (attrName) rowBtn.setAttribute(attrName, '1');
+    var lbl = document.createElement('span');
+    lbl.className = 'agy-hf-group-lbl';
+    lbl.textContent = rowTitle;
+    rowBtn.appendChild(lbl);
+    var right = document.createElement('span');
+    right.className = 'agy-hf-group-right';
+    if (valText) {
+      var val = document.createElement('span');
+      val.className = 'agy-hf-group-val';
+      val.textContent = valText;
+      right.appendChild(val);
+    }
+    right.appendChild(createLocalSvgIcon('chevron-right'));
+    rowBtn.appendChild(right);
+    rowBtn.addEventListener('click', onClick);
+    groupCard.appendChild(rowBtn);
+  }
+
+  var backendSummary = '';
+  var curLrBe = String(curSettings.liteRtBackend || 'npu').toLowerCase();
+  var llamaBe = String(curSettings.backend || localHfState.selectedBackend || 'cpu').toLowerCase();
+  if (info.isDesk) {
+    var dGpuSum = getDesktopGpuInfo(data);
+    var effDeskBe = (llamaBe === 'cpu' && !info.rt.installed) ? dGpuSum.recommendedBackend : llamaBe;
+    backendSummary = formatBackendLabel(effDeskBe, npuInfo);
+  } else if (!info.anyRuntimeInstalled) {
+    backendSummary = 'Not set';
+  } else if (liteRt.installed && !rt.installed) {
+    backendSummary = curLrBe === 'npu' ? 'NPU (Auto)' : formatBackendLabel(curLrBe, npuInfo);
+  } else if (rt.installed && !liteRt.installed) {
+    backendSummary = formatBackendLabel(llamaBe, npuInfo);
+  } else {
+    var lrShort = curLrBe === 'npu' ? 'NPU' : curLrBe.toUpperCase();
+    backendSummary = 'NPU / ' + formatBackendLabel(llamaBe, npuInfo) + ' (' + lrShort + ')';
+  }
+  addGroupRow('Active Backend', backendSummary, 'data-agy-hf-quick-backend', function () {
+    openQuickBackendSheet(data);
+  });
+  addGroupRow('Context Length', String(Number(curSettings.contextSize || 8192)) + ' tokens', 'data-agy-hf-quick-context', function () {
+    openQuickContextSheet(data);
+  });
+  addGroupRow('More Engine Settings', '', 'data-agy-hf-quick-more-settings', function () {
+    switchLocalSubTab('engines', { openSettings: true });
+  });
+  body.appendChild(groupCard);
+}
+
+function renderLocalGallerySubTab(body, data) {
+  var dev = getDeviceInfo(data);
+  var dlKeys = Object.keys(localHfState.activeDownloads);
+  var renderExpandedRepoFiles = createGalleryRepoFilesRenderer(data, dev);
+  var toggleInspectRepoFiles = createGalleryRepoInspector();
+  var runSearch = createGallerySearchRunner();
+
+  if (dlKeys.length > 0) {
+    var firstId = dlKeys[0];
+    var firstDl = localHfState.activeDownloads[firstId];
+    var dlBanner = document.createElement('button');
+    dlBanner.type = 'button';
+    dlBanner.className = 'agy-hf-dl-ribbon';
+    dlBanner.setAttribute('data-agy-hf-dl-ribbon', '1');
+    var dlBannerTxt = document.createElement('span');
+    dlBannerTxt.className = 'agy-hf-dl-ribbon-txt';
+    var dlPct = computeDownloadPercent(firstDl);
+    dlBannerTxt.textContent = 'Downloading ' + String(firstDl && (firstDl.displayName || firstDl.filename) || 'model') + ' \u00b7 ' + dlPct + '%';
+    dlBanner.appendChild(dlBannerTxt);
+    var dlBannerLink = document.createElement('span');
+    dlBannerLink.className = 'agy-hf-dl-ribbon-link';
+    dlBannerLink.textContent = 'View \u203a';
+    dlBanner.appendChild(dlBannerLink);
+    dlBanner.addEventListener('click', function () {
+      switchLocalSubTab('models');
+    });
+    body.appendChild(dlBanner);
+  }
+
+  // Search row with icon and full readable placeholder
+  var searchRow = document.createElement('div');
+  searchRow.className = 'agy-hf-flat-search-row';
+  var searchWrap = document.createElement('div');
+  searchWrap.className = 'agy-hf-flat-search-wrap';
+  var searchIcon = document.createElement('span');
+  searchIcon.className = 'agy-hf-flat-search-icon';
+  searchIcon.appendChild(createLocalSvgIcon('search'));
+  searchWrap.appendChild(searchIcon);
+
+  var searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'agy-hf-flat-search-input';
+  searchInput.setAttribute('data-agy-hf-search', '1');
+  searchInput.placeholder = 'Search Hugging Face models...';
+  searchInput.value = localHfState.searchQuery;
+  searchInput.addEventListener('input', function (ev) {
+    localHfState.searchQuery = String(ev.target.value || '');
+    if (!localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
+      localHfState.searchResults = null;
+      localHfState.searchError = '';
+      localHfState.expandedRepoId = '';
+      rerenderLocalHf();
+    }
+  });
+  searchInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runSearch();
+    }
+  });
+  searchWrap.appendChild(searchInput);
+
+  if (localHfState.searchQuery) {
+    var clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'agy-hf-flat-search-clear';
+    clearBtn.setAttribute('aria-label', 'Clear search');
+    clearBtn.appendChild(createLocalSvgIcon('close'));
+    clearBtn.addEventListener('click', function () {
+      localHfState.searchQuery = '';
+      localHfState.searchResults = null;
+      localHfState.searchError = '';
+      localHfState.expandedRepoId = '';
+      rerenderLocalHf();
+    });
+    searchWrap.appendChild(clearBtn);
+  }
+  searchRow.appendChild(searchWrap);
+
+  var searchBtn = document.createElement('button');
+  searchBtn.type = 'button';
+  searchBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary agy-hf-flat-search-btn';
+  searchBtn.setAttribute('data-agy-hf-search-btn', '1');
+  searchBtn.disabled = localHfState.searchLoading;
+  searchBtn.textContent = localHfState.searchLoading ? '...' : 'Search';
+  searchBtn.addEventListener('click', runSearch);
+  searchRow.appendChild(searchBtn);
+  body.appendChild(searchRow);
+
+  // Filter & Sort row
+  var filterBar = document.createElement('div');
+  filterBar.className = 'agy-hf-flat-filter-bar';
+  var filterRow = document.createElement('div');
+  filterRow.className = 'agy-hf-flat-chips';
+  filterRow.setAttribute('data-agy-hf-format-filters', '1');
+  var isDeskGallery = isDesktopTargetMode();
+  var filterChips = isDeskGallery
+    ? [
+        { id: 'all', label: 'All' },
+        { id: 'gguf', label: 'GGUF' }
+      ]
+    : [
+        { id: 'all', label: 'All' },
+        { id: 'litert', label: 'LiteRT / NPU' },
+        { id: 'gguf', label: 'GGUF' }
+      ];
+  if (isDeskGallery && localHfState.galleryFormatFilter === 'litert') {
+    localHfState.galleryFormatFilter = 'all';
+  }
+  filterChips.forEach(function (flt) {
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'agy-hf-flat-chip' + (localHfState.galleryFormatFilter === flt.id ? ' active' : '');
+    chip.setAttribute('data-agy-hf-format-filter', flt.id);
+    chip.textContent = flt.label;
+    chip.addEventListener('click', function () {
+      if (localHfState.galleryFormatFilter === flt.id) return;
+      localHfState.galleryFormatFilter = flt.id;
+      if (localHfState.searchQuery.trim() && localHfState.searchResults !== null) {
+        runSearch();
+      } else {
+        rerenderLocalHf();
+      }
+    });
+    filterRow.appendChild(chip);
+  });
+  filterBar.appendChild(filterRow);
+
+  if (localHfState.searchResults === null) {
+    var sortBtn = document.createElement('button');
+    sortBtn.type = 'button';
+    sortBtn.className = 'agy-hf-sort-btn';
+    sortBtn.setAttribute('data-agy-hf-gallery-sort', '1');
+    sortBtn.textContent = localHfState.gallerySort === 'size' ? 'Size \u2191' : 'Fit \u2193';
+    sortBtn.title = localHfState.gallerySort === 'size' ? 'Sorted by smallest size' : 'Sorted by RAM fit';
+    sortBtn.addEventListener('click', function () {
+      localHfState.gallerySort = localHfState.gallerySort === 'size' ? 'fit' : 'size';
+      rerenderLocalHf();
+    });
+    filterBar.appendChild(sortBtn);
+  }
+  body.appendChild(filterBar);
+
+  if (localHfState.searchError) {
+    var sErr = document.createElement('div');
+    sErr.className = 'agy-ai-status err';
+    sErr.textContent = localHfState.searchError;
+    body.appendChild(sErr);
+  }
+
+  var list = document.createElement('div');
+  list.className = 'agy-hf-flat-list';
+
+  if (localHfState.searchResults !== null) {
+    if (localHfState.searchResults.length === 0 && !localHfState.searchLoading) {
+      var noRes = document.createElement('div');
+      noRes.className = 'agy-ai-hint agy-hf-flat-empty';
+      noRes.textContent = 'No matching repositories found (.litertlm, .litert, .gguf).';
+      list.appendChild(noRes);
+    } else {
+      localHfState.searchResults.forEach(function (repo) {
+        if (!repo) return;
+        var repoId = String(repo.repoId || repo.id || '');
+        if (!repoId) return;
+        var wrap = document.createElement('div');
+        wrap.className = 'agy-hf-flat-row-wrap';
+        wrap.setAttribute('data-agy-hf-repo', repoId);
+
+        var row = document.createElement('div');
+        row.className = 'agy-hf-flat-row';
+
+        var hasLiteRt = Boolean(repo.npuReady || (Array.isArray(repo.formats) && repo.formats.indexOf('litertlm') !== -1));
+        var hasGguf = Boolean(Array.isArray(repo.formats) && repo.formats.indexOf('gguf') !== -1);
+        var repoFmt = hasLiteRt ? 'litertlm' : 'gguf';
+        row.appendChild(createFormatTile(repoFmt));
+
+        var infoWrap = document.createElement('div');
+        infoWrap.className = 'agy-hf-flat-info';
+        var titleLine = document.createElement('div');
+        titleLine.className = 'agy-hf-flat-title-line';
+        var titleEl = document.createElement('span');
+        titleEl.className = 'agy-hf-flat-title';
+        titleEl.textContent = repoId;
+        titleLine.appendChild(titleEl);
+        if (repo.gated) {
+          var gatedLbl = document.createElement('span');
+          gatedLbl.className = 'agy-hf-status-inline tight';
+          gatedLbl.textContent = 'Gated';
+          titleLine.appendChild(gatedLbl);
+        }
+        infoWrap.appendChild(titleLine);
+
+        var subParts = [];
+        if (hasLiteRt) subParts.push('LiteRT NPU');
+        if (hasGguf) subParts.push('GGUF');
+        subParts.push(formatCount(repo.downloads) + ' downloads');
+        subParts.push(formatCount(repo.likes) + ' likes');
+        var subEl = document.createElement('div');
+        subEl.className = 'agy-hf-flat-sub';
+        subEl.textContent = subParts.join(' \u00b7 ');
+        infoWrap.appendChild(subEl);
+        row.appendChild(infoWrap);
+
+        var flatActions = document.createElement('div');
+        flatActions.className = 'agy-hf-flat-actions';
+        var isExpanded = localHfState.expandedRepoId === repoId;
+        var inspectBtn = document.createElement('button');
+        inspectBtn.type = 'button';
+        inspectBtn.className = 'agy-hf-inspect-pill';
+        inspectBtn.setAttribute('data-agy-hf-inspect-repo', repoId);
+        inspectBtn.textContent = isExpanded ? 'Hide' : 'Files';
+        inspectBtn.addEventListener('click', function () {
+          toggleInspectRepoFiles(repoId);
+        });
+        flatActions.appendChild(inspectBtn);
+        row.appendChild(flatActions);
+
+        wrap.appendChild(row);
+        if (isExpanded) {
+          renderExpandedRepoFiles(wrap, repoId);
+        }
+        list.appendChild(wrap);
+      });
+    }
+  } else {
+    var curatedAll = getCuratedModels(data);
+    var activeFilter = localHfState.galleryFormatFilter || 'all';
+    var filtered = curatedAll.filter(function (c) {
+      if (!c) return false;
+      var cFmt = resolveModelFormatId(c);
+      if (activeFilter === 'litert') return isLiteRtModelFormat(cFmt);
+      if (activeFilter === 'gguf') return cFmt === 'gguf';
+      return true;
+    });
+    var curated = sortCuratedModels(filtered, dev, localHfState.gallerySort || 'fit');
+    if (curated.length === 0) {
+      var noCur = document.createElement('div');
+      noCur.className = 'agy-ai-hint agy-hf-flat-empty';
+      noCur.textContent = 'No curated models match this filter.';
+      list.appendChild(noCur);
+    } else {
+      curated.forEach(function (c) {
+        if (!c) return;
+        var repoId = String(c.repoId || '');
+        var filename = String(c.filename || '');
+        var cFmt = resolveModelFormatId(c);
+        var cIsLiteRt = isLiteRtModelFormat(cFmt);
+        var cMb = c.sizeMb !== undefined ? Number(c.sizeMb) : (Number(c.sizeBytes || 0) / (1024 * 1024));
+        var cCompat = normalizeCompatibility(c.compatibility, cMb, dev.totalRamMb, dev.availRamMb);
+        var downloaded = Boolean(c.downloaded) || isModelDownloaded(data, repoId, filename);
+        var downloading = !downloaded && isModelDownloading(repoId, filename);
+
+        var wrap = document.createElement('div');
+        wrap.className = 'agy-hf-flat-row-wrap';
+        wrap.setAttribute('data-agy-hf-curated', repoId);
+
+        var row = document.createElement('div');
+        row.className = 'agy-hf-flat-row';
+        row.appendChild(createFormatTile(cFmt));
+
+        var infoWrap = document.createElement('div');
+        infoWrap.className = 'agy-hf-flat-info';
+        var titleLine = document.createElement('div');
+        titleLine.className = 'agy-hf-flat-title-line';
+        var titleEl = document.createElement('span');
+        titleEl.className = 'agy-hf-flat-title';
+        titleEl.textContent = stripRedundantFormatSuffix(c.displayName || c.name || repoId);
+        titleLine.appendChild(titleEl);
+
+        var compatInline = document.createElement('span');
+        compatInline.className = 'agy-hf-status-inline ' + cCompat.cls;
+        var cDot = document.createElement('span');
+        cDot.className = 'agy-hf-status-dot ' + cCompat.cls;
+        compatInline.appendChild(cDot);
+        var cLbl = document.createElement('span');
+        cLbl.textContent = shortCompatLabel(cCompat.cls);
+        compatInline.appendChild(cLbl);
+        titleLine.appendChild(compatInline);
+        infoWrap.appendChild(titleLine);
+
+        var subParts = [];
+        var cQuant = c.quant || c.quantization || '';
+        if (cQuant) subParts.push(String(cQuant));
+        if (cMb > 0) subParts.push(formatMb(cMb, false));
+        if (c.npuReady) subParts.push('NPU');
+        if (c.recommended) subParts.push('Best fit');
+        var subEl = document.createElement('div');
+        subEl.className = 'agy-hf-flat-sub';
+        subEl.textContent = subParts.join(' \u00b7 ');
+        infoWrap.appendChild(subEl);
+        row.appendChild(infoWrap);
+
+        var flatActions = document.createElement('div');
+        flatActions.className = 'agy-hf-flat-actions';
+
+        var getBtn = document.createElement('button');
+        getBtn.type = 'button';
+        if (downloaded) {
+          getBtn.className = 'agy-hf-get-btn saved';
+          getBtn.setAttribute('data-agy-hf-download-curated', repoId);
+          getBtn.textContent = 'Saved';
+          getBtn.title = 'View in My Models';
+          getBtn.addEventListener('click', function () {
+            switchLocalSubTab('models');
+          });
+        } else if (downloading) {
+          var activeDlObj = findActiveDownload(repoId, filename);
+          var activeDlPct = computeDownloadPercent(activeDlObj);
+          getBtn.className = 'agy-hf-get-btn downloading';
+          getBtn.setAttribute('data-agy-hf-download-curated', repoId);
+          getBtn.textContent = activeDlPct + '%';
+          getBtn.title = 'Download in progress — tap to view';
+          getBtn.addEventListener('click', function () {
+            switchLocalSubTab('models');
+          });
+        } else {
+          getBtn.className = 'agy-hf-get-btn' + (cCompat.cls === 'too-large' ? ' muted' : '');
+          getBtn.setAttribute('data-agy-hf-download-curated', repoId);
+          getBtn.textContent = 'Get';
+          getBtn.addEventListener('click', function () {
+            confirmAndDownloadModel(buildCuratedDownloadSpec(c, repoId, filename), cCompat);
+          });
+        }
+        flatActions.appendChild(getBtn);
+
+        var isExpanded = localHfState.expandedRepoId === repoId;
+        var moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'agy-hf-more-btn';
+        moreBtn.setAttribute('data-agy-hf-inspect-repo', repoId);
+        moreBtn.setAttribute('aria-label', 'Browse files');
+        moreBtn.title = isExpanded ? 'Hide files' : 'Browse all variants in ' + repoId;
+        moreBtn.appendChild(createLocalSvgIcon('more-h'));
+        moreBtn.addEventListener('click', function () {
+          toggleInspectRepoFiles(repoId);
+        });
+        flatActions.appendChild(moreBtn);
+        row.appendChild(flatActions);
+
+        wrap.appendChild(row);
+        if (isExpanded) {
+          renderExpandedRepoFiles(wrap, repoId);
+        }
+        list.appendChild(wrap);
+      });
+    }
+  }
+
+  body.appendChild(list);
+}
+
+function renderLocalEnginesSubTab(body, data) {
+  var dev = getDeviceInfo(data);
+  var info = getLocalEngineSummary(data);
+  var rt = info.rt;
+  var liteRt = info.liteRt;
+  var srv = getServerInfo(data);
+  var npuInfo = rt.npu || getNpuInfo(data);
+  var gpuInfo = getDesktopGpuInfo(data);
+  var curSettings = getSettingsFromState(data);
+  var defaultDeskBackend = gpuInfo.recommendedBackend || 'cpu';
+  var activePrefBackend = String(curSettings.backend || localHfState.selectedBackend || (info.isDesk ? defaultDeskBackend : 'cpu')).toLowerCase();
+  if (info.isDesk && activePrefBackend === 'cpu' && !localHfState.selectedBackend && (gpuInfo.cuda || (gpuInfo.vulkan && gpuInfo.detected))) {
+    activePrefBackend = defaultDeskBackend;
+  }
+  var isStarting = localHfState.serverStarting || srv.state === 'starting';
+  var serverStatus = isStarting ? 'starting' : srv.state;
+  var recentLog = (data && data.recentLog)
+    ? String(data.recentLog)
+    : (data && data.server && data.server.recentLog ? String(data.server.recentLog) : '');
+
+  // 1. Device Overview Card
+  var devCard = document.createElement('div');
+  devCard.className = 'agy-ai-section agy-hf-card';
+  var devHead = document.createElement('div');
+  devHead.className = 'agy-hf-card-head';
+  var devTitle = document.createElement('div');
+  devTitle.className = 'agy-ai-label';
+  devTitle.textContent = 'Device Overview';
+  devHead.appendChild(devTitle);
+  devCard.appendChild(devHead);
+
+  var metrics = document.createElement('div');
+  metrics.className = 'agy-hf-metrics';
+  var statGrid = document.createElement('div');
+  statGrid.className = 'agy-hf-stat-grid';
+
+  // Tile 1: FREE RAM
+  var ramTile = document.createElement('div');
+  ramTile.className = 'agy-hf-stat-tile';
+  var ramLbl = document.createElement('div');
+  ramLbl.className = 'agy-hf-stat-label';
+  ramLbl.textContent = 'FREE RAM';
+  ramTile.appendChild(ramLbl);
+  var ramVal = document.createElement('div');
+  ramVal.className = 'agy-hf-stat-val';
+  ramVal.textContent = formatGb(dev.availRamMb);
+  ramTile.appendChild(ramVal);
+  var ramSub = document.createElement('div');
+  ramSub.className = 'agy-hf-stat-sub';
+  ramSub.textContent = 'of ' + formatGb(dev.totalRamMb);
+  ramTile.appendChild(ramSub);
+  var usedPct = 0;
+  if (dev.totalRamMb > 0) {
+    usedPct = Math.max(0, Math.min(100, Math.round(((dev.totalRamMb - dev.availRamMb) / dev.totalRamMb) * 100)));
+  }
+  var barTrack = document.createElement('div');
+  barTrack.className = 'agy-hf-progress-track';
+  var ramFill = document.createElement('div');
+  ramFill.className = 'agy-hf-ram-fill' + (usedPct >= 90 ? ' high' : (usedPct >= 75 ? ' warn' : ''));
+  ramFill.style.width = usedPct + '%';
+  barTrack.appendChild(ramFill);
+  ramTile.appendChild(barTrack);
+  var ramPctCap = document.createElement('div');
+  ramPctCap.className = 'agy-hf-stat-cap';
+  ramPctCap.textContent = (!info.isDesk && dev.swapFreeMb > 0)
+    ? (usedPct + '% used \u00b7 swap ' + formatGb(dev.swapFreeMb))
+    : (usedPct + '% used');
+  ramTile.appendChild(ramPctCap);
+  statGrid.appendChild(ramTile);
+
+  // Tile 2: STORAGE
+  var stTile = document.createElement('div');
+  stTile.className = 'agy-hf-stat-tile';
+  var stLbl = document.createElement('div');
+  stLbl.className = 'agy-hf-stat-label';
+  stLbl.textContent = 'STORAGE';
+  stTile.appendChild(stLbl);
+  var stVal = document.createElement('div');
+  stVal.className = 'agy-hf-stat-val';
+  stVal.textContent = formatGb(dev.freeStorageMb);
+  stTile.appendChild(stVal);
+  var stSub = document.createElement('div');
+  stSub.className = 'agy-hf-stat-sub';
+  stSub.textContent = 'free space';
+  stTile.appendChild(stSub);
+  statGrid.appendChild(stTile);
+
+  // Tile 3: GPU / VRAM on Desktop/Remote, NPU on Android
+  if (info.isDesk) {
+    var gpuTile = document.createElement('div');
+    gpuTile.className = 'agy-hf-stat-tile';
+    gpuTile.setAttribute('data-testid', 'agy-remote-localai-gpu');
+    gpuTile.setAttribute('data-agy-hf-gpu-info', '1');
+    var gpuLbl = document.createElement('div');
+    gpuLbl.className = 'agy-hf-stat-label';
+    gpuLbl.textContent = 'GPU / VRAM';
+    gpuTile.appendChild(gpuLbl);
+    var gpuVal = document.createElement('div');
+    gpuVal.className = 'agy-hf-stat-val';
+    gpuVal.textContent = gpuInfo.detected && gpuInfo.name ? gpuInfo.name : 'CPU Only';
+    gpuTile.appendChild(gpuVal);
+    if (gpuInfo.vramTotalMb > 0) {
+      var gpuSub = document.createElement('div');
+      gpuSub.className = 'agy-hf-stat-sub';
+      gpuSub.textContent = gpuInfo.vramFreeMb > 0
+        ? (formatGb(gpuInfo.vramFreeMb) + ' / ' + formatGb(gpuInfo.vramTotalMb))
+        : formatGb(gpuInfo.vramTotalMb);
+      gpuTile.appendChild(gpuSub);
+      var vramUsedPct = 0;
+      if (gpuInfo.vramUsedMb > 0 && gpuInfo.vramTotalMb > 0) {
+        vramUsedPct = Math.max(0, Math.min(100, Math.round((gpuInfo.vramUsedMb / gpuInfo.vramTotalMb) * 100)));
+      } else if (gpuInfo.vramFreeMb > 0 && gpuInfo.vramTotalMb > 0) {
+        vramUsedPct = Math.max(0, Math.min(100, Math.round(((gpuInfo.vramTotalMb - gpuInfo.vramFreeMb) / gpuInfo.vramTotalMb) * 100)));
+      }
+      var vramTrack = document.createElement('div');
+      vramTrack.className = 'agy-hf-progress-track';
+      var vramFill = document.createElement('div');
+      vramFill.className = 'agy-hf-vram-fill' + (vramUsedPct >= 90 ? ' high' : (vramUsedPct >= 75 ? ' warn' : ''));
+      vramFill.style.width = vramUsedPct + '%';
+      vramTrack.appendChild(vramFill);
+      gpuTile.appendChild(vramTrack);
+      var vramCap = document.createElement('div');
+      vramCap.className = 'agy-hf-stat-cap';
+      var apis = [];
+      if (gpuInfo.cuda) apis.push('CUDA');
+      if (gpuInfo.vulkan) apis.push('Vulkan');
+      if (dev.rocmReady) apis.push('ROCm');
+      if (dev.syclReady) apis.push('SYCL');
+      vramCap.textContent = vramUsedPct + '% used' + (apis.length > 0 ? (' \u00b7 ' + apis.join('/')) : '');
+      gpuTile.appendChild(vramCap);
+    } else {
+      var gpuApiParts = [];
+      if (gpuInfo.cuda) gpuApiParts.push('CUDA' + (gpuInfo.driverVersion ? (' ' + gpuInfo.driverVersion) : ''));
+      if (gpuInfo.vulkan) gpuApiParts.push('Vulkan');
+      if (dev.rocmReady) gpuApiParts.push('ROCm');
+      if (dev.syclReady) gpuApiParts.push('SYCL');
+      var gpuSubNoVram = document.createElement('div');
+      gpuSubNoVram.className = 'agy-hf-stat-sub agy-hf-status-inline';
+      var gpuDot = document.createElement('span');
+      gpuDot.className = 'agy-hf-status-dot ' + (gpuInfo.detected ? 'fit' : 'muted');
+      var gpuSubTxt = document.createElement('span');
+      gpuSubTxt.textContent = gpuInfo.detected ? (gpuApiParts.join(' / ') || 'Detected') : 'CPU Inference';
+      gpuSubNoVram.appendChild(gpuDot);
+      gpuSubNoVram.appendChild(gpuSubTxt);
+      gpuTile.appendChild(gpuSubNoVram);
+    }
+    statGrid.appendChild(gpuTile);
+  } else {
+    var npuTile = document.createElement('div');
+    npuTile.className = 'agy-hf-stat-tile';
+    npuTile.setAttribute('data-agy-hf-npu-info', '1');
+    var npuLbl = document.createElement('div');
+    npuLbl.className = 'agy-hf-stat-label';
+    npuLbl.textContent = 'NPU';
+    npuTile.appendChild(npuLbl);
+    var npuVal = document.createElement('div');
+    npuVal.className = 'agy-hf-stat-val';
+    npuVal.textContent = npuInfo.hardwareDetected ? (npuInfo.name || 'NPU') : 'None';
+    npuTile.appendChild(npuVal);
+    var npuSubRow = document.createElement('div');
+    npuSubRow.className = 'agy-hf-stat-sub agy-hf-status-inline';
+    var npuDot = document.createElement('span');
+    var npuSubLbl = document.createElement('span');
+    if (liteRt.npuReady) {
+      npuDot.className = 'agy-hf-status-dot fit';
+      npuSubLbl.textContent = 'LiteRT Ready';
+    } else if (npuInfo.nativeSupported) {
+      npuDot.className = 'agy-hf-status-dot fit';
+      npuSubLbl.textContent = 'Native Ready';
+    } else if (npuInfo.hardwareDetected) {
+      npuDot.className = 'agy-hf-status-dot accent';
+      npuSubLbl.textContent = 'Detected';
+    } else {
+      npuDot.className = 'agy-hf-status-dot muted';
+      npuSubLbl.textContent = 'Unavailable';
+    }
+    npuSubRow.appendChild(npuDot);
+    npuSubRow.appendChild(npuSubLbl);
+    npuTile.appendChild(npuSubRow);
+    statGrid.appendChild(npuTile);
+  }
+
+  metrics.appendChild(statGrid);
+
+  // Compact Hardware / ISA Capability Strip
+  var hwParts = [];
+  if (info.isDesk) {
+    if (dev.cpuName) hwParts.push(dev.cpuName);
+    if (dev.physicalCores > 0 && dev.logicalCores > 0) {
+      hwParts.push(dev.physicalCores + 'P / ' + dev.logicalCores + 'T');
+    } else if (dev.cpuCores > 0) {
+      hwParts.push(dev.cpuCores + ' cores');
+    } else {
+      hwParts.push('x64');
+    }
+    dev.cpuFeatures.slice(0, 4).forEach(function (f) { hwParts.push(String(f).toUpperCase()); });
+  } else {
+    if (dev.socModel) hwParts.push(dev.socModel);
+    if (dev.perfCores > 0 && dev.cpuCores > 0) {
+      hwParts.push(dev.perfCores + 'P / ' + dev.cpuCores + 'C' + (dev.maxCpuFreqMhz > 0 ? (' \u00b7 ' + (dev.maxCpuFreqMhz / 1000).toFixed(1) + ' GHz') : ''));
+    } else if (dev.cpuCores > 0) {
+      hwParts.push(dev.cpuCores + ' cores' + (dev.maxCpuFreqMhz > 0 ? (' \u00b7 ' + (dev.maxCpuFreqMhz / 1000).toFixed(1) + ' GHz') : ''));
+    }
+    dev.cpuFeatures.slice(0, 4).forEach(function (f) { hwParts.push(String(f)); });
+  }
+  if (hwParts.length > 0) {
+    var hwStrip = document.createElement('div');
+    hwStrip.className = 'agy-hf-hw-strip';
+    hwStrip.setAttribute('data-agy-hf-hw-strip', '1');
+    hwParts.forEach(function (part, idx) {
+      if (idx === 0) {
+        var mainChip = document.createElement('span');
+        mainChip.className = 'agy-hf-hw-chip primary';
+        mainChip.textContent = part;
+        hwStrip.appendChild(mainChip);
+      } else {
+        var chip = document.createElement('span');
+        chip.className = 'agy-hf-hw-chip';
+        chip.textContent = part;
+        hwStrip.appendChild(chip);
+      }
+    });
+    metrics.appendChild(hwStrip);
+  }
+
+  devCard.appendChild(metrics);
+  body.appendChild(devCard);
+
+  // 2. Runtime Engines Card
+  var engCard = document.createElement('div');
+  engCard.className = 'agy-ai-section agy-hf-card';
+  if (isRemoteLocalAiMode()) {
+    engCard.setAttribute('data-testid', 'agy-remote-localai-engine');
+  }
+  if (isWindowsDesktopPlatform() && !isRemoteLocalAiMode()) {
+    engCard.setAttribute('data-agy-hf-native-desktop-gpu', '1');
+  }
+  var engHead = document.createElement('div');
+  engHead.className = 'agy-hf-card-head';
+  var engTitle = document.createElement('div');
+  engTitle.className = 'agy-ai-label';
+  engTitle.textContent = 'Runtime Engines';
+  engHead.appendChild(engTitle);
+
+  if (info.isDesk) {
+    engHead.appendChild(createHfBadge(rt.installed ? 'Ready' : 'Not Installed', rt.installed ? 'fit' : 'tight'));
+  } else {
+    var readyCount = (rt.installed ? 1 : 0) + (liteRt.installed ? 1 : 0);
+    engHead.appendChild(createHfBadge(readyCount + ' / 2 Ready', readyCount === 2 ? 'fit' : (readyCount === 1 ? 'accent' : 'tight')));
+  }
+  engCard.appendChild(engHead);
+
+  if (info.anyRuntimeInstalled && (serverStatus === 'running' || serverStatus === 'starting' || serverStatus === 'error' || srv.activeModelId)) {
+    var topModelId = isStarting
+      ? String(localHfState.startingModelId || srv.activeModelId || '')
+      : srv.activeModelId;
+    var topModelLabel = isStarting
+      ? (resolveModelDisplayName(data, topModelId) || topModelId)
+      : (srv.activeModelName || topModelId);
+    var topCtx = srv.activeContextSize;
+    var activeBar = document.createElement('div');
+    activeBar.className = 'agy-hf-server-meta';
+    var topTxt = document.createElement('span');
+    topTxt.className = 'agy-ai-hint';
+    if (isStarting) {
+      topTxt.textContent = 'Starting: ' + (topModelLabel || 'local model') + '...';
+    } else if (srv.running && topModelId) {
+      var engTag = srv.engine === 'litert-lm' ? ' \u00b7 LiteRT-LM' : (srv.engine === 'llama.cpp' ? ' \u00b7 llama.cpp' : '');
+      var topBackendTag = '';
+      if (srv.npuActive) {
+        topBackendTag = ' \u00b7 NPU (' + (srv.activeDevice || srv.npuName || npuInfo.name || 'NPU') + ')';
+      } else if (srv.loadedBackend) {
+        topBackendTag = ' \u00b7 ' + srv.loadedBackend.toUpperCase();
+      }
+      topTxt.textContent = 'Active Model: ' + topModelLabel
+        + engTag
+        + (topCtx > 0 ? (' \u00b7 ctx ' + topCtx) : '')
+        + topBackendTag;
+    } else if (serverStatus === 'error' && srv.lastError) {
+      topTxt.textContent = 'Last Error: ' + srv.lastError;
+    } else if (topModelId) {
+      topTxt.textContent = 'Selected Model: ' + topModelLabel + (topCtx > 0 ? (' \u00b7 ctx ' + topCtx) : '');
+    } else {
+      topTxt.textContent = 'No model loaded in memory.';
+    }
+    activeBar.appendChild(topTxt);
+
+    if (serverStatus === 'running' || serverStatus === 'starting') {
+      var topStopBtn = document.createElement('button');
+      topStopBtn.type = 'button';
+      topStopBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      topStopBtn.setAttribute('data-agy-hf-stop-server', '1');
+      topStopBtn.disabled = localHfState.serverStopping;
+      topStopBtn.textContent = localHfState.serverStopping ? 'Stopping...' : 'Stop Server';
+      topStopBtn.addEventListener('click', triggerStopServerAction);
+      activeBar.appendChild(topStopBtn);
+    }
+    engCard.appendChild(activeBar);
+  }
+
+  // Symmetrical Row 1 — LiteRT-LM (Android only; completely omitted on Desktop/Remote to avoid orphan divider)
+  if (!info.isDesk) {
+    var lrPanel = document.createElement('div');
+    lrPanel.className = 'agy-hf-engine-block';
+    lrPanel.setAttribute('data-agy-hf-litert-panel', '1');
+
+    var lrRow = document.createElement('div');
+    lrRow.className = 'agy-hf-engine-row';
+    lrRow.appendChild(createFormatTile('litert'));
+
+    var lrBody = document.createElement('div');
+    lrBody.className = 'agy-hf-engine-body';
+    var lrTitleRow = document.createElement('div');
+    lrTitleRow.className = 'agy-hf-engine-title-row';
+    var lrTitle = document.createElement('span');
+    lrTitle.className = 'agy-hf-engine-name';
+    lrTitle.textContent = 'LiteRT-LM';
+    lrTitleRow.appendChild(lrTitle);
+    var lrStatInline = document.createElement('span');
+    lrStatInline.className = 'agy-hf-status-inline';
+    var lrDot = document.createElement('span');
+    var lrStatTxt = document.createElement('span');
+    if (liteRt.installing) {
+      lrDot.className = 'agy-hf-status-dot accent';
+      lrStatTxt.textContent = 'Installing';
+    } else if (liteRt.installed) {
+      lrDot.className = 'agy-hf-status-dot fit';
+      lrStatTxt.textContent = liteRt.npuReady ? 'NPU Ready' : ('Ready v' + liteRt.version);
+    } else {
+      lrDot.className = 'agy-hf-status-dot warn';
+      lrStatTxt.textContent = 'Not installed';
+    }
+    lrStatInline.appendChild(lrDot);
+    lrStatInline.appendChild(lrStatTxt);
+    lrTitleRow.appendChild(lrStatInline);
+    lrBody.appendChild(lrTitleRow);
+
+    var lrMeta = document.createElement('div');
+    lrMeta.className = 'agy-hf-engine-meta';
+    lrMeta.textContent = '.litertlm \u00b7 NPU / GPU / CPU \u00b7 ~16 MB';
+    lrBody.appendChild(lrMeta);
+    lrRow.appendChild(lrBody);
+
+    var lrInstallBtn = document.createElement('button');
+    lrInstallBtn.type = 'button';
+    lrInstallBtn.className = 'agy-ai-btn agy-ai-btn-sm' + (liteRt.installed ? '' : ' agy-ai-btn-primary');
+    lrInstallBtn.setAttribute('data-agy-hf-install-litert', '1');
+    lrInstallBtn.disabled = liteRt.installing;
+    lrInstallBtn.textContent = liteRt.installing
+      ? 'Installing...'
+      : (liteRt.installed ? 'Update' : 'Install');
+    lrInstallBtn.addEventListener('click', triggerLiteRtInstall);
+    lrRow.appendChild(lrInstallBtn);
+    lrPanel.appendChild(lrRow);
+
+    var lrHint = document.createElement('div');
+    lrHint.className = 'agy-ai-hint';
+    lrHint.style.paddingLeft = '48px';
+    lrHint.textContent = liteRt.statusMessage;
+    lrPanel.appendChild(lrHint);
+
+    if (liteRt.installed) {
+      var lrAccelRow = document.createElement('div');
+      lrAccelRow.className = 'agy-hf-accel-grid-3';
+      lrAccelRow.setAttribute('data-agy-hf-litert-accel', '1');
+      var curLrBackend = String(curSettings.liteRtBackend || 'npu').toLowerCase();
+      var lrChoices = [
+        { value: 'npu', name: 'NPU', sub: liteRt.npuReady ? npuInfo.name : 'Auto Fallback' },
+        { value: 'gpu', name: 'GPU', sub: liteRt.gpuReady ? 'LiteRT GPU' : 'Fallback' },
+        { value: 'cpu', name: 'CPU', sub: 'ARM64' }
+      ];
+      lrChoices.forEach(function (opt) {
+        var isSel = curLrBackend === opt.value;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+        b.setAttribute('data-agy-hf-litert-mode', opt.value);
+        b.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        b.disabled = localHfState.acceleratorSaving || isStarting;
+        var nSpan = document.createElement('span');
+        nSpan.className = 'agy-hf-accel-name';
+        nSpan.textContent = opt.name;
+        b.appendChild(nSpan);
+        var sSpan = document.createElement('span');
+        sSpan.className = 'agy-hf-accel-sub';
+        sSpan.textContent = opt.sub;
+        b.appendChild(sSpan);
+        b.addEventListener('click', function () {
+          selectLiteRtAccelerator(opt.value);
+        });
+        lrAccelRow.appendChild(b);
+      });
+      lrPanel.appendChild(lrAccelRow);
+    }
+
+    if (localHfState.liteRtStatusMsg) {
+      var lrMsg = document.createElement('div');
+      lrMsg.className = 'agy-ai-status ' + (localHfState.liteRtStatusErr ? 'err' : 'ok');
+      lrMsg.setAttribute('data-agy-hf-litert-status', '1');
+      lrMsg.textContent = localHfState.liteRtStatusMsg;
+      lrPanel.appendChild(lrMsg);
+    }
+    if (localHfState.liteRtLog) {
+      var lrPre = document.createElement('pre');
+      lrPre.className = 'agy-hf-log';
+      lrPre.setAttribute('data-agy-hf-litert-log', '1');
+      lrPre.textContent = localHfState.liteRtLog;
+      lrPanel.appendChild(lrPre);
+    }
+    engCard.appendChild(lrPanel);
+
+    var engDivider = document.createElement('div');
+    engDivider.className = 'agy-hf-engine-divider';
+    engCard.appendChild(engDivider);
+  }
+
+  // Symmetrical Row 2 — llama.cpp
+  var needsRepair = Boolean(rt.needsRepair)
+    || (serverStatus === 'error'
+      && /CANNOT LINK EXECUTABLE|dlopen failed:/i.test(String(srv.lastError || '') + '\n' + String(recentLog || '')));
+
+  var llamaBlock = document.createElement('div');
+  llamaBlock.className = 'agy-hf-engine-block';
+  var llamaRow = document.createElement('div');
+  llamaRow.className = 'agy-hf-engine-row';
+  llamaRow.appendChild(createFormatTile('llama'));
+
+  var llamaBody = document.createElement('div');
+  llamaBody.className = 'agy-hf-engine-body';
+  var llamaTitleRow = document.createElement('div');
+  llamaTitleRow.className = 'agy-hf-engine-title-row';
+  var llamaTitle = document.createElement('span');
+  llamaTitle.className = 'agy-hf-engine-name';
+  llamaTitle.textContent = 'llama.cpp';
+  llamaTitleRow.appendChild(llamaTitle);
+  var llamaStatInline = document.createElement('span');
+  llamaStatInline.className = 'agy-hf-status-inline';
+  var llamaDot = document.createElement('span');
+  var llamaStatTxt = document.createElement('span');
+  if (localHfState.runtimeInstalling || rt.installing) {
+    llamaDot.className = 'agy-hf-status-dot accent';
+    llamaStatTxt.textContent = 'Installing';
+  } else if (rt.installed && !needsRepair) {
+    llamaDot.className = 'agy-hf-status-dot fit';
+    llamaStatTxt.textContent = 'Ready';
+  } else if (rt.installed && needsRepair) {
+    llamaDot.className = 'agy-hf-status-dot warn';
+    llamaStatTxt.textContent = 'Repair needed';
+  } else {
+    llamaDot.className = 'agy-hf-status-dot warn';
+    llamaStatTxt.textContent = 'Not installed';
+  }
+  llamaStatInline.appendChild(llamaDot);
+  llamaStatInline.appendChild(llamaStatTxt);
+  llamaTitleRow.appendChild(llamaStatInline);
+  llamaBody.appendChild(llamaTitleRow);
+
+  var llamaMeta = document.createElement('div');
+  llamaMeta.className = 'agy-hf-engine-meta';
+  llamaMeta.textContent = info.isDesk
+    ? '.gguf \u00b7 CUDA / Vulkan / CPU \u00b7 llama-server.exe'
+    : '.gguf \u00b7 Offline CPU / GPU engine';
+  llamaBody.appendChild(llamaMeta);
+  llamaRow.appendChild(llamaBody);
+
+  var llamaControlsRow = null;
+  var deskBackendForInstall = activePrefBackend;
+  if (info.isDesk && deskBackendForInstall === 'cpu' && !localHfState.selectedBackend && (gpuInfo.cuda || (gpuInfo.vulkan && gpuInfo.detected))) {
+    deskBackendForInstall = defaultDeskBackend;
+  }
+  if (!rt.installed) {
+    llamaControlsRow = document.createElement('div');
+    llamaControlsRow.className = 'agy-hf-engine-controls';
+    var backendBtn = createBackendPickerButton(
+      rt.availableBackends,
+      'Inference Backend',
+      'Choose the compute backend for installing llama.cpp',
+      npuInfo,
+      {
+        isDesktop: info.isDesk,
+        hasCuda: gpuInfo.cuda,
+        hasVulkan: gpuInfo.vulkan && gpuInfo.detected
+      }
+    );
+    llamaControlsRow.appendChild(backendBtn);
+
+    var installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    installBtn.setAttribute('data-agy-hf-install-runtime', '1');
+    installBtn.disabled = localHfState.runtimeInstalling;
+    installBtn.textContent = localHfState.runtimeInstalling ? 'Installing...' : 'Install';
+    installBtn.addEventListener('click', function () {
+      triggerRuntimeInstall(info.isDesk ? deskBackendForInstall : (localHfState.selectedBackend || 'cpu'), false);
+    });
+    llamaRow.appendChild(installBtn);
+  } else if (needsRepair) {
+    llamaControlsRow = document.createElement('div');
+    llamaControlsRow.className = 'agy-hf-engine-controls';
+    var repairBackendBtn = createBackendPickerButton(
+      rt.availableBackends,
+      'Repair Backend',
+      'Choose the compute backend to install or repair',
+      npuInfo,
+      {
+        isDesktop: info.isDesk,
+        hasCuda: gpuInfo.cuda,
+        hasVulkan: gpuInfo.vulkan && gpuInfo.detected
+      }
+    );
+    llamaControlsRow.appendChild(repairBackendBtn);
+
+    var repairBtn = document.createElement('button');
+    repairBtn.type = 'button';
+    repairBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+    repairBtn.setAttribute('data-agy-hf-repair-runtime', '1');
+    repairBtn.disabled = localHfState.runtimeInstalling;
+    repairBtn.textContent = localHfState.runtimeInstalling ? 'Repairing...' : 'Repair';
+    repairBtn.addEventListener('click', function () {
+      triggerRuntimeInstall(localHfState.selectedBackend || 'cpu', true);
+    });
+    llamaRow.appendChild(repairBtn);
+  } else if (info.isDesk) {
+    var updateBtn = document.createElement('button');
+    updateBtn.type = 'button';
+    updateBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    updateBtn.setAttribute('data-agy-hf-install-runtime', '1');
+    updateBtn.disabled = localHfState.runtimeInstalling;
+    updateBtn.textContent = localHfState.runtimeInstalling
+      ? 'Updating...'
+      : ('Update ' + deskBackendForInstall.toUpperCase());
+    updateBtn.addEventListener('click', function () {
+      triggerRuntimeInstall(deskBackendForInstall, true);
+    });
+    llamaRow.appendChild(updateBtn);
+  }
+  llamaBlock.appendChild(llamaRow);
+  if (llamaControlsRow) {
+    llamaBlock.appendChild(llamaControlsRow);
+  }
+
+  if (info.isDesk) {
+    var accelBlock = document.createElement('div');
+    accelBlock.className = 'agy-hf-accel-block';
+    accelBlock.setAttribute('data-agy-hf-accel-selector', '1');
+
+    var accelHead = document.createElement('div');
+    accelHead.className = 'agy-hf-accel-head';
+    var accelLabel = document.createElement('span');
+    accelLabel.className = 'agy-ai-hint';
+    accelLabel.textContent = 'llama.cpp Accelerator (.gguf)';
+    accelHead.appendChild(accelLabel);
+
+    if (srv.running && srv.loadedBackend) {
+      if (srv.requestedBackend && srv.loadedBackend && srv.requestedBackend !== srv.loadedBackend) {
+        accelHead.appendChild(createHfBadge(srv.requestedBackend.toUpperCase() + ' -> ' + srv.loadedBackend.toUpperCase() + ' Fallback', 'tight'));
+      } else {
+        accelHead.appendChild(createHfBadge('Active: ' + srv.loadedBackend.toUpperCase(), 'accent'));
+      }
+    }
+    accelBlock.appendChild(accelHead);
+
+    var deskChoices = [];
+    if (gpuInfo.cuda) {
+      deskChoices.push({ value: 'cuda', name: 'CUDA', sub: gpuInfo.name && gpuInfo.name.length <= 18 ? gpuInfo.name : 'NVIDIA GPU' });
+    }
+    if (gpuInfo.vulkan && gpuInfo.detected) {
+      deskChoices.push({ value: 'vulkan', name: 'Vulkan', sub: 'GPU Offload' });
+    }
+    deskChoices.push({
+      value: 'cpu',
+      name: 'CPU (x64)',
+      sub: dev.physicalCores > 0 ? (dev.physicalCores + 'P / ' + dev.logicalCores + 'T') : 'x64'
+    });
+
+    var accelGrid = document.createElement('div');
+    accelGrid.className = 'agy-hf-accel-grid cols-' + Math.min(4, Math.max(2, deskChoices.length));
+    deskChoices.forEach(function (opt) {
+      var isSel = activePrefBackend === opt.value;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+      btn.setAttribute('data-agy-hf-accel', opt.value);
+      btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      btn.disabled = localHfState.acceleratorSaving || isStarting;
+      var nEl = document.createElement('span');
+      nEl.className = 'agy-hf-accel-name';
+      nEl.textContent = opt.name;
+      btn.appendChild(nEl);
+      var sEl = document.createElement('span');
+      sEl.className = 'agy-hf-accel-sub';
+      sEl.textContent = opt.sub;
+      btn.appendChild(sEl);
+      btn.addEventListener('click', function () {
+        selectLocalAccelerator(opt.value);
+      });
+      accelGrid.appendChild(btn);
+    });
+    accelBlock.appendChild(accelGrid);
+
+    if (gpuInfo.detected) {
+      var nglRow = document.createElement('div');
+      nglRow.className = 'agy-hf-ngl-row';
+      var nglLbl = document.createElement('span');
+      nglLbl.className = 'agy-ai-hint';
+      nglLbl.textContent = 'GPU Offload (-ngl):';
+      nglRow.appendChild(nglLbl);
+      var curNgl = Number(curSettings.gpuLayers !== undefined ? curSettings.gpuLayers : -1);
+      [
+        { val: -1, label: 'Auto' },
+        { val: 99, label: 'Full GPU' },
+        { val: 20, label: 'Partial' },
+        { val: 0, label: 'CPU Only' }
+      ].forEach(function (nglOpt) {
+        var isNglSel = (curNgl === nglOpt.val) || (nglOpt.val === 99 && curNgl >= 64);
+        var nb = document.createElement('button');
+        nb.type = 'button';
+        nb.className = 'agy-hf-accel-btn agy-hf-ngl-btn' + (isNglSel ? ' active' : '');
+        nb.setAttribute('data-agy-hf-ngl', String(nglOpt.val));
+        nb.setAttribute('aria-pressed', isNglSel ? 'true' : 'false');
+        nb.disabled = localHfState.acceleratorSaving || isStarting;
+        nb.textContent = nglOpt.label;
+        nb.addEventListener('click', function () {
+          applyDesktopQuickSetting({ gpuLayers: nglOpt.val }, 'GPU offload layers set to ' + nglOpt.label);
+        });
+        nglRow.appendChild(nb);
+      });
+      accelBlock.appendChild(nglRow);
+    }
+    llamaBlock.appendChild(accelBlock);
+  } else if (!rt.installed) {
+    if (String(localHfState.selectedBackend || '').toLowerCase() === 'npu') {
+      var preInstallNpuNote = document.createElement('div');
+      preInstallNpuNote.className = 'agy-hf-npu-banner ' + (npuInfo.nativeSupported ? 'ready' : 'fallback');
+      preInstallNpuNote.setAttribute('data-agy-hf-npu-status', '1');
+      preInstallNpuNote.textContent = npuInfo.statusMessage;
+      llamaBlock.appendChild(preInstallNpuNote);
+    }
+  } else {
+    var accelBlock = document.createElement('div');
+    accelBlock.className = 'agy-hf-accel-block';
+    accelBlock.setAttribute('data-agy-hf-accel-selector', '1');
+
+    var accelHead = document.createElement('div');
+    accelHead.className = 'agy-hf-accel-head';
+    var accelLabel = document.createElement('span');
+    accelLabel.className = 'agy-ai-hint';
+    accelLabel.textContent = 'llama.cpp Accelerator (.gguf)';
+    accelHead.appendChild(accelLabel);
+
+    if (srv.running) {
+      if (srv.npuActive) {
+        accelHead.appendChild(createHfBadge('Active: NPU' + (srv.activeDevice ? (' \u00b7 ' + srv.activeDevice) : ''), 'fit'));
+      } else if (srv.requestedBackend && srv.loadedBackend && srv.requestedBackend !== srv.loadedBackend) {
+        accelHead.appendChild(createHfBadge(srv.requestedBackend.toUpperCase() + ' -> ' + srv.loadedBackend.toUpperCase() + ' Fallback', 'tight'));
+      } else if (srv.loadedBackend) {
+        accelHead.appendChild(createHfBadge('Active: ' + srv.loadedBackend.toUpperCase(), 'accent'));
+      }
+    }
+    accelBlock.appendChild(accelHead);
+
+    var accelGrid = document.createElement('div');
+    accelGrid.className = 'agy-hf-accel-grid';
+    var npuShortSub = npuInfo.hardwareDetected ? npuInfo.name : 'Fallback';
+    var accelChoices = [
+      { value: 'cpu', name: isWindowsDesktopPlatform() ? 'CPU (x64)' : 'CPU', sub: isWindowsDesktopPlatform() ? 'x64' : 'ARM64' },
+      { value: 'vulkan', name: 'Vulkan', sub: rt.availableBackends.indexOf('vulkan') !== -1 ? 'GPU Ready' : 'GPU' },
+      { value: 'opencl', name: 'OpenCL', sub: rt.availableBackends.indexOf('opencl') !== -1 ? 'GPU Ready' : 'GPU' },
+      { value: 'npu', name: 'NPU', sub: npuShortSub }
+    ];
+    accelChoices.forEach(function (opt) {
+      var isSel = activePrefBackend === opt.value;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-hf-accel-btn' + (isSel ? ' active' : '');
+      btn.setAttribute('data-agy-hf-accel', opt.value);
+      btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      btn.disabled = localHfState.acceleratorSaving || isStarting;
+      if (opt.value === 'npu') {
+        btn.title = getNpuOptionSubtitle(npuInfo);
+      }
+      var nEl = document.createElement('span');
+      nEl.className = 'agy-hf-accel-name';
+      nEl.textContent = opt.name;
+      btn.appendChild(nEl);
+      var sEl = document.createElement('span');
+      sEl.className = 'agy-hf-accel-sub';
+      sEl.textContent = opt.sub;
+      btn.appendChild(sEl);
+      btn.addEventListener('click', function () {
+        selectLocalAccelerator(opt.value);
+      });
+      accelGrid.appendChild(btn);
+    });
+    accelBlock.appendChild(accelGrid);
+
+    var npuBanner = buildNpuBannerDescriptor(activePrefBackend, srv, npuInfo);
+    if (npuBanner) {
+      var bannerEl = document.createElement('div');
+      bannerEl.className = 'agy-hf-npu-banner ' + npuBanner.cls;
+      bannerEl.setAttribute('data-agy-hf-npu-status', '1');
+      bannerEl.textContent = npuBanner.text;
+      accelBlock.appendChild(bannerEl);
+    }
+    llamaBlock.appendChild(accelBlock);
+  }
+
+  if (needsRepair) {
+    var repairHint = document.createElement('div');
+    repairHint.className = 'agy-ai-hint';
+    repairHint.textContent = 'Missing shared library detected for llama-server. Repair / update runtime dependencies (openssl, libcurl, llama-cpp).';
+    llamaBlock.appendChild(repairHint);
+  }
+
+  if (localHfState.runtimeInstalling && localHfState.installPercent >= 0 && !localHfState.runtimeLog) {
+    var instProgress = document.createElement('div');
+    instProgress.className = 'agy-hf-dl-progress';
+    instProgress.setAttribute('data-agy-hf-install-progress', '1');
+    var instMeta = document.createElement('div');
+    instMeta.className = 'agy-hf-dl-meta';
+    instMeta.textContent = (localHfState.installMeta || 'Installing runtime...') + ' \u00b7 ' + Math.round(localHfState.installPercent) + '%';
+    instProgress.appendChild(instMeta);
+    var instTrack = document.createElement('div');
+    instTrack.className = 'agy-hf-progress-track';
+    var instFill = document.createElement('div');
+    instFill.className = 'agy-hf-progress-fill';
+    instFill.style.width = Math.max(0, Math.min(100, Math.round(localHfState.installPercent))) + '%';
+    instTrack.appendChild(instFill);
+    instProgress.appendChild(instTrack);
+    llamaBlock.appendChild(instProgress);
+  }
+
+  if (localHfState.runtimeStatusMsg) {
+    var rMsg = document.createElement('div');
+    rMsg.className = 'agy-ai-status ' + (localHfState.runtimeStatusErr ? 'err' : 'ok');
+    rMsg.setAttribute('data-agy-hf-install-status', '1');
+    rMsg.textContent = localHfState.runtimeStatusMsg;
+    llamaBlock.appendChild(rMsg);
+  }
+  if (localHfState.runtimeLog) {
+    var installLogPre = document.createElement('pre');
+    installLogPre.className = 'agy-hf-log';
+    installLogPre.setAttribute('data-agy-hf-install-log', '1');
+    installLogPre.textContent = localHfState.runtimeLog;
+    llamaBlock.appendChild(installLogPre);
+  }
+  engCard.appendChild(llamaBlock);
+
+  if (recentLog.trim()) {
+    var logToggle = document.createElement('button');
+    logToggle.type = 'button';
+    logToggle.className = 'agy-ai-btn agy-ai-btn-sm agy-hf-collapse-btn';
+    logToggle.textContent = localHfState.serverLogOpen ? 'Hide Server Log' : 'Show Server Log';
+    logToggle.addEventListener('click', function () {
+      localHfState.serverLogOpen = !localHfState.serverLogOpen;
+      rerenderLocalHf();
+    });
+    engCard.appendChild(logToggle);
+    if (localHfState.serverLogOpen) {
+      var logPre = document.createElement('pre');
+      logPre.className = 'agy-hf-log';
+      logPre.textContent = recentLog;
+      engCard.appendChild(logPre);
+    }
+  }
+  body.appendChild(engCard);
+
+  // 3. Engine Settings Card
+  renderSettingsSection(body, data);
 }
 
 function renderLocalHfTab(body, ctx) {
@@ -4625,10 +7740,15 @@ function renderLocalHfTab(body, ctx) {
   }
 
   var data = localHfState.data || {};
-  renderEngineSection(body, data);
-  renderDownloadedSection(body, data);
-  renderGallerySection(body, data);
-  renderSettingsSection(body, data);
+  var sub = localHfState.activeSubTab || 'models';
+  renderLocalSubTabs(body, data, { sectionToggle: sub });
+  if (sub === 'gallery') {
+    renderLocalGallerySubTab(body, data);
+  } else if (sub === 'engines') {
+    renderLocalEnginesSubTab(body, data);
+  } else {
+    renderLocalModelsSubTab(body, data);
+  }
 
   if (localHfState.localStatusMsg) {
     var st = document.createElement('div');
@@ -4667,4 +7787,7 @@ function cleanupLocalHfTab() {
   localHfState.localImportMsg = '';
   localHfState.storageScanLoading = false;
   localHfState.importingPaths = {};
+  localHfState.activeSubTab = 'models';
+  localHfState.scrollToSettingsPending = false;
+  localHfState.advancedSettingsOpen = false;
 }

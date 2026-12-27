@@ -67,6 +67,15 @@ object LocalModelStore {
     const val DEFAULT_KV_CACHE_QUANT = "q8_0"
     const val DEFAULT_BACKEND = "cpu"
     const val DEFAULT_LITERT_BACKEND = "npu"
+    const val DEFAULT_PERF_PRESET = "auto"
+    const val DEFAULT_GPU_LAYERS = -1
+    const val DEFAULT_THREADS_BATCH = 0
+    const val DEFAULT_BATCH_SIZE = 512
+    const val DEFAULT_UBATCH_SIZE = 256
+    const val DEFAULT_FLASH_ATTN = "auto"
+    const val DEFAULT_CACHE_REUSE = 256
+    const val DEFAULT_MMAP_MODE = "auto"
+    const val DEFAULT_MLOCK = false
 
     const val SOURCE_HUGGINGFACE = "huggingface"
     const val SOURCE_LOCAL_STORAGE = "local_storage"
@@ -150,7 +159,16 @@ object LocalModelStore {
         @JvmField val npuName: String = "NPU",
         @JvmField val npuVendor: String = "unknown",
         @JvmField val npuKind: String = "none",
-        @JvmField val socModel: String = ""
+        @JvmField val socModel: String = "",
+        @JvmField val perfCores: Int = 0,
+        @JvmField val primeCores: Int = 0,
+        @JvmField val maxCpuFreqMhz: Int = 0,
+        @JvmField val cpuFeatures: List<String> = emptyList(),
+        @JvmField val swapFreeMb: Long = 0L,
+        @JvmField val recommendedThreads: Int = defaultThreads(),
+        @JvmField val recommendedCtxSize: Int = defaultContextSizeForRam(totalRamMb),
+        @JvmField val recommendedBatchSize: Int = if (totalRamMb >= 8192L) 512 else 256,
+        @JvmField val recommendedUbatchSize: Int = if (totalRamMb >= 8192L) 256 else 128
     ) {
         fun toJson(): JSONObject {
             val obj = JSONObject()
@@ -164,6 +182,17 @@ object LocalModelStore {
                 obj.put("npuVendor", npuVendor)
                 obj.put("npuKind", npuKind)
                 obj.put("socModel", socModel)
+                obj.put("perfCores", perfCores)
+                obj.put("primeCores", primeCores)
+                obj.put("maxCpuFreqMhz", maxCpuFreqMhz)
+                val featArr = JSONArray()
+                for (f in cpuFeatures) featArr.put(f)
+                obj.put("cpuFeatures", featArr)
+                obj.put("swapFreeMb", swapFreeMb)
+                obj.put("recommendedThreads", recommendedThreads)
+                obj.put("recommendedCtxSize", recommendedCtxSize)
+                obj.put("recommendedBatchSize", recommendedBatchSize)
+                obj.put("recommendedUbatchSize", recommendedUbatchSize)
             } catch (_: Exception) {
             }
             return obj
@@ -425,6 +454,8 @@ object LocalModelStore {
         }
 
         val npuHw = LocalAcceleratorDetector.detectHardwareNpu()
+        val cpuHw = LocalAcceleratorDetector.detectCpuHardware()
+        val procMem = cachedProcMem ?: readProcMemInfoSnapshot()
         return DeviceResources(
             totalRamMb = totalRamMb,
             availRamMb = availRamMb,
@@ -434,7 +465,16 @@ object LocalModelStore {
             npuName = npuHw.name,
             npuVendor = npuHw.vendor,
             npuKind = npuHw.kind,
-            socModel = npuHw.socModel
+            socModel = npuHw.socModel,
+            perfCores = cpuHw.perfCores,
+            primeCores = cpuHw.primeCores,
+            maxCpuFreqMhz = cpuHw.maxCpuFreqMhz,
+            cpuFeatures = cpuHw.features,
+            swapFreeMb = procMem.swapFreeMb,
+            recommendedThreads = cpuHw.recommendedThreads,
+            recommendedCtxSize = defaultContextSizeForRam(totalRamMb),
+            recommendedBatchSize = if (totalRamMb >= 8192L) 512 else 256,
+            recommendedUbatchSize = if (totalRamMb >= 8192L) 256 else 128
         )
     }
 
@@ -559,6 +599,15 @@ object LocalModelStore {
             if (!cfg.has("kvCacheQuant")) cfg.put("kvCacheQuant", DEFAULT_KV_CACHE_QUANT)
             if (!cfg.has("backend")) cfg.put("backend", DEFAULT_BACKEND)
             if (!cfg.has("liteRtBackend")) cfg.put("liteRtBackend", DEFAULT_LITERT_BACKEND)
+            if (!cfg.has("perfPreset")) cfg.put("perfPreset", DEFAULT_PERF_PRESET)
+            if (!cfg.has("gpuLayers")) cfg.put("gpuLayers", DEFAULT_GPU_LAYERS)
+            if (!cfg.has("threadsBatch")) cfg.put("threadsBatch", DEFAULT_THREADS_BATCH)
+            if (!cfg.has("batchSize")) cfg.put("batchSize", DEFAULT_BATCH_SIZE)
+            if (!cfg.has("ubatchSize")) cfg.put("ubatchSize", DEFAULT_UBATCH_SIZE)
+            if (!cfg.has("flashAttn")) cfg.put("flashAttn", DEFAULT_FLASH_ATTN)
+            if (!cfg.has("cacheReuse")) cfg.put("cacheReuse", DEFAULT_CACHE_REUSE)
+            if (!cfg.has("mmapMode")) cfg.put("mmapMode", DEFAULT_MMAP_MODE)
+            if (!cfg.has("mlock")) cfg.put("mlock", DEFAULT_MLOCK)
             if (!cfg.has("idleTimeoutSec")) cfg.put("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC)
             if (!cfg.has("compactLocalPrompt")) cfg.put("compactLocalPrompt", true)
             if (!cfg.has("maxLocalTools")) cfg.put("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS)
@@ -614,6 +663,35 @@ object LocalModelStore {
                 kv = DEFAULT_KV_CACHE_QUANT
             }
             cfg.put("kvCacheQuant", kv)
+
+            var preset = cfg.optString("perfPreset", DEFAULT_PERF_PRESET).trim().lowercase(Locale.US)
+            if (!isValidPerfPreset(preset)) preset = DEFAULT_PERF_PRESET
+            cfg.put("perfPreset", preset)
+
+            cfg.put("gpuLayers", clampGpuLayers(cfg.optInt("gpuLayers", DEFAULT_GPU_LAYERS)))
+            var tb = cfg.optInt("threadsBatch", DEFAULT_THREADS_BATCH)
+            if (tb < 0) tb = 0
+            if (tb > 16) tb = 16
+            cfg.put("threadsBatch", tb)
+
+            val bs = clampBatchSize(cfg.optInt("batchSize", DEFAULT_BATCH_SIZE))
+            val ubs = clampUbatchSize(cfg.optInt("ubatchSize", DEFAULT_UBATCH_SIZE), bs)
+            cfg.put("batchSize", bs)
+            cfg.put("ubatchSize", ubs)
+            cfg.put("cacheReuse", clampCacheReuse(cfg.optInt("cacheReuse", DEFAULT_CACHE_REUSE)))
+
+            val rawFa = cfg.opt("flashAttn")
+            val faNorm = when (rawFa) {
+                is Boolean -> if (rawFa) "on" else "off"
+                is String -> rawFa.trim().lowercase(Locale.US)
+                else -> DEFAULT_FLASH_ATTN
+            }
+            cfg.put("flashAttn", if (isValidFlashAttnMode(faNorm)) faNorm else DEFAULT_FLASH_ATTN)
+
+            var mmap = cfg.optString("mmapMode", DEFAULT_MMAP_MODE).trim().lowercase(Locale.US)
+            if (!isValidMmapMode(mmap)) mmap = DEFAULT_MMAP_MODE
+            cfg.put("mmapMode", mmap)
+            cfg.put("mlock", cfg.optBoolean("mlock", DEFAULT_MLOCK))
         } catch (_: Exception) {
         }
         return cfg
@@ -641,6 +719,25 @@ object LocalModelStore {
                 if (patch.has("liteRtBackend")) {
                     cfg.put("liteRtBackend", patch.optString("liteRtBackend", DEFAULT_LITERT_BACKEND))
                 }
+                if (patch.has("perfPreset")) cfg.put("perfPreset", patch.optString("perfPreset", DEFAULT_PERF_PRESET))
+                if (patch.has("gpuLayers")) cfg.put("gpuLayers", patch.optInt("gpuLayers", cfg.optInt("gpuLayers", DEFAULT_GPU_LAYERS)))
+                if (patch.has("threadsBatch")) cfg.put("threadsBatch", patch.optInt("threadsBatch", cfg.optInt("threadsBatch", DEFAULT_THREADS_BATCH)))
+                if (patch.has("batchSize")) cfg.put("batchSize", patch.optInt("batchSize", cfg.optInt("batchSize", DEFAULT_BATCH_SIZE)))
+                if (patch.has("ubatchSize")) cfg.put("ubatchSize", patch.optInt("ubatchSize", cfg.optInt("ubatchSize", DEFAULT_UBATCH_SIZE)))
+                if (patch.has("flashAttn")) {
+                    val rawFa = patch.opt("flashAttn")
+                    cfg.put(
+                        "flashAttn",
+                        when (rawFa) {
+                            is Boolean -> if (rawFa) "on" else "off"
+                            is String -> rawFa
+                            else -> cfg.optString("flashAttn", DEFAULT_FLASH_ATTN)
+                        }
+                    )
+                }
+                if (patch.has("cacheReuse")) cfg.put("cacheReuse", patch.optInt("cacheReuse", cfg.optInt("cacheReuse", DEFAULT_CACHE_REUSE)))
+                if (patch.has("mmapMode")) cfg.put("mmapMode", patch.optString("mmapMode", DEFAULT_MMAP_MODE))
+                if (patch.has("mlock")) cfg.put("mlock", patch.optBoolean("mlock", DEFAULT_MLOCK))
                 if (patch.has("idleTimeoutSec")) cfg.put("idleTimeoutSec", patch.optInt("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC))
                 if (patch.has("compactLocalPrompt")) cfg.put("compactLocalPrompt", patch.optBoolean("compactLocalPrompt", true))
                 if (patch.has("maxLocalTools")) cfg.put("maxLocalTools", patch.optInt("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS))
@@ -680,6 +777,15 @@ object LocalModelStore {
             out.put("kvCacheQuant", cfg.optString("kvCacheQuant", DEFAULT_KV_CACHE_QUANT))
             out.put("backend", cfg.optString("backend", DEFAULT_BACKEND))
             out.put("liteRtBackend", cfg.optString("liteRtBackend", DEFAULT_LITERT_BACKEND))
+            out.put("perfPreset", cfg.optString("perfPreset", DEFAULT_PERF_PRESET))
+            out.put("gpuLayers", cfg.optInt("gpuLayers", DEFAULT_GPU_LAYERS))
+            out.put("threadsBatch", cfg.optInt("threadsBatch", DEFAULT_THREADS_BATCH))
+            out.put("batchSize", cfg.optInt("batchSize", DEFAULT_BATCH_SIZE))
+            out.put("ubatchSize", cfg.optInt("ubatchSize", DEFAULT_UBATCH_SIZE))
+            out.put("flashAttn", cfg.optString("flashAttn", DEFAULT_FLASH_ATTN))
+            out.put("cacheReuse", cfg.optInt("cacheReuse", DEFAULT_CACHE_REUSE))
+            out.put("mmapMode", cfg.optString("mmapMode", DEFAULT_MMAP_MODE))
+            out.put("mlock", cfg.optBoolean("mlock", DEFAULT_MLOCK))
             out.put("idleTimeoutSec", cfg.optInt("idleTimeoutSec", DEFAULT_IDLE_TIMEOUT_SEC))
             out.put("compactLocalPrompt", cfg.optBoolean("compactLocalPrompt", true))
             out.put("maxLocalTools", cfg.optInt("maxLocalTools", DEFAULT_MAX_LOCAL_TOOLS))
@@ -702,6 +808,55 @@ object LocalModelStore {
     fun isValidLiteRtBackend(backend: String?): Boolean {
         val norm = backend?.trim()?.lowercase(Locale.US) ?: return false
         return norm == "npu" || norm == "gpu" || norm == "cpu"
+    }
+
+    @JvmStatic
+    fun isValidPerfPreset(preset: String?): Boolean {
+        val norm = preset?.trim()?.lowercase(Locale.US) ?: return false
+        return norm == "auto" || norm == "fast" || norm == "balanced" || norm == "low_ram" || norm == "quality" || norm == "custom"
+    }
+
+    @JvmStatic
+    fun isValidFlashAttnMode(mode: String?): Boolean {
+        val norm = mode?.trim()?.lowercase(Locale.US) ?: return false
+        return norm == "auto" || norm == "on" || norm == "off"
+    }
+
+    @JvmStatic
+    fun isValidMmapMode(mode: String?): Boolean {
+        val norm = mode?.trim()?.lowercase(Locale.US) ?: return false
+        return norm == "auto" || norm == "mmap" || norm == "no_mmap"
+    }
+
+    @JvmStatic
+    fun clampGpuLayers(layers: Int): Int {
+        if (layers < -1) return -1
+        if (layers > 99) return 99
+        return layers
+    }
+
+    @JvmStatic
+    fun clampBatchSize(size: Int): Int {
+        if (size < 64) return 64
+        if (size > 4096) return 4096
+        return size
+    }
+
+    @JvmStatic
+    fun clampUbatchSize(size: Int, batchSize: Int): Int {
+        val safeBatch = clampBatchSize(batchSize)
+        var n = size
+        if (n < 32) n = 32
+        if (n > 2048) n = 2048
+        if (n > safeBatch) n = safeBatch
+        return n
+    }
+
+    @JvmStatic
+    fun clampCacheReuse(reuse: Int): Int {
+        if (reuse < 0) return 0
+        if (reuse > 4096) return 4096
+        return reuse
     }
 
     @JvmStatic

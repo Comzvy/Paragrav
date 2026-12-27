@@ -244,6 +244,36 @@ func TestRemoteLocalAIActionAllowlistAndSecurityRejections(t *testing.T) {
 		}
 	}
 
+	// 8b. sanitizeRemoteSettingsPatch validates new tuning keys strictly
+	validPatch, errMsg := sanitizeRemoteSettingsPatch(map[string]any{
+		"perfPreset":    "fast",
+		"threadsBatch":  8,
+		"batchSize":     1024,
+		"ubatchSize":    512,
+		"flashAttnMode": "auto",
+		"cacheReuse":    256,
+		"mmapMode":      "no_mmap",
+		"mlock":         true,
+	})
+	if errMsg != "" || validPatch["perfPreset"] != "fast" || validPatch["batchSize"] != 1024 || validPatch["mlock"] != true {
+		t.Fatalf("expected valid tuning patch accepted, got patch=%+v err=%q", validPatch, errMsg)
+	}
+	invalidPatches := []map[string]any{
+		{"batchSize": 99999},
+		{"ubatchSize": 4},
+		{"mmapMode": "bad"},
+		{"flashAttnMode": "yes"},
+		{"mlock": "true"},
+		{"perfPreset": "turbo"},
+		{"threadsBatch": -1},
+		{"cacheReuse": 99999},
+	}
+	for i, badPatch := range invalidPatches {
+		if _, msg := sanitizeRemoteSettingsPatch(badPatch); msg == "" {
+			t.Fatalf("expected invalid tuning patch #%d (%+v) rejected", i, badPatch)
+		}
+	}
+
 	// 9. importScannedModel rejects file outside allowed scan directories
 	outsideFile := filepath.Join(t.TempDir(), "outside.gguf")
 	writeFakeGGUFFile(t, outsideFile)

@@ -32,6 +32,13 @@ const (
 	DefaultLiteRTBackend   = "cpu"
 	DefaultGPULayers       = -1 // -1 = auto-compute optimal offload from model size vs live VRAM
 	DefaultFlashAttn       = true
+	DefaultPerfPreset      = "auto"
+	DefaultThreadsBatch    = 0
+	DefaultBatchSize       = 512
+	DefaultUBatchSize      = 512
+	DefaultCacheReuse      = 256
+	DefaultMmapMode        = "auto"
+	DefaultMlock           = false
 
 	SourceHuggingFace  = "huggingface"
 	SourceLocalStorage = "local_storage"
@@ -61,6 +68,14 @@ type LocalConfig struct {
 	LiteRTBackend      string        `json:"liteRtBackend"`
 	GPULayers          int           `json:"gpuLayers"`
 	FlashAttn          bool          `json:"flashAttn"`
+	PerfPreset         string        `json:"perfPreset,omitempty"`
+	ThreadsBatch       int           `json:"threadsBatch,omitempty"`
+	BatchSize          int           `json:"batchSize,omitempty"`
+	UBatchSize         int           `json:"ubatchSize,omitempty"`
+	FlashAttnMode      string        `json:"flashAttnMode,omitempty"`
+	CacheReuse         int           `json:"cacheReuse,omitempty"`
+	MmapMode           string        `json:"mmapMode,omitempty"`
+	Mlock              bool          `json:"mlock,omitempty"`
 	IdleTimeoutSec     int           `json:"idleTimeoutSec"`
 	CompactLocalPrompt bool          `json:"compactLocalPrompt"`
 	MaxLocalTools      int           `json:"maxLocalTools"`
@@ -97,34 +112,43 @@ type ModelRecord struct {
 // DeviceResources captures host RAM, disk, CPU, and GPU telemetry used for model
 // compatibility calculations and Windows Desktop Local AI presentation.
 type DeviceResources struct {
-	Platform             string `json:"platform"`
-	Arch                 string `json:"arch"`
-	GoArch               string `json:"goArch"`
-	CPUArchLabel         string `json:"cpuArchLabel"`
-	TotalRAMMB           int64  `json:"totalRamMb"`
-	AvailRAMMB           int64  `json:"availRamMb"`
-	FreeStorageMB        int64  `json:"freeStorageMb"`
-	CPUCores             int    `json:"cpuCores"`
-	GPUDetected          bool   `json:"gpuDetected"`
-	GPUName              string `json:"gpuName,omitempty"`
-	GPUVendor            string `json:"gpuVendor,omitempty"`
-	GPUVRAMMB            int64  `json:"gpuVramMb,omitempty"`
-	VRAMTotalMB          int64  `json:"vramTotalMb,omitempty"`
-	VRAMFreeMB           int64  `json:"vramFreeMb,omitempty"`
-	VRAMUsedMB           int64  `json:"vramUsedMb,omitempty"`
-	CUDADriverVersion    string `json:"cudaDriverVersion,omitempty"`
-	CUDAReady            bool   `json:"cudaReady"`
-	VulkanReady          bool   `json:"vulkanReady"`
-	OpenCLReady          bool   `json:"openclReady"`
-	RecommendedBackend   string `json:"recommendedBackend,omitempty"`
-	RecommendedGPULayers int    `json:"recommendedGpuLayers"`
-	RecommendedCtxSize   int    `json:"recommendedCtxSize"`
-	HardwareSummary      string `json:"hardwareSummary"`
-	NPUDetected          bool   `json:"npuDetected"`
-	NPUName              string `json:"npuName"`
-	NPUVendor            string `json:"npuVendor"`
-	NPUKind              string `json:"npuKind"`
-	SOCModel             string `json:"socModel"`
+	Platform              string   `json:"platform"`
+	Arch                  string   `json:"arch"`
+	GoArch                string   `json:"goArch"`
+	CPUArchLabel          string   `json:"cpuArchLabel"`
+	CPUName               string   `json:"cpuName,omitempty"`
+	TotalRAMMB            int64    `json:"totalRamMb"`
+	AvailRAMMB            int64    `json:"availRamMb"`
+	FreeStorageMB         int64    `json:"freeStorageMb"`
+	CPUCores              int      `json:"cpuCores"`
+	LogicalCores          int      `json:"logicalCores,omitempty"`
+	PhysicalCores         int      `json:"physicalCores,omitempty"`
+	CPUFeatures           []string `json:"cpuFeatures,omitempty"`
+	GPUDetected           bool     `json:"gpuDetected"`
+	GPUName               string   `json:"gpuName,omitempty"`
+	GPUVendor             string   `json:"gpuVendor,omitempty"`
+	GPUVRAMMB             int64    `json:"gpuVramMb,omitempty"`
+	VRAMTotalMB           int64    `json:"vramTotalMb,omitempty"`
+	VRAMFreeMB            int64    `json:"vramFreeMb,omitempty"`
+	VRAMUsedMB            int64    `json:"vramUsedMb,omitempty"`
+	CUDADriverVersion     string   `json:"cudaDriverVersion,omitempty"`
+	CUDAReady             bool     `json:"cudaReady"`
+	VulkanReady           bool     `json:"vulkanReady"`
+	OpenCLReady           bool     `json:"openclReady"`
+	ROCmReady             bool     `json:"rocmReady,omitempty"`
+	SYCLReady             bool     `json:"syclReady,omitempty"`
+	RecommendedBackend    string   `json:"recommendedBackend,omitempty"`
+	RecommendedGPULayers  int      `json:"recommendedGpuLayers"`
+	RecommendedCtxSize    int      `json:"recommendedCtxSize"`
+	RecommendedThreads    int      `json:"recommendedThreads"`
+	RecommendedBatchSize  int      `json:"recommendedBatchSize"`
+	RecommendedUBatchSize int      `json:"recommendedUbatchSize"`
+	HardwareSummary       string   `json:"hardwareSummary"`
+	NPUDetected           bool     `json:"npuDetected"`
+	NPUName               string   `json:"npuName"`
+	NPUVendor             string   `json:"npuVendor"`
+	NPUKind               string   `json:"npuKind"`
+	SOCModel              string   `json:"socModel"`
 }
 
 // DeleteResult describes the outcome of removing a local model record.
@@ -193,6 +217,73 @@ func ClampGPULayers(layers int) int {
 		return 99
 	}
 	return layers
+}
+
+// IsValidPerfPreset validates local AI performance preset names.
+func IsValidPerfPreset(preset string) bool {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "auto", "fast", "balanced", "low_ram", "quality", "custom":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidFlashAttnMode validates --flash-attn mode strings.
+func IsValidFlashAttnMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto", "on", "off":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidMmapMode validates mmap mode strings.
+func IsValidMmapMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto", "mmap", "no_mmap":
+		return true
+	default:
+		return false
+	}
+}
+
+// ClampBatchSize clamps llama-server prompt batch size (-b) to [64, 4096].
+func ClampBatchSize(size int) int {
+	if size < 64 {
+		return 64
+	}
+	if size > 4096 {
+		return 4096
+	}
+	return size
+}
+
+// ClampUBatchSize clamps llama-server micro-batch size (-ub) to [32, 2048] and <= batchSize.
+func ClampUBatchSize(size, batchSize int) int {
+	safeBatch := ClampBatchSize(batchSize)
+	if size < 32 {
+		size = 32
+	}
+	if size > 2048 {
+		size = 2048
+	}
+	if size > safeBatch {
+		size = safeBatch
+	}
+	return size
+}
+
+// ClampCacheReuse clamps --cache-reuse chunk token count to [0, 4096].
+func ClampCacheReuse(reuse int) int {
+	if reuse < 0 {
+		return 0
+	}
+	if reuse > 4096 {
+		return 4096
+	}
+	return reuse
 }
 
 // IsSafeModelID validates that modelID cannot escape paths or inject control chars.
@@ -341,6 +432,13 @@ func (s *ModelStore) loadConfigLocked(totalRAMMB int64) LocalConfig {
 	parsed.CompactLocalPrompt = true
 	parsed.GPULayers = DefaultGPULayers
 	parsed.FlashAttn = DefaultFlashAttn
+	parsed.PerfPreset = DefaultPerfPreset
+	parsed.ThreadsBatch = DefaultThreadsBatch
+	parsed.BatchSize = DefaultBatchSize
+	parsed.UBatchSize = DefaultUBatchSize
+	parsed.CacheReuse = DefaultCacheReuse
+	parsed.MmapMode = DefaultMmapMode
+	parsed.Mlock = DefaultMlock
 	if uErr := json.Unmarshal(raw, &parsed); uErr != nil {
 		return cfg
 	}
@@ -349,15 +447,27 @@ func (s *ModelStore) loadConfigLocked(totalRAMMB int64) LocalConfig {
 
 func (s *ModelStore) defaultConfig(totalRAMMB int64) LocalConfig {
 	gpu := DetectGPU()
+	cpuInfo := DetectCPU()
+	recThreads := cpuInfo.RecommendedThreads
+	if recThreads <= 0 {
+		recThreads = DefaultThreads()
+	}
 	return LocalConfig{
 		Port:               s.defaultPort,
 		ContextSize:        RecommendedContextSize(gpu, totalRAMMB),
-		Threads:            DefaultThreads(),
+		Threads:            recThreads,
 		KVCacheQuant:       DefaultKVCacheQuant,
 		Backend:            RecommendedBackend(gpu),
 		LiteRTBackend:      DefaultLiteRTBackend,
 		GPULayers:          DefaultGPULayers,
 		FlashAttn:          DefaultFlashAttn,
+		PerfPreset:         DefaultPerfPreset,
+		ThreadsBatch:       DefaultThreadsBatch,
+		BatchSize:          DefaultBatchSize,
+		UBatchSize:         DefaultUBatchSize,
+		CacheReuse:         DefaultCacheReuse,
+		MmapMode:           DefaultMmapMode,
+		Mlock:              DefaultMlock,
 		IdleTimeoutSec:     DefaultIdleTimeoutSec,
 		CompactLocalPrompt: true,
 		MaxLocalTools:      DefaultMaxLocalTools,
@@ -376,11 +486,24 @@ func (s *ModelStore) normalizeConfig(cfg LocalConfig, totalRAMMB int64) LocalCon
 	cfg.ContextSize = ClampContextSize(cfg.ContextSize)
 
 	if cfg.Threads <= 0 {
-		cfg.Threads = DefaultThreads()
+		if rec := DetectCPU().RecommendedThreads; rec > 0 {
+			cfg.Threads = rec
+		} else {
+			cfg.Threads = DefaultThreads()
+		}
 	}
 	if cfg.Threads > 32 {
 		cfg.Threads = 32
 	}
+	if cfg.ThreadsBatch < 0 {
+		cfg.ThreadsBatch = DefaultThreadsBatch
+	}
+	if cfg.ThreadsBatch > 32 {
+		cfg.ThreadsBatch = 32
+	}
+	cfg.BatchSize = ClampBatchSize(cfg.BatchSize)
+	cfg.UBatchSize = ClampUBatchSize(cfg.UBatchSize, cfg.BatchSize)
+	cfg.CacheReuse = ClampCacheReuse(cfg.CacheReuse)
 	if cfg.IdleTimeoutSec < 0 {
 		cfg.IdleTimeoutSec = 0
 	}
@@ -394,6 +517,31 @@ func (s *ModelStore) normalizeConfig(cfg LocalConfig, totalRAMMB int64) LocalCon
 		cfg.MaxLocalTools = 128
 	}
 	cfg.ReasoningBudget = ClampReasoningBudget(cfg.ReasoningBudget)
+
+	cfg.PerfPreset = strings.ToLower(strings.TrimSpace(cfg.PerfPreset))
+	if !IsValidPerfPreset(cfg.PerfPreset) {
+		cfg.PerfPreset = DefaultPerfPreset
+	}
+	cfg.FlashAttnMode = strings.ToLower(strings.TrimSpace(cfg.FlashAttnMode))
+	if cfg.FlashAttnMode == "" {
+		if cfg.FlashAttn {
+			cfg.FlashAttnMode = "on"
+		} else {
+			cfg.FlashAttnMode = "off"
+		}
+	} else if !IsValidFlashAttnMode(cfg.FlashAttnMode) {
+		if cfg.FlashAttn {
+			cfg.FlashAttnMode = "on"
+		} else {
+			cfg.FlashAttnMode = "off"
+		}
+	} else {
+		cfg.FlashAttn = cfg.FlashAttnMode != "off"
+	}
+	cfg.MmapMode = strings.ToLower(strings.TrimSpace(cfg.MmapMode))
+	if !IsValidMmapMode(cfg.MmapMode) {
+		cfg.MmapMode = DefaultMmapMode
+	}
 
 	cfg.Backend = strings.ToLower(strings.TrimSpace(cfg.Backend))
 	if !IsValidBackend(cfg.Backend) {
@@ -467,6 +615,41 @@ func (s *ModelStore) UpdateSettings(patch map[string]any, totalRAMMB int64) (pre
 	}
 	if v, ok := mapBool(patch, "flashAttn"); ok {
 		next.FlashAttn = v
+		hasModePatch := false
+		if ms, okS := mapString(patch, "flashAttnMode"); okS && IsValidFlashAttnMode(ms) {
+			hasModePatch = true
+		}
+		if !hasModePatch {
+			next.FlashAttnMode = "on"
+			if !v {
+				next.FlashAttnMode = "off"
+			}
+		}
+	}
+	if v, ok := mapString(patch, "perfPreset"); ok {
+		next.PerfPreset = v
+	}
+	if v, ok := mapInt(patch, "threadsBatch"); ok {
+		next.ThreadsBatch = v
+	}
+	if v, ok := mapInt(patch, "batchSize"); ok {
+		next.BatchSize = v
+	}
+	if v, ok := mapInt(patch, "ubatchSize"); ok {
+		next.UBatchSize = v
+	}
+	if v, ok := mapInt(patch, "cacheReuse"); ok {
+		next.CacheReuse = v
+	}
+	if v, ok := mapString(patch, "flashAttnMode"); ok && IsValidFlashAttnMode(v) {
+		next.FlashAttnMode = v
+		next.FlashAttn = strings.ToLower(strings.TrimSpace(v)) != "off"
+	}
+	if v, ok := mapString(patch, "mmapMode"); ok {
+		next.MmapMode = v
+	}
+	if v, ok := mapBool(patch, "mlock"); ok {
+		next.Mlock = v
 	}
 	if v, ok := mapString(patch, "liteRtBackend"); ok {
 		next.LiteRTBackend = v
@@ -529,6 +712,14 @@ func RedactedSettingsMap(cfg LocalConfig) map[string]any {
 		"backend":            cfg.Backend,
 		"gpuLayers":          cfg.GPULayers,
 		"flashAttn":          cfg.FlashAttn,
+		"perfPreset":         cfg.PerfPreset,
+		"threadsBatch":       cfg.ThreadsBatch,
+		"batchSize":          cfg.BatchSize,
+		"ubatchSize":         cfg.UBatchSize,
+		"flashAttnMode":      cfg.FlashAttnMode,
+		"cacheReuse":         cfg.CacheReuse,
+		"mmapMode":           cfg.MmapMode,
+		"mlock":              cfg.Mlock,
 		"liteRtBackend":      cfg.LiteRTBackend,
 		"idleTimeoutSec":     cfg.IdleTimeoutSec,
 		"compactLocalPrompt": cfg.CompactLocalPrompt,

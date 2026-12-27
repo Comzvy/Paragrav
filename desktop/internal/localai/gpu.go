@@ -23,6 +23,8 @@ type GPUInfo struct {
 	CUDA              bool     `json:"cuda"`
 	Vulkan            bool     `json:"vulkan"`
 	OpenCL            bool     `json:"opencl"`
+	ROCm              bool     `json:"rocm,omitempty"`
+	SYCL              bool     `json:"sycl,omitempty"`
 	Adapters          []string `json:"adapters"`
 	StatusMessage     string   `json:"statusMessage"`
 }
@@ -307,6 +309,22 @@ func RecommendedContextSize(gpu GPUInfo, totalRAMMB int64) int {
 		return 4096
 	}
 	return 8192
+}
+
+// RecommendedBatchSizes computes optimal llama-server prompt batch and micro-batch sizes
+// from GPU VRAM and host RAM.
+func RecommendedBatchSizes(gpu GPUInfo, totalRAMMB int64) (batch int, ubatch int) {
+	vram := gpu.VRAMTotalMB
+	if vram <= 0 {
+		vram = gpu.VRAMMB
+	}
+	if gpu.Detected && vram >= 8000 {
+		return 1024, 512
+	}
+	if (gpu.Detected && vram >= 3500) || totalRAMMB >= 16000 {
+		return 512, 512
+	}
+	return 512, 256
 }
 
 func isVirtualDisplayAdapter(name string) bool {

@@ -115,10 +115,17 @@ type Service struct {
 	effectiveCtxSize    int
 	requestedCtxSize    int
 	loadedThreads       int
+	loadedThreadsBatch  int
+	loadedBatchSize     int
+	loadedUBatchSize    int
+	loadedFlashAttnMode string
+	loadedCacheReuse    int
 	loadedKVQuant       string
 	loadedGPULayers     int
 	requestedGPULayers  int
 	loadedFlashAttn     bool
+	loadedMmapMode      string
+	loadedMlock         bool
 	loadedReasoningBudg int
 	lastError           string
 	lastActivityMs      int64
@@ -190,32 +197,52 @@ func (s *Service) DiscoverRuntimes(ctx context.Context) RuntimeDiscovery {
 func (s *Service) readDeviceResources() (DeviceResources, GPUInfo) {
 	arch := desktopArchLabel()
 	gpu := DetectGPU()
+	cpuInfo := DetectCPU()
 	cores := maxInt(1, runtime.NumCPU())
+	logicalCores := cpuInfo.LogicalCores
+	if logicalCores <= 0 {
+		logicalCores = cores
+	}
+	physicalCores := cpuInfo.PhysicalCores
+	if physicalCores <= 0 {
+		physicalCores = maxInt(1, cores/2)
+	}
+	recThreads := cpuInfo.RecommendedThreads
+	if recThreads <= 0 {
+		recThreads = computeRecommendedCPUThreads(logicalCores, physicalCores)
+	}
 	vramTotal := gpu.VRAMTotalMB
 	if vramTotal <= 0 {
 		vramTotal = gpu.VRAMMB
 	}
+	var totalRAMMB int64
 	dev := DeviceResources{
-		Platform:          runtime.GOOS,
-		Arch:              arch,
-		GoArch:            runtime.GOARCH,
-		CPUArchLabel:      arch + " CPU",
-		CPUCores:          cores,
-		GPUDetected:       gpu.Detected,
-		GPUName:           gpu.Name,
-		GPUVendor:         gpu.Vendor,
-		GPUVRAMMB:         vramTotal,
-		VRAMTotalMB:       vramTotal,
-		VRAMFreeMB:        gpu.VRAMFreeMB,
-		VRAMUsedMB:        gpu.VRAMUsedMB,
-		CUDADriverVersion: gpu.CUDADriverVersion,
-		CUDAReady:         gpu.CUDA,
-		VulkanReady:       gpu.Vulkan,
-		OpenCLReady:       gpu.OpenCL,
-		NPUDetected:       false,
-		NPUName:           "",
-		NPUVendor:         "",
-		NPUKind:           "none",
+		Platform:             runtime.GOOS,
+		Arch:                 arch,
+		GoArch:               runtime.GOARCH,
+		CPUArchLabel:         arch + " CPU",
+		CPUName:              cpuInfo.Name,
+		CPUCores:             cores,
+		LogicalCores:         logicalCores,
+		PhysicalCores:        physicalCores,
+		CPUFeatures:          append([]string(nil), cpuInfo.Features...),
+		GPUDetected:          gpu.Detected,
+		GPUName:              gpu.Name,
+		GPUVendor:            gpu.Vendor,
+		GPUVRAMMB:            vramTotal,
+		VRAMTotalMB:          vramTotal,
+		VRAMFreeMB:           gpu.VRAMFreeMB,
+		VRAMUsedMB:           gpu.VRAMUsedMB,
+		CUDADriverVersion:    gpu.CUDADriverVersion,
+		CUDAReady:            gpu.CUDA,
+		VulkanReady:          gpu.Vulkan,
+		OpenCLReady:          gpu.OpenCL,
+		ROCmReady:            gpu.ROCm,
+		SYCLReady:            gpu.SYCL,
+		NPUDetected:          false,
+		NPUName:              "",
+		NPUVendor:            "",
+		NPUKind:              "none",
 	}
 	if s.opts.Win32 != nil {
 		storagePath := ""
@@ -225,6 +252,7 @@ func (s *Service) readDeviceResources() (DeviceResources, GPUInfo) {
 		snap := s.opts.Win32.SystemInfo(storagePath)
 		if snap.TotalRAMMB > 0 {
 			dev.TotalRAMMB = snap.TotalRAMMB
+			totalRAMMB = snap.TotalRAMMB
 		}
 		if snap.AvailRAMMB > 0 {
 			dev.AvailRAMMB = snap.AvailRAMMB
@@ -238,13 +266,21 @@ func (s *Service) readDeviceResources() (DeviceResources, GPUInfo) {
 			dev.CPUCores = snap.CPUCores
 		}
 	}
+	recBatch, recUbatch := RecommendedBatchSizes(gpu, totalRAMMB)
 	dev.RecommendedBackend = RecommendedBackend(gpu)
 	dev.RecommendedCtxSize = RecommendedContextSize(gpu, dev.TotalRAMMB)
 	dev.RecommendedGPULayers = RecommendedGPULayers(0, gpu)
+	dev.RecommendedThreads = recThreads
+	dev.RecommendedBatchSize = recBatch
+	dev.RecommendedUBatchSize = recUbatch
+	cpuLabel := arch
+	if totalRAMMB > 0 && dev.PhysicalCores > 0 {
+		cpuLabel = fmt.Sprintf("%dP/%dT %s", dev.PhysicalCores, dev.LogicalCores, arch)
+	}
 	if gpu.Detected && gpu.Name != "" {
-		dev.HardwareSummary = fmt.Sprintf("Windows %s · %d cores · %s", arch, dev.CPUCores, gpu.StatusMessage)
+		dev.HardwareSummary = fmt.Sprintf("Windows %s · %s cores · %s", arch, cpuLabel, gpu.StatusMessage)
 	} else {
-		dev.HardwareSummary = fmt.Sprintf("Windows %s · %d cores · %s CPU", arch, dev.CPUCores, arch)
+		dev.HardwareSummary = fmt.Sprintf("Windows %s · %s · %s CPU", arch, cpuLabel, arch)
 	}
 	return dev, gpu
 }
@@ -321,6 +357,9 @@ func (s *Service) GetStateJSON(ctx context.Context) string {
 		"recommendedBackend":   recBackend,
 		"recommendedGpuLayers": recGPULayers,
 		"recommendedCtxSize":   recCtxSize,
+		"recommendedThreads":   dev.RecommendedThreads,
+		"recommendedBatchSize": dev.RecommendedBatchSize,
+		"recommendedUbatchSize": dev.RecommendedUBatchSize,
 		"ollamaInstalled":      rtDisc.OllamaInstalled,
 		"ollamaBinaryPath":     rtDisc.OllamaBinaryPath,
 		"ollamaRunning":        rtDisc.OllamaRunning,
@@ -877,6 +916,11 @@ type LlamaFlagCaps struct {
 	HasCacheTypeLong   bool
 	HasBatchSize       bool
 	HasUBatchSize      bool
+	HasThreadsBatch    bool
+	HasCacheReuse      bool
+	HasMlock           bool
+	HasNoMmap          bool
+	HasMmap            bool
 	HasJinja           bool
 	HasFlashAttn       bool
 	FlashAttnTakesArg  bool
@@ -890,12 +934,17 @@ type LlamaLaunchOptions struct {
 	ContextSize     int
 	ModelID         string
 	Threads         int
+	ThreadsBatch    int
 	KVCacheQuant    string
 	Backend         string
 	GPULayers       int // >=0 explicit; <0 falls back to 99 for GPU backends or 0 for CPU
 	FlashAttn       bool
+	FlashAttnMode   string
 	BatchSize       int
 	UBatchSize      int
+	CacheReuse      int
+	MmapMode        string
+	Mlock           bool
 	ReasoningBudget int
 }
 
@@ -909,6 +958,11 @@ func ParseLlamaHelpFlags(helpText string) LlamaFlagCaps {
 		HasCacheTypeLong:   strings.Contains(low, "--cache-type-k") && strings.Contains(low, "--cache-type-v"),
 		HasBatchSize:       strings.Contains(low, "--batch-size"),
 		HasUBatchSize:      strings.Contains(low, "--ubatch-size"),
+		HasThreadsBatch:    strings.Contains(low, "--threads-batch"),
+		HasCacheReuse:      strings.Contains(low, "--cache-reuse"),
+		HasMlock:           strings.Contains(low, "--mlock"),
+		HasNoMmap:          strings.Contains(low, "--no-mmap"),
+		HasMmap:            strings.Contains(low, "--mmap"),
 		HasJinja:           strings.Contains(low, "--jinja"),
 		HasFlashAttn:       strings.Contains(low, "--flash-attn"),
 		HasReasoningBudget: strings.Contains(low, "--reasoning-budget"),
@@ -1004,32 +1058,57 @@ func BuildOptimizedLlamaServerArgs(opts LlamaLaunchOptions, caps LlamaFlagCaps) 
 	if opts.Threads > 0 {
 		args = append(args, "--threads", strconv.Itoa(opts.Threads))
 	}
-	if caps.HasBatchSize {
+	if opts.ThreadsBatch > 0 && (!caps.Probed || caps.HasThreadsBatch) {
+		args = append(args, "--threads-batch", strconv.Itoa(opts.ThreadsBatch))
+	}
+	if (!caps.Probed || caps.HasBatchSize) {
 		args = append(args, "--batch-size", strconv.Itoa(batchSize))
 	}
-	if caps.HasUBatchSize {
+	if (!caps.Probed || caps.HasUBatchSize) {
 		args = append(args, "--ubatch-size", strconv.Itoa(ubatchSize))
 	}
+	if opts.CacheReuse > 0 && (!caps.Probed || caps.HasCacheReuse) {
+		args = append(args, "--cache-reuse", strconv.Itoa(ClampCacheReuse(opts.CacheReuse)))
+	}
 	if opts.KVCacheQuant != "" {
-		if caps.HasCacheTypeLong {
+		if !caps.Probed || caps.HasCacheTypeLong {
 			args = append(args, "--cache-type-k", opts.KVCacheQuant, "--cache-type-v", opts.KVCacheQuant)
 		} else {
 			args = append(args, "-ctk", opts.KVCacheQuant, "-ctv", opts.KVCacheQuant)
 		}
 	}
-	if caps.HasNGPULayersLong {
+	if !caps.Probed || caps.HasNGPULayersLong {
 		args = append(args, "--n-gpu-layers", strconv.Itoa(ngl))
 	} else {
 		args = append(args, "-ngl", strconv.Itoa(ngl))
 	}
-	if opts.FlashAttn && caps.HasFlashAttn {
-		if caps.FlashAttnTakesArg {
-			args = append(args, "--flash-attn", "on")
+	faMode := strings.ToLower(strings.TrimSpace(opts.FlashAttnMode))
+	if faMode == "" {
+		if opts.FlashAttn {
+			faMode = "on"
+		} else {
+			faMode = "off"
+		}
+	}
+	if (!caps.Probed || caps.HasFlashAttn) && faMode != "off" {
+		if !caps.Probed || caps.FlashAttnTakesArg {
+			args = append(args, "--flash-attn", faMode)
 		} else {
 			args = append(args, "--flash-attn")
 		}
+	} else if caps.Probed && caps.HasFlashAttn && caps.FlashAttnTakesArg && faMode == "off" {
+		args = append(args, "--flash-attn", "off")
 	}
-	if caps.HasJinja {
+	mmapMode := strings.ToLower(strings.TrimSpace(opts.MmapMode))
+	if mmapMode == "no_mmap" && (!caps.Probed || caps.HasNoMmap) {
+		args = append(args, "--no-mmap")
+	} else if mmapMode == "mmap" && (!caps.Probed || caps.HasMmap) {
+		args = append(args, "--mmap")
+	}
+	if opts.Mlock && (!caps.Probed || caps.HasMlock) {
+		args = append(args, "--mlock")
+	}
+	if !caps.Probed || caps.HasJinja {
 		args = append(args, "--jinja")
 	}
 	if opts.ReasoningBudget != 0 && (!caps.Probed || caps.HasReasoningBudget) {
@@ -1141,8 +1220,15 @@ func (s *Service) StartServerAsync(ctx context.Context, modelID, runtimeMode str
 		s.loadedBackend == reqBackend &&
 		(s.effectiveCtxSize == targetCtx || s.requestedCtxSize == targetCtx) &&
 		s.loadedThreads == cfg.Threads &&
+		s.loadedThreadsBatch == cfg.ThreadsBatch &&
+		s.loadedBatchSize == ClampBatchSize(cfg.BatchSize) &&
+		s.loadedUBatchSize == ClampUBatchSize(cfg.UBatchSize, cfg.BatchSize) &&
 		s.loadedGPULayers == resolvedGPULayers &&
 		s.loadedFlashAttn == cfg.FlashAttn &&
+		strings.EqualFold(s.loadedFlashAttnMode, cfg.FlashAttnMode) &&
+		s.loadedCacheReuse == ClampCacheReuse(cfg.CacheReuse) &&
+		strings.EqualFold(s.loadedMmapMode, cfg.MmapMode) &&
+		s.loadedMlock == cfg.Mlock &&
 		strings.EqualFold(s.loadedKVQuant, cfg.KVCacheQuant) &&
 		s.loadedReasoningBudg == cfg.ReasoningBudget
 	if alreadyMatch {
@@ -1179,12 +1265,17 @@ func (s *Service) StartServerAsync(ctx context.Context, modelID, runtimeMode str
 		ContextSize:     targetCtx,
 		ModelID:         rec.ID,
 		Threads:         cfg.Threads,
+		ThreadsBatch:    cfg.ThreadsBatch,
 		KVCacheQuant:    cfg.KVCacheQuant,
 		Backend:         reqBackend,
 		GPULayers:       resolvedGPULayers,
 		FlashAttn:       cfg.FlashAttn,
-		BatchSize:       512,
-		UBatchSize:      512,
+		FlashAttnMode:   cfg.FlashAttnMode,
+		BatchSize:       ClampBatchSize(cfg.BatchSize),
+		UBatchSize:      ClampUBatchSize(cfg.UBatchSize, cfg.BatchSize),
+		CacheReuse:      ClampCacheReuse(cfg.CacheReuse),
+		MmapMode:        cfg.MmapMode,
+		Mlock:           cfg.Mlock,
 		ReasoningBudget: cfg.ReasoningBudget,
 	}
 
@@ -1313,12 +1404,17 @@ func (s *Service) EnsureRunning(ctx context.Context, modelHint string) error {
 			ContextSize:     ClampContextSize(cfg.ContextSize),
 			ModelID:         target.ID,
 			Threads:         cfg.Threads,
+			ThreadsBatch:    cfg.ThreadsBatch,
 			KVCacheQuant:    cfg.KVCacheQuant,
 			Backend:         reqBackend,
 			GPULayers:       resolvedGPULayers,
 			FlashAttn:       cfg.FlashAttn,
-			BatchSize:       512,
-			UBatchSize:      512,
+			FlashAttnMode:   cfg.FlashAttnMode,
+			BatchSize:       ClampBatchSize(cfg.BatchSize),
+			UBatchSize:      ClampUBatchSize(cfg.UBatchSize, cfg.BatchSize),
+			CacheReuse:      ClampCacheReuse(cfg.CacheReuse),
+			MmapMode:        cfg.MmapMode,
+			Mlock:           cfg.Mlock,
 			ReasoningBudget: cfg.ReasoningBudget,
 		}
 
@@ -1595,10 +1691,17 @@ func (s *Service) runStartServer(
 	s.effectiveCtxSize = effCtx
 	s.requestedCtxSize = launchOpts.ContextSize
 	s.loadedThreads = launchOpts.Threads
+	s.loadedThreadsBatch = launchOpts.ThreadsBatch
+	s.loadedBatchSize = launchOpts.BatchSize
+	s.loadedUBatchSize = launchOpts.UBatchSize
 	s.loadedKVQuant = launchOpts.KVCacheQuant
 	s.loadedGPULayers = launchOpts.GPULayers
 	s.requestedGPULayers = requestedGPULayers
 	s.loadedFlashAttn = launchOpts.FlashAttn
+	s.loadedFlashAttnMode = launchOpts.FlashAttnMode
+	s.loadedCacheReuse = launchOpts.CacheReuse
+	s.loadedMmapMode = launchOpts.MmapMode
+	s.loadedMlock = launchOpts.Mlock
 	s.loadedReasoningBudg = launchOpts.ReasoningBudget
 	s.lastError = ""
 	s.lastActivityMs = nowMs
@@ -1862,10 +1965,17 @@ func (s *Service) clearLoadedLocked() {
 	s.effectiveCtxSize = 0
 	s.requestedCtxSize = 0
 	s.loadedThreads = 0
+	s.loadedThreadsBatch = 0
+	s.loadedBatchSize = 0
+	s.loadedUBatchSize = 0
 	s.loadedKVQuant = ""
 	s.loadedGPULayers = 0
 	s.requestedGPULayers = DefaultGPULayers
 	s.loadedFlashAttn = false
+	s.loadedFlashAttnMode = ""
+	s.loadedCacheReuse = 0
+	s.loadedMmapMode = ""
+	s.loadedMlock = false
 }
 
 // SaveSettingsJSON validates and persists settings changes, re-syncs BYOK,
@@ -1899,10 +2009,17 @@ func (s *Service) SaveSettingsJSON(settingsJSON string) string {
 	liveMismatch := runningNow && (
 		(s.effectiveCtxSize > 0 && s.effectiveCtxSize != updatedCfg.ContextSize) ||
 			(s.loadedThreads > 0 && s.loadedThreads != updatedCfg.Threads) ||
+			s.loadedThreadsBatch != updatedCfg.ThreadsBatch ||
+			s.loadedBatchSize != updatedCfg.BatchSize ||
+			s.loadedUBatchSize != updatedCfg.UBatchSize ||
 			(s.activePort > 0 && s.activePort != updatedCfg.Port) ||
 			s.loadedReasoningBudg != updatedCfg.ReasoningBudget ||
 			s.requestedGPULayers != updatedCfg.GPULayers ||
 			s.loadedFlashAttn != updatedCfg.FlashAttn ||
+			!strings.EqualFold(s.loadedFlashAttnMode, updatedCfg.FlashAttnMode) ||
+			s.loadedCacheReuse != updatedCfg.CacheReuse ||
+			!strings.EqualFold(s.loadedMmapMode, updatedCfg.MmapMode) ||
+			s.loadedMlock != updatedCfg.Mlock ||
 			(s.loadedKVQuant != "" && !strings.EqualFold(s.loadedKVQuant, updatedCfg.KVCacheQuant)) ||
 			(s.loadedBackend != "" && !strings.EqualFold(s.loadedBackend, updatedCfg.Backend)))
 	s.srvMu.Unlock()
@@ -1912,9 +2029,16 @@ func (s *Service) SaveSettingsJSON(settingsJSON string) string {
 	launchParamChanged := liveMismatch ||
 		prevCfg.ContextSize != updatedCfg.ContextSize ||
 		prevCfg.Threads != updatedCfg.Threads ||
+		prevCfg.ThreadsBatch != updatedCfg.ThreadsBatch ||
+		prevCfg.BatchSize != updatedCfg.BatchSize ||
+		prevCfg.UBatchSize != updatedCfg.UBatchSize ||
 		prevCfg.Port != updatedCfg.Port ||
 		prevCfg.GPULayers != updatedCfg.GPULayers ||
 		prevCfg.FlashAttn != updatedCfg.FlashAttn ||
+		prevCfg.FlashAttnMode != updatedCfg.FlashAttnMode ||
+		prevCfg.CacheReuse != updatedCfg.CacheReuse ||
+		prevCfg.MmapMode != updatedCfg.MmapMode ||
+		prevCfg.Mlock != updatedCfg.Mlock ||
 		prevCfg.ReasoningBudget != updatedCfg.ReasoningBudget ||
 		!strings.EqualFold(prevCfg.KVCacheQuant, updatedCfg.KVCacheQuant) ||
 		!strings.EqualFold(prevCfg.Backend, updatedCfg.Backend) ||
@@ -2204,8 +2328,16 @@ func (s *Service) serverStatusMapLocked() map[string]any {
 		"loadedBackend":        s.loadedBackend,
 		"requestedBackend":     s.requestedBackend,
 		"activeDevice":         s.activeDevice,
+		"threads":              s.loadedThreads,
+		"threadsBatch":         s.loadedThreadsBatch,
+		"batchSize":            s.loadedBatchSize,
+		"ubatchSize":           s.loadedUBatchSize,
 		"gpuLayers":            s.loadedGPULayers,
 		"flashAttn":            s.loadedFlashAttn,
+		"flashAttnMode":        s.loadedFlashAttnMode,
+		"cacheReuse":           s.loadedCacheReuse,
+		"mmapMode":             s.loadedMmapMode,
+		"mlock":                s.loadedMlock,
 		"npuActive":            false,
 		"npuName":              "",
 		"fallbackReason":       "",

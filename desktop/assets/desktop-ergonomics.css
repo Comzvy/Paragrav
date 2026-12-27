@@ -1503,7 +1503,7 @@ html[data-agy-desktop-platform="windows"] [data-agy-hf-accel="npu"] {
   display: none !important;
 }
 
-html[data-agy-desktop-platform="windows"] .agy-hf-accel-grid {
+html[data-agy-desktop-platform="windows"] .agy-hf-accel-grid:not(.cols-2):not(.cols-3):not(.cols-4) {
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
 }
 

@@ -1197,6 +1197,136 @@ class LocalLlmTest {
 
     @Test
     @Throws(Exception::class)
+    fun testCpuHardwareTuningAndFlagCaps() {
+        // 1. Android big.LITTLE perf core detection
+        val (perf4, prime1) = LocalAcceleratorDetector.computePerfCoreCount(
+            listOf(1800000, 1800000, 1800000, 1800000, 2400000, 2400000, 2400000, 3000000)
+        )
+        assertEquals("1+3+4 perf core count", 4, perf4)
+        assertEquals("1+3+4 prime core count", 1, prime1)
+        assertEquals("uniform cores returns 0,0", 0 to 0, LocalAcceleratorDetector.computePerfCoreCount(listOf(2000000, 2000000)))
+        assertEquals("recommended threads uses perf cores", 4, LocalAcceleratorDetector.computeRecommendedThreads(8, 4))
+        assertEquals("recommended threads fallback", 6, LocalAcceleratorDetector.computeRecommendedThreads(8, 0))
+
+        // 2. ARM64 feature parsing
+        val feats = LocalAcceleratorDetector.parseCpuFeatures(
+            "processor : 0\nFeatures : fp asimd asimddp asimdhp i8mm bf16 sve2\n"
+        )
+        assertEquals("parsed ARM64 SIMD features", listOf("dotprod", "i8mm", "fp16", "bf16", "sve2"), feats)
+
+        // 3. llama-server --help capability probing + buildServerCommand(ServerLaunchOptions, caps)
+        val caps = LocalLlmManager.parseLlamaHelpFlags(
+            """
+            --batch-size N
+            --ubatch-size N
+            --threads-batch N
+            --cache-reuse N
+            -ctk, --cache-type-k TYPE
+            -ctv, --cache-type-v TYPE
+            -ngl, --n-gpu-layers N
+            -fa, --flash-attn [on|off|auto]
+            --no-mmap
+            --mmap
+            --mlock
+            --jinja
+            --reasoning-budget N
+            """.trimIndent()
+        )
+        assertTrue("caps probed", caps.probed)
+        assertTrue("caps has threadsBatch/cacheReuse/mlock/noMmap/mmap", caps.hasThreadsBatch && caps.hasCacheReuse && caps.hasMlock && caps.hasNoMmap && caps.hasMmap)
+        assertTrue("caps flashAttnTakesArg", caps.flashAttnTakesArg)
+
+        val tunedCmd = LocalLlmManager.buildServerCommand(
+            LocalLlmManager.ServerLaunchOptions(
+                binaryPath = "/data/usr/bin/llama-server",
+                port = 45272,
+                modelPath = "/data/local_models/m.gguf",
+                modelId = "qwen3-4b",
+                contextSize = 8192,
+                threads = 6,
+                kvCacheQuant = "q8_0",
+                backend = "vulkan",
+                reasoningBudget = 0,
+                deviceId = "Vulkan0",
+                gpuLayers = 24,
+                threadsBatch = 4,
+                batchSize = 1024,
+                ubatchSize = 512,
+                flashAttn = "on",
+                cacheReuse = 128,
+                mmapMode = "no_mmap",
+                mlock = true
+            ),
+            caps
+        )
+        assertEquals("tuned threadsBatch -tb 4", "4", tunedCmd[tunedCmd.indexOf("-tb") + 1])
+        assertEquals("tuned batch -b 1024", "1024", tunedCmd[tunedCmd.indexOf("-b") + 1])
+        assertEquals("tuned ubatch -ub 512", "512", tunedCmd[tunedCmd.indexOf("-ub") + 1])
+        assertEquals("tuned cacheReuse 128", "128", tunedCmd[tunedCmd.indexOf("--cache-reuse") + 1])
+        assertEquals("tuned gpuLayers -ngl 24", "24", tunedCmd[tunedCmd.indexOf("-ngl") + 1])
+        assertEquals("tuned flash-attn on", "on", tunedCmd[tunedCmd.indexOf("--flash-attn") + 1])
+        assertTrue("tuned --no-mmap emitted", tunedCmd.contains("--no-mmap"))
+        assertTrue("tuned --mlock emitted", tunedCmd.contains("--mlock"))
+
+        // Unprobed baseline omits unprobed optional flags (--no-mmap, --mlock)
+        val baselineCmd = LocalLlmManager.buildServerCommand(
+            LocalLlmManager.ServerLaunchOptions(
+                binaryPath = "/data/usr/bin/llama-server",
+                port = 45272,
+                modelPath = "/data/local_models/m.gguf",
+                modelId = "qwen3-4b",
+                contextSize = 8192,
+                threads = 4,
+                kvCacheQuant = "q8_0",
+                backend = "cpu",
+                mmapMode = "no_mmap",
+                mlock = true
+            ),
+            null
+        )
+        assertFalse("unprobed omits --no-mmap", baselineCmd.contains("--no-mmap"))
+        assertFalse("unprobed omits --mlock", baselineCmd.contains("--mlock"))
+
+        // 4. Config persistence + clamping for new fields
+        val filesDir = createTempDir("local-llm-tuning-")
+        try {
+            val updated = LocalModelStore.updateSettings(
+                filesDir,
+                JSONObject()
+                    .put("perfPreset", "fast")
+                    .put("gpuLayers", 32)
+                    .put("threadsBatch", 4)
+                    .put("batchSize", 512)
+                    .put("ubatchSize", 1024) // clamped to batchSize
+                    .put("flashAttn", "on")
+                    .put("cacheReuse", 128)
+                    .put("mmapMode", "no_mmap")
+                    .put("mlock", true),
+                16384
+            )
+            assertEquals("perfPreset persisted", "fast", updated.optString("perfPreset"))
+            assertEquals("gpuLayers persisted", 32, updated.optInt("gpuLayers"))
+            assertEquals("threadsBatch persisted", 4, updated.optInt("threadsBatch"))
+            assertEquals("ubatchSize clamped <= batchSize", 512, updated.optInt("ubatchSize"))
+            assertEquals("flashAttn persisted", "on", updated.optString("flashAttn"))
+            assertEquals("cacheReuse persisted", 128, updated.optInt("cacheReuse"))
+            assertEquals("mmapMode persisted", "no_mmap", updated.optString("mmapMode"))
+            assertTrue("mlock persisted", updated.optBoolean("mlock"))
+
+            // Boolean flashAttn accepted on legacy/desktop callers -> mapped to on/off
+            val boolFa = LocalModelStore.updateSettings(filesDir, JSONObject().put("flashAttn", false), 16384)
+            assertEquals("boolean flashAttn=false -> off", "off", boolFa.optString("flashAttn"))
+
+            val redacted = LocalModelStore.toRedactedSettingsJson(updated)
+            assertEquals("redacted perfPreset", "fast", redacted.optString("perfPreset"))
+            assertEquals("redacted batchSize", 512, redacted.optInt("batchSize"))
+        } finally {
+            deleteRecursive(filesDir)
+        }
+    }
+
+    @Test
+    @Throws(Exception::class)
     fun runSuite() {
         passed = 0
         testCatalogAndValidation()
@@ -1213,6 +1343,7 @@ class LocalLlmTest {
         testRuntimeInstallCommandLinkerParsingAndLogOffset()
         testNpuHardwareDetectionAndPersistence()
         testNpuDeviceParsingLaunchPlanAndFallback()
+        testCpuHardwareTuningAndFlagCaps()
         println("LocalLlmTest: $passed assertions passed.")
     }
 

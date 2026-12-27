@@ -1164,3 +1164,129 @@ func TestStopCancelsInFlightInstallAndZipTraversalBlocked(t *testing.T) {
 		t.Fatalf("expected extractLlamaZipFlat to reject zip traversal path")
 	}
 }
+
+func TestCPUHardwareTuningFlagsAndSettingsClamping(t *testing.T) {
+	// 1. CPU recommended threads + batch size helpers
+	if got := computeRecommendedCPUThreads(16, 8); got != 8 {
+		t.Fatalf("expected 8 physical threads for 16 logical / 8 physical, got %d", got)
+	}
+	if got := computeRecommendedCPUThreads(2, 1); got != 2 {
+		t.Fatalf("expected 2 threads for 2 logical CPUs, got %d", got)
+	}
+	if got := computeRecommendedCPUThreads(64, 32); got != 24 {
+		t.Fatalf("expected 24 thread cap for 64 logical / 32 physical, got %d", got)
+	}
+	b, ub := RecommendedBatchSizes(GPUInfo{Detected: true, CUDA: true, VRAMTotalMB: 12288}, 32768)
+	if b != 1024 || ub != 512 {
+		t.Fatalf("expected (1024, 512) for 12GB VRAM, got (%d, %d)", b, ub)
+	}
+	b2, ub2 := RecommendedBatchSizes(GPUInfo{}, 8192)
+	if b2 != 512 || ub2 != 256 {
+		t.Fatalf("expected (512, 256) for low RAM CPU host, got (%d, %d)", b2, ub2)
+	}
+
+	// 2. ParseLlamaHelpFlags new flags + BuildOptimizedLlamaServerArgs gating
+	caps := ParseLlamaHelpFlags(`
+	  --batch-size N
+	  --ubatch-size N
+	  --threads-batch N
+	  --cache-reuse N
+	  -ctk, --cache-type-k TYPE
+	  -ctv, --cache-type-v TYPE
+	  -ngl, --n-gpu-layers N
+	  -fa, --flash-attn [on|off|auto]
+	  --no-mmap
+	  --mmap
+	  --mlock
+	  --jinja
+	  --reasoning-budget N
+	`)
+	if !caps.HasThreadsBatch || !caps.HasCacheReuse || !caps.HasMlock || !caps.HasNoMmap || !caps.HasMmap || !caps.FlashAttnTakesArg {
+		t.Fatalf("expected new help flags detected, got %+v", caps)
+	}
+	args := BuildOptimizedLlamaServerArgs(LlamaLaunchOptions{
+		ModelPath:     "C:\\models\\qwen3.gguf",
+		Port:          45272,
+		ContextSize:   8192,
+		ModelID:       "qwen3-1.7b",
+		Threads:       8,
+		ThreadsBatch:  8,
+		KVCacheQuant:  "q8_0",
+		Backend:       "cuda",
+		GPULayers:     99,
+		FlashAttn:     true,
+		FlashAttnMode: "auto",
+		BatchSize:     1024,
+		UBatchSize:    512,
+		CacheReuse:    256,
+		MmapMode:      "no_mmap",
+		Mlock:         true,
+	}, caps)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--threads-batch 8",
+		"--batch-size 1024",
+		"--ubatch-size 512",
+		"--cache-reuse 256",
+		"--flash-attn auto",
+		"--no-mmap",
+		"--mlock",
+		"--n-gpu-layers 99",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in tuned launch args, got: %s", want, joined)
+		}
+	}
+
+	// Capability gating: build without --no-mmap/--mlock/--threads-batch never emits them
+	minCaps := ParseLlamaHelpFlags("  --batch-size N\n  --jinja\n")
+	argsMin := strings.Join(BuildOptimizedLlamaServerArgs(LlamaLaunchOptions{
+		ModelPath:     "C:\\models\\qwen3.gguf",
+		Port:          45272,
+		ContextSize:   8192,
+		Threads:       4,
+		ThreadsBatch:  8,
+		KVCacheQuant:  "q8_0",
+		Backend:       "cpu",
+		FlashAttnMode: "on",
+		MmapMode:      "no_mmap",
+		Mlock:         true,
+		CacheReuse:    256,
+	}, minCaps), " ")
+	for _, forbidden := range []string{"--no-mmap", "--mlock", "--threads-batch", "--cache-reuse", "--ubatch-size"} {
+		if strings.Contains(argsMin, forbidden) {
+			t.Fatalf("expected unprobed/unadvertised flag %s omitted, got: %s", forbidden, argsMin)
+		}
+	}
+
+	// 3. ModelStore settings persistence, flashAttn <-> flashAttnMode sync, and ubatchSize clamping
+	dir := t.TempDir()
+	st := NewModelStore(filepath.Join(dir, "local_llm_config.json"), filepath.Join(dir, "models"), DefaultPort)
+	_, cfg, err := st.UpdateSettings(map[string]any{
+		"perfPreset":    "fast",
+		"threadsBatch":  6,
+		"batchSize":     512,
+		"ubatchSize":    1024, // exceeds batchSize -> clamped to 512
+		"flashAttnMode": "auto",
+		"cacheReuse":    512,
+		"mmapMode":      "no_mmap",
+		"mlock":         true,
+	}, 16384)
+	if err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+	if cfg.PerfPreset != "fast" || cfg.ThreadsBatch != 6 || cfg.BatchSize != 512 || cfg.UBatchSize != 512 ||
+		cfg.FlashAttnMode != "auto" || !cfg.FlashAttn || cfg.CacheReuse != 512 || cfg.MmapMode != "no_mmap" || !cfg.Mlock {
+		t.Fatalf("unexpected normalized config after update: %+v", cfg)
+	}
+	_, cfg2, err := st.UpdateSettings(map[string]any{"flashAttnMode": "off"}, 16384)
+	if err != nil || cfg2.FlashAttn || cfg2.FlashAttnMode != "off" {
+		t.Fatalf("expected flashAttn=false when flashAttnMode=off, got cfg2=%+v err=%v", cfg2, err)
+	}
+	red := RedactedSettingsMap(cfg2)
+	for _, k := range []string{"perfPreset", "threadsBatch", "batchSize", "ubatchSize", "flashAttnMode", "cacheReuse", "mmapMode", "mlock"} {
+		if _, exists := red[k]; !exists {
+			t.Fatalf("expected %q in redacted settings map", k)
+		}
+	}
+}

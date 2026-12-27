@@ -4365,7 +4365,10 @@ function openAiModelsModal(initialProvider, initialTab) {
     footerHint.className = 'agy-ai-hint';
 
     if (activeTab === 'local') {
-      footerHint.textContent = isRemote ? 'Desktop GGUF via llama.cpp' : 'On-device GGUF via llama.cpp';
+      var isWinDesktop = typeof document !== 'undefined' && document.documentElement && typeof document.documentElement.getAttribute === 'function' && document.documentElement.getAttribute('data-agy-desktop-platform') === 'windows';
+      footerHint.textContent = isRemote
+        ? 'Desktop GGUF via llama.cpp'
+        : (isWinDesktop ? 'Local GGUF via llama.cpp (Windows)' : 'LiteRT-LM & llama.cpp');
       footer.appendChild(footerHint);
 
       var localFooterBtns = document.createElement('div');

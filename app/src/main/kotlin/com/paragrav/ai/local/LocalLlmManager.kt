@@ -133,6 +133,14 @@ object LocalLlmManager {
     @Volatile private var effectiveContextSize: Int = 0
     @Volatile private var requestedContextSize: Int = 0
     @Volatile private var loadedThreads: Int = 0
+    @Volatile private var loadedThreadsBatch: Int = 0
+    @Volatile private var loadedBatchSize: Int = 0
+    @Volatile private var loadedUbatchSize: Int = 0
+    @Volatile private var loadedFlashAttn: String = ""
+    @Volatile private var loadedCacheReuse: Int = -1
+    @Volatile private var loadedGpuLayers: Int = 0
+    @Volatile private var loadedMmapMode: String = ""
+    @Volatile private var loadedMlock: Boolean = false
     @Volatile private var loadedKvQuant: String = ""
     @Volatile private var loadedReasoningBudget: Int = LocalModelStore.DEFAULT_REASONING_BUDGET
     @Volatile private var serverState: String = "stopped" // stopped | starting | running | error
@@ -142,6 +150,50 @@ object LocalLlmManager {
     @Volatile private var startedAtMs: Long = 0L
     @Volatile private var idleWatcherThread: Thread? = null
     @Volatile private var idleTimeoutSecCached: Int = LocalModelStore.DEFAULT_IDLE_TIMEOUT_SEC
+
+    private val FLAG_CACHE_LOCK = Any()
+    private var cachedFlagFingerprint: String = ""
+    private var cachedFlagCaps: LlamaFlagCaps = LlamaFlagCaps()
+
+    data class LlamaFlagCaps(
+        @JvmField val probed: Boolean = false,
+        @JvmField val hasBatchSize: Boolean = false,
+        @JvmField val hasUBatchSize: Boolean = false,
+        @JvmField val hasThreadsBatch: Boolean = false,
+        @JvmField val hasCacheTypeK: Boolean = false,
+        @JvmField val hasCacheTypeV: Boolean = false,
+        @JvmField val hasCacheReuse: Boolean = false,
+        @JvmField val hasFlashAttn: Boolean = false,
+        @JvmField val flashAttnTakesArg: Boolean = false,
+        @JvmField val hasNGpuLayers: Boolean = false,
+        @JvmField val hasMlock: Boolean = false,
+        @JvmField val hasNoMmap: Boolean = false,
+        @JvmField val hasMmap: Boolean = false,
+        @JvmField val hasReasoningBudget: Boolean = false,
+        @JvmField val hasParallel: Boolean = false,
+        @JvmField val hasDevice: Boolean = false
+    )
+
+    internal data class ServerLaunchOptions(
+        val binaryPath: String,
+        val port: Int,
+        val modelPath: String,
+        val modelId: String,
+        val contextSize: Int,
+        val threads: Int,
+        val kvCacheQuant: String,
+        val backend: String?,
+        val reasoningBudget: Int = LocalModelStore.DEFAULT_REASONING_BUDGET,
+        val deviceId: String? = null,
+        val gpuLayers: Int = LocalModelStore.DEFAULT_GPU_LAYERS,
+        val threadsBatch: Int = LocalModelStore.DEFAULT_THREADS_BATCH,
+        val batchSize: Int = DEFAULT_BATCH_SIZE,
+        val ubatchSize: Int = DEFAULT_UBATCH_SIZE,
+        val flashAttn: String = LocalModelStore.DEFAULT_FLASH_ATTN,
+        val cacheReuse: Int = LocalModelStore.DEFAULT_CACHE_REUSE,
+        val mmapMode: String = LocalModelStore.DEFAULT_MMAP_MODE,
+        val mlock: Boolean = LocalModelStore.DEFAULT_MLOCK
+    )
 
     fun interface EventEmitter {
         fun onEvent(event: JSONObject?)
@@ -591,6 +643,253 @@ object LocalLlmManager {
         return (nowMs - lastRequestMs) >= (idleTimeoutSec * 1000L)
     }
 
+    internal fun parseLlamaHelpFlags(helpText: String?): LlamaFlagCaps {
+        if (helpText.isNullOrBlank()) return LlamaFlagCaps()
+        val low = helpText.lowercase(Locale.US)
+        val hasBatchSize = low.contains("--batch-size") || low.contains("-b,")
+        val hasUBatchSize = low.contains("--ubatch-size") || low.contains("-ub,")
+        val hasThreadsBatch = low.contains("--threads-batch") || low.contains("-tb,")
+        val hasCacheTypeK = low.contains("--cache-type-k") || low.contains("-ctk,")
+        val hasCacheTypeV = low.contains("--cache-type-v") || low.contains("-ctv,")
+        val hasCacheReuse = low.contains("--cache-reuse")
+        val hasFlashAttn = low.contains("--flash-attn") || low.contains("-fa,")
+        val hasNGpuLayers = low.contains("--n-gpu-layers") || low.contains("-ngl,")
+        val hasMlock = low.contains("--mlock")
+        val hasNoMmap = low.contains("--no-mmap")
+        val hasMmap = low.contains("--mmap")
+        val hasReasoningBudget = low.contains("--reasoning-budget")
+        val hasParallel = low.contains("--parallel") || low.contains("-np,")
+        val hasDevice = low.contains("--device")
+        var faTakesArg = false
+        if (hasFlashAttn) {
+            for (line in low.split('\n')) {
+                if (line.contains("--flash-attn") || line.contains("-fa,")) {
+                    if (line.contains("on|off") || line.contains("[on|off") || line.contains("auto")) {
+                        faTakesArg = true
+                        break
+                    }
+                }
+            }
+        }
+        return LlamaFlagCaps(
+            probed = true,
+            hasBatchSize = hasBatchSize,
+            hasUBatchSize = hasUBatchSize,
+            hasThreadsBatch = hasThreadsBatch,
+            hasCacheTypeK = hasCacheTypeK,
+            hasCacheTypeV = hasCacheTypeV,
+            hasCacheReuse = hasCacheReuse,
+            hasFlashAttn = hasFlashAttn,
+            flashAttnTakesArg = faTakesArg,
+            hasNGpuLayers = hasNGpuLayers,
+            hasMlock = hasMlock,
+            hasNoMmap = hasNoMmap,
+            hasMmap = hasMmap,
+            hasReasoningBudget = hasReasoningBudget,
+            hasParallel = hasParallel,
+            hasDevice = hasDevice
+        )
+    }
+
+    internal fun probeLlamaFlags(ctx: Context?): LlamaFlagCaps {
+        if (ctx == null) return LlamaFlagCaps()
+        val bin = getLlamaServerBinary(ctx)
+        if (!bin.isFile || !bin.canExecute()) return LlamaFlagCaps()
+        val fingerprint = "${bin.absolutePath}:${bin.length()}:${bin.lastModified()}"
+        synchronized(FLAG_CACHE_LOCK) {
+            if (cachedFlagCaps.probed && cachedFlagFingerprint == fingerprint) {
+                return cachedFlagCaps
+            }
+        }
+        val prefixDir = getPrefixDir(ctx)
+        var proc: Process? = null
+        return try {
+            val pb = ProcessBuilder(bin.absolutePath, "--help")
+            val env = pb.environment()
+            env["HOME"] = ctx.filesDir.absolutePath
+            env["PREFIX"] = prefixDir.absolutePath
+            env["LD_LIBRARY_PATH"] = File(prefixDir, "lib").absolutePath
+            pb.directory(ctx.filesDir)
+            pb.redirectErrorStream(true)
+            proc = pb.start()
+            val cap = ByteArrayOutputStream()
+            val pRef = proc
+            val reader = Thread({
+                try {
+                    pRef.inputStream.use { input ->
+                        val buf = ByteArray(1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            val keep = minOf(n, 32_768 - total)
+                            if (keep > 0) {
+                                cap.write(buf, 0, keep)
+                                total += keep
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }, "AgyLlamaHelpProbe")
+            reader.isDaemon = true
+            reader.start()
+            val finished = try {
+                ProcessUtils.waitFor(proc, 3_000L, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!finished) {
+                ProcessUtils.destroyForciblyCompat(proc)
+                return LlamaFlagCaps()
+            }
+            try {
+                reader.join(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            val caps = parseLlamaHelpFlags(String(cap.toByteArray(), StandardCharsets.UTF_8))
+            if (caps.probed) {
+                synchronized(FLAG_CACHE_LOCK) {
+                    cachedFlagFingerprint = fingerprint
+                    cachedFlagCaps = caps
+                }
+            }
+            caps
+        } catch (_: Throwable) {
+            LlamaFlagCaps()
+        } finally {
+            if (proc != null) {
+                try {
+                    proc.outputStream.close()
+                } catch (_: Throwable) {
+                }
+                val stillAlive = try {
+                    proc.exitValue()
+                    false
+                } catch (_: IllegalThreadStateException) {
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (stillAlive) {
+                    ProcessUtils.destroyForciblyCompat(proc)
+                }
+            }
+        }
+    }
+
+    /**
+     * Builds the canonical `llama-server` argv list with explicit runtime tuning options
+     * gated by probed `--help` capability flags.
+     */
+    @JvmStatic
+    internal fun buildServerCommand(
+        opts: ServerLaunchOptions,
+        caps: LlamaFlagCaps? = null
+    ): List<String> {
+        val clampedBudget = clampReasoningBudget(opts.reasoningBudget)
+        val cleanDevice = opts.deviceId?.trim().orEmpty()
+        val hasSafeDevice = LocalAcceleratorDetector.isSafeDeviceId(cleanDevice)
+        val offload = isGpuBackend(opts.backend) || (isNpuBackend(opts.backend) && hasSafeDevice)
+        val resolvedGpuLayers = when {
+            !offload -> 0
+            opts.gpuLayers >= 0 -> LocalModelStore.clampGpuLayers(opts.gpuLayers)
+            else -> 99
+        }
+        val batchSize = LocalModelStore.clampBatchSize(opts.batchSize)
+        val ubatchSize = LocalModelStore.clampUbatchSize(opts.ubatchSize, batchSize)
+        val threads = maxOf(1, opts.threads)
+        val threadsBatch = if (opts.threadsBatch > 0) opts.threadsBatch else threads
+        val cacheReuse = LocalModelStore.clampCacheReuse(opts.cacheReuse)
+        val faMode = opts.flashAttn.trim().lowercase(Locale.US).let {
+            if (LocalModelStore.isValidFlashAttnMode(it)) it else LocalModelStore.DEFAULT_FLASH_ATTN
+        }
+        val mmapMode = opts.mmapMode.trim().lowercase(Locale.US).let {
+            if (LocalModelStore.isValidMmapMode(it)) it else LocalModelStore.DEFAULT_MMAP_MODE
+        }
+        val kvQuant = opts.kvCacheQuant.trim().lowercase(Locale.US).let {
+            if (it == "f16" || it == "q8_0" || it == "q4_0") it else LocalModelStore.DEFAULT_KV_CACHE_QUANT
+        }
+        val probed = caps != null && caps.probed
+
+        val cmd = ArrayList<String>(44)
+        cmd.add(opts.binaryPath)
+        cmd.add("--host")
+        cmd.add("127.0.0.1")
+        cmd.add("--port")
+        cmd.add(opts.port.toString())
+        cmd.add("-m")
+        cmd.add(opts.modelPath)
+        cmd.add("-a")
+        cmd.add(opts.modelId)
+        cmd.add("-c")
+        cmd.add(clampContextSize(opts.contextSize).toString())
+        cmd.add("-np")
+        cmd.add("1")
+        if (!probed || caps!!.hasBatchSize) {
+            cmd.add("-b")
+            cmd.add(batchSize.toString())
+        }
+        if (!probed || caps!!.hasUBatchSize) {
+            cmd.add("-ub")
+            cmd.add(ubatchSize.toString())
+        }
+        cmd.add("-t")
+        cmd.add(threads.toString())
+        if (!probed || caps!!.hasThreadsBatch) {
+            cmd.add("-tb")
+            cmd.add(threadsBatch.toString())
+        }
+        cmd.add("--jinja")
+        if (cacheReuse > 0 && (!probed || caps!!.hasCacheReuse)) {
+            cmd.add("--cache-reuse")
+            cmd.add(cacheReuse.toString())
+        }
+        if (!probed || (caps!!.hasCacheTypeK && caps.hasCacheTypeV)) {
+            cmd.add("-ctk")
+            cmd.add(kvQuant)
+            cmd.add("-ctv")
+            cmd.add(kvQuant)
+        }
+        if (probed) {
+            if (caps!!.hasFlashAttn) {
+                if (caps.flashAttnTakesArg) {
+                    cmd.add("--flash-attn")
+                    cmd.add(faMode)
+                } else if (faMode == "on") {
+                    cmd.add("--flash-attn")
+                }
+            }
+        } else {
+            cmd.add("--flash-attn")
+            cmd.add(faMode)
+        }
+        if (probed) {
+            if (mmapMode == "no_mmap" && caps!!.hasNoMmap) {
+                cmd.add("--no-mmap")
+            } else if (mmapMode == "mmap" && caps!!.hasMmap) {
+                cmd.add("--mmap")
+            }
+            if (opts.mlock && caps!!.hasMlock) {
+                cmd.add("--mlock")
+            }
+        }
+        if (hasSafeDevice && offload && (!probed || caps!!.hasDevice)) {
+            cmd.add("--device")
+            cmd.add(cleanDevice)
+        }
+        if (!probed || caps!!.hasNGpuLayers) {
+            cmd.add("-ngl")
+            cmd.add(resolvedGpuLayers.toString())
+        }
+        if (!probed || caps!!.hasReasoningBudget) {
+            cmd.add("--reasoning-budget")
+            cmd.add(clampedBudget.toString())
+        }
+        return cmd
+    }
+
     /**
      * Builds the canonical `llama-server` argv list with default reasoning budget.
      */
@@ -650,50 +949,29 @@ object LocalLlmManager {
         reasoningBudget: Int,
         deviceId: String?
     ): List<String> {
-        val clampedBudget = clampReasoningBudget(reasoningBudget)
-        val cleanDevice = deviceId?.trim().orEmpty()
-        val hasSafeDevice = LocalAcceleratorDetector.isSafeDeviceId(cleanDevice)
-        val offload = isGpuBackend(backend) || (isNpuBackend(backend) && hasSafeDevice)
-        val cmd = ArrayList<String>(36)
-        cmd.add(binaryPath)
-        cmd.add("--host")
-        cmd.add("127.0.0.1")
-        cmd.add("--port")
-        cmd.add(port.toString())
-        cmd.add("-m")
-        cmd.add(modelPath)
-        cmd.add("-a")
-        cmd.add(modelId)
-        cmd.add("-c")
-        cmd.add(contextSize.toString())
-        cmd.add("-np")
-        cmd.add("1")
-        cmd.add("-b")
-        cmd.add(DEFAULT_BATCH_SIZE.toString())
-        cmd.add("-ub")
-        cmd.add(DEFAULT_UBATCH_SIZE.toString())
-        cmd.add("-t")
-        cmd.add(threads.toString())
-        cmd.add("-tb")
-        cmd.add(threads.toString())
-        cmd.add("--jinja")
-        cmd.add("--cache-reuse")
-        cmd.add("256")
-        cmd.add("-ctk")
-        cmd.add(kvCacheQuant)
-        cmd.add("-ctv")
-        cmd.add(kvCacheQuant)
-        cmd.add("--flash-attn")
-        cmd.add("auto")
-        if (hasSafeDevice && offload) {
-            cmd.add("--device")
-            cmd.add(cleanDevice)
-        }
-        cmd.add("-ngl")
-        cmd.add(if (offload) "99" else "0")
-        cmd.add("--reasoning-budget")
-        cmd.add(clampedBudget.toString())
-        return cmd
+        return buildServerCommand(
+            ServerLaunchOptions(
+                binaryPath = binaryPath,
+                port = port,
+                modelPath = modelPath,
+                modelId = modelId,
+                contextSize = contextSize,
+                threads = threads,
+                kvCacheQuant = kvCacheQuant,
+                backend = backend,
+                reasoningBudget = reasoningBudget,
+                deviceId = deviceId,
+                gpuLayers = LocalModelStore.DEFAULT_GPU_LAYERS,
+                threadsBatch = LocalModelStore.DEFAULT_THREADS_BATCH,
+                batchSize = DEFAULT_BATCH_SIZE,
+                ubatchSize = DEFAULT_UBATCH_SIZE,
+                flashAttn = "auto",
+                cacheReuse = 256,
+                mmapMode = "auto",
+                mlock = false
+            ),
+            null
+        )
     }
 
     @JvmStatic
@@ -937,6 +1215,14 @@ object LocalLlmManager {
                 effectiveContextSize = 0
                 requestedContextSize = 0
                 loadedThreads = 0
+                loadedThreadsBatch = 0
+                loadedBatchSize = 0
+                loadedUbatchSize = 0
+                loadedFlashAttn = ""
+                loadedCacheReuse = -1
+                loadedGpuLayers = 0
+                loadedMmapMode = ""
+                loadedMlock = false
                 loadedKvQuant = ""
             }
             server.put("state", serverState)
@@ -953,6 +1239,15 @@ object LocalLlmManager {
             server.put("npuName", loadedNpuName)
             server.put("fallbackReason", lastFallbackReason)
             server.put("effectiveContextSize", effectiveContextSize)
+            server.put("threads", loadedThreads)
+            server.put("threadsBatch", loadedThreadsBatch)
+            server.put("batchSize", loadedBatchSize)
+            server.put("ubatchSize", loadedUbatchSize)
+            server.put("flashAttn", loadedFlashAttn)
+            server.put("cacheReuse", loadedCacheReuse)
+            server.put("gpuLayers", loadedGpuLayers)
+            server.put("mmapMode", loadedMmapMode)
+            server.put("mlock", loadedMlock)
             server.put("reasoningBudget", loadedReasoningBudget)
             server.put("inFlightRequests", maxOf(0, IN_FLIGHT_REQUESTS.get()))
             server.put("lastActivityMs", lastActivityMs)
@@ -1017,6 +1312,7 @@ object LocalLlmManager {
             val liteRtInstalled = liteRtStatus.optBoolean("installed", false)
             val liteRtNpuReady = liteRtStatus.optBoolean("npuReady", false)
             val liteRtGpuReady = liteRtStatus.optBoolean("gpuReady", false)
+            val recLiteRtBackend = if (liteRtNpuReady) "npu" else if (liteRtGpuReady) "gpu" else "cpu"
             val backendsObj = JSONObject()
             backendsObj.put("cpu", true)
             backendsObj.put(
@@ -1027,6 +1323,7 @@ object LocalLlmManager {
             backendsObj.put("vulkan", probe.hasVulkanBackendLib || probe.preferredVulkanDevice != null)
             backendsObj.put("opencl", probe.hasOpenClBackendLib || probe.preferredOpenClDevice != null)
             backendsObj.put("npu", probe.nativeNpuSupported || liteRtNpuReady)
+            liteRtStatus.put("recommendedBackend", recLiteRtBackend)
 
             val runtime = JSONObject()
             runtime.put("installed", isRuntimeInstalled(ctx))
@@ -1391,6 +1688,14 @@ object LocalLlmManager {
             }
             val port = cfg.optInt("port", LocalModelStore.DEFAULT_PORT)
             val threads = cfg.optInt("threads", LocalModelStore.defaultThreads())
+            val threadsBatch = cfg.optInt("threadsBatch", LocalModelStore.DEFAULT_THREADS_BATCH)
+            val batchSize = LocalModelStore.clampBatchSize(cfg.optInt("batchSize", DEFAULT_BATCH_SIZE))
+            val ubatchSize = LocalModelStore.clampUbatchSize(cfg.optInt("ubatchSize", DEFAULT_UBATCH_SIZE), batchSize)
+            val flashAttn = cfg.optString("flashAttn", LocalModelStore.DEFAULT_FLASH_ATTN)
+            val cacheReuse = LocalModelStore.clampCacheReuse(cfg.optInt("cacheReuse", LocalModelStore.DEFAULT_CACHE_REUSE))
+            val gpuLayers = LocalModelStore.clampGpuLayers(cfg.optInt("gpuLayers", LocalModelStore.DEFAULT_GPU_LAYERS))
+            val mmapMode = cfg.optString("mmapMode", LocalModelStore.DEFAULT_MMAP_MODE)
+            val mlock = cfg.optBoolean("mlock", LocalModelStore.DEFAULT_MLOCK)
             val kvQuant = cfg.optString("kvCacheQuant", LocalModelStore.DEFAULT_KV_CACHE_QUANT)
             val reasoningBudget = clampReasoningBudget(
                 cfg.optInt("reasoningBudget", LocalModelStore.DEFAULT_REASONING_BUDGET)
@@ -1399,6 +1704,14 @@ object LocalLlmManager {
             val ctxMatches = (effectiveContextSize == targetCtx) ||
                 (requestedContextSize > 0 && requestedContextSize == targetCtx)
             val paramsMatch = (loadedThreads == threads) &&
+                (loadedThreadsBatch == threadsBatch) &&
+                (loadedBatchSize == batchSize) &&
+                (loadedUbatchSize == ubatchSize) &&
+                loadedFlashAttn.equals(flashAttn, ignoreCase = true) &&
+                (loadedCacheReuse == cacheReuse) &&
+                (loadedGpuLayers == gpuLayers) &&
+                loadedMmapMode.equals(mmapMode, ignoreCase = true) &&
+                (loadedMlock == mlock) &&
                 kvQuant.equals(loadedKvQuant, ignoreCase = true) &&
                 (loadedReasoningBudget == reasoningBudget)
             if (isProcessAlive() &&
@@ -1583,6 +1896,14 @@ object LocalLlmManager {
                     clampContextSize(cfg.optInt("contextSize", 8192))
                 }
                 val threads = cfg.optInt("threads", LocalModelStore.defaultThreads())
+                val threadsBatch = cfg.optInt("threadsBatch", LocalModelStore.DEFAULT_THREADS_BATCH)
+                val batchSize = LocalModelStore.clampBatchSize(cfg.optInt("batchSize", DEFAULT_BATCH_SIZE))
+                val ubatchSize = LocalModelStore.clampUbatchSize(cfg.optInt("ubatchSize", DEFAULT_UBATCH_SIZE), batchSize)
+                val flashAttn = cfg.optString("flashAttn", LocalModelStore.DEFAULT_FLASH_ATTN)
+                val cacheReuse = LocalModelStore.clampCacheReuse(cfg.optInt("cacheReuse", LocalModelStore.DEFAULT_CACHE_REUSE))
+                val gpuLayers = LocalModelStore.clampGpuLayers(cfg.optInt("gpuLayers", LocalModelStore.DEFAULT_GPU_LAYERS))
+                val mmapMode = cfg.optString("mmapMode", LocalModelStore.DEFAULT_MMAP_MODE)
+                val mlock = cfg.optBoolean("mlock", LocalModelStore.DEFAULT_MLOCK)
                 val kvQuant = cfg.optString("kvCacheQuant", LocalModelStore.DEFAULT_KV_CACHE_QUANT)
                 val reasoningBudget = clampReasoningBudget(
                     cfg.optInt("reasoningBudget", LocalModelStore.DEFAULT_REASONING_BUDGET)
@@ -1606,6 +1927,14 @@ object LocalLlmManager {
                 val ctxMatches = (effectiveContextSize == ctxSize) ||
                     (requestedContextSize > 0 && requestedContextSize == ctxSize)
                 val launchParamsMatch = (loadedThreads == threads) &&
+                    (loadedThreadsBatch == threadsBatch) &&
+                    (loadedBatchSize == batchSize) &&
+                    (loadedUbatchSize == ubatchSize) &&
+                    loadedFlashAttn.equals(flashAttn, ignoreCase = true) &&
+                    (loadedCacheReuse == cacheReuse) &&
+                    (loadedGpuLayers == gpuLayers) &&
+                    loadedMmapMode.equals(mmapMode, ignoreCase = true) &&
+                    (loadedMlock == mlock) &&
                     kvQuant.equals(loadedKvQuant, ignoreCase = true) &&
                     (loadedReasoningBudget == reasoningBudget)
                 val healthOk = alive && (otherInFlight > 0 || probeHealth(port, PROBE_HEALTH_EXISTING_READ_TIMEOUT_MS))
@@ -1749,6 +2078,14 @@ object LocalLlmManager {
                     loadedNpuName = loadRes.npuName
                     lastFallbackReason = loadRes.fallbackReason
                     loadedThreads = threads
+                    loadedThreadsBatch = threadsBatch
+                    loadedBatchSize = batchSize
+                    loadedUbatchSize = ubatchSize
+                    loadedFlashAttn = flashAttn
+                    loadedCacheReuse = cacheReuse
+                    loadedGpuLayers = gpuLayers
+                    loadedMmapMode = mmapMode
+                    loadedMlock = mlock
                     loadedKvQuant = kvQuant
                     loadedReasoningBudget = reasoningBudget
                     requestedContextSize = originalRequestedCtx
@@ -1802,6 +2139,11 @@ object LocalLlmManager {
                 var usedDeviceId = launchPlan.deviceArg
                 var usedNpuActive = launchPlan.npuActive
                 var usedFallbackReason = launchPlan.fallbackReason
+                val effectiveGpuLayers = if (isGpuBackend(usedBackend) || (usedNpuActive && usedDeviceId.isNotEmpty())) {
+                    if (gpuLayers >= 0) gpuLayers else launchPlan.offloadLayers
+                } else {
+                    0
+                }
 
                 if (launchPlan.fallbackUsed && launchPlan.fallbackReason.isNotEmpty()) {
                     safeLogW(launchPlan.fallbackReason)
@@ -1814,7 +2156,15 @@ object LocalLlmManager {
 
                 var started = launchAndWaitHealthyLocked(
                     ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                    usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv
+                    usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv,
+                    gpuLayers = effectiveGpuLayers,
+                    threadsBatch = threadsBatch,
+                    batchSize = batchSize,
+                    ubatchSize = ubatchSize,
+                    flashAttn = flashAttn,
+                    cacheReuse = cacheReuse,
+                    mmapMode = mmapMode,
+                    mlock = mlock
                 )
 
                 if (!started && extractLinkerError(lastError).isNotEmpty()) {
@@ -1825,10 +2175,22 @@ object LocalLlmManager {
                             stopServerLocked()
                             runPkgRuntimeInstall(ctx, usedBackend, null, 120_000L)
                             LocalAcceleratorDetector.invalidateCache()
+                            synchronized(FLAG_CACHE_LOCK) {
+                                cachedFlagFingerprint = ""
+                                cachedFlagCaps = LlamaFlagCaps()
+                            }
                             lastError = ""
                             started = launchAndWaitHealthyLocked(
                                 ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                                usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv
+                                usedBackend, reasoningBudget, timeoutMs, usedDeviceId, launchPlan.extraEnv,
+                                gpuLayers = effectiveGpuLayers,
+                                threadsBatch = threadsBatch,
+                                batchSize = batchSize,
+                                ubatchSize = ubatchSize,
+                                flashAttn = flashAttn,
+                                cacheReuse = cacheReuse,
+                                mmapMode = mmapMode,
+                                mlock = mlock
                             )
                         } catch (repairErr: Exception) {
                             safeLogW("Automatic llama-server runtime repair failed: ${repairErr.message}")
@@ -1857,7 +2219,15 @@ object LocalLlmManager {
                     usedFallbackReason = npuFailMsg
                     started = launchAndWaitHealthyLocked(
                         ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                        usedBackend, reasoningBudget, timeoutMs, usedDeviceId, emptyMap()
+                        usedBackend, reasoningBudget, timeoutMs, usedDeviceId, emptyMap(),
+                        gpuLayers = if (isGpuBackend(usedBackend) && gpuLayers >= 0) gpuLayers else if (isGpuBackend(usedBackend)) 99 else 0,
+                        threadsBatch = threadsBatch,
+                        batchSize = batchSize,
+                        ubatchSize = ubatchSize,
+                        flashAttn = flashAttn,
+                        cacheReuse = cacheReuse,
+                        mmapMode = mmapMode,
+                        mlock = mlock
                     )
                 }
 
@@ -1876,7 +2246,15 @@ object LocalLlmManager {
                     usedFallbackReason = gpuFailMsg
                     started = launchAndWaitHealthyLocked(
                         ctx, modelFile, targetId, port, ctxSize, threads, kvQuant,
-                        "cpu", reasoningBudget, timeoutMs, "", emptyMap()
+                        "cpu", reasoningBudget, timeoutMs, "", emptyMap(),
+                        gpuLayers = 0,
+                        threadsBatch = threadsBatch,
+                        batchSize = batchSize,
+                        ubatchSize = ubatchSize,
+                        flashAttn = flashAttn,
+                        cacheReuse = cacheReuse,
+                        mmapMode = mmapMode,
+                        mlock = mlock
                     )
                 }
 
@@ -1901,6 +2279,14 @@ object LocalLlmManager {
                 loadedNpuName = launchPlan.npuName
                 lastFallbackReason = usedFallbackReason
                 loadedThreads = threads
+                loadedThreadsBatch = threadsBatch
+                loadedBatchSize = batchSize
+                loadedUbatchSize = ubatchSize
+                loadedFlashAttn = flashAttn
+                loadedCacheReuse = cacheReuse
+                loadedGpuLayers = if (isGpuBackend(usedBackend) || (usedNpuActive && usedDeviceId.isNotEmpty())) effectiveGpuLayers else 0
+                loadedMmapMode = mmapMode
+                loadedMlock = mlock
                 loadedKvQuant = kvQuant
                 loadedReasoningBudget = reasoningBudget
                 val probedCtx = readEffectiveContextFromProps(port)
@@ -1980,21 +2366,41 @@ object LocalLlmManager {
         reasoningBudget: Int,
         timeoutMs: Int,
         deviceId: String = "",
-        extraEnv: Map<String, String> = emptyMap()
+        extraEnv: Map<String, String> = emptyMap(),
+        gpuLayers: Int = LocalModelStore.DEFAULT_GPU_LAYERS,
+        threadsBatch: Int = LocalModelStore.DEFAULT_THREADS_BATCH,
+        batchSize: Int = DEFAULT_BATCH_SIZE,
+        ubatchSize: Int = DEFAULT_UBATCH_SIZE,
+        flashAttn: String = LocalModelStore.DEFAULT_FLASH_ATTN,
+        cacheReuse: Int = LocalModelStore.DEFAULT_CACHE_REUSE,
+        mmapMode: String = LocalModelStore.DEFAULT_MMAP_MODE,
+        mlock: Boolean = LocalModelStore.DEFAULT_MLOCK
     ): Boolean {
         val prefixDir = getPrefixDir(ctx)
         val binary = getLlamaServerBinary(ctx)
+        val caps = probeLlamaFlags(ctx)
         val cmd = buildServerCommand(
-            binary.absolutePath,
-            port,
-            modelFile.absolutePath,
-            modelId,
-            ctxSize,
-            threads,
-            kvQuant,
-            backend,
-            reasoningBudget,
-            deviceId
+            ServerLaunchOptions(
+                binaryPath = binary.absolutePath,
+                port = port,
+                modelPath = modelFile.absolutePath,
+                modelId = modelId,
+                contextSize = ctxSize,
+                threads = threads,
+                kvCacheQuant = kvQuant,
+                backend = backend,
+                reasoningBudget = reasoningBudget,
+                deviceId = deviceId,
+                gpuLayers = gpuLayers,
+                threadsBatch = threadsBatch,
+                batchSize = batchSize,
+                ubatchSize = ubatchSize,
+                flashAttn = flashAttn,
+                cacheReuse = cacheReuse,
+                mmapMode = mmapMode,
+                mlock = mlock
+            ),
+            caps
         )
 
         val logFile = getLogFile(ctx)
@@ -2179,6 +2585,14 @@ object LocalLlmManager {
         effectiveContextSize = 0
         requestedContextSize = 0
         loadedThreads = 0
+        loadedThreadsBatch = 0
+        loadedBatchSize = 0
+        loadedUbatchSize = 0
+        loadedFlashAttn = ""
+        loadedCacheReuse = -1
+        loadedGpuLayers = 0
+        loadedMmapMode = ""
+        loadedMlock = false
         loadedKvQuant = ""
         if ("error" != serverState) {
             serverState = "stopped"

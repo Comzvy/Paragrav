@@ -896,6 +896,66 @@ func sanitizeRemoteSettingsPatch(params map[string]any) (map[string]any, string)
 				return nil, "Invalid flashAttn value"
 			}
 			out["flashAttn"] = b
+		case "perfPreset":
+			s, ok := v.(string)
+			if !ok {
+				return nil, "Invalid perfPreset value"
+			}
+			norm := strings.ToLower(strings.TrimSpace(s))
+			if !localai.IsValidPerfPreset(norm) {
+				return nil, fmt.Sprintf("Unsupported perfPreset: %q", s)
+			}
+			out["perfPreset"] = norm
+		case "threadsBatch":
+			n, ok := anyToInt(v)
+			if !ok || n < 0 || n > 64 {
+				return nil, "Invalid threadsBatch value (expected 0..64)"
+			}
+			out["threadsBatch"] = n
+		case "batchSize":
+			n, ok := anyToInt(v)
+			if !ok || n < 64 || n > 4096 {
+				return nil, "Invalid batchSize value (expected 64..4096)"
+			}
+			out["batchSize"] = localai.ClampBatchSize(n)
+		case "ubatchSize":
+			n, ok := anyToInt(v)
+			if !ok || n < 32 || n > 2048 {
+				return nil, "Invalid ubatchSize value (expected 32..2048)"
+			}
+			out["ubatchSize"] = n
+		case "flashAttnMode":
+			s, ok := v.(string)
+			if !ok {
+				return nil, "Invalid flashAttnMode value"
+			}
+			norm := strings.ToLower(strings.TrimSpace(s))
+			if !localai.IsValidFlashAttnMode(norm) {
+				return nil, fmt.Sprintf("Unsupported flashAttnMode: %q", s)
+			}
+			out["flashAttnMode"] = norm
+		case "cacheReuse":
+			n, ok := anyToInt(v)
+			if !ok || n < 0 || n > 4096 {
+				return nil, "Invalid cacheReuse value (expected 0..4096)"
+			}
+			out["cacheReuse"] = localai.ClampCacheReuse(n)
+		case "mmapMode":
+			s, ok := v.(string)
+			if !ok {
+				return nil, "Invalid mmapMode value"
+			}
+			norm := strings.ToLower(strings.TrimSpace(s))
+			if !localai.IsValidMmapMode(norm) {
+				return nil, fmt.Sprintf("Unsupported mmapMode: %q", s)
+			}
+			out["mmapMode"] = norm
+		case "mlock":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, "Invalid mlock value"
+			}
+			out["mlock"] = b
 		case "compactLocalPrompt":
 			b, ok := v.(bool)
 			if !ok {

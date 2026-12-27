@@ -957,6 +957,22 @@ class AndroidBridge {
             val launchParamChanged =
                 prevCfg.optInt("contextSize", 8192) != updatedCfg.optInt("contextSize", 8192) ||
                     prevCfg.optInt("threads", 4) != updatedCfg.optInt("threads", 4) ||
+                    prevCfg.optInt("threadsBatch", LocalModelStore.DEFAULT_THREADS_BATCH) !=
+                        updatedCfg.optInt("threadsBatch", LocalModelStore.DEFAULT_THREADS_BATCH) ||
+                    prevCfg.optInt("batchSize", LocalLlmManager.DEFAULT_BATCH_SIZE) !=
+                        updatedCfg.optInt("batchSize", LocalLlmManager.DEFAULT_BATCH_SIZE) ||
+                    prevCfg.optInt("ubatchSize", LocalLlmManager.DEFAULT_UBATCH_SIZE) !=
+                        updatedCfg.optInt("ubatchSize", LocalLlmManager.DEFAULT_UBATCH_SIZE) ||
+                    !prevCfg.optString("flashAttn", LocalModelStore.DEFAULT_FLASH_ATTN)
+                        .equals(updatedCfg.optString("flashAttn", LocalModelStore.DEFAULT_FLASH_ATTN), ignoreCase = true) ||
+                    prevCfg.optInt("cacheReuse", LocalModelStore.DEFAULT_CACHE_REUSE) !=
+                        updatedCfg.optInt("cacheReuse", LocalModelStore.DEFAULT_CACHE_REUSE) ||
+                    prevCfg.optInt("gpuLayers", LocalModelStore.DEFAULT_GPU_LAYERS) !=
+                        updatedCfg.optInt("gpuLayers", LocalModelStore.DEFAULT_GPU_LAYERS) ||
+                    !prevCfg.optString("mmapMode", LocalModelStore.DEFAULT_MMAP_MODE)
+                        .equals(updatedCfg.optString("mmapMode", LocalModelStore.DEFAULT_MMAP_MODE), ignoreCase = true) ||
+                    prevCfg.optBoolean("mlock", LocalModelStore.DEFAULT_MLOCK) !=
+                        updatedCfg.optBoolean("mlock", LocalModelStore.DEFAULT_MLOCK) ||
                     prevCfg.optInt("port", LocalModelStore.DEFAULT_PORT) !=
                         updatedCfg.optInt("port", LocalModelStore.DEFAULT_PORT) ||
                     prevCfg.optInt("reasoningBudget", LocalModelStore.DEFAULT_REASONING_BUDGET) !=

@@ -203,8 +203,19 @@ func detectWindowsRegistryGPU() GPUInfo {
 	hasCUDA := fileExistsNonEmpty(filepath.Join(sys32, "nvcuda.dll"))
 	hasVulkan := fileExistsNonEmpty(filepath.Join(sys32, "vulkan-1.dll"))
 	hasOpenCL := fileExistsNonEmpty(filepath.Join(sys32, "OpenCL.dll"))
+	hasROCm := fileExistsNonEmpty(filepath.Join(sys32, "amdhip64.dll")) || fileExistsNonEmpty(filepath.Join(sys32, "amdhip64_6.dll"))
+	hasSYCL := fileExistsNonEmpty(filepath.Join(sys32, "ze_loader.dll"))
 
-	return ParseGPUAdapters(raw, hasCUDA, hasVulkan, hasOpenCL)
+	info := ParseGPUAdapters(raw, hasCUDA, hasVulkan, hasOpenCL)
+	if info.Detected {
+		if info.Vendor == "amd" && hasROCm {
+			info.ROCm = true
+		}
+		if info.Vendor == "intel" && hasSYCL {
+			info.SYCL = true
+		}
+	}
+	return info
 }
 
 func fileExistsNonEmpty(p string) bool {

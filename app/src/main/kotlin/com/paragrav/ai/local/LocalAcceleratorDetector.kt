@@ -137,6 +137,33 @@ object LocalAcceleratorDetector {
         }
     }
 
+    data class CpuHardwareInfo(
+        @JvmField val totalCores: Int,
+        @JvmField val perfCores: Int,
+        @JvmField val primeCores: Int,
+        @JvmField val maxCpuFreqMhz: Int,
+        @JvmField val features: List<String>,
+        @JvmField val recommendedThreads: Int,
+        @JvmField val topologyDetected: Boolean
+    ) {
+        fun toJson(): JSONObject {
+            val obj = JSONObject()
+            try {
+                obj.put("totalCores", totalCores)
+                obj.put("perfCores", perfCores)
+                obj.put("primeCores", primeCores)
+                obj.put("maxCpuFreqMhz", maxCpuFreqMhz)
+                val arr = JSONArray()
+                for (f in features) arr.put(f)
+                obj.put("cpuFeatures", arr)
+                obj.put("recommendedThreads", recommendedThreads)
+                obj.put("topologyDetected", topologyDetected)
+            } catch (_: Exception) {
+            }
+            return obj
+        }
+    }
+
     data class RuntimeDeviceProbeResult(
         @JvmField val probed: Boolean,
         @JvmField val devices: List<RuntimeDevice>,
@@ -171,6 +198,7 @@ object LocalAcceleratorDetector {
 
     private val CACHE_LOCK = Any()
     @Volatile private var cachedHardware: NpuHardwareInfo? = null
+    @Volatile private var cachedCpuHardware: CpuHardwareInfo? = null
     @Volatile private var cachedProbeFingerprint: String = ""
     @Volatile private var cachedProbeTimestampMs: Long = 0L
     @Volatile private var cachedProbeResult: RuntimeDeviceProbeResult? = null
@@ -181,6 +209,96 @@ object LocalAcceleratorDetector {
             cachedProbeFingerprint = ""
             cachedProbeTimestampMs = 0L
             cachedProbeResult = null
+        }
+    }
+
+    @JvmStatic
+    fun detectCpuHardware(): CpuHardwareInfo {
+        cachedCpuHardware?.let { return it }
+        val totalCores = maxOf(1, Runtime.getRuntime().availableProcessors())
+        val maxFreqsKhz = ArrayList<Int>(totalCores)
+        for (i in 0 until totalCores) {
+            val f = readCpuMaxFreqKhz(File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq"))
+            if (f > 0) maxFreqsKhz.add(f)
+        }
+        val (perfCores, primeCores) = computePerfCoreCount(maxFreqsKhz)
+        val maxMhz = if (maxFreqsKhz.isNotEmpty()) Math.round(maxFreqsKhz.max() / 1000.0).toInt() else 0
+        val features = parseCpuFeatures(readProcCpuinfoText())
+        val recThreads = computeRecommendedThreads(totalCores, perfCores)
+        val topologyDetected = perfCores > 0 && maxFreqsKhz.size >= 2 &&
+            maxFreqsKhz.any { it > 0 && it < maxFreqsKhz.max() * 0.72 }
+        val info = CpuHardwareInfo(
+            totalCores = totalCores,
+            perfCores = perfCores,
+            primeCores = primeCores,
+            maxCpuFreqMhz = maxMhz,
+            features = features,
+            recommendedThreads = recThreads,
+            topologyDetected = topologyDetected
+        )
+        cachedCpuHardware = info
+        return info
+    }
+
+    internal fun computePerfCoreCount(maxFreqsKhz: List<Int>): Pair<Int, Int> {
+        val positive = maxFreqsKhz.filter { it > 0 }
+        if (positive.isEmpty()) return 0 to 0
+        val maxFreq = positive.max()
+        val minFreq = positive.min()
+        if (maxFreq == minFreq) return 0 to 0
+        val perfThreshold = maxFreq * 0.72
+        val primeThreshold = maxFreq * 0.92
+        val perf = positive.count { it >= perfThreshold }
+        val prime = positive.count { it >= primeThreshold }
+        return perf to prime
+    }
+
+    internal fun computeRecommendedThreads(totalCores: Int, perfCores: Int): Int {
+        val safeTotal = maxOf(1, totalCores)
+        if (perfCores > 0) {
+            return perfCores.coerceIn(1, safeTotal)
+        }
+        return maxOf(2, minOf(6, safeTotal - 2)).coerceAtMost(safeTotal)
+    }
+
+    internal fun parseCpuFeatures(procCpuinfo: String?): List<String> {
+        if (procCpuinfo.isNullOrBlank()) return emptyList()
+        var featuresLine = ""
+        for (raw in procCpuinfo.split('\n')) {
+            val line = raw.trim()
+            if (line.startsWith("Features", ignoreCase = true) && line.contains(':')) {
+                featuresLine = line.substringAfter(':').lowercase(Locale.US)
+                break
+            }
+        }
+        if (featuresLine.isBlank()) return emptyList()
+        val tokens = featuresLine.split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
+        val out = ArrayList<String>(6)
+        if (tokens.contains("asimddp") || tokens.contains("dotprod")) out.add("dotprod")
+        if (tokens.contains("i8mm")) out.add("i8mm")
+        if (tokens.contains("asimdhp") || tokens.contains("fphp")) out.add("fp16")
+        if (tokens.contains("bf16")) out.add("bf16")
+        if (tokens.contains("sve2")) out.add("sve2")
+        else if (tokens.contains("sve")) out.add("sve")
+        return out
+    }
+
+    private fun readCpuMaxFreqKhz(file: File): Int {
+        return try {
+            if (!file.isFile) return 0
+            val raw = file.readText(Charsets.UTF_8).trim()
+            raw.toIntOrNull() ?: 0
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    private fun readProcCpuinfoText(): String {
+        return try {
+            val f = File("/proc/cpuinfo")
+            if (!f.isFile) "" else f.readText(Charsets.UTF_8)
+        } catch (_: Throwable) {
+            ""
         }
     }
 

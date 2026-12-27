@@ -1,7 +1,6 @@
 package envkit
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -211,7 +210,10 @@ func RunSystemCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		res := SendCommand("system_info", nil, "", "")
 		if asJSON || !isOK(res) {
 			printJSON(stdout, res)
-			return 0
+			if isOK(res) {
+				return 0
+			}
+			return 1
 		}
 		charging := ""
 		if b, _ := res["charging"].(bool); b {
@@ -379,7 +381,10 @@ func sysCmdClipboard(args []string, asJSON bool, stdin io.Reader, stdout, stderr
 	res := SendCommand("clipboard", map[string]any{"action": "get"}, "", "")
 	if asJSON {
 		printJSON(stdout, res)
-		return 0
+		if isOK(res) {
+			return 0
+		}
+		return 1
 	}
 	if isOK(res) {
 		fmt.Fprintln(stdout, stringVal(res["text"]))
@@ -392,7 +397,10 @@ func sysCmdClipboard(args []string, asJSON bool, stdin io.Reader, stdout, stderr
 func emitSystemResult(res map[string]any, asJSON bool, okMsg, errPrefix string, stdout, stderr io.Writer) int {
 	if asJSON {
 		printJSON(stdout, res)
-		return 0
+		if isOK(res) {
+			return 0
+		}
+		return 1
 	}
 	if isOK(res) {
 		fmt.Fprintln(stdout, okMsg)
@@ -750,25 +758,19 @@ func showLogsCommands(gwBase string, limit int, asJSON bool, stdout io.Writer) {
 func showCommandDetail(cmdID string, asJSON bool, stdout, stderr io.Writer) {
 	var record map[string]any
 	for _, dir := range candidateLogDirs() {
-		f, err := os.Open(filepath.Join(dir, "commands.jsonl"))
-		if err != nil {
-			continue
-		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.Contains(line, cmdID) {
-				continue
+		if rec, ok := findCommandRecord(dir, cmdID); ok {
+			record = map[string]any{
+				"id":          rec.ID,
+				"time":        float64(rec.Time),
+				"cmd":         rec.Cmd,
+				"cwd":         rec.Cwd,
+				"exit_code":   float64(rec.ExitCode),
+				"duration_ms": float64(rec.DurationMS),
+				"status":      rec.Status,
+				"source":      rec.Source,
+				"stdout":      rec.Stdout,
+				"stderr":      rec.Stderr,
 			}
-			var obj map[string]any
-			if json.Unmarshal([]byte(strings.TrimSpace(line)), &obj) == nil && stringVal(obj["id"]) == cmdID {
-				record = obj
-				break
-			}
-		}
-		f.Close()
-		if record != nil {
 			break
 		}
 	}

@@ -144,7 +144,7 @@ func postGatewayJSON(url string, body []byte, token string, timeout time.Duratio
 }
 
 // SendCommand dispatches a typed JSON command envelope to the Android System Gateway.
-// When gatewayURL is empty, automatically retries the alternate dev/prod port (45260 <-> 45261).
+// When gatewayURL is empty, the published gateway.port (or this app's default port) is used.
 func SendCommand(command string, payload map[string]any, gatewayURL, gatewayToken string) map[string]any {
 	url := gatewayURL
 	if url == "" {
@@ -175,25 +175,6 @@ func SendCommand(command string, payload map[string]any, gatewayURL, gatewayToke
 	res, err := postGatewayJSON(url, data, tok, 1*time.Second)
 	if err == nil {
 		return res
-	}
-
-	if gatewayURL == "" {
-		altURL := "http://127.0.0.1:45261/gateway"
-		altDirs := []string{"/data/user/0/com.paragrav.dev/files/logs"}
-		if strings.Contains(url, ":45261/") {
-			altURL = "http://127.0.0.1:45260/gateway"
-			altDirs = []string{"/data/user/0/com.paragrav/files/logs"}
-		}
-		// Never leak the active app's AGY_GATEWAY_TOKEN or active token file to an alternate port.
-		altTok := strings.TrimSpace(gatewayToken)
-		if altTok == "" {
-			altTok = readTokenFromDirsOnly(altDirs)
-		}
-		if altTok != "" {
-			if altRes, altErr := postGatewayJSON(altURL, data, altTok, 1*time.Second); altErr == nil {
-				return altRes
-			}
-		}
 	}
 
 	return map[string]any{

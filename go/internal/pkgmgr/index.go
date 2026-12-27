@@ -23,6 +23,7 @@ type PackageEntry struct {
 	PreDepends string
 	Provides   string
 	Conflicts  string
+	Replaces   string
 	Filename   string
 	Size       string
 	SHA256     string
@@ -54,6 +55,7 @@ func (p PackageEntry) FormatTSV() string {
 		p.Filename,
 		p.Size,
 		p.SHA256,
+		clean(p.Replaces),
 	}, "\t")
 }
 
@@ -87,6 +89,7 @@ func ParseTSVLine(repoBase, line string) (PackageEntry, bool) {
 		Filename:   get(8),
 		Size:       get(9),
 		SHA256:     get(10),
+		Replaces:   get(11),
 	}, true
 }
 
@@ -104,6 +107,7 @@ func ParsePackages(r io.Reader) ([]PackageEntry, error) {
 		cur.PreDepends = strings.ReplaceAll(cur.PreDepends, "\t", " ")
 		cur.Provides = strings.ReplaceAll(cur.Provides, "\t", " ")
 		cur.Conflicts = strings.ReplaceAll(cur.Conflicts, "\t", " ")
+		cur.Replaces = strings.ReplaceAll(cur.Replaces, "\t", " ")
 		out = append(out, cur)
 		cur = PackageEntry{}
 		lastKey = ""
@@ -131,6 +135,8 @@ func ParsePackages(r io.Reader) ([]PackageEntry, error) {
 					cur.Provides += " " + cont
 				case "Conflicts":
 					cur.Conflicts += " " + cont
+				case "Replaces":
+					cur.Replaces += " " + cont
 				}
 			}
 			continue
@@ -162,6 +168,8 @@ func ParsePackages(r io.Reader) ([]PackageEntry, error) {
 			cur.Provides = v
 		case "Conflicts":
 			cur.Conflicts = v
+		case "Replaces":
+			cur.Replaces = v
 		case "Filename":
 			cur.Filename = v
 		case "Size":

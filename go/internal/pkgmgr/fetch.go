@@ -205,6 +205,9 @@ func buildHTTPClient(certPath, prefix string, connectTimeout time.Duration) *htt
 			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
 				return fmt.Errorf("refusing HTTPS to %s redirect downgrade", req.URL.Scheme)
 			}
+			if strings.EqualFold(req.URL.Scheme, "http") && (len(via) == 0 || !strings.EqualFold(via[0].URL.Scheme, "http")) {
+				return fmt.Errorf("refusing redirect to http://")
+			}
 			return nil
 		},
 	}
@@ -237,6 +240,10 @@ func downloadToFile(client *http.Client, url, partPath string, retries int) (str
 		if err != nil {
 			reqCancel()
 			return "", err
+		}
+		if req.URL == nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+			reqCancel()
+			return "", fmt.Errorf("unsupported URL scheme for %s", url)
 		}
 		req.Header.Set("User-Agent", "agy-pkg/"+PkgVersion)
 		resp, err := client.Do(req)
@@ -297,6 +304,10 @@ func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int
 		return fmt.Errorf("missing or invalid sha256 for %s", filepath.Base(outPath))
 	}
 	want := strings.ToLower(expectedSHA)
+	if err := cfg.rejectHTTPURL(url); err != nil {
+		fmt.Fprintf(stderr, "pkg: warn: %v\n", err)
+		return err
+	}
 
 	if info, err := os.Stat(outPath); err == nil && !info.IsDir() {
 		if have, err := SHA256File(outPath); err == nil && have == want {
@@ -316,7 +327,7 @@ func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int
 
 	client := buildHTTPClient(cfg.PkgCert, cfg.Prefix, 20*time.Second)
 	defer client.CloseIdleConnections()
-	partPath := outPath + ".part"
+	partPath := uniquePartPath(outPath)
 	have, err := downloadToFile(client, url, partPath, 3)
 	if err != nil {
 		fmt.Fprintf(stderr, "pkg: warn: download failed: %s\n", url)
@@ -328,4 +339,8 @@ func Fetch(cfg *Config, url, expectedSHA, outPath string, size int64, getIdx int
 		return fmt.Errorf("sha256 mismatch for %s", filepath.Base(outPath))
 	}
 	return os.Rename(partPath, outPath)
+}
+
+func uniquePartPath(outPath string) string {
+	return fmt.Sprintf("%s.part.%d.%d", outPath, os.Getpid(), time.Now().UnixNano())
 }

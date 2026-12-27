@@ -6,6 +6,7 @@ import com.paragrav.ai.CloudCodeHybridProxy
 import com.paragrav.log.CrashRecorder
 import com.paragrav.log.LogRingBuffer
 import com.paragrav.oauth.GoogleAccountManager
+import com.paragrav.runtime.CoreInstallRecovery
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.util.CoreUrl
 import com.paragrav.util.ErrorText
@@ -154,6 +155,7 @@ class CoreProcessSupervisor(
                         continue
                     }
                     // Ready timeout / launch death is fatal: no blind auto-restart.
+                    CoreInstallRecovery.markStartFailed(appContext.filesDir)
                     if (CoreRuntimeState.lastError == null) {
                         val err = "core did not become ready within ${CoreReadyProbe.READY_TIMEOUT_MS}ms"
                         CoreRuntimeState.markCoreError(err, false)
@@ -209,6 +211,7 @@ class CoreProcessSupervisor(
                         " times; giving up (last exit code $code)" +
                         exitHint +
                         if (tail.isEmpty()) "" else "\n--- core.log tail ---\n$tail"
+                    CoreInstallRecovery.markStartFailed(appContext.filesDir)
                     CoreRuntimeState.markCoreError(fatalMsg, false)
                     CoreLogWriter.writeLine(log, fatalMsg)
                     CrashRecorder.recordCrash(
@@ -238,6 +241,7 @@ class CoreProcessSupervisor(
                 if (stopping) break
                 Log.e(TAG, "core start failed", e)
                 val failMsg = ErrorText.describe(e)
+                CoreInstallRecovery.markStartFailed(appContext.filesDir)
                 CoreRuntimeState.markCoreError(failMsg, false)
                 CoreLogWriter.writeLine(log, "core start failed: $failMsg")
                 // install/launch failure: fail-closed, user retries from the splash.
@@ -271,6 +275,7 @@ class CoreProcessSupervisor(
                     return recordPrematureExitBeforeReady(proc, log)
                 }
                 CoreRuntimeState.markCoreReady(CoreUrl.startUrl(port, csrf))
+                CoreInstallRecovery.confirmReady(appContext.filesDir)
                 val readyStatus = "core ready on 127.0.0.1:$port"
                 Log.i(TAG, readyStatus)
                 CoreLogWriter.writePreRedactedLine(log, readyStatus)

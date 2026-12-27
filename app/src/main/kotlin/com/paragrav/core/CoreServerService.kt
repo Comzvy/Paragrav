@@ -18,6 +18,7 @@ import com.paragrav.engine.opencode.EngineManager
 import com.paragrav.engine.opencode.OpenCodePrefs
 import com.paragrav.gateway.SystemGatewayServer
 import com.paragrav.log.LogRingBuffer
+import com.paragrav.runtime.CoreInstallRecovery
 import com.paragrav.runtime.OverlaySync
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.theme.LauncherIconSwitcher
@@ -147,6 +148,13 @@ class CoreServerService : Service() {
                     if (isShuttingDown()) return@Thread
                     if (supervisor != null) return@Thread
 
+                    try {
+                        runtime?.installCore()
+                    } catch (t: Throwable) {
+                        CoreInstallRecovery.markStartFailed(filesDir)
+                        throw t
+                    }
+
                     // start() awaits loopback bind + atomic gateway.token/gateway.port publish
                     // (bounded timeout) so resolveGatewayPort() never reads a stale port.
                     val buf = logBuffer ?: LogRingBuffer().also { logBuffer = it }
@@ -236,6 +244,7 @@ class CoreServerService : Service() {
                         // Not a user-initiated stop. Release whatever this pipeline already
                         // bound, then surface the failure.
                         releasePartialStartup()
+                        CoreInstallRecovery.markStartFailed(filesDir)
                         CoreRuntimeState.markCoreError("core startup failed: $t", false)
                         ForegroundNotification.update(
                             this@CoreServerService,

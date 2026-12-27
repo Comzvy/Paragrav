@@ -220,6 +220,7 @@ class AppFileProvider : ContentProvider() {
                     || isSameOrInside(File(filesDir, ".config/opencode"), canonical)
                     || isSameOrInside(File(filesDir, ".local/share/opencode"), canonical)
                     || isSameOrInside(File(filesDir, "runtime/opencode/install-meta.json"), canonical)
+                    || isSameOrInside(File(filesDir, "opencode/install-meta.json"), canonical)
                     || isSameOrInside(File(filesDir, "agy-backups"), canonical)
                     || isSameOrInside(File(filesDir, ".bash_history"), canonical)
                     || isSameOrInside(File(filesDir, ".ssh"), canonical)

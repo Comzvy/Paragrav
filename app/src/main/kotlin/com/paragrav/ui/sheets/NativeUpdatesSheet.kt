@@ -8,6 +8,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.paragrav.core.CoreRuntimeState
+import com.paragrav.core.CoreServiceLauncher
+import com.paragrav.ui.MainActivity
 import com.paragrav.update.AppUpdateManager
 import com.paragrav.update.CoreUpdateManager
 import com.paragrav.util.UriDispatcher
@@ -608,14 +611,26 @@ object NativeUpdatesSheet {
                     )
                 }
                 else -> {
-                    val label = if (restartReq) "Restart Required — Re-check" else "Check Core Update"
-                    btnRow.addView(
-                        sheet.createSecondaryButton(label) {
-                            currentCoreState = parseCoreStateJson(CoreUpdateManager.checkForCoreUpdatesAsync(appCtx, force = true))
-                            render()
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                    )
+                    if (restartReq) {
+                        btnRow.addView(
+                            sheet.createPrimaryButton("Restart now") {
+                                sheet.dismiss(animated = true)
+                                CoreRuntimeState.markCoreRestarting()
+                                CoreServiceLauncher.stop(appCtx)
+                                CoreServiceLauncher.start(appCtx)
+                                MainActivity.notifyCoreRestarting()
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                        )
+                    } else {
+                        btnRow.addView(
+                            sheet.createSecondaryButton("Check Core Update") {
+                                currentCoreState = parseCoreStateJson(CoreUpdateManager.checkForCoreUpdatesAsync(appCtx, force = true))
+                                render()
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                        )
+                    }
                 }
             }
             card.addView(

@@ -1130,6 +1130,61 @@ var MODEL_TRIGGER_ICON_SVGS = {
   cohere: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="6" width="11" height="4.5" rx="2.25"/><rect x="9" y="13.5" width="11" height="4.5" rx="2.25"/><circle cx="18" cy="8.25" r="1.4" fill="currentColor" stroke="none"/><circle cx="6" cy="15.75" r="1.4" fill="currentColor" stroke="none"/></svg>',
   nvidia: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12C4.5 8.5 8 7 12 7C16 7 19.5 8.5 21.5 12C19.5 15.5 16 17 12 17C8 17 4.5 15.5 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>',
   minimax: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 12H7M9 8V16M12 5V19M15 9V15M17 12H20"/></svg>',
+  muse: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 2.8c1.1 3.4 5.1 5.4 5.1 9.5a5.1 5.1 0 0 1-10.2 0c0-2.8 1.6-4.8 3-6.4-.3 1.5 0 2.7.9 3.9C10.6 7.2 11.1 4.8 12 2.8Z"/></svg>',
+  tencent: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M12 2.8c2.9 0 4.7 2.1 4.7 5 0 .9-.2 1.8-.6 2.5 1.9 1.7 3.2 4.2 3.2 6.9 0 2.3-3.2 4.2-7.3 4.2s-7.3-1.9-7.3-4.2c0-2.7 1.3-5.2 3.2-6.9-.4-.7-.6-1.6-.6-2.5 0-2.9 1.8-5 4.7-5ZM12 13.1c-1.4 0-2.4 1.4-2.4 3.1s1 3.1 2.4 3.1 2.4-1.4 2.4-3.1-1-3.1-2.4-3.1ZM10.7 8.4l1.3 1.7 1.3-1.7h-2.6Z"/></svg>',
+  mimo: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16.5V8L7.5 13.5 12 8l4.5 5.5L21 8v8.5"/><circle cx="12" cy="18.6" r="1.3" fill="currentColor" stroke="none"/></svg>',
+  commandcode: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3.5 2.5L7 14.5M12.5 15h4.5"/></svg>',
+  bigpickle: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M12 2.8c2.4 0 3.7 1.9 3.7 4.4v9.6c0 2.5-1.3 4.4-3.7 4.4s-3.7-1.9-3.7-4.4V7.2c0-2.5 1.3-4.4 3.7-4.4ZM12 7a1 1 0 1 0 0 2 1 1 0 0 0 0-2ZM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2ZM12 15a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>',
+  flint: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l4.2 6.2L12 21l-4.2-11.8L12 3Z"/><path d="M7.8 9.2h8.4M12 3v6.2M12 9.2V21"/></svg>',
+  iceman: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/></svg>',
+  amazon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 14.8c4.2 3.2 9.8 3.2 14 0"/><path d="M17.2 13.7l2.3 1-1 2.2"/><path d="M12 3.5l1.3 3.2 3.2 1.3-3.2 1.3L12 12.5l-1.3-3.2-3.2-1.3 3.2-1.3L12 3.5Z" fill="currentColor" stroke="none"/></svg>',
+  microsoft: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1"/><rect x="13" y="13" width="7.5" height="7.5" rx="1"/></svg>',
+  bytedance: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3.5" y="4.5" width="3.2" height="15" rx="1"/><rect x="8.3" y="10.5" width="3.2" height="9" rx="1"/><rect x="13.1" y="7" width="3.2" height="12.5" rx="1" opacity="0.72"/><rect x="17.9" y="3.5" width="3.2" height="16" rx="1"/></svg>',
+  baidu: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><ellipse cx="6.2" cy="9.2" rx="1.9" ry="2.5"/><ellipse cx="10.2" cy="5.8" rx="1.8" ry="2.4"/><ellipse cx="14.2" cy="5.8" rx="1.8" ry="2.4"/><ellipse cx="18" cy="9.4" rx="1.9" ry="2.5"/><path d="M12 10.6c-3.1 0-5.4 2.4-5.4 5.2 0 2 1.5 3.6 3.5 3.6.7 0 1.4-.2 1.9-.5.5.3 1.2.5 1.9.5 2 0 3.5-1.6 3.5-3.6 0-2.8-2.3-5.2-5.4-5.2Z"/></svg>',
+  zeroone: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8.2" cy="12" rx="3.7" ry="5.5"/><path d="M16 6.5v11M13.8 8.6L16 6.5"/></svg>',
+  stepfun: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18h4.5v-4.5H13V9h4.5V4.5H20"/></svg>',
+  baichuan: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M5.5 6.5v11M10 4.5v15M14.5 7.5v10M19 5.5v13"/></svg>',
+  internlm: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4.8 9.2h14.4M4.8 14.8h14.4"/></svg>',
+  ibm: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="2" rx="0.8"/><rect x="5" y="9" width="14" height="2" rx="0.8"/><rect x="6.5" y="12.5" width="11" height="2" rx="0.8"/><rect x="3.5" y="16" width="17" height="2" rx="0.8"/></svg>',
+  ai21: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 17.5L9 6.5l4.5 11M6.2 14h5.6"/><path d="M16.5 7.5h3v4l-3 2v4h3.2"/></svg>',
+  nous: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="M5 7.5c2.2 0 3.8 1.4 7 3.2 3.2-1.8 4.8-3.2 7-3.2"/><path d="M6.5 12c1.8 0 3.3 1 5.5 2.4 2.2-1.4 3.7-2.4 5.5-2.4"/><circle cx="12" cy="5.2" r="2" fill="currentColor" stroke="none"/></svg>',
+  allenai: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M12 2.5v2.2M12 19.3v2.2"/></svg>',
+  reka: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 19V5h6.5a4 4 0 0 1 0 8H6.5"/><path d="M12 13l5.5 6"/></svg>',
+  falcon: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M21 5.2c-4.5.4-8.2 2.3-11.1 5.6L3 13.5l5.4 1.3-1.9 4.5 4.9-3c3.5-1.1 6.7-4.4 9.6-11.1Z"/></svg>',
+  upstage: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"/><path d="M12 2.8v2.7M12 18.5v2.7M2.8 12h2.7M18.5 12h2.7M5.5 5.5l2 2M16.5 16.5l2 2M18.5 5.5l-2 2M7.5 16.5l-2 2"/></svg>',
+  snowflake: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8v18.4M4 7.4l16 9.2M20 7.4l-16 9.2"/><path d="M9.6 4.8L12 7.2l2.4-2.4M9.6 19.2L12 16.8l2.4 2.4"/></svg>',
+  databricks: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2L20 7.6 12 12 4 7.6 12 3.2Z"/><path d="M4 12l8 4.4L20 12"/><path d="M4 16.4l8 4.4 8-4.4"/></svg>',
+  liquid: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3c3.5 4.3 6.2 7.9 6.2 11.4a6.2 6.2 0 1 1-12.4 0C5.8 10.9 8.5 7.3 12 3Z"/></svg>',
+  inflection: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7.5h14"/><path d="M9 7.5v10.5M15 7.5v7.5c0 1.8.9 2.8 2.2 2.8"/></svg>',
+  apple: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M15.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.5-2.6-1.7-3.1-1.7-1.3-.1-2.6.8-3.2.8-.7 0-1.7-.8-2.8-.8-1.4 0-2.8.8-3.5 2.1-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.6.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.4-.9-2.4-3.3ZM13.5 6.4c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 1.9-.5 2.5-1.2Z"/></svg>',
+  sarvam: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 6.5c2 2.2 2 8.8 0 11M6.5 12h11"/></svg>',
+  sakana: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12c2.5-4 6.5-5.5 10.5-3.5 2.2 1.1 4 3 6.5 3.5-2.5.5-4.3 2.4-6.5 3.5-4 2-8 .5-10.5-3.5Z"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg>',
+  dolphin: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16.5c1.5-5.5 5.2-9 10.5-9.5 2.2-.2 4.3.5 5.5 2-2.2.2-3.7 1.2-4.5 2.8-1.8 3.6-5.2 4.8-9 4.7"/><path d="M11 7.6L12.5 4.2l2.2 3.1"/></svg>',
+  longcat: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 18.5V7l3.5 3h6l3.5-3v11.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2Z"/><circle cx="9.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none"/></svg>',
+  kwai: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="6.5" width="12.5" height="11" rx="2.5"/><path d="M16 10l4.5-2.5v9L16 14"/></svg>',
+  sensenova: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 6.8C16.2 5.2 13.7 4.7 11.4 5c-2.6.3-4.6 1.8-4.4 3.8.2 2.2 3.3 2.5 5.8 3 2.7.5 4.7 1.3 4.5 3.6-.2 2.1-2.4 3.5-5.3 3.6-2.5.1-4.8-.6-6-2"/></svg>',
+  arcee: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 18.5L12 4.5l7.5 14"/><path d="M8.5 13.5c2.2 2 4.8 2 7 0"/></svg>',
+  inception: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>',
+  writer: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/><path d="M13.5 7.5l3 3"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 2.5l1.9 6.2L20 10.6l-6.1 1.9L12 18.7l-1.9-6.2L4 10.6l6.1-1.9L12 2.5Z"/><circle cx="18.2" cy="18" r="1.6"/></svg>',
+  cogito: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 7.2a7 7 0 1 0 0 9.6"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/></svg>',
+  prime: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 19.5V5h6.5a4 4 0 0 1 0 8H7.5"/><circle cx="17.5" cy="6.5" r="1.4" fill="currentColor" stroke="none"/></svg>',
+  cerebras: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/></svg>',
+  together: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9.2" cy="12" r="4.8"/><circle cx="14.8" cy="12" r="4.8"/></svg>',
+  fireworks: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>',
+  sambanova: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5l4-7 4 7 4-7 4 7"/></svg>',
+  deepinfra: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="16" height="4.5" rx="1.2"/><rect x="4" y="10.2" width="16" height="4.5" rx="1.2"/><rect x="4" y="15.9" width="16" height="3.6" rx="1.2"/></svg>',
+  siliconflow: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9c3-3 5.5 3 8.5 0s5.5-3 7.5 0"/><path d="M4 15c3-3 5.5 3 8.5 0s5.5-3 7.5 0"/></svg>',
+  cloudflare: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 17.5h10.8a3.2 3.2 0 0 0 .4-6.4 4.8 4.8 0 0 0-9.2-1.4A3.8 3.8 0 0 0 6.8 17.5Z"/></svg>',
+  litellm: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6.5" cy="12" r="2.2"/><circle cx="17.5" cy="6.5" r="2.2"/><circle cx="17.5" cy="17.5" r="2.2"/><path d="M8.5 11L15.5 7.5M8.5 13l7 3.5"/></svg>',
+  vllm: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6.5L12 18.5 19 6.5"/><path d="M9.5 6.5L12 11l2.5-4.5"/></svg>',
+  lmstudio: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 15V9.5M11.5 15V9.5M11.5 9.5l2.5 3.5 2.5-3.5V15"/></svg>',
+  huggingface: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><circle cx="9.2" cy="10.2" r="1" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10.2" r="1" fill="currentColor" stroke="none"/><path d="M8.6 13.8c.9 1.6 2.1 2.2 3.4 2.2s2.5-.6 3.4-2.2"/></svg>',
+  ollama: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.8 9.2V4.8l2.5 2.4h3.4l2.5-2.4v4.4a5.2 5.2 0 0 1 1 3.1v4.2a3.5 3.5 0 0 1-3.5 3.5h-3.4a3.5 3.5 0 0 1-3.5-3.5v-4.2a5.2 5.2 0 0 1 1-3.1Z"/><circle cx="10.2" cy="12.5" r="0.9" fill="currentColor" stroke="none"/><circle cx="13.8" cy="12.5" r="0.9" fill="currentColor" stroke="none"/></svg>',
+  novita: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5v-13l11 13v-13"/></svg>',
+  nebius: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 15.5A6.5 6.5 0 1 1 18.5 15.5"/><path d="M8.5 17h7M12 7.5v5.5"/></svg>',
+  chutes: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 0 1 15 0Z"/><path d="M6.5 11.5L12 19l5.5-7.5M12 11.5V19"/></svg>',
+  hyperbolic: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5c1.5 6 4.5 7.5 7 7.5s5.5 1.5 7 7.5"/><path d="M19 4.5c-1.5 6-4.5 7.5-7 7.5s-5.5 1.5-7 7.5"/></svg>',
   local: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5V6M15 2.5V6M9 18V21.5M15 18V21.5M2.5 9H6M2.5 15H6M18 9H21.5M18 15H21.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
   api_key: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.2" cy="11.8" r="3.2"/><path d="M11.4 11.8H20.2M17 11.8V14.6M14 11.8V14"/></svg>',
   default: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3.5L13.8 9.2L19.5 11L13.8 12.8L12 18.5L10.2 12.8L4.5 11L10.2 9.2L12 3.5Z"/></svg>'
@@ -1140,21 +1195,81 @@ function classifyModelTriggerIcon(rawLabel, btn) {
   if (!s) return 'default';
   if (s.indexOf('hybrid') !== -1 || s.indexOf('\u2192') !== -1 || s.indexOf('->') !== -1) return 'hybrid';
   if (s.indexOf('orchestrator') !== -1) return 'orchestrator';
+  // Specific model families first (so e.g. "DeepSeek R1 Distill Llama" -> deepseek,
+  // "Qwen3 4B (Local)" -> qwen, "Gemma 3 4B (Ollama)" -> gemini, "Claude 4 (Bedrock)" -> claude).
+  var noLlamaCpp = s.replace(/llama\.cpp/g, ' ').replace(/ollama/g, ' ');
   if (s.indexOf('deepseek') !== -1) return 'deepseek';
+  if (s.indexOf('muse') !== -1) return 'muse';
+  if (s.indexOf('tencent') !== -1 || s.indexOf('hunyuan') !== -1 || /(?:^|[^a-z0-9])hy[\s-]*[0-9]/.test(s)) return 'tencent';
+  if (s.indexOf('mimo') !== -1 || s.indexOf('xiaomi') !== -1) return 'mimo';
+  if (s.indexOf('big-pickle') !== -1 || s.indexOf('big pickle') !== -1) return 'bigpickle';
+  if (s.indexOf('flint') !== -1) return 'flint';
+  if (s.indexOf('iceman') !== -1 || s.indexOf('ice man') !== -1) return 'iceman';
+  if (s.indexOf('commandcode') !== -1 || s.indexOf('command-code') !== -1 || s.indexOf('command code') !== -1) return 'commandcode';
   if (s.indexOf('claude') !== -1 || s.indexOf('anthropic') !== -1 || s.indexOf('sonnet') !== -1 || s.indexOf('opus') !== -1 || s.indexOf('haiku') !== -1) return 'claude';
-  if (s.indexOf('gpt') !== -1 || s.indexOf('openai') !== -1 || s.indexOf('chatgpt') !== -1 || s.indexOf('codex') !== -1 || /(?:^|[^a-z0-9])o[134](?:[^a-z0-9]|$)/.test(s)) return 'openai';
-  if (s.indexOf('grok') !== -1 || s.indexOf('xai') !== -1 || s.indexOf('x-ai') !== -1) return 'xai';
-  if (s.indexOf('mistral') !== -1 || s.indexOf('mixtral') !== -1 || s.indexOf('codestral') !== -1 || s.indexOf('pixtral') !== -1 || s.indexOf('devstral') !== -1) return 'mistral';
-  if (s.indexOf('qwen') !== -1 || s.indexOf('qwq') !== -1 || s.indexOf('alibaba') !== -1) return 'qwen';
-  if (s.indexOf('llama') !== -1 || s.indexOf('meta') !== -1) return 'llama';
-  if (s.indexOf('glm') !== -1 || s.indexOf('zhipu') !== -1 || s.indexOf('chatglm') !== -1) return 'glm';
+  if (s.indexOf('gpt') !== -1 || s.indexOf('chatgpt') !== -1 || s.indexOf('codex') !== -1 || s.indexOf('dall-e') !== -1 || s.indexOf('whisper') !== -1 || /(?:^|[^a-z0-9])o[1345](?:[^a-z0-9]|$)/.test(s)) return 'openai';
+  if (s.indexOf('gemini') !== -1 || s.indexOf('gemma') !== -1 || s.indexOf('helium') !== -1 || s.indexOf('neon') !== -1 || s.indexOf('carbon') !== -1 || s.indexOf('hydrogen') !== -1 || s.indexOf('learnlm') !== -1 || s.indexOf('imagen') !== -1 || /(?:^|[^a-z0-9])(?:palm|veo)(?:[-_\s0-9]|$)/.test(s)) return 'gemini';
+  if (s.indexOf('grok') !== -1 || s.indexOf('xai') !== -1 || s.indexOf('x-ai') !== -1 || s.indexOf('x.ai') !== -1) return 'xai';
+  if (s.indexOf('mistral') !== -1 || s.indexOf('mixtral') !== -1 || s.indexOf('codestral') !== -1 || s.indexOf('pixtral') !== -1 || s.indexOf('devstral') !== -1 || s.indexOf('magistral') !== -1 || s.indexOf('ministral') !== -1 || s.indexOf('voxtral') !== -1) return 'mistral';
+  if (s.indexOf('qwen') !== -1 || s.indexOf('qwq') !== -1 || s.indexOf('tongyi') !== -1 || s.indexOf('dashscope') !== -1 || s.indexOf('alibaba') !== -1) return 'qwen';
+  if (noLlamaCpp.indexOf('llama') !== -1 || s.indexOf('maverick') !== -1 || s.indexOf('codellama') !== -1 || /(?:^|[^a-z0-9])meta(?:[^a-z0-9]|$)/.test(s)) return 'llama';
+  if (s.indexOf('glm') !== -1 || s.indexOf('zhipu') !== -1 || s.indexOf('chatglm') !== -1 || s.indexOf('autoglm') !== -1 || s.indexOf('cogview') !== -1 || s.indexOf('cogvideo') !== -1 || /(?:^|[^a-z0-9])z[-.]ai(?:[^a-z0-9]|$)/.test(s)) return 'glm';
   if (s.indexOf('kimi') !== -1 || s.indexOf('moonshot') !== -1) return 'kimi';
   if (s.indexOf('perplexity') !== -1 || s.indexOf('sonar') !== -1) return 'perplexity';
-  if (s.indexOf('cohere') !== -1 || s.indexOf('command') !== -1) return 'cohere';
-  if (s.indexOf('nvidia') !== -1 || s.indexOf('nemotron') !== -1) return 'nvidia';
-  if (s.indexOf('minimax') !== -1) return 'minimax';
-  if (s.indexOf('huggingface') !== -1 || s.indexOf('ollama') !== -1 || s.indexOf('gguf') !== -1 || s.indexOf('llama.cpp') !== -1 || s.indexOf('local') !== -1) return 'local';
-  if (s.indexOf('gemini') !== -1 || s.indexOf('gemma') !== -1 || s.indexOf('helium') !== -1 || s.indexOf('neon') !== -1 || s.indexOf('carbon') !== -1 || s.indexOf('hydrogen') !== -1) return 'gemini';
+  if (s.indexOf('cohere') !== -1 || s.indexOf('command') !== -1 || /(?:^|[^a-z0-9])aya[-_\s]?(?:expanse|vision|23|8b|32b|[0-9])/.test(s)) return 'cohere';
+  if (s.indexOf('nvidia') !== -1 || s.indexOf('nemotron') !== -1 || /(?:^|[^a-z0-9])nemo(?:[-_\s0-9]|$)/.test(s)) return 'nvidia';
+  if (s.indexOf('minimax') !== -1 || s.indexOf('hailuo') !== -1 || /(?:^|[^a-z0-9])abab[-_\s]?[0-9]/.test(s)) return 'minimax';
+  if (s.indexOf('bytedance') !== -1 || s.indexOf('doubao') !== -1 || s.indexOf('volcengine') !== -1 || s.indexOf('skylark') !== -1 || /(?:^|[^a-z0-9])seed[-_\s]?(?:1|2|oss|coder|thinking|vision)/.test(s)) return 'bytedance';
+  if (s.indexOf('baidu') !== -1 || s.indexOf('ernie') !== -1 || s.indexOf('qianfan') !== -1 || s.indexOf('wenxin') !== -1) return 'baidu';
+  if (s.indexOf('01-ai') !== -1 || s.indexOf('01.ai') !== -1 || s.indexOf('01ai') !== -1 || /(?:^|[^a-z0-9])yi[-_\s]?(?:1\.5|2|3|lightning|large|coder|vision|chat|vl|spark|medium|mini|pro|34b|9b|6b)(?:[^a-z0-9]|$)/.test(s)) return 'zeroone';
+  if (s.indexOf('stepfun') !== -1 || s.indexOf('step-fun') !== -1 || /(?:^|[^a-z0-9])step[-_\s]?[123](?:[^a-z0-9]|$)/.test(s)) return 'stepfun';
+  if (s.indexOf('baichuan') !== -1) return 'baichuan';
+  if (s.indexOf('internlm') !== -1 || s.indexOf('internvl') !== -1 || s.indexOf('opengvlab') !== -1) return 'internlm';
+  if (s.indexOf('sensenova') !== -1 || s.indexOf('sensetime') !== -1) return 'sensenova';
+  if (s.indexOf('iflytek') !== -1 || s.indexOf('sparkdesk') !== -1 || s.indexOf('spark-desk') !== -1) return 'spark';
+  if (s.indexOf('longcat') !== -1 || s.indexOf('meituan') !== -1) return 'longcat';
+  if (s.indexOf('kuaishou') !== -1 || s.indexOf('kling') !== -1 || s.indexOf('kat-coder') !== -1 || /(?:^|[^a-z0-9])kwai(?:[^a-z0-9]|$)/.test(s)) return 'kwai';
+  if (s.indexOf('granite') !== -1 || /(?:^|[^a-z0-9])ibm(?:[^a-z0-9]|$)/.test(s)) return 'ibm';
+  if (s.indexOf('ai21') !== -1 || s.indexOf('jamba') !== -1 || s.indexOf('jurassic') !== -1) return 'ai21';
+  if (s.indexOf('nousresearch') !== -1 || s.indexOf('hermes') !== -1 || /(?:^|[^a-z0-9])nous(?:[^a-z0-9]|$)/.test(s)) return 'nous';
+  if (s.indexOf('dolphin') !== -1) return 'dolphin';
+  if (s.indexOf('allenai') !== -1 || s.indexOf('olmo') !== -1 || s.indexOf('molmo') !== -1 || /(?:^|[^a-z0-9])tulu(?:[-_\s0-9]|$)/.test(s)) return 'allenai';
+  if (s.indexOf('rekaai') !== -1 || /(?:^|[^a-z0-9])reka(?:[-_\s/]|$)/.test(s)) return 'reka';
+  if (/(?:^|[^a-z0-9])falcon(?:[-_\s]?(?:[0-9]|instruct|chat|mamba|h1)|$)/.test(s)) return 'falcon';
+  if (s.indexOf('upstage') !== -1 || /(?:^|[^a-z0-9])solar[-_\s]?(?:pro|mini|instruct|[0-9])/.test(s)) return 'upstage';
+  if (s.indexOf('snowflake') !== -1 || /(?:^|[^a-z0-9])arctic(?:[-_\s]|$)/.test(s)) return 'snowflake';
+  if (s.indexOf('databricks') !== -1 || s.indexOf('dbrx') !== -1) return 'databricks';
+  if (s.indexOf('liquidai') !== -1 || s.indexOf('liquid-ai') !== -1 || /(?:^|[^a-z0-9])lfm[-_\s]?[0-9]/.test(s) || /(?:^|[^a-z0-9])liquid[-_\s]?(?:lfm|model|ai)/.test(s)) return 'liquid';
+  if (s.indexOf('inflection') !== -1 || /(?:^|[^a-z0-9])pi[-_\s]?[23](?:[^a-z0-9]|$)/.test(s)) return 'inflection';
+  if (s.indexOf('openelm') !== -1 || /(?:^|[^a-z0-9])apple(?:\/|\s+intelligence\b|[^a-z0-9]|$)/.test(s)) return 'apple';
+  if (s.indexOf('sarvam') !== -1) return 'sarvam';
+  if (s.indexOf('sakana') !== -1) return 'sakana';
+  if (s.indexOf('arcee') !== -1) return 'arcee';
+  if (s.indexOf('inception') !== -1 || /(?:^|[^a-z0-9])mercury(?:[-_\s]?(?:coder|mini|small|edit|[0-9])|$)/.test(s)) return 'inception';
+  if (s.indexOf('palmyra') !== -1 || /(?:^|[^a-z0-9])writer(?:\/|\s+ai\b|[^a-z0-9]|$)/.test(s)) return 'writer';
+  if (s.indexOf('cogito') !== -1) return 'cogito';
+  if (s.indexOf('prime-intellect') !== -1 || /(?:^|[^a-z0-9])intellect[-_\s]?[0-9]/.test(s)) return 'prime';
+  if (s.indexOf('amazon') !== -1 || s.indexOf('bedrock') !== -1 || /(?:^|[^a-z0-9])aws(?:[^a-z0-9]|$)/.test(s) || /(?:^|[^a-z0-9])nova[-_\s.]?(?:pro|lite|micro|premier|sonic|canvas|reel|[0-9])/.test(s) || /(?:^|[^a-z0-9])titan[-_\s]?(?:text|embed|image|[0-9]|$)/.test(s)) return 'amazon';
+  if (s.indexOf('microsoft') !== -1 || s.indexOf('azure') !== -1 || s.indexOf('copilot') !== -1 || s.indexOf('wizardlm') !== -1 || /(?:^|[^a-z0-9])phi[-_\s]?[0-9]/.test(s) || /(?:^|[^a-z0-9])phi-(?:mini|medium|small|vision|reasoning|multimodal)/.test(s)) return 'microsoft';
+  if (s.indexOf('openai') !== -1) return 'openai';
+  // Inference platforms, gateways & local runtimes (checked after model families)
+  if (s.indexOf('cerebras') !== -1) return 'cerebras';
+  if (s.indexOf('togetherai') !== -1 || s.indexOf('together.ai') !== -1 || s.indexOf('together-ai') !== -1 || /(?:^|[^a-z0-9])together(?:\/|\s+ai\b)/.test(s)) return 'together';
+  if (s.indexOf('fireworks') !== -1) return 'fireworks';
+  if (s.indexOf('sambanova') !== -1) return 'sambanova';
+  if (s.indexOf('deepinfra') !== -1) return 'deepinfra';
+  if (s.indexOf('siliconflow') !== -1) return 'siliconflow';
+  if (s.indexOf('cloudflare') !== -1 || s.indexOf('workers-ai') !== -1) return 'cloudflare';
+  if (s.indexOf('litellm') !== -1) return 'litellm';
+  if (s.indexOf('vllm') !== -1) return 'vllm';
+  if (s.indexOf('lmstudio') !== -1 || s.indexOf('lm-studio') !== -1 || s.indexOf('lm studio') !== -1) return 'lmstudio';
+  if (s.indexOf('huggingface') !== -1 || s.indexOf('hugging face') !== -1 || s.indexOf('hf-inference') !== -1 || s.indexOf('hf.co') !== -1) return 'huggingface';
+  if (s.indexOf('ollama') !== -1) return 'ollama';
+  if (s.indexOf('novita') !== -1) return 'novita';
+  if (s.indexOf('nebius') !== -1) return 'nebius';
+  if (s.indexOf('chutes') !== -1) return 'chutes';
+  if (s.indexOf('hyperbolic') !== -1) return 'hyperbolic';
+  if (s.indexOf('gguf') !== -1 || s.indexOf('llama.cpp') !== -1 || s.indexOf('litert') !== -1 || s.indexOf('local') !== -1) return 'local';
   if (s.indexOf('groq') !== -1) return 'groq';
   if (s.indexOf('openrouter') !== -1) return 'openrouter';
   if (s.indexOf('opencode') !== -1) return 'opencode';

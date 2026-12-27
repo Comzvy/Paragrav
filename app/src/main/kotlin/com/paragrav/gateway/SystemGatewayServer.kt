@@ -2,6 +2,7 @@ package com.paragrav.gateway
 
 import android.content.Context
 import android.system.Os
+import android.util.Base64
 import android.util.Log
 import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.CloudCodeHybridProxy
@@ -56,7 +57,7 @@ class SystemGatewayServer {
 
     /**
      * Token published in `logs/gateway.token` (0600) and required on every
-     * non-CONNECT/non-`http://` route. `null` until [start] has successfully
+     * route, including CONNECT and absolute-URI proxying. `null` until [start] has successfully
      * published it: while `null` every gated request is rejected (fail-closed)
      * instead of being allowed through.
      */
@@ -369,6 +370,7 @@ class SystemGatewayServer {
         var providedGatewayToken: String? = null
         var providedBearerToken: String? = null
         var providedApiKeyToken: String? = null
+        var providedProxyToken: String? = null
         val headersMap = LinkedHashMap<String, String>()
         var headerCount = 0
         while (true) {
@@ -398,6 +400,8 @@ class SystemGatewayServer {
             } else if (HEADER_GOOG_API_KEY.equals(hName, ignoreCase = true)) {
                 // Native GenAI wire protocol sends the gateway key here.
                 providedApiKeyToken = hVal
+            } else if ("proxy-authorization".equals(hName, ignoreCase = true)) {
+                providedProxyToken = extractProxyAuthorizationToken(hVal)
             } else if ("content-length".equals(hName, ignoreCase = true)) {
                 if (rawName != hName) {
                     throw BadRequestException("whitespace in Content-Length header name")
@@ -445,6 +449,12 @@ class SystemGatewayServer {
         }
 
         if ("CONNECT" == method) {
+            if (!isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken) &&
+                !matchesGatewayToken(publishedGatewayToken, providedProxyToken)
+            ) {
+                writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                return
+            }
             if (!connectTunnelSlots.tryAcquire()) {
                 writeJsonHttpResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"too many active tunnels"}""")
                 return
@@ -467,6 +477,12 @@ class SystemGatewayServer {
         }
 
         if (path.regionMatches(0, "http://", 0, 7, ignoreCase = true)) {
+            if (!isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken) &&
+                !matchesGatewayToken(publishedGatewayToken, providedProxyToken)
+            ) {
+                writeJsonHttpResponse(out, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                return
+            }
             sock.soTimeout = 30_000
             val bodyBytes = readRequestBodyBytes(input, contentLength, isChunked)
             CoreServerService.acquireWakeLease(
@@ -482,8 +498,8 @@ class SystemGatewayServer {
         }
 
         // Authenticate BEFORE any route dispatch so model discovery and inference cannot be
-        // reached without the 0600 gateway token. CONNECT and absolute-URI (http://) proxying
-        // above are deliberately exempt: they are transport, not gateway routes.
+        // reached without the 0600 gateway token. CONNECT and absolute-URI proxying
+        // are authenticated above with the same token.
         if (isGatewayAuthRequiredPath(path) &&
             !isAuthorizedGatewayRequest(providedGatewayToken, providedBearerToken, providedApiKeyToken)
         ) {
@@ -964,7 +980,7 @@ class SystemGatewayServer {
         /**
          * True for every route that requires [HEADER_GATEWAY_TOKEN]: all gateway routes plus the
          * inference/model-discovery surfaces (`/v1/...`, `/v1beta/...` and their bare aliases).
-         * CONNECT and absolute-URI `http://` proxying never reach this check.
+         * CONNECT and absolute-URI `http://` proxying use the same token check.
          */
         @JvmStatic
         fun isGatewayAuthRequiredPath(path: String?): Boolean {
@@ -979,6 +995,60 @@ class SystemGatewayServer {
                 p.startsWith("/models") ||
                 p.startsWith("/chat/completions") ||
                 p.startsWith("/messages")
+        }
+
+        /**
+         * Decodes a Basic Proxy-Authorization payload. Android uses platform Base64;
+         * host JVM unit tests fall back when the Android stub returns no bytes.
+         */
+        private fun decodeProxyBasicPayload(payload: String): ByteArray? {
+            try {
+                val decoded = Base64.decode(payload, Base64.DEFAULT)
+                if (decoded != null && decoded.isNotEmpty()) return decoded
+            } catch (_: Throwable) {
+            }
+            return try {
+                java.util.Base64.getDecoder().decode(payload)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        /** Extracts the gateway token from Proxy-Authorization (Basic user:token, Bearer, or raw). */
+        @JvmStatic
+        fun extractProxyAuthorizationToken(rawHeader: String?): String? {
+            val raw = rawHeader?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            if (raw.regionMatches(0, BEARER_PREFIX, 0, BEARER_PREFIX.length, ignoreCase = true)) {
+                return raw.substring(BEARER_PREFIX.length).trim().ifEmpty { null }
+            }
+            if (raw.regionMatches(0, "Basic ", 0, 6, ignoreCase = true)) {
+                return try {
+                    val decodedBytes = decodeProxyBasicPayload(raw.substring(6).trim()) ?: return null
+                    val decoded = String(decodedBytes, StandardCharsets.UTF_8)
+                    val colon = decoded.indexOf(':')
+                    if (colon >= 0) {
+                        val pass = decoded.substring(colon + 1)
+                        if (pass.isNotEmpty()) pass else decoded.substring(0, colon).ifEmpty { null }
+                    } else {
+                        decoded.ifEmpty { null }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            return raw
+        }
+
+        /** Builds an HTTP proxy URL that carries the gateway token as Basic credentials. */
+        @JvmStatic
+        fun buildAuthenticatedProxyUrl(gatewayPort: Int, gatewayToken: String?): String {
+            val token = gatewayToken?.trim().orEmpty()
+            return if (token.isEmpty()) {
+                "http://127.0.0.1:$gatewayPort"
+            } else {
+                "http://agy:$token@127.0.0.1:$gatewayPort"
+            }
         }
 
         /** Constant-time comparison of a presented token against the expected one. */

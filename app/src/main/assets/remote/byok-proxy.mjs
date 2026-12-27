@@ -3768,6 +3768,7 @@ const HOP_BY_HOP_HEADERS = new Set([
   'keep-alive',
   'proxy-authenticate',
   'proxy-authorization',
+  'x-agy-byok-token',
   'proxy-connection',
   'te',
   'trailer',
@@ -3863,6 +3864,109 @@ export function validateIncomingRequestSecurity(req, pathname) {
   }
 
   return { ok: true, status: 200, message: '' };
+}
+
+export const AUTH_TOKEN_ENV = 'AGY_BYOK_TOKEN';
+export const HEADER_BYOK_TOKEN = 'x-agy-byok-token';
+
+export function generateAuthToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function normalizeAuthToken(raw) {
+  const tok = String(raw || '').trim().toLowerCase();
+  if (tok.length < 32 || !/^[0-9a-f]+$/.test(tok)) return '';
+  return tok;
+}
+
+export function resolveAuthToken(explicit) {
+  const fromExplicit = normalizeAuthToken(explicit);
+  if (fromExplicit) return fromExplicit;
+  const fromEnv = normalizeAuthToken(process.env[AUTH_TOKEN_ENV]);
+  if (fromEnv) return fromEnv;
+  return generateAuthToken();
+}
+
+export function deriveByokPathToken(authToken) {
+  const tok = normalizeAuthToken(authToken);
+  if (!tok) return '';
+  return 'k' + crypto.createHash('sha256').update('byok:' + tok).digest('hex').slice(0, 32);
+}
+
+function tokensEqual(expected, provided) {
+  const a = Buffer.from(normalizeAuthToken(expected));
+  const b = Buffer.from(normalizeAuthToken(provided));
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function pathTokensEqual(expected, provided) {
+  const a = Buffer.from(String(expected || ''));
+  const b = Buffer.from(String(provided || ''));
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function stripPrefixedPathToken(pathname, prefix, expectedPathToken) {
+  if (pathname === prefix) return { path: pathname, matched: false };
+  const need = prefix + '/';
+  if (!pathname.startsWith(need)) return { path: pathname, matched: false };
+  const rest = pathname.slice(need.length);
+  const slash = rest.indexOf('/');
+  const seg = slash >= 0 ? rest.slice(0, slash) : rest;
+  const remainder = slash >= 0 ? rest.slice(slash) : '';
+  if (!pathTokensEqual(expectedPathToken, seg)) return { path: pathname, matched: false };
+  return { path: remainder ? prefix + remainder : prefix, matched: true };
+}
+
+export function authorizeSidecarRequest(req, authToken) {
+  const rawUrl = (req && req.url) || '/';
+  const qIdx = rawUrl.indexOf('?');
+  const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+  const expected = normalizeAuthToken(authToken);
+  if (!expected) return { ok: false, path: pathname };
+  const headers = (req && req.headers) || {};
+  const presented = normalizeAuthToken(headers[HEADER_BYOK_TOKEN] || headers['x-agy-byok-token']);
+  const headerOk = tokensEqual(expected, presented);
+  const pathTok = deriveByokPathToken(expected);
+  const health = stripPrefixedPathToken(pathname, '/health', pathTok);
+  if (health.matched) return { ok: true, path: health.path };
+  const cloud = stripPrefixedPathToken(pathname, '/cloudcode', pathTok);
+  if (cloud.matched) return { ok: true, path: cloud.path };
+  if (headerOk) return { ok: true, path: pathname };
+  return { ok: false, path: pathname };
+}
+
+export function buildAuthenticatedCloudCodeUrl(host, port, authToken) {
+  return buildAuthenticatedSidecarUrl(host, port, '/cloudcode', authToken);
+}
+
+export function buildAuthenticatedHealthUrl(host, port, authToken) {
+  return buildAuthenticatedSidecarUrl(host, port, '/health', authToken);
+}
+
+function buildAuthenticatedSidecarUrl(host, port, prefix, authToken) {
+  const hostDisplay = host === '::1' ? '[::1]' : host;
+  const pathTok = deriveByokPathToken(authToken);
+  if (!pathTok) return `http://${hostDisplay}:${port}${prefix}`;
+  return `http://${hostDisplay}:${port}${prefix}/${pathTok}`;
+}
+
+export function authTokenPathForConfig(configPath) {
+  const cfg = configPath ? path.resolve(configPath) : getDefaultConfigPath();
+  return path.join(path.dirname(cfg), 'proxy.token');
+}
+
+export function writeAuthTokenFile(filePath, token) {
+  const tok = normalizeAuthToken(token);
+  if (!tok) throw new Error('refusing to write empty BYOK auth token');
+  ensureParentDir(path.dirname(filePath));
+  fs.writeFileSync(filePath, tok + '\n', { mode: 0o600 });
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Windows may ignore POSIX modes
+  }
 }
 
 /**
@@ -4652,6 +4756,7 @@ export function createHybridProxyServer(options = {}) {
       ? options.maxRequestBodyBytes
       : MAX_REQUEST_BODY_BYTES;
   const persistSlots = options.persistSlots !== false && Boolean(configPath);
+  const authToken = resolveAuthToken(options.authToken);
   const health = options.health || new AiProfileHealth();
   const logger = options.logger || {
     info: (msg) => console.log(`[agy-byok-proxy] ${redactSecrets(msg)}`),
@@ -5428,7 +5533,7 @@ export function createHybridProxyServer(options = {}) {
       version: PROXY_VERSION,
       pid: process.pid,
       listen: `http://${hostDisplay}:${activePort}`,
-      cloudCodeUrl: `http://${hostDisplay}:${activePort}/cloudcode`,
+      cloudCodeUrl: buildAuthenticatedCloudCodeUrl(host, activePort, authToken),
       configPath: configPath ? path.resolve(configPath) : '',
       configHash: curState.configHash || '',
       byokEnabled: Boolean(cfg.enabled),
@@ -5468,7 +5573,17 @@ export function createHybridProxyServer(options = {}) {
         return;
       }
 
-      if (pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const auth = authorizeSidecarRequest(req, authToken);
+      if (!auth.ok) {
+        writeHttpJsonError(res, 401, 'Unauthorized');
+        return;
+      }
+      const authedPath = auth.path || pathname;
+      if (authedPath !== pathname) {
+        req.url = authedPath + (qIdx >= 0 ? reqUrl.slice(qIdx) : '');
+      }
+
+      if (authedPath === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end();
@@ -5478,12 +5593,13 @@ export function createHybridProxyServer(options = {}) {
         return;
       }
 
-      if (pathname !== '/cloudcode' && !pathname.startsWith('/cloudcode/')) {
+      if (authedPath !== '/cloudcode' && !authedPath.startsWith('/cloudcode/')) {
         writeHttpJsonError(res, 404, 'Not found. Use /health or /cloudcode/*');
         return;
       }
 
-      let subPath = reqUrl.slice('/cloudcode'.length) || '/';
+      const authedUrl = req.url || authedPath;
+      let subPath = authedUrl.slice('/cloudcode'.length) || '/';
       subPath = stripProxyEpochPrefix(subPath);
       if (!subPath) subPath = '/';
 
@@ -5569,8 +5685,8 @@ export function createHybridProxyServer(options = {}) {
             host,
             port,
             listenUrl: `http://${hostDisplay}:${port}`,
-            cloudCodeUrl: `http://${hostDisplay}:${port}/cloudcode`,
-            healthUrl: `http://${hostDisplay}:${port}/health`,
+            cloudCodeUrl: buildAuthenticatedCloudCodeUrl(host, port, authToken),
+            healthUrl: buildAuthenticatedHealthUrl(host, port, authToken),
           });
         });
       });
@@ -5734,11 +5850,15 @@ async function runCli() {
     // SIGHUP may be unsupported on Windows
   }
 
+  const authToken = resolveAuthToken('');
+  writeAuthTokenFile(authTokenPathForConfig(configPath), authToken);
+
   const proxy = createHybridProxyServer({
     host,
     port,
     configPath,
     cloudCodeHosts,
+    authToken,
   });
 
   const info = await proxy.start();

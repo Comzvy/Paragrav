@@ -64,6 +64,7 @@ class RemoteByokCoordinator internal constructor(
         detail: String?,
         @JvmField val reportedModelCount: Int,
         @JvmField val boqBlocked: Boolean = false,
+        @JvmField val cloudCodeUrl: String = "",
     ) {
         @JvmField val code: String = code ?: ""
         @JvmField val detail: String = detail ?: ""
@@ -785,7 +786,8 @@ class RemoteByokCoordinator internal constructor(
                 return
             }
             updateSyncProgress("Activating Android API keys on Desktop...", myGen)
-            val setRes = callSetCloudCodeUrl(targetUuid, DESKTOP_LOOPBACK_CLOUDCODE_URL, 15_000)
+            val cloudCodeUrl = launch.cloudCodeUrl.ifBlank { DESKTOP_LOOPBACK_CLOUDCODE_URL }
+            val setRes = callSetCloudCodeUrl(targetUuid, cloudCodeUrl, 15_000)
             if (isStaleGeneration(myGen, targetUuid)) {
                 abortStaleEnable(requestId, targetUuid, setRes.ok, myJobToken, null)
                 return
@@ -801,7 +803,7 @@ class RemoteByokCoordinator internal constructor(
             val finalCount = if (launch.reportedModelCount > 0) launch.reportedModelCount else configuredModels
             finishEnableSuccess(
                 targetUuid,
-                DESKTOP_LOOPBACK_CLOUDCODE_URL,
+                cloudCodeUrl,
                 "Desktop loopback proxy active ($finalCount model${if (finalCount == 1) "" else "s"} on 127.0.0.1:$DESKTOP_LOOPBACK_PORT).",
                 requestId,
                 myGen,
@@ -1739,6 +1741,23 @@ class RemoteByokCoordinator internal constructor(
                 "const proxyPath = path.join(dir, 'proxy.mjs');\n" +
                 "const configPath = path.join(dir, 'config.json');\n" +
                 "const pidPath = path.join(dir, 'proxy.pid');\n" +
+                "const tokenPath = path.join(dir, 'proxy.token');\n" +
+                "function readAuthToken() {\n" +
+                "  try {\n" +
+                "    const tok = String(fs.readFileSync(tokenPath, 'utf8')).trim().toLowerCase();\n" +
+                "    return /^[0-9a-f]{32,}$/.test(tok) ? tok : '';\n" +
+                "  } catch { return ''; }\n" +
+                "}\n" +
+                "function writeAuthToken(tok) {\n" +
+                "  fs.writeFileSync(tokenPath, tok + '\\n', { mode: 0o600 });\n" +
+                "  try { fs.chmodSync(tokenPath, 0o600); } catch {}\n" +
+                "}\n" +
+                "function derivePathToken(tok) {\n" +
+                "  return 'k' + crypto.createHash('sha256').update('byok:' + tok).digest('hex').slice(0, 32);\n" +
+                "}\n" +
+                "function authenticatedCloudCodeUrl(tok) {\n" +
+                "  return 'http://127.0.0.1:' + PORT + '/cloudcode/' + derivePathToken(tok);\n" +
+                "}\n" +
                 "// Locks an NTFS path to the current user only, via a direct argv (never cmd /c) so a\n" +
                 "// principal containing spaces or metacharacters cannot be reinterpreted by a shell.\n" +
                 "function lockAcl(target, specs) {\n" +
@@ -1779,7 +1798,9 @@ class RemoteByokCoordinator internal constructor(
                 "}\n" +
                 "function checkHealth() {\n" +
                 "  return new Promise((resolve) => {\n" +
-                "    const req = http.get({ host: '127.0.0.1', port: PORT, path: '/health', timeout: 1200 }, (res) => {\n" +
+                "    const tok = readAuthToken();\n" +
+                "    if (!tok) return resolve(null);\n" +
+                "    const req = http.get({ host: '127.0.0.1', port: PORT, path: '/health', timeout: 1200, headers: { 'X-Agy-Byok-Token': tok } }, (res) => {\n" +
                 "      const chunks = [];\n" +
                 "      res.on('data', (c) => chunks.push(c));\n" +
                 "      res.on('end', () => {\n" +
@@ -1797,7 +1818,7 @@ class RemoteByokCoordinator internal constructor(
                 "  const existing = await checkHealth();\n" +
                 "  if (existing && existing.ok === true && existing.service === 'agy-remote-byok-proxy') {\n" +
                 "    if (path.resolve(String(existing.configPath || '')) === path.resolve(configPath) && existing.configHash === expectedHash) {\n" +
-                "      console.log(READY_PREFIX + JSON.stringify({ modelCount: existing.modelCount || 0, reused: true }));\n" +
+                "      console.log(READY_PREFIX + JSON.stringify({ modelCount: existing.modelCount || 0, reused: true, cloudCodeUrl: authenticatedCloudCodeUrl(readAuthToken()) }));\n" +
                 "      return;\n" +
                 "    }\n" +
                 "    if (Number.isInteger(existing.pid) && existing.pid > 0) {\n" +
@@ -1825,10 +1846,13 @@ class RemoteByokCoordinator internal constructor(
                 "    console.log(ERR_PREFIX + 'PORT_IN_USE:' + PORT);\n" +
                 "    process.exit(1);\n" +
                 "  }\n" +
+                "  const authToken = crypto.randomBytes(32).toString('hex');\n" +
+                "  writeAuthToken(authToken);\n" +
                 "  const child = spawn(process.execPath, [proxyPath, '--port', String(PORT), '--host', '127.0.0.1', '--config', configPath, '--pid-file', pidPath], {\n" +
                 "    detached: true,\n" +
                 "    stdio: 'ignore',\n" +
                 "    windowsHide: true,\n" +
+                "    env: Object.assign({}, process.env, { AGY_BYOK_TOKEN: authToken }),\n" +
                 "  });\n" +
                 "  child.unref();\n" +
                 "  const deadline = Date.now() + 8000;\n" +
@@ -1836,7 +1860,7 @@ class RemoteByokCoordinator internal constructor(
                 "    await new Promise((r) => setTimeout(r, 150));\n" +
                 "    const h = await checkHealth();\n" +
                 "    if (h && h.ok === true && h.service === 'agy-remote-byok-proxy' && path.resolve(String(h.configPath || '')) === path.resolve(configPath) && h.configHash === expectedHash) {\n" +
-                "      console.log(READY_PREFIX + JSON.stringify({ modelCount: h.modelCount || 0, reused: false }));\n" +
+                "      console.log(READY_PREFIX + JSON.stringify({ modelCount: h.modelCount || 0, reused: false, cloudCodeUrl: authenticatedCloudCodeUrl(authToken) }));\n" +
                 "      return;\n" +
                 "    }\n" +
                 "  }\n" +
@@ -1923,12 +1947,14 @@ class RemoteByokCoordinator internal constructor(
                 // Wait for newline or closing brace so chunked JSON is complete
                 if (nl >= 0 || jsonPart.endsWith("}")) {
                     var modelCount = 0
+                    var cloudCodeUrl = ""
                     try {
                         val obj = JSONObject(jsonPart)
                         modelCount = obj.optInt("modelCount", 0)
+                        cloudCodeUrl = obj.optString("cloudCodeUrl", "")
                     } catch (_: Throwable) {
                     }
-                    return TerminalLaunchOutcome(true, false, "READY", "", modelCount)
+                    return TerminalLaunchOutcome(true, false, "READY", "", modelCount, false, cloudCodeUrl)
                 }
                 return null
             }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"agy/internal/builder"
+	"agy/internal/byok"
 	"agy/internal/runner"
 )
 
@@ -178,12 +179,17 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 	cfgPath := filepath.Join(tmpDir, "config.json")
 	pidPath := filepath.Join(tmpDir, "proxy.pid")
 
+	authToken, tokErr := byok.GenerateAuthToken()
+	if tokErr != nil {
+		return 0, tokErr
+	}
 	cmd := exec.Command(nodeBin, proxyScript,
 		"--host", "127.0.0.1",
 		"--port", "0",
 		"--config", cfgPath,
 		"--pid-file", pidPath,
 	)
+	cmd.Env = append(os.Environ(), "AGY_BYOK_TOKEN="+authToken)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return 0, err
@@ -251,7 +257,12 @@ func SmokeTestRemoteByokMJS(proxyScript string) (int, error) {
 	tr := &http.Transport{Proxy: nil}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: 3 * time.Second, Transport: tr}
-	resp, err := client.Get(startup.HealthURL)
+	healthReq, err := http.NewRequest(http.MethodGet, startup.HealthURL, nil)
+	if err != nil {
+		return 0, fmt.Errorf("GET /health failed: %w", err)
+	}
+	healthReq.Header.Set("X-Agy-Byok-Token", authToken)
+	resp, err := client.Do(healthReq)
 	if err != nil {
 		return 0, fmt.Errorf("GET /health failed: %w", err)
 	}

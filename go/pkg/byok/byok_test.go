@@ -42,6 +42,7 @@ func TestEmbeddedHybridProxyServeHTTP(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45260/health", nil)
 	req.Host = "127.0.0.1:45260"
+	AttachByokAuth(req, srv.AuthToken())
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -52,7 +53,8 @@ func TestEmbeddedHybridProxyServeHTTP(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &hr); err != nil {
 		t.Fatalf("unmarshal health: %v", err)
 	}
-	if !hr.OK || hr.CloudCodeURL != "http://127.0.0.1:45260/cloudcode" {
+	wantCloud := "http://127.0.0.1:45260/cloudcode/" + DeriveByokPathToken(srv.AuthToken())
+	if !hr.OK || hr.CloudCodeURL != wantCloud {
 		t.Fatalf("unexpected health response: %+v", hr)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,8 +48,8 @@ func (m *mockWin32Host) PickDirectory(title, init string) (string, error) {
 func (m *mockWin32Host) PickModelFile(title, init string) (string, error) {
 	return "", nil
 }
-func (m *mockWin32Host) IsForeground() bool             { return true }
-func (m *mockWin32Host) EvalJS(script string) error     { return nil }
+func (m *mockWin32Host) IsForeground() bool         { return true }
+func (m *mockWin32Host) EvalJS(script string) error { return nil }
 func (m *mockWin32Host) SetKeepScreenOn(en bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -381,6 +382,18 @@ func TestSecurityGuardsOrigin403AndBodyLimit413(t *testing.T) {
 		t.Fatalf("expected 403 JSON on CONNECT with Origin, got: %s", rawConnectOrigin)
 	}
 
+	rawConnectUnauth := sendRawTCPRequest(t, srv.Port(),
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nConnection: close\r\n\r\n")
+	if !strings.Contains(rawConnectUnauth, "401") || !strings.Contains(rawConnectUnauth, `"unauthorized"`) {
+		t.Fatalf("expected 401 JSON on CONNECT without gateway token, got: %s", rawConnectUnauth)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("agy:" + srv.GatewayToken()))
+	rawConnectProxyAuth := sendRawTCPRequest(t, srv.Port(),
+		"CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: Basic "+basic+"\r\nConnection: close\r\n\r\n")
+	if !strings.Contains(rawConnectProxyAuth, "403 Forbidden") {
+		t.Fatalf("expected 403 on CONNECT with Proxy-Authorization to blocked loopback, got: %s", rawConnectProxyAuth)
+	}
+
 	// 2. 64 MiB Content-Length limit -> HTTP 413 JSON (fast raw header check).
 	if MaxRequestBodyBytes != 64*1024*1024 {
 		t.Fatalf("expected MaxRequestBodyBytes = 64 MiB, got %d", MaxRequestBodyBytes)
@@ -534,7 +547,7 @@ func TestSSRFBlockingUnitAndLiveProxy(t *testing.T) {
 	}
 	for _, target := range connectBlocked {
 		raw := sendRawTCPRequest(t, srv.Port(),
-			fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", target, target))
+			fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\nX-Agy-Gateway-Token: %s\r\nConnection: close\r\n\r\n", target, target, srv.GatewayToken()))
 		if !strings.Contains(raw, "403 Forbidden") {
 			t.Fatalf("CONNECT %s: expected 403 Forbidden, got: %s", target, raw)
 		}
@@ -551,7 +564,7 @@ func TestSSRFBlockingUnitAndLiveProxy(t *testing.T) {
 	}
 	for _, targetURL := range httpBlocked {
 		raw := sendRawTCPRequest(t, srv.Port(),
-			fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n", targetURL))
+			fmt.Sprintf("GET %s HTTP/1.1\r\nHost: example.com\r\nX-Agy-Gateway-Token: %s\r\nConnection: close\r\n\r\n", targetURL, srv.GatewayToken()))
 		if !strings.Contains(raw, "403 Forbidden") {
 			t.Fatalf("GET %s: expected 403 Forbidden, got: %s", targetURL, raw)
 		}
@@ -567,7 +580,7 @@ func TestSSRFBlockingUnitAndLiveProxy(t *testing.T) {
 	srv.proxyAllowPrivateForTest = true
 	// Absolute-URI HTTP forward proxy
 	rawFwd := sendRawTCPRequest(t, srv.Port(),
-		fmt.Sprintf("GET %s/hello HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", echoTarget.URL, echoTarget.Listener.Addr().String()))
+		fmt.Sprintf("GET %s/hello HTTP/1.1\r\nHost: %s\r\nX-Agy-Gateway-Token: %s\r\nConnection: close\r\n\r\n", echoTarget.URL, echoTarget.Listener.Addr().String(), srv.GatewayToken()))
 	if !strings.Contains(rawFwd, "200 OK") || !strings.Contains(rawFwd, "proxied:/hello") {
 		t.Fatalf("expected proxied 200 OK, got: %s", rawFwd)
 	}
@@ -580,7 +593,7 @@ func TestSSRFBlockingUnitAndLiveProxy(t *testing.T) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	addr := echoTarget.Listener.Addr().String()
-	_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr)
+	_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nX-Agy-Gateway-Token: %s\r\n\r\n", addr, addr, srv.GatewayToken())
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil || !strings.Contains(statusLine, "200 Connection Established") {

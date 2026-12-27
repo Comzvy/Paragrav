@@ -38,9 +38,9 @@ object SeedPackageInstaller {
 
     /** Configures loopback SystemGateway proxy vars so pure-Go `agy-pkg` uses Android DNS. */
     @JvmStatic
-    internal fun applyProxyEnv(env: MutableMap<String, String>, gatewayPort: Int) {
+    internal fun applyProxyEnv(env: MutableMap<String, String>, gatewayPort: Int, gatewayToken: String? = null) {
         if (gatewayPort !in 1..65535) return
-        val proxyUrl = "http://127.0.0.1:$gatewayPort"
+        val proxyUrl = com.paragrav.gateway.SystemGatewayServer.buildAuthenticatedProxyUrl(gatewayPort, gatewayToken)
         val noProxy = "127.0.0.1,localhost,::1"
         if (env["HTTP_PROXY"].isNullOrBlank()) env["HTTP_PROXY"] = proxyUrl
         if (env["http_proxy"].isNullOrBlank()) env["http_proxy"] = proxyUrl
@@ -212,7 +212,11 @@ object SeedPackageInstaller {
             env["GIT_SSL_CAINFO"] = certPem
             env["AGY_APPLICATION_ID"] = context.packageName
             env["LANG"] = "C.UTF-8"
-            applyProxyEnv(env, AiModelManager.resolveGatewayPort(context))
+            applyProxyEnv(
+                env,
+                AiModelManager.resolveGatewayPort(context),
+                AiModelManager.readPublishedGatewayToken(context.filesDir),
+            )
             process = builder.start()
             IoUtil.closeQuietly(process.outputStream)
             if (!ProcessUtils.waitFor(process, COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {

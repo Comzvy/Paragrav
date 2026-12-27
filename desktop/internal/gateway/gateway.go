@@ -10,6 +10,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,6 +254,7 @@ func New(opts Options) (*Server, error) {
 		Health:              health,
 		Logger:              gatewayByokLogger{logs: logs},
 		EnsureLocalModel:    s.ensureLocalAIForModel,
+		AuthToken:           gwToken,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init embedded hybrid proxy: %w", err)
@@ -331,7 +333,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		s.ready = false
 		s.mu.Unlock()
 		s.wakelocks.ReleaseAll()
-	s.closeActiveTunnels()
+		s.closeActiveTunnels()
 		return nil
 	}
 	s.running = false
@@ -631,14 +633,28 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Forward proxy CONNECT host:port (SSRF-guarded, exempt from gateway token).
+	// 3. Forward proxy CONNECT host:port (SSRF-guarded). Requires the gateway token.
 	if strings.EqualFold(r.Method, http.MethodConnect) {
+		if !s.isAuthorizedProxyRequest(r) {
+			writeGatewayJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok":    false,
+				"error": "unauthorized",
+			})
+			return
+		}
 		s.handleConnectProxy(w, r)
 		return
 	}
 
-	// 4. Forward proxy absolute-URI http://... (SSRF-guarded, exempt from gateway token).
+	// 4. Forward proxy absolute-URI http://... (SSRF-guarded). Requires the gateway token.
 	if isAbsoluteHTTPProxyRequest(r) {
+		if !s.isAuthorizedProxyRequest(r) {
+			writeGatewayJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok":    false,
+				"error": "unauthorized",
+			})
+			return
+		}
 		s.handleHTTPForwardProxy(w, r)
 		return
 	}
@@ -697,6 +713,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				"error": "hybrid proxy unavailable",
 			})
 			return
+		}
+		if tok := s.hybridProxy.AuthToken(); tok != "" {
+			cloned := forwardReq.Clone(forwardReq.Context())
+			cloned.Header = forwardReq.Header.Clone()
+			byok.AttachByokAuth(cloned, tok)
+			forwardReq = cloned
 		}
 		s.hybridProxy.ServeHTTP(w, forwardReq)
 		return
@@ -837,6 +859,19 @@ func (s *Server) isAuthorizedRequest(r *http.Request) bool {
 		config.ConstantTimeEqual(expected, apiKeyTok)
 }
 
+func (s *Server) isAuthorizedProxyRequest(r *http.Request) bool {
+	if s.isAuthorizedRequest(r) {
+		return true
+	}
+	s.mu.RLock()
+	expected := s.publishedToken
+	s.mu.RUnlock()
+	if expected == "" {
+		return false
+	}
+	return config.ConstantTimeEqual(expected, extractProxyAuthorizationToken(r.Header))
+}
+
 func extractPresentedTokens(hdr http.Header) (gatewayTok, bearerTok, googAPIKey string) {
 	for k, vals := range hdr {
 		if len(vals) == 0 {
@@ -858,6 +893,36 @@ func extractPresentedTokens(hdr http.Header) (gatewayTok, bearerTok, googAPIKey 
 		}
 	}
 	return gatewayTok, bearerTok, googAPIKey
+}
+
+func extractProxyAuthorizationToken(hdr http.Header) string {
+	if hdr == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(hdr.Get("Proxy-Authorization"))
+	if raw == "" {
+		return ""
+	}
+	if len(raw) > 7 && strings.EqualFold(raw[:7], "Bearer ") {
+		return strings.TrimSpace(raw[7:])
+	}
+	if len(raw) > 6 && strings.EqualFold(raw[:6], "Basic ") {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw[6:]))
+		if err != nil {
+			return ""
+		}
+		pair := string(decoded)
+		if i := strings.IndexByte(pair, ':'); i >= 0 {
+			user := pair[:i]
+			pass := pair[i+1:]
+			if pass != "" {
+				return pass
+			}
+			return user
+		}
+		return pair
+	}
+	return raw
 }
 
 func (s *Server) readRequestBodyLimited(w http.ResponseWriter, r *http.Request) ([]byte, bool) {

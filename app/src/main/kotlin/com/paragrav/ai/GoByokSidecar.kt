@@ -2,15 +2,16 @@ package com.paragrav.ai
 
 import android.util.Log
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Manages the optional loopback Go BYOK proxy sidecar (`$PREFIX/bin/agy-svc byok`).
@@ -28,6 +29,9 @@ object GoByokSidecar {
     internal const val LOOPBACK_HOST = "127.0.0.1"
     private const val HEALTH_TIMEOUT_MS = 2_000
     private const val STOP_TIMEOUT_MS = 2_000L
+    private const val START_TIMEOUT_MS = 8_000L
+    internal const val AUTH_TOKEN_ENV = "AGY_BYOK_TOKEN"
+    internal const val HEADER_BYOK_TOKEN = "X-Agy-Byok-Token"
 
     data class StartupInfo(
         val ok: Boolean,
@@ -40,6 +44,7 @@ object GoByokSidecar {
 
     @Volatile private var process: Process? = null
     @Volatile private var endpoint: StartupInfo? = null
+    @Volatile private var authToken: String? = null
 
     /**
      * Resolves the Go BYOK executable under `prefix/bin`, preferring the unified multicall
@@ -135,6 +140,26 @@ object GoByokSidecar {
             env["GODEBUG"] = "$godebug,netdns=go"
         }
         env.remove("LD_PRELOAD")
+    }
+
+    /** Generates a 256-bit hex sidecar secret. Never placed on argv. */
+    @JvmStatic
+    internal fun generateAuthToken(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val out = CharArray(64)
+        val hex = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xff
+            out[i * 2] = hex[v ushr 4]
+            out[i * 2 + 1] = hex[v and 0x0f]
+        }
+        return String(out)
+    }
+
+    @JvmStatic
+    internal fun applyAuthToken(env: MutableMap<String, String>, token: String) {
+        env[AUTH_TOKEN_ENV] = token
     }
 
     /** Parses the single startup JSON line written to stdout by `go/internal/byok`. */
@@ -244,6 +269,7 @@ object GoByokSidecar {
                 CloudCodeHybridProxy.GENERATE_READ_TIMEOUT_MS
             }
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            currentAuthToken()?.let { conn.setRequestProperty(HEADER_BYOK_TOKEN, it) }
             activeUpstream.set(conn)
 
             val payload = buildInferenceRequestBody(byokModelKey, cloudCodeReq)
@@ -286,6 +312,12 @@ object GoByokSidecar {
         val proc = process
         val info = endpoint
         return if (proc != null && proc.isAlive && info != null) info else null
+    }
+
+    @JvmStatic
+    internal fun currentAuthToken(): String? {
+        val tok = authToken
+        return if (!tok.isNullOrBlank() && currentEndpoint() != null) tok else tok?.takeIf { it.isNotBlank() }
     }
 
     @JvmStatic
@@ -363,15 +395,26 @@ object GoByokSidecar {
         val resolved = resolveBinary(prefix) ?: return null
         val (bin, isMulticall) = resolved
         val cmd = buildCommand(bin, isMulticall, port, configFile, pidFile, upstreams)
+        val token = generateAuthToken()
         return try {
             val pb = ProcessBuilder(cmd)
             applyEnvironment(pb.environment(), prefix)
+            applyAuthToken(pb.environment(), token)
             pb.redirectErrorStream(false)
             val proc = pb.start()
-            val reader = BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8))
-            val line = reader.readLine()
+            val line = readStartupLine(proc.inputStream, START_TIMEOUT_MS)
+            if (line == null) {
+                proc.destroy()
+                proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                if (proc.isAlive) proc.destroyForcibly()
+                return null
+            }
+            drainQuietly(proc.inputStream, "GoByokSidecarStdout")
+            drainQuietly(proc.errorStream, "GoByokSidecarStderr")
             val info = parseStartupLine(line)
+            authToken = token
             if (info == null || !checkHealth(info.healthUrl)) {
+                authToken = null
                 proc.destroy()
                 proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 if (proc.isAlive) proc.destroyForcibly()
@@ -379,15 +422,63 @@ object GoByokSidecar {
             }
             process = proc
             endpoint = info
-            logInfo("started Go BYOK sidecar at ${info.cloudCodeUrl} (pid=${info.pid})")
+            logInfo("started Go BYOK sidecar on port ${info.port} (pid=${info.pid})")
             info
         } catch (e: IOException) {
+            authToken = null
             logWarn("failed to start Go BYOK sidecar: ${e.message}")
             null
+        } catch (_: InterruptedException) {
+            authToken = null
+            Thread.currentThread().interrupt()
+            null
+        }
+    }
+
+    private fun readStartupLine(stream: InputStream, timeoutMs: Long): String? {
+        val holder = AtomicReference<String?>(null)
+        val readerThread = Thread({
+            try {
+                val buf = StringBuilder()
+                while (true) {
+                    val b = stream.read()
+                    if (b < 0) break
+                    if (b == '\n'.code) break
+                    if (b != '\r'.code) buf.append(b.toChar())
+                    if (buf.length > 16_384) break
+                }
+                holder.set(if (buf.isEmpty()) null else buf.toString())
+            } catch (_: Throwable) {
+            }
+        }, "GoByokSidecarStartup")
+        readerThread.isDaemon = true
+        readerThread.start()
+        return try {
+            readerThread.join(timeoutMs)
+            if (readerThread.isAlive) {
+                null
+            } else {
+                holder.get()
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             null
         }
+    }
+
+    private fun drainQuietly(stream: InputStream?, threadName: String) {
+        if (stream == null) return
+        val t = Thread({
+            try {
+                val buf = ByteArray(4096)
+                while (stream.read(buf) >= 0) {
+                    // Drain so the child never blocks on a full pipe.
+                }
+            } catch (_: Throwable) {
+            }
+        }, threadName)
+        t.isDaemon = true
+        t.start()
     }
 
     /** Stops the running Go BYOK sidecar process if any. */
@@ -397,6 +488,7 @@ object GoByokSidecar {
         val proc = process
         process = null
         endpoint = null
+        authToken = null
         if (proc == null) return
         try {
             proc.destroy()
@@ -419,6 +511,7 @@ object GoByokSidecar {
             conn.requestMethod = "GET"
             conn.connectTimeout = HEALTH_TIMEOUT_MS
             conn.readTimeout = HEALTH_TIMEOUT_MS
+            currentAuthToken()?.let { conn.setRequestProperty(HEADER_BYOK_TOKEN, it) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }

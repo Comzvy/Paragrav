@@ -373,6 +373,28 @@ class SystemGatewayServerTest {
             assertContains("200 on valid token", "HTTP/1.1 200 OK", okResp)
             assertContains("status online", "\"status\":\"online\"", okResp)
 
+            val unauthConnect = sendRawHttp(
+                port,
+                "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+            )
+            assertContains("401 on CONNECT without gateway token", "HTTP/1.1 401 Unauthorized", unauthConnect)
+            val unauthAbs = sendRawHttp(
+                port,
+                "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            )
+            assertContains("401 on absolute-URI without gateway token", "HTTP/1.1 401 Unauthorized", unauthAbs)
+            val authConnect = sendRawHttp(
+                port,
+                "CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nX-Agy-Gateway-Token: $token\r\n\r\n",
+            )
+            assertContains("authenticated CONNECT still SSRF-blocked", "HTTP/1.1 403 Forbidden", authConnect)
+            val basic = java.util.Base64.getEncoder().encodeToString("agy:$token".toByteArray(StandardCharsets.US_ASCII))
+            val proxyAuthConnect = sendRawHttp(
+                port,
+                "CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: Basic $basic\r\n\r\n",
+            )
+            assertContains("CONNECT with Proxy-Authorization still SSRF-blocked", "HTTP/1.1 403 Forbidden", proxyAuthConnect)
+
             // 4. ANY non-empty Origin header returns 403 across /gateway, /v1/*, /cloudcode/*, and proxy
             val originReqs = arrayOf(
                 "GET /gateway/status HTTP/1.1\r\nHost: 127.0.0.1:$port" +

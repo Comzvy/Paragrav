@@ -280,9 +280,17 @@ func BuildEnvironment(baseEnv []string, opts EnvOptions) []string {
 	setEnv("ANTIGRAVITY_VSCODE_HOST", "1")
 	setEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
 
+	gwToken := strings.TrimSpace(opts.GatewayToken)
+	if gwToken == "" && opts.Tokens != nil {
+		gwToken = strings.TrimSpace(opts.Tokens.GatewayToken)
+	}
+
 	// Route outbound HTTP(S) through System Gateway proxy while bypassing loopback.
 	if opts.GatewayPort > 0 {
 		proxyURL := fmt.Sprintf("http://127.0.0.1:%d", opts.GatewayPort)
+		if gwToken != "" {
+			proxyURL = fmt.Sprintf("http://agy:%s@127.0.0.1:%d", gwToken, opts.GatewayPort)
+		}
 		setEnv("HTTP_PROXY", proxyURL)
 		setEnv("HTTPS_PROXY", proxyURL)
 		setEnv("NO_PROXY", "127.0.0.1,localhost,::1")
@@ -292,10 +300,6 @@ func BuildEnvironment(baseEnv []string, opts EnvOptions) []string {
 	hybridMode := IsHybridModeActive(opts.Paths)
 	if opts.HybridMode != nil {
 		hybridMode = *opts.HybridMode
-	}
-	gwToken := strings.TrimSpace(opts.GatewayToken)
-	if gwToken == "" && opts.Tokens != nil {
-		gwToken = strings.TrimSpace(opts.Tokens.GatewayToken)
 	}
 	applyBYOKEnvironment(setEnv, unsetEnv, opts.BYOKConfig, hybridMode, opts.GatewayPort, gwToken)
 

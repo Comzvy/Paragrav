@@ -86,6 +86,7 @@ var hopByHopHeaders = map[string]bool{
 	"transfer-encoding":   true,
 	"upgrade":             true,
 	"content-encoding":    true,
+	"x-agy-byok-token":    true,
 }
 
 // Logger captures informational and warning logs from HybridProxyServer.
@@ -156,6 +157,10 @@ type ServerOptions struct {
 	// local LLM profile (e.g. local-huggingface) so the host runtime can
 	// auto-start llama-server.exe on demand.
 	EnsureLocalModel func(ctx context.Context, modelID string) error
+
+	// AuthToken is the per-start sidecar secret. Empty values are resolved from
+	// AGY_BYOK_TOKEN or generated. The secret is never taken from argv.
+	AuthToken string
 }
 
 // StartInfo describes the active bound listener endpoints returned by HybridProxyServer.Start.
@@ -1401,6 +1406,15 @@ type HybridProxyServer struct {
 	stopped        bool
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
+	authToken      string
+}
+
+// AuthToken returns the per-start sidecar secret required on every route.
+func (s *HybridProxyServer) AuthToken() string {
+	if s == nil {
+		return ""
+	}
+	return s.authToken
 }
 
 // NewHybridProxyServer validates configuration and creates a HybridProxyServer ready to Start.
@@ -1453,6 +1467,11 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		logger = defaultLogger{}
 	}
 
+	authToken, err := ResolveAuthToken(opts.AuthToken)
+	if err != nil {
+		return nil, err
+	}
+
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	s := &HybridProxyServer{
@@ -1474,6 +1493,7 @@ func NewHybridProxyServer(opts ServerOptions) (*HybridProxyServer, error) {
 		boundPort:      opts.Port,
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
+		authToken:      authToken,
 	}
 
 	// Guard resolved IPs against DNS-rebinding SSRF (IMDS/link-local/self-proxy loopback port)
@@ -1553,13 +1573,18 @@ func (s *HybridProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // GetState snapshots the current normalized config, slotMap, and configHash (live-reloading from disk if needed).
 func (s *HybridProxyServer) GetState() (map[string]any, map[string]int, string) {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	s.reloadStateLocked()
+	warn := s.reloadStateLocked()
 	smCopy := make(map[string]int, len(s.state.slotMap))
 	for k, v := range s.state.slotMap {
 		smCopy[k] = v
 	}
-	return deepCloneMap(s.state.config), smCopy, s.state.configHash
+	cfg := deepCloneMap(s.state.config)
+	hash := s.state.configHash
+	s.stateMu.Unlock()
+	if warn != "" {
+		s.logger.Warn(warn)
+	}
+	return cfg, smCopy, hash
 }
 
 // Start binds the loopback TCP listener and starts serving HTTP requests asynchronously.
@@ -1609,8 +1634,8 @@ func (s *HybridProxyServer) Start() (*StartInfo, error) {
 		Host:         s.host,
 		Port:         port,
 		ListenURL:    fmt.Sprintf("http://%s:%d", hostDisplay, port),
-		CloudCodeURL: fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, port),
-		HealthURL:    fmt.Sprintf("http://%s:%d/health", hostDisplay, port),
+		CloudCodeURL: BuildAuthenticatedCloudCodeURL(s.host, port, s.authToken),
+		HealthURL:    BuildAuthenticatedHealthURL(s.host, port, s.authToken),
 	}, nil
 }
 
@@ -1667,11 +1692,14 @@ func (s *HybridProxyServer) clearHealthForChangedProfiles(prevConfig, nextConfig
 
 func (s *HybridProxyServer) reloadStateIfNeeded() {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	s.reloadStateLocked()
+	warn := s.reloadStateLocked()
+	s.stateMu.Unlock()
+	if warn != "" {
+		s.logger.Warn(warn)
+	}
 }
 
-func (s *HybridProxyServer) reloadStateLocked() {
+func (s *HybridProxyServer) reloadStateLocked() string {
 	if s.getExternalState != nil {
 		extCfg, extSlotMap := s.getExternalState()
 		if extCfg != nil {
@@ -1682,17 +1710,17 @@ func (s *HybridProxyServer) reloadStateLocked() {
 				s.state.slotMap = SanitizeSlotMapInt(extSlotMap)
 			}
 		}
-		return
+		return ""
 	}
 	if s.configPath == "" {
-		return
+		return ""
 	}
 	info, err := os.Stat(s.configPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			s.logger.Warn(fmt.Sprintf("Failed to stat config: %s", RedactSecrets(err.Error())))
+			return fmt.Sprintf("Failed to stat config: %s", RedactSecrets(err.Error()))
 		}
-		return
+		return ""
 	}
 	meta := statPathMeta(s.configPath, info)
 	if meta.mtimeNs != s.state.mtimeNs ||
@@ -1701,8 +1729,7 @@ func (s *HybridProxyServer) reloadStateLocked() {
 		meta.ino != s.state.ino {
 		loaded, err := LoadStoredState(s.configPath)
 		if err != nil {
-			s.logger.Warn(fmt.Sprintf("Failed to reload config: %s", RedactSecrets(err.Error())))
-			return
+			return fmt.Sprintf("Failed to reload config: %s", RedactSecrets(err.Error()))
 		}
 		s.clearHealthForChangedProfiles(s.state.config, loaded.Config)
 		s.state = serverState{
@@ -1715,6 +1742,7 @@ func (s *HybridProxyServer) reloadStateLocked() {
 			configHash: loaded.ConfigHash,
 		}
 	}
+	return ""
 }
 
 func (s *HybridProxyServer) persistCurrentState() {
@@ -1758,9 +1786,13 @@ func (s *HybridProxyServer) persistCurrentState() {
 
 func (s *HybridProxyServer) resolvePlaceholderSlotFromState(model string) (string, bool) {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	s.reloadStateLocked()
-	return ResolvePlaceholderModelKey(model, s.state.slotMap)
+	warn := s.reloadStateLocked()
+	key, ok := ResolvePlaceholderModelKey(model, s.state.slotMap)
+	s.stateMu.Unlock()
+	if warn != "" {
+		s.logger.Warn(warn)
+	}
+	return key, ok
 }
 
 func (s *HybridProxyServer) requestContext(r *http.Request) (context.Context, context.CancelFunc) {
@@ -2067,7 +2099,7 @@ func (s *HybridProxyServer) handleFetchAvailableModels(
 
 	shouldPersist := false
 	s.stateMu.Lock()
-	s.reloadStateLocked()
+	warn := s.reloadStateLocked()
 	_, slotMapChanged := InjectHybridModelsIntoCatalog(
 		root,
 		s.state.config,
@@ -2080,6 +2112,9 @@ func (s *HybridProxyServer) handleFetchAvailableModels(
 		shouldPersist = true
 	}
 	s.stateMu.Unlock()
+	if warn != "" {
+		s.logger.Warn(warn)
+	}
 
 	if shouldPersist {
 		s.persistCurrentState()
@@ -2904,7 +2939,7 @@ func (s *HybridProxyServer) handleHealth(w http.ResponseWriter) {
 		Version:           ProxyVersion,
 		PID:               os.Getpid(),
 		Listen:            fmt.Sprintf("http://%s:%d", hostDisplay, activePort),
-		CloudCodeURL:      fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, activePort),
+		CloudCodeURL:      BuildAuthenticatedCloudCodeURL(s.host, activePort, s.authToken),
 		ConfigPath:        resolvedCfgPath,
 		ConfigHash:        configHash,
 		ByokEnabled:       asBool(cfg["enabled"], false),
@@ -2979,6 +3014,23 @@ func (s *HybridProxyServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !sec.OK {
 		writeHTTPJSONError(w, sec.Status, sec.Message, nil)
 		return
+	}
+
+	strippedPath, authed := AuthorizeSidecarRequest(r, s.authToken)
+	if !authed {
+		writeHTTPJSONError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	if strippedPath != pathname {
+		cloned := r.Clone(r.Context())
+		u := *r.URL
+		u.Path = strippedPath
+		if r.URL.RawPath != "" {
+			u.RawPath = strippedPath
+		}
+		cloned.URL = &u
+		r = cloned
+		pathname = strippedPath
 	}
 
 	if pathname == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {

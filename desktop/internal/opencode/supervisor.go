@@ -31,13 +31,13 @@ type SupervisorOptions struct {
 
 // SupervisorStatus reports live process state for status endpoints and health.
 type SupervisorStatus struct {
-	Mode        string `json:"mode"`
-	Running     bool   `json:"running"`
-	Ready       bool   `json:"ready"`
-	BinaryPath  string `json:"binaryPath,omitempty"`
-	Port        int    `json:"port"`
-	PID         int    `json:"pid,omitempty"`
-	LastError   string `json:"lastError,omitempty"`
+	Mode       string `json:"mode"`
+	Running    bool   `json:"running"`
+	Ready      bool   `json:"ready"`
+	BinaryPath string `json:"binaryPath,omitempty"`
+	Port       int    `json:"port"`
+	PID        int    `json:"pid,omitempty"`
+	LastError  string `json:"lastError,omitempty"`
 }
 
 // Supervisor runs `opencode.exe serve --hostname 127.0.0.1 --port <port>` inside
@@ -113,6 +113,15 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	if s.opts.GatewayToken != "" {
 		env = append(env, "PARAGRAV_GATEWAY_TOKEN="+s.opts.GatewayToken)
+	}
+	if s.opts.GatewayPort > 0 && s.opts.GatewayToken != "" {
+		proxyURL := fmt.Sprintf("http://agy:%s@127.0.0.1:%d", s.opts.GatewayToken, s.opts.GatewayPort)
+		env = append(env,
+			"HTTP_PROXY="+proxyURL,
+			"http_proxy="+proxyURL,
+			"HTTPS_PROXY="+proxyURL,
+			"https_proxy="+proxyURL,
+		)
 	}
 	cmd.Env = env
 	applyHiddenWindowAttr(cmd)

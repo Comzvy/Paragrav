@@ -285,7 +285,7 @@ func TestEndToEndProxyIntegrationAndSecurity(t *testing.T) {
 	}
 	defer proxy.Stop(250 * time.Millisecond)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := testAuthedClient(proxy)
 
 	// 1. /health returns ok, zero secret leaks
 	hResp, err := client.Get(info.HealthURL)
@@ -588,7 +588,7 @@ func TestProxyAnthropicGenAICountTokensMalformedGzipHotReloadAndStop(t *testing.
 	}
 	defer proxy.Stop(250 * time.Millisecond)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := testAuthedClient(proxy)
 
 	// 1. BYOK countTokens
 	ctReq, _ := http.NewRequest(http.MethodPost, info.CloudCodeURL+"/v1internal:countTokens", strings.NewReader(`{"model":"agy-byok::prof_anth::claude-sonnet-4-5-20250929","request":{"contents":[{"role":"user","parts":[{"text":"hello world"}]}]}}`))
@@ -828,6 +828,7 @@ func TestServerHardeningSecurityFailoverOrchestratorPanicAndIdleTimeout(t *testi
 		t.Fatalf("NewHybridProxyServer panic test: %v", err)
 	}
 	panicReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:45269/health", nil)
+	AttachByokAuth(panicReq, panicSrv.AuthToken())
 	panicRec := httptest.NewRecorder()
 	panicSrv.ServeHTTP(panicRec, panicReq)
 	if panicRec.Code != http.StatusInternalServerError {
@@ -934,7 +935,7 @@ func TestServerHardeningSecurityFailoverOrchestratorPanicAndIdleTimeout(t *testi
 	}
 	defer proxy.Stop(250 * time.Millisecond)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := testAuthedClient(proxy)
 	// Populate SyntheticOrchestratorFallbackModel = "gemini-2.5-pro-high" via fetchAvailableModels
 	respCat, err := client.Post(info.CloudCodeURL+"/v1internal:fetchAvailableModels", "application/json", strings.NewReader(`{}`))
 	if err != nil {

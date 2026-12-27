@@ -469,9 +469,18 @@ func DecodeEncodedBuffer(buf []byte, contentEncoding string, maxOutputLength int
 func NewDecodedReadCloser(rc io.ReadCloser, contentEncoding string, maxOutputLength int64) (io.ReadCloser, error) {
 	return ib.NewDecodedReadCloser(rc, contentEncoding, maxOutputLength)
 }
-func CheckProxyHealth(healthURL string, expectedService string) (*HealthResponse, bool) {
-	return ib.CheckProxyHealth(healthURL, expectedService)
+func CheckProxyHealth(healthURL string, expectedService string, authToken string) (*HealthResponse, bool) {
+	return ib.CheckProxyHealth(healthURL, expectedService, authToken)
 }
+
+func GenerateAuthToken() (string, error) { return ib.GenerateAuthToken() }
+func DeriveByokPathToken(authToken string) string {
+	return ib.DeriveByokPathToken(authToken)
+}
+func AttachByokAuth(req *http.Request, token string) { ib.AttachByokAuth(req, token) }
+
+const HeaderByokToken = ib.HeaderByokToken
+const AuthTokenEnv = ib.AuthTokenEnv
 
 // ---------------------------------------------------------------------------
 // Local AI & Small-Context Compaction Helpers

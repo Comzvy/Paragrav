@@ -530,6 +530,10 @@ class RemoteByokTest {
             assertFalse("launcher must NOT use :(R,W) without DELETE", launcherSrc.contains(":(R,W)"))
             assertTrue("launcher prefers USERDOMAIN + USERNAME", launcherSrc.contains("USERDOMAIN"))
             assertTrue("launcher supports --init-only pre-hardening", launcherSrc.contains("--init-only"))
+            assertTrue("launcher stores sidecar token in proxy.token", launcherSrc.contains("proxy.token"))
+            assertTrue("launcher passes sidecar token by environment", launcherSrc.contains("AGY_BYOK_TOKEN"))
+            assertTrue("launcher health check sends sidecar token header", launcherSrc.contains("X-Agy-Byok-Token"))
+            assertFalse("launcher never puts sidecar token on argv", launcherSrc.contains("--token") || launcherSrc.contains("--auth-token"))
             assertTrue(
                 "launcher validates existing.pid against proxy.pid and !== process.pid",
                 launcherSrc.contains("pidFromFile === existing.pid") && launcherSrc.contains("existing.pid !== process.pid"),

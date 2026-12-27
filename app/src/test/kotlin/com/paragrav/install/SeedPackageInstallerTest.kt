@@ -46,20 +46,21 @@ class SeedPackageInstallerTest {
 
     private fun testApplyProxyEnv() {
         val env = HashMap<String, String>()
-        SeedPackageInstaller.applyProxyEnv(env, 45260)
-        assertEq("HTTP_PROXY set", "http://127.0.0.1:45260", env["HTTP_PROXY"])
-        assertEq("http_proxy set", "http://127.0.0.1:45260", env["http_proxy"])
-        assertEq("HTTPS_PROXY set", "http://127.0.0.1:45260", env["HTTPS_PROXY"])
-        assertEq("https_proxy set", "http://127.0.0.1:45260", env["https_proxy"])
+        SeedPackageInstaller.applyProxyEnv(env, 45260, "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+        val wantProxy = "http://agy:aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899@127.0.0.1:45260"
+        assertEq("HTTP_PROXY set", wantProxy, env["HTTP_PROXY"])
+        assertEq("http_proxy set", wantProxy, env["http_proxy"])
+        assertEq("HTTPS_PROXY set", wantProxy, env["HTTPS_PROXY"])
+        assertEq("https_proxy set", wantProxy, env["https_proxy"])
         assertEq("NO_PROXY set", "127.0.0.1,localhost,::1", env["NO_PROXY"])
         assertEq("no_proxy set", "127.0.0.1,localhost,::1", env["no_proxy"])
 
         // Existing user/process overrides are preserved.
         val preset = HashMap<String, String>()
         preset["HTTPS_PROXY"] = "http://127.0.0.1:9999"
-        SeedPackageInstaller.applyProxyEnv(preset, 45260)
+        SeedPackageInstaller.applyProxyEnv(preset, 45260, "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
         assertEq("existing HTTPS_PROXY preserved", "http://127.0.0.1:9999", preset["HTTPS_PROXY"])
-        assertEq("missing HTTP_PROXY populated", "http://127.0.0.1:45260", preset["HTTP_PROXY"])
+        assertEq("missing HTTP_PROXY populated", "http://agy:aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899@127.0.0.1:45260", preset["HTTP_PROXY"])
 
         // Out-of-range port is ignored.
         val invalid = HashMap<String, String>()

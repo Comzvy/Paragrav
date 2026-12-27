@@ -30,19 +30,21 @@ func newStubWin32Host() *stubWin32Host {
 	}
 }
 
-func (h *stubWin32Host) GetSystemTheme() string                                          { return "dark" }
-func (h *stubWin32Host) SetTitleBarTheme(bool)                                           {}
-func (h *stubWin32Host) SetKeepScreenOn(bool) error                                      { return nil }
-func (h *stubWin32Host) ReadClipboard() (string, error)                                  { return "", nil }
-func (h *stubWin32Host) WriteClipboard(string) error                                     { return nil }
-func (h *stubWin32Host) OpenLocalFile(string) error                                      { return nil }
-func (h *stubWin32Host) PickDirectory(string, string) (string, error)                    { return "", nil }
-func (h *stubWin32Host) PickModelFile(string, string) (string, error)                    { return "", nil }
-func (h *stubWin32Host) ShowNotification(string, string, string, bool) error             { return nil }
-func (h *stubWin32Host) CancelNotification(string) error                                 { return nil }
-func (h *stubWin32Host) IsForeground() bool                                              { return true }
-func (h *stubWin32Host) EvalJS(string) error                                             { return nil }
-func (h *stubWin32Host) SystemInfo(string) contracts.SystemInfoSnapshot                  { return contracts.SystemInfoSnapshot{OK: true} }
+func (h *stubWin32Host) GetSystemTheme() string                              { return "dark" }
+func (h *stubWin32Host) SetTitleBarTheme(bool)                               {}
+func (h *stubWin32Host) SetKeepScreenOn(bool) error                          { return nil }
+func (h *stubWin32Host) ReadClipboard() (string, error)                      { return "", nil }
+func (h *stubWin32Host) WriteClipboard(string) error                         { return nil }
+func (h *stubWin32Host) OpenLocalFile(string) error                          { return nil }
+func (h *stubWin32Host) PickDirectory(string, string) (string, error)        { return "", nil }
+func (h *stubWin32Host) PickModelFile(string, string) (string, error)        { return "", nil }
+func (h *stubWin32Host) ShowNotification(string, string, string, bool) error { return nil }
+func (h *stubWin32Host) CancelNotification(string) error                     { return nil }
+func (h *stubWin32Host) IsForeground() bool                                  { return true }
+func (h *stubWin32Host) EvalJS(string) error                                 { return nil }
+func (h *stubWin32Host) SystemInfo(string) contracts.SystemInfoSnapshot {
+	return contracts.SystemInfoSnapshot{OK: true}
+}
 func (h *stubWin32Host) OpenExternalURL(rawURL string) error {
 	h.mu.Lock()
 	h.openedURLs = append(h.openedURLs, rawURL)
@@ -443,7 +445,8 @@ func TestBuildEnvironmentIsolationAndBYOKModes(t *testing.T) {
 	if env1["ANTIGRAVITY_VSCODE_HOST"] != "1" {
 		t.Fatalf("missing ANTIGRAVITY_VSCODE_HOST=1")
 	}
-	if env1["HTTP_PROXY"] != "http://127.0.0.1:45260" || env1["HTTPS_PROXY"] != "http://127.0.0.1:45260" || env1["NO_PROXY"] != "127.0.0.1,localhost,::1" {
+	wantProxy := "http://agy:" + tokens.GatewayToken + "@127.0.0.1:45260"
+	if env1["HTTP_PROXY"] != wantProxy || env1["HTTPS_PROXY"] != wantProxy || env1["NO_PROXY"] != "127.0.0.1,localhost,::1" {
 		t.Fatalf("unexpected proxy env: HTTP_PROXY=%q HTTPS_PROXY=%q NO_PROXY=%q", env1["HTTP_PROXY"], env1["HTTPS_PROXY"], env1["NO_PROXY"])
 	}
 	if _, hasCloudCode := env1["CLOUD_CODE_URL"]; hasCloudCode {
@@ -692,7 +695,7 @@ func main() {
 			observedLines = append(observedLines, line)
 			logLineMu.Unlock()
 		},
-		ReadyTimeout:    8 * time.Second,
+		ReadyTimeout: 8 * time.Second,
 	})
 
 	if err := sup.Start(context.Background()); err != nil {

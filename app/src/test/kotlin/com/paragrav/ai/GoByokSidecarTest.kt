@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.Comparator
+import java.util.HashMap
 
 /**
  * Pure-JVM unit tests for [GoByokSidecar] binary resolution, strict loopback command building,
@@ -81,6 +82,12 @@ class GoByokSidecarTest {
             val cmdStandalone = GoByokSidecar.buildCommand(standalone, false, 45269, cfg, pid, null)
             assertEq("standalone skips byok subcommand", "--host", cmdStandalone[1])
             assertFalse("no upstream flag when null", cmdStandalone.contains("--upstream"))
+            val token = GoByokSidecar.generateAuthToken()
+            assertEq("auth token length", 64, token.length)
+            assertFalse("command never carries the sidecar token", cmdMulti.contains(token) || cmdStandalone.contains(token))
+            val env = HashMap<String, String>()
+            GoByokSidecar.applyAuthToken(env, token)
+            assertEq("token passed by environment", token, env[GoByokSidecar.AUTH_TOKEN_ENV])
         } finally {
             deleteTree(root)
         }

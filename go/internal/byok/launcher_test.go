@@ -223,7 +223,12 @@ func TestCLIImportModelsExportAndRemoteMode(t *testing.T) {
 		cancelRemote()
 		t.Fatalf("PID file missing while remote proxy running: %v", err)
 	}
-	hr, ok := CheckProxyHealth(startup.HealthURL, ServiceRemote)
+	token, tokErr := ReadAuthTokenFile(AuthTokenPathForConfig(cfgDest))
+	if tokErr != nil {
+		cancelRemote()
+		t.Fatalf("read remote auth token: %v", tokErr)
+	}
+	hr, ok := CheckProxyHealth(startup.HealthURL, ServiceRemote, token)
 	if !ok || hr.ModelCount != 1 || hr.ConfigHash == "" {
 		cancelRemote()
 		t.Fatalf("remote /health check failed: ok=%v hr=%+v", ok, hr)
@@ -260,6 +265,9 @@ func TestCLIImportModelsExportAndRemoteMode(t *testing.T) {
 		t.Fatalf("Start for launch reuse: %v", err)
 	}
 	defer runningProxy.Stop(250 * time.Millisecond)
+	if err := WriteAuthTokenFile(AuthTokenPathForConfig(cfgA), runningProxy.AuthToken()); err != nil {
+		t.Fatalf("write reuse token: %v", err)
+	}
 
 	outBuf.Reset()
 	errBuf.Reset()
@@ -315,7 +323,7 @@ func TestLauncherHardeningNilGuardsDirectoryImportHostAndEnvOverride(t *testing.
 	}
 
 	// CheckProxyHealth rejects non-loopback URLs
-	if _, ok := CheckProxyHealth("http://169.254.169.254/latest/meta-data/", ServiceDesktop); ok {
+	if _, ok := CheckProxyHealth("http://169.254.169.254/latest/meta-data/", ServiceDesktop, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); ok {
 		t.Fatalf("CheckProxyHealth must reject non-loopback URL")
 	}
 

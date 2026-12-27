@@ -108,7 +108,8 @@ object CoreEnvironment {
         // Route outbound HTTP(S) from core and plugin-cli subprocesses through the local
         // SystemGateway proxy (which uses Android native DNS) while bypassing loopback.
         val gwPort = AiModelManager.resolveGatewayPort(appCtx)
-        val proxyUrl = "http://127.0.0.1:$gwPort"
+        val gwToken = AiModelManager.readPublishedGatewayToken(files)
+        val proxyUrl = com.paragrav.gateway.SystemGatewayServer.buildAuthenticatedProxyUrl(gwPort, gwToken)
         val noProxy = "127.0.0.1,localhost,::1"
         env["HTTP_PROXY"] = proxyUrl
         env["http_proxy"] = proxyUrl

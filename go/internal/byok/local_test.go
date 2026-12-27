@@ -394,7 +394,7 @@ func TestHybridProxyLocalEndToEndAutoStartPropsCompactionAndOverflowRetry(t *tes
 	}
 	defer proxy.Stop(250 * time.Millisecond)
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := testAuthedClient(proxy)
 
 	// 1. /v1internal:countTokens returns compacted estimate for local profile
 	hugePrompt := map[string]any{

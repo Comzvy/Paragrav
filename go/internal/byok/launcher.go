@@ -413,11 +413,35 @@ var proxyHealthHTTPClient = &http.Client{
 }
 
 // CheckProxyHealth queries a loopback proxy's `/health` endpoint and verifies expected service identity.
-func CheckProxyHealth(healthURL string, expectedService string) (*HealthResponse, bool) {
+// The per-start sidecar token is required; a listener that answers without it is not trusted.
+func CheckProxyHealth(healthURL string, expectedService string, authToken string) (*HealthResponse, bool) {
 	if !IsLoopbackBaseURL(healthURL) {
 		return nil, false
 	}
-	resp, err := proxyHealthHTTPClient.Get(healthURL)
+	if NormalizeAuthToken(authToken) == "" {
+		return nil, false
+	}
+	// An open listener that answers /health without the secret is not our proxy.
+	probe, err := http.NewRequest(http.MethodGet, PublicHealthURL(healthURL), nil)
+	if err != nil {
+		return nil, false
+	}
+	probeResp, err := proxyHealthHTTPClient.Do(probe)
+	if err != nil {
+		return nil, false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(probeResp.Body, 64*1024))
+	_ = probeResp.Body.Close()
+	if probeResp.StatusCode == http.StatusOK {
+		return nil, false
+	}
+
+	req, err := http.NewRequest(http.MethodGet, healthURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	AttachByokAuth(req, authToken)
+	resp, err := proxyHealthHTTPClient.Do(req)
 	if err != nil {
 		return nil, false
 	}
@@ -443,6 +467,39 @@ func CheckProxyHealth(healthURL string, expectedService string) (*HealthResponse
 		return nil, false
 	}
 	return &hr, true
+}
+
+func resolveCLIAuthToken(env CLIEnv) (string, error) {
+	if env.Getenv != nil {
+		if tok := NormalizeAuthToken(env.Getenv(AuthTokenEnv)); tok != "" {
+			return tok, nil
+		}
+	}
+	return GenerateAuthToken()
+}
+
+func prepareCLIAuthToken(cfgPath string, env CLIEnv) (string, error) {
+	tok, err := resolveCLIAuthToken(env)
+	if err != nil {
+		return "", err
+	}
+	if err := WriteAuthTokenFile(AuthTokenPathForConfig(cfgPath), tok); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+func readCLIAuthToken(cfgPath string, env CLIEnv) string {
+	if env.Getenv != nil {
+		if tok := NormalizeAuthToken(env.Getenv(AuthTokenEnv)); tok != "" {
+			return tok
+		}
+	}
+	tok, err := ReadAuthTokenFile(AuthTokenPathForConfig(cfgPath))
+	if err != nil {
+		return ""
+	}
+	return tok
 }
 
 func isExecutableFile(p string) bool {
@@ -1258,12 +1315,18 @@ func cmdStart(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 		return err
 	}
 
+	authToken, err := prepareCLIAuthToken(cfgPath, env)
+	if err != nil {
+		return err
+	}
+
 	proxy, err := NewHybridProxyServer(ServerOptions{
 		Host:           host,
 		Port:           port,
 		ServiceName:    ServiceDesktop,
 		ConfigPath:     cfgPath,
 		CloudCodeHosts: cloudCodeHosts,
+		AuthToken:      authToken,
 	})
 	if err != nil {
 		return err
@@ -1360,9 +1423,15 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 
 	healthURL := fmt.Sprintf("http://%s:%d/health", hostDisplay, port)
 	cloudCodeURL := fmt.Sprintf("http://%s:%d/cloudcode", hostDisplay, port)
+	reuseToken := readCLIAuthToken(cfgPath, env)
 
 	var ownProxy *HybridProxyServer
-	if existingHealth, ok := CheckProxyHealth(healthURL, ServiceDesktop); ok {
+	if existingHealth, ok := CheckProxyHealth(healthURL, ServiceDesktop, reuseToken); ok {
+		if existingHealth.CloudCodeURL != "" {
+			cloudCodeURL = existingHealth.CloudCodeURL
+		} else {
+			cloudCodeURL = BuildAuthenticatedCloudCodeURL(host, port, reuseToken)
+		}
 		_, _ = fmt.Fprintf(env.Stdout, "[agy-byok-proxy] Reusing already-running healthy proxy at %s\n", healthURL)
 		if hasExplicitConfig && strings.TrimSpace(reqConfigPath) != "" {
 			resolvedReq, absErr := filepath.Abs(reqConfigPath)
@@ -1385,24 +1454,31 @@ func cmdLaunch(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 			}
 		}
 	} else {
+		authToken, tokErr := prepareCLIAuthToken(cfgPath, env)
+		if tokErr != nil {
+			return tokErr
+		}
 		p, err := NewHybridProxyServer(ServerOptions{
 			Host:           host,
 			Port:           port,
 			ServiceName:    ServiceDesktop,
 			ConfigPath:     cfgPath,
 			CloudCodeHosts: cloudCodeHosts,
+			AuthToken:      authToken,
 		})
 		if err != nil {
 			return err
 		}
-		if _, err := p.Start(); err != nil {
-			return err
+		info, startErr := p.Start()
+		if startErr != nil {
+			return startErr
 		}
+		cloudCodeURL = info.CloudCodeURL
 		ownProxy = p
 		defer func() {
 			_ = ownProxy.Stop(250 * time.Millisecond)
 		}()
-		if _, ok := CheckProxyHealth(healthURL, ServiceDesktop); !ok {
+		if _, ok := CheckProxyHealth(healthURL, ServiceDesktop, authToken); !ok {
 			return fmt.Errorf("Proxy failed health check at %s", healthURL)
 		}
 		_, _ = fmt.Fprintf(env.Stdout, "[agy-byok-proxy] Healthy at %s\n", healthURL)
@@ -1484,12 +1560,18 @@ func cmdRemote(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error {
 	// Ignore SIGHUP on Unix so closing a setup PTY never terminates the detached loopback proxy.
 	ignoreSIGHUP()
 
+	authToken, err := prepareCLIAuthToken(cfgPath, env)
+	if err != nil {
+		return err
+	}
+
 	proxy, err := NewHybridProxyServer(ServerOptions{
 		Host:           host,
 		Port:           port,
 		ServiceName:    ServiceRemote,
 		ConfigPath:     cfgPath,
 		CloudCodeHosts: cloudCodeHosts,
+		AuthToken:      authToken,
 	})
 	if err != nil {
 		return err

@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.1
+
+Paragrav `v1.1.6-rc.1` (`versionCode 51`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5`, `v1.1.5-rc.*`, and earlier `v1.x` releases.
+
+- **Universal Automatic Reasoning Effort Support (CommandCode & All BYOK / Custom API Key Providers):**
+  - Added schema-agnostic reasoning effort discovery (`reasoningEfforts`, `supported_efforts`, `supportedEfforts`, `reasoning_efforts`, nested `capabilities`/`capabilities.reasoning`/`reasoning`/`thinking` levels, and OpenRouter `supported_parameters`) across Go (`go/pkg/byok`, `go/internal/byok`) and Android Kotlin (`AiModelManager.kt`) for CommandCode, OpenCode, OpenRouter, and custom API key providers.
+  - Respected explicit `null`/empty or disabled reasoning flags (`reasoning: false`, `supported: false`) while applying non-loopback fallback effort tiers (`none+low+medium+high` for Anthropic/Gemini, `low+medium+high` otherwise) and skipping synthetic efforts for loopback endpoints.
+  - Populated default supported efforts and defaults across built-in BYOK presets (including live CommandCode models) and added automatic legacy profile re-sync (`capabilitiesSchemaVersion = 2`) on Android, Desktop gateway, and WebView Settings, plus ability to add/enable `Thinking` effort presets in Edit Profile.
+- **Edit Profile Enabled-First Sorting:**
+  - Sorted enabled/checked AI models to the top of the AI Models list in both WebView Edit Profile (`web/src/patches/ai_models_menu/modal.js`) and the Android Native sheet (`NativeAiModelsSheet.kt`), preserving original order on toggle and fixing the remaining-models count.
+- **Expanded AI Model & Provider Icons:**
+  - Added `1ed4c73` expanding theme-safe monochrome model and provider icons to 77 distinct kinds across BYOK, OpenCode, CommandCode, and local runtimes.
+
+---
+
 ## v1.1.5
 
 Paragrav `v1.1.5` (`versionCode 50`, upstream `language_server` `v2.43.1`). Upgrades seamlessly in place over `v1.1.5-rc.*`, `v1.1.4`, `v1.1.3`, `v1.1.2`, `v1.1.1`, `v1.1.0`, and `v1.0.0`.

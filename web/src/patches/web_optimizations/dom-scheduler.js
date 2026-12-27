@@ -137,7 +137,8 @@ var UPSTREAM_DECORATOR_ATTRS = {
   'data-agy-swipe-entering': 1,
   'data-agy-swipe-scrim-transition': 1,
   'data-agy-swipe-active': 1,
-  'data-agy-sheet-dragging': 1
+  'data-agy-sheet-dragging': 1,
+  'data-agy-empty-icon-slot': 1
 };
 
 var IGNORED_TAGS = {
@@ -186,7 +187,7 @@ var STREAMING_CHUNK_TAGS = {
   PATH: 1
 };
 
-var SEL_MODEL_PICKER = '[data-testid="model-selector-panel"], [data-testid="model-selector-effort-group"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"][data-model-base]';
+var SEL_MODEL_PICKER = '[data-testid="model-selector-panel"], [data-testid="model-selector-effort-group"], [data-testid="model-selector-effort-group-row"], [data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"]';
 var SEL_MEDIA_VIEWER = '[data-testid="media-modal"], [data-testid="zoomable-media-viewport"], [data-testid="image-file-viewer"]';
 var SEL_SETTINGS_EXPLICIT = '[data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-nav-item-Models"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-Engine"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-Customizations"], [data-testid="settings-nav-item-Catalogue"], [data-testid="settings-nav-item-Voice"], [data-testid="settings-nav-item-Permissions"], [data-testid="settings-nav-item-Remote"], #remote-control, #includeJetskiDefaultCustomizations';
 var SEL_SETTINGS_FASTPATH = '.settings-modal-container, [data-testid="settings-menu-drawer"], [data-testid="settings-sidebar"], [data-testid="settings-main-scroller"]';
@@ -195,7 +196,7 @@ var SEL_CUSTOMIZATIONS_EXPLICIT = '[data-testid="plugins-tabs"], [data-testid="c
 var SEL_CUSTOMIZATIONS_COLS = '[class*="space-y-6"], [class*="max-w-4xl"], h1';
 var SEL_AUTH_EXPLICIT = '.entrance-auth-panel, [data-testid="feature-banner"], [data-testid="composer-connector-sign-in"]';
 var SEL_REMOTE_EXPLICIT = '[data-testid="instance-selector-trigger"], [data-testid="conversation-list-sidebar"], #remote-control, [data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-Remote"]';
-var SEL_GEMINI_UI = '.agy-home, [data-testid="home-greeting"], .agy-shell, .agy-sheet, [data-testid="sidebar-popover-backdrop"], [data-testid="side-panel-popover"], [data-testid="side-panel-popover-backdrop"], [data-testid="side-panel-popover-content"], [data-side-panel-strip], [data-testid="side-panel-new-tab-view"], .settings-modal-container, [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-menu-backdrop"], [data-testid="open-settings-menu-btn"], [data-bottom-sheet-popup], [data-popover-popup], [data-testid="model-selector-panel"], [data-testid="permissions-menu"], .agy-composer-footer, .agy-takeover-card';
+var SEL_GEMINI_UI = '.agy-home, [data-testid="home-greeting"], .agy-shell, .agy-sheet, [data-testid="sidebar-popover-backdrop"], [data-testid="side-panel-popover"], [data-testid="side-panel-popover-backdrop"], [data-testid="side-panel-popover-content"], [data-side-panel-strip], [data-testid="side-panel-new-tab-view"], .settings-modal-container, [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-menu-backdrop"], [data-testid="open-settings-menu-btn"], [data-bottom-sheet-popup], [data-popover-popup], [data-testid="model-selector-panel"], [data-testid="orchestrator-picker-row"], [data-testid="permissions-menu"], .agy-composer-footer, .agy-takeover-card';
 
 function getElemAttr(el, name) {
   if (!el) return null;

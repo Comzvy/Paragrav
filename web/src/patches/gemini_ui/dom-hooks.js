@@ -1221,31 +1221,63 @@ function syncModelTriggerIcons(doc) {
 function syncModelMenuRowIcons(doc) {
   if (!doc || typeof doc.querySelector !== 'function' || typeof doc.querySelectorAll !== 'function') return;
   try {
-    if (!doc.querySelector('[data-testid="model-selector-panel"]')) return;
-    var rows = doc.querySelectorAll('[data-testid="model-selector-panel"] [data-testid="model-selector-item"], [data-testid="model-selector-panel"] [data-testid="model-selector-effort-group-row"]');
+    var rows = doc.querySelectorAll(
+      '[data-testid="model-selector-panel"] [data-testid="model-selector-item"], ' +
+      '[data-testid="model-selector-panel"] [data-testid="model-selector-effort-group-row"], ' +
+      '[data-testid="orchestrator-picker-row"]'
+    );
+    if (!rows || !rows.length) return;
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       if (!row || row.nodeType !== 1) continue;
-      if (row.querySelector('img[src], [data-icon]')) continue;
-      var rowLabel = (row.getAttribute('data-model-label') || row.getAttribute('data-model-base') || row.textContent || '').trim();
+      if (row.querySelector('img[src]')) {
+        var stale = row.querySelectorAll('.agy-model-menu-icon');
+        for (var s = 0; s < stale.length; s++) {
+          if (stale[s].parentNode) stale[s].parentNode.removeChild(stale[s]);
+        }
+        row.removeAttribute('data-agy-empty-icon-slot');
+        var staleSlots = row.querySelectorAll('[data-agy-empty-icon-slot]');
+        for (var ss = 0; ss < staleSlots.length; ss++) {
+          staleSlots[ss].removeAttribute('data-agy-empty-icon-slot');
+        }
+        continue;
+      }
+      var emptySlot = row.querySelector('[data-icon]');
+      if (emptySlot) {
+        var slotTag = (emptySlot.tagName || '').toUpperCase();
+        if (slotTag === 'IMG' || (typeof emptySlot.querySelector === 'function' && emptySlot.querySelector('img[src], svg'))) {
+          emptySlot = null;
+        } else if (emptySlot.getAttribute('data-agy-empty-icon-slot') !== '1') {
+          emptySlot.setAttribute('data-agy-empty-icon-slot', '1');
+        }
+      }
+      var rowLabel = (row.getAttribute('data-model-label') || row.getAttribute('data-model-base') || '').trim();
+      if (!rowLabel) rowLabel = (row.textContent || '').trim();
       var kind = classifyModelTriggerIcon(rowLabel, row);
       var container = row;
-      var first = row.firstElementChild;
-      if (first && (first.tagName || '').toUpperCase() === 'SPAN' && typeof first.className === 'string' && first.className.indexOf('items-center') !== -1) {
-        container = first;
+      if (emptySlot && emptySlot.parentNode) {
+        container = emptySlot.parentNode;
+      } else {
+        var first = row.firstElementChild;
+        if (first && (first.tagName || '').toUpperCase() === 'SPAN' && typeof first.className === 'string' && first.className.indexOf('items-center') !== -1) {
+          container = first;
+        }
       }
-      var iconEl = container.querySelector('.agy-model-menu-icon');
+      var iconEl = row.querySelector('.agy-model-menu-icon');
       if (!iconEl) {
         iconEl = doc.createElement('span');
         iconEl.className = 'agy-model-menu-icon';
         iconEl.setAttribute('aria-hidden', 'true');
-        if (container.firstChild) {
+        iconEl.setAttribute('data-agy-model-icon-kind', kind);
+        iconEl.innerHTML = MODEL_TRIGGER_ICON_SVGS[kind] || MODEL_TRIGGER_ICON_SVGS.default;
+        if (emptySlot && emptySlot.parentNode === container) {
+          container.insertBefore(iconEl, emptySlot);
+        } else if (container.firstChild) {
           container.insertBefore(iconEl, container.firstChild);
         } else {
           container.appendChild(iconEl);
         }
-      }
-      if (iconEl.getAttribute('data-agy-model-icon-kind') !== kind) {
+      } else if (iconEl.getAttribute('data-agy-model-icon-kind') !== kind) {
         iconEl.setAttribute('data-agy-model-icon-kind', kind);
         iconEl.innerHTML = MODEL_TRIGGER_ICON_SVGS[kind] || MODEL_TRIGGER_ICON_SVGS.default;
       }

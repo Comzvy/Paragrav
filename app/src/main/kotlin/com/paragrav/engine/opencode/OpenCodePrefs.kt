@@ -103,6 +103,14 @@ object OpenCodePrefs {
     }
 
     @JvmStatic
+    fun rewriteInstallPaths(context: Context?, binaryPath: String, ptyPath: String) {
+        prefs(context).edit()
+            .putString(KEY_CUSTOM_BINARY_PATH, binaryPath)
+            .putString(KEY_PTY_BINARY_PATH, ptyPath)
+            .apply()
+    }
+
+    @JvmStatic
     fun setInstalledMetadata(
         context: Context?,
         version: String,

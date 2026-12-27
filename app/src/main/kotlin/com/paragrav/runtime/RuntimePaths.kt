@@ -34,6 +34,15 @@ class RuntimePaths(context: Context) {
         const val RUNTIME_MARKER = ".installed"
         const val WEB_MARKER = ".web_installed"
 
+        /**
+         * Native ↔ WebView bridge contract. Bump when Kotlin bridge methods or
+         * boot injection change in a way that older extracted web patches cannot
+         * talk to. App-owned web files are refreshed when this value changes.
+         */
+        const val NATIVE_WEB_BRIDGE_VERSION = 1
+        const val NATIVE_WEB_BRIDGE_FILE = ".native-web-bridge"
+        const val APK_WEB_STAMP_FILE = ".apk-web-stamp"
+
         const val BIN_DIR = "runtime/bin"
         const val LIB_DIR = "runtime/lib"
         const val CERT_REL = "runtime/certs/ca-certificates.crt"

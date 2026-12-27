@@ -167,7 +167,7 @@ class CoreInstallerTest {
                     if (n.startsWith(CoreInstaller.RUNTIME_STAGE_PREFIX)) hasStageDir = true
                 }
             }
-            assertTrue("evicted old runtime dir preserved for deferred cleanup", hasOldDir)
+            assertTrue("evicted old runtime dir preserved until ready check", hasOldDir)
             assertFalse("no leftover stage dir after swap", hasStageDir)
 
             CoreInstaller.cleanupStaleRuntimeDirs(filesDir, nioFs(false, null, null))
@@ -178,7 +178,16 @@ class CoreInstallerTest {
                     if (n.startsWith(CoreInstaller.RUNTIME_OLD_PREFIX)) oldRemains = true
                 }
             }
-            assertFalse("stale .runtime-old-* cleaned on next launch", oldRemains)
+            assertTrue("previous runtime kept until the new core is ready", oldRemains)
+            CoreInstallRecovery.confirmReady(filesDir)
+            val afterReady = filesDir.list()
+            var oldAfterReady = false
+            if (afterReady != null) {
+                for (n in afterReady) {
+                    if (n.startsWith(CoreInstaller.RUNTIME_OLD_PREFIX)) oldAfterReady = true
+                }
+            }
+            assertFalse("previous runtime dropped after ready check", oldAfterReady)
         } finally {
             deleteTree(root)
         }

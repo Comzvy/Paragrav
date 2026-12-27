@@ -22,7 +22,9 @@ import java.util.zip.GZIPInputStream
  * (`https://api.github.com/repos/anomalyco/opencode/releases/latest`) or from a
  * user-supplied HTTPS archive URL, verifies optional SHA-256, safely extracts
  * `tar.gz`, validates the ELF64/AArch64 header, and installs it under
- * `$HOME/runtime/opencode/` with permissions `0755`.
+ * `$HOME/opencode/` with permissions `0755`. Legacy installs under
+ * `$HOME/runtime/opencode/` are migrated once and never deleted until the
+ * new location holds the binary.
  *
  * Also supports importing a locally chosen binary file via Android SAF or path.
  */
@@ -151,19 +153,38 @@ object OpenCodeInstaller {
     @JvmStatic
     fun resolveBinaryFile(context: Context?): File? {
         val ctx = context?.applicationContext ?: context ?: return null
+        migrateLegacyInstall(ctx)
         val custom = OpenCodePrefs.getCustomBinaryPath(ctx)
         if (custom.isNotBlank()) {
-            val f = File(custom)
+            val rewritten = OpenCodeInstallMigration.rewriteLegacyPath(custom, ctx.filesDir)
+            val f = File(rewritten)
             if (f.isFile) return f
         }
-        val def = File(File(ctx.filesDir, "runtime/opencode"), "opencode")
-        return if (def.isFile) def else null
+        val def = File(defaultInstallDir(ctx), "opencode")
+        if (def.isFile) return def
+        val legacy = File(OpenCodeInstallMigration.legacyInstallDir(ctx.filesDir), "opencode")
+        return if (legacy.isFile) legacy else null
     }
 
     @JvmStatic
     fun defaultInstallDir(context: Context): File {
         val ctx = context.applicationContext ?: context
-        return File(ctx.filesDir, "runtime/opencode")
+        migrateLegacyInstall(ctx)
+        return OpenCodeInstallMigration.installDir(ctx.filesDir)
+    }
+
+    @JvmStatic
+    fun migrateLegacyInstall(context: Context?) {
+        val ctx = context?.applicationContext ?: context ?: return
+        val filesDir = ctx.filesDir ?: return
+        OpenCodeInstallMigration.migrate(filesDir)
+        val custom = OpenCodePrefs.getCustomBinaryPath(ctx)
+        val pty = OpenCodePrefs.getPtyBinaryPath(ctx)
+        val nextCustom = OpenCodeInstallMigration.rewriteLegacyPath(custom, filesDir)
+        val nextPty = OpenCodeInstallMigration.rewriteLegacyPath(pty, filesDir)
+        if (nextCustom != custom || nextPty != pty) {
+            OpenCodePrefs.rewriteInstallPaths(ctx, nextCustom, nextPty)
+        }
     }
 
     /**

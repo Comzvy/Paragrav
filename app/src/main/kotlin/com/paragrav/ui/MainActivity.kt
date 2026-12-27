@@ -37,6 +37,7 @@ import com.paragrav.oauth.GoogleAccountManager
 import com.paragrav.oauth.OAuthManager
 import com.paragrav.remote.RemoteAuthClient
 import com.paragrav.remote.RemoteSessionHost
+import com.paragrav.runtime.CoreInstallRecovery
 import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.runtime.RuntimePaths
@@ -522,14 +523,19 @@ open class MainActivity : Activity(), WebViewHost.Listener, AgyWebChromeClient.F
         preloadedLaunchGeneration = -1
         splashDeadline = WakeLockHolder.monotonicNowMs() + SPLASH_TIMEOUT_MS
         splash?.showLoading()
+        val coreFailed = !CoreRuntimeState.lastError.isNullOrEmpty()
         CoreRuntimeState.markStopped()
         CoreServiceLauncher.stop(this)
         try {
             val rt = runtimeManager
             if (rt != null) {
-                val marker = File(rt.getRuntimeDir(), RuntimePaths.RUNTIME_MARKER)
-                if (marker.exists()) {
-                    marker.delete()
+                val recovered = coreFailed &&
+                    CoreInstallRecovery.recoverFromRetry(filesDir, !BuildConfig.SLIM_APK)
+                if (!recovered) {
+                    val marker = File(rt.getRuntimeDir(), RuntimePaths.RUNTIME_MARKER)
+                    if (marker.exists()) {
+                        marker.delete()
+                    }
                 }
             }
         } catch (_: Exception) {

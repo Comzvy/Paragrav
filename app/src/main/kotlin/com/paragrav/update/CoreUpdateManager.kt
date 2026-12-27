@@ -5,11 +5,14 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.paragrav.BuildConfig
 import com.paragrav.install.TarExtractor
+import com.paragrav.core.CoreRuntimeState
+import com.paragrav.runtime.CoreInstallRecovery
 import com.paragrav.runtime.CoreInstaller
 import com.paragrav.runtime.ManifestVerifier
 import com.paragrav.runtime.RuntimeConfig
 import com.paragrav.runtime.RuntimePaths
 import com.paragrav.runtime.ShellBridgeInstaller
+import com.paragrav.runtime.StandaloneCore
 import com.paragrav.ui.webview.AppLoader
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.FileModeUtil
@@ -60,8 +63,9 @@ object CoreUpdateManager {
     const val CORE_MANIFEST_FILE = "core-manifest.json"
     internal const val CORE_CACHE_SUBDIR = "core-updates"
     internal const val PARTIAL_SUFFIX = ".part"
-    internal const val WEB_OLD_PREFIX = ".web-old-"
-    internal const val CORE_STAGE_PREFIX = ".core-stage-"
+    internal const val WEB_OLD_PREFIX = CoreInstallRecovery.WEB_OLD_PREFIX
+    internal const val CORE_STAGE_PREFIX = CoreInstallRecovery.CORE_STAGE_PREFIX
+    internal const val PENDING_DIR_NAME = CoreInstallRecovery.PENDING_DIR_NAME
 
     private const val MAX_RELEASE_JSON_BYTES = 4 * 1024 * 1024 // 4 MiB
     private const val MAX_CHECKSUM_BYTES = 256 * 1024 // 256 KiB
@@ -221,17 +225,10 @@ object CoreUpdateManager {
     }
 
     @JvmStatic
-    fun hasNewerStandaloneCore(filesDir: File?): Boolean {
-        if (filesDir == null) return false
-        val runtimeDir = File(filesDir, RuntimePaths.RUNTIME_ASSET)
-        val manifestFile = File(runtimeDir, CORE_MANIFEST_FILE)
-        val parsed = readManifestFile(manifestFile) ?: return false
-        val bin = File(runtimeDir, "bin")
-        if (!File(bin, RuntimePaths.CORE_NAME).isFile || !File(bin, RuntimePaths.LOADER_NAME).isFile) {
-            return false
-        }
-        return compareVersions(parsed.coreVersion, RuntimeConfig.CORE_VERSION) > 0
-    }
+    fun hasNewerStandaloneCore(filesDir: File?): Boolean = StandaloneCore.isNewer(filesDir)
+
+    @JvmStatic
+    fun isStandaloneCoreUsable(filesDir: File?): Boolean = StandaloneCore.isUsable(filesDir)
 
     fun checkForCoreUpdatesAsync(ctx: Context, force: Boolean = false): String {
         val appCtx = ctx.applicationContext ?: ctx
@@ -342,12 +339,23 @@ object CoreUpdateManager {
     private fun ensureInitialized(ctx: Context) {
         val active = resolveActiveCoreVersion(ctx.filesDir)
         val standalone = hasNewerStandaloneCore(ctx.filesDir)
+        val pendingRestart = CoreInstallRecovery.hasPendingUpdate(ctx.filesDir)
         synchronized(lock) {
-            if (snapshot.installedCoreVersion != active || snapshot.isStandaloneInstalled != standalone) {
+            if (snapshot.installedCoreVersion != active
+                || snapshot.isStandaloneInstalled != standalone
+                || snapshot.restartRequired != pendingRestart
+            ) {
                 snapshot = snapshot.copy(
                     installedCoreVersion = active,
                     bundledCoreVersion = RuntimeConfig.CORE_VERSION,
                     isStandaloneInstalled = standalone,
+                    restartRequired = pendingRestart || snapshot.restartRequired,
+                    state = if (pendingRestart && snapshot.state != "downloading"
+                        && snapshot.state != "verifying" && snapshot.state != "installing"
+                    ) "installed" else snapshot.state,
+                    message = if (pendingRestart && snapshot.message.isEmpty()) {
+                        "Core update staged. Restart Paragrav to activate."
+                    } else snapshot.message,
                 )
             }
         }
@@ -573,8 +581,10 @@ object CoreUpdateManager {
         // 3. Extract & verify core-manifest.json
         updateSnapshot { it.copy(state = "installing", checksumVerified = true, message = "Installing core v${bundle.coreVersion}...") }
         val filesDir = ctx.filesDir
+        CoreInstallRecovery.ensureFreeSpace(filesDir, CoreInstallRecovery.requiredFreeBytes(filesDir))
         val stageRoot = File(filesDir, CORE_STAGE_PREFIX + UUID.randomUUID().toString())
         stageRoot.mkdirs()
+        CoreInstallRecovery.beginInstall()
         try {
             FileInputStream(archiveFile).use { fis ->
                 TarExtractor.untarGz(fis, stageRoot)
@@ -624,54 +634,85 @@ object CoreUpdateManager {
                 parsedManifest.coreVersion,
             )
 
-            // 4. Atomic swap under ShellBridgeInstaller lock
-            synchronized(ShellBridgeInstaller) {
-                val liveRuntime = File(filesDir, RuntimePaths.RUNTIME_ASSET)
-                val liveWeb = File(filesDir, RuntimePaths.WEB_ASSET)
-                val oldRuntime = File(filesDir, CoreInstaller.RUNTIME_OLD_PREFIX + UUID.randomUUID().toString())
-                val oldWeb = File(filesDir, WEB_OLD_PREFIX + UUID.randomUUID().toString())
-
-                if (liveRuntime.exists() && !liveRuntime.renameTo(oldRuntime)) {
-                    throw IOException("Cannot swap existing runtime directory")
-                }
-                if (!stagedRuntime.renameTo(liveRuntime)) {
-                    if (oldRuntime.exists()) oldRuntime.renameTo(liveRuntime)
-                    throw IOException("Cannot move staged runtime into place")
-                }
-                if (liveWeb.exists() && !liveWeb.renameTo(oldWeb)) {
-                    // Roll back runtime
-                    liveRuntime.renameTo(stagedRuntime)
-                    if (oldRuntime.exists()) oldRuntime.renameTo(liveRuntime)
-                    throw IOException("Cannot swap existing web directory")
-                }
-                if (!stagedWeb.renameTo(liveWeb)) {
-                    if (oldWeb.exists()) oldWeb.renameTo(liveWeb)
-                    liveRuntime.renameTo(stagedRuntime)
-                    if (oldRuntime.exists()) oldRuntime.renameTo(liveRuntime)
-                    throw IOException("Cannot move staged web bundle into place")
-                }
-                // Best-effort cleanup of old backups
-                oldRuntime.deleteRecursively()
-                oldWeb.deleteRecursively()
+            // 4. Stage the verified bundle. Apply immediately only when the core
+            // is not running; otherwise wait for a controlled restart.
+            val pendingRoot = File(filesDir, PENDING_DIR_NAME)
+            pendingRoot.deleteRecursively()
+            if (!pendingRoot.mkdirs() && !pendingRoot.isDirectory) {
+                throw IOException("Cannot create pending core directory")
             }
-            AppLoader.invalidateCache()
+            if (!stagedRuntime.renameTo(File(pendingRoot, RuntimePaths.RUNTIME_ASSET))) {
+                throw IOException("Cannot stage runtime for pending core update")
+            }
+            if (!stagedWeb.renameTo(File(pendingRoot, RuntimePaths.WEB_ASSET))) {
+                throw IOException("Cannot stage web bundle for pending core update")
+            }
+            File(pendingRoot, CORE_MANIFEST_FILE).writeBytes(manifestBytes)
+            AtomicFileWriter.writeText(File(filesDir, CoreInstallRecovery.PENDING_READY_FILE), parsedManifest.coreVersion)
+
+            val coreRunning = CoreRuntimeState.serverUrl != null || CoreRuntimeState.activeLaunchGeneration > 0
+            if (!coreRunning) {
+                synchronized(ShellBridgeInstaller) {
+                    CoreInstallRecovery.beginInstall()
+                    try {
+                        CoreInstallRecovery.applyPendingUpdate(filesDir)
+                    } finally {
+                        CoreInstallRecovery.endInstall()
+                    }
+                }
+                AppLoader.invalidateCache()
+            }
             archiveFile.delete()
+            val applied = !CoreInstallRecovery.hasPendingUpdate(filesDir)
             updateSnapshot {
                 it.copy(
-                    installedCoreVersion = parsedManifest.coreVersion,
+                    installedCoreVersion = if (applied) parsedManifest.coreVersion else resolveActiveCoreVersion(filesDir),
                     isStandaloneInstalled = hasNewerStandaloneCore(filesDir),
                     state = "installed",
                     updateAvailable = false,
-                    restartRequired = true,
+                    restartRequired = !applied,
                     checksumVerified = true,
                     progressPercent = 100,
-                    message = "Core v${parsedManifest.coreVersion} installed. Restart Paragrav to activate.",
+                    message = if (applied) {
+                        "Core v${parsedManifest.coreVersion} installed."
+                    } else {
+                        "Core v${parsedManifest.coreVersion} staged. Restart Paragrav to activate."
+                    },
                     lastError = "",
                 )
             }
         } finally {
+            CoreInstallRecovery.endInstall()
             stageRoot.deleteRecursively()
         }
+    }
+
+    /** Apply a staged core update after the running core has been stopped. */
+    @JvmStatic
+    fun applyPendingCoreUpdate(ctx: Context): Boolean {
+        val filesDir = ctx.filesDir
+        if (!CoreInstallRecovery.hasPendingUpdate(filesDir)) return false
+        synchronized(ShellBridgeInstaller) {
+            CoreInstallRecovery.beginInstall()
+            try {
+                CoreInstallRecovery.applyPendingUpdate(filesDir)
+            } finally {
+                CoreInstallRecovery.endInstall()
+            }
+        }
+        AppLoader.invalidateCache()
+        updateSnapshot {
+            it.copy(
+                installedCoreVersion = resolveActiveCoreVersion(filesDir),
+                isStandaloneInstalled = hasNewerStandaloneCore(filesDir),
+                state = "installed",
+                updateAvailable = false,
+                restartRequired = false,
+                message = "Core update applied.",
+                lastError = "",
+            )
+        }
+        return true
     }
 
     private fun fetchExpectedShaFromChecksums(checksumsUrl: String, assetName: String): String {

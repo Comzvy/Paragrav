@@ -214,6 +214,7 @@ class AppFileProviderTest {
             assertBlocked(".config/opencode/opencode.json", fFiles.resolve(".config/opencode/opencode.json").toString(), fFiles, fCache, fAppData, fExt)
             assertBlocked(".local/share/opencode/auth.json", fFiles.resolve(".local/share/opencode/auth.json").toString(), fFiles, fCache, fAppData, fExt)
             assertBlocked("runtime/opencode/install-meta.json", fFiles.resolve("runtime/opencode/install-meta.json").toString(), fFiles, fCache, fAppData, fExt)
+            assertBlocked("opencode/install-meta.json", fFiles.resolve("opencode/install-meta.json").toString(), fFiles, fCache, fAppData, fExt)
             assertBlocked(".gemini/config/local_llm_config.json", localLlmConfig.toString(), fFiles, fCache, fAppData, fExt)
             assertBlocked("agy-backups dir", agyBackupsDir.toString(), fFiles, fCache, fAppData, fExt)
             assertBlocked("agy-backups/latest.tar.gz", agyBackupArchive.toString(), fFiles, fCache, fAppData, fExt)

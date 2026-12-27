@@ -45,6 +45,21 @@ object CoreInstaller {
         // overlapping retry/restart calls across RuntimeManager instances.
         synchronized(ShellBridgeInstaller) {
             cleanupStaleRuntimeDirs(filesDir, ANDROID_FS)
+            CoreInstallRecovery.recoverOnStartup(filesDir)
+            CoreInstallRecovery.noteLaunchAttempt(filesDir)
+            CoreInstallRecovery.beginInstall()
+            try {
+            try {
+                if (CoreInstallRecovery.hasPendingUpdate(filesDir)) {
+                    Log.i(TAG, "applying staged core update at controlled restart")
+                    CoreInstallRecovery.applyPendingUpdate(filesDir)
+                    AppLoader.invalidateCache()
+                }
+            } catch (e: IOException) {
+                throw IllegalStateException(
+                    "cannot apply staged core update: ${e.message}", e
+                )
+            }
             val standaloneNewer = CoreUpdateManager.hasNewerStandaloneCore(filesDir)
             val bundledAvailable = expectedHash.isNotEmpty()
             val installedStandalone = isCoreInstalled(filesDir)
@@ -58,6 +73,9 @@ object CoreInstaller {
             if (!upToDate) {
                 Log.i(TAG, "extracting assets/runtime (first launch or runtime update)")
                 try {
+                    CoreInstallRecovery.ensureFreeSpace(
+                        filesDir, CoreInstallRecovery.requiredFreeBytes(filesDir)
+                    )
                     replaceRuntimeDir(filesDir, runtimeDir, object : StageInstaller {
                         @Throws(IOException::class)
                         override fun populateStage(stageDir: File) {
@@ -94,16 +112,61 @@ object CoreInstaller {
                 ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx)
                 ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx)
             }
+            } finally {
+                CoreInstallRecovery.endInstall()
+            }
         }
-        val preserveStandaloneWeb = (expectedHash.isEmpty() || CoreUpdateManager.hasNewerStandaloneCore(filesDir)) && hasExtractedWebBundle(rm.getWebDir())
-        if (!preserveStandaloneWeb && !isWebExtracted(rm)) {
+        val webDir = rm.getWebDir()
+        val preserveStandaloneWeb = (expectedHash.isEmpty() || CoreUpdateManager.hasNewerStandaloneCore(filesDir)) && hasExtractedWebBundle(webDir)
+        val apkUpdated = isApkUpdated(rm)
+        val refreshAppOwned = preserveStandaloneWeb && (
+            apkUpdated
+                || CoreInstallRecovery.apkStampMismatch(webDir, RuntimeConfig.APP_VERSION_CODE)
+                || CoreInstallRecovery.shouldRefreshAppOwnedWeb(
+                    webDir, apkUpdated, RuntimePaths.NATIVE_WEB_BRIDGE_VERSION
+                )
+            )
+        if (refreshAppOwned) {
             try {
-                AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, rm.getWebDir())
-                writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER)
+                Log.i(TAG, "refreshing app-owned web files after APK or bridge update")
+                AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, webDir)
+                writeMarker(webDir, RuntimePaths.WEB_MARKER)
+                CoreInstallRecovery.writeWebBridgeMarker(
+                    webDir, RuntimePaths.NATIVE_WEB_BRIDGE_VERSION, RuntimeConfig.APP_VERSION_CODE
+                )
+                AppLoader.invalidateCache()
+            } catch (e: IOException) {
+                Log.w(TAG, "cannot refresh app-owned web files: ${e.message}")
+            }
+        } else if (!preserveStandaloneWeb && !isWebExtracted(rm)) {
+            try {
+                AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, webDir)
+                writeMarker(webDir, RuntimePaths.WEB_MARKER)
+                CoreInstallRecovery.writeWebBridgeMarker(
+                    webDir, RuntimePaths.NATIVE_WEB_BRIDGE_VERSION, RuntimeConfig.APP_VERSION_CODE
+                )
                 AppLoader.invalidateCache()
             } catch (e: IOException) {
                 throw IllegalStateException(
-                    "cannot unpack assets/web into ${rm.getWebDir()}: ${e.message}", e
+                    "cannot unpack assets/web into $webDir: ${e.message}", e
+                )
+            }
+        } else if (expectedHash.isNotEmpty()
+            && hasExtractedWebBundle(webDir)
+            && CoreInstallRecovery.shouldRefreshAppOwnedWeb(
+                webDir, false, RuntimePaths.NATIVE_WEB_BRIDGE_VERSION
+            )
+        ) {
+            try {
+                AssetUnpacker.unpackTree(ctx.assets, RuntimePaths.WEB_ASSET, webDir)
+                writeMarker(webDir, RuntimePaths.WEB_MARKER)
+                CoreInstallRecovery.writeWebBridgeMarker(
+                    webDir, RuntimePaths.NATIVE_WEB_BRIDGE_VERSION, RuntimeConfig.APP_VERSION_CODE
+                )
+                AppLoader.invalidateCache()
+            } catch (e: IOException) {
+                throw IllegalStateException(
+                    "cannot refresh assets/web into $webDir: ${e.message}", e
                 )
             }
         }
@@ -275,16 +338,25 @@ object CoreInstaller {
     private fun isWebExtracted(rm: RuntimeManager): Boolean {
         val webDir = rm.getWebDir()
         if (!hasExtractedWebBundle(webDir)) return false
-        val marker = File(webDir, RuntimePaths.WEB_MARKER)
-        try {
-            val lastUpdate = LocalAssetServer.resolveCachedApkLastUpdateTime(rm.appContext())
-            if (lastUpdate > 0L && marker.lastModified() < lastUpdate) {
-                Log.i(TAG, "APK updated; refreshing assets/web")
-                return false
-            }
-        } catch (_: Exception) {
+        if (isApkUpdated(rm)) {
+            Log.i(TAG, "APK updated; refreshing assets/web")
+            return false
+        }
+        if (CoreInstallRecovery.apkStampMismatch(webDir, RuntimeConfig.APP_VERSION_CODE)) {
+            return false
         }
         return true
+    }
+
+    private fun isApkUpdated(rm: RuntimeManager): Boolean {
+        val webDir = rm.getWebDir()
+        val marker = File(webDir, RuntimePaths.WEB_MARKER)
+        return try {
+            val lastUpdate = LocalAssetServer.resolveCachedApkLastUpdateTime(rm.appContext())
+            lastUpdate > 0L && marker.isFile && marker.lastModified() < lastUpdate
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun writeMarker(dir: File, name: String, content: String = "1") {
@@ -401,8 +473,14 @@ object CoreInstaller {
             logWarn("cannot canonicalize filesDir for stale runtime cleanup: ${e.message}")
             return
         }
+        CoreInstallRecovery.restoreMissingLiveDirs(filesDir)
+        if (CoreInstallRecovery.isInstallActive()) {
+            return
+        }
         for (name in names) {
-            if (name.startsWith(RUNTIME_OLD_PREFIX) || name.startsWith(RUNTIME_STAGE_PREFIX)) {
+            val stage = name.startsWith(RUNTIME_STAGE_PREFIX)
+                || name.startsWith(CoreInstallRecovery.CORE_STAGE_PREFIX)
+            if (stage) {
                 wipeQuietly(filesPath, geminiPath, File(filesDir, name), fs)
             }
         }
@@ -412,8 +490,8 @@ object CoreInstaller {
      * Stages a fresh runtime into `filesDir/.runtime-stage-<uuid>`, verifies/populates
      * it via `installer`, evicts any existing `runtimeDir` out of the way via O(1)
      * `rename()` to `filesDir/.runtime-old-<uuid>` (falling back to in-place wipe
-     * only if rename fails), swaps the staged directory into `runtimeDir`, and deletes
-     * the evicted old directory best-effort.
+     * only if rename fails), swaps the staged directory into `runtimeDir`, and keeps
+     * the evicted old directory until the new core passes its ready check.
      */
     @JvmStatic
     @Throws(IOException::class)
@@ -467,13 +545,14 @@ object CoreInstaller {
                 throw IOException("cannot move staged runtime $stageDir into $runtimeDir")
             }
             stageCommitted = true
+            if (evictedOldDir != null) {
+                CoreInstallRecovery.recordTrial(filesDir, evictedOldDir, null, "bundled")
+            }
         } finally {
             if (!stageCommitted) {
                 wipeQuietly(filesPath, geminiPath, stageDir, fs)
             }
-            if (stageCommitted && evictedOldDir != null) {
-                wipeQuietly(filesPath, geminiPath, evictedOldDir, fs)
-            }
+            // Keep the previous runtime until the new core passes its ready check.
         }
     }
 

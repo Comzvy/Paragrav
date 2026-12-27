@@ -8,6 +8,7 @@ import com.paragrav.ai.AiModelManager
 import com.paragrav.ai.local.LocalLlmManager
 import com.paragrav.core.CoreEnvironment
 import com.paragrav.core.CoreLauncher
+import com.paragrav.runtime.CoreInstallRecovery
 import com.paragrav.runtime.RuntimeManager
 import com.paragrav.runtime.RuntimePaths
 import com.paragrav.util.ProcessUtils
@@ -186,6 +187,7 @@ class OpenCodeSupervisor(
             val drainThread = startLogDrain(proc, logFile)
             val ready = waitForReady(proc, port, authHeader)
             if (ready) {
+                CoreInstallRecovery.confirmReady(ctx.filesDir)
                 activePort = port
                 activeVersion = OpenCodePrefs.getInstalledVersion(ctx)
                 reportedReady = true

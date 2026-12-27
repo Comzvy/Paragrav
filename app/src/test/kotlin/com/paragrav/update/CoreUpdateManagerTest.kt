@@ -140,6 +140,23 @@ class CoreUpdateManagerTest {
             assertEq("manifest arch", "arm64-v8a", parsed?.arch)
             manifestFile.writeText("{invalid json")
             assertTrue("invalid manifest returns null", CoreUpdateManager.readManifestFile(manifestFile) == null)
+
+            val bin = File(runtimeDir, "bin").apply { mkdirs() }
+            File(bin, RuntimePaths.CORE_NAME).writeText("garbage")
+            File(bin, RuntimePaths.LOADER_NAME).writeText("garbage")
+            manifestFile.writeText(
+                """{"schemaVersion":1,"coreVersion":"99.0.0","appVersion":"99.0.0","minAppVersionCode":1,"arch":"arm64-v8a","files":{}}""",
+            )
+            assertTrue(
+                "garbage files without install marker are not a standalone core",
+                !CoreUpdateManager.hasNewerStandaloneCore(tmpDir),
+            )
+            File(runtimeDir, RuntimePaths.RUNTIME_MARKER).writeText("x")
+            File(File(tmpDir, RuntimePaths.WEB_ASSET).apply { mkdirs() }, "index.html").writeText("<html></html>")
+            assertTrue(
+                "complete newer standalone core is detected",
+                CoreUpdateManager.hasNewerStandaloneCore(tmpDir),
+            )
         } finally {
             tmpDir.deleteRecursively()
         }

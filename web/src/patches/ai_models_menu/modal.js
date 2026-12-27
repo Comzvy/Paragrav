@@ -948,11 +948,11 @@ function openAiModelsModal(initialProvider, initialTab) {
         prefix: 'COOLDOWN'
       };
     }
-    if (p.id === cfg.activeProfileId) {
-      return { cls: 'active', label: 'ACTIVE', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
-    }
     if (!isProfileUsable(p)) {
       return { cls: 'off', label: 'NO KEY', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
+    }
+    if (p.id === cfg.activeProfileId) {
+      return { cls: 'active', label: 'ACTIVE', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
     }
     return { cls: 'ok', label: 'READY', err: '', hardBlocked: false, untilMs: 0, prefix: '' };
   }

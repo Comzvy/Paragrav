@@ -1035,6 +1035,14 @@ function loadAiConfig() {
   return defaults;
 }
 
+function notifyAiConfigChanged() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+      window.dispatchEvent(new Event('agy:ai-config-changed'));
+    }
+  } catch (_) {}
+}
+
 function saveAiConfigToBridge(cfg) {
   invalidateModelDisplayCache();
   if (isRemoteControlMode()) {
@@ -1042,7 +1050,9 @@ function saveAiConfigToBridge(cfg) {
     try {
       remoteDesktopAiState.config = JSON.parse(JSON.stringify(cfg));
     } catch (_) {}
-    return hasRemoteDesktopAiBridge();
+    var remoteOk = hasRemoteDesktopAiBridge();
+    if (remoteOk) notifyAiConfigChanged();
+    return remoteOk;
   }
   if (hasNativeAiConfigWriter()) {
     purgeLegacyLocalStorage();
@@ -1053,6 +1063,7 @@ function saveAiConfigToBridge(cfg) {
       if (window.__agGoogleAccounts && typeof window.__agGoogleAccounts.invalidateCache === 'function') {
         window.__agGoogleAccounts.invalidateCache();
       }
+      if (ok) notifyAiConfigChanged();
       return ok;
     } catch (e) {
       console.error('[AGY AI Models] saveAiConfig error:', e);
@@ -1065,6 +1076,7 @@ function saveAiConfigToBridge(cfg) {
     devSessionConfig = JSON.parse(JSON.stringify(cfg));
   } catch (_) {}
   saveSanitizedLocalCache(cfg);
+  notifyAiConfigChanged();
   return true;
 }
 

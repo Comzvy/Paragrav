@@ -498,6 +498,21 @@ function ensureTerminalMobileStyles() {
     '.agy-term-toast.visible {',
     '  opacity: 1;',
     '  transform: translate(-50%, 0);',
+    '}',
+    '@media (pointer: coarse), (max-width: 820px) {',
+    '  .agy-term-key,',
+    '  .agy-term-key.arrow,',
+    '  .agy-term-key.sym,',
+    '  .agy-term-key.action,',
+    '  .agy-term-toolbar .agy-term-key.action,',
+    '  .agy-term-expand-pill {',
+    '    height: 48px;',
+    '    min-height: 48px;',
+    '    min-width: 48px;',
+    '  }',
+    '  .agy-term-toolbar {',
+    '    min-height: 56px;',
+    '  }',
     '}'
   ].join('\n');
   (document.head || document.documentElement).appendChild(style);

@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="storage_title">Akses file</string>
-    <string name="storage_body">Paragrav memerlukan Akses semua file untuk menyimpan unduhan, log yang diekspor, dan file model lokal di folder bersama seperti Download dan Documents.</string>
-    <string name="storage_without">Anda tetap bisa mengobrol tanpa izin ini. Menyimpan file ke folder itu menunggu sampai akses diizinkan.</string>
+    <string name="storage_body">Paragrav memerlukan Akses semua file untuk membuka dan mengedit proyek di folder bersama seperti Documents. Akses itu juga dipakai untuk menyimpan unduhan, log yang diekspor, dan file model lokal.</string>
+    <string name="storage_without">Anda tetap bisa mengobrol tanpa izin ini. Membuka dan mengedit proyek itu, serta menyimpan file ke folder bersama, menunggu sampai akses diizinkan.</string>
     <string name="storage_continue">Lanjut</string>
     <string name="storage_later">Nanti saja</string>
     <string name="storage_continue_a11y">Lanjut dan buka setelan Akses semua file</string>
     <string name="storage_later_a11y">Nanti saja. Lanjutkan tanpa akses file</string>
     <string name="storage_denied_title">Akses file masih nonaktif</string>
-    <string name="storage_denied_body">Unduhan dan penyimpanan ke folder bersama tidak akan berjalan sampai Akses semua file diizinkan. Anda bisa lanjut dan mengaktifkannya nanti.</string>
+    <string name="storage_denied_body">Proyek di folder bersama tidak bisa dibuka atau diedit sampai Akses semua file diizinkan. Unduhan dan penyimpanan ke folder itu juga menunggu. Anda bisa lanjut dan mengaktifkannya nanti.</string>
     <string name="storage_retry">Coba lagi</string>
     <string name="storage_retry_a11y">Coba lagi dan buka setelan Akses semua file</string>
     <string name="storage_skip">Lanjut tanpa akses</string>
     <string name="storage_skip_a11y">Lanjutkan tanpa akses file</string>
     <string name="storage_legacy_title">Akses penyimpanan</string>
-    <string name="storage_legacy_body">Paragrav memerlukan akses penyimpanan untuk menyimpan unduhan, log yang diekspor, dan file model lokal di folder bersama.</string>
+    <string name="storage_legacy_body">Paragrav memerlukan akses penyimpanan untuk membuka dan mengedit proyek di folder bersama seperti Documents. Akses itu juga dipakai untuk menyimpan unduhan, log yang diekspor, dan file model lokal.</string>
     <string name="storage_download_blocked">Unduhan ditunda. Izinkan akses file untuk menyimpannya.</string>
     <string name="storage_download_denied">Unduhan dibatalkan karena akses file nonaktif.</string>
     <string name="splash_preparing">Menyiapkan Paragrav…</string>

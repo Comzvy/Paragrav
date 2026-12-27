@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="storage_title">File access</string>
-    <string name="storage_body">Paragrav needs All files access to save downloads, exported logs, and local model files in shared folders such as Download and Documents.</string>
-    <string name="storage_without">You can still chat without it. Saving files to those folders will wait until you allow access.</string>
+    <string name="storage_body">Paragrav needs All files access to open and edit projects in shared folders such as Documents. It also saves downloads, exported logs, and local model files there.</string>
+    <string name="storage_without">You can still chat without it. Opening and editing those projects, and saving files to shared folders, will wait until you allow access.</string>
     <string name="storage_continue">Continue</string>
     <string name="storage_later">Not now</string>
     <string name="storage_continue_a11y">Continue and open All files access settings</string>
     <string name="storage_later_a11y">Not now. Continue without file access</string>
     <string name="storage_denied_title">File access is still off</string>
-    <string name="storage_denied_body">Downloads and saving to shared folders will not work until you allow All files access. You can continue and turn it on later.</string>
+    <string name="storage_denied_body">Projects in shared folders cannot be opened or edited until you allow All files access. Downloads and saving to those folders will also wait. You can continue and turn it on later.</string>
     <string name="storage_retry">Try again</string>
     <string name="storage_retry_a11y">Try again and open All files access settings</string>
     <string name="storage_skip">Continue without access</string>
     <string name="storage_skip_a11y">Continue without file access</string>
     <string name="storage_legacy_title">Storage access</string>
-    <string name="storage_legacy_body">Paragrav needs storage access to save downloads, exported logs, and local model files in shared folders.</string>
+    <string name="storage_legacy_body">Paragrav needs storage access to open and edit projects in shared folders such as Documents. It also saves downloads, exported logs, and local model files there.</string>
     <string name="storage_download_blocked">Download paused. Allow file access to save it.</string>
     <string name="storage_download_denied">Download cancelled because file access is off.</string>
     <string name="splash_preparing">Preparing Paragrav…</string>

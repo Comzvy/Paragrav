@@ -106,6 +106,14 @@ class StartupUxPolicyTest {
                 NativeCopy.text(NativeCopy.LANG_EN, key) != NativeCopy.text(NativeCopy.LANG_ID, key),
             )
         }
+        val enBody = NativeCopy.text(NativeCopy.LANG_EN, "storage_body")
+        val idBody = NativeCopy.text(NativeCopy.LANG_ID, "storage_body")
+        val enWithout = NativeCopy.text(NativeCopy.LANG_EN, "storage_without")
+        val idWithout = NativeCopy.text(NativeCopy.LANG_ID, "storage_without")
+        assertTrue("EN body leads with shared-folder projects", enBody.startsWith("Paragrav needs All files access to open and edit projects"))
+        assertTrue("ID body leads with shared-folder projects", idBody.startsWith("Paragrav memerlukan Akses semua file untuk membuka dan mengedit proyek"))
+        assertTrue("EN without-access line mentions projects", enWithout.contains("projects"))
+        assertTrue("ID without-access line mentions projects", idWithout.contains("proyek"))
         val presented = SplashErrorCopy.present(NativeCopy.LANG_EN, "core did not start within 60s")
         assertEq("plain timeout title", "Paragrav could not start", presented.title)
         assertEq("plain timeout body", "Try again, or restart the phone.", presented.body)

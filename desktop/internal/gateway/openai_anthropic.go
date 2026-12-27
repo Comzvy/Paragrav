@@ -416,6 +416,16 @@ func convertOpenAIToAnthropicRequest(openAIReq map[string]any, actualModelID str
 	if topP, ok := openAIReq["top_p"].(float64); ok {
 		out["top_p"] = topP
 	}
+	rawEffort, _ := openAIReq["reasoning_effort"].(string)
+	if strings.TrimSpace(rawEffort) == "" {
+		if rObj, ok := openAIReq["reasoning"].(map[string]any); ok {
+			rawEffort, _ = rObj["effort"].(string)
+		}
+	}
+	normEffort := byok.NormalizeEffortValue(rawEffort)
+	if normEffort != "" && normEffort != "none" {
+		applyEffortToAnthropicRequest(out, normEffort)
+	}
 	return out
 }
 

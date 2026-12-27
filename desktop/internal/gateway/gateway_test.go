@@ -1713,3 +1713,283 @@ func TestGatewayExternalBYOKConfigDiskHotReload(t *testing.T) {
 		t.Fatalf("expected previous valid in-memory config preserved after corrupt write, got %q", activeID)
 	}
 }
+
+func TestPureByokEffortExpansionAndInferenceTranslation(t *testing.T) {
+	var mu sync.Mutex
+	var lastOpenAIReq map[string]any
+	var lastOpenRouterReq map[string]any
+	var lastAnthropicReq map[string]any
+	var lastGenAIReq map[string]any
+	var lastGenAIPath string
+	failPrimary := false
+
+	openaiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		fail := failPrimary
+		if fail {
+			mu.Unlock()
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+			return
+		}
+		lastOpenAIReq = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-oai","object":"chat.completion","model":"deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"openai ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer openaiMock.Close()
+
+	openrouterMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastOpenRouterReq = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-or","object":"chat.completion","model":"two-efforts-model","choices":[{"index":0,"message":{"role":"assistant","content":"openrouter ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer openrouterMock.Close()
+
+	anthropicMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastAnthropicReq = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_ant","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"anthropic ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer anthropicMock.Close()
+
+	genaiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastGenAIReq = body
+		lastGenAIPath = r.URL.Path
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"genai ok"}]},"finishReason":"STOP"}]}`))
+	}))
+	defer genaiMock.Close()
+
+	srv, _ := newTestGateway(t, nil)
+	base := fmt.Sprintf("http://127.0.0.1:%d", srv.Port())
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	cfgJSON := fmt.Sprintf(`{
+		"schemaVersion": 2,
+		"enabled": true,
+		"multiProviderMode": false,
+		"autoFailover": true,
+		"activeProfileId": "prof_oai",
+		"profiles": [
+			{
+				"id": "prof_oai",
+				"name": "Primary OpenAI",
+				"providerId": "openai",
+				"apiKey": "sk-oai-key",
+				"baseUrl": %q,
+				"wireProtocol": "openai",
+				"enabled": true,
+				"priority": 0,
+				"models": [
+					{"modelId":"deepseek-v4.1-flash","displayName":"DeepSeek V4.1 Flash","supportsThinking":true,"enabled":true,"supportedEfforts":["high","max"]},
+					{"modelId":"single-effort-model","displayName":"Single Effort","supportsThinking":true,"enabled":true,"supportedEfforts":["high"]}
+				]
+			},
+			{
+				"id": "prof_or",
+				"name": "OpenRouter Backup",
+				"providerId": "openrouter",
+				"apiKey": "sk-or-key",
+				"baseUrl": %q,
+				"wireProtocol": "openai",
+				"enabled": true,
+				"priority": 1,
+				"models": [
+					{"modelId":"two-efforts-model","displayName":"Two Efforts","supportsThinking":true,"enabled":true,"supportedEfforts":["low","medium"]}
+				]
+			},
+			{
+				"id": "prof_ant",
+				"name": "Anthropic Direct",
+				"providerId": "anthropic",
+				"apiKey": "sk-ant-key",
+				"baseUrl": %q,
+				"wireProtocol": "anthropic",
+				"enabled": true,
+				"priority": 2,
+				"models": [
+					{"modelId":"claude-sonnet-4-20250514","displayName":"Claude 4 Sonnet","supportsThinking":true,"enabled":true,"maxOutputTokens":16384,"supportedEfforts":["none","medium","high"]}
+				]
+			},
+			{
+				"id": "prof_gem",
+				"name": "Gemini GenAI",
+				"providerId": "gemini",
+				"apiKey": "AIza-test",
+				"baseUrl": %q,
+				"wireProtocol": "genai",
+				"enabled": true,
+				"priority": 3,
+				"models": [
+					{"modelId":"gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportsThinking":true,"enabled":true,"maxTokens":1048576,"maxOutputTokens":65536,"supportedEfforts":["low","high"]}
+				]
+			}
+		]
+	}`, openaiMock.URL+"/v1", openrouterMock.URL+"/v1", anthropicMock.URL+"/v1", genaiMock.URL)
+	if ok, err := srv.SaveAIConfigJSON(cfgJSON); !ok || err != nil {
+		t.Fatalf("SaveAIConfigJSON: ok=%v err=%v", ok, err)
+	}
+
+	// 1. /v1/models expands supportedEfforts (single mode active profile, multi mode all profiles)
+	reqModels, _ := http.NewRequest(http.MethodGet, base+"/v1/models", nil)
+	reqModels.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	respModels, err := client.Do(reqModels)
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	bModels, _ := io.ReadAll(respModels.Body)
+	_ = respModels.Body.Close()
+	sModels := string(bModels)
+	if respModels.StatusCode != http.StatusOK ||
+		!strings.Contains(sModels, `"deepseek-v4.1-flash::effort=high"`) ||
+		!strings.Contains(sModels, `"deepseek-v4.1-flash::effort=max"`) ||
+		!strings.Contains(sModels, `"single-effort-model"`) ||
+		strings.Contains(sModels, `"two-efforts-model"`) {
+		t.Fatalf("unexpected single-mode /v1/models (%d): %s", respModels.StatusCode, sModels)
+	}
+
+	// 2. /v1beta/models expands supportedEfforts + displayName
+	reqGenModels, _ := http.NewRequest(http.MethodGet, base+"/v1beta/models", nil)
+	reqGenModels.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	respGenModels, err := client.Do(reqGenModels)
+	if err != nil {
+		t.Fatalf("GET /v1beta/models: %v", err)
+	}
+	bGenModels, _ := io.ReadAll(respGenModels.Body)
+	_ = respGenModels.Body.Close()
+	sGenModels := string(bGenModels)
+	if respGenModels.StatusCode != http.StatusOK ||
+		!strings.Contains(sGenModels, `"models/gemini-2.5-pro::effort=low"`) ||
+		!strings.Contains(sGenModels, `"model":"models/gemini-2.5-pro::effort=low"`) && !strings.Contains(sGenModels, `"displayName":"Gemini 2.5 Pro (Low)"`) ||
+		!strings.Contains(sGenModels, `"models/gemini-2.5-pro::effort=high"`) ||
+		!strings.Contains(sGenModels, `"displayName":"Gemini 2.5 Pro (High)"`) {
+		t.Fatalf("unexpected /v1beta/models (%d): %s", respGenModels.StatusCode, sGenModels)
+	}
+
+	// 3. POST /v1/chat/completions strips ::effort= and forwards reasoning_effort on OpenAI
+	chatReq, _ := http.NewRequest(http.MethodPost, base+"/v1/chat/completions",
+		strings.NewReader(`{"model":"deepseek-v4.1-flash::effort=max","messages":[{"role":"user","content":"hi"}]}`))
+	chatReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	chatResp, err := client.Do(chatReq)
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions effort: %v", err)
+	}
+	bChat, _ := io.ReadAll(chatResp.Body)
+	_ = chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusOK || !strings.Contains(string(bChat), "openai ok") {
+		t.Fatalf("POST /v1/chat/completions effort failed (%d): %s", chatResp.StatusCode, string(bChat))
+	}
+	mu.Lock()
+	gotOaiModel, _ := lastOpenAIReq["model"].(string)
+	gotOaiEffort, _ := lastOpenAIReq["reasoning_effort"].(string)
+	mu.Unlock()
+	if gotOaiModel != "deepseek-v4.1-flash" || gotOaiEffort != "max" {
+		t.Fatalf("OpenAI upstream got model=%q reasoning_effort=%q, want deepseek-v4.1-flash / max", gotOaiModel, gotOaiEffort)
+	}
+
+	// 4. OpenRouter sends reasoning.effort
+	mu.Lock()
+	failPrimary = true
+	mu.Unlock()
+	orReq, _ := http.NewRequest(http.MethodPost, base+"/v1/chat/completions",
+		strings.NewReader(`{"model":"prof_or::two-efforts-model::effort=medium","messages":[{"role":"user","content":"hi"}]}`))
+	orReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	orResp, err := client.Do(orReq)
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions openrouter: %v", err)
+	}
+	bOr, _ := io.ReadAll(orResp.Body)
+	_ = orResp.Body.Close()
+	if orResp.StatusCode != http.StatusOK || !strings.Contains(string(bOr), "openrouter ok") {
+		t.Fatalf("OpenRouter effort failed (%d): %s", orResp.StatusCode, string(bOr))
+	}
+	mu.Lock()
+	failPrimary = false
+	gotOrModel, _ := lastOpenRouterReq["model"].(string)
+	gotOrReasoning, _ := lastOpenRouterReq["reasoning"].(map[string]any)
+	mu.Unlock()
+	if gotOrModel != "two-efforts-model" || gotOrReasoning == nil || gotOrReasoning["effort"] != "medium" {
+		t.Fatalf("OpenRouter upstream got model=%q reasoning=%v, want two-efforts-model / medium", gotOrModel, gotOrReasoning)
+	}
+
+	// 5. Anthropic fallback via /v1/chat/completions clamps effort to supportedEfforts + sets thinking budget
+	// prof_ant supports ["none","medium","high"] with max_tokens=65536 -> max (32768) clamps to high (16384).
+	antChatReq, _ := http.NewRequest(http.MethodPost, base+"/v1/chat/completions",
+		strings.NewReader(`{"model":"prof_ant::claude-sonnet-4-20250514::effort=max","max_tokens":65536,"temperature":0.3,"messages":[{"role":"user","content":"hi"}]}`))
+	antChatReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	antChatResp, err := client.Do(antChatReq)
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions anthropic: %v", err)
+	}
+	bAntChat, _ := io.ReadAll(antChatResp.Body)
+	_ = antChatResp.Body.Close()
+	if antChatResp.StatusCode != http.StatusOK || !strings.Contains(string(bAntChat), "anthropic ok") {
+		t.Fatalf("Anthropic via OpenAI failed (%d): %s", antChatResp.StatusCode, string(bAntChat))
+	}
+	mu.Lock()
+	gotAntModel, _ := lastAnthropicReq["model"].(string)
+	gotAntThink, _ := lastAnthropicReq["thinking"].(map[string]any)
+	_, hasAntTemp := lastAnthropicReq["temperature"]
+	mu.Unlock()
+	if gotAntModel != "claude-sonnet-4-20250514" || gotAntThink == nil || gotAntThink["budget_tokens"] != float64(16384) || hasAntTemp {
+		t.Fatalf("Anthropic/clamped max->high upstream got model=%q thinking=%v temp=%v", gotAntModel, gotAntThink, lastAnthropicReq["temperature"])
+	}
+
+	// 6. Native POST /v1/messages handles ::effort=none (strips thinking)
+	antNativeReq, _ := http.NewRequest(http.MethodPost, base+"/v1/messages",
+		strings.NewReader(`{"model":"claude-sonnet-4-20250514::effort=none","max_tokens":4096,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"hi"}]}`))
+	antNativeReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	antNativeResp, err := client.Do(antNativeReq)
+	if err != nil {
+		t.Fatalf("POST /v1/messages: %v", err)
+	}
+	_ = antNativeResp.Body.Close()
+	if antNativeResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/messages status = %d", antNativeResp.StatusCode)
+	}
+	mu.Lock()
+	gotNativeModel, _ := lastAnthropicReq["model"].(string)
+	_, hasNativeThinking := lastAnthropicReq["thinking"]
+	mu.Unlock()
+	if gotNativeModel != "claude-sonnet-4-20250514" || hasNativeThinking {
+		t.Fatalf("Native Anthropic none got model=%q thinking=%v", gotNativeModel, lastAnthropicReq["thinking"])
+	}
+
+	// 7. Native POST /v1beta/models/... with percent-encoded ::effort=high injects thinkingConfig.thinkingBudget
+	genReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/gemini-2.5-pro%3A%3Aeffort%3Dhigh:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	genReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	genResp, err := client.Do(genReq)
+	if err != nil {
+		t.Fatalf("POST /v1beta/models effort: %v", err)
+	}
+	_ = genResp.Body.Close()
+	if genResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1beta/models effort status = %d", genResp.StatusCode)
+	}
+	mu.Lock()
+	gotGenPath := lastGenAIPath
+	gotGenBody := lastGenAIReq
+	mu.Unlock()
+	genCfg, _ := gotGenBody["generationConfig"].(map[string]any)
+	thinkCfg, _ := genCfg["thinkingConfig"].(map[string]any)
+	if !strings.Contains(gotGenPath, "/models/gemini-2.5-pro:generateContent") || strings.Contains(gotGenPath, "effort") ||
+		thinkCfg == nil || thinkCfg["thinkingBudget"] != float64(16384) {
+		t.Fatalf("GenAI upstream got path=%q thinkingConfig=%v", gotGenPath, thinkCfg)
+	}
+}

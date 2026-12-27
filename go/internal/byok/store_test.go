@@ -120,6 +120,28 @@ func TestModelKeysEffortsProtocolsAndURLs(t *testing.T) {
 		t.Fatalf("non-BYOK key should not parse")
 	}
 
+	// StripEffortSuffix covers bare, prefixed, models/, multi-prefix, agy-byok::, and invalid values.
+	stripCases := []struct {
+		in    string
+		clean string
+		eff   string
+	}{
+		{"deepseek-v4.1-flash::effort=high", "deepseek-v4.1-flash", "high"},
+		{"deepseek-v4.1-flash::effort=OFF", "deepseek-v4.1-flash", "none"},
+		{"prof_1::deepseek-v4.1-flash::effort=xhigh", "prof_1::deepseek-v4.1-flash", "xhigh"},
+		{"models/gemini-2.5-pro::effort=medium", "models/gemini-2.5-pro", "medium"},
+		{"agy-byok::auto::deepseek-v4::effort=max", "agy-byok::auto::deepseek-v4", "max"},
+		{"deepseek-v4.1-flash", "deepseek-v4.1-flash", ""},
+		{"deepseek-v4.1-flash::effort=bogus", "deepseek-v4.1-flash::effort=bogus", ""},
+		{"", "", ""},
+	}
+	for _, tc := range stripCases {
+		gotClean, gotEff := StripEffortSuffix(tc.in)
+		if gotClean != tc.clean || gotEff != tc.eff {
+			t.Fatalf("StripEffortSuffix(%q) = (%q, %q), want (%q, %q)", tc.in, gotClean, gotEff, tc.clean, tc.eff)
+		}
+	}
+
 	effs := CanonicalizeEfforts([]string{"max", "none", "high", "HIGH"})
 	if len(effs) != 3 || effs[0] != "none" || effs[1] != "high" || effs[2] != "max" {
 		t.Fatalf("CanonicalizeEfforts = %v", effs)

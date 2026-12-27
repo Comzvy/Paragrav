@@ -735,11 +735,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && (cleanPath == "/v1/models" || strings.HasPrefix(cleanPath, "/v1/models/") ||
 		cleanPath == "/models" || strings.HasPrefix(cleanPath, "/models/")):
-		s.handleGetOpenAIModels(w)
+		s.handleGetOpenAIModels(w, r)
 		return
 
 	case r.Method == http.MethodGet && (cleanPath == "/v1beta/models" || strings.HasPrefix(cleanPath, "/v1beta/models/")):
-		s.handleGetGenAIModels(w)
+		s.handleGetGenAIModels(w, r)
 		return
 
 	case r.Method == http.MethodPost && (cleanPath == "/v1/chat/completions" || strings.HasPrefix(cleanPath, "/v1/chat/completions/") ||

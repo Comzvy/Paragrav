@@ -543,6 +543,24 @@ func ParseByokModelEffort(key string) string {
 	return NormalizeEffortValue(key[markerIdx+len(ByokEffortMarker):])
 }
 
+// StripEffortSuffix strips a trailing `::effort=<tier>` suffix from any model key
+// (prefixed or bare). Only strips when the trailing segment normalizes to a valid
+// canonical effort tier.
+func StripEffortSuffix(modelKey string) (cleanKey string, effort string) {
+	if modelKey == "" {
+		return "", ""
+	}
+	markerIdx := strings.LastIndex(modelKey, ByokEffortMarker)
+	if markerIdx < 0 {
+		return modelKey, ""
+	}
+	effort = NormalizeEffortValue(modelKey[markerIdx+len(ByokEffortMarker):])
+	if effort == "" {
+		return modelKey, ""
+	}
+	return modelKey[:markerIdx], effort
+}
+
 // ParseByokModelKey parses `agy-byok::<profileId>::<rawModelId>[::effort=<tier>]`.
 // Returns (profileId, rawModelId, ok).
 func ParseByokModelKey(key string) (string, string, bool) {

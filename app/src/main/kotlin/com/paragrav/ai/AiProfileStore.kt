@@ -573,6 +573,61 @@ object AiProfileStore {
     }
 
     /**
+     * Strips a trailing `::effort=<tier>` suffix from any model key (prefixed or bare).
+     * Only strips when the trailing segment normalizes to a valid canonical effort.
+     */
+    @JvmStatic
+    fun stripEffortSuffix(modelKey: String?): Pair<String, String> {
+        if (modelKey.isNullOrEmpty()) {
+            return Pair(modelKey ?: "", "")
+        }
+        val markerIdx = modelKey.lastIndexOf(BYOK_EFFORT_MARKER)
+        if (markerIdx < 0) {
+            return Pair(modelKey, "")
+        }
+        val raw = modelKey.substring(markerIdx + BYOK_EFFORT_MARKER.length)
+        val eff = normalizeEffortValue(raw)
+        if (eff.isEmpty()) {
+            return Pair(modelKey, "")
+        }
+        return Pair(modelKey.substring(0, markerIdx), eff)
+    }
+
+    @JvmStatic
+    fun extractCanonicalEfforts(modelJson: JSONObject?): List<String> {
+        if (modelJson == null || !modelJson.has("supportedEfforts")) {
+            return Collections.emptyList()
+        }
+        val arr = modelJson.optJSONArray("supportedEfforts")
+        if (arr == null || arr.length() == 0) {
+            return Collections.emptyList()
+        }
+        val raw = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) raw.add(s)
+        }
+        return canonicalizeEfforts(raw)
+    }
+
+    @JvmStatic
+    fun findModelSupportedEfforts(spec: ProfileSpec?, modelId: String?): List<String>? {
+        val rawJson = spec?.rawJson ?: return null
+        if (modelId.isNullOrEmpty()) return null
+        val mArr = rawJson.optJSONArray("models") ?: return null
+        for (i in 0 until mArr.length()) {
+            val m = mArr.optJSONObject(i)
+            if (m != null && modelId.equals(m.optString("modelId", "").trim(), ignoreCase = true)) {
+                if (!m.has("supportedEfforts")) {
+                    return null
+                }
+                return extractCanonicalEfforts(m)
+            }
+        }
+        return null
+    }
+
+    /**
      * Parses a hybrid BYOK model key `agy-byok::<profileId>::<rawModelId>[::effort=<tier>]`.
      * Returns a 2-element array `[profileId, rawModelId]`, or `null` if invalid.
      */

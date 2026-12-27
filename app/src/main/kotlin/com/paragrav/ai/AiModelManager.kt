@@ -23,6 +23,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.ArrayList
 import java.util.Collections
@@ -1188,7 +1189,15 @@ object AiModelManager {
         if (slashIdx >= 0) rest = rest.substring(0, slashIdx)
         val actionColon = findGenAiActionColon(rest)
         if (actionColon >= 0) rest = rest.substring(0, actionColon)
-        return rest.trim()
+        val trimmed = rest.trim()
+        if (trimmed.contains('%')) {
+            try {
+                return URLDecoder.decode(trimmed.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+            } catch (_: Exception) {
+                return trimmed
+            }
+        }
+        return trimmed
     }
 
     @JvmStatic
@@ -2209,7 +2218,8 @@ object AiModelManager {
 
             var preferredProfileId: String? = null
             var preferredProviderId: String? = null
-            var baseModelId = requestedModel
+            val (cleanRequestedModel, requestedEffort) = AiProfileStore.stripEffortSuffix(requestedModel)
+            var baseModelId = cleanRequestedModel
 
             // BYOK / Enterprise LLM Gateway Orchestrator: route orchestrator model IDs to a configured key.
             if (isOrchestratorModelId(baseModelId)) {
@@ -2222,10 +2232,10 @@ object AiModelManager {
                 }
             }
 
-            if (requestedModel.contains("::")) {
-                val idx = requestedModel.indexOf("::")
-                val prefix = requestedModel.substring(0, idx)
-                baseModelId = requestedModel.substring(idx + 2)
+            if (cleanRequestedModel.contains("::")) {
+                val idx = cleanRequestedModel.indexOf("::")
+                val prefix = cleanRequestedModel.substring(0, idx)
+                baseModelId = cleanRequestedModel.substring(idx + 2)
                 if (findSpecById(allSpecs, prefix) != null) {
                     preferredProfileId = prefix
                 } else {
@@ -2268,7 +2278,8 @@ object AiModelManager {
             val primary = chain[0]
             val configuredActive = findSpecById(allSpecs, activeProfileId)
             val originProviderId = preferredProviderId ?: primary.providerId
-            val requestedIsReasoning = AiProfileStore.isReasoningModelId(baseModelId)
+            val requestedIsReasoning = (requestedEffort.isNotEmpty() && "none" != requestedEffort) ||
+                AiProfileStore.isReasoningModelId(baseModelId)
 
             // Only serialize baseReq once when there are multiple failover candidates;
             // on the common single-candidate path, mutate baseReq in place to avoid a 2x copy.
@@ -2285,6 +2296,13 @@ object AiModelManager {
                     cand, baseModelId, originProviderId, requestedIsReasoning
                 )
                 attemptReq.put("model", actualModelId)
+                val effectiveEffort = AiProfileStore.clampEffortForSupported(
+                    requestedEffort,
+                    AiProfileStore.findModelSupportedEfforts(cand, actualModelId)
+                )
+                if (effectiveEffort.isNotEmpty()) {
+                    applyEffortToOpenAiRequest(attemptReq, effectiveEffort, cand.providerId, cand.wireProtocol)
+                }
 
                 val res = when (cand.wireProtocol) {
                     "anthropic" -> attemptAnthropicChatViaOpenAi(cand, actualModelId, attemptReq, cooldownMs, trackedOut)
@@ -2562,7 +2580,8 @@ object AiModelManager {
             ) * 1000L
 
             val requestedModel = baseReq.optString("model", "")
-            var baseModelId = requestedModel
+            val (cleanRequestedModel, requestedEffort) = AiProfileStore.stripEffortSuffix(requestedModel)
+            var baseModelId = cleanRequestedModel
             var preferredProfileId: String? = null
             var preferredProviderId: String? = null
             if (isOrchestratorModelId(baseModelId)) {
@@ -2574,10 +2593,10 @@ object AiModelManager {
                     return
                 }
             }
-            if (requestedModel.contains("::")) {
-                val idx = requestedModel.indexOf("::")
-                val prefix = requestedModel.substring(0, idx)
-                baseModelId = requestedModel.substring(idx + 2)
+            if (cleanRequestedModel.contains("::")) {
+                val idx = cleanRequestedModel.indexOf("::")
+                val prefix = cleanRequestedModel.substring(0, idx)
+                baseModelId = cleanRequestedModel.substring(idx + 2)
                 if (findSpecById(allSpecs, prefix) != null) {
                     preferredProfileId = prefix
                 } else {
@@ -2612,7 +2631,8 @@ object AiModelManager {
             val primary = chain[0]
             val configuredActive = findSpecById(anthSpecs, activeProfileId)
             val originProviderId = preferredProviderId ?: primary.providerId
-            val isReasoning = AiProfileStore.isReasoningModelId(baseModelId)
+            val isReasoning = (requestedEffort.isNotEmpty() && "none" != requestedEffort) ||
+                AiProfileStore.isReasoningModelId(baseModelId)
             val baseReqSerialized = if (chain.size > 1) baseReq.toString() else null
 
             val failureSummary = StringBuilder()
@@ -2627,6 +2647,13 @@ object AiModelManager {
                 )
                 if (targetModel.isNotEmpty()) {
                     attemptReq.put("model", targetModel)
+                }
+                val effectiveEffort = AiProfileStore.clampEffortForSupported(
+                    requestedEffort,
+                    AiProfileStore.findModelSupportedEfforts(cand, targetModel)
+                )
+                if (effectiveEffort.isNotEmpty()) {
+                    applyEffortToAnthropicRequest(attemptReq, effectiveEffort)
                 }
 
                 val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
@@ -2781,13 +2808,14 @@ object AiModelManager {
 
             val cleanPath = AiProfileStore.stripGenAiKeyQueryParam(requestPath)
             val rawRequestedModel = extractGatewayGenAiModelFromPath(cleanPath)
-            var requestedModel = rawRequestedModel
+            val (cleanRequestedModel, requestedEffort) = AiProfileStore.stripEffortSuffix(rawRequestedModel)
+            var requestedModel = cleanRequestedModel
             var preferredProfileId: String? = null
             var preferredProviderId: String? = null
-            if (rawRequestedModel.contains("::")) {
-                val idx = rawRequestedModel.indexOf("::")
-                val prefix = rawRequestedModel.substring(0, idx)
-                requestedModel = rawRequestedModel.substring(idx + 2)
+            if (cleanRequestedModel.contains("::")) {
+                val idx = cleanRequestedModel.indexOf("::")
+                val prefix = cleanRequestedModel.substring(0, idx)
+                requestedModel = cleanRequestedModel.substring(idx + 2)
                 if (findSpecById(genAiSpecs, prefix) != null || findSpecById(allSpecs, prefix) != null) {
                     preferredProfileId = prefix
                 } else {
@@ -2823,7 +2851,8 @@ object AiModelManager {
                 return
             }
 
-            val isReasoning = AiProfileStore.isReasoningModelId(requestedModel)
+            val isReasoning = (requestedEffort.isNotEmpty() && "none" != requestedEffort) ||
+                AiProfileStore.isReasoningModelId(requestedModel)
             val primary = chain[0]
             val configuredActive = findSpecById(genAiSpecs, activeProfileId)
 
@@ -2835,14 +2864,23 @@ object AiModelManager {
                 val cand = chain[i]
                 var targetModel = requestedModel
                 var candPath = cleanPath
+                val modelForEffort: String
                 if (requestedModel.isNotEmpty()) {
                     targetModel = AiProfileStore.resolveModelForProfile(
                         cand, requestedModel, primary.providerId, isReasoning
                     )
+                    modelForEffort = targetModel
                     candPath = rewriteGatewayGenAiModelInPath(cleanPath, targetModel) ?: cleanPath
+                } else {
+                    modelForEffort = targetModel
                 }
+                val effectiveEffort = AiProfileStore.clampEffortForSupported(
+                    requestedEffort,
+                    AiProfileStore.findModelSupportedEfforts(cand, modelForEffort)
+                )
+                val attemptBody = applyEffortToGenAiRequestBody(requestBody, effectiveEffort)
 
-                val res = attemptNativeGenAi(cand, candPath, requestBody, cooldownMs, trackedOut)
+                val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut)
                 if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
                     val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
@@ -3907,7 +3945,96 @@ object AiModelManager {
             }
         }
 
+        val normEffort = AiProfileStore.normalizeEffortValue(
+            openAiReq.optString("reasoning_effort", "").ifEmpty {
+                openAiReq.optJSONObject("reasoning")?.optString("effort", "").orEmpty()
+            }
+        )
+        if (normEffort.isNotEmpty() && "none" != normEffort) {
+            applyEffortToAnthropicRequest(out, normEffort)
+        }
+
         return out
+    }
+
+    @JvmStatic
+    internal fun applyEffortToOpenAiRequest(
+        req: JSONObject,
+        effectiveEffort: String,
+        providerId: String?,
+        wireProtocol: String?
+    ) {
+        val eff = AiProfileStore.normalizeEffortValue(effectiveEffort)
+        if (eff.isEmpty()) return
+        if ("openrouter".equals(providerId, ignoreCase = true) &&
+            "anthropic" != wireProtocol && "commandcode" != wireProtocol
+        ) {
+            req.remove("reasoning_effort")
+            req.put("reasoning", JSONObject().put("effort", eff))
+        } else {
+            req.remove("reasoning")
+            req.put("reasoning_effort", eff)
+        }
+    }
+
+    @JvmStatic
+    internal fun applyEffortToAnthropicRequest(req: JSONObject, effectiveEffort: String) {
+        val eff = AiProfileStore.normalizeEffortValue(effectiveEffort)
+        if (eff.isEmpty()) return
+        if ("none" == eff) {
+            req.remove("thinking")
+            return
+        }
+        var maxTokens = req.optInt("max_tokens", 16384)
+        if (maxTokens <= 0) maxTokens = 16384
+        val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, maxTokens)
+        if (budget > 0) {
+            if (maxTokens <= budget) {
+                maxTokens = budget + 4096
+            }
+            req.put("max_tokens", maxTokens)
+            req.put(
+                "thinking",
+                JSONObject().put("type", "enabled").put("budget_tokens", budget)
+            )
+            req.remove("temperature")
+            req.remove("top_p")
+        }
+    }
+
+    @JvmStatic
+    internal fun applyEffortToGenAiRequestBody(requestBody: String?, effectiveEffort: String): String? {
+        val eff = AiProfileStore.normalizeEffortValue(effectiveEffort)
+        if (eff.isEmpty() || requestBody.isNullOrBlank()) return requestBody
+        return try {
+            val genReq = JSONObject(requestBody)
+            val cfgKey = if (genReq.has("generation_config") && !genReq.has("generationConfig")) {
+                "generation_config"
+            } else {
+                "generationConfig"
+            }
+            var genCfg = genReq.optJSONObject(cfgKey)
+            if (genCfg == null) {
+                genCfg = JSONObject()
+                genReq.put(cfgKey, genCfg)
+            }
+            var thinkCfg = genCfg.optJSONObject("thinkingConfig")
+            if (thinkCfg == null) {
+                thinkCfg = JSONObject()
+                genCfg.put("thinkingConfig", thinkCfg)
+            }
+            if ("none" == eff) {
+                thinkCfg.put("thinkingBudget", 0)
+            } else {
+                val budget = GeminiWireTranslator.mapEffortToAnthropicBudget(eff, 65536)
+                if (budget > 0) {
+                    thinkCfg.put("thinkingBudget", budget)
+                }
+            }
+            genReq.toString()
+        } catch (_: Exception) {
+            requestBody
+        }
     }
 
     @Throws(Exception::class)
@@ -4342,8 +4469,19 @@ object AiModelManager {
     // -------------------------------------------------------------------------
 
     @JvmStatic
-    fun buildLocalModelsListJson(context: Context?): String =
-        buildLocalModelsListJson(getConfig(context))
+    fun buildLocalModelsListJson(context: Context?): String {
+        if (context != null) {
+            val initialCfg = getConfig(context)
+            if (initialCfg.optBoolean("enabled", false)) {
+                for (spec in filterUsableSpecs(AiProfileStore.extractSpecs(initialCfg))) {
+                    ensureCapabilitiesSynced(context, spec)
+                }
+                return buildLocalModelsListJson(getConfig(context))
+            }
+            return buildLocalModelsListJson(initialCfg)
+        }
+        return buildLocalModelsListJson(getConfig(null))
+    }
 
     @JvmStatic
     internal fun buildLocalModelsListJson(cfg: JSONObject?): String {
@@ -4379,29 +4517,48 @@ object AiModelManager {
             )
         }
 
-        if (multiMode) {
-            for (spec in usable) {
-                for (rawId in spec.enabledModelIds) {
-                    data.put(
-                        JSONObject().apply {
-                            put("id", "${spec.id}::$rawId")
-                            put("object", "model")
-                            put("owned_by", spec.providerId)
-                        }
-                    )
-                }
-            }
+        val seenIds = HashSet<String>()
+        val targetSpecs: List<AiProfileStore.ProfileSpec> = if (multiMode) {
+            usable
         } else if (usable.isNotEmpty()) {
             val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
-            if (activeSpec != null) {
-                for (rawId in activeSpec.enabledModelIds) {
-                    data.put(
-                        JSONObject().apply {
-                            put("id", rawId)
-                            put("object", "model")
-                            put("owned_by", activeSpec.providerId)
+            if (activeSpec != null) Collections.singletonList(activeSpec) else emptyList()
+        } else {
+            emptyList()
+        }
+        for (spec in targetSpecs) {
+            val prefix = if (multiMode) "${spec.id}::" else ""
+            val mArr = spec.rawJson?.optJSONArray("models") ?: continue
+            for (i in 0 until mArr.length()) {
+                val m = mArr.optJSONObject(i) ?: continue
+                if (!m.optBoolean("enabled", true)) continue
+                val rawId = m.optString("modelId", "").trim()
+                if (rawId.isEmpty()) continue
+                val efforts = AiProfileStore.extractCanonicalEfforts(m)
+                if (efforts.size >= 2) {
+                    for (ef in efforts) {
+                        val fullId = "$prefix$rawId${AiProfileStore.BYOK_EFFORT_MARKER}$ef"
+                        if (seenIds.add(fullId)) {
+                            data.put(
+                                JSONObject().apply {
+                                    put("id", fullId)
+                                    put("object", "model")
+                                    put("owned_by", spec.providerId)
+                                }
+                            )
                         }
-                    )
+                    }
+                } else {
+                    val fullId = "$prefix$rawId"
+                    if (seenIds.add(fullId)) {
+                        data.put(
+                            JSONObject().apply {
+                                put("id", fullId)
+                                put("object", "model")
+                                put("owned_by", spec.providerId)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -4417,8 +4574,21 @@ object AiModelManager {
     }
 
     @JvmStatic
-    fun buildLocalGenAiModelsListJson(context: Context?): String =
-        buildLocalGenAiModelsListJson(getConfig(context))
+    fun buildLocalGenAiModelsListJson(context: Context?): String {
+        if (context != null) {
+            val initialCfg = getConfig(context)
+            if (initialCfg.optBoolean("enabled", false)) {
+                for (spec in filterUsableSpecs(AiProfileStore.extractSpecs(initialCfg))) {
+                    if ("genai" == spec.wireProtocol) {
+                        ensureCapabilitiesSynced(context, spec)
+                    }
+                }
+                return buildLocalGenAiModelsListJson(getConfig(context))
+            }
+            return buildLocalGenAiModelsListJson(initialCfg)
+        }
+        return buildLocalGenAiModelsListJson(getConfig(null))
+    }
 
     @JvmStatic
     internal fun buildLocalGenAiModelsListJson(cfg: JSONObject?): String {
@@ -4463,12 +4633,14 @@ object AiModelManager {
         if (activeSpec == null || "genai" != activeSpec.wireProtocol) {
             activeSpec = genAiUsable[0]
         }
+        val appendProfTag = multiMode && genAiUsable.size > 1
+        val seenNames = HashSet<String>()
         if (multiMode) {
             for (spec in genAiUsable) {
-                appendGenAiProfileModels(models, spec, "${spec.id}::")
+                appendGenAiProfileModels(models, spec, "${spec.id}::", appendProfTag, seenNames)
             }
         } else {
-            appendGenAiProfileModels(models, activeSpec, "")
+            appendGenAiProfileModels(models, activeSpec, "", false, seenNames)
         }
     }
 
@@ -4476,7 +4648,9 @@ object AiModelManager {
     private fun appendGenAiProfileModels(
         models: JSONArray,
         spec: AiProfileStore.ProfileSpec?,
-        prefix: String
+        prefix: String,
+        appendProfTag: Boolean = false,
+        seenNames: MutableSet<String> = HashSet()
     ) {
         val rawJson = spec?.rawJson ?: return
         val mArr = rawJson.optJSONArray("models") ?: return
@@ -4489,17 +4663,35 @@ object AiModelManager {
                 rawId = rawId.substring("models/".length)
             }
             if (rawId.isEmpty()) continue
-            val item = JSONObject()
-            item.put("name", "models/$prefix$rawId")
-            item.put("displayName", m.optString("displayName", rawId))
+            var baseDisp = m.optString("displayName", rawId).trim().ifEmpty { rawId }
+            if (appendProfTag && !baseDisp.contains(spec.name)) {
+                baseDisp = "$baseDisp [${spec.name}]"
+            }
             val pInputLimit = m.optLong("maxTokens", 1048576L)
-            item.put("inputTokenLimit", pInputLimit)
-            item.put("outputTokenLimit", capPublishedMaxOutputTokens(
+            val outputTokenLimit = capPublishedMaxOutputTokens(
                 m.optLong("maxOutputTokens", 65536L), pInputLimit
-            ))
-            val methods = JSONArray().put("generateContent").put("streamGenerateContent")
-            item.put("supportedGenerationMethods", methods)
-            models.put(item)
+            )
+            val efforts = AiProfileStore.extractCanonicalEfforts(m)
+            val variants: List<Pair<String, String>> = if (efforts.size >= 2) {
+                efforts.map { ef ->
+                    val name = "models/$prefix$rawId${AiProfileStore.BYOK_EFFORT_MARKER}$ef"
+                    val disp = "$baseDisp (${AiProfileStore.formatEffortDisplayName(ef)})"
+                    name to disp
+                }
+            } else {
+                listOf("models/$prefix$rawId" to baseDisp)
+            }
+            for ((modelName, dispName) in variants) {
+                if (!seenNames.add(modelName)) continue
+                val item = JSONObject()
+                item.put("name", modelName)
+                item.put("displayName", dispName)
+                item.put("inputTokenLimit", pInputLimit)
+                item.put("outputTokenLimit", outputTokenLimit)
+                val methods = JSONArray().put("generateContent").put("streamGenerateContent")
+                item.put("supportedGenerationMethods", methods)
+                models.put(item)
+            }
         }
     }
 

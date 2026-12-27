@@ -556,6 +556,157 @@ class GatewayAuthEnvTest {
 
     @Test
     @Throws(Exception::class)
+    fun testPureByokEffortExpansionAndTranslation() {
+        // 1. stripEffortSuffix
+        assertEq("strip bare effort", Pair("deepseek-v4.1-flash", "high"), AiProfileStore.stripEffortSuffix("deepseek-v4.1-flash::effort=high"))
+        assertEq("strip prefixed effort", Pair("prof_1::deepseek-v4.1-flash", "xhigh"), AiProfileStore.stripEffortSuffix("prof_1::deepseek-v4.1-flash::effort=XHIGH"))
+        assertEq("strip models/ effort", Pair("models/gemini-2.5-pro", "none"), AiProfileStore.stripEffortSuffix("models/gemini-2.5-pro::effort=off"))
+        assertEq("strip agy-byok effort", Pair("agy-byok::auto::deepseek-v4", "medium"), AiProfileStore.stripEffortSuffix("agy-byok::auto::deepseek-v4::effort=medium"))
+        assertEq("strip no effort", Pair("deepseek-v4.1-flash", ""), AiProfileStore.stripEffortSuffix("deepseek-v4.1-flash"))
+        assertEq("strip invalid effort untouched", Pair("deepseek::effort=bogus", ""), AiProfileStore.stripEffortSuffix("deepseek::effort=bogus"))
+
+        // 2. OpenAI /v1/models expansion for single and multi mode
+        val modelWithTwoEfforts = makeModel("deepseek-v4.1-flash", true, 128000L, 16384L).apply {
+            put("supportedEfforts", JSONArray().put("high").put("max"))
+        }
+        val modelWithOneEffort = makeModel("single-effort-model", true, 128000L, 16384L).apply {
+            put("supportedEfforts", JSONArray().put("high"))
+        }
+        val modelWithZeroEfforts = makeModel("no-effort-model", true, 128000L, 16384L).apply {
+            put("supportedEfforts", JSONArray())
+        }
+        val pEff = makeProfile(
+            "p_eff", "openai", "EffProvider", "sk-eff",
+            "https://api.openai.com/v1", "openai", true, 0,
+            modelWithTwoEfforts, modelWithOneEffort, modelWithZeroEfforts
+        )
+        val pOther = makeProfile(
+            "p_other", "openrouter", "OtherProvider", "sk-other",
+            "https://openrouter.ai/api/v1", "openai", true, 1,
+            makeModel("other-model", true, 128000L, 16384L).apply {
+                put("supportedEfforts", JSONArray().put("low").put("medium"))
+            }
+        )
+
+        val singleCfg = makeConfig(true, false, true, "p_eff", pEff, pOther)
+        val singleData = JSONObject(AiModelManager.buildLocalModelsListJson(singleCfg)).optJSONArray("data")!!
+        assertTrue("single expands high", findModelById(singleData, "deepseek-v4.1-flash::effort=high") != null)
+        assertTrue("single expands max", findModelById(singleData, "deepseek-v4.1-flash::effort=max") != null)
+        assertEq("single omits bare when >=2 efforts", null, findModelById(singleData, "deepseek-v4.1-flash"))
+        assertTrue("single keeps bare for 1 effort", findModelById(singleData, "single-effort-model") != null)
+        assertTrue("single keeps bare for 0 efforts", findModelById(singleData, "no-effort-model") != null)
+
+        val multiCfg = makeConfig(true, true, true, "p_eff", pEff, pOther)
+        val multiData = JSONObject(AiModelManager.buildLocalModelsListJson(multiCfg)).optJSONArray("data")!!
+        assertTrue("multi expands p_eff high", findModelById(multiData, "p_eff::deepseek-v4.1-flash::effort=high") != null)
+        assertTrue("multi expands p_eff max", findModelById(multiData, "p_eff::deepseek-v4.1-flash::effort=max") != null)
+        assertTrue("multi expands p_other low", findModelById(multiData, "p_other::other-model::effort=low") != null)
+        assertTrue("multi expands p_other medium", findModelById(multiData, "p_other::other-model::effort=medium") != null)
+
+        // 3. GenAI /v1beta/models expansion + displayName (single & multi)
+        val gemModel = makeModel("gemini-2.5-pro", true, 1048576L, 65536L).apply {
+            put("displayName", "Gemini 2.5 Pro")
+            put("supportedEfforts", JSONArray().put("low").put("high"))
+        }
+        val g1 = makeProfile(
+            "g1", "gemini", "GemOne", "AIza-1",
+            "https://generativelanguage.googleapis.com", "genai", true, 0,
+            gemModel
+        )
+        val g2 = makeProfile(
+            "g2", "gemini", "GemTwo", "AIza-2",
+            "https://generativelanguage.googleapis.com", "genai", true, 1,
+            makeModel("gemini-2.5-flash", true, 1048576L, 65536L).apply {
+                put("displayName", "Gemini 2.5 Flash")
+                put("supportedEfforts", JSONArray().put("medium").put("high"))
+            }
+        )
+        val genSingleCfg = makeConfig(true, false, true, "g1", g1)
+        val genSingleModels = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genSingleCfg)).optJSONArray("models")!!
+        val proLow = findGenAiModelByName(genSingleModels, "models/gemini-2.5-pro::effort=low")
+        val proHigh = findGenAiModelByName(genSingleModels, "models/gemini-2.5-pro::effort=high")
+        assertTrue("genai single expands low", proLow != null)
+        assertEq("genai single low displayName", "Gemini 2.5 Pro (Low)", proLow!!.optString("displayName"))
+        assertTrue("genai single expands high", proHigh != null)
+        assertEq("genai single high displayName", "Gemini 2.5 Pro (High)", proHigh!!.optString("displayName"))
+
+        val genMultiCfg = makeConfig(true, true, true, "g1", g1, g2)
+        val genMultiModels = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genMultiCfg)).optJSONArray("models")!!
+        val g1High = findGenAiModelByName(genMultiModels, "models/g1::gemini-2.5-pro::effort=high")
+        val g2Med = findGenAiModelByName(genMultiModels, "models/g2::gemini-2.5-flash::effort=medium")
+        assertTrue("genai multi expands g1 high", g1High != null)
+        assertEq("genai multi g1 displayName with profile tag", "Gemini 2.5 Pro [GemOne] (High)", g1High!!.optString("displayName"))
+        assertTrue("genai multi expands g2 medium", g2Med != null)
+        assertEq("genai multi g2 displayName with profile tag", "Gemini 2.5 Flash [GemTwo] (Medium)", g2Med!!.optString("displayName"))
+
+        // 4. Percent-encoded GenAI path extraction
+        assertEq(
+            "percent-decoded genai effort model",
+            "gemini-2.5-pro::effort=high",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/gemini-2.5-pro%3A%3Aeffort%3Dhigh:generateContent")
+        )
+
+        // 5. applyEffortToOpenAiRequest (OpenAI vs OpenRouter)
+        val openAiReq = JSONObject()
+        AiModelManager.applyEffortToOpenAiRequest(openAiReq, "high", "openai", "openai")
+        assertEq("openai sends reasoning_effort", "high", openAiReq.optString("reasoning_effort"))
+        assertFalse("openai omits reasoning object", openAiReq.has("reasoning"))
+
+        val orReq = JSONObject()
+        AiModelManager.applyEffortToOpenAiRequest(orReq, "xhigh", "openrouter", "openai")
+        assertEq("openrouter sends reasoning.effort", "xhigh", orReq.optJSONObject("reasoning")?.optString("effort"))
+        assertFalse("openrouter omits reasoning_effort", orReq.has("reasoning_effort"))
+
+        // 6. Anthropic effort translation
+        val anthNoneReq = JSONObject()
+            .put("temperature", 0.5)
+            .put("thinking", JSONObject().put("type", "enabled").put("budget_tokens", 2048))
+        AiModelManager.applyEffortToAnthropicRequest(anthNoneReq, "none")
+        assertFalse("anthropic none removes thinking", anthNoneReq.has("thinking"))
+        assertEq("anthropic none preserves temperature", 0.5, anthNoneReq.optDouble("temperature"))
+
+        val anthConvInput = JSONObject()
+            .put("model", "claude-sonnet-4")
+            .put("max_tokens", 8192)
+            .put("temperature", 0.7)
+            .put("top_p", 0.9)
+            .put("reasoning_effort", "high")
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+        val anthConvOut = AiModelManager.convertOpenAiToAnthropicRequest(anthConvInput, "claude-sonnet-4", null)
+        assertTrue("anthropic thinking enabled", anthConvOut.optJSONObject("thinking") != null)
+        assertEq("anthropic thinking budget", 7168, anthConvOut.optJSONObject("thinking")!!.optInt("budget_tokens"))
+        assertFalse("anthropic thinking strips temperature", anthConvOut.has("temperature"))
+        assertFalse("anthropic thinking strips top_p", anthConvOut.has("top_p"))
+
+        val anthTinyMax = JSONObject().put("max_tokens", 512)
+        AiModelManager.applyEffortToAnthropicRequest(anthTinyMax, "medium")
+        assertEq("anthropic tiny max budget_tokens", 1024, anthTinyMax.optJSONObject("thinking")!!.optInt("budget_tokens"))
+        assertEq("anthropic bumps max_tokens above budget", 1024 + 4096, anthTinyMax.optInt("max_tokens"))
+
+        // 7. applyEffortToGenAiRequestBody
+        val genHigh = AiModelManager.applyEffortToGenAiRequestBody("""{"contents":[]}""", "high")
+        val genHighJson = JSONObject(genHigh!!)
+        assertEq(
+            "genai high thinkingBudget",
+            16384,
+            genHighJson.optJSONObject("generationConfig")?.optJSONObject("thinkingConfig")?.optInt("thinkingBudget")
+        )
+        val genNone = AiModelManager.applyEffortToGenAiRequestBody("""{"contents":[]}""", "none")
+        val genNoneJson = JSONObject(genNone!!)
+        assertEq(
+            "genai none thinkingBudget",
+            0,
+            genNoneJson.optJSONObject("generationConfig")?.optJSONObject("thinkingConfig")?.optInt("thinkingBudget")
+        )
+        assertEq(
+            "genai invalid JSON passthrough",
+            "{not-json",
+            AiModelManager.applyEffortToGenAiRequestBody("{not-json", "high")
+        )
+    }
+
+    @Test
+    @Throws(Exception::class)
     fun runSuite() {
         passed = 0
         testReadPublishedGatewayToken()
@@ -564,6 +715,7 @@ class GatewayAuthEnvTest {
         testLocalModelListResponses()
         testEnterpriseOrchestratorModelIds()
         testPureByokLiveRefreshCompatibilityAndDecision()
+        testPureByokEffortExpansionAndTranslation()
         println("GatewayAuthEnvTest: ALL $passed ASSERTIONS PASSED")
     }
 

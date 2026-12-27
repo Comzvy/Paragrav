@@ -514,44 +514,53 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 	modified := false
 
 	// 0. Group BYOK ::effort= variants cleanly inside sYc / d_.
+	// Ensure vOc/tOc/sYc also enters the group builder when bare/Pure BYOK models carry
+	// ::effort= in label (without modelId) by capturing options before `a=new Map;`.
+	vGroupGuardTarget := `if(d||!a.some(n=>!n.isCustom)){a=new Map;`
+	vGroupGuardRepl := `if(d||!a.some(n=>!n.isCustom)||a.some(n=>n&&!n.isCustom&&((typeof n.modelId==="string"&&n.modelId.includes("::effort="))||(typeof n.label==="string"&&n.label.includes("::effort="))))){var _agOpts=a;a=new Map;`
+	if strings.Contains(content, vGroupGuardTarget) && !strings.Contains(content, vGroupGuardRepl) {
+		content = strings.Replace(content, vGroupGuardTarget, vGroupGuardRepl, 1)
+		modified = true
+	}
+
 	rbTarget := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}c_.set(a,c);return a}}`
 	rbRepl := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}` +
 		`var _eo=["none","minimal","low","medium","high","xhigh","max"],` +
 		`_el={none:"Off",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"Extra High",max:"Max"},` +
 		`_bm=new Map;` +
-		`for(let [mid,opt]of f){var _m=/^(agy-byok::.+?)::effort=(none|minimal|low|medium|high|xhigh|max)$/.exec(mid);if(!_m)continue;var _gk=_m[1],_ef=_m[2],_be=_bm.get(_gk);_be||(_be=new Map,_bm.set(_gk,_be));_be.has(_ef)||_be.set(_ef,[mid,opt])}` +
+		`for(let opt of(typeof _agOpts!=="undefined"?_agOpts:f.values())){if(!opt||opt.isCustom||opt.disabled)continue;var _rawId=opt.modelId||opt.label||"",_m=/^((?:models\/)?.+?)::effort=(none|minimal|low|medium|high|xhigh|max)$/i.exec(_rawId);if(!_m)continue;var _gk=_m[1],_ef=_m[2].toLowerCase(),_be=_bm.get(_gk);_be||(_be=new Map,_bm.set(_gk,_be));_be.has(_ef)||_be.set(_ef,[_rawId,opt])}` +
 		`for(let [_gk,_be]of _bm){if(_be.size<2)continue;var _d=new Map,_l=[],_q=new Map;` +
 		`for(let _ef of _eo){var _hit=_be.get(_ef);if(!_hit)continue;_d.set(_ef,_hit[1]);_l.push(_ef);_q.set(_ef,_el[_ef]||_ef)}` +
 		`if(_d.size<2)continue;var _f0=_d.get(_l[0]),` +
-		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)\s*$/i,"").trim()||_gk,` +
+		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)(?=\s*(?:\[[^\]]+\])?\s*$)/i,"").trim()||_gk,` +
 		`_de=_d.has("medium")?"medium":_d.has("high")?"high":(_l.find(e=>e!=="none")??_l[0]);` +
 		`a.set(_gk,_d);qYc.set(_d,_l);c.groupsByKey.set(_gk,{displayName:_dn,byEffort:_d,labels:_q,defaultEffort:_de});` +
 		`c.groupsByDisplayName.set(_dn,c.groupsByDisplayName.has(_dn)?null:_gk);` +
 		`for(let [_ef,_hit]of _be){c.byModelId.has(_hit[0])||c.byModelId.set(_hit[0],{groupKey:_gk,effort:_ef});c.byOption.set(_hit[1],{groupKey:_gk,effort:_ef})}}` +
 		`c_.set(a,c);return a}}`
 	sbTarget := `var d_=(a,b)=>{if(a.length===0)return new Map;if(b&&Object.keys(b).length>0&&(b=sYc(a,b)))return b;`
-	sbRepl := `var d_=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=sYc(a,b||{})))return b;`
+	sbRepl := `var d_=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.label?.includes("::effort="))||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=sYc(a,b||{})))return b;`
 	rbTargetV243 := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}mX.set(a,c);return a}}`
 	rbReplV243 := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}` +
 		`var _eo=["none","minimal","low","medium","high","xhigh","max"],` +
 		`_el={none:"Off",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"Extra High",max:"Max"},` +
 		`_bm=new Map;` +
-		`for(let [mid,opt]of f){var _m=/^(agy-byok::.+?)::effort=(none|minimal|low|medium|high|xhigh|max)$/.exec(mid);if(!_m)continue;var _gk=_m[1],_ef=_m[2],_be=_bm.get(_gk);_be||(_be=new Map,_bm.set(_gk,_be));_be.has(_ef)||_be.set(_ef,[mid,opt])}` +
+		`for(let opt of(typeof _agOpts!=="undefined"?_agOpts:f.values())){if(!opt||opt.isCustom||opt.disabled)continue;var _rawId=opt.modelId||opt.label||"",_m=/^((?:models\/)?.+?)::effort=(none|minimal|low|medium|high|xhigh|max)$/i.exec(_rawId);if(!_m)continue;var _gk=_m[1],_ef=_m[2].toLowerCase(),_be=_bm.get(_gk);_be||(_be=new Map,_bm.set(_gk,_be));_be.has(_ef)||_be.set(_ef,[_rawId,opt])}` +
 		`for(let [_gk,_be]of _bm){if(_be.size<2)continue;var _d=new Map,_l=[],_q=new Map;` +
 		`for(let _ef of _eo){var _hit=_be.get(_ef);if(!_hit)continue;_d.set(_ef,_hit[1]);_l.push(_ef);_q.set(_ef,_el[_ef]||_ef)}` +
 		`if(_d.size<2)continue;var _f0=_d.get(_l[0]),` +
-		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)\s*$/i,"").trim()||_gk,` +
+		`_dn=_agFmtModel(_f0?.label||_gk,_f0).replace(/\s*\((Off|None|Minimal|Low|Medium|High|Extra\s*High|XHigh|Max)\)(?=\s*(?:\[[^\]]+\])?\s*$)/i,"").trim()||_gk,` +
 		`_de=_d.has("medium")?"medium":_d.has("high")?"high":(_l.find(e=>e!=="none")??_l[0]);` +
 		`a.set(_gk,_d);rOc.set(_d,_l);c.groupsByKey.set(_gk,{displayName:_dn,byEffort:_d,labels:_q,defaultEffort:_de});` +
 		`c.groupsByDisplayName.set(_dn,c.groupsByDisplayName.has(_dn)?null:_gk);` +
 		`for(let [_ef,_hit]of _be){c.byModelId.has(_hit[0])||c.byModelId.set(_hit[0],{groupKey:_gk,effort:_ef});c.byOption.set(_hit[1],{groupKey:_gk,effort:_ef})}}` +
 		`mX.set(a,c);return a}}`
 	sbTargetV243 := `var uOc=(a,b)=>{if(a.length===0)return new Map;if(b&&Object.keys(b).length>0&&(b=tOc(a,b)))return b;`
-	sbReplV243 := `var uOc=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=tOc(a,b||{})))return b;`
+	sbReplV243 := `var uOc=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.label?.includes("::effort="))||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=tOc(a,b||{})))return b;`
 	rbTargetV2431 := `for(let [r,t]of d)c.byOption.set(t,{groupKey:b,effort:r})}mX.set(a,c);return a}}`
 	rbReplV2431 := strings.ReplaceAll(rbReplV243, "rOc.set(_d,_l);", "tOc.set(_d,_l);")
 	sbTargetV2431 := `var wOc=(a,b)=>{if(a.length===0)return new Map;if(b&&Object.keys(b).length>0&&(b=vOc(a,b)))return b;`
-	sbReplV2431 := `var wOc=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=vOc(a,b||{})))return b;`
+	sbReplV2431 := `var wOc=(a,b)=>{if(a.length===0)return new Map;if(((b&&Object.keys(b).length>0)||a.some(o=>o?.label?.includes("::effort="))||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=vOc(a,b||{})))return b;`
 	if strings.Contains(content, rbTarget) && strings.Contains(content, sbTarget) {
 		content = strings.Replace(content, rbTarget, rbRepl, 1)
 		content = strings.Replace(content, sbTarget, sbRepl, 1)
@@ -580,7 +589,7 @@ func PatchHybridOrchestrator(content string) (string, bool) {
 			sRbRepl := submatchGroup(content, rbIdx, 1) +
 				strings.ReplaceAll(sRbBody, `c_.set(a,c);return a}}`, mapVar+`.set(a,c);return a}}`)
 			sSbRepl := submatchGroup(content, sbIdx, 1) +
-				fmt.Sprintf(`((b&&Object.keys(b).length>0)||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=%s(a,b||{}))`, groupFn) +
+				fmt.Sprintf(`((b&&Object.keys(b).length>0)||a.some(o=>o?.label?.includes("::effort="))||a.some(o=>o?.modelId?.includes("::effort=")))&&(b=%s(a,b||{}))`, groupFn) +
 				submatchGroup(content, sbIdx, 4)
 			if sbIdx[0] > rbIdx[0] {
 				content = content[:sbIdx[0]] + sSbRepl + content[sbIdx[1]:]

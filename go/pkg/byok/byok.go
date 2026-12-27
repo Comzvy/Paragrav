@@ -194,6 +194,9 @@ func MakeByokModelKey(profileID, rawModelID, effort string) string {
 	return ib.MakeByokModelKey(profileID, rawModelID, effort)
 }
 func ParseByokModelEffort(key string) string { return ib.ParseByokModelEffort(key) }
+func StripEffortSuffix(modelKey string) (cleanKey string, effort string) {
+	return ib.StripEffortSuffix(modelKey)
+}
 func ParseByokModelKey(key string) (string, string, bool) {
 	return ib.ParseByokModelKey(key)
 }

@@ -110,13 +110,25 @@ func (s *Server) newAIUpstreamClient() (*http.Transport, *http.Client) {
 // Model Discovery Endpoints (/v1/models, /models, /v1beta/models)
 // ---------------------------------------------------------------------------
 
-func (s *Server) handleGetOpenAIModels(w http.ResponseWriter) {
+func (s *Server) handleGetOpenAIModels(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetAIConfig()
+	if enabled, _ := cfg["enabled"].(bool); enabled {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		s.ensureCapabilitiesSyncedOnce(ctx)
+		cancel()
+		cfg = s.GetAIConfig()
+	}
 	writeGatewayJSON(w, http.StatusOK, buildOpenAIModelsList(cfg))
 }
 
-func (s *Server) handleGetGenAIModels(w http.ResponseWriter) {
+func (s *Server) handleGetGenAIModels(w http.ResponseWriter, r *http.Request) {
 	cfg := s.GetAIConfig()
+	if enabled, _ := cfg["enabled"].(bool); enabled {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		s.ensureCapabilitiesSyncedOnce(ctx)
+		cancel()
+		cfg = s.GetAIConfig()
+	}
 	writeGatewayJSON(w, http.StatusOK, buildGenAIModelsList(cfg))
 }
 
@@ -138,28 +150,62 @@ func buildOpenAIModelsList(cfg map[string]any) map[string]any {
 		})
 	}
 
-	if multiMode {
-		for _, spec := range usable {
-			for _, rawID := range spec.EnabledModelIDs {
+	seen := map[string]bool{}
+	appendModelsForSpec := func(spec *byok.ProfileSpec, prefix string) {
+		if spec == nil || spec.RawJSON == nil {
+			return
+		}
+		rawArr, _ := spec.RawJSON["models"].([]any)
+		for _, rawM := range rawArr {
+			m, ok := rawM.(map[string]any)
+			if !ok {
+				continue
+			}
+			if en, has := m["enabled"].(bool); has && !en {
+				continue
+			}
+			rawID, _ := m["modelId"].(string)
+			rawID = strings.TrimSpace(rawID)
+			if rawID == "" {
+				continue
+			}
+			efforts := byok.ExtractCanonicalEfforts(m)
+			if len(efforts) >= 2 {
+				for _, ef := range efforts {
+					id := prefix + rawID + byok.ByokEffortMarker + ef
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					data = append(data, map[string]any{
+						"id":       id,
+						"object":   "model",
+						"owned_by": spec.ProviderID,
+					})
+				}
+			} else {
+				id := prefix + rawID
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
 				data = append(data, map[string]any{
-					"id":       fmt.Sprintf("%s::%s", spec.ID, rawID),
+					"id":       id,
 					"object":   "model",
 					"owned_by": spec.ProviderID,
 				})
 			}
 		}
+	}
+
+	if multiMode {
+		for i := range usable {
+			appendModelsForSpec(&usable[i], usable[i].ID+"::")
+		}
 	} else if len(usable) > 0 {
 		activeID, _ := cfg["activeProfileId"].(string)
 		activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeID)
-		if activeSpec != nil {
-			for _, rawID := range activeSpec.EnabledModelIDs {
-				data = append(data, map[string]any{
-					"id":       rawID,
-					"object":   "model",
-					"owned_by": activeSpec.ProviderID,
-				})
-			}
-		}
+		appendModelsForSpec(activeSpec, "")
 	}
 
 	if len(data) == 0 {
@@ -209,17 +255,19 @@ func buildGenAIModelsList(cfg map[string]any) map[string]any {
 		activeSpec = &genAIUsable[0]
 	}
 
+	appendProfTag := multiMode && len(genAIUsable) > 1
+	seenNames := map[string]bool{}
 	if multiMode {
 		for i := range genAIUsable {
-			models = appendGenAIProfileModels(models, &genAIUsable[i], genAIUsable[i].ID+"::")
+			models = appendGenAIProfileModels(models, &genAIUsable[i], genAIUsable[i].ID+"::", appendProfTag, seenNames)
 		}
 	} else {
-		models = appendGenAIProfileModels(models, activeSpec, "")
+		models = appendGenAIProfileModels(models, activeSpec, "", false, seenNames)
 	}
 	return map[string]any{"models": models}
 }
 
-func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix string) []any {
+func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix string, appendProfTag bool, seenNames map[string]bool) []any {
 	if spec == nil || spec.RawJSON == nil {
 		return models
 	}
@@ -237,9 +285,13 @@ func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix strin
 		if rawID == "" {
 			continue
 		}
-		disp, _ := m["displayName"].(string)
-		if strings.TrimSpace(disp) == "" {
-			disp = rawID
+		baseDisp, _ := m["displayName"].(string)
+		baseDisp = strings.TrimSpace(baseDisp)
+		if baseDisp == "" {
+			baseDisp = rawID
+		}
+		if appendProfTag && spec.Name != "" && !strings.Contains(baseDisp, spec.Name) {
+			baseDisp = baseDisp + " [" + spec.Name + "]"
 		}
 		inLimit := jsonInt(m["maxTokens"])
 		if inLimit <= 0 {
@@ -255,13 +307,40 @@ func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix strin
 		if outLimit > 32768 {
 			outLimit = 32768
 		}
-		models = append(models, map[string]any{
-			"name":                       "models/" + prefix + rawID,
-			"displayName":                disp,
-			"inputTokenLimit":            inLimit,
-			"outputTokenLimit":           outLimit,
-			"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"},
-		})
+		type variant struct {
+			name string
+			disp string
+		}
+		efforts := byok.ExtractCanonicalEfforts(m)
+		var variants []variant
+		if len(efforts) >= 2 {
+			for _, ef := range efforts {
+				variants = append(variants, variant{
+					name: "models/" + prefix + rawID + byok.ByokEffortMarker + ef,
+					disp: baseDisp + " (" + byok.FormatEffortDisplayName(ef) + ")",
+				})
+			}
+		} else {
+			variants = append(variants, variant{
+				name: "models/" + prefix + rawID,
+				disp: baseDisp,
+			})
+		}
+		for _, v := range variants {
+			if seenNames != nil {
+				if seenNames[v.name] {
+					continue
+				}
+				seenNames[v.name] = true
+			}
+			models = append(models, map[string]any{
+				"name":                       v.name,
+				"displayName":                v.disp,
+				"inputTokenLimit":            inLimit,
+				"outputTokenLimit":           outLimit,
+				"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"},
+			})
+		}
 	}
 	return models
 }
@@ -310,7 +389,8 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 	}
 
 	usable := byok.FilterUsableSpecs(allSpecs)
-	baseModelID := requestedModel
+	cleanRequestedModel, requestedEffort := byok.StripEffortSuffix(requestedModel)
+	baseModelID := cleanRequestedModel
 	var preferredProfileID, preferredProviderID string
 
 	if isOrchestratorModelID(baseModelID) {
@@ -322,9 +402,9 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 		baseModelID = orchModel
 	}
 
-	if idx := strings.Index(requestedModel, "::"); idx >= 0 {
-		prefix := requestedModel[:idx]
-		baseModelID = requestedModel[idx+2:]
+	if idx := strings.Index(cleanRequestedModel, "::"); idx >= 0 {
+		prefix := cleanRequestedModel[:idx]
+		baseModelID = cleanRequestedModel[idx+2:]
 		if findSpecByID(allSpecs, prefix) != nil {
 			preferredProfileID = prefix
 		} else {
@@ -366,7 +446,7 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 	if originProviderID == "" {
 		originProviderID = primary.ProviderID
 	}
-	requestedIsReasoning := byok.IsReasoningModelID(baseModelID)
+	requestedIsReasoning := (requestedEffort != "" && requestedEffort != "none") || byok.IsReasoningModelID(baseModelID)
 
 	var failureParts []string
 	lastReason := ""
@@ -380,6 +460,13 @@ func (s *Server) handlePostChatCompletions(w http.ResponseWriter, r *http.Reques
 		}
 		actualModelID := byok.ResolveModelForProfile(cand, baseModelID, originProviderID, requestedIsReasoning)
 		attemptReq["model"] = actualModelID
+		if requestedEffort != "" {
+			supported, hasSupported := byok.FindModelSupportedEfforts(cand, actualModelID)
+			effectiveEffort := byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
+			if effectiveEffort != "" {
+				applyEffortToOpenAIRequest(attemptReq, effectiveEffort, cand.ProviderID, cand.WireProtocol)
+			}
+		}
 
 		var res aiAttemptResult
 		if cand.WireProtocol == "anthropic" {
@@ -785,7 +872,8 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 
 	requestedModel, _ := baseReq["model"].(string)
 	requestedModel = strings.TrimSpace(requestedModel)
-	baseModelID := requestedModel
+	cleanRequestedModel, requestedEffort := byok.StripEffortSuffix(requestedModel)
+	baseModelID := cleanRequestedModel
 	var preferredProfileID, preferredProviderID string
 
 	anthUsable := byok.FilterUsableSpecs(anthSpecs)
@@ -797,9 +885,9 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 		}
 		baseModelID = orchModel
 	}
-	if idx := strings.Index(requestedModel, "::"); idx >= 0 {
-		prefix := requestedModel[:idx]
-		baseModelID = requestedModel[idx+2:]
+	if idx := strings.Index(cleanRequestedModel, "::"); idx >= 0 {
+		prefix := cleanRequestedModel[:idx]
+		baseModelID = cleanRequestedModel[idx+2:]
 		if findSpecByID(allSpecs, prefix) != nil {
 			preferredProfileID = prefix
 		} else {
@@ -832,7 +920,7 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 	if originProviderID == "" {
 		originProviderID = primary.ProviderID
 	}
-	isReasoning := byok.IsReasoningModelID(baseModelID)
+	isReasoning := (requestedEffort != "" && requestedEffort != "none") || byok.IsReasoningModelID(baseModelID)
 
 	var failureParts []string
 	lastReason := ""
@@ -847,6 +935,13 @@ func (s *Server) handlePostAnthropicMessages(w http.ResponseWriter, r *http.Requ
 		targetModel := byok.ResolveModelForProfile(cand, baseModelID, originProviderID, isReasoning)
 		if targetModel != "" {
 			attemptReq["model"] = targetModel
+		}
+		if requestedEffort != "" {
+			supported, hasSupported := byok.FindModelSupportedEfforts(cand, targetModel)
+			effectiveEffort := byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
+			if effectiveEffort != "" {
+				applyEffortToAnthropicRequest(attemptReq, effectiveEffort)
+			}
 		}
 
 		res := s.attemptNativeAnthropic(r.Context(), cand, attemptReq, cooldownMs, w)
@@ -1001,12 +1096,13 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 	rawURI := r.URL.RequestURI()
 	cleanPath := stripGenAIKeyQueryParam(rawURI)
 	rawModel := extractGatewayGenAIModelFromPath(cleanPath)
-	requestedModel := rawModel
+	cleanRequestedModel, requestedEffort := byok.StripEffortSuffix(rawModel)
+	requestedModel := cleanRequestedModel
 	var preferredProfileID, preferredProviderID string
 
-	if idx := strings.Index(rawModel, "::"); idx >= 0 {
-		prefix := rawModel[:idx]
-		requestedModel = rawModel[idx+2:]
+	if idx := strings.Index(cleanRequestedModel, "::"); idx >= 0 {
+		prefix := cleanRequestedModel[:idx]
+		requestedModel = cleanRequestedModel[idx+2:]
 		if findSpecByID(genAISpecs, prefix) != nil || findSpecByID(allSpecs, prefix) != nil {
 			preferredProfileID = prefix
 		} else {
@@ -1041,7 +1137,7 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 
 	primary := chain[0]
 	configuredActive := findSpecByID(genAISpecs, activeProfileID)
-	isReasoning := byok.IsReasoningModelID(requestedModel)
+	isReasoning := (requestedEffort != "" && requestedEffort != "none") || byok.IsReasoningModelID(requestedModel)
 
 	var failureParts []string
 	lastReason := ""
@@ -1055,8 +1151,22 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 			targetModel = byok.ResolveModelForProfile(cand, requestedModel, primary.ProviderID, isReasoning)
 			candPath = rewriteGatewayGenAIModelInPath(cleanPath, targetModel)
 		}
+		attemptBody := bodyBytes
+		if requestedEffort != "" {
+			supported, hasSupported := byok.FindModelSupportedEfforts(cand, targetModel)
+			effectiveEffort := byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
+			if effectiveEffort != "" {
+				var genReq map[string]any
+				if err := json.Unmarshal(bytes.TrimSpace(bodyBytes), &genReq); err == nil && genReq != nil {
+					cloned := byok.ApplyGenAIThinkingEffort(genReq, effectiveEffort)
+					if b, mErr := json.Marshal(cloned); mErr == nil {
+						attemptBody = b
+					}
+				}
+			}
+		}
 
-		res := s.attemptNativeGenAI(r.Context(), cand, candPath, bodyBytes, cooldownMs, w)
+		res := s.attemptNativeGenAI(r.Context(), cand, candPath, attemptBody, cooldownMs, w)
 		switch res.outcome {
 		case aiAttemptSucceeded:
 			s.health.RecordSuccess(cand.ID, time.Now().UnixMilli())
@@ -1447,7 +1557,56 @@ func extractGatewayGenAIModelFromPath(cleanPath string) string {
 	if colon := findGenAIActionColon(rest); colon >= 0 {
 		rest = rest[:colon]
 	}
-	return strings.TrimSpace(rest)
+	trimmed := strings.TrimSpace(rest)
+	if strings.ContainsRune(trimmed, '%') {
+		if unescaped, err := url.PathUnescape(trimmed); err == nil {
+			return unescaped
+		}
+	}
+	return trimmed
+}
+
+func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID, wireProtocol string) {
+	eff := byok.NormalizeEffortValue(effectiveEffort)
+	if eff == "" || req == nil {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(providerID), "openrouter") &&
+		wireProtocol != "anthropic" && wireProtocol != "commandcode" {
+		delete(req, "reasoning_effort")
+		req["reasoning"] = map[string]any{"effort": eff}
+	} else {
+		delete(req, "reasoning")
+		req["reasoning_effort"] = eff
+	}
+}
+
+func applyEffortToAnthropicRequest(req map[string]any, effectiveEffort string) {
+	eff := byok.NormalizeEffortValue(effectiveEffort)
+	if eff == "" || req == nil {
+		return
+	}
+	if eff == "none" {
+		delete(req, "thinking")
+		return
+	}
+	maxTokens := jsonInt(req["max_tokens"])
+	if maxTokens <= 0 {
+		maxTokens = 16384
+	}
+	budget := byok.MapEffortToAnthropicBudget(eff, maxTokens)
+	if budget > 0 {
+		if maxTokens <= budget {
+			maxTokens = budget + 4096
+		}
+		req["max_tokens"] = maxTokens
+		req["thinking"] = map[string]any{
+			"type":          "enabled",
+			"budget_tokens": budget,
+		}
+		delete(req, "temperature")
+		delete(req, "top_p")
+	}
 }
 
 func rewriteGatewayGenAIModelInPath(cleanPath, newModelID string) string {

@@ -2306,6 +2306,15 @@ function formatAiModelDisplayLabel(rawText, rawModelId) {
   if (!s) return '';
   var mid = rawModelId == null ? '' : String(rawModelId);
 
+  function appendEffortLabel(labelText, effortTier) {
+    if (!effortTier) return labelText;
+    var efLabel = formatEffortTierDisplay(effortTier);
+    if (efLabel && !new RegExp('\\(' + efLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\)\\s*$', 'i').test(labelText)) {
+      return labelText + ' (' + efLabel + ')';
+    }
+    return labelText;
+  }
+
   if (s === 'byok-setup-required' || (mid === 'byok-setup-required' && s === mid)) {
     return 'Configure API Key (BYOK)';
   }
@@ -2337,14 +2346,11 @@ function formatAiModelDisplayLabel(rawText, rawModelId) {
       }
       var m = lookupProfileModelEntry(prof, baseId);
       var disp = (m && m.displayName) ? m.displayName : baseId.replace(/^models\//, '');
-      if (effortTier) {
-        var efLabel = formatEffortTierDisplay(effortTier);
-        if (efLabel && !new RegExp('\\(' + efLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\)\\s*$', 'i').test(disp)) {
-          disp = disp + ' (' + efLabel + ')';
-        }
-      }
       if (prof && prof.name && idx.multiMode && idx.enabledUsableProfiles.length > 1 && disp.indexOf(prof.name) === -1) {
         disp = disp + ' [' + prof.name + ']';
+      }
+      if (effortTier) {
+        disp = appendEffortLabel(disp, effortTier);
       }
       return disp || s;
     }
@@ -2374,19 +2380,22 @@ function formatAiModelDisplayLabel(rawText, rawModelId) {
     if (matched.displayName !== matched.modelId && matched.displayName !== matchedNormModelId) {
       var outDisp = matched.displayName;
       if (unprefEf) {
-        var efDisp2 = formatEffortTierDisplay(unprefEf);
-        if (efDisp2 && !new RegExp('\\(' + efDisp2.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\)\\s*$', 'i').test(outDisp)) {
-          outDisp = outDisp + ' (' + efDisp2 + ')';
-        }
+        outDisp = appendEffortLabel(outDisp, unprefEf);
       }
       return outDisp;
     }
     if (s.indexOf('models/') === 0) {
-      return lookupBase;
+      return appendEffortLabel(lookupBase, unprefEf);
+    }
+    if (unprefEf) {
+      return appendEffortLabel(unprefBase, unprefEf);
     }
     return s;
   }
-  return s.indexOf('models/') === 0 ? lookupBase : s;
+  if (s.indexOf('models/') === 0) {
+    return appendEffortLabel(lookupBase, unprefEf);
+  }
+  return unprefEf ? appendEffortLabel(unprefBase, unprefEf) : s;
 }
 
 function isByokOnlyMode() {

@@ -1,14 +1,16 @@
 {
-  "version": "v1.1.6-rc.1",
-  "version_code": 51,
+  "version": "v1.1.6-rc.2",
+  "version_code": 52,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 120,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Universal Automatic Reasoning Effort Support (CommandCode & All BYOK / Custom API Key Providers): Added schema-agnostic reasoning effort discovery (reasoningEfforts, supported_efforts, supportedEfforts, reasoning_efforts, nested capabilities/capabilities.reasoning/reasoning/thinking levels, and OpenRouter supported_parameters) across Go (go/pkg/byok, go/internal/byok) and Android Kotlin (AiModelManager.kt) for CommandCode, OpenCode, OpenRouter, and custom API key providers.",
-    "Edit Profile Enabled-First Sorting: Sorted enabled/checked AI models to the top of the AI Models list in both WebView Edit Profile (web/src/patches/ai_models_menu/modal.js) and the Android Native sheet (NativeAiModelsSheet.kt), preserving original order on toggle and fixing the remaining-models count.",
-    "Expanded AI Model & Provider Icons: Added 1ed4c73 expanding theme-safe monochrome model and provider icons to 77 distinct kinds across BYOK, OpenCode, CommandCode, and local runtimes."
+    "AI Models Menu Redesign (ai_models_menu): Added pill toggle switches, profile monogram avatars, and a More actions overflow menu (View Logs, Delete Profile) on provider profile cards (modal.js, styles.js).",
+    "Engine Settings Redesign (Concept A): Redesigned Engine settings across WebView (engine_switcher), Android (NativeEngineSheet.kt, EngineManager.kt, OpenCodeInstaller.kt, OpenCodePrefs.kt, OpenCodeSupervisor.kt), and Windows Desktop (downloader.go, opencode_http.go, opencode_switcher.go, prefs.go, contracts.go) with full Android & Desktop parity.",
+    "Manage Account Bento Dashboard Redesign: Redesigned the Manage Account screen with a Bento dashboard layout (google_accounts config/inject/modal/styles) and ambient_theme styling parity.",
+    "Local AI Sub-Tab Unification & Hardware Tuning: Unified Local AI sub-tabs (local_hf.js) and expanded Android & Desktop hardware tuning with accelerator detection (LocalAcceleratorDetector.kt, Desktop CPU/GPU tuning) and updated bridge/service controls.",
+    "Pure BYOK Reasoning/Thinking Effort & Model Selector Icons: Exposed reasoning/thinking effort options in Pure BYOK mode across Android, Desktop gateway, Go BYOK store/webpatch, and WebView config (0d92b76), with unit tests."
   ]
 }

@@ -460,7 +460,7 @@ func TestOpenCodeAPIUsesLiveSupervisorAfterAntigravityStart(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
-	idxResp, err := http.Get(ts.URL + "/__paragrav_opencode/")
+	idxResp, err := http.Get(srv.WithBootSecret(ts.URL + "/__paragrav_opencode/"))
 	if err != nil {
 		t.Fatal(err)
 	}

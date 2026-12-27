@@ -1792,28 +1792,205 @@
     return resolved;
   }
 
+  var coreWasUnavailable = false;
+  var coreReloadIssued = false;
+  var coreHealthPollMs = 15000;
+
+  function desktopUiLang() {
+    var langs = [];
+    try {
+      if (global.navigator) {
+        if (global.navigator.languages && global.navigator.languages.length) {
+          langs = langs.concat(Array.prototype.slice.call(global.navigator.languages));
+        }
+        if (global.navigator.language) langs.push(global.navigator.language);
+      }
+    } catch (_) {}
+    try {
+      if (doc && doc.documentElement && doc.documentElement.lang) langs.push(doc.documentElement.lang);
+    } catch (_) {}
+    try {
+      if (global.chrome && global.chrome.i18n && typeof global.chrome.i18n.getUILanguage === 'function') {
+        langs.push(global.chrome.i18n.getUILanguage());
+      }
+    } catch (_) {}
+    try {
+      if (global.localStorage) {
+        langs.push(global.localStorage.getItem('locale') || '');
+        langs.push(global.localStorage.getItem('language') || '');
+      }
+    } catch (_) {}
+    for (var i = 0; i < langs.length; i++) {
+      if (String(langs[i] || '').toLowerCase().indexOf('id') === 0) return 'id';
+    }
+    return 'en';
+  }
+
+  function coreRecoveryText(key) {
+    var id = desktopUiLang() === 'id';
+    var table = {
+      ready: id ? 'Inti siap' : 'Core Ready',
+      starting: id ? 'Memulai inti' : 'Core Starting',
+      restarting: id ? 'Menyalakan ulang inti' : 'Core Restarting',
+      stopped: id ? 'Inti berhenti' : 'Core Stopped',
+      standalone: id ? 'Mandiri' : 'Standalone',
+      connecting: id ? 'Menghubungkan...' : 'Connecting...',
+      overlayTitle: id ? 'Paragrav berhenti bekerja' : 'Paragrav stopped working',
+      overlayBody: id
+        ? 'Proses inti berhenti dan tidak bisa dinyalakan ulang secara otomatis. Mulai ulang untuk melanjutkan.'
+        : 'The core process stopped and could not be restarted automatically. Restart it to continue.',
+      restartingTitle: id ? 'Menyalakan ulang inti Paragrav' : 'Restarting the Paragrav core',
+      restartingBody: id
+        ? 'Paragrav sedang mencoba menyalakan ulang proses inti. Tunggu sebentar.'
+        : 'Paragrav is trying to start the core process again. Please wait.',
+      restart: id ? 'Mulai ulang' : 'Restart',
+      copyLogs: id ? 'Salin log' : 'Copy logs',
+      copied: id ? 'Log disalin' : 'Logs copied'
+    };
+    return table[key] || key;
+  }
+
+  function coreHealthPhase(h) {
+    var st = (h && h.coreStatus) || {};
+    if (h && h.mode === 'standalone') return 'standalone';
+    if (st.ready) return 'ready';
+    if (st.recoveryExhausted) return 'stopped';
+    if (st.restarting) return 'restarting';
+    if (h && h.mode === 'real' && st.running && !st.ready) return 'starting';
+    if (h && h.mode === 'real' && !st.running && !st.ready) return 'stopped';
+    return 'starting';
+  }
+
+  function setCoreHealthPollInterval(ms) {
+    if (coreHealthPollMs === ms && statusPollTimer) return;
+    coreHealthPollMs = ms;
+    if (statusPollTimer) {
+      global.clearInterval(statusPollTimer);
+      statusPollTimer = null;
+    }
+    statusPollTimer = global.setInterval(function () {
+      if (!doc.hidden) refreshHealthForStatusBar();
+    }, coreHealthPollMs);
+  }
+
+  function hideCoreRecoveryOverlay() {
+    var el = doc && doc.getElementById('agy-core-recovery');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function requestCoreRestart() {
+    var b = bridge();
+    if (b && typeof b.desktopRestartCore === 'function') {
+      try { b.desktopRestartCore(tok()); } catch (_) {}
+    }
+    coreReloadIssued = false;
+    refreshHealthForStatusBar();
+  }
+
+  function copyCoreRecoveryLogs(btn) {
+    if (typeof global.fetch !== 'function') return;
+    global.fetch('/__paragrav_core_recovery', { cache: 'no-store' }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (payload) {
+      var lines = [];
+      if (payload && payload.lastError) lines.push(String(payload.lastError));
+      var logs = (payload && payload.logs) || [];
+      for (var i = 0; i < logs.length; i++) {
+        var entry = logs[i] || {};
+        lines.push('[' + (entry.level || 'INFO') + '] ' + (entry.message || ''));
+      }
+      var text = lines.join('\n') || coreRecoveryText('stopped');
+      copyDesktopText(text);
+      if (btn) btn.textContent = coreRecoveryText('copied');
+    }).catch(function () {});
+  }
+
+  function renderCoreRecoveryOverlay(phase) {
+    if (!doc || !doc.body || isStandalonePage() || isLanMobileTouch) return;
+    if (phase !== 'stopped' && phase !== 'restarting') {
+      hideCoreRecoveryOverlay();
+      return;
+    }
+    var overlay = doc.getElementById('agy-core-recovery');
+    if (!overlay) {
+      overlay = doc.createElement('div');
+      overlay.id = 'agy-core-recovery';
+      overlay.setAttribute('role', 'alertdialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-labelledby', 'agy-core-recovery-title');
+      overlay.innerHTML =
+        '<div class="agy-core-recovery-card">' +
+          '<h1 id="agy-core-recovery-title"></h1>' +
+          '<p id="agy-core-recovery-body"></p>' +
+          '<div class="agy-core-recovery-actions">' +
+            '<button type="button" id="agy-core-recovery-restart"></button>' +
+            '<button type="button" id="agy-core-recovery-logs"></button>' +
+          '</div>' +
+        '</div>';
+      doc.body.appendChild(overlay);
+      var restartBtn = overlay.querySelector('#agy-core-recovery-restart');
+      var logsBtn = overlay.querySelector('#agy-core-recovery-logs');
+      if (restartBtn) restartBtn.addEventListener('click', requestCoreRestart);
+      if (logsBtn) logsBtn.addEventListener('click', function () { copyCoreRecoveryLogs(logsBtn); });
+    }
+    var title = overlay.querySelector('#agy-core-recovery-title');
+    var body = overlay.querySelector('#agy-core-recovery-body');
+    var restartBtn2 = overlay.querySelector('#agy-core-recovery-restart');
+    var logsBtn2 = overlay.querySelector('#agy-core-recovery-logs');
+    if (phase === 'restarting') {
+      if (title) title.textContent = coreRecoveryText('restartingTitle');
+      if (body) body.textContent = coreRecoveryText('restartingBody');
+      if (restartBtn2) restartBtn2.style.display = 'none';
+    } else {
+      if (title) title.textContent = coreRecoveryText('overlayTitle');
+      if (body) body.textContent = coreRecoveryText('overlayBody');
+      if (restartBtn2) {
+        restartBtn2.style.display = '';
+        restartBtn2.textContent = coreRecoveryText('restart');
+      }
+    }
+    if (logsBtn2) logsBtn2.textContent = coreRecoveryText('copyLogs');
+  }
+
+  function applyCoreHealthUi(h) {
+    var phase = coreHealthPhase(h);
+    var dot = doc.getElementById('agy-sb-health-dot');
+    var txt = doc.getElementById('agy-sb-health-text');
+    if (dot && txt) {
+      if (phase === 'ready' || phase === 'standalone') {
+        dot.className = 'agy-sb-dot ok';
+      } else if (phase === 'stopped') {
+        dot.className = 'agy-sb-dot err';
+      } else {
+        dot.className = 'agy-sb-dot';
+      }
+      txt.textContent = coreRecoveryText(phase);
+    }
+    renderCoreRecoveryOverlay(phase);
+    if (phase === 'ready' || phase === 'standalone') {
+      if (coreWasUnavailable && !coreReloadIssued && phase === 'ready') {
+        coreReloadIssued = true;
+        try { global.location.reload(); } catch (_) {}
+        return;
+      }
+      coreWasUnavailable = false;
+      setCoreHealthPollInterval(15000);
+    } else {
+      if (phase === 'stopped' || phase === 'restarting') {
+        coreWasUnavailable = true;
+      }
+      setCoreHealthPollInterval(1500);
+    }
+  }
+
   function refreshHealthForStatusBar() {
     if (!doc || isStandalonePage() || typeof global.fetch !== 'function') return;
     global.fetch('/__paragrav_health', { cache: 'no-store' }).then(function (r) {
       return r.ok ? r.json() : null;
     }).then(function (h) {
       if (!h) return;
-      var dot = doc.getElementById('agy-sb-health-dot');
-      var txt = doc.getElementById('agy-sb-health-text');
+      applyCoreHealthUi(h);
       var btn = doc.getElementById('agy-sb-health');
-      if (dot && txt) {
-        var coreReady = Boolean(h.coreStatus && h.coreStatus.ready);
-        if (h.mode === 'real' && coreReady) {
-          dot.className = 'agy-sb-dot ok';
-          txt.textContent = 'Core Ready';
-        } else if (h.mode === 'standalone') {
-          dot.className = 'agy-sb-dot ok';
-          txt.textContent = 'Standalone';
-        } else {
-          dot.className = 'agy-sb-dot';
-          txt.textContent = 'Core Starting';
-        }
-      }
       if (btn) {
         btn.title = 'Mode: ' + (h.mode || 'unknown') +
           ' | Gateway :' + (h.gatewayPort || '-') +
@@ -1827,7 +2004,9 @@
       }
       invalidateStatusModelCache();
       updateStatusBarModel(true);
-    }).catch(function () {});
+    }).catch(function () {
+      applyCoreHealthUi({ mode: 'real', coreStatus: { ready: false, running: false, recoveryExhausted: true } });
+    });
   }
 
   function mountStatusBar() {
@@ -1871,7 +2050,8 @@
     healthBtn.id = 'agy-sb-health';
     healthBtn.className = 'agy-sb-item';
     healthBtn.title = 'Click to refresh service diagnostics';
-    healthBtn.innerHTML = '<span class="agy-sb-dot" id="agy-sb-health-dot"></span><span class="agy-sb-text" id="agy-sb-health-text">Connecting...</span>';
+    healthBtn.innerHTML = '<span class="agy-sb-dot" id="agy-sb-health-dot"></span><span class="agy-sb-text" id="agy-sb-health-text"></span>';
+    healthBtn.querySelector('#agy-sb-health-text').textContent = coreRecoveryText('connecting');
     healthBtn.addEventListener('click', refreshHealthForStatusBar);
 
     left.appendChild(wsBtn);
@@ -1950,9 +2130,7 @@
     updateStatusBarModel(true);
     refreshHealthForStatusBar();
     if (!statusPollTimer) {
-      statusPollTimer = global.setInterval(function () {
-        if (!doc.hidden) refreshHealthForStatusBar();
-      }, 15000);
+      setCoreHealthPollInterval(15000);
     }
   }
 

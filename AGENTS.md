@@ -66,7 +66,7 @@ Only push after running the checks matching the areas you touched:
 - **Rules:**
   - Never hand-edit generated files (`web/generated/*`, `site/release-meta.json`); regenerate them via `agy-build web build` or `.github/scripts/sync_meta.py`.
   - Don't hand-edit `config/upstream.lock.json` or `modules/core/spec/checksums.json` without verifying against the lock check.
-  - Treat automated `upstream-watch.yml` releases as **Pre-release** candidates; test the APK on a physical Android device before promoting to `latest`.
+  - `upstream-watch.yml` stops at a ready Pull Request that shows the old and new core version and hashes. A person reviews that PR, merges it, and then publishes a pre-release or stable release. Test the APK on a physical Android device before promoting a release to `latest`.
 - **Verify:**
   ```bash
   (cd go && go run ./cmd/agy-build upstream check)

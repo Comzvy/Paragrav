@@ -96,6 +96,7 @@ type DesktopPrefs struct {
 	ActiveEngine           string               `json:"activeEngine,omitempty"`
 	OpenCodeBinaryPath     string               `json:"openCodeBinaryPath,omitempty"`
 	OpenCodeAutoSyncBYOK   *bool                `json:"openCodeAutoSyncByok,omitempty"`
+	OpenCodeLastSyncAt     int64                `json:"openCodeLastSyncAt,omitempty"`
 	OpenCodeRecentWorkspaces []string            `json:"openCodeRecentWorkspaces,omitempty"`
 	RemoteConfigs          []RemoteDesktopEntry `json:"remoteConfigs"`
 	RemotePrefs     RemoteDesktopPrefs   `json:"remotePrefs"`

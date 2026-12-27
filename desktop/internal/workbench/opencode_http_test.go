@@ -412,16 +412,24 @@ func TestOpenCodeEngineWorkspacesHandoffSkillsAndTraversal(t *testing.T) {
 }
 
 type stubDownloader struct {
-	status string
+	status       string
+	checkCalled  bool
+	uninstCalled bool
+	uninstErr    error
 }
 
-func (d *stubDownloader) StatusJSON() string { return d.status }
+func (d *stubDownloader) StatusJSON() string          { return d.status }
 func (d *stubDownloader) StartAsync(string, string) bool { return true }
-func (d *stubDownloader) Cancel()                        {}
+func (d *stubDownloader) CheckUpdateAsync() bool      { d.checkCalled = true; return true }
+func (d *stubDownloader) Cancel()                     {}
 func (d *stubDownloader) ImportLocal(string) (string, error) {
 	return "", nil
 }
 func (d *stubDownloader) SyncConfigJSON() string { return `{"ok":true}` }
+func (d *stubDownloader) Uninstall() error {
+	d.uninstCalled = true
+	return d.uninstErr
+}
 
 func TestOpenCodeAPIUsesLiveSupervisorAfterAntigravityStart(t *testing.T) {
 	webDir := t.TempDir()
@@ -534,5 +542,99 @@ func TestEngineStatusExposesDownloaderProgress(t *testing.T) {
 	}
 	if int(out["percent"].(float64)) != 42 {
 		t.Fatalf("expected percent 42, got %v", out["percent"])
+	}
+}
+
+func TestEngineDesktopParityEndpoints(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webDir, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tokens := &config.SessionTokens{BridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
+	prefsStore, err := config.LoadPrefsStore(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = prefsStore.Update(func(p *config.DesktopPrefs) {
+		p.WorkspaceRoot = `C:\work`
+	})
+	logFile := filepath.Join(t.TempDir(), "desktop.log")
+	if err := os.WriteFile(logFile, []byte("line1\nline2-openCode-tail\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dl := &stubDownloader{status: `{"ok":true,"state":"installed","installed":true,"version":"2.6.7","binarySizeBytes":1048576,"elfKind":"PE64"}`}
+	sw := &mockOpenCodeSwitcher{engine: "opencode"}
+	srv, err := New(Options{
+		Port:               0,
+		WebDir:             webDir,
+		Tokens:             tokens,
+		Prefs:              prefsStore,
+		Paths:              &config.Paths{DesktopLogFile: logFile},
+		OpenCodeDownloader: dl,
+		OpenCodeSwitcher:   sw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	doReq := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		var rdr *strings.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		} else {
+			rdr = strings.NewReader("")
+		}
+		req, _ := http.NewRequest(method, ts.URL+"/__paragrav_engine/"+path, rdr)
+		req.Header.Set("X-Paragrav-Bridge-Token", tokens.BridgeToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// setAutoSync
+	code, out := doReq(http.MethodPost, "setAutoSync", `{"enabled":false}`)
+	if code != http.StatusOK || out["autoSyncByok"] != false {
+		t.Fatalf("expected setAutoSync false, got %d %v", code, out)
+	}
+	if prefsStore.Get().OpenCodeAutoSyncBYOKEnabled() {
+		t.Fatal("expected prefs autoSync false")
+	}
+
+	// checkUpdate
+	code, out = doReq(http.MethodPost, "checkUpdate", `{}`)
+	if code != http.StatusOK || out["ok"] != true || !dl.checkCalled {
+		t.Fatalf("expected checkUpdate ok, got %d %v", code, out)
+	}
+
+	// uninstall rejected while opencode active
+	code, out = doReq(http.MethodPost, "uninstall", `{}`)
+	if code != http.StatusBadRequest || dl.uninstCalled {
+		t.Fatalf("expected uninstall rejected while opencode active, got %d %v", code, out)
+	}
+	// uninstall succeeds when antigravity active
+	sw.engine = "antigravity"
+	_, _ = prefsStore.Update(func(p *config.DesktopPrefs) { p.OpenCodeBinaryPath = "C:\\old\\opencode.exe" })
+	code, out = doReq(http.MethodPost, "uninstall", `{}`)
+	if code != http.StatusOK || out["ok"] != true || !dl.uninstCalled {
+		t.Fatalf("expected uninstall ok under antigravity, got %d %v", code, out)
+	}
+	if prefsStore.Get().OpenCodeBinaryPath != "" {
+		t.Fatalf("expected OpenCodeBinaryPath cleared, got %q", prefsStore.Get().OpenCodeBinaryPath)
+	}
+
+	// diagnostics includes logTail
+	code, out = doReq(http.MethodGet, "diagnostics", "")
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out["logTail"]), "line2-openCode-tail") {
+		t.Fatalf("expected diagnostics logTail, got %d %v", code, out)
 	}
 }

@@ -326,3 +326,71 @@ func TestImportLocalValidatesMZ(t *testing.T) {
 		t.Fatalf("imported binary missing: %v", err)
 	}
 }
+
+func TestIsNewerVersion(t *testing.T) {
+	if !isNewerVersion("2.6.8", "2.6.7") {
+		t.Fatal("expected 2.6.8 > 2.6.7")
+	}
+	if isNewerVersion("2.6.7", "2.6.7") {
+		t.Fatal("expected 2.6.7 == 2.6.7 false")
+	}
+	if isNewerVersion("2.6.2", "2.6.7") {
+		t.Fatal("expected 2.6.2 < 2.6.7 false")
+	}
+}
+
+func TestCheckUpdateAsyncAndUninstall(t *testing.T) {
+	pe := append([]byte("MZ"), bytes.Repeat([]byte{0x90}, 64)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v2.6.8",
+			"assets": []map[string]any{{
+				"name":                 "opencode-windows-x64.zip",
+				"browser_download_url": "https://github.com/anomalyco/opencode/releases/download/v2.6.8/opencode-windows-x64.zip",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "opencode.exe")
+	if err := os.WriteFile(binPath, pe, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dl := NewDownloader(DownloaderOptions{
+		InstallDir:     dir,
+		ReleasesAPIURL: srv.URL,
+		AllowTestHosts: true,
+	})
+	if !dl.CheckUpdateAsync() {
+		t.Fatal("expected CheckUpdateAsync to start")
+	}
+	st := waitDownloadDone(t, dl, 5*time.Second)
+	if st.State != "update_available" || st.LatestVersion != "2.6.8" || !st.UpdateAvailable {
+		t.Fatalf("expected update_available 2.6.8, got %+v", st)
+	}
+
+	if err := dl.Uninstall(); err != nil {
+		t.Fatalf("expected uninstall success: %v", err)
+	}
+	if _, err := os.Stat(binPath); !os.IsNotExist(err) {
+		t.Fatalf("expected binary removed, stat err=%v", err)
+	}
+
+	// Outside managed InstallDir should be refused
+	outsideDir := t.TempDir()
+	outsideBin := filepath.Join(outsideDir, "opencode.exe")
+	if err := os.WriteFile(outsideBin, pe, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dlOutside := NewDownloader(DownloaderOptions{
+		InstallDir:  dir,
+		SavedBinary: outsideBin,
+	})
+	if err := dlOutside.Uninstall(); err == nil || !strings.Contains(err.Error(), "Refusing to delete") {
+		t.Fatalf("expected refusal for outside binary, got %v", err)
+	}
+	if _, err := os.Stat(outsideBin); err != nil {
+		t.Fatalf("outside binary should remain intact: %v", err)
+	}
+}

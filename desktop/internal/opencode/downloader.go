@@ -48,6 +48,12 @@ type DownloadStatus struct {
 	Message         string `json:"message,omitempty"`
 	LastError       string `json:"lastError,omitempty"`
 	BinaryPath      string `json:"binaryPath,omitempty"`
+	BinarySizeBytes int64  `json:"binarySizeBytes,omitempty"`
+	ELFKind         string `json:"elfKind,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	LatestVersion   string `json:"latestVersion,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
+	LastSyncAt      int64  `json:"lastSyncAt,omitempty"`
 	DownloadedBytes int64  `json:"downloadedBytes,omitempty"`
 	TotalBytes      int64  `json:"totalBytes,omitempty"`
 }
@@ -178,7 +184,23 @@ func (d *Downloader) Status() DownloadStatus {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	st := d.status
-	st.Installed = d.installedPath() != ""
+	if p, ok := DiscoverBinary(d.opts); ok {
+		st.Installed = true
+		st.BinaryPath = p
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			st.BinarySizeBytes = info.Size()
+		}
+		lower := strings.ToLower(filepath.Ext(p))
+		if lower == ".exe" {
+			st.ELFKind = "PE64"
+		} else {
+			st.ELFKind = "BINARY"
+		}
+	} else {
+		st.Installed = false
+		st.BinarySizeBytes = 0
+		st.ELFKind = ""
+	}
 	return st
 }
 
@@ -213,11 +235,173 @@ func (d *Downloader) Cancel() {
 	d.cancel = nil
 	d.status.Running = false
 	d.status.State = "idle"
+	d.status.Percent = 0
+	d.status.LastError = ""
 	d.status.Message = "Cancelled"
 	d.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func isNewerVersion(latest, current string) bool {
+	l := strings.TrimPrefix(strings.TrimSpace(latest), "v")
+	c := strings.TrimPrefix(strings.TrimSpace(current), "v")
+	if l == "" {
+		return false
+	}
+	if c == "" {
+		return true
+	}
+	lp := strings.Split(l, ".")
+	cp := strings.Split(c, ".")
+	lParts := make([]int, len(lp))
+	cParts := make([]int, len(cp))
+	allInts := true
+	for i, s := range lp {
+		var v int
+		if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
+			allInts = false
+			break
+		}
+		lParts[i] = v
+	}
+	if allInts {
+		for i, s := range cp {
+			var v int
+			if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
+				allInts = false
+				break
+			}
+			cParts[i] = v
+		}
+	}
+	if allInts && len(lp) >= 2 && len(cp) >= 2 {
+		n := len(lParts)
+		if len(cParts) > n {
+			n = len(cParts)
+		}
+		for i := 0; i < n; i++ {
+			lv := 0
+			if i < len(lParts) {
+				lv = lParts[i]
+			}
+			cv := 0
+			if i < len(cParts) {
+				cv = cParts[i]
+			}
+			if lv != cv {
+				return lv > cv
+			}
+		}
+		return false
+	}
+	return l != c
+}
+
+// CheckUpdateAsync queries GitHub Releases without downloading to check whether an update is available.
+func (d *Downloader) CheckUpdateAsync() bool {
+	d.mu.Lock()
+	if d.status.Running {
+		d.mu.Unlock()
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d.cancel = cancel
+	d.status = DownloadStatus{OK: true, State: "checking", Running: true, Message: "Checking GitHub Releases..."}
+	d.mu.Unlock()
+
+	go func() {
+		defer func() {
+			d.mu.Lock()
+			d.status.Running = false
+			d.mu.Unlock()
+		}()
+		_, latest, _, err := d.fetchLatestRelease(ctx)
+		if err != nil {
+			d.fail(err.Error())
+			return
+		}
+		latest = strings.TrimPrefix(strings.TrimSpace(latest), "v")
+		installed := d.installedPath() != ""
+		d.mu.Lock()
+		current := strings.TrimPrefix(strings.TrimSpace(d.status.Version), "v")
+		d.mu.Unlock()
+		updateAvailable := !installed || isNewerVersion(latest, current)
+		msg := "OpenCode is up to date (v" + latest + ")."
+		if !installed {
+			msg = "OpenCode v" + latest + " is ready to install."
+		} else if updateAvailable {
+			msg = "Update available: v" + latest
+		}
+		d.mu.Lock()
+		d.status.State = "up_to_date"
+		if updateAvailable {
+			d.status.State = "update_available"
+		}
+		d.status.Percent = 0
+		d.status.LatestVersion = latest
+		d.status.UpdateAvailable = updateAvailable
+		d.status.Message = msg
+		d.status.LastError = ""
+		d.mu.Unlock()
+	}()
+	return true
+}
+
+// Uninstall removes the managed OpenCode binary from InstallDir and clears status metadata.
+func (d *Downloader) Uninstall() error {
+	d.mu.Lock()
+	if d.status.Running {
+		d.mu.Unlock()
+		return errors.New("Cannot uninstall while an install/update is running.")
+	}
+	d.mu.Unlock()
+
+	binPath, found := DiscoverBinary(d.opts)
+	if !found || binPath == "" {
+		d.update(func(st *DownloadStatus) {
+			st.State = "idle"
+			st.Version = ""
+			st.BinaryPath = ""
+			st.SHA256 = ""
+			st.BinarySizeBytes = 0
+			st.UpdateAvailable = false
+			st.Message = "OpenCode binary removed."
+			st.LastError = ""
+		})
+		return nil
+	}
+	installDir := strings.TrimSpace(d.opts.InstallDir)
+	if installDir == "" {
+		return errors.New("Refusing to delete OpenCode binary outside managed install directory")
+	}
+	dirClean := filepath.Clean(installDir)
+	if eval, err := filepath.EvalSymlinks(dirClean); err == nil && eval != "" {
+		dirClean = eval
+	}
+	binClean := filepath.Clean(binPath)
+	if eval, err := filepath.EvalSymlinks(binClean); err == nil && eval != "" {
+		binClean = eval
+	}
+	if !strings.HasPrefix(binClean, dirClean+string(filepath.Separator)) {
+		return errors.New("Refusing to delete OpenCode binary outside managed install directory")
+	}
+	if err := os.Remove(binClean); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("Failed to delete %s: %v", filepath.Base(binClean), err)
+	}
+	d.update(func(st *DownloadStatus) {
+		st.State = "idle"
+		st.Percent = 0
+		st.Version = ""
+		st.BinaryPath = ""
+		st.SHA256 = ""
+		st.BinarySizeBytes = 0
+		st.UpdateAvailable = false
+		st.Message = "OpenCode binary removed."
+		st.LastError = ""
+	})
+	return nil
 }
 
 func (d *Downloader) update(fn func(*DownloadStatus)) {
@@ -280,6 +464,7 @@ func (d *Downloader) run(ctx context.Context, customURL, expectedSHA string) {
 		st.State = "installed"
 		st.Percent = 100
 		st.Version = version
+		st.SHA256 = sha
 		st.Message = "OpenCode installed"
 		st.LastError = ""
 		st.BinaryPath = filepath.Join(targetDir, "opencode.exe")

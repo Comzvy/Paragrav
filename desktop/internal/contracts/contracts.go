@@ -356,9 +356,11 @@ type OpenCodeService interface {
 type OpenCodeDownloaderService interface {
 	StatusJSON() string
 	StartAsync(customURL, expectedSHA string) bool
+	CheckUpdateAsync() bool
 	Cancel()
 	ImportLocal(srcPath string) (string, error)
 	SyncConfigJSON() string
+	Uninstall() error
 }
 
 // OpenCodeSwitcher coordinates mutually exclusive Antigravity ↔ OpenCode engine switches.

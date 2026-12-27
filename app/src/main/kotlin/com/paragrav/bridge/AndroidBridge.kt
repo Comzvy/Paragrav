@@ -152,6 +152,8 @@ class AndroidBridge {
                 put("percent", st.percent)
                 put("message", st.message.ifEmpty { st.lastError })
                 put("lastError", st.lastError)
+                put("latestVersion", st.latestVersion)
+                put("updateAvailable", st.updateAvailable)
             }.toString()
         } catch (_: Throwable) {
             return@Listener
@@ -2045,7 +2047,7 @@ class AndroidBridge {
     }
 
     // -------------------------------------------------------------------------
-    // Dual-Engine OpenCode Switcher Bridge (6 token-gated methods)
+    // Dual-Engine OpenCode Switcher Bridge (10 token-gated methods)
     // -------------------------------------------------------------------------
 
     @JavascriptInterface
@@ -2104,6 +2106,36 @@ class AndroidBridge {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return false
         return OpenCodeSupervisor.syncConfigForContext(ctx)
+    }
+
+    @JavascriptInterface
+    fun setOpenCodeAutoSync(token: String?, enabled: Boolean): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        OpenCodePrefs.setAutoSyncByok(ctx, enabled)
+        return true
+    }
+
+    @JavascriptInterface
+    fun getOpenCodeDiagnostics(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return EngineManager.getDiagnosticsJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun uninstallOpenCodeBinary(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return EngineManager.uninstallOpenCode(ctx)
+    }
+
+    @JavascriptInterface
+    fun checkOpenCodeUpdate(token: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        OpenCodeInstaller.addListener(openCodeInstallerListener)
+        return OpenCodeInstaller.checkUpdateAsync(ctx, null)
     }
 
     // -------------------------------------------------------------------------

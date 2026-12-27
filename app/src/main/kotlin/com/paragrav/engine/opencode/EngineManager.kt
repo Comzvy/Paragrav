@@ -163,11 +163,68 @@ object EngineManager {
             put("elfKind", kind)
             put("proxyPort", getProxyPort())
             put("openCodePort", getOpenCodePort())
+            put("isRunning", isOpenCodeRunning())
             put("autoSyncByok", if (ctx != null) OpenCodePrefs.isAutoSyncByok(ctx) else true)
+            put("lastSyncAt", if (ctx != null) OpenCodePrefs.getLastSyncAt(ctx) else 0L)
+            put("binarySizeBytes", if (ctx != null) OpenCodeInstaller.getBinarySizeBytes(ctx) else 0L)
+            put("activeWorkspace", if (ctx != null) OpenCodePrefs.getActiveWorkspace(ctx) else "")
+            put("latestVersion", st.latestVersion)
+            put("updateAvailable", st.updateAvailable)
             put("installState", st.state)
             put("percent", st.percent)
             put("message", st.message)
             put("lastError", effectiveError)
+        }.toString()
+    }
+
+    @JvmStatic
+    fun uninstallOpenCode(context: Context?): String {
+        val ctx = context?.applicationContext ?: context
+            ?: return org.json.JSONObject().put("ok", false).put("error", "Application context unavailable").toString()
+        if (isOpenCodeRunning()) {
+            return org.json.JSONObject().put("ok", false).put("error", "Stop OpenCode runtime before uninstalling.").toString()
+        }
+        val err = OpenCodeInstaller.uninstallWithError(ctx)
+        return if (err == null) {
+            org.json.JSONObject().put("ok", true).toString()
+        } else {
+            org.json.JSONObject().put("ok", false).put("error", err).toString()
+        }
+    }
+
+    @JvmStatic
+    fun getDiagnosticsJson(context: Context?): String {
+        val ctx = context?.applicationContext ?: context
+        val engine = if (ctx != null) OpenCodePrefs.getActiveEngine(ctx) else OpenCodePrefs.ENGINE_ANTIGRAVITY
+        val probe = if (ctx != null) OpenCodeInstaller.probeInstalledBinary(ctx) else null
+        val incompatible = probe?.kind == OpenCodeElfProbe.ElfKind.MUSL || probe?.kind == OpenCodeElfProbe.ElfKind.INVALID
+        val installed = if (ctx != null) OpenCodeInstaller.isBinaryInstalled(ctx) else false
+        val version = if (ctx != null) OpenCodePrefs.getInstalledVersion(ctx) else ""
+        val sha = if (ctx != null) OpenCodePrefs.getInstalledSha256(ctx) else ""
+        val kind = when {
+            probe != null -> probe.kind.name
+            ctx != null -> OpenCodePrefs.getInstalledElfKind(ctx)
+            else -> ""
+        }
+        val binaryPath = if (ctx != null) OpenCodeInstaller.resolveBinaryFile(ctx)?.absolutePath.orEmpty() else ""
+        val logFile = if (ctx != null) OpenCodeSupervisor.resolveLogFile(ctx) else null
+        val logTail = if (ctx != null) OpenCodeSupervisor.readLogTail(ctx, 32768) else ""
+        return org.json.JSONObject().apply {
+            put("activeEngine", engine)
+            put("isRunning", isOpenCodeRunning())
+            put("proxyPort", getProxyPort())
+            put("openCodePort", getOpenCodePort())
+            put("installed", installed)
+            put("incompatible", incompatible)
+            put("version", version)
+            put("elfKind", kind)
+            put("sha256", sha)
+            put("binarySizeBytes", if (ctx != null) OpenCodeInstaller.getBinarySizeBytes(ctx) else 0L)
+            put("binaryPath", binaryPath)
+            put("activeWorkspace", if (ctx != null) OpenCodePrefs.getActiveWorkspace(ctx) else "")
+            put("lastSyncAt", if (ctx != null) OpenCodePrefs.getLastSyncAt(ctx) else 0L)
+            put("logPath", logFile?.absolutePath.orEmpty())
+            put("logTail", logTail)
         }.toString()
     }
 }

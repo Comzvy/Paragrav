@@ -61,13 +61,17 @@ class AndroidBridgeSecurityTest {
         // WebView 1:1 touch gesture haptic method (non-overloaded, short allowlisted kind)
         assertMethodContract("performTouchHaptic", Void.TYPE, String::class.java)
 
-        // Dual-Engine OpenCode Switcher methods (6 token-gated)
+        // Dual-Engine OpenCode Switcher methods (10 token-gated)
         assertMethodContract("getEngineStatus", String::class.java, String::class.java)
         assertMethodContract("switchEngine", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java)
         assertMethodContract("installOpenCodeBinary", Boolean::class.javaPrimitiveType!!, String::class.java, String::class.java, String::class.java)
         assertMethodContract("cancelOpenCodeInstall", Boolean::class.javaPrimitiveType!!, String::class.java)
         assertMethodContract("importOpenCodeBinary", Boolean::class.javaPrimitiveType!!, String::class.java)
         assertMethodContract("syncOpenCodeConfig", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract("setOpenCodeAutoSync", Boolean::class.javaPrimitiveType!!, String::class.java, Boolean::class.javaPrimitiveType!!)
+        assertMethodContract("getOpenCodeDiagnostics", String::class.java, String::class.java)
+        assertMethodContract("uninstallOpenCodeBinary", String::class.java, String::class.java)
+        assertMethodContract("checkOpenCodeUpdate", Boolean::class.javaPrimitiveType!!, String::class.java)
 
         // Removed non-stock theme methods must be absent
         assertMethodAbsent("getThemeTokensJson")
@@ -251,6 +255,10 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("importOpenCodeAuthFile")
         assertMethodAbsent("switchOpenCodeAccount", String::class.java)
         assertMethodAbsent("removeOpenCodeAccount", String::class.java)
+        assertMethodAbsent("setOpenCodeAutoSync", Boolean::class.javaPrimitiveType!!)
+        assertMethodAbsent("getOpenCodeDiagnostics")
+        assertMethodAbsent("uninstallOpenCodeBinary")
+        assertMethodAbsent("checkOpenCodeUpdate")
 
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
@@ -260,8 +268,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 116 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 6 OpenCode Account + 6 Dual-Engine OpenCode Switcher)",
-            seenJsMethodNames.size == 116,
+            "exact 120 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 6 OpenCode Account + 10 Dual-Engine OpenCode Switcher)",
+            seenJsMethodNames.size == 120,
         )
     }
 

@@ -50,7 +50,9 @@ object OpenCodeInstaller {
         val percent: Int = 0,
         val message: String = "",
         val version: String = "",
-        val lastError: String = ""
+        val lastError: String = "",
+        val latestVersion: String = "",
+        val updateAvailable: Boolean = false
     )
 
     fun interface Listener {
@@ -122,6 +124,145 @@ object OpenCodeInstaller {
         val probe = probeInstalledBinary(context) ?: return false
         return probe.kind != OpenCodeElfProbe.ElfKind.INVALID &&
             probe.kind != OpenCodeElfProbe.ElfKind.MUSL
+    }
+
+    /** Returns `null` on success, or an error message when uninstall is rejected/failed. */
+    @JvmStatic
+    fun uninstallWithError(context: Context?): String? {
+        val ctx = context?.applicationContext ?: context ?: return "Application context unavailable"
+        if (OpenCodePrefs.getActiveEngine(ctx) == OpenCodePrefs.ENGINE_OPENCODE) {
+            return "Switch to Antigravity before uninstalling OpenCode."
+        }
+        if (isRunning()) {
+            return "Cannot uninstall while an install/update is running."
+        }
+        val filesDir = ctx.filesDir ?: return "App files directory unavailable"
+        val allowedDirs = listOf(
+            defaultInstallDir(ctx),
+            OpenCodeInstallMigration.legacyInstallDir(filesDir)
+        )
+        val candidates = LinkedHashSet<File>()
+        resolveBinaryFile(ctx)?.let { candidates.add(it) }
+        val custom = OpenCodePrefs.getCustomBinaryPath(ctx)
+        if (custom.isNotBlank()) {
+            val rewritten = OpenCodeInstallMigration.rewriteLegacyPath(custom, filesDir)
+            if (rewritten.isNotBlank()) candidates.add(File(rewritten))
+        }
+        val pty = OpenCodePrefs.getPtyBinaryPath(ctx)
+        if (pty.isNotBlank()) {
+            val rewritten = OpenCodeInstallMigration.rewriteLegacyPath(pty, filesDir)
+            if (rewritten.isNotBlank()) candidates.add(File(rewritten))
+        }
+        for (dir in allowedDirs) {
+            candidates.add(File(dir, OpenCodeInstallMigration.BINARY_NAME))
+            candidates.add(File(dir, OpenCodeInstallMigration.PTY_NAME))
+        }
+        var firstErr: String? = null
+        for (file in candidates) {
+            if (!file.exists()) continue
+            val canonicalFile = try {
+                file.canonicalFile
+            } catch (_: Throwable) {
+                file.absoluteFile
+            }
+            val inAllowed = allowedDirs.any { dir ->
+                val dirCanon = try {
+                    dir.canonicalFile.absolutePath
+                } catch (_: Throwable) {
+                    dir.absoluteFile.absolutePath
+                }
+                canonicalFile.absolutePath.startsWith(dirCanon + File.separator)
+            }
+            if (!inAllowed) continue
+            if (canonicalFile.isFile && !canonicalFile.delete()) {
+                if (firstErr == null) firstErr = "Failed to delete ${canonicalFile.name}."
+            }
+        }
+        if (firstErr != null) return firstErr
+        OpenCodePrefs.clearInstalledMetadata(ctx)
+        invalidateProbeCache()
+        publish(State(state = "idle", percent = 0, message = "OpenCode binary removed."))
+        return null
+    }
+
+    @JvmStatic
+    fun checkUpdateAsync(context: Context?, l: Listener?): Boolean {
+        val ctx = context?.applicationContext ?: context ?: return false
+        if (!running.compareAndSet(false, true)) return false
+        cancelled.set(false)
+        if (l != null) listener = l
+        val thread = Thread({
+            try {
+                publish(State(state = "checking", message = "Checking GitHub Releases..."))
+                val rel = fetchLatestRelease()
+                if (rel == null) {
+                    if (lastState.state != "error" || lastState.lastError.isBlank()) {
+                        publish(State(state = "error", lastError = "Could not resolve official glibc opencode-linux-arm64.tar.gz asset"))
+                    }
+                    return@Thread
+                }
+                val latest = rel.version.removePrefix("v").trim()
+                val current = OpenCodePrefs.getInstalledVersion(ctx).removePrefix("v").trim()
+                val installed = isBinaryInstalled(ctx)
+                val updateAvailable = if (!installed) {
+                    true
+                } else {
+                    isNewerVersion(latest, current)
+                }
+                val msg = when {
+                    !installed -> "OpenCode v$latest is ready to install."
+                    updateAvailable -> "Update available: v$latest"
+                    else -> "OpenCode is up to date (v$latest)."
+                }
+                publish(
+                    State(
+                        state = if (updateAvailable) "update_available" else "up_to_date",
+                        percent = 0,
+                        message = msg,
+                        version = if (installed) current else "",
+                        latestVersion = latest,
+                        updateAvailable = updateAvailable
+                    )
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "OpenCode update check failed", t)
+                publish(State(state = "error", lastError = t.message ?: "Update check failed"))
+            } finally {
+                running.set(false)
+            }
+        }, "OpenCodeUpdateCheck")
+        thread.isDaemon = true
+        thread.start()
+        return true
+    }
+
+    internal fun isNewerVersion(latest: String, current: String): Boolean {
+        val l = latest.removePrefix("v").trim()
+        val c = current.removePrefix("v").trim()
+        if (l.isEmpty()) return false
+        if (c.isEmpty()) return true
+        val lp = l.split('.')
+        val cp = c.split('.')
+        if (lp.size >= 2 && cp.size >= 2) {
+            val lParts = lp.map { it.toIntOrNull() }
+            val cParts = cp.map { it.toIntOrNull() }
+            if (lParts.all { it != null } && cParts.all { it != null }) {
+                val n = maxOf(lParts.size, cParts.size)
+                for (i in 0 until n) {
+                    val lv = lParts.getOrNull(i) ?: 0
+                    val cv = cParts.getOrNull(i) ?: 0
+                    if (lv != cv) return lv > cv
+                }
+                return false
+            }
+        }
+        return l != c
+    }
+
+    @JvmStatic
+    fun getBinarySizeBytes(context: Context?): Long {
+        val f = resolveBinaryFile(context) ?: return 0L
+        return if (f.isFile) f.length() else 0L
     }
 
     @JvmStatic

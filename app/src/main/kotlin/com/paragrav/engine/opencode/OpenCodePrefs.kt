@@ -15,6 +15,7 @@ object OpenCodePrefs {
     private const val PREFS_NAME = "paragrav_engine_prefs"
     private const val KEY_ACTIVE_ENGINE = "active_engine"
     private const val KEY_AUTO_SYNC_BYOK = "auto_sync_byok"
+    private const val KEY_LAST_SYNC_AT = "last_sync_at"
     private const val KEY_INSTALLED_VERSION = "installed_version"
     private const val KEY_INSTALLED_SHA256 = "installed_sha256"
     private const val KEY_INSTALLED_ELF_KIND = "installed_elf_kind"
@@ -44,6 +45,15 @@ object OpenCodePrefs {
     @JvmStatic
     fun setAutoSyncByok(context: Context?, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SYNC_BYOK, enabled).apply()
+    }
+
+    @JvmStatic
+    fun getLastSyncAt(context: Context?): Long =
+        prefs(context).getLong(KEY_LAST_SYNC_AT, 0L)
+
+    @JvmStatic
+    fun setLastSyncAt(context: Context?, epochMs: Long) {
+        prefs(context).edit().putLong(KEY_LAST_SYNC_AT, epochMs).apply()
     }
 
     @JvmStatic
@@ -127,6 +137,17 @@ object OpenCodePrefs {
                 if (binaryPath != null) putString(KEY_CUSTOM_BINARY_PATH, binaryPath)
                 if (ptyPath != null) putString(KEY_PTY_BINARY_PATH, ptyPath)
             }
+            .apply()
+    }
+
+    @JvmStatic
+    fun clearInstalledMetadata(context: Context?) {
+        prefs(context).edit()
+            .remove(KEY_INSTALLED_VERSION)
+            .remove(KEY_INSTALLED_SHA256)
+            .remove(KEY_INSTALLED_ELF_KIND)
+            .remove(KEY_CUSTOM_BINARY_PATH)
+            .remove(KEY_PTY_BINARY_PATH)
             .apply()
     }
 

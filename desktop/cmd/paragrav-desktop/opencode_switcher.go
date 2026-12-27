@@ -53,9 +53,14 @@ func (s *openCodeEngineSwitcher) EngineStatusJSON() string {
 	payload := map[string]any{
 		"ok":           true,
 		"activeEngine": s.ActiveEngine(),
+		"isRunning":    ocSup != nil && ocSup.Port() > 0,
+		"openCodePort": 0,
 	}
 	if ocSup != nil {
 		payload["openCode"] = ocSup.Status()
+		if ocSup.Port() > 0 {
+			payload["openCodePort"] = ocSup.Port()
+		}
 	}
 	if coreSup != nil {
 		payload["core"] = coreSup.Status()
@@ -63,6 +68,12 @@ func (s *openCodeEngineSwitcher) EngineStatusJSON() string {
 	if s.prefs != nil {
 		p := s.prefs.Get()
 		payload["autoSyncByok"] = p.OpenCodeAutoSyncBYOKEnabled()
+		payload["lastSyncAt"] = p.OpenCodeLastSyncAt
+		ws := p.WorkspaceRoot
+		if len(p.OpenCodeRecentWorkspaces) > 0 && strings.TrimSpace(p.OpenCodeRecentWorkspaces[0]) != "" {
+			ws = p.OpenCodeRecentWorkspaces[0]
+		}
+		payload["activeWorkspace"] = ws
 	}
 	raw, _ := json.Marshal(payload)
 	return string(raw)

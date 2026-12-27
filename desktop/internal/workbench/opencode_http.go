@@ -615,6 +615,36 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 				if installed, ok := dl["installed"].(bool); ok {
 					status["installed"] = installed
 				}
+				if v, ok := dl["version"].(string); ok && v != "" {
+					status["version"] = v
+				}
+				if v, ok := dl["latestVersion"].(string); ok && v != "" {
+					status["latestVersion"] = v
+				}
+				if ua, ok := dl["updateAvailable"].(bool); ok {
+					status["updateAvailable"] = ua
+				}
+				if sz, ok := dl["binarySizeBytes"].(float64); ok {
+					status["binarySizeBytes"] = int64(sz)
+				}
+				if ek, ok := dl["elfKind"].(string); ok && ek != "" {
+					status["elfKind"] = ek
+				}
+				if sha, ok := dl["sha256"].(string); ok && sha != "" {
+					status["sha256"] = sha
+				}
+				if bp, ok := dl["binaryPath"].(string); ok && bp != "" {
+					status["binaryPath"] = bp
+				}
+			}
+		}
+		if s.opts.Prefs != nil {
+			p := s.opts.Prefs.Get()
+			if _, exists := status["autoSyncByok"]; !exists {
+				status["autoSyncByok"] = p.OpenCodeAutoSyncBYOKEnabled()
+			}
+			if _, exists := status["lastSyncAt"]; !exists {
+				status["lastSyncAt"] = p.OpenCodeLastSyncAt
 			}
 		}
 		writeJSON(w, http.StatusOK, status)
@@ -649,6 +679,121 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			s.opts.OpenCodeDownloader.Cancel()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "setAutoSync":
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if s.opts.Prefs == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Preferences store unavailable"})
+			return
+		}
+		enabled := req.Enabled
+		if _, err := s.opts.Prefs.Update(func(p *config.DesktopPrefs) {
+			p.OpenCodeAutoSyncBYOK = &enabled
+		}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "autoSyncByok": enabled})
+	case "checkUpdate":
+		if s.opts.OpenCodeDownloader == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode downloader unavailable"})
+			return
+		}
+		ok := s.opts.OpenCodeDownloader.CheckUpdateAsync()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
+	case "uninstall":
+		if s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Switch to Antigravity before uninstalling OpenCode."})
+			return
+		}
+		if oc := s.liveOpenCode(); !openCodeServiceNil(oc) && oc.Port() > 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Stop OpenCode runtime before uninstalling."})
+			return
+		}
+		if s.opts.OpenCodeDownloader == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode downloader unavailable"})
+			return
+		}
+		if err := s.opts.OpenCodeDownloader.Uninstall(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if s.opts.Prefs != nil {
+			_, _ = s.opts.Prefs.Update(func(p *config.DesktopPrefs) {
+				p.OpenCodeBinaryPath = ""
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "diagnostics":
+		diag := map[string]any{
+			"ok":             true,
+			"activeEngine":   "antigravity",
+			"isRunning":      false,
+			"proxyPort":      0,
+			"openCodePort":   0,
+			"installed":      false,
+			"incompatible":   false,
+			"version":        "",
+			"elfKind":        "",
+			"sha256":         "",
+			"binarySizeBytes": int64(0),
+			"binaryPath":     "",
+			"activeWorkspace": "",
+			"lastSyncAt":     int64(0),
+			"logPath":        "",
+			"logTail":        "",
+		}
+		if s.opts.OpenCodeSwitcher != nil {
+			diag["activeEngine"] = s.opts.OpenCodeSwitcher.ActiveEngine()
+			if raw := s.opts.OpenCodeSwitcher.EngineStatusJSON(); raw != "" {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(raw), &parsed) == nil {
+					for _, k := range []string{"isRunning", "openCodePort", "lastSyncAt", "activeWorkspace"} {
+						if v, ok := parsed[k]; ok {
+							diag[k] = v
+						}
+					}
+				}
+			}
+		}
+		if oc := s.liveOpenCode(); !openCodeServiceNil(oc) {
+			diag["isRunning"] = oc.Port() > 0
+			diag["openCodePort"] = oc.Port()
+		}
+		if s.opts.OpenCodeDownloader != nil {
+			raw := s.opts.OpenCodeDownloader.StatusJSON()
+			var dl map[string]any
+			if json.Unmarshal([]byte(raw), &dl) == nil {
+				for _, k := range []string{"installed", "version", "elfKind", "sha256", "binaryPath", "lastSyncAt"} {
+					if v, ok := dl[k]; ok {
+						diag[k] = v
+					}
+				}
+				if sz, ok := dl["binarySizeBytes"].(float64); ok {
+					diag["binarySizeBytes"] = int64(sz)
+				}
+			}
+		}
+		if s.opts.Prefs != nil {
+			p := s.opts.Prefs.Get()
+			if diag["lastSyncAt"] == int64(0) && p.OpenCodeLastSyncAt > 0 {
+				diag["lastSyncAt"] = p.OpenCodeLastSyncAt
+			}
+			if ws, _ := diag["activeWorkspace"].(string); ws == "" {
+				ws = p.WorkspaceRoot
+				if len(p.OpenCodeRecentWorkspaces) > 0 && strings.TrimSpace(p.OpenCodeRecentWorkspaces[0]) != "" {
+					ws = p.OpenCodeRecentWorkspaces[0]
+				}
+				diag["activeWorkspace"] = ws
+			}
+		}
+		if s.opts.Paths != nil && strings.TrimSpace(s.opts.Paths.DesktopLogFile) != "" {
+			diag["logPath"] = s.opts.Paths.DesktopLogFile
+			diag["logTail"] = readFileTail(s.opts.Paths.DesktopLogFile, 32768)
+		}
+		writeJSON(w, http.StatusOK, diag)
 	case "import":
 		var req struct {
 			Path string `json:"path"`
@@ -670,6 +815,19 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		raw := s.opts.OpenCodeDownloader.SyncConfigJSON()
+		if s.opts.Prefs != nil {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(raw), &parsed) == nil && parsed["ok"] == true {
+				nowMs := time.Now().UnixMilli()
+				_, _ = s.opts.Prefs.Update(func(p *config.DesktopPrefs) {
+					p.OpenCodeLastSyncAt = nowMs
+				})
+				parsed["lastSyncAt"] = nowMs
+				if updated, err := json.Marshal(parsed); err == nil {
+					raw = string(updated)
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(raw))
 	case "aiSummary":
@@ -1057,4 +1215,35 @@ func (s *Server) buildDesktopAiSummary() map[string]any {
 		"multiProviderMode": multiMode,
 		"summaryText":       summary,
 	}
+}
+
+func readFileTail(path string, maxBytes int64) string {
+	if strings.TrimSpace(path) == "" || maxBytes <= 0 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	size := info.Size()
+	if size <= 0 {
+		return ""
+	}
+	start := int64(0)
+	if size > maxBytes {
+		start = size - maxBytes
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(buf)
 }

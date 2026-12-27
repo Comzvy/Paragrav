@@ -516,6 +516,11 @@ func StartAppWithHooks(ctx context.Context, cfg CLIConfig, hooks BootHooks) (*Ap
 			raw, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
 			return string(raw)
 		}
+		if ok {
+			_, _ = prefs.Update(func(p *config.DesktopPrefs) {
+				p.OpenCodeLastSyncAt = time.Now().UnixMilli()
+			})
+		}
 		raw, _ := json.Marshal(map[string]any{"ok": ok})
 		return string(raw)
 	}

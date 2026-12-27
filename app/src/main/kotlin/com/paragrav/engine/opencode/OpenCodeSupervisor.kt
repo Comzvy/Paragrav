@@ -15,6 +15,7 @@ import com.paragrav.util.ProcessUtils
 import com.paragrav.util.SensitiveDataRedactor
 import java.io.File
 import java.io.FileWriter
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -341,6 +342,38 @@ class OpenCodeSupervisor(
             return File(dir, "opencode.log")
         }
 
+        @JvmStatic
+        @JvmOverloads
+        fun readLogTail(context: Context, maxBytes: Int = 32768): String {
+            val file = try {
+                resolveLogFile(context)
+            } catch (_: Throwable) {
+                return ""
+            }
+            if (!file.isFile) return ""
+            val limit = maxBytes.coerceAtLeast(0)
+            if (limit == 0) return ""
+            return try {
+                RandomAccessFile(file, "r").use { raf ->
+                    val len = raf.length()
+                    if (len <= 0L) return ""
+                    val toRead = minOf(len, limit.toLong()).toInt()
+                    val start = (len - toRead).coerceAtLeast(0L)
+                    raf.seek(start)
+                    val buf = ByteArray(toRead)
+                    var off = 0
+                    while (off < toRead) {
+                        val n = raf.read(buf, off, toRead - off)
+                        if (n <= 0) break
+                        off += n
+                    }
+                    String(buf, 0, off, Charsets.UTF_8)
+                }
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
         private fun truncateLogFile(file: File) {
             try {
                 if (file.exists() && file.length() > MAX_LOG_FILE_BYTES) {
@@ -439,7 +472,11 @@ class OpenCodeSupervisor(
             val mcpServers = OpenCodeConfigSync.extractMcpServersFromFile(
                 File(ctx.filesDir, ".gemini/config/mcp_config.json")
             )
-            return OpenCodeConfigSync.syncFile(cfgFile, gwPort, localPort, byokModels, localModels, mcpServers)
+            val ok = OpenCodeConfigSync.syncFile(cfgFile, gwPort, localPort, byokModels, localModels, mcpServers)
+            if (ok) {
+                OpenCodePrefs.setLastSyncAt(ctx, System.currentTimeMillis())
+            }
+            return ok
         }
     }
 }

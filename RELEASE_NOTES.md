@@ -4,6 +4,33 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.5-rc.41
+
+Paragrav `v1.1.5-rc.41` (`versionCode 47`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.40`, `v1.1.4`, and earlier `v1.x` releases.
+
+- **Security & Release Hardening:**
+  - Isolated the Android release signing key to protected tag/`workflow_dispatch` release builds only (`#13`).
+  - Required random per-start auth secrets on BYOK sidecars and gateway `CONNECT` proxy tokens (`#21`).
+  - Locked down the desktop loopback workbench and sidecar proxy with boot-secret auth (`#14`).
+  - Verified Termux `pkg` repository signatures with `gpgv` and protected installed files (`#15`).
+  - Required human approval for upstream core updates (`#20`).
+- **Android & Web UX Fixes:**
+  - Added core install recovery (keeping the previous runtime until ready) and preserved OpenCode across runtime swaps (`#19`).
+  - Kept Android 7.0/7.1 (`minSdk 24`) process I/O safe and cleared `NewApi` lint errors (`#23`).
+  - Explained All Files Access during setup and showed splash preparation progress (`#16`).
+  - Explained missing API key and Turbo mode before first run, and enlarged mobile touch targets (`#22`).
+- **Desktop & OpenCode Improvements:**
+  - Restarted the desktop core automatically after unexpected exits with a recovery screen (`#18`).
+  - Fixed desktop OpenCode engine switching, download progress (removed 15-minute deadline), crash restarts, and SHA-256 verification (`#17`).
+- **BYOK, Daemon, Upgrade & Tooling:**
+  - Fixed BYOK proxy correctness for CommandCode NDJSON replies, health checks, timeouts, and login (`#26`).
+  - Made `agy-upgrade` backups restorable and kept the daemon scheduler non-blocking (`#24`).
+  - Hardened `envkit` command logging, JSON exit codes, gateway port handling, and `runner` prepare destination checks (`#25`).
+  - Compacted pre-release rollup summaries to `<oldest>–<newest>, N releases` so release notes stay readable.
+  - Bumped `softprops/action-gh-release` from `3.0.6` to `3.1.0` (`#10`).
+
+---
+
 ## v1.1.5-rc.40
 
 Paragrav `v1.1.5-rc.40` (`versionCode 46`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.5-rc.39`, `v1.1.5-rc.38`, `v1.1.5-rc.37`, `v1.1.5-rc.36`, `v1.1.4`, and earlier `v1.x` releases.

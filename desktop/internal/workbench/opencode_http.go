@@ -13,11 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
 
 	"paragrav-desktop/internal/config"
+	"paragrav-desktop/internal/contracts"
 	"paragrav-desktop/internal/opencode"
 )
 
@@ -377,6 +379,31 @@ func (s *Server) isOpenCodeOriginAllowed(r *http.Request) bool {
 	return origin == fmt.Sprintf("http://127.0.0.1:%d", port) || origin == fmt.Sprintf("http://localhost:%d", port)
 }
 
+func openCodeServiceNil(oc contracts.OpenCodeService) bool {
+	if oc == nil {
+		return true
+	}
+	v := reflect.ValueOf(oc)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func (s *Server) liveOpenCode() contracts.OpenCodeService {
+	if s.opts.OpenCodeSwitcher != nil {
+		if oc := s.opts.OpenCodeSwitcher.OpenCode(); !openCodeServiceNil(oc) {
+			return oc
+		}
+	}
+	if openCodeServiceNil(s.opts.OpenCode) {
+		return nil
+	}
+	return s.opts.OpenCode
+}
+
 func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 	if !s.isOpenCodeAuthValid(r) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
@@ -386,7 +413,8 @@ func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden origin"})
 		return
 	}
-	if s.opts.OpenCode == nil || s.opts.OpenCode.Port() <= 0 {
+	oc := s.liveOpenCode()
+	if oc == nil || oc.Port() <= 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode engine not ready"})
 		return
 	}
@@ -413,9 +441,9 @@ func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetBase := strings.TrimRight(s.opts.OpenCode.BaseURL(), "/")
+	targetBase := strings.TrimRight(oc.BaseURL(), "/")
 	if targetBase == "" {
-		targetBase = fmt.Sprintf("http://127.0.0.1:%d", s.opts.OpenCode.Port())
+		targetBase = fmt.Sprintf("http://127.0.0.1:%d", oc.Port())
 	}
 	targetURL := targetBase + upstreamPath
 
@@ -424,7 +452,7 @@ func (s *Server) handleOpenCodeAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	req.Header.Set("Authorization", s.opts.OpenCode.AuthHeader())
+	req.Header.Set("Authorization", oc.AuthHeader())
 	for k, vals := range r.Header {
 		lk := strings.ToLower(k)
 		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" || lk == "referer" || lk == "x-paragrav-oc-token" {
@@ -488,7 +516,12 @@ func (s *Server) proxyOpenCodeWebSocket(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "hijack unsupported"})
 		return
 	}
-	upstreamAddr := fmt.Sprintf("127.0.0.1:%d", s.opts.OpenCode.Port())
+	oc := s.liveOpenCode()
+	if oc == nil || oc.Port() <= 0 {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "OpenCode engine not ready"})
+		return
+	}
+	upstreamAddr := fmt.Sprintf("127.0.0.1:%d", oc.Port())
 	upConn, err := net.DialTimeout("tcp", upstreamAddr, 5*time.Second)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "OpenCode upstream unreachable"})
@@ -500,7 +533,7 @@ func (s *Server) proxyOpenCodeWebSocket(w http.ResponseWriter, r *http.Request, 
 	var sb strings.Builder
 	sb.WriteString(reqLine)
 	sb.WriteString(fmt.Sprintf("Host: %s\r\n", upstreamAddr))
-	sb.WriteString(fmt.Sprintf("Authorization: %s\r\n", s.opts.OpenCode.AuthHeader()))
+	sb.WriteString(fmt.Sprintf("Authorization: %s\r\n", oc.AuthHeader()))
 	for k, vals := range r.Header {
 		lk := strings.ToLower(k)
 		if lk == "host" || lk == "authorization" || lk == "cookie" || lk == "origin" {
@@ -563,7 +596,26 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if s.opts.OpenCodeDownloader != nil {
-			status["downloader"] = json.RawMessage(s.opts.OpenCodeDownloader.StatusJSON())
+			raw := s.opts.OpenCodeDownloader.StatusJSON()
+			status["downloader"] = json.RawMessage(raw)
+			var dl map[string]any
+			if json.Unmarshal([]byte(raw), &dl) == nil {
+				if st, ok := dl["state"].(string); ok && st != "" {
+					status["installState"] = st
+				}
+				if pct, ok := dl["percent"].(float64); ok {
+					status["percent"] = int(pct)
+				}
+				if msg, ok := dl["message"].(string); ok {
+					status["message"] = msg
+				}
+				if errMsg, ok := dl["lastError"].(string); ok {
+					status["lastError"] = errMsg
+				}
+				if installed, ok := dl["installed"].(bool); ok {
+					status["installed"] = installed
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, status)
 	case "switch":

@@ -344,7 +344,7 @@ function buildEngineControlsContent(container, options) {
     urlInput.placeholder = 'Optional custom HTTPS .tar.gz URL (blank = GitHub Releases)';
     var shaInput = makeEngineEl('input', 'agy-eng-input');
     shaInput.type = 'text';
-    shaInput.placeholder = 'Optional expected SHA-256 hex digest';
+    shaInput.placeholder = 'SHA-256 hex digest (required for custom URL)';
     advFields.appendChild(urlInput);
     advFields.appendChild(shaInput);
     adv.appendChild(advFields);
@@ -469,14 +469,42 @@ function startEngineDownload(customUrl, sha) {
     return;
   }
   callEngineDesktopApi('install', 'POST', { url: customUrl || '', sha256: sha || '' }).then(function (res) {
-    engineSwitcherState.downloading = false;
     var ok = Boolean(res && res.ok);
-    engineSwitcherState.installState = ok ? 'installed' : 'error';
-    engineSwitcherState.message = ok ? 'Download completed.' : '';
-    engineSwitcherState.lastError = ok ? '' : ((res && res.error) || 'Download failed.');
-    engineSwitcherState.statusTone = ok ? 'ok' : 'err';
+    if (!ok) {
+      engineSwitcherState.downloading = false;
+      engineSwitcherState.installState = 'error';
+      engineSwitcherState.message = '';
+      engineSwitcherState.lastError = (res && res.error) || 'Download failed.';
+      engineSwitcherState.statusTone = 'err';
+      rerenderActiveEngineViews();
+      return;
+    }
+    engineSwitcherState.downloading = true;
+    engineSwitcherState.installState = 'checking';
+    engineSwitcherState.message = 'Download started…';
+    engineSwitcherState.lastError = '';
+    engineSwitcherState.statusTone = '';
+    startEngineDownloadPolling();
     rerenderActiveEngineViews();
   });
+}
+
+function applyDesktopEngineStatus(st) {
+  if (!st || typeof st !== 'object') return engineSwitcherState;
+  var data = (st.status && typeof st.status === 'object') ? st.status : st;
+  var dl = (data.downloader && typeof data.downloader === 'object') ? data.downloader : null;
+  if (dl) {
+    if (typeof dl.state === 'string' && dl.state) data.installState = dl.state;
+    if (typeof dl.percent === 'number') data.percent = dl.percent;
+    if (typeof dl.message === 'string') data.message = dl.message;
+    if (typeof dl.lastError === 'string') data.lastError = dl.lastError;
+    if (typeof dl.installed === 'boolean') data.installed = dl.installed;
+    if (typeof dl.version === 'string' && dl.version) data.version = dl.version;
+  }
+  engineSwitcherState = Object.assign(engineSwitcherState, data);
+  var state = engineSwitcherState.installState;
+  engineSwitcherState.downloading = (state === 'downloading' || state === 'checking' || state === 'verifying');
+  return engineSwitcherState;
 }
 
 function refreshEngineSwitcherCard() {
@@ -485,11 +513,6 @@ function refreshEngineSwitcherCard() {
     return Promise.resolve(engineSwitcherState);
   }
   return callEngineDesktopApi('status', 'GET').then(function (st) {
-    if (st && typeof st === 'object') {
-      var data = (st.status && typeof st.status === 'object') ? st.status : st;
-      engineSwitcherState = Object.assign(engineSwitcherState, data);
-      engineSwitcherState.downloading = (data.installState === 'downloading' || data.installState === 'checking' || data.installState === 'verifying');
-    }
-    return engineSwitcherState;
+    return applyDesktopEngineStatus(st);
   });
 }

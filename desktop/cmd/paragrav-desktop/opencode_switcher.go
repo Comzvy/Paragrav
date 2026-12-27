@@ -5,24 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	"paragrav-desktop/internal/config"
 	"paragrav-desktop/internal/contracts"
-	"paragrav-desktop/internal/core"
 	"paragrav-desktop/internal/localai"
 	"paragrav-desktop/internal/opencode"
 )
 
+type engineCore interface {
+	Stop() error
+	Start(ctx context.Context) error
+	Status() contracts.CoreStatus
+}
+
 type openCodeEngineSwitcher struct {
 	mu           sync.Mutex
 	prefs        *config.PrefsStore
-	coreSup      *core.Supervisor
+	coreSup      engineCore
 	ocSup        *opencode.Supervisor
 	ocInstallDir string
 	exeDir       string
+	homeDir      string
 	ocPort       int
 	gwToken      string
 	gwPort       int
@@ -30,6 +35,7 @@ type openCodeEngineSwitcher struct {
 	syncConfig   func() string
 	ctx          context.Context
 	logger       func(string, ...any)
+	onSupervisor func(*opencode.Supervisor)
 }
 
 func (s *openCodeEngineSwitcher) ActiveEngine() string {
@@ -62,6 +68,41 @@ func (s *openCodeEngineSwitcher) EngineStatusJSON() string {
 	return string(raw)
 }
 
+func (s *openCodeEngineSwitcher) OpenCode() contracts.OpenCodeService {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ocSup == nil {
+		return nil
+	}
+	return s.ocSup
+}
+
+func (s *openCodeEngineSwitcher) StopOpenCode() {
+	s.mu.Lock()
+	ocSup := s.ocSup
+	s.mu.Unlock()
+	if ocSup != nil {
+		ocSup.Stop()
+	}
+}
+
+func (s *openCodeEngineSwitcher) supervisorOptions(binPath string) opencode.SupervisorOptions {
+	return opencode.SupervisorOptions{
+		BinaryPath:   binPath,
+		Port:         s.ocPort,
+		HomeDir:      s.homeDir,
+		GatewayToken: s.gwToken,
+		GatewayPort:  s.gwPort,
+		LocalAIPort:  s.localPort,
+		ConfigSync: func() {
+			if s.syncConfig != nil {
+				s.syncConfig()
+			}
+		},
+		Logger: s.logger,
+	}
+}
+
 func (s *openCodeEngineSwitcher) SwitchEngine(engineID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,9 +126,30 @@ func (s *openCodeEngineSwitcher) SwitchEngine(engineID string) error {
 		if !found {
 			return fmt.Errorf("OpenCode binary not installed; download or import opencode.exe first")
 		}
+		prevEngine := "antigravity"
+		if s.prefs != nil {
+			prevEngine = s.prefs.Get().ActiveEngineOrDefault()
+		}
 		// Mutually exclusive: stop Antigravity core before starting OpenCode.
 		if s.coreSup != nil {
 			_ = s.coreSup.Stop()
+		}
+		opts := s.supervisorOptions(binPath)
+		if s.ocSup == nil {
+			s.ocSup = opencode.NewSupervisor(opts)
+		} else {
+			s.ocSup.SetOptions(opts)
+		}
+		if s.onSupervisor != nil {
+			s.onSupervisor(s.ocSup)
+		}
+		if err := s.ocSup.Start(ctx); err != nil {
+			if prevEngine != "opencode" && s.coreSup != nil {
+				if startErr := s.coreSup.Start(ctx); startErr != nil {
+					s.logf("core restart after OpenCode start failure: %v", startErr)
+				}
+			}
+			return err
 		}
 		if _, err := s.prefs.Update(func(p *config.DesktopPrefs) {
 			p.ActiveEngine = "opencode"
@@ -95,51 +157,22 @@ func (s *openCodeEngineSwitcher) SwitchEngine(engineID string) error {
 		}); err != nil {
 			s.logf("prefs update warning: %v", err)
 		}
-		if s.ocSup == nil {
-			s.ocSup = opencode.NewSupervisor(opencode.SupervisorOptions{
-				BinaryPath:   binPath,
-				Port:         s.ocPort,
-				HomeDir:      filepath.Dir(filepath.Dir(filepath.Dir(s.ocInstallDir))),
-				GatewayToken: s.gwToken,
-				GatewayPort:  s.gwPort,
-				LocalAIPort:  s.localPort,
-				ConfigSync: func() {
-					if s.syncConfig != nil {
-						s.syncConfig()
-					}
-				},
-				Logger: s.logger,
-			})
-		} else {
-			s.ocSup.SetOptions(opencode.SupervisorOptions{
-				BinaryPath:   binPath,
-				Port:         s.ocPort,
-				HomeDir:      filepath.Dir(filepath.Dir(filepath.Dir(s.ocInstallDir))),
-				GatewayToken: s.gwToken,
-				GatewayPort:  s.gwPort,
-				LocalAIPort:  s.localPort,
-				ConfigSync: func() {
-					if s.syncConfig != nil {
-						s.syncConfig()
-					}
-				},
-				Logger: s.logger,
-			})
-		}
-		return s.ocSup.Start(ctx)
+		return nil
 	}
 
 	// Switch back to Antigravity.
 	if s.ocSup != nil {
 		s.ocSup.Stop()
 	}
+	if s.coreSup != nil {
+		if err := s.coreSup.Start(ctx); err != nil {
+			return err
+		}
+	}
 	if _, err := s.prefs.Update(func(p *config.DesktopPrefs) {
 		p.ActiveEngine = "antigravity"
 	}); err != nil {
 		s.logf("prefs update warning: %v", err)
-	}
-	if s.coreSup != nil {
-		return s.coreSup.Start(ctx)
 	}
 	return nil
 }

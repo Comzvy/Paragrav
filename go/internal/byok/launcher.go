@@ -345,6 +345,73 @@ func warnCLIPassphraseExposure(errOut io.Writer) {
 	)
 }
 
+func warnCLIAPIKeyExposure(errOut io.Writer) {
+	_, _ = fmt.Fprintln(
+		errOut,
+		"Warning: --api-key exposes secrets in process listings (ps) and shell history; prefer --api-key - (stdin) or the interactive prompt.",
+	)
+}
+
+func resolveLoginAPIKey(parsed *ParsedCLI, env CLIEnv) (string, bool, error) {
+	rawKey, hasKey := parsed.ValueFlag("api-key")
+	if !hasKey {
+		return "", false, nil
+	}
+	warnCLIAPIKeyExposure(env.Stderr)
+	key := strings.TrimSpace(rawKey)
+	if key == "-" {
+		text, err := readAllStdinBounded(env.Stdin, 16*1024)
+		if err != nil {
+			return "", true, err
+		}
+		key = strings.TrimSpace(text)
+	}
+	if key == "" {
+		return "", true, errors.New("Option --api-key cannot be empty")
+	}
+	return key, true, nil
+}
+
+func loadConfigForLogin(destPath string) (map[string]any, map[string]int, error) {
+	existing, loadErr := LoadStoredState(destPath)
+	if loadErr != nil {
+		return nil, nil, fmt.Errorf("refusing to overwrite unreadable config %s: %w", destPath, loadErr)
+	}
+	cfg := BuildDefaultConfig()
+	slotMap := map[string]int{}
+	if existing != nil {
+		if existing.Config != nil {
+			cfg = existing.Config
+		}
+		if existing.SlotMap != nil {
+			slotMap = existing.SlotMap
+		}
+	}
+	return cfg, slotMap, nil
+}
+
+func backupConfigBeforeSave(destPath string) error {
+	if strings.TrimSpace(destPath) == "" {
+		destPath = GetDefaultConfigPath()
+	}
+	resolved, err := filepath.Abs(destPath)
+	if err != nil {
+		resolved = destPath
+	}
+	raw, err := os.ReadFile(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("refusing to overwrite unreadable config %s: %w", resolved, err)
+	}
+	bak := resolved + ".bak"
+	if err := os.WriteFile(bak, raw, 0o600); err != nil {
+		return fmt.Errorf("failed to write config backup %s: %w", bak, err)
+	}
+	return nil
+}
+
 // PrintUsage writes the CLI help screen to out.
 func PrintUsage(out io.Writer) {
 	_, _ = fmt.Fprintf(out, `Paragrav Desktop Companion Hybrid BYOK Proxy v%s
@@ -728,11 +795,9 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 	var creds *CommandCodeCredentials
 	var err error
 
-	if rawKey, hasKey := parsed.ValueFlag("api-key"); hasKey {
-		key := strings.TrimSpace(rawKey)
-		if key == "" {
-			return errors.New("Option --api-key cannot be empty")
-		}
+	if key, hasKey, keyErr := resolveLoginAPIKey(parsed, env); keyErr != nil {
+		return keyErr
+	} else if hasKey {
 		user, valErr := ValidateCommandCodeAPIKey(ctx, CommandCodeAPIBaseURL, key)
 		if valErr != nil {
 			return valErr
@@ -781,15 +846,9 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 	}
 
 	destPath := resolveCLIConfigPath(parsed, env)
-	cfg := BuildDefaultConfig()
-	slotMap := map[string]int{}
-	if existing, loadErr := LoadStoredState(destPath); loadErr == nil && existing != nil {
-		if existing.Config != nil {
-			cfg = existing.Config
-		}
-		if existing.SlotMap != nil {
-			slotMap = existing.SlotMap
-		}
+	cfg, slotMap, loadErr := loadConfigForLogin(destPath)
+	if loadErr != nil {
+		return loadErr
 	}
 	cfg = MigrateAndNormalizeConfig(cfg)
 
@@ -847,6 +906,9 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 		cfg["enabled"] = true
 	}
 
+	if err := backupConfigBeforeSave(destPath); err != nil {
+		return err
+	}
 	saved, err := SaveStoredState(destPath, cfg, slotMap)
 	if err != nil {
 		return err
@@ -854,7 +916,7 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 	if parsed.BoolFlag("json") {
 		out := map[string]any{
 			"ok":         true,
-			"configPath": saved,
+			"configPath": saved.FilePath,
 			"userName":   creds.UserName,
 			"userId":     creds.UserID,
 			"keyName":    creds.KeyName,
@@ -863,7 +925,7 @@ func cmdCommandCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) err
 		fmt.Fprintln(env.Stdout, string(b))
 		return nil
 	}
-	fmt.Fprintf(env.Stdout, "Connected CommandCode account: %s\nSaved to: %s\n", displayName, saved)
+	fmt.Fprintf(env.Stdout, "Connected CommandCode account: %s\nSaved to: %s\n", displayName, saved.FilePath)
 	return nil
 }
 
@@ -871,11 +933,9 @@ func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error 
 	var creds *OpenCodeCredentials
 	var err error
 
-	if rawKey, hasKey := parsed.ValueFlag("api-key"); hasKey {
-		key := strings.TrimSpace(rawKey)
-		if key == "" {
-			return errors.New("Option --api-key cannot be empty")
-		}
+	if key, hasKey, keyErr := resolveLoginAPIKey(parsed, env); keyErr != nil {
+		return keyErr
+	} else if hasKey {
 		creds, err = ValidateOpenCodeAPIKey(ctx, OpenCodeModelsURL, key)
 		if err != nil {
 			return err
@@ -900,15 +960,9 @@ func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error 
 	}
 
 	destPath := resolveCLIConfigPath(parsed, env)
-	cfg := BuildDefaultConfig()
-	slotMap := map[string]int{}
-	if existing, loadErr := LoadStoredState(destPath); loadErr == nil && existing != nil {
-		if existing.Config != nil {
-			cfg = existing.Config
-		}
-		if existing.SlotMap != nil {
-			slotMap = existing.SlotMap
-		}
+	cfg, slotMap, loadErr := loadConfigForLogin(destPath)
+	if loadErr != nil {
+		return loadErr
 	}
 	cfg = MigrateAndNormalizeConfig(cfg)
 
@@ -974,6 +1028,9 @@ func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error 
 		cfg["enabled"] = true
 	}
 
+	if err := backupConfigBeforeSave(destPath); err != nil {
+		return err
+	}
 	saved, err := SaveStoredState(destPath, cfg, slotMap)
 	if err != nil {
 		return err
@@ -981,7 +1038,7 @@ func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error 
 	if parsed.BoolFlag("json") {
 		out := map[string]any{
 			"ok":         true,
-			"configPath": saved,
+			"configPath": saved.FilePath,
 			"email":      creds.Email,
 			"userName":   creds.UserName,
 			"userId":     creds.UserID,
@@ -990,7 +1047,7 @@ func cmdOpenCodeLogin(ctx context.Context, parsed *ParsedCLI, env CLIEnv) error 
 		fmt.Fprintln(env.Stdout, string(b))
 		return nil
 	}
-	fmt.Fprintf(env.Stdout, "Connected OpenCode account: %s\nSaved to: %s\n", displayName, saved)
+	fmt.Fprintf(env.Stdout, "Connected OpenCode account: %s\nSaved to: %s\n", displayName, saved.FilePath)
 	return nil
 }
 

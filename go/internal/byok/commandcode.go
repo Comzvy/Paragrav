@@ -876,7 +876,6 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 	outputTokens := 0
 	finishReason := "STOP"
 	sawFinish := false
-	hasOutput := false
 	sawNonWhitespaceReasoning := false
 	var leadingReasoningWs strings.Builder
 	resetReasoningBuf := func() {
@@ -894,6 +893,19 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			continue
 		}
 		evType := asString(ev["type"])
+		if evType == "" {
+			if errVal, hasErr := ev["error"]; hasErr && errVal != nil {
+				msg := "CommandCode stream error"
+				if s, ok := errVal.(string); ok && strings.TrimSpace(s) != "" {
+					msg = s
+				} else if eo, ok := errVal.(map[string]any); ok {
+					if m := asString(eo["message"]); m != "" {
+						msg = m
+					}
+				}
+				return errors.New(msg)
+			}
+		}
 		switch evType {
 		case "text-delta":
 			txt := asString(ev["text"])
@@ -901,7 +913,6 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 				continue
 			}
 			resetReasoningBuf()
-			hasOutput = true
 			if err := emit(map[string]any{
 				"response": map[string]any{
 					"candidates": []any{
@@ -938,7 +949,6 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 					leadingReasoningWs.Reset()
 				}
 			}
-			hasOutput = true
 			if err := emit(map[string]any{
 				"response": map[string]any{
 					"candidates": []any{
@@ -983,7 +993,6 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 			if callID != "" {
 				fc["id"] = callID
 			}
-			hasOutput = true
 			if err := emit(map[string]any{
 				"response": map[string]any{
 					"candidates": []any{
@@ -1034,29 +1043,29 @@ func StreamCommandCodeNDJSONToCloudCode(r io.Reader, emit EventEmitter, opts Str
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if sawFinish || hasOutput {
-		return emit(map[string]any{
-			"response": map[string]any{
-				"candidates": []any{
-					map[string]any{
-						"index":        0,
-						"finishReason": finishReason,
-					},
-				},
-				"usageMetadata": map[string]any{
-					"promptTokenCount":     promptTokens,
-					"candidatesTokenCount": outputTokens,
-					"totalTokenCount":      promptTokens + outputTokens,
+	if !sawFinish {
+		return errors.New("CommandCode stream ended without a finish event")
+	}
+	return emit(map[string]any{
+		"response": map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"index":        0,
+					"finishReason": finishReason,
 				},
 			},
-		})
-	}
-	return nil
+			"usageMetadata": map[string]any{
+				"promptTokenCount":     promptTokens,
+				"candidatesTokenCount": outputTokens,
+				"totalTokenCount":      promptTokens + outputTokens,
+			},
+		},
+	})
 }
 
 // ConvertCommandCodeNDJSONToCloudCode aggregates a CommandCode NDJSON response body
 // into a single CloudCode JSON response envelope.
-func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens int) map[string]any {
+func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens int) (map[string]any, error) {
 	parts := make([]any, 0)
 	var textBuf strings.Builder
 	var thoughtBuf strings.Builder
@@ -1077,7 +1086,7 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 		}
 	}
 
-	_ = StreamCommandCodeNDJSONToCloudCode(bytes.NewReader(ndjsonBytes), func(ev map[string]any) error {
+	if err := StreamCommandCodeNDJSONToCloudCode(bytes.NewReader(ndjsonBytes), func(ev map[string]any) error {
 		resp, _ := ev["response"].(map[string]any)
 		if resp == nil {
 			return nil
@@ -1120,7 +1129,9 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 			textBuf.WriteString(asString(p["text"]))
 		}
 		return nil
-	}, StreamOptions{ApproxPromptTokens: approxPromptTokens})
+	}, StreamOptions{ApproxPromptTokens: approxPromptTokens}); err != nil {
+		return nil, err
+	}
 
 	flushThought()
 	flushText()
@@ -1142,7 +1153,7 @@ func ConvertCommandCodeNDJSONToCloudCode(ndjsonBytes []byte, approxPromptTokens 
 				"totalTokenCount":      promptTokens + outputTokens,
 			},
 		},
-	}
+	}, nil
 }
 
 // MaxConsecutiveInvalidToolLoops is the threshold at which identical repeated

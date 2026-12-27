@@ -1197,6 +1197,7 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 	toolCallsFlushed := false
 	emittedUsage := false
 	approxOutputChars := 0
+	sawTerminator := false
 
 	flushPendingToolCalls := func(finishReason string, usage map[string]any) error {
 		indices := make([]int, 0, len(tcNames))
@@ -1237,6 +1238,7 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 			return false, nil
 		}
 		if data == "[DONE]" {
+			sawTerminator = true
 			if !toolCallsFlushed && len(tcNames) > 0 {
 				if err := flushPendingToolCalls("STOP", nil); err != nil {
 					return false, err
@@ -1363,6 +1365,7 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 		}
 
 		if finishReason != "" && finishReason != "null" {
+			sawTerminator = true
 			gFinish := MapOpenAIFinishReason(finishReason)
 			if len(tcNames) > 0 && !toolCallsFlushed {
 				if err := flushPendingToolCalls(gFinish, usage); err != nil {
@@ -1400,6 +1403,9 @@ func StreamOpenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts Stre
 	})
 	if err != nil {
 		return err
+	}
+	if !sawTerminator {
+		return errors.New("OpenAI SSE stream ended without a finish reason or [DONE]")
 	}
 
 	if !toolCallsFlushed && len(tcNames) > 0 {
@@ -1826,6 +1832,7 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 	outputTokens := 0
 	approxOutputChars := 0
 	emittedUsage := false
+	sawTerminator := false
 
 	resolveToolArgs := func(idx int) map[string]any {
 		if sb := toolInputJSON[idx]; sb != nil && sb.Len() > 0 {
@@ -1880,7 +1887,11 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 			return false, nil
 		}
 		data := strings.TrimSpace(line[5:])
-		if data == "" || data == "[DONE]" {
+		if data == "" {
+			return false, nil
+		}
+		if data == "[DONE]" {
+			sawTerminator = true
 			return false, nil
 		}
 		var ev map[string]any
@@ -1889,6 +1900,9 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 		}
 
 		evType := asString(ev["type"])
+		if evType == "message_stop" {
+			sawTerminator = true
+		}
 		switch evType {
 		case "error":
 			msg := ""
@@ -2036,6 +2050,7 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 				stopReason = asString(delta["stop_reason"])
 			}
 			if stopReason != "" && stopReason != "null" {
+				sawTerminator = true
 				if err := flushPendingToolBlocks(); err != nil {
 					return false, err
 				}
@@ -2074,6 +2089,9 @@ func StreamAnthropicSSEToCloudCode(upstream io.Reader, emit EventEmitter, opts S
 	})
 	if err != nil {
 		return err
+	}
+	if !sawTerminator {
+		return errors.New("Anthropic SSE stream ended without message_stop or stop_reason")
 	}
 
 	// Flush any pending Anthropic tool_use blocks if stream reached EOF before content_block_stop
@@ -2168,23 +2186,88 @@ func WrapGenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamO
 	if maxLineBytes <= 0 {
 		maxLineBytes = MaxSSELineBytes
 	}
-	return readSSELines(upstream, maxLineBytes, func(line string) (bool, error) {
+	sawTerminator := false
+	err := readSSELines(upstream, maxLineBytes, func(line string) (bool, error) {
 		if !strings.HasPrefix(line, "data:") {
 			return false, nil
 		}
 		data := strings.TrimSpace(line[5:])
-		if data == "" || data == "[DONE]" {
+		if data == "" {
+			return false, nil
+		}
+		if data == "[DONE]" {
+			sawTerminator = true
 			return false, nil
 		}
 		var genResp any
 		if err := json.Unmarshal([]byte(data), &genResp); err != nil {
 			return false, nil
 		}
+		if genMap, ok := genResp.(map[string]any); ok {
+			if msg := ExtractProviderJSONError(genMap); msg != "" {
+				return false, errors.New(msg)
+			}
+			if genAIResponseHasFinish(genMap) {
+				sawTerminator = true
+			}
+		}
 		if err := emit(map[string]any{"response": genResp}); err != nil {
 			return false, err
 		}
 		return false, nil
 	})
+	if err != nil {
+		return err
+	}
+	if !sawTerminator {
+		return errors.New("GenAI SSE stream ended without a finish reason")
+	}
+	return nil
+}
+
+func genAIResponseHasFinish(genMap map[string]any) bool {
+	cands, _ := genMap["candidates"].([]any)
+	if len(cands) == 0 {
+		return false
+	}
+	cand, _ := cands[0].(map[string]any)
+	if cand == nil {
+		return false
+	}
+	fr := asString(cand["finishReason"])
+	if fr == "" {
+		fr = asString(cand["finish_reason"])
+	}
+	return fr != "" && fr != "null"
+}
+
+// ExtractProviderJSONError returns a provider error message from an HTTP 200 JSON body, if present.
+func ExtractProviderJSONError(parsed map[string]any) string {
+	if parsed == nil {
+		return ""
+	}
+	if errVal, ok := parsed["error"]; ok && errVal != nil {
+		switch e := errVal.(type) {
+		case string:
+			if strings.TrimSpace(e) != "" {
+				return e
+			}
+		case map[string]any:
+			if m := asString(e["message"]); strings.TrimSpace(m) != "" {
+				return m
+			}
+			return "Provider returned an error object"
+		default:
+			return "Provider returned an error"
+		}
+	}
+	if strings.EqualFold(asString(parsed["type"]), "error") {
+		if m := asString(parsed["message"]); strings.TrimSpace(m) != "" {
+			return m
+		}
+		return "Provider returned an error"
+	}
+	return ""
 }
 
 func firstMap(a, b any) map[string]any {

@@ -59,10 +59,35 @@ func TestHealthClassificationAndResetParsing(t *testing.T) {
 		}
 	}
 
-	// Genuine billing 400 classifies as permanent exhausted
-	dBill := ClassifyHTTPFailure(400, `{"error":{"message":"Your credit balance is too low to access the Anthropic API"}}`, "", 300000, now, nil)
-	if dBill.Category != StatusExhausted || !dBill.Permanent {
-		t.Fatalf("billing 400 misclassified: %+v", dBill)
+	// Ordinary 400 text that merely mentions billing/auth words must stay a request error.
+	for _, body := range []string{
+		`{"error":{"message":"Your credit balance is too low to access the Anthropic API"}}`,
+		`{"error":{"message":"tools[0].function.description: text about billing is too long"}}`,
+		`{"error":{"message":"authentication header example is invalid JSON"}}`,
+		`{"error":{"message":"unauthorized field in schema"}}`,
+	} {
+		d := ClassifyHTTPFailure(400, body, "", 300000, now, nil)
+		if d.Category != StatusClientError || d.ShouldFailover || d.Permanent {
+			t.Fatalf("loose 400 body %q misclassified: %+v", body, d)
+		}
+	}
+
+	dBill := ClassifyHTTPFailure(400, `{"error":{"code":"insufficient_quota","message":"quota exceeded"}}`, "", 300000, now, nil)
+	if dBill.Category != StatusExhausted || !dBill.Permanent || dBill.CooldownMs < PermanentBlockExpiryMs {
+		t.Fatalf("structured billing 400 misclassified: %+v", dBill)
+	}
+
+	h := NewAiProfileHealth()
+	h.RecordFailure("p_perm", d401, now)
+	until := h.GetCooldownUntilMs("p_perm")
+	if until <= now || until == math.MaxInt64 {
+		t.Fatalf("permanent 401 cooldownUntil = %d, want finite expiry", until)
+	}
+	if !h.IsHardBlocked("p_perm", now+1000) {
+		t.Fatalf("permanent 401 should still be blocked inside the expiry window")
+	}
+	if h.IsHardBlocked("p_perm", until) {
+		t.Fatalf("permanent 401 should expire at cooldownUntil")
 	}
 }
 

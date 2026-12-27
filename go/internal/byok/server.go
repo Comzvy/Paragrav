@@ -1720,6 +1720,14 @@ func (s *HybridProxyServer) reloadStateLocked() string {
 		if !os.IsNotExist(err) {
 			return fmt.Sprintf("Failed to stat config: %s", RedactSecrets(err.Error()))
 		}
+		emptyCfg := MigrateAndNormalizeConfig(nil)
+		if s.state.configHash != "" || len(ExtractSpecs(s.state.config)) > 0 {
+			s.clearHealthForChangedProfiles(s.state.config, emptyCfg)
+			s.state = serverState{
+				config:  emptyCfg,
+				slotMap: map[string]int{},
+			}
+		}
 		return ""
 	}
 	meta := statPathMeta(s.configPath, info)
@@ -1755,12 +1763,33 @@ func (s *HybridProxyServer) persistCurrentState() {
 	// Strict lock order: persistMu -> stateMu. Always snapshot the latest in-memory
 	// state under persistMu so concurrent callers cannot overwrite newer state with a stale snapshot.
 	s.stateMu.Lock()
-	cfg := deepCloneMap(s.state.config)
 	slotMap := make(map[string]int, len(s.state.slotMap))
 	for k, v := range s.state.slotMap {
 		slotMap[k] = v
 	}
+	memHash := s.state.configHash
 	s.stateMu.Unlock()
+
+	loaded, loadErr := LoadStoredState(s.configPath)
+	if loadErr != nil {
+		s.logger.Warn(fmt.Sprintf("Failed to re-read config before persist: %s", RedactSecrets(loadErr.Error())))
+		return
+	}
+	if loaded == nil || !loaded.Exists {
+		return
+	}
+	cfg := loaded.Config
+	if loaded.ConfigHash != "" && memHash != "" && loaded.ConfigHash != memHash {
+		s.stateMu.Lock()
+		s.clearHealthForChangedProfiles(s.state.config, loaded.Config)
+		s.state.config = loaded.Config
+		s.state.configHash = loaded.ConfigHash
+		s.state.mtimeNs = loaded.MtimeNs
+		s.state.ctimeNs = loaded.CtimeNs
+		s.state.size = loaded.Size
+		s.state.ino = loaded.Ino
+		s.stateMu.Unlock()
+	}
 
 	saved, err := SaveStoredState(s.configPath, cfg, slotMap)
 	if err != nil {
@@ -2544,6 +2573,21 @@ func (s *HybridProxyServer) executeByokAttempt(
 		}
 	}
 
+	if proto == "commandcode" {
+		ccObj, convErr := ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
+		if convErr != nil {
+			decision := ClassifyNetworkFailure(convErr, cooldownMs, activeSecrets)
+			return attemptResult{
+				outcome:     "FAILOVER_RETRYABLE",
+				decision:    &decision,
+				httpStatus:  http.StatusBadGateway,
+				contentType: "application/json; charset=utf-8",
+			}
+		}
+		writeJSONResponse(w, http.StatusOK, ccObj, nil)
+		return attemptResult{outcome: "SUCCEEDED", httpStatus: http.StatusOK}
+	}
+
 	var parsed map[string]any
 	trimmed := bytes.TrimSpace(bodyBuf)
 	if len(trimmed) == 0 {
@@ -2557,11 +2601,18 @@ func (s *HybridProxyServer) executeByokAttempt(
 			contentType: "application/json; charset=utf-8",
 		}
 	}
+	if msg := ExtractProviderJSONError(parsed); msg != "" {
+		decision := ClassifyNetworkFailure(errors.New(msg), cooldownMs, activeSecrets)
+		return attemptResult{
+			outcome:     "FAILOVER_RETRYABLE",
+			decision:    &decision,
+			httpStatus:  http.StatusBadGateway,
+			contentType: "application/json; charset=utf-8",
+		}
+	}
 
 	var ccObj map[string]any
 	switch proto {
-	case "commandcode":
-		ccObj = ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
 	case "genai":
 		ccObj = map[string]any{"response": parsed}
 	case "anthropic":

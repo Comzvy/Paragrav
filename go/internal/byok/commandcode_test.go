@@ -167,7 +167,10 @@ func TestStreamAndConvertCommandCodeNDJSON(t *testing.T) {
 		t.Fatalf("expected 5 emitted events (thought + 2 text + tool + finish), got %d", len(events))
 	}
 
-	agg := ConvertCommandCodeNDJSONToCloudCode([]byte(ndjson), 5)
+	agg, convErr := ConvertCommandCodeNDJSONToCloudCode([]byte(ndjson), 5)
+	if convErr != nil {
+		t.Fatalf("convert error: %v", convErr)
+	}
 	resp := agg["response"].(map[string]any)
 	um := resp["usageMetadata"].(map[string]any)
 	if um["promptTokenCount"] != 12 || um["candidatesTokenCount"] != 34 {
@@ -179,6 +182,10 @@ func TestStreamAndConvertCommandCodeNDJSON(t *testing.T) {
 	}
 	if parts[1].(map[string]any)["text"] != "Hello world" {
 		t.Fatalf("expected merged text 'Hello world', got %+v", parts[1])
+	}
+
+	if _, err := ConvertCommandCodeNDJSONToCloudCode([]byte(`{"type":"error","error":"insufficient credits"}`+"\n"), 0); err == nil {
+		t.Fatalf("CommandCode error event must fail conversion")
 	}
 }
 
@@ -339,7 +346,10 @@ func TestCommandCodeWhitespaceReasoningAndSchemaNormalization(t *testing.T) {
 		`{"type":"reasoning-end"}`,
 		`{"type":"finish","finishReason":"stop"}`,
 	}, "\n")
-	agg := ConvertCommandCodeNDJSONToCloudCode([]byte(realNDJSON), 0)
+	agg, convErr := ConvertCommandCodeNDJSONToCloudCode([]byte(realNDJSON), 0)
+	if convErr != nil {
+		t.Fatalf("convert real NDJSON: %v", convErr)
+	}
 	parts := agg["response"].(map[string]any)["candidates"].([]any)[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)
 	if len(parts) != 1 || parts[0].(map[string]any)["text"] != "Let me" {
 		t.Fatalf("expected internal space in real reasoning to be preserved, got %+v", parts)

@@ -202,8 +202,7 @@ func TestDownloaderSlowProgressingDownloadExceedsOldTotalTimeout(t *testing.T) {
 	dl := NewDownloader(DownloaderOptions{
 		InstallDir:     dir,
 		AllowTestHosts: true,
-		StallTimeout:   3 * time.Second,
-		DownloadLimit:  2 * time.Minute,
+		StallTimeout: 3 * time.Second,
 	})
 	started := time.Now()
 	if !dl.StartAsync(srv.URL+"/opencode-windows-x64.zip", sha) {
@@ -216,6 +215,63 @@ func TestDownloaderSlowProgressingDownloadExceedsOldTotalTimeout(t *testing.T) {
 	}
 	if elapsed < 30*time.Second {
 		t.Fatalf("slow server finished too quickly (%s); test did not exceed the old 30s total timeout", elapsed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode.exe")); err != nil {
+		t.Fatalf("opencode.exe missing: %v", err)
+	}
+}
+
+func TestDownloaderSlowProgressingDownloadNotCutByTotalTime(t *testing.T) {
+	pe := append([]byte("MZ"), bytes.Repeat([]byte{0x90}, 128)...)
+	zipBytes := makeTestZip(t, map[string][]byte{"opencode.exe": pe})
+	sum := sha256.Sum256(zipBytes)
+	sha := hex.EncodeToString(sum[:])
+
+	const (
+		parts         = 12
+		chunkInterval = 150 * time.Millisecond
+		totalCap      = 500 * time.Millisecond
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(zipBytes)))
+		flusher, _ := w.(http.Flusher)
+		chunk := (len(zipBytes) + parts - 1) / parts
+		if chunk < 1 {
+			chunk = 1
+		}
+		for i := 0; i < len(zipBytes); i += chunk {
+			time.Sleep(chunkInterval)
+			end := i + chunk
+			if end > len(zipBytes) {
+				end = len(zipBytes)
+			}
+			if _, err := w.Write(zipBytes[i:end]); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dl := NewDownloader(DownloaderOptions{
+		InstallDir:     dir,
+		AllowTestHosts: true,
+		StallTimeout:   800 * time.Millisecond,
+	})
+	started := time.Now()
+	if !dl.StartAsync(srv.URL+"/opencode-windows-x64.zip", sha) {
+		t.Fatal("expected StartAsync to succeed")
+	}
+	st := waitDownloadDone(t, dl, 10*time.Second)
+	elapsed := time.Since(started)
+	if st.State != "installed" {
+		t.Fatalf("slow progressing download was cut off: %+v", st)
+	}
+	if elapsed <= totalCap {
+		t.Fatalf("download finished in %s; test did not outlast a %s total-time cap", elapsed, totalCap)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "opencode.exe")); err != nil {
 		t.Fatalf("opencode.exe missing: %v", err)

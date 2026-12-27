@@ -26,7 +26,6 @@ const (
 	maxZipEntries        = 128
 	installerUserAgent   = "Paragrav-OpenCode-Installer/1.0"
 	defaultStallTimeout  = 30 * time.Second
-	defaultDownloadLimit = 15 * time.Minute
 	releaseLookupTimeout = 25 * time.Second
 )
 
@@ -67,7 +66,6 @@ type DownloaderOptions struct {
 	AllowTestHosts bool
 	Logger         func(string, ...any)
 	StallTimeout   time.Duration
-	DownloadLimit  time.Duration
 }
 
 // Downloader fetches and extracts opencode.exe on demand with SHA-256 verification.
@@ -85,7 +83,7 @@ func NewDownloader(opts DownloaderOptions) *Downloader {
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{
-			Timeout: 0, // stall timeout + per-phase context, not a whole-body deadline
+			Timeout: 0, // stall timeout + user cancel, not a whole-body deadline
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
@@ -99,9 +97,6 @@ func NewDownloader(opts DownloaderOptions) *Downloader {
 	}
 	if opts.StallTimeout <= 0 {
 		opts.StallTimeout = defaultStallTimeout
-	}
-	if opts.DownloadLimit <= 0 {
-		opts.DownloadLimit = defaultDownloadLimit
 	}
 	return &Downloader{opts: opts}
 }
@@ -349,7 +344,7 @@ func (d *Downloader) downloadExtract(ctx context.Context, archiveURL, targetDir,
 		st.Message = "Downloading OpenCode..."
 		st.Version = version
 	})
-	dlCtx, cancel := context.WithTimeout(ctx, d.opts.DownloadLimit)
+	dlCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, archiveURL, nil)
 	if err != nil {

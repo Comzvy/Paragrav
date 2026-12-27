@@ -340,7 +340,7 @@ func TestFullStackHeadlessStandaloneIntegration(t *testing.T) {
 
 	// 3. GET /__paragrav_standalone
 	t.Run("StandaloneHTML", func(t *testing.T) {
-		resp, err := client.Get(wbBase + "/__paragrav_standalone")
+		resp, err := client.Get(app.Workbench.WithBootSecret(wbBase + "/__paragrav_standalone"))
 		if err != nil {
 			t.Fatalf("GET /__paragrav_standalone error: %v", err)
 		}

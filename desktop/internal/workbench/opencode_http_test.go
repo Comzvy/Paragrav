@@ -22,13 +22,13 @@ type mockOpenCode struct {
 	port       int
 }
 
-func (m *mockOpenCode) Port() int                       { return m.port }
-func (m *mockOpenCode) BaseURL() string                 { return m.baseURL }
-func (m *mockOpenCode) AuthHeader() string              { return m.authHeader }
-func (m *mockOpenCode) Start(context.Context) error     { return nil }
-func (m *mockOpenCode) Stop()                           {}
-func (m *mockOpenCode) Restart(context.Context) error   { return nil }
-func (m *mockOpenCode) StatusJSON() string              { return `{"ok":true}` }
+func (m *mockOpenCode) Port() int                     { return m.port }
+func (m *mockOpenCode) BaseURL() string               { return m.baseURL }
+func (m *mockOpenCode) AuthHeader() string            { return m.authHeader }
+func (m *mockOpenCode) Start(context.Context) error   { return nil }
+func (m *mockOpenCode) Stop()                         {}
+func (m *mockOpenCode) Restart(context.Context) error { return nil }
+func (m *mockOpenCode) StatusJSON() string            { return `{"ok":true}` }
 
 var _ contracts.OpenCodeService = (*mockOpenCode)(nil)
 
@@ -81,11 +81,11 @@ func newOpenCodeTestServer(t *testing.T, upstream http.Handler) (*Server, *httpt
 		port:       uPort,
 	}
 	srv, err := New(Options{
-		Port:               0,
-		WebDir:             webDir,
-		Tokens:             tokens,
-		OpenCode:           mockOC,
-		OpenCodeSwitcher:   &mockOpenCodeSwitcher{engine: "opencode"},
+		Port:             0,
+		WebDir:           webDir,
+		Tokens:           tokens,
+		OpenCode:         mockOC,
+		OpenCodeSwitcher: &mockOpenCodeSwitcher{engine: "opencode"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +96,8 @@ func newOpenCodeTestServer(t *testing.T, upstream http.Handler) (*Server, *httpt
 }
 
 func TestOpenCodeStaticInjectsBootAndCookie(t *testing.T) {
-	_, ts, _ := newOpenCodeTestServer(t, http.NotFoundHandler())
-	resp, err := http.Get(ts.URL + "/__paragrav_opencode/")
+	srv, ts, _ := newOpenCodeTestServer(t, http.NotFoundHandler())
+	resp, err := http.Get(srv.WithBootSecret(ts.URL + "/__paragrav_opencode/"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestOpenCodeStaticInjectsBootAndCookie(t *testing.T) {
 
 func TestOpenCodeAPIAuthOriginAndUpstreamForwarding(t *testing.T) {
 	var sawAuth string
-	_, ts, _ := newOpenCodeTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv, ts, _ := newOpenCodeTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawAuth = r.Header.Get("Authorization")
 		if r.URL.Path == "/event" {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -148,7 +148,7 @@ func TestOpenCodeAPIAuthOriginAndUpstreamForwarding(t *testing.T) {
 	resp.Body.Close()
 
 	// Prime token via static index
-	idxResp, _ := http.Get(ts.URL + "/__paragrav_opencode/")
+	idxResp, _ := http.Get(srv.WithBootSecret(ts.URL + "/__paragrav_opencode/"))
 	idxResp.Body.Close()
 	var tokCookie string
 	for _, c := range idxResp.Cookies() {

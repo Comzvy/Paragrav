@@ -340,6 +340,48 @@
   // Route loopback sidecar iframe URLs (e.g. Swarm board on http://localhost:<port>/...)
   // through same-origin /__paragrav_sidecar/<port>/... so SameSite=Strict auth cookies
   // and static assets (styles.css, app.js, WebSockets) load cleanly inside WebView2.
+  var sidecarSecrets = {};
+  function sidecarTokenFromUrl(parsed) {
+    try {
+      return parsed.searchParams.get('token') || '';
+    } catch (_) {
+      return '';
+    }
+  }
+  function registerSidecarPort(port, token) {
+    if (sidecarSecrets[port]) return sidecarSecrets[port];
+    try {
+      var xhr = new global.XMLHttpRequest();
+      xhr.open('POST', '/__paragrav_sidecar/register', false);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      var headerToken = typeof global.__AG_NATIVE_BRIDGE_TOKEN__ === 'string'
+        ? global.__AG_NATIVE_BRIDGE_TOKEN__
+        : '';
+      if (headerToken) {
+        xhr.setRequestHeader('X-Paragrav-Bridge-Token', headerToken);
+      }
+      xhr.send(JSON.stringify({ port: port, token: token || '' }));
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
+        var parsed = JSON.parse(xhr.responseText);
+        if (parsed && parsed.secret) {
+          sidecarSecrets[port] = String(parsed.secret);
+          return sidecarSecrets[port];
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+  function withSidecarSecret(url, secret) {
+    if (!secret || typeof url !== 'string' || !url) return url;
+    if (url.indexOf('ag_wb=') >= 0) return url;
+    var hash = '';
+    var hashIdx = url.indexOf('#');
+    if (hashIdx >= 0) {
+      hash = url.slice(hashIdx);
+      url = url.slice(0, hashIdx);
+    }
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'ag_wb=' + encodeURIComponent(secret) + hash;
+  }
   function rewriteSidecarUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl) return rawUrl;
     var trimmed = rawUrl.trim();
@@ -357,13 +399,18 @@
       if (!port || port < 1024 || port > 65535) return rawUrl;
       var selfPort = parseInt(loc.port || '', 10);
       if (selfPort && port === selfPort) return rawUrl;
-      if ((port >= 45157 && port <= 45172) || (port >= 45257 && port <= 45272)) {
+      if ((port >= 45157 && port <= 45172) || (port >= 45257 && port <= 45274)) {
         return rawUrl;
       }
       var path = parsed.pathname || '/';
       if (path.indexOf('/__paragrav_sidecar/') === 0) return rawUrl;
       if (path.charAt(0) !== '/') path = '/' + path;
-      return loc.origin + '/__paragrav_sidecar/' + port + path + (parsed.search || '') + (parsed.hash || '');
+      var secret = registerSidecarPort(port, sidecarTokenFromUrl(parsed));
+      if (!secret) return rawUrl;
+      return withSidecarSecret(
+        loc.origin + '/__paragrav_sidecar/' + port + path + (parsed.search || '') + (parsed.hash || ''),
+        secret
+      );
     } catch (_) {
       return rawUrl;
     }

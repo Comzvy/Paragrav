@@ -122,6 +122,9 @@ func TestPortsAndFallback(t *testing.T) {
 	if !IsReservedLoopbackPort(45257) || !IsReservedLoopbackPort(45260) || !IsReservedLoopbackPort(45157) {
 		t.Fatal("expected Paragrav and legacy ports to be marked reserved")
 	}
+	if !IsReservedLoopbackPort(45273) || !IsReservedLoopbackPort(45274) {
+		t.Fatal("expected OpenCode ports 45273 and 45274 to be reserved")
+	}
 	if IsReservedLoopbackPort(54321) {
 		t.Fatal("54321 should not be reserved")
 	}

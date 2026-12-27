@@ -71,7 +71,7 @@ type Options struct {
 	CoreDownloader contracts.CoreDownloaderService
 
 	// OpenCode optionally provides the second engine supervisor + binary downloader over /__paragrav_opencode/* and /__oc_api/*.
-	OpenCode          contracts.OpenCodeService
+	OpenCode           contracts.OpenCodeService
 	OpenCodeDownloader contracts.OpenCodeDownloaderService
 	OpenCodeSwitcher   contracts.OpenCodeSwitcher
 
@@ -111,6 +111,8 @@ type Server struct {
 	gwTransport   *http.Transport
 	ocTransport   *http.Transport
 	sidecarProxy  *sidecarProxy
+
+	uiSecret string
 
 	ocTokenOnce sync.Once
 	ocTokenVal  string
@@ -156,7 +158,10 @@ func New(opts Options) (*Server, error) {
 			ForceAttemptHTTP2:     false,
 			ResponseHeaderTimeout: 0,
 		},
-		sidecarProxy:  newSidecarProxy(),
+		sidecarProxy: newSidecarProxy(),
+	}
+	if err := s.initUISecret(); err != nil {
+		return nil, fmt.Errorf("generate workbench UI secret: %w", err)
 	}
 	s.assetVersion = ComputeWebAssetVersion(opts.WebDir, config.AppVersionCode, assets.AssetVersion())
 	s.handler = http.HandlerFunc(s.serveHTTP)
@@ -440,6 +445,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	path := r.URL.Path
 
+	if !s.isAllowedWorkbenchHost(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Forbidden host",
+		})
+		return
+	}
+
 	// 1. Paragrav Desktop internal endpoints (always handled locally).
 	switch {
 	case strings.HasPrefix(path, "/__paragrav_bridge/"):
@@ -462,6 +475,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/__paragrav_sys/"):
 		s.handleGatewaySysProxy(w, r)
+		return
+	case path == "/__paragrav_sidecar/register":
+		s.handleSidecarRegister(w, r)
 		return
 	case strings.HasPrefix(path, "/__paragrav_sidecar/"):
 		s.handleSidecarProxy(w, r)
@@ -502,6 +518,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.opts.OpenCodeSwitcher != nil && s.opts.OpenCodeSwitcher.ActiveEngine() == "opencode" {
+			if !s.requireUISession(w, r) {
+				return
+			}
 			http.Redirect(w, r, "/__paragrav_opencode/", http.StatusFound)
 			return
 		}

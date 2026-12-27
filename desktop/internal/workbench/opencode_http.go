@@ -49,6 +49,13 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	relCheck := strings.TrimPrefix(r.URL.Path, "/__paragrav_opencode")
+	relCheck = strings.TrimPrefix(relCheck, "/")
+	if relCheck == "" || relCheck == "index.html" {
+		if !s.requireUISession(w, r) {
+			return
+		}
+	}
 	rel := strings.TrimPrefix(r.URL.Path, "/__paragrav_opencode")
 	rel = strings.TrimPrefix(rel, "/")
 	if rel == "" {
@@ -138,6 +145,7 @@ func (s *Server) handleOpenCodeStatic(w http.ResponseWriter, r *http.Request) {
 			SameSite: http.SameSiteStrictMode,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		s.writeFrameProtection(w)
 	} else if strings.HasSuffix(rel, ".js") {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	} else if strings.HasSuffix(rel, ".css") {
@@ -776,10 +784,10 @@ func (s *Server) handleOpenCodeEngine(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": strings.TrimSpace(req.Name), "path": md})
 	case "saveHandoff":
 		var req struct {
-			Source   string `json:"source"`
-			Title    string `json:"title"`
+			Source    string `json:"source"`
+			Title     string `json:"title"`
 			Workspace string `json:"workspace"`
-			Markdown string `json:"markdown"`
+			Markdown  string `json:"markdown"`
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, maxOpenCodeHandoffBytes*4)).Decode(&req)
 		if req.Markdown == "" {

@@ -333,7 +333,7 @@ func runGUIWithSplash(rootCtx context.Context, cancelRoot context.CancelFunc, cf
 				// Mark real navigation active BEFORE Navigate so OnNavCompleted
 				// captures the real workbench/standalone UI, NEVER the splash HTML.
 				targetNavigated.Store(true)
-				_ = h.Navigate(app.StartURL)
+				_ = h.Navigate(app.NativeStartURL)
 
 				// Fallback screenshot timer in case NavigationCompleted fires late.
 				if strings.TrimSpace(cfg.ScreenshotPath) != "" {
@@ -457,10 +457,10 @@ func handleTrayAction(
 		}
 		if viewingStandalone.Load() {
 			viewingStandalone.Store(false)
-			_ = host.Navigate(fmt.Sprintf("%s/?hostTheme=%s", app.Workbench.BaseURL(), theme))
+			_ = host.Navigate(app.Workbench.WithBootSecret(fmt.Sprintf("%s/?hostTheme=%s", app.Workbench.BaseURL(), theme)))
 		} else {
 			viewingStandalone.Store(true)
-			_ = host.Navigate(fmt.Sprintf("%s/__paragrav_standalone?hostTheme=%s&useWebSocket=false", app.Workbench.BaseURL(), theme))
+			_ = host.Navigate(app.Workbench.WithBootSecret(fmt.Sprintf("%s/__paragrav_standalone?hostTheme=%s&useWebSocket=false", app.Workbench.BaseURL(), theme)))
 		}
 	case win32.TrayActionRestartCore:
 		if app != nil && app.Core != nil {

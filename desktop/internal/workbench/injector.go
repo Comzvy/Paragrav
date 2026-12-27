@@ -348,6 +348,9 @@ func (s *Server) buildEndpointsJSON(baseURL string, uiPort int) string {
 }
 
 func (s *Server) handleWorkbenchIndex(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUISession(w, r) {
+		return
+	}
 	if s.opts.WebDir == "" {
 		s.handleStandalonePage(w, r)
 		return
@@ -365,6 +368,9 @@ func (s *Server) handleWorkbenchIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStandalonePage(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUISession(w, r) {
+		return
+	}
 	data := s.buildBootInjectionData(r, false)
 	injected := InjectStandaloneHTML(string(assets.StandaloneHTML), data)
 	s.writeInjectedHTML(w, r, injected, data.CSRFToken)
@@ -387,6 +393,7 @@ func (s *Server) writeInjectedHTML(w http.ResponseWriter, r *http.Request, html,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", cacheControlNoStore)
+	s.writeFrameProtection(w)
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write([]byte(html))

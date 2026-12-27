@@ -355,6 +355,7 @@ func TestRemoteHostFullWebBundlesAndAndroidWebViewE2E(t *testing.T) {
 		EphemeralPort:    true,
 		WorkbenchBaseURL: wb.BaseURL(),
 	})
+	rh.SetWorkbenchUICookie(wb.UISessionCookieValue())
 	if err := rh.Start(ctx); err != nil {
 		t.Fatalf("RemoteHost.Start: %v", err)
 	}

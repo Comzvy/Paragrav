@@ -22,6 +22,8 @@ var _gemSettingsGhostTimer = 0;
 var _gemSettingsGhostEl = null;
 var _gemPendingSettingsGhost = null;
 var _gemSuppressSettingsGhostUntil = 0;
+var _gemSettingsScrollBound = false;
+var _gemSettingsScrollRaf = 0;
 var _gemRightAnimTimer = 0;
 var _gemRightAnimCleanup = null;
 var _gemLeftAnimTimer = 0;
@@ -973,6 +975,96 @@ function flushPendingSettingsCloseGhost(doc) {
   return false;
 }
 
+function findActiveSettingsScrollTop(scroller) {
+  if (!scroller) return 0;
+  var maxTop = 0;
+  try {
+    var direct = scroller.scrollTop || 0;
+    if (direct > maxTop) maxTop = direct;
+    var inner = scroller.querySelectorAll ? scroller.querySelectorAll('.overflow-y-auto, .overflow-auto') : [];
+    for (var i = 0; i < inner.length; i++) {
+      var el = inner[i];
+      if (!el || el === scroller) continue;
+      if (el.offsetParent === null) continue;
+      var top = el.scrollTop || 0;
+      if (top > maxTop) maxTop = top;
+    }
+  } catch (_) {}
+  return maxTop;
+}
+
+function syncSettingsHeaderCollapseState(doc, headerEl, scroller, skipDomTagging) {
+  if (!doc || !headerEl || !scroller) return;
+  try {
+    if (!skipDomTagging && scroller.querySelectorAll) {
+      var h2s = scroller.querySelectorAll('h2');
+      var prevActive = scroller.querySelectorAll('.agy-gem-settings-large-title, .agy-gem-settings-large-desc, .agy-gem-settings-large-hdr');
+      for (var p = 0; p < prevActive.length; p++) {
+        prevActive[p].classList.remove('agy-gem-settings-large-title');
+        prevActive[p].classList.remove('agy-gem-settings-large-desc');
+        prevActive[p].classList.remove('agy-gem-settings-large-hdr');
+      }
+      for (var i = 0; i < h2s.length; i++) {
+        var h2 = h2s[i];
+        if (!h2 || h2.offsetParent === null) continue;
+        if (h2.closest && h2.closest('.agy-card, [data-agy-remote-embedded], [data-agy-ai-models-card], [data-agy-google-accounts-card], [data-agy-catalogue-card], .agy-remote-modal')) {
+          continue;
+        }
+        h2.classList.add('agy-gem-settings-large-title');
+        var wrap = h2.parentElement;
+        if (wrap) {
+          var hdrBox = wrap.closest ? wrap.closest('.mb-2') : null;
+          if (hdrBox && !hdrBox.querySelector('button')) {
+            hdrBox.classList.add('agy-gem-settings-large-hdr');
+          }
+          var desc = wrap.querySelector(':scope > div.text-muted-foreground, :scope > div.mt-1');
+          if (desc && !desc.querySelector('button')) {
+            desc.classList.add('agy-gem-settings-large-desc');
+          }
+        }
+        break;
+      }
+    }
+    var crumbs = headerEl.querySelector ? headerEl.querySelector('[data-testid="settings-fullscreen-breadcrumbs"]') : null;
+    if (!skipDomTagging && crumbs && crumbs.children) {
+      var crumbKids = crumbs.children;
+      for (var ck = 0; ck < crumbKids.length; ck++) {
+        if (crumbKids[ck] && crumbKids[ck].classList) {
+          crumbKids[ck].classList.remove('agy-gem-settings-crumb-tail');
+          crumbKids[ck].classList.remove('agy-gem-settings-crumb-sep');
+        }
+      }
+      var labelEls = [];
+      for (var cl = 0; cl < crumbKids.length; cl++) {
+        var child = crumbKids[cl];
+        if (!child || !child.classList) continue;
+        var tag = (child.tagName || '').toUpperCase();
+        if (tag === 'SPAN' && !child.classList.contains('google-symbols')) {
+          labelEls.push(child);
+        }
+      }
+      if (labelEls.length >= 2) {
+        var tail = labelEls[labelEls.length - 1];
+        tail.classList.add('agy-gem-settings-crumb-tail');
+        if (tail.previousElementSibling && tail.previousElementSibling.classList) {
+          tail.previousElementSibling.classList.add('agy-gem-settings-crumb-sep');
+        }
+      }
+    }
+    var hasVisibleLargeTitle = Boolean(scroller.querySelector && scroller.querySelector('.agy-gem-settings-large-title'));
+    if (crumbs && crumbs.querySelector && crumbs.querySelector('.agy-gem-settings-crumb-tail') && hasVisibleLargeTitle) {
+      headerEl.setAttribute('data-agy-hdr-collapse', '1');
+    } else {
+      headerEl.removeAttribute('data-agy-hdr-collapse');
+    }
+    if (findActiveSettingsScrollTop(scroller) >= 32) {
+      headerEl.setAttribute('data-agy-hdr-scrolled', '1');
+    } else {
+      headerEl.removeAttribute('data-agy-hdr-scrolled');
+    }
+  } catch (_) {}
+}
+
 function tagSettingsShellParts(parts) {
   if (!parts || !parts.shell) return;
   gemToggleClass(parts.shell, SIDEBAR_CLASSES.SETTINGS_SHELL, true);
@@ -1106,6 +1198,10 @@ function syncSettingsLayoutState(docArg, opts) {
         }
       } catch (_) {}
     }
+  }
+
+  if (settingsParts && settingsParts.header && settingsScroller) {
+    syncSettingsHeaderCollapseState(doc, settingsParts.header, settingsScroller, skipHeavyInjectors);
   }
 
   // Zero-delay synchronous Settings card injection on initial Settings open,
@@ -2321,6 +2417,39 @@ function installGeminiDomHooks(docArg) {
         runResize();
       }
     }, { passive: true });
+  }
+
+  if (!_gemSettingsScrollBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    _gemSettingsScrollBound = true;
+    document.addEventListener('scroll', function (ev) {
+      try {
+        var target = ev && ev.target;
+        if (!target || target.nodeType !== 1 || !target.closest) return;
+        var settingsScroller = target.closest('[data-testid="settings-main-scroller"]');
+        if (!settingsScroller) return;
+        if (_gemSettingsScrollRaf) return;
+        var runScroll = function () {
+          _gemSettingsScrollRaf = 0;
+          try {
+            var hdr = document.querySelector('.agy-gem-settings-header');
+            if (!hdr) return;
+            var top = typeof target === 'object' && target !== settingsScroller && typeof target.scrollTop === 'number'
+              ? target.scrollTop
+              : findActiveSettingsScrollTop(settingsScroller);
+            if (top >= 32) {
+              hdr.setAttribute('data-agy-hdr-scrolled', '1');
+            } else {
+              hdr.removeAttribute('data-agy-hdr-scrolled');
+            }
+          } catch (_) {}
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          _gemSettingsScrollRaf = requestAnimationFrame(runScroll);
+        } else {
+          runScroll();
+        }
+      } catch (_) {}
+    }, true);
   }
 
   if (!subscribed || doc.body) {

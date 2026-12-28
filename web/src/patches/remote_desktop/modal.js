@@ -113,6 +113,78 @@ function buildScannerSvgIcon(kind) {
   return svg;
 }
 
+function buildRemoteIcon(kind, size) {
+  var ns = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS ? document.createElementNS(ns, 'svg') : document.createElement('svg');
+  var sz = size || 20;
+  if (svg.setAttribute) {
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(sz));
+    svg.setAttribute('height', String(sz));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+  }
+  function addPath(d) {
+    var p = document.createElementNS ? document.createElementNS(ns, 'path') : document.createElement('path');
+    if (p.setAttribute) p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  function addCircle(cx, cy, r) {
+    var c = document.createElementNS ? document.createElementNS(ns, 'circle') : document.createElement('circle');
+    if (c.setAttribute) {
+      c.setAttribute('cx', String(cx));
+      c.setAttribute('cy', String(cy));
+      c.setAttribute('r', String(r));
+    }
+    svg.appendChild(c);
+  }
+  function addRect(x, y, w, h, rx) {
+    var r = document.createElementNS ? document.createElementNS(ns, 'rect') : document.createElement('rect');
+    if (r.setAttribute) {
+      r.setAttribute('x', String(x));
+      r.setAttribute('y', String(y));
+      r.setAttribute('width', String(w));
+      r.setAttribute('height', String(h));
+      if (rx) r.setAttribute('rx', String(rx));
+    }
+    svg.appendChild(r);
+  }
+  if (kind === 'phone') {
+    addRect(7, 2.5, 10, 19, 2.2);
+    addPath('M11 18.5h2');
+  } else if (kind === 'monitor') {
+    addRect(2.5, 4, 19, 12.5, 2);
+    addPath('M8 20.5h8');
+    addPath('M12 16.5v4');
+  } else if (kind === 'globe') {
+    addCircle(12, 12, 9);
+    addPath('M3 12h18');
+    addPath('M12 3a14 14 0 0 1 0 18');
+    addPath('M12 3a14 14 0 0 0 0 18');
+  } else if (kind === 'check') {
+    addPath('M5.5 12.5l4.2 4.2L18.5 7.8');
+  } else if (kind === 'refresh') {
+    addPath('M20 11a8 8 0 1 0 2 5.3');
+    addPath('M20 4v7h-7');
+  } else if (kind === 'qr') {
+    addRect(3.5, 3.5, 6, 6, 1.2);
+    addRect(14.5, 3.5, 6, 6, 1.2);
+    addRect(3.5, 14.5, 6, 6, 1.2);
+    addPath('M14.5 14.5h2.5v2.5h-2.5z');
+    addPath('M19 19h1.5v1.5H19z');
+  } else if (kind === 'chevronRight') {
+    addPath('M9 6l6 6-6 6');
+  } else if (kind === 'close') {
+    addPath('M6 6l12 12');
+    addPath('M18 6L6 18');
+  }
+  return svg;
+}
+
 function openFullscreenQrScanner(callbacks) {
   ensureRemoteStyles();
   closeFullscreenQrScanner();
@@ -517,6 +589,8 @@ function mountRemoteUi(autoStartScanner, opts) {
   var modal = null;
   var rootEl = null;
   var body = document.createElement('div');
+  var activePairSheet = null;
+  var activePairSwipeCtrl = null;
 
   if (isEmbedded) {
     rootEl = document.createElement('div');
@@ -692,6 +766,7 @@ function mountRemoteUi(autoStartScanner, opts) {
     if (!isSessionAlive()) return;
     connectingUuid = '';
     if (res && res.ok) {
+      closePairSheet();
       cfg = loadRemoteConfig();
       dismissIfModal();
       if (isEmbedded && isSessionAlive()) render();
@@ -707,282 +782,78 @@ function mountRemoteUi(autoStartScanner, opts) {
   };
   window.__agOnRemoteModalWorkspaceRefresh = onWorkspaceRefreshHandler;
 
-  function render() {
-    wsState = getWorkspaceState();
-    var inDesktop = isRemoteWorkspace();
-    var hasConnectedDesktop = !!(wsState.connected && wsState.uuid);
-    var desktopTabLabel = hasConnectedDesktop && wsState.name ? wsState.name : 'Desktop';
-
-    // Map discovered instances by UUID so Saved Desktops know live online/offline status
-    var liveByUuid = {};
-    for (var idx = 0; idx < discoveryState.instances.length; idx++) {
-      var instItem = discoveryState.instances[idx];
-      if (instItem && instItem.uuid) {
-        liveByUuid[instItem.uuid] = instItem;
-      }
+  function closePairSheet() {
+    if (activePairSwipeCtrl) {
+      try { activePairSwipeCtrl.destroy(); } catch (_) {}
+      activePairSwipeCtrl = null;
     }
-
-    var scrollHost = getScrollContainer();
-    var prevScrollTop = (scrollHost && scrollHost.scrollTop) || 0;
-
-    body.innerHTML = '';
-
-    // 1. Workspace Switcher inside Remote Settings
-    var swHdr = document.createElement('div');
-    swHdr.className = 'agy-remote-section-hdr';
-    var swTitle = document.createElement('span');
-    swTitle.textContent = 'Workspace';
-    swHdr.appendChild(swTitle);
-    if (hasConnectedDesktop) {
-      var discBtn = document.createElement('button');
-      discBtn.type = 'button';
-      discBtn.className = 'agy-remote-btn agy-remote-btn-danger';
-      discBtn.textContent = 'Disconnect';
-      discBtn.addEventListener('click', function () {
-        dismissIfModal();
-        disconnectRemoteDesktop();
-      });
-      swHdr.appendChild(discBtn);
+    if (activePairSheet && activePairSheet.parentNode) {
+      activePairSheet.parentNode.removeChild(activePairSheet);
     }
-    body.appendChild(swHdr);
+    activePairSheet = null;
+  }
 
-    var swBar = document.createElement('div');
-    swBar.className = 'agy-remote-ws-switch';
-
-    var androidTab = document.createElement('button');
-    androidTab.type = 'button';
-    androidTab.className = 'agy-remote-ws-tab' + (!inDesktop ? ' agy-remote-ws-tab-active' : '');
-    androidTab.textContent = 'Android';
-    androidTab.addEventListener('click', function () {
-      if (inDesktop) {
-        dismissIfModal();
-        switchToLocalWorkspace();
+  function openPairDesktopSheet(showStatus, handleScannedText) {
+    closePairSheet();
+    var pairBackdrop = document.createElement('div');
+    pairBackdrop.className = 'agy-remote-backdrop agy-remote-pair-backdrop';
+    pairBackdrop.setAttribute('data-testid', 'agy-remote-pair-sheet');
+    pairBackdrop.style.zIndex = '100010';
+    pairBackdrop.addEventListener('click', function (ev) {
+      if (ev.target === pairBackdrop) {
+        closePairSheet();
       }
     });
 
-    var connectedLive = hasConnectedDesktop ? liveByUuid[wsState.uuid] : null;
-    var connectedIsOffline = !!(connectedLive && connectedLive.status === 'offline');
-    var desktopTab = document.createElement('button');
-    desktopTab.type = 'button';
-    desktopTab.className = 'agy-remote-ws-tab' + (inDesktop ? ' agy-remote-ws-tab-desktop-active' : '');
-    desktopTab.disabled = !hasConnectedDesktop || connectedIsOffline || (connectingUuid === wsState.uuid && hasConnectedDesktop);
-    var dDot = document.createElement('span');
-    dDot.className = 'agy-remote-dot ' + ((hasConnectedDesktop && !connectedIsOffline) ? 'agy-remote-dot-online' : 'agy-remote-dot-offline');
-    var dTxt = document.createElement('span');
-    dTxt.style.overflow = 'hidden';
-    dTxt.style.textOverflow = 'ellipsis';
-    dTxt.textContent = (connectingUuid && connectingUuid === wsState.uuid)
-      ? 'Connecting...'
-      : (connectedIsOffline ? ((wsState.name || 'Desktop') + ' (Offline)') : desktopTabLabel);
-    dTxt.title = dTxt.textContent;
-    desktopTab.appendChild(dDot);
-    desktopTab.appendChild(dTxt);
-    desktopTab.addEventListener('click', function () {
-      if (!inDesktop && hasConnectedDesktop && !connectedIsOffline) {
-        startConnect(wsState.uuid, wsState.name || 'Desktop', wsState.uuid);
-      }
-    });
+    var pairModal = document.createElement('div');
+    pairModal.className = 'agy-remote-modal agy-remote-modal-dialog';
+    pairModal.setAttribute('role', 'dialog');
+    pairModal.setAttribute('aria-label', 'Pair New Desktop');
 
-    swBar.appendChild(androidTab);
-    swBar.appendChild(desktopTab);
-    body.appendChild(swBar);
+    var handle = document.createElement('div');
+    handle.className = 'agy-sheet-handle';
+    handle.title = 'Swipe down to dismiss';
+    var handlePill = document.createElement('div');
+    handlePill.className = 'agy-sheet-handle-pill';
+    handle.appendChild(handlePill);
+    pairModal.appendChild(handle);
 
-    if (connectError) {
-      var errBanner = document.createElement('div');
-      errBanner.className = 'agy-remote-error-box';
-      errBanner.textContent = connectError;
-      body.appendChild(errBanner);
-    }
+    var header = document.createElement('div');
+    header.className = 'agy-remote-header';
+    var title = document.createElement('h2');
+    title.className = 'agy-remote-title';
+    title.textContent = 'Pair New Desktop';
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'agy-remote-sheet-close';
+    closeBtn.setAttribute('aria-label', 'Close pairing sheet');
+    closeBtn.appendChild(buildRemoteIcon('close', 18));
+    closeBtn.addEventListener('click', closePairSheet);
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+    pairModal.appendChild(header);
 
-    // 1b. Desktop API Keys (BYOK) configured directly on Paragrav Desktop
-    renderDesktopByokSection(body);
-
-    // 2. Online Desktops (Auto-Discovered)
-    var onlineHdr = document.createElement('div');
-    onlineHdr.className = 'agy-remote-section-hdr';
-    var onlineCount = 0;
-    for (var c = 0; c < discoveryState.instances.length; c++) {
-      if (discoveryState.instances[c].status !== 'offline') onlineCount++;
-    }
-    var onlineTitle = document.createElement('span');
-    onlineTitle.textContent = 'Desktops (' + onlineCount + ' online)';
-    var refreshBtn = document.createElement('button');
-    refreshBtn.type = 'button';
-    refreshBtn.className = 'agy-remote-btn';
-    refreshBtn.textContent = discoveryState.loading ? 'Refreshing...' : 'Refresh';
-    refreshBtn.disabled = discoveryState.loading;
-    refreshBtn.addEventListener('click', refreshOnlineInstances);
-    onlineHdr.appendChild(onlineTitle);
-    onlineHdr.appendChild(refreshBtn);
-    body.appendChild(onlineHdr);
-
-    if (discoveryState.loading) {
-      var loadHint = document.createElement('div');
-      loadHint.className = 'agy-remote-hint';
-      loadHint.textContent = 'Checking available Desktop Paragrav hosts...';
-      body.appendChild(loadHint);
-    } else {
-      if (discoveryState.byokOnly || discoveryState.cloudAuthRequired) {
-        var byokBox = document.createElement('div');
-        byokBox.className = 'agy-remote-info-notice';
-        byokBox.textContent = 'BYOK-Only / Without Account mode: Pair any Desktop without a Google account by scanning or pasting its Direct / LAN Pairing Link below (Desktop -> Settings -> Remote -> Direct / LAN Remote Control).';
-        body.appendChild(byokBox);
-      } else if (discoveryState.authRequired) {
-        var authBox = document.createElement('div');
-        authBox.className = 'agy-remote-auth-notice';
-        authBox.textContent = 'Sign in with a Google account for Cloud Relay auto-discovery, or pair directly without an account using a Direct / LAN Pairing Link below.';
-        body.appendChild(authBox);
-      }
-      if (discoveryState.error) {
-        var errEl = document.createElement('div');
-        errEl.className = 'agy-remote-error-box';
-        errEl.textContent = discoveryState.error;
-        body.appendChild(errEl);
-      }
-      if (discoveryState.instances.length === 0 && !discoveryState.error) {
-        var emptyOnline = document.createElement('div');
-        emptyOnline.className = 'agy-remote-hint';
-        emptyOnline.textContent = (discoveryState.byokOnly || discoveryState.cloudAuthRequired)
-          ? 'No saved Direct Desktops online yet. Enable Direct / LAN Remote Control on Desktop Paragrav and scan its QR code or paste the link below.'
-          : 'No Desktop instances online. Enable Remote Control (Cloud WebRTC or Direct / LAN) on Desktop Paragrav, then tap Refresh.';
-        body.appendChild(emptyOnline);
-      } else if (discoveryState.instances.length > 0) {
-        discoveryState.instances.forEach(function (inst) {
-          var isOffline = inst.status === 'offline';
-          var isDirectInst = inst.mode === 'direct' || /^direct-[0-9a-f]{12}$/.test(inst.uuid || '');
-          var isActive = hasConnectedDesktop && wsState.uuid === inst.uuid;
-          var isConnecting = connectingUuid === inst.uuid;
-
-          var card = document.createElement('div');
-          card.className = 'agy-remote-card'
-            + (isActive ? ' agy-remote-card-active' : '')
-            + (isOffline ? ' agy-remote-card-offline' : '');
-
-          var topLine = document.createElement('div');
-          topLine.className = 'agy-remote-card-top';
-          var nm = document.createElement('span');
-          nm.className = 'agy-remote-card-name';
-          nm.textContent = inst.name || 'Desktop';
-          topLine.appendChild(nm);
-
-          var pills = document.createElement('div');
-          pills.className = 'agy-remote-row';
-          pills.style.flexWrap = 'nowrap';
-          pills.style.flexShrink = '0';
-          if (isDirectInst) {
-            var modePill = document.createElement('span');
-            modePill.className = 'agy-remote-pill agy-remote-pill-syncing';
-            modePill.textContent = 'Direct';
-            pills.appendChild(modePill);
-          }
-          pills.appendChild(buildStatusPill(inst.status));
-          topLine.appendChild(pills);
-
-          var bottomLine = document.createElement('div');
-          bottomLine.className = 'agy-remote-card-bottom';
-          var sub = document.createElement('span');
-          sub.className = 'agy-remote-card-id';
-          if (isDirectInst) {
-            var directSub = inst.url || inst.uuid.slice(0, 14);
-            if (inst.tokenExpired) directSub += ' · Token rotated (re-scan QR)';
-            else if (inst.authMode === 'byok_only') directSub += ' · BYOK-Only';
-            sub.textContent = directSub;
-          } else {
-            sub.textContent = inst.version ? ('Paragrav v' + inst.version) : inst.uuid.slice(0, 12);
-          }
-          sub.title = sub.textContent;
-
-          var goBtn = document.createElement('button');
-          goBtn.type = 'button';
-          goBtn.className = 'agy-remote-btn' + (isOffline || isActive ? '' : ' agy-remote-btn-primary');
-          if (isConnecting) {
-            goBtn.textContent = 'Connecting...';
-            goBtn.disabled = true;
-          } else if (isOffline) {
-            goBtn.textContent = inst.tokenExpired ? 'Re-pair' : 'Offline';
-            goBtn.disabled = true;
-          } else if (isActive) {
-            goBtn.textContent = inDesktop ? 'Active' : 'Switch';
-            goBtn.disabled = inDesktop;
-          } else {
-            goBtn.textContent = 'Connect';
-            goBtn.disabled = !!connectingUuid;
-          }
-          goBtn.addEventListener('click', function () {
-            if (isOffline || goBtn.disabled) return;
-            startConnect(inst.uuid, inst.name || 'Desktop', inst.uuid);
-          });
-
-          bottomLine.appendChild(sub);
-          bottomLine.appendChild(goBtn);
-          card.appendChild(topLine);
-          card.appendChild(bottomLine);
-          body.appendChild(card);
-        });
-      }
-    }
-
-    // 3. Pair via QR / Link
-    var pairHdr = document.createElement('div');
-    pairHdr.className = 'agy-remote-section-hdr';
-    pairHdr.textContent = 'Pair via QR Code or Link';
-    body.appendChild(pairHdr);
-
-    var statusEl = document.createElement('div');
-    statusEl.className = 'agy-remote-hint';
-    statusEl.style.color = 'var(--primary, #007acc)';
-    statusEl.style.display = 'none';
-
-    function showStatus(msg, isErr) {
-      statusEl.textContent = msg;
-      statusEl.style.color = isErr ? 'var(--error, #ef4444)' : 'var(--primary, #007acc)';
-      statusEl.style.display = msg ? 'block' : 'none';
-    }
-
-    function triggerScannerOpen() {
-      openFullscreenQrScanner({
-        onQrDecoded: function (val) {
-          return handleScannedText(val, function (msg) { showStatus(msg, true); });
-        }
-      });
-    }
-
-    function handleScannedText(raw, onError) {
-      var parsed = parseRemoteQrPayload(raw);
-      if (!parsed || (!parsed.instanceId && !(parsed.mode === 'direct' && parsed.url))) {
-        var invalidMsg = 'QR / input does not contain a valid Direct Pairing Link, Remote Control URL, or Desktop ID: ' + String(raw).slice(0, 80);
-        if (typeof onError === 'function') {
-          onError(invalidMsg);
-        } else {
-          showStatus(invalidMsg, true);
-        }
-        return false;
-      }
-      closeFullscreenQrScanner();
-      cfg = saveRemoteDesktop(parsed);
-      if (parsed.mode === 'direct' && parsed.url) {
-        var savedDirectId = '';
-        if (cfg && Array.isArray(cfg.desktops) && cfg.desktops.length > 0) {
-          savedDirectId = cfg.desktops[0].instanceId || cfg.desktops[0].uuid || '';
-        }
-        startConnect(parsed.url, parsed.name, savedDirectId || parsed.url);
-      } else {
-        startConnect(parsed.instanceId, parsed.name, parsed.instanceId);
-      }
-      return true;
-    }
+    var sheetBody = document.createElement('div');
+    sheetBody.className = 'agy-remote-body';
 
     var showLegacyQrImageFallback = !isEmbedded && Boolean(opts && opts.forceJs && opts.scrollToPair && !autoStartScanner);
-
     var actRow = document.createElement('div');
     actRow.className = showLegacyQrImageFallback ? 'agy-remote-pair-grid' : 'agy-remote-pair-single';
 
     var scanBtn = document.createElement('button');
     scanBtn.type = 'button';
     scanBtn.className = 'agy-remote-btn agy-remote-btn-primary';
-    scanBtn.textContent = 'Scan QR';
+    scanBtn.setAttribute('data-testid', 'agy-remote-pair-scan-btn');
+    scanBtn.appendChild(buildRemoteIcon('qr', 16));
+    var scanTxt = document.createElement('span');
+    scanTxt.textContent = 'Scan QR Code';
+    scanBtn.appendChild(scanTxt);
     scanBtn.addEventListener('click', function () {
-      triggerScannerOpen();
+      openFullscreenQrScanner({
+        onQrDecoded: function (val) {
+          return handleScannedText(val, function (msg) { showStatus(msg, true); });
+        }
+      });
     });
     actRow.appendChild(scanBtn);
 
@@ -1007,7 +878,6 @@ function mountRemoteUi(autoStartScanner, opts) {
           showStatus(err && err.message ? err.message : 'Failed to decode QR image.', true);
         });
       });
-
       var imgBtn = document.createElement('button');
       imgBtn.type = 'button';
       imgBtn.className = 'agy-remote-btn';
@@ -1016,11 +886,14 @@ function mountRemoteUi(autoStartScanner, opts) {
         fileInput.click();
       });
       actRow.appendChild(imgBtn);
-      body.appendChild(fileInput);
+      sheetBody.appendChild(fileInput);
     }
-    body.appendChild(actRow);
+    sheetBody.appendChild(actRow);
 
-    body.appendChild(statusEl);
+    var divider = document.createElement('div');
+    divider.className = 'agy-remote-pair-divider';
+    divider.textContent = 'or paste a pairing link';
+    sheetBody.appendChild(divider);
 
     var manualRow = document.createElement('div');
     manualRow.className = 'agy-remote-manual-row';
@@ -1044,25 +917,369 @@ function mountRemoteUi(autoStartScanner, opts) {
     });
     manualRow.appendChild(urlInput);
     manualRow.appendChild(connectManualBtn);
-    body.appendChild(manualRow);
+    sheetBody.appendChild(manualRow);
+
+    var pairStatus = document.createElement('div');
+    pairStatus.className = 'agy-remote-hint';
+    pairStatus.setAttribute('data-testid', 'agy-remote-pair-status');
+    pairStatus.style.display = 'none';
+    sheetBody.appendChild(pairStatus);
 
     var pairHint = document.createElement('div');
     pairHint.className = 'agy-remote-hint';
     pairHint.textContent = 'Works without a Google account using Direct / LAN / Tunnel links (?remote_token=...) or with a Google account via Cloud Relay links.';
-    body.appendChild(pairHint);
+    sheetBody.appendChild(pairHint);
+
+    pairModal.appendChild(sheetBody);
+    pairBackdrop.appendChild(pairModal);
+    document.body.appendChild(pairBackdrop);
+    activePairSheet = pairBackdrop;
+
+    if (typeof window.__agAttachSwipeDismiss === 'function') {
+      activePairSwipeCtrl = window.__agAttachSwipeDismiss(pairBackdrop, pairModal, closePairSheet, {
+        scrollSelector: '.agy-remote-body',
+        headerEl: header,
+        handleEl: handle
+      });
+    }
+  }
+
+  function render() {
+    wsState = getWorkspaceState();
+    var inDesktop = isRemoteWorkspace();
+    var hasConnectedDesktop = !!(wsState.connected && wsState.uuid);
+    var desktopTabLabel = hasConnectedDesktop && wsState.name ? wsState.name : 'Desktop';
+
+    // Map discovered instances by UUID so Saved Desktops know live online/offline status
+    var liveByUuid = {};
+    for (var idx = 0; idx < discoveryState.instances.length; idx++) {
+      var instItem = discoveryState.instances[idx];
+      if (instItem && instItem.uuid) {
+        liveByUuid[instItem.uuid] = instItem;
+      }
+    }
+
+    var scrollHost = getScrollContainer();
+    var prevScrollTop = (scrollHost && scrollHost.scrollTop) || 0;
+
+    body.innerHTML = '';
+
+    // 1. Konsep D: Visual Workspace Selector Cards
+    var swGrid = document.createElement('div');
+    swGrid.className = 'agy-remote-ws-grid';
+    swGrid.setAttribute('data-testid', 'agy-remote-workspace-cards');
+
+    var androidCard = document.createElement('button');
+    androidCard.type = 'button';
+    androidCard.className = 'agy-remote-ws-card' + (!inDesktop ? ' agy-remote-ws-card-active' : '');
+    androidCard.setAttribute('aria-pressed', inDesktop ? 'false' : 'true');
+    var androidIcon = document.createElement('span');
+    androidIcon.className = 'agy-remote-ws-icon' + (!inDesktop ? ' agy-remote-ws-icon-active' : '');
+    androidIcon.appendChild(buildRemoteIcon('phone', 22));
+    var androidTitle = document.createElement('span');
+    androidTitle.className = 'agy-remote-ws-title';
+    androidTitle.textContent = 'Android';
+    var androidSub = document.createElement('span');
+    androidSub.className = 'agy-remote-ws-sub' + (!inDesktop ? ' agy-remote-ws-sub-active' : '');
+    androidSub.textContent = !inDesktop ? 'Current device' : 'Switch to local';
+    androidCard.appendChild(androidIcon);
+    androidCard.appendChild(androidTitle);
+    androidCard.appendChild(androidSub);
+    if (!inDesktop) {
+      var androidCheck = document.createElement('span');
+      androidCheck.className = 'agy-remote-ws-check';
+      androidCheck.appendChild(buildRemoteIcon('check', 13));
+      androidCard.appendChild(androidCheck);
+    }
+    androidCard.addEventListener('click', function () {
+      if (inDesktop) {
+        dismissIfModal();
+        switchToLocalWorkspace();
+      }
+    });
+
+    var connectedLive = hasConnectedDesktop ? liveByUuid[wsState.uuid] : null;
+    var connectedIsOffline = !!(connectedLive && connectedLive.status === 'offline');
+    var desktopDisabled = !hasConnectedDesktop || connectedIsOffline || (connectingUuid === wsState.uuid && hasConnectedDesktop);
+    var desktopCard = document.createElement('button');
+    desktopCard.type = 'button';
+    desktopCard.className = 'agy-remote-ws-card' + (inDesktop ? ' agy-remote-ws-card-active' : '');
+    desktopCard.disabled = desktopDisabled;
+    desktopCard.setAttribute('aria-pressed', inDesktop ? 'true' : 'false');
+    var desktopIcon = document.createElement('span');
+    desktopIcon.className = 'agy-remote-ws-icon' + (inDesktop ? ' agy-remote-ws-icon-active' : '');
+    desktopIcon.appendChild(buildRemoteIcon('monitor', 22));
+    var desktopTitle = document.createElement('span');
+    desktopTitle.className = 'agy-remote-ws-title';
+    desktopTitle.textContent = (connectingUuid && connectingUuid === wsState.uuid)
+      ? 'Connecting...'
+      : (connectedIsOffline ? ((wsState.name || 'Desktop') + ' (Offline)') : desktopTabLabel);
+    desktopTitle.title = desktopTitle.textContent;
+    var desktopSub = document.createElement('span');
+    desktopSub.className = 'agy-remote-ws-sub' + (inDesktop ? ' agy-remote-ws-sub-active' : '');
+    desktopSub.textContent = !hasConnectedDesktop ? 'Not connected' : (connectedIsOffline ? 'Offline' : (inDesktop ? 'Remote workspace' : 'Tap to switch'));
+    desktopCard.appendChild(desktopIcon);
+    desktopCard.appendChild(desktopTitle);
+    desktopCard.appendChild(desktopSub);
+    if (inDesktop) {
+      var desktopCheck = document.createElement('span');
+      desktopCheck.className = 'agy-remote-ws-check';
+      desktopCheck.appendChild(buildRemoteIcon('check', 13));
+      desktopCard.appendChild(desktopCheck);
+    }
+    desktopCard.addEventListener('click', function () {
+      if (!inDesktop && hasConnectedDesktop && !connectedIsOffline) {
+        startConnect(wsState.uuid, wsState.name || 'Desktop', wsState.uuid);
+      }
+    });
+
+    swGrid.appendChild(androidCard);
+    swGrid.appendChild(desktopCard);
+    body.appendChild(swGrid);
+
+    if (hasConnectedDesktop) {
+      var wsActions = document.createElement('div');
+      wsActions.className = 'agy-remote-ws-actions';
+      var discBtn = document.createElement('button');
+      discBtn.type = 'button';
+      discBtn.className = 'agy-remote-btn agy-remote-btn-danger';
+      discBtn.textContent = 'Disconnect';
+      discBtn.addEventListener('click', function () {
+        closePairSheet();
+        dismissIfModal();
+        disconnectRemoteDesktop();
+      });
+      wsActions.appendChild(discBtn);
+      body.appendChild(wsActions);
+    }
+
+    if (connectError) {
+      var errBanner = document.createElement('div');
+      errBanner.className = 'agy-remote-error-box';
+      errBanner.textContent = connectError;
+      body.appendChild(errBanner);
+    }
+
+    // 1b. Desktop API Keys (BYOK) configured directly on Paragrav Desktop
+    renderDesktopByokSection(body);
+
+    // 2. Online Desktops (Auto-Discovered)
+    var onlineHdr = document.createElement('div');
+    onlineHdr.className = 'agy-remote-section-hdr';
+    var onlineCount = 0;
+    for (var c = 0; c < discoveryState.instances.length; c++) {
+      if (discoveryState.instances[c].status !== 'offline') onlineCount++;
+    }
+    var onlineTitle = document.createElement('span');
+    onlineTitle.textContent = 'Desktops' + (onlineCount > 0 ? ' (' + onlineCount + ' online)' : '');
+    onlineTitle.style.fontWeight = '700';
+    var refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'agy-remote-refresh-link';
+    refreshBtn.appendChild(buildRemoteIcon('refresh', 15));
+    var refreshTxt = document.createElement('span');
+    refreshTxt.textContent = discoveryState.loading ? 'Refreshing...' : 'Refresh';
+    refreshBtn.appendChild(refreshTxt);
+    refreshBtn.disabled = discoveryState.loading;
+    refreshBtn.addEventListener('click', refreshOnlineInstances);
+    onlineHdr.appendChild(onlineTitle);
+    onlineHdr.appendChild(refreshBtn);
+    body.appendChild(onlineHdr);
+
+    if (discoveryState.loading) {
+      var loadHint = document.createElement('div');
+      loadHint.className = 'agy-remote-hint';
+      loadHint.textContent = 'Checking available Desktop Paragrav hosts...';
+      body.appendChild(loadHint);
+    } else {
+      if (discoveryState.byokOnly || discoveryState.cloudAuthRequired) {
+        var byokBox = document.createElement('div');
+        byokBox.className = 'agy-remote-info-notice';
+        byokBox.textContent = 'BYOK-Only / Without Account mode: Pair any Desktop without a Google account by scanning or pasting its Direct / LAN Pairing Link via Pair New Desktop below.';
+        body.appendChild(byokBox);
+      } else if (discoveryState.authRequired) {
+        var authBox = document.createElement('div');
+        authBox.className = 'agy-remote-auth-notice';
+        authBox.textContent = 'Sign in with a Google account for Cloud Relay auto-discovery, or pair directly without an account using Pair New Desktop below.';
+        body.appendChild(authBox);
+      }
+      if (discoveryState.error) {
+        var errEl = document.createElement('div');
+        errEl.className = 'agy-remote-error-box';
+        errEl.textContent = discoveryState.error;
+        body.appendChild(errEl);
+      }
+      if (discoveryState.instances.length === 0 && !discoveryState.error) {
+        var emptyOnline = document.createElement('div');
+        emptyOnline.className = 'agy-remote-hint';
+        emptyOnline.textContent = (discoveryState.byokOnly || discoveryState.cloudAuthRequired)
+          ? 'No saved Direct Desktops online yet. Enable Direct / LAN Remote Control on Desktop Paragrav and scan its QR code or paste the link via Pair New Desktop.'
+          : 'No Desktop instances online. Enable Remote Control (Cloud WebRTC or Direct / LAN) on Desktop Paragrav, then tap Refresh.';
+        body.appendChild(emptyOnline);
+      } else if (discoveryState.instances.length > 0) {
+        var devList = document.createElement('div');
+        devList.className = 'agy-remote-device-list';
+        discoveryState.instances.forEach(function (inst) {
+          var isOffline = inst.status === 'offline';
+          var isDirectInst = inst.mode === 'direct' || /^direct-[0-9a-f]{12}$/.test(inst.uuid || '');
+          var isActive = hasConnectedDesktop && wsState.uuid === inst.uuid;
+          var isConnecting = connectingUuid === inst.uuid;
+
+          var card = document.createElement('div');
+          card.className = 'agy-remote-card agy-remote-device-card'
+            + (isActive ? ' agy-remote-card-active' : '')
+            + (isOffline ? ' agy-remote-card-offline' : '');
+
+          var devIcon = document.createElement('span');
+          devIcon.className = 'agy-remote-device-icon' + (!isOffline ? ' agy-remote-device-icon-online' : '');
+          devIcon.appendChild(buildRemoteIcon(isDirectInst ? 'globe' : 'monitor', 20));
+          card.appendChild(devIcon);
+
+          var devBody = document.createElement('div');
+          devBody.className = 'agy-remote-device-body';
+          var titleRow = document.createElement('div');
+          titleRow.className = 'agy-remote-device-title-row';
+          var nm = document.createElement('span');
+          nm.className = 'agy-remote-card-name';
+          nm.textContent = inst.name || 'Desktop';
+          titleRow.appendChild(nm);
+          if (isDirectInst) {
+            var modePill = document.createElement('span');
+            modePill.className = 'agy-remote-pill agy-remote-pill-syncing';
+            modePill.textContent = 'Direct';
+            titleRow.appendChild(modePill);
+          }
+          devBody.appendChild(titleRow);
+
+          var sub = document.createElement('span');
+          sub.className = 'agy-remote-device-sub';
+          if (isDirectInst) {
+            var directSub = inst.url || inst.uuid.slice(0, 14);
+            if (inst.tokenExpired) directSub += ' · Token rotated (re-scan QR)';
+            else if (inst.authMode === 'byok_only') directSub += ' · BYOK-Only';
+            sub.textContent = directSub;
+          } else {
+            sub.textContent = inst.version ? ('Paragrav v' + inst.version) : inst.uuid.slice(0, 12);
+          }
+          sub.title = sub.textContent;
+          devBody.appendChild(sub);
+
+          var statusWrap = document.createElement('div');
+          statusWrap.style.marginTop = '2px';
+          statusWrap.appendChild(buildStatusPill(inst.status));
+          devBody.appendChild(statusWrap);
+
+          var goBtn = document.createElement('button');
+          goBtn.type = 'button';
+          goBtn.className = 'agy-remote-btn' + (isOffline || isActive ? '' : ' agy-remote-btn-primary');
+          if (isConnecting) {
+            goBtn.textContent = 'Connecting...';
+            goBtn.disabled = true;
+          } else if (isOffline) {
+            goBtn.textContent = inst.tokenExpired ? 'Re-pair' : 'Offline';
+            goBtn.disabled = true;
+          } else if (isActive) {
+            goBtn.textContent = inDesktop ? 'Active' : 'Switch';
+            goBtn.disabled = inDesktop;
+          } else {
+            goBtn.textContent = 'Connect';
+            goBtn.disabled = !!connectingUuid;
+          }
+          goBtn.addEventListener('click', function () {
+            if (isOffline || goBtn.disabled) return;
+            startConnect(inst.uuid, inst.name || 'Desktop', inst.uuid);
+          });
+
+          card.appendChild(devBody);
+          card.appendChild(goBtn);
+          devList.appendChild(card);
+        });
+        body.appendChild(devList);
+      }
+    }
+
+    // 3. Konsep D: Pair New Desktop Trigger Card -> Bottom Sheet
+    var statusEl = document.createElement('div');
+    statusEl.className = 'agy-remote-hint';
+    statusEl.style.color = 'var(--primary, #007acc)';
+    statusEl.style.display = 'none';
+
+    function showStatus(msg, isErr) {
+      statusEl.textContent = msg;
+      statusEl.style.color = isErr ? 'var(--error, #ef4444)' : 'var(--primary, #007acc)';
+      statusEl.style.display = msg ? 'block' : 'none';
+      var sheetStatusEl = activePairSheet ? activePairSheet.querySelector('[data-testid="agy-remote-pair-status"]') : null;
+      if (sheetStatusEl) {
+        sheetStatusEl.textContent = msg;
+        sheetStatusEl.style.color = isErr ? 'var(--error, #ef4444)' : 'var(--primary, #007acc)';
+        sheetStatusEl.style.display = msg ? 'block' : 'none';
+      }
+    }
+
+    function handleScannedText(raw, onError) {
+      var parsed = parseRemoteQrPayload(raw);
+      if (!parsed || (!parsed.instanceId && !(parsed.mode === 'direct' && parsed.url))) {
+        var invalidMsg = 'QR / input does not contain a valid Direct Pairing Link, Remote Control URL, or Desktop ID: ' + String(raw).slice(0, 80);
+        if (typeof onError === 'function') {
+          onError(invalidMsg);
+        } else {
+          showStatus(invalidMsg, true);
+        }
+        return false;
+      }
+      closeFullscreenQrScanner();
+      closePairSheet();
+      cfg = saveRemoteDesktop(parsed);
+      if (parsed.mode === 'direct' && parsed.url) {
+        var savedDirectId = '';
+        if (cfg && Array.isArray(cfg.desktops) && cfg.desktops.length > 0) {
+          savedDirectId = cfg.desktops[0].instanceId || cfg.desktops[0].uuid || '';
+        }
+        startConnect(parsed.url, parsed.name, savedDirectId || parsed.url);
+      } else {
+        startConnect(parsed.instanceId, parsed.name, parsed.instanceId);
+      }
+      return true;
+    }
+
+    var pairTrigger = document.createElement('button');
+    pairTrigger.type = 'button';
+    pairTrigger.className = 'agy-remote-pair-trigger';
+    pairTrigger.setAttribute('data-testid', 'agy-remote-pair-trigger');
+    var pairTriggerIcon = document.createElement('span');
+    pairTriggerIcon.className = 'agy-remote-pair-trigger-icon';
+    pairTriggerIcon.appendChild(buildRemoteIcon('qr', 22));
+    var pairTriggerBody = document.createElement('span');
+    pairTriggerBody.className = 'agy-remote-pair-trigger-body';
+    var pairTriggerTitle = document.createElement('span');
+    pairTriggerTitle.className = 'agy-remote-pair-trigger-title';
+    pairTriggerTitle.textContent = 'Pair New Desktop';
+    var pairTriggerSub = document.createElement('span');
+    pairTriggerSub.className = 'agy-remote-pair-trigger-sub';
+    pairTriggerSub.textContent = 'Scan QR code or paste pairing link';
+    pairTriggerBody.appendChild(pairTriggerTitle);
+    pairTriggerBody.appendChild(pairTriggerSub);
+    var pairTriggerChev = document.createElement('span');
+    pairTriggerChev.className = 'agy-remote-pair-trigger-chev';
+    pairTriggerChev.appendChild(buildRemoteIcon('chevronRight', 18));
+    pairTrigger.appendChild(pairTriggerIcon);
+    pairTrigger.appendChild(pairTriggerBody);
+    pairTrigger.appendChild(pairTriggerChev);
+    pairTrigger.addEventListener('click', function () {
+      openPairDesktopSheet(showStatus, handleScannedText);
+    });
+    body.appendChild(pairTrigger);
+    body.appendChild(statusEl);
 
     // 4. Saved Desktops (cross-referenced with live status to block offline connections)
-    var listTitle = document.createElement('div');
-    listTitle.className = 'agy-remote-section-hdr';
-    listTitle.textContent = 'Saved Desktops (' + cfg.desktops.length + ')';
-    body.appendChild(listTitle);
+    if (cfg.desktops.length > 0) {
+      var listTitle = document.createElement('div');
+      listTitle.className = 'agy-remote-section-hdr';
+      listTitle.textContent = 'Saved Desktops (' + cfg.desktops.length + ')';
+      body.appendChild(listTitle);
 
-    if (cfg.desktops.length === 0) {
-      var empty = document.createElement('div');
-      empty.className = 'agy-remote-hint';
-      empty.textContent = 'No saved desktop connections yet.';
-      body.appendChild(empty);
-    } else {
+      var savedList = document.createElement('div');
+      savedList.className = 'agy-remote-device-list';
       cfg.desktops.forEach(function (item) {
         var itemUuid = item.instanceId || item.uuid || '';
         var isDirectSaved = item.mode === 'direct' || /^direct-[0-9a-f]{12}$/.test(itemUuid);
@@ -1076,38 +1293,33 @@ function mountRemoteUi(autoStartScanner, opts) {
         var isConnecting = connectingUuid && connectingUuid === itemUuid;
 
         var card = document.createElement('div');
-        card.className = 'agy-remote-card'
+        card.className = 'agy-remote-card agy-remote-device-card'
           + (isActive ? ' agy-remote-card-active' : '')
           + (isOffline ? ' agy-remote-card-offline' : '');
 
-        var topLine = document.createElement('div');
-        topLine.className = 'agy-remote-card-top';
+        var devIcon = document.createElement('span');
+        devIcon.className = 'agy-remote-device-icon' + (!isOffline ? ' agy-remote-device-icon-online' : '');
+        devIcon.appendChild(buildRemoteIcon(isDirectSaved ? 'globe' : 'monitor', 20));
+        card.appendChild(devIcon);
+
+        var devBody = document.createElement('div');
+        devBody.className = 'agy-remote-device-body';
+        var titleRow = document.createElement('div');
+        titleRow.className = 'agy-remote-device-title-row';
         var nm = document.createElement('span');
         nm.className = 'agy-remote-card-name';
         nm.textContent = (live && live.name) ? live.name : (item.name || 'Desktop');
-        topLine.appendChild(nm);
-
-        var savedPills = document.createElement('div');
-        savedPills.className = 'agy-remote-row';
-        savedPills.style.flexWrap = 'nowrap';
-        savedPills.style.flexShrink = '0';
+        titleRow.appendChild(nm);
         if (isDirectSaved) {
           var directPill = document.createElement('span');
           directPill.className = 'agy-remote-pill agy-remote-pill-syncing';
           directPill.textContent = 'Direct';
-          savedPills.appendChild(directPill);
+          titleRow.appendChild(directPill);
         }
-        if (resolvedStatus !== 'unknown') {
-          savedPills.appendChild(buildStatusPill(resolvedStatus));
-        }
-        if (savedPills.childNodes.length > 0) {
-          topLine.appendChild(savedPills);
-        }
+        devBody.appendChild(titleRow);
 
-        var bottomLine = document.createElement('div');
-        bottomLine.className = 'agy-remote-card-bottom';
         var uTxt = document.createElement('span');
-        uTxt.className = 'agy-remote-card-id';
+        uTxt.className = 'agy-remote-device-sub';
         if (isDirectSaved) {
           var displayUrl = item.url || itemUuid || '';
           if (live && live.tokenExpired) displayUrl += ' · Re-scan QR';
@@ -1117,11 +1329,17 @@ function mountRemoteUi(autoStartScanner, opts) {
           uTxt.textContent = itemUuid || item.url || '';
         }
         uTxt.title = uTxt.textContent;
+        devBody.appendChild(uTxt);
+
+        if (resolvedStatus !== 'unknown') {
+          var statusWrap = document.createElement('div');
+          statusWrap.style.marginTop = '2px';
+          statusWrap.appendChild(buildStatusPill(resolvedStatus));
+          devBody.appendChild(statusWrap);
+        }
 
         var btns = document.createElement('div');
-        btns.className = 'agy-remote-row';
-        btns.style.flexWrap = 'nowrap';
-        btns.style.flexShrink = '0';
+        btns.className = 'agy-remote-device-actions-row';
         var goBtn = document.createElement('button');
         goBtn.type = 'button';
         goBtn.className = 'agy-remote-btn' + (isOffline || isActive ? '' : ' agy-remote-btn-primary');
@@ -1153,19 +1371,18 @@ function mountRemoteUi(autoStartScanner, opts) {
         btns.appendChild(goBtn);
         btns.appendChild(delBtn);
 
-        bottomLine.appendChild(uTxt);
-        bottomLine.appendChild(btns);
-        card.appendChild(topLine);
-        card.appendChild(bottomLine);
-        body.appendChild(card);
+        card.appendChild(devBody);
+        card.appendChild(btns);
+        savedList.appendChild(card);
       });
+      body.appendChild(savedList);
     }
 
     if (pendingScrollToPair) {
       pendingScrollToPair = false;
       try {
-        if (typeof pairHdr.scrollIntoView === 'function') {
-          pairHdr.scrollIntoView({ block: 'start' });
+        if (typeof pairTrigger.scrollIntoView === 'function') {
+          pairTrigger.scrollIntoView({ block: 'center' });
         }
       } catch (_) {}
     } else if (prevScrollTop > 0 && scrollHost) {
@@ -1173,13 +1390,18 @@ function mountRemoteUi(autoStartScanner, opts) {
     }
     if (pendingAutoStartScanner) {
       pendingAutoStartScanner = false;
-      triggerScannerOpen();
+      openFullscreenQrScanner({
+        onQrDecoded: function (val) {
+          return handleScannedText(val, function (msg) { showStatus(msg, true); });
+        }
+      });
     }
   }
 
   function disposeEmbedded() {
     if (disposed) return;
     disposed = true;
+    closePairSheet();
     closeFullscreenQrScanner();
     if (window.__onAgRemoteConnectResult === onConnectResultHandler) {
       window.__onAgRemoteConnectResult = null;

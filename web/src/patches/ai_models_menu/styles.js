@@ -356,6 +356,7 @@ function ensureStyles() {
     '  background: var(--secondary, rgba(128,128,128,0.1)); border-color: var(--border, rgba(128,128,128,0.16));',
     '}',
     '.agy-ai-section > .agy-ai-input, .agy-ai-section > .agy-ai-select { flex: 0 0 auto; width: 100%; }',
+    '.agy-ai-field > .agy-ai-input, .agy-ai-field > .agy-ai-select { flex: 0 0 auto; width: 100%; }',
     '.agy-ai-filter-input { flex: 0 0 auto; width: 100%; height: 36px; min-height: 36px; padding: 0 34px 0 14px; border-radius: 9999px; background: var(--secondary, rgba(128,128,128,0.1)); font-size: var(--text-xs, 12px); }',
     '.agy-ai-btn {',
     '  height: 34px; padding: 0 14px; border-radius: 9999px;',

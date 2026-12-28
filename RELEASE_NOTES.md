@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.5
+
+Paragrav `v1.1.6-rc.5` (`versionCode 55`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.4`, `v1.1.6-rc.3`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Single-Pane Mobile Header Alignment & Joined Right Pill Cluster (`45e045f`):**
+  - Prioritized `[data-main-content-header]` in `syncHeaderPillJoinState`, added fallback lookup for `[data-testid="pane-titlebar-toolbar"]`, and switched `--agy-hdr-aux-join-pad` calculation from `Math.round` to `Math.floor` for tight pill alignment (`web/src/patches/gemini_ui/dom-hooks.js`).
+  - Standardized non-Ambient mobile header (`<= 600px`) heights to `56px` across `[data-main-content-header]`, `[data-testid="pane-title-bar"]`, `[data-testid="mobile-title-bar"]`, and single-pane left-aligned/right-aligned `.agy-shell` corner containers; kept `overflow: visible`, added bottom fade gradient (`::after`) to `[data-main-content-header]`, scoped toolbar top padding to `[data-reveal-on-hover]`, and added `opacity 80ms ease-out` transition on `.agy-gem-hdr-toolbar-joined` (`web/src/patches/gemini_ui/surfaces.js`).
+  - Updated and expanded webpatch unit tests covering mobile header alignment and the joined right pill cluster (`go/internal/builder/webpatch/header_composer_redesign_test.go`).
+
+---
+
 ## v1.1.6-rc.4
 
 Paragrav `v1.1.6-rc.4` (`versionCode 54`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.3`, `v1.1.6-rc.2`, `v1.1.5`, and earlier `v1.x` releases.

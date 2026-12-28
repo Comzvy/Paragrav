@@ -54,8 +54,16 @@ var SIDEBAR_CLASSES = {
   RIGHT_OPEN: 'agy-gem-right-open',
   RIGHT_PUSHING: 'agy-gem-right-pushing',
   RIGHT_ANIMATING: 'agy-gem-right-animating',
-  STRIP_EMPTY: 'agy-gem-strip-empty'
+  STRIP_EMPTY: 'agy-gem-strip-empty',
+  DRAWER_HDR_ROW: 'agy-gem-drawer-header-row',
+  DRAWER_HDR_TITLE: 'agy-gem-drawer-title',
+  DRAWER_HDR_ACTIONS: 'agy-gem-drawer-actions',
+  DRAWER_HDR_BTN: 'agy-gem-drawer-action-btn'
 };
+
+var _GEM_DRAWER_SEARCH_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.2"/><path d="M20 20l-4-4"/></svg>';
+var _GEM_DRAWER_MOON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+var _GEM_DRAWER_SUN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>';
 
 function getGeminiIdsSafe() {
   if (typeof GEMINI_IDS !== 'undefined' && GEMINI_IDS) return GEMINI_IDS;
@@ -835,9 +843,15 @@ function syncLeftDrawerFast(doc) {
     (doc.body.classList && doc.body.classList.contains(classes.DRAWER_OPEN))
   );
   if (drawerOpen === prevOpen && drawerOpen === _gemLastLeftOpen) {
+    if (drawerOpen) {
+      try { syncDrawerHeader(doc); } catch (_) {}
+    }
     return false;
   }
   _gemLastLeftOpen = drawerOpen;
+  if (drawerOpen) {
+    try { syncDrawerHeader(doc); } catch (_) {}
+  }
   if (!gemPrefersReducedMotion()) {
     armLeftDrawerAnimating(doc, gemMotionTimeoutMs(drawerOpen ? 260 : 230, drawerOpen ? 115 : 105), true, function () {
       syncGeminiDomState(doc);
@@ -857,6 +871,223 @@ function syncLeftDrawerFast(doc) {
       }
     } catch (_) {}
   }
+  return true;
+}
+
+function isCurrentThemeDark(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || !targetDoc.documentElement) return false;
+  var root = targetDoc.documentElement;
+  var body = targetDoc.body;
+  try {
+    if (root.getAttribute && root.getAttribute('data-agy-ambient') === 'true') {
+      var ambientMode = root.getAttribute('data-agy-ambient-mode') || (body && body.getAttribute && body.getAttribute('data-agy-ambient-mode')) || '';
+      return ambientMode !== 'light';
+    }
+  } catch (_) {}
+  try {
+    if (root.classList && root.classList.contains('dark')) return true;
+    if (body && body.classList && (body.classList.contains('theme-dark') || body.classList.contains('dark'))) return true;
+    if (root.style && String(root.style.colorScheme || '').trim().toLowerCase() === 'dark') return true;
+  } catch (_) {}
+  return false;
+}
+
+function updateDrawerThemeButton(themeBtn, isDark) {
+  if (!themeBtn) return;
+  var nextState = isDark ? 'dark' : 'light';
+  if (themeBtn.getAttribute('data-agy-theme-state') === nextState) return;
+  themeBtn.setAttribute('data-agy-theme-state', nextState);
+  themeBtn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+  try {
+    themeBtn.title = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  } catch (_) {}
+  themeBtn.innerHTML = isDark ? _GEM_DRAWER_SUN_SVG : _GEM_DRAWER_MOON_SVG;
+}
+
+function findNativeDrawerCloseButton(row) {
+  if (!row || typeof row.querySelectorAll !== 'function') return null;
+  var btns = row.querySelectorAll('button');
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    if (b && b.parentElement === row && b.getAttribute && b.getAttribute('data-agy-drawer-action') === null) {
+      return b;
+    }
+  }
+  return null;
+}
+
+function triggerDrawerSearch(doc, headerRow) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc) return;
+  gemFireHaptic('light');
+  try {
+    var closeBtn = findNativeDrawerCloseButton(headerRow);
+    var backdrop = targetDoc.querySelector('[data-testid="sidebar-popover-backdrop"]');
+    var drawer = backdrop && backdrop.nextElementSibling;
+    var ariaOpen = Boolean(drawer && drawer.getAttribute && drawer.getAttribute('aria-hidden') === 'false');
+    var pe = backdrop && backdrop.style ? backdrop.style.pointerEvents : '';
+    if (closeBtn && (ariaOpen || pe === 'auto' || (targetDoc.body && targetDoc.body.classList && targetDoc.body.classList.contains('agy-gem-drawer-open')))) {
+      try { closeBtn.click(); } catch (_) {}
+    }
+  } catch (_) {}
+  var openPicker = function () {
+    try {
+      var targetBtn = targetDoc.querySelector('[data-testid="mobile-search-conversations"], [data-testid="sidebar-search-button"]');
+      if (targetBtn && typeof targetBtn.click === 'function') {
+        targetBtn.click();
+        return;
+      }
+      var nav = (typeof navigator !== 'undefined' && navigator.platform) ? String(navigator.platform).toLowerCase() : '';
+      var isMac = nav.indexOf('mac') !== -1 || nav.indexOf('iphone') !== -1 || nav.indexOf('ipad') !== -1;
+      var EventCtor = (typeof window !== 'undefined' && window.KeyboardEvent) || (typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : null);
+      if (EventCtor && targetDoc.body && typeof targetDoc.body.dispatchEvent === 'function') {
+        var ev = new EventCtor('keydown', {
+          key: 'k',
+          code: 'KeyK',
+          ctrlKey: !isMac,
+          metaKey: isMac,
+          bubbles: true,
+          cancelable: true
+        });
+        targetDoc.body.dispatchEvent(ev);
+      }
+    } catch (_) {}
+  };
+  if (typeof setTimeout === 'function') {
+    setTimeout(openPicker, 60);
+  } else {
+    openPicker();
+  }
+}
+
+function toggleDrawerTheme(doc, themeBtn) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc) return;
+  gemFireHaptic('light');
+  var currentlyDark = isCurrentThemeDark(targetDoc);
+  var nextTheme = currentlyDark ? 'light' : 'dark';
+  var handled = false;
+  try {
+    if (typeof window !== 'undefined' &&
+        window.__agAmbientTheme &&
+        typeof window.__agAmbientTheme.getState === 'function' &&
+        typeof window.__agAmbientTheme.setMode === 'function') {
+      var ambientState = window.__agAmbientTheme.getState();
+      if (ambientState && ambientState.enabled) {
+        window.__agAmbientTheme.setMode(nextTheme);
+        handled = true;
+      }
+    }
+  } catch (_) {}
+  if (!handled) {
+    try {
+      if (typeof window !== 'undefined' &&
+          window.__agUpstreamThemeMode &&
+          typeof window.__agUpstreamThemeMode.set === 'function') {
+        window.__agUpstreamThemeMode.set(nextTheme === 'dark' ? 3 : 2);
+        handled = true;
+      }
+    } catch (_) {}
+  }
+  if (!handled) {
+    var isDark = (nextTheme === 'dark');
+    try {
+      var root = targetDoc.documentElement;
+      var body = targetDoc.body;
+      if (root && root.classList) {
+        root.classList.toggle('dark', isDark);
+        root.classList.toggle('light', !isDark);
+      }
+      if (root && root.style) {
+        root.style.colorScheme = nextTheme;
+      }
+      if (body && body.classList) {
+        body.classList.toggle('dark', isDark);
+        body.classList.toggle('dark-theme', isDark);
+        body.classList.toggle('theme-dark', isDark);
+        body.classList.toggle('theme-light', !isDark);
+      }
+      if (typeof window !== 'undefined' && window.Android && typeof window.Android.setThemeByUser === 'function') {
+        window.Android.setThemeByUser(window.__AG_NATIVE_BRIDGE_TOKEN__ || '', nextTheme);
+      }
+    } catch (_) {}
+  }
+  updateDrawerThemeButton(themeBtn, nextTheme === 'dark');
+  if (typeof setTimeout === 'function') {
+    setTimeout(function () {
+      try { syncDrawerHeader(targetDoc); } catch (_) {}
+    }, 100);
+  }
+}
+
+function syncDrawerHeader(doc) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || typeof targetDoc.querySelector !== 'function') return false;
+  var row = targetDoc.querySelector('[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] [role="navigation"] > div:first-child > div');
+  if (!row) return false;
+  var nativeCloseBtn = findNativeDrawerCloseButton(row);
+  if (!nativeCloseBtn) return false;
+
+  if (!row.classList.contains(SIDEBAR_CLASSES.DRAWER_HDR_ROW)) {
+    row.classList.add(SIDEBAR_CLASSES.DRAWER_HDR_ROW);
+  }
+
+  var titleEl = row.querySelector('.' + SIDEBAR_CLASSES.DRAWER_HDR_TITLE);
+  if (!titleEl) {
+    titleEl = targetDoc.createElement('span');
+    titleEl.className = SIDEBAR_CLASSES.DRAWER_HDR_TITLE;
+    titleEl.textContent = 'Chats';
+    row.insertBefore(titleEl, row.firstChild);
+  } else if (titleEl.textContent !== 'Chats') {
+    titleEl.textContent = 'Chats';
+  }
+
+  var actionsEl = row.querySelector('.' + SIDEBAR_CLASSES.DRAWER_HDR_ACTIONS);
+  if (!actionsEl) {
+    actionsEl = targetDoc.createElement('div');
+    actionsEl.className = SIDEBAR_CLASSES.DRAWER_HDR_ACTIONS;
+    var searchBtn = targetDoc.createElement('button');
+    searchBtn.type = 'button';
+    searchBtn.className = SIDEBAR_CLASSES.DRAWER_HDR_BTN;
+    searchBtn.setAttribute('data-agy-drawer-action', 'search');
+    searchBtn.setAttribute('aria-label', 'Search conversations');
+    try { searchBtn.title = 'Search conversations'; } catch (_) {}
+    searchBtn.innerHTML = _GEM_DRAWER_SEARCH_SVG;
+    searchBtn.addEventListener('click', function (ev) {
+      try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (_) {}
+      triggerDrawerSearch(targetDoc, row);
+    });
+
+    var themeBtn = targetDoc.createElement('button');
+    themeBtn.type = 'button';
+    themeBtn.className = SIDEBAR_CLASSES.DRAWER_HDR_BTN;
+    themeBtn.setAttribute('data-agy-drawer-action', 'theme');
+    themeBtn.addEventListener('click', function (ev) {
+      try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (_) {}
+      toggleDrawerTheme(targetDoc, themeBtn);
+    });
+
+    actionsEl.appendChild(searchBtn);
+    actionsEl.appendChild(themeBtn);
+    row.insertBefore(actionsEl, nativeCloseBtn);
+  }
+
+  var themeBtnEl = actionsEl.querySelector('[data-agy-drawer-action="theme"]');
+  updateDrawerThemeButton(themeBtnEl, isCurrentThemeDark(targetDoc));
+
+  try {
+    var nav = row.closest ? row.closest('[role="navigation"]') : null;
+    if (nav) {
+      var hasSwitcher = Boolean(nav.querySelector('[data-testid="instance-selector-trigger"]'));
+      if (hasSwitcher) {
+        nav.setAttribute('data-agy-has-instance-switcher', '1');
+      } else if (nav.getAttribute('data-agy-has-instance-switcher') !== null) {
+        nav.removeAttribute('data-agy-has-instance-switcher');
+      }
+    }
+  } catch (_) {}
+
   return true;
 }
 
@@ -1851,6 +2082,11 @@ function syncGeminiDomState(docArg) {
     }
   } catch (_) {}
 
+  // 2b. Left Drawer Header Redesign (Chats title + Search/Theme actions + right close)
+  try {
+    syncDrawerHeader(doc);
+  } catch (_) {}
+
   // 3. Settings open, Settings Push-Drawer tagging, Frame-0 nav injection & grouped white cards
   syncSettingsLayoutState(doc);
 
@@ -2128,7 +2364,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && gemSafeClosest(
+      if (!gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"]') && gemSafeClosest(
         t,
         '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +
         '[data-testid="sidebar-popover-backdrop"] + div[role="dialog"] button, ' +
@@ -2293,7 +2529,7 @@ function installGeminiDomHooks(docArg) {
       var t = ev && ev.target;
       if (!t) return;
       if (gemSafeClosest(t, '[data-agy-swipe-backdrop="1"], [data-agy-swipe-managed="1"]')) return;
-      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"]') && Boolean(
+      var clickedSidebarToggleOrClose = !gemSafeClosest(t, 'input, .agy-field, .agy-sc-btn, [data-agy="search-clear-btn"], [data-testid="instance-selector-trigger"], [data-agy-drawer-action="theme"]') && Boolean(
         gemSafeClosest(
           t,
           '[data-testid="sidebar-toggle"], [data-testid="sidebar-popover-backdrop"], ' +

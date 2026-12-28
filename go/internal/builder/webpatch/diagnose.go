@@ -52,6 +52,7 @@ func CanonicalMainPatches() []NamedPatch {
 		{Name: "PatchDisableOpenInNewTab", Apply: PatchDisableOpenInNewTab},
 		{Name: "PatchEmbeddedSettingsScreens", Apply: PatchEmbeddedSettingsScreens},
 		{Name: "PatchAmbientGlassTheme", Apply: PatchAmbientGlassTheme},
+		{Name: "PatchUpstreamThemeModeBridge", Apply: PatchUpstreamThemeModeBridge},
 		{Name: "PatchOverlayScrollbarClipping", Apply: PatchOverlayScrollbarClipping},
 		{Name: "PatchTokenRateIndicator", Apply: PatchTokenRateIndicator},
 	}

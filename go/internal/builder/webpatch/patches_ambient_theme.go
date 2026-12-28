@@ -27,6 +27,10 @@ var (
 		`([A-Za-z0-9_$]+)\.current\.contentWindow\?\.postMessage\(\{type:"theme-change",payload:\{theme:([A-Za-z0-9_$]+)\.label,\s*themeType:\2\.type,cssVariables:([A-Za-z0-9_$]+)\}\},"\*"\)`,
 		true,
 	)
+	reUpstreamThemeModeProvider = MustCompileBackref(
+		`themeModeProvider:\{getState:\(\)=>([A-Za-z0-9_$]+)\.getState\(\),onDidChange:\1\.onDidChange,pushUpdate:([A-Za-z0-9_$]+)=>\{switch\(\2\)\{case 2:\2=2;break;case 3:\2=1;break;case 1:\2=3;break;default:\2=1\}([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\2\)\}\}`,
+		false,
+	)
 
 	reVerifyAmbientN0c  = regexp.MustCompile(`window\.__agAmbientTheme\?\.onUpstreamThemeApplied\?\.\(`)
 	reVerifyAmbientK6e  = regexp.MustCompile(`window\.__agAmbientTheme\?\.onUpstreamThemeModeSelected\?\.\(`)
@@ -225,6 +229,32 @@ func PatchAmbientGlassTheme(content string) (string, bool) {
 	content = strings.Replace(content, uhdTarget, uhdRepl, 1)
 
 	fmt.Println("[web-patch] Successfully patched Ambient Glass theme preset & hooks (__agAmbientGlassThemePatch)")
+	return content, true
+}
+
+// PatchUpstreamThemeModeBridge exposes window.__agUpstreamThemeMode on the
+// upstream settings synced themeModeProvider (2=Light, 3=Dark, 1=System) so
+// the drawer header theme toggle persists through upstream settings and flows
+// cleanly through React -> DOM -> theme_sync.
+func PatchUpstreamThemeModeBridge(content string) (string, bool) {
+	if strings.Contains(content, "__agUpstreamThemeModeBridge") {
+		return content, false
+	}
+	idx := reUpstreamThemeModeProvider.FindStringSubmatchIndex(content)
+	if idx == nil {
+		fmt.Fprintln(os.Stderr, "[web-patch] WARNING: Upstream themeModeProvider pattern did not match for PatchUpstreamThemeModeBridge")
+		return content, false
+	}
+	getVar := submatchGroup(content, idx, 1)
+	pushVar := submatchGroup(content, idx, 2)
+	persistFn := submatchGroup(content, idx, 3)
+	scopeArg := submatchGroup(content, idx, 4)
+	repl := fmt.Sprintf(
+		`themeModeProvider:(()=>{/*__agUpstreamThemeModeBridge*/var _p={getState:()=>%s.getState(),onDidChange:%s.onDidChange,pushUpdate:%s=>{switch(%s){case 2:%s=2;break;case 3:%s=1;break;case 1:%s=3;break;default:%s=1}%s(%s,%s)}};try{window.__agUpstreamThemeMode={get:()=>_p.getState(),set:v=>_p.pushUpdate(v)}}catch(_){}return _p})()`,
+		getVar, getVar, pushVar, pushVar, pushVar, pushVar, pushVar, pushVar, persistFn, scopeArg, pushVar,
+	)
+	content = content[:idx[0]] + repl + content[idx[1]:]
+	fmt.Println("[web-patch] Successfully patched upstream theme mode bridge (__agUpstreamThemeModeBridge)")
 	return content, true
 }
 

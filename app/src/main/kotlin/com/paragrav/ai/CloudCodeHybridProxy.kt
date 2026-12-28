@@ -2807,7 +2807,7 @@ object CloudCodeHybridProxy {
                     }
                     clientOut.flush()
                 } else {
-                    val fullStream = java.util.SequenceInputStream(
+                    val fullStream = java.io.SequenceInputStream(
                         java.io.ByteArrayInputStream(prefix), activeConn.inputStream
                     )
                     translate(fullStream, clientOut)
@@ -3250,7 +3250,7 @@ object CloudCodeHybridProxy {
                         writeRawResponseWithEncoding(clientOut, status, ct, ce, prefix)
                         return
                     }
-                    val fullStream = java.util.SequenceInputStream(java.io.ByteArrayInputStream(prefix), streamIn)
+                    val fullStream = java.io.SequenceInputStream(java.io.ByteArrayInputStream(prefix), streamIn)
                     writeChunkedStreamResponse(status, ct, ce, fullStream, clientOut, streamMetrics)
                     return
                 }
@@ -3729,12 +3729,12 @@ object CloudCodeHybridProxy {
         String(readAllBytes(input), StandardCharsets.UTF_8)
 
     @Throws(IOException::class)
-    private fun writeRawResponse(out: OutputStream, status: Int, contentType: String?, body: ByteArray?) {
+    internal fun writeRawResponse(out: OutputStream, status: Int, contentType: String?, body: ByteArray?) {
         writeRawResponseWithEncoding(out, status, contentType, null, body)
     }
 
     @Throws(IOException::class)
-    private fun writeRawResponseWithEncoding(
+    internal fun writeRawResponseWithEncoding(
         out: OutputStream,
         status: Int,
         contentType: String?,

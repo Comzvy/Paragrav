@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.SequenceInputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.GZIPInputStream
@@ -628,10 +630,16 @@ object TitleGenOptimizer {
     }
 
     /**
+     * Combines an already-read [prefix] with the remainder of [rest] into a single [InputStream].
+     */
+    fun sequenceStream(prefix: ByteArray, rest: InputStream): InputStream =
+        SequenceInputStream(ByteArrayInputStream(prefix), rest)
+
+    /**
      * Reads up to [maxBytes] from [input]. Returns `(prefix, eof)`.
      * When `eof == true`, [prefix] is the entire stream content and did not exceed
      * [maxBytes]. When `eof == false`, [prefix] holds the bytes read so far and the
-     * caller can reconstruct the full stream with `SequenceInputStream(ByteArrayInputStream(prefix), input)`.
+     * caller can reconstruct the full stream with [sequenceStream].
      */
     fun readBoundedPrefix(input: java.io.InputStream, maxBytes: Int = MAX_BUFFER_BYTES): Pair<ByteArray, Boolean> {
         val out = ByteArrayOutputStream()

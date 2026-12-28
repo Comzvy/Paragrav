@@ -3077,8 +3077,8 @@ object AiModelManager {
                     }
                     return AttemptResult.success()
                 }
-                val fullStream = java.util.SequenceInputStream(
-                    java.io.ByteArrayInputStream(prefix), conn.inputStream
+                val fullStream = TitleGenOptimizer.sequenceStream(
+                    prefix, conn.inputStream
                 )
                 CloudCodeHybridProxy.writeChunkedStreamResponse(
                     status, contentType, contentEncoding, fullStream, clientOut

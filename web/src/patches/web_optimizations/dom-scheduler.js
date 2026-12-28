@@ -81,6 +81,8 @@ var UPSTREAM_DECORATOR_CLASSES = {
   'agy-gem-composer-focused': 1,
   'agy-gem-composer-multiline': 1,
   'agy-gem-composer-has-text': 1,
+  'agy-gem-composer-generating': 1,
+  'agy-gem-composer-can-send': 1,
   'agy-gem-drawer-open': 1,
   'agy-gem-drawer-pushing': 1,
   'agy-gem-drawer-animating': 1,
@@ -107,7 +109,10 @@ var UPSTREAM_DECORATOR_CLASSES = {
   'agy-gem-strip-empty': 1,
   'agy-gem-popover-card': 1,
   'agy-gem-task-aura': 1,
-  'agy-gem-wave-active': 1
+  'agy-gem-wave-active': 1,
+  'agy-gem-hdr-pill-left': 1,
+  'agy-gem-hdr-pill-right': 1,
+  'agy-gem-hdr-toolbar-joined': 1
 };
 
 var OWN_INJECTED_ATTRS = [
@@ -196,7 +201,7 @@ var SEL_CUSTOMIZATIONS_EXPLICIT = '[data-testid="plugins-tabs"], [data-testid="c
 var SEL_CUSTOMIZATIONS_COLS = '[class*="space-y-6"], [class*="max-w-4xl"], h1';
 var SEL_AUTH_EXPLICIT = '.entrance-auth-panel, [data-testid="feature-banner"], [data-testid="composer-connector-sign-in"]';
 var SEL_REMOTE_EXPLICIT = '[data-testid="instance-selector-trigger"], [data-testid="conversation-list-sidebar"], #remote-control, [data-testid="settings-nav-item-Credentials"], [data-testid="settings-nav-item-Environments"], [data-testid="settings-nav-item-App"], [data-testid="settings-nav-item-Appearance"], [data-testid="settings-nav-item-General"], [data-testid="settings-nav-item-Remote"]';
-var SEL_GEMINI_UI = '.agy-home, [data-testid="home-greeting"], .agy-shell, .agy-sheet, [data-testid="sidebar-popover-backdrop"], [data-testid="side-panel-popover"], [data-testid="side-panel-popover-backdrop"], [data-testid="side-panel-popover-content"], [data-side-panel-strip], [data-testid="side-panel-new-tab-view"], .settings-modal-container, [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-menu-backdrop"], [data-testid="open-settings-menu-btn"], [data-bottom-sheet-popup], [data-popover-popup], [data-testid="model-selector-panel"], [data-testid="orchestrator-picker-row"], [data-testid="permissions-menu"], .agy-composer-footer, .agy-takeover-card';
+var SEL_GEMINI_UI = '.agy-home, [data-testid="home-greeting"], .agy-shell, .agy-sheet, [data-testid="sidebar-popover-backdrop"], [data-testid="side-panel-popover"], [data-testid="side-panel-popover-backdrop"], [data-testid="side-panel-popover-content"], [data-side-panel-strip], [data-testid="side-panel-new-tab-view"], .settings-modal-container, [data-testid="settings-main-scroller"], [data-testid="settings-sidebar"], [data-testid="settings-menu-drawer"], [data-testid="settings-menu-backdrop"], [data-testid="open-settings-menu-btn"], [data-bottom-sheet-popup], [data-popover-popup], [data-testid="model-selector-panel"], [data-testid="orchestrator-picker-row"], [data-testid="permissions-menu"], .agy-composer-footer, .agy-takeover-card, [data-testid="pane-titlebar-toolbar"], [data-testid="input-cancel-button"], [data-testid="send-button"], [data-testid="voice-live-pill"]';
 
 function getElemAttr(el, name) {
   if (!el) return null;
@@ -280,7 +285,15 @@ function isGeminiUiElement(el) {
       tid === 'settings-menu-backdrop' ||
       tid === 'open-settings-menu-btn' ||
       tid === 'model-selector-panel' ||
-      tid === 'permissions-menu') {
+      tid === 'permissions-menu' ||
+      tid === 'pane-titlebar-toolbar' ||
+      tid === 'input-cancel-button' ||
+      tid === 'send-button' ||
+      tid === 'send-button-loading' ||
+      tid === 'send-button-pending' ||
+      tid === 'voice-live-pill' ||
+      tid === 'toggle-overview-panel' ||
+      tid === 'more-actions-overflow') {
     return true;
   }
   if (hasElemAttr(el, 'data-bottom-sheet-popup') ||

@@ -169,6 +169,8 @@ var GEMINI_CLASSES = {
   COMPOSER_FOCUSED: 'agy-gem-composer-focused',
   COMPOSER_MULTILINE: 'agy-gem-composer-multiline',
   COMPOSER_HAS_TEXT: 'agy-gem-composer-has-text',
+  COMPOSER_GENERATING: 'agy-gem-composer-generating',
+  COMPOSER_CAN_SEND: 'agy-gem-composer-can-send',
   DRAWER_OPEN: 'agy-gem-drawer-open',
   DRAWER_PUSHING: 'agy-gem-drawer-pushing',
   DRAWER_ANIMATING: 'agy-gem-drawer-animating',
@@ -176,7 +178,10 @@ var GEMINI_CLASSES = {
   SETTINGS_CARD: 'agy-gem-settings-card',
   POPOVER_CARD: 'agy-gem-popover-card',
   TASK_AURA: 'agy-gem-task-aura',
-  WAVE_ACTIVE: 'agy-gem-wave-active'
+  WAVE_ACTIVE: 'agy-gem-wave-active',
+  HDR_PILL_LEFT: 'agy-gem-hdr-pill-left',
+  HDR_PILL_RIGHT: 'agy-gem-hdr-pill-right',
+  HDR_TOOLBAR_JOINED: 'agy-gem-hdr-toolbar-joined'
 };
 
 /**

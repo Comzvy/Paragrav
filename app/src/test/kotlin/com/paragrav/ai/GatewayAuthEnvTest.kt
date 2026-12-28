@@ -4,6 +4,8 @@ import com.paragrav.gateway.SystemGatewayServer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files

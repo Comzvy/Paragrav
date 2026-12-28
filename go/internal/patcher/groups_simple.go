@@ -539,6 +539,28 @@ func applyNoSandbox(data []byte, opts PatchOptions) PatchOutcome {
 	return PatchOutcome{OK: true, Info: info}
 }
 
+// --- checkpoint_cap ---
+
+var (
+	checkpointCapClean = []byte{
+		0x04, 0x00, 0x9d, 0xd2, 0x64, 0x00, 0xa0, 0xf2, 0x7f, 0x00, 0x04, 0x6b,
+		0x04, 0x00, 0x9d, 0xd2, 0x64, 0x00, 0xa0, 0xf2, 0x63, 0x30, 0x84, 0x9a,
+	}
+	checkpointCapRepl = []byte{
+		0x04, 0x00, 0x9d, 0xd2, 0x64, 0x00, 0xa0, 0xf2, 0x7f, 0x00, 0x04, 0x6b,
+		0x04, 0x00, 0x9d, 0xd2, 0x64, 0x00, 0xa0, 0xf2, 0x1f, 0x20, 0x03, 0xd5,
+	}
+)
+
+// applyCheckpointCap removes the 256K (0x3e800) MaxTokenLimit clamp inside
+// utils.GetCheckpointConfig by replacing `csel x3, x3, x4, lo` with `nop`,
+// letting large-context Pure BYOK profiles use their full maxTokens budget.
+func applyCheckpointCap(data []byte, opts PatchOptions) PatchOutcome {
+	raw := findOffsets(data, checkpointCapClean)
+	pat := findOffsets(data, checkpointCapRepl)
+	return finishSimplePatch(data, "checkpoint_cap", 1, raw, pat, checkpointCapRepl, opts)
+}
+
 // --- shared helpers ---
 
 func finishSimplePatch(data []byte, name string, expected int, raw, pat []int, repl []byte, opts PatchOptions) PatchOutcome {

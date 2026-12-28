@@ -15,7 +15,7 @@ import (
 // Version matches the legacy Rust crate version.
 const Version = "1.0.0"
 
-// ActiveModuleNames lists all 11 core binary patch modules in execution order.
+// ActiveModuleNames lists all 12 core binary patch modules in execution order.
 var ActiveModuleNames = []string{
 	"cli_gate",
 	"enterprise_auth",
@@ -28,6 +28,7 @@ var ActiveModuleNames = []string{
 	"pty_shell",
 	"nosandbox",
 	"plugin_cli",
+	"checkpoint_cap",
 }
 
 const usageText = `Paragrav modular core binary patcher.
@@ -142,7 +143,7 @@ func formatSizeWithCommas(n int) string {
 	return b.String()
 }
 
-// RunPipelineOnBytes executes all 11 patch modules against data in-place.
+// RunPipelineOnBytes executes all 12 patch modules against data in-place.
 func RunPipelineOnBytes(data []byte, targetLabel string, mode PipelineMode, stdout io.Writer) PipelineRunResult {
 	shaInit := agycommon.SHA256Bytes(data)
 	patchOpts := PatchOptions{
@@ -207,6 +208,8 @@ func RunPipelineOnBytes(data []byte, targetLabel string, mode PipelineMode, stdo
 				elfCtx = ScanELFContext(data)
 			}
 			outcome = applyPluginCLI(data, elfCtx, patchOpts)
+		case "checkpoint_cap":
+			outcome = applyCheckpointCap(data, patchOpts)
 		}
 
 		tag := "FAIL"

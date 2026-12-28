@@ -185,8 +185,8 @@ class GatewayAuthEnvTest {
         val setupCfg = makeConfig(false, false, true, "", openAiProfile)
         val setupEnv = envWithStaleGatewayVars()
         AiModelManager.applyEnvironmentState(setupCfg, false, port, token, false, setupEnv)
-        assertEq("setup URL", "http://127.0.0.1:$port/v1", setupEnv["AGY_LLM_GATEWAY_URL"])
-        assertEq("setup wire protocol", "openai", setupEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("setup URL (no /v1)", "http://127.0.0.1:$port", setupEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("setup wire protocol", "genai", setupEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
         assertEq("setup API key", "agy-local-byok-setup", setupEnv["AGY_LLM_GATEWAY_API_KEY"])
         assertEq("setup gateway auth headers", expectedHeadersJson, setupEnv["AGY_LLM_GATEWAY_HEADERS"])
         assertFalse("setup removes GEMINI_API_KEY", setupEnv.containsKey("GEMINI_API_KEY"))
@@ -207,17 +207,17 @@ class GatewayAuthEnvTest {
         assertEq("unusable -> setup API key", "agy-local-byok-setup", unusableEnv["AGY_LLM_GATEWAY_API_KEY"])
         assertEq("unusable -> setup headers", expectedHeadersJson, unusableEnv["AGY_LLM_GATEWAY_HEADERS"])
 
-        // 2. Pure BYOK single OpenAI branch.
+        // 2. Pure BYOK single OpenAI branch (unified genai wire protocol, no /v1).
         val singleCfg = makeConfig(true, false, true, "p1", openAiProfile)
         val singleEnv = envWithStaleGatewayVars()
         AiModelManager.applyEnvironmentState(singleCfg, false, port, token, false, singleEnv)
-        assertEq("single URL", "http://127.0.0.1:$port/v1", singleEnv["AGY_LLM_GATEWAY_URL"])
-        assertEq("single wire protocol", "openai", singleEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("single URL (no /v1)", "http://127.0.0.1:$port", singleEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("single wire protocol", "genai", singleEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
         assertEq("single API key", "agy-local-router", singleEnv["AGY_LLM_GATEWAY_API_KEY"])
         assertEq("single gateway auth headers", expectedHeadersJson, singleEnv["AGY_LLM_GATEWAY_HEADERS"])
         assertFalse("single removes GEMINI_API_KEY", singleEnv.containsKey("GEMINI_API_KEY"))
 
-        // 3. Pure BYOK multi OpenAI branch.
+        // 3. Pure BYOK multi OpenAI branch (unified genai wire protocol, no /v1).
         val secondProfile = makeProfile(
             "p2", "openrouter", "OpenRouter", "sk-or",
             "https://openrouter.ai/api/v1", "openai", true, 1,
@@ -226,10 +226,11 @@ class GatewayAuthEnvTest {
         val multiCfg = makeConfig(true, true, true, "p1", openAiProfile, secondProfile)
         val multiEnv = envWithStaleGatewayVars()
         AiModelManager.applyEnvironmentState(multiCfg, false, port, token, false, multiEnv)
-        assertEq("multi URL", "http://127.0.0.1:$port/v1", multiEnv["AGY_LLM_GATEWAY_URL"])
-        assertEq("multi wire protocol", "openai", multiEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+        assertEq("multi URL (no /v1)", "http://127.0.0.1:$port", multiEnv["AGY_LLM_GATEWAY_URL"])
+        assertEq("multi wire protocol", "genai", multiEnv["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
         assertEq("multi API key", "agy-local-multi-router", multiEnv["AGY_LLM_GATEWAY_API_KEY"])
         assertEq("multi gateway auth headers", expectedHeadersJson, multiEnv["AGY_LLM_GATEWAY_HEADERS"])
+        assertFalse("multi removes GEMINI_API_KEY", multiEnv.containsKey("GEMINI_API_KEY"))
 
         // 4. Native GenAI branch.
         val genAiProfile = makeProfile(
@@ -441,12 +442,17 @@ class GatewayAuthEnvTest {
             AiModelManager.resolveOrchestratorModelId(orchCfg, orchAll, orchUsable)
         )
 
-        // Disabled config must not leak stale GenAI models.
+        // Disabled config advertises setup-required sentinel on /v1beta/models.
         val genAiDisabledCfg = makeConfig(false, false, true, "g1", genAiProfile)
         val genAiDisabledList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiDisabledCfg))
-        assertEq("genai disabled list empty", 0, genAiDisabledList.optJSONArray("models")!!.length())
+        val genAiDisabledModels = genAiDisabledList.optJSONArray("models")!!
+        assertEq("genai disabled list has setup sentinel", 1, genAiDisabledModels.length())
+        val genAiSetupModel = findGenAiModelByName(genAiDisabledModels, "models/${AiModelManager.BYOK_SETUP_MODEL_ID}")
+        assertTrue("genai disabled exposes byok-setup-required", genAiSetupModel != null)
+        assertEq("genai setup inputTokenLimit", 131072L, genAiSetupModel!!.optLong("inputTokenLimit", 0L))
+        assertEq("genai setup outputTokenLimit", 32768L, genAiSetupModel.optLong("outputTokenLimit", 0L))
 
-        // Unusable genai profile must not be listed.
+        // Unusable genai profile must also return setup sentinel.
         val genAiUnusable = makeProfile(
             "g2", "gemini", "No Key", "",
             "https://generativelanguage.googleapis.com", "genai", true, 0,
@@ -454,7 +460,74 @@ class GatewayAuthEnvTest {
         )
         val genAiUnusableCfg = makeConfig(true, false, true, "g2", genAiUnusable)
         val genAiUnusableList = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(genAiUnusableCfg))
-        assertEq("genai unusable list empty", 0, genAiUnusableList.optJSONArray("models")!!.length())
+        val genAiUnusableModels = genAiUnusableList.optJSONArray("models")!!
+        assertEq("genai unusable list has setup sentinel", 1, genAiUnusableModels.length())
+        assertTrue(
+            "genai unusable exposes byok-setup-required",
+            findGenAiModelByName(genAiUnusableModels, "models/${AiModelManager.BYOK_SETUP_MODEL_ID}") != null
+        )
+
+        // Unified /v1beta/models must expose non-GenAI profiles (preserving 1.0M context,
+        // flooring <65536 to 131072, capping outputTokenLimit <= 32768) and slash-prefixed IDs.
+        val deepseekProfile = makeProfile(
+            "prof_ds", "openrouter", "OpenRouter DS", "sk-or-ds",
+            "https://openrouter.ai/api/v1", "openai", true, 0,
+            makeModel("deepseek/deepseek-v4.1-flash", true, 1000000L, 65536L),
+            makeModel("tiny-ctx-model", true, 32000L, 65536L)
+        )
+        val singleNonGenAiCfg = makeConfig(true, false, true, "prof_ds", deepseekProfile)
+        val singleNonGenAiModels = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(singleNonGenAiCfg)).optJSONArray("models")!!
+        val dsModel = findGenAiModelByName(singleNonGenAiModels, "models/deepseek/deepseek-v4.1-flash")
+        assertTrue("genai list exposes non-genai slash model", dsModel != null)
+        assertEq("1.0M context preserved on genai list", 1000000L, dsModel!!.optLong("inputTokenLimit", 0L))
+        assertEq("outputTokenLimit capped at 32768", 32768L, dsModel.optLong("outputTokenLimit", 0L))
+        val tinyModel = findGenAiModelByName(singleNonGenAiModels, "models/tiny-ctx-model")
+        assertTrue("tiny-ctx model present", tinyModel != null)
+        assertEq("sub-65536 context floored to 131072", 131072L, tinyModel!!.optLong("inputTokenLimit", 0L))
+
+        val mixedMultiCfg = makeConfig(true, true, true, "prof_ds", deepseekProfile, genAiProfile)
+        val mixedMultiModels = JSONObject(AiModelManager.buildLocalGenAiModelsListJson(mixedMultiCfg)).optJSONArray("models")!!
+        val prefixedDs = findGenAiModelByName(mixedMultiModels, "models/prof_ds::deepseek/deepseek-v4.1-flash")
+        assertTrue("multi genai list exposes prefixed non-genai profile", prefixedDs != null)
+        assertEq("multi 1.0M context preserved", 1000000L, prefixedDs!!.optLong("inputTokenLimit", 0L))
+        assertTrue("multi genai list exposes genai profile too", findGenAiModelByName(mixedMultiModels, "models/g1::gemini-2.5-pro") != null)
+
+        // GenAI path parsing/rewriting/action edges: slash model IDs, colon tags, percent-encoding, countTokens.
+        assertEq(
+            "genai extract slash model",
+            "deepseek/deepseek-v4.1-flash",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse")
+        )
+        assertEq(
+            "genai extract action slash model",
+            "streamGenerateContent",
+            AiModelManager.extractGatewayGenAiActionFromPath("/v1beta/models/deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse")
+        )
+        assertEq(
+            "genai rewrite slash model",
+            "/v1beta/models/deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse",
+            AiModelManager.rewriteGatewayGenAiModelInPath("/v1beta/models/prof_ds::deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse", "deepseek/deepseek-v4.1-flash")
+        )
+        assertEq(
+            "genai extract ollama colon tag",
+            "qwen2.5-coder:7b",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/qwen2.5-coder:7b:streamGenerateContent")
+        )
+        assertEq(
+            "genai extract ollama action",
+            "streamGenerateContent",
+            AiModelManager.extractGatewayGenAiActionFromPath("/v1beta/models/qwen2.5-coder:7b:streamGenerateContent")
+        )
+        assertEq(
+            "genai extract countTokens action",
+            "countTokens",
+            AiModelManager.extractGatewayGenAiActionFromPath("/v1beta/models/deepseek/deepseek-v4.1-flash:countTokens")
+        )
+        assertEq(
+            "genai extract percent-encoded slash and action",
+            "deepseek/deepseek-v4.1-flash",
+            AiModelManager.extractGatewayGenAiModelFromPath("/v1beta/models/deepseek%2Fdeepseek-v4.1-flash:generateContent")
+        )
     }
 
     private fun testEnterpriseOrchestratorModelIds() {
@@ -506,35 +579,37 @@ class GatewayAuthEnvTest {
         val mixedMultiCfg = makeConfig(true, true, true, "g1", genAiProfile, openAiProfile)
         val genAiNoModelsCfg = makeConfig(true, false, true, "g-empty", genAiEmptyModels)
 
-        // 1. resolvePureByokGatewayWireProtocol
+        // 1. resolvePureByokGatewayWireProtocol: Pure BYOK always uses genai.
         assertEq("hybrid protocol empty", "", AiModelManager.resolvePureByokGatewayWireProtocol(true, openAiCfg))
-        assertEq("setup protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, setupCfg))
-        assertEq("openai protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, openAiCfg))
+        assertEq("setup protocol genai", "genai", AiModelManager.resolvePureByokGatewayWireProtocol(false, setupCfg))
+        assertEq("openai protocol genai", "genai", AiModelManager.resolvePureByokGatewayWireProtocol(false, openAiCfg))
         assertEq("genai-only protocol genai", "genai", AiModelManager.resolvePureByokGatewayWireProtocol(false, genAiCfg))
-        assertEq("mixed multi protocol openai", "openai", AiModelManager.resolvePureByokGatewayWireProtocol(false, mixedMultiCfg))
+        assertEq("mixed multi protocol genai", "genai", AiModelManager.resolvePureByokGatewayWireProtocol(false, mixedMultiCfg))
 
-        // 2. isPureByokConfigCompatibleWithRunningGateway
-        assertFalse("not in gateway mode -> incompatible", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(false, "openai", openAiCfg))
-        assertTrue("openai gateway accepts openai", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", openAiCfg))
-        assertTrue("openai gateway accepts gemini live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", genAiCfg))
-        assertTrue("openai gateway accepts mixed multi live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", mixedMultiCfg))
-        assertTrue("openai gateway accepts disabled setup live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", setupCfg))
+        // 2. isPureByokConfigCompatibleWithRunningGateway: genai accepts all live Pure BYOK edits.
+        assertFalse("not in gateway mode -> incompatible", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(false, "genai", openAiCfg))
+        assertFalse("openai gateway incompatible", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "openai", openAiCfg))
+        assertFalse("empty gateway proto incompatible", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "", openAiCfg))
 
+        assertTrue("genai gateway accepts openai edits live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", openAiCfg))
         assertTrue("genai gateway accepts genai edits live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiCfg))
         assertTrue("genai gateway accepts multi-genai live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiMultiCfg))
-        assertFalse("genai gateway incompatible with openai", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", openAiCfg))
-        assertFalse("genai gateway incompatible with mixed multi", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", mixedMultiCfg))
-        assertFalse("genai gateway incompatible with disabled cfg", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", setupCfg))
-        assertFalse("genai gateway incompatible with zero enabled models", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiNoModelsCfg))
+        assertTrue("genai gateway accepts mixed multi live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", mixedMultiCfg))
+        assertTrue("genai gateway accepts disabled setup live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", setupCfg))
+        assertTrue("genai gateway accepts zero enabled models live", AiModelManager.isPureByokConfigCompatibleWithRunningGateway(true, "genai", genAiNoModelsCfg))
 
         // 3. shouldLiveRefreshPureByokSave decision matrix
         assertTrue(
             "pure BYOK inside workbench live refreshes with zero restart",
-            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "openai", openAiCfg)
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "genai", openAiCfg)
         )
         assertTrue(
-            "pure BYOK genai edits live refresh with zero restart",
-            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "genai", genAiCfg)
+            "pure BYOK openai live refreshes on genai gateway with zero restart",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "genai", openAiCfg)
+        )
+        assertFalse(
+            "old openai gateway protocol requires restart",
+            AiModelManager.shouldLiveRefreshPureByokSave(false, false, true, false, true, "openai", openAiCfg)
         )
         assertFalse(
             "exiting login screen (pendingAddAccount=true) restarts core into BYOK mode",
@@ -707,6 +782,53 @@ class GatewayAuthEnvTest {
 
     @Test
     @Throws(Exception::class)
+    fun testNativeGenAiUnwrappedSseAndJson() {
+        // OpenAI SSE translated for native /v1beta must emit unwrapped Gemini JSON events (no outer {"response": ...}).
+        val openAiSse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello native\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        val openAiOut = ByteArrayOutputStream()
+        GeminiWireTranslator.streamOpenAiSseToCloudCode(
+            ByteArrayInputStream(openAiSse.toByteArray(StandardCharsets.UTF_8)),
+            openAiOut,
+            null,
+            12,
+            false,
+            true
+        )
+        val openAiWire = String(openAiOut.toByteArray(), StandardCharsets.UTF_8)
+        assertTrue("native genai openai sse has text", openAiWire.contains("hello native"))
+        assertFalse("native genai openai sse has no outer response wrapper", openAiWire.contains("\"response\""))
+        for (line in openAiWire.split(Regex("\r?\n"))) {
+            if (line.startsWith("data: ")) {
+                val obj = JSONObject(line.substring(6).trim())
+                assertTrue("native genai sse payload is direct Gemini candidate/usage object", obj.has("candidates") || obj.has("usageMetadata"))
+            }
+        }
+
+        // Anthropic SSE translated for native /v1beta must also unwrap.
+        val anthSse = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"claude native\"}}\n\n" +
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"
+        val anthOut = ByteArrayOutputStream()
+        GeminiWireTranslator.streamAnthropicSseToCloudCode(
+            ByteArrayInputStream(anthSse.toByteArray(StandardCharsets.UTF_8)),
+            anthOut,
+            null,
+            12,
+            true
+        )
+        val anthWire = String(anthOut.toByteArray(), StandardCharsets.UTF_8)
+        assertTrue("native genai anthropic sse has text", anthWire.contains("claude native"))
+        assertFalse("native genai anthropic sse has no outer response wrapper", anthWire.contains("\"response\""))
+
+        // Non-streaming OpenAI JSON converted for native /v1beta must unwrap CloudCode envelope.
+        val oaiJson = JSONObject("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"json native\"}}]}")
+        val wrapped = GeminiWireTranslator.convertOpenAiJsonToCloudCode(oaiJson, 10)
+        val unwrapped = wrapped.optJSONObject("response") ?: wrapped
+        assertFalse("unwrapped native genai json has no outer response key", unwrapped.has("response"))
+        assertTrue("unwrapped native genai json has candidates", unwrapped.has("candidates"))
+    }
+
+    @Test
+    @Throws(Exception::class)
     fun runSuite() {
         passed = 0
         testReadPublishedGatewayToken()
@@ -716,6 +838,7 @@ class GatewayAuthEnvTest {
         testEnterpriseOrchestratorModelIds()
         testPureByokLiveRefreshCompatibilityAndDecision()
         testPureByokEffortExpansionAndTranslation()
+        testNativeGenAiUnwrappedSseAndJson()
         println("GatewayAuthEnvTest: ALL $passed ASSERTIONS PASSED")
     }
 

@@ -1,4 +1,4 @@
-//! Orchestrator running all 11 core binary patch modules with a shared `ElfContext` cache.
+//! Orchestrator running all 12 core binary patch modules with a shared `ElfContext` cache.
 //!
 //! 1:1 port of `modules/patches/pipeline.py`.
 
@@ -15,14 +15,14 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::engine::reporter::{self, PipelineMode};
 use crate::engine::{ElfContext, PatchOptions, PatchOutcome};
-use crate::groups::failfast::crash_suppressor;
+use crate::groups::failfast::{checkpoint_cap, crash_suppressor};
 use crate::groups::gates::{cli_gate, enterprise_auth};
 use crate::groups::pty_shell::{nosandbox, plugin_cli, pty_shell};
 use crate::groups::resolv::resolv_redirect;
 use crate::groups::sigill::sigill_handler;
 use crate::groups::syscalls::{faccessat, fchmodat, pidfd};
 
-pub const ACTIVE_MODULE_NAMES: [&str; 11] = [
+pub const ACTIVE_MODULE_NAMES: [&str; 12] = [
     "cli_gate",
     "enterprise_auth",
     "faccessat",
@@ -34,6 +34,7 @@ pub const ACTIVE_MODULE_NAMES: [&str; 11] = [
     "pty_shell",
     "nosandbox",
     "plugin_cli",
+    "checkpoint_cap",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,7 +73,7 @@ fn format_size_with_commas(n: usize) -> String {
     out
 }
 
-/// Execute all 11 patch modules against an in-memory buffer with a single shared `ElfContext`.
+/// Execute all 12 patch modules against an in-memory buffer with a single shared `ElfContext`.
 pub fn run_pipeline_on_bytes(
     data: &mut [u8],
     target_label: &str,
@@ -138,6 +139,7 @@ pub fn run_pipeline_on_bytes(
                 let ctx = elf_ctx.get_or_insert_with(|| ElfContext::scan(data));
                 plugin_cli::apply_with_context(data, ctx, patch_opts)
             }
+            "checkpoint_cap" => checkpoint_cap::apply(data, patch_opts),
             _ => unreachable!("unknown module {}", mod_name),
         };
 

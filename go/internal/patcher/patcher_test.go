@@ -80,3 +80,49 @@ func TestSimplePatchModules(t *testing.T) {
 		t.Fatalf("cli_gate failed: %+v", out)
 	}
 }
+
+func TestCheckpointCapModule(t *testing.T) {
+	buf := append([]byte{0x11, 0x22, 0x33, 0x44}, checkpointCapClean...)
+	buf = append(buf, 0x55, 0x66)
+
+	// dry_run leaves bytes unchanged
+	if out := applyCheckpointCap(buf, PatchOptions{DryRun: true}); !out.OK || out.Status() != "dry_run" {
+		t.Fatalf("checkpoint_cap dry_run failed: %+v", out)
+	}
+	if !bytes.Equal(buf[4:28], checkpointCapClean) {
+		t.Fatalf("dry_run modified buffer")
+	}
+
+	// live patch
+	if out := applyCheckpointCap(buf, PatchOptions{}); !out.OK || out.Status() != "patched" {
+		t.Fatalf("checkpoint_cap patch failed: %+v", out)
+	}
+	if !bytes.Equal(buf[4:28], checkpointCapRepl) {
+		t.Fatalf("checkpoint_cap replacement bytes mismatch: %x", buf[4:28])
+	}
+
+	// verify succeeds
+	if out := applyCheckpointCap(buf, PatchOptions{Verify: true}); !out.OK || out.Status() != "verified" {
+		t.Fatalf("checkpoint_cap verify failed: %+v", out)
+	}
+
+	// idempotent re-apply
+	if out := applyCheckpointCap(buf, PatchOptions{}); !out.OK || out.Status() != "already_patched" {
+		t.Fatalf("checkpoint_cap idempotency failed: %+v", out)
+	}
+
+	// missing signature fails closed unless AllowMissing
+	missing := []byte("no signature here")
+	if out := applyCheckpointCap(missing, PatchOptions{}); out.OK || out.Status() != "missing_signature" {
+		t.Fatalf("checkpoint_cap missing signature should fail: %+v", out)
+	}
+	if out := applyCheckpointCap(missing, PatchOptions{AllowMissing: true}); !out.OK || out.Status() != "skipped_missing" {
+		t.Fatalf("checkpoint_cap AllowMissing failed: %+v", out)
+	}
+
+	// verify fails on clean/missing
+	cleanBuf := append([]byte(nil), checkpointCapClean...)
+	if out := applyCheckpointCap(cleanBuf, PatchOptions{Verify: true}); out.OK || out.Status() != "unverified" {
+		t.Fatalf("checkpoint_cap verify on clean should fail: %+v", out)
+	}
+}

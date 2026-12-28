@@ -10,8 +10,8 @@
     "binary_filename": "language_server",
     "pristine_sha256": "06ba5d8493a5a6f120c7eb5a91bc2b4879a1c4c2aae8453d38464eac9477a7eb",
     "pristine_size": 268063720,
-    "patched_full_sha256": "acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1",
-    "patched_nobypass_sha256": "db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62"
+    "patched_full_sha256": "f7bd4d5eae1c4b2f25a1e441fd425eff8efd23ba3645fb0736755904514f8c05",
+    "patched_nobypass_sha256": "30942427847660e09fde55c0d341e979090f7b85907e935d47dc87c24352b105"
   },
   "windows_x64": {
     "core_version": "2.43.1"

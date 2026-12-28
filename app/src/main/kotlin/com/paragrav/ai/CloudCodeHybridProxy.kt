@@ -2526,6 +2526,7 @@ object CloudCodeHybridProxy {
         }
     }
 
+    @JvmOverloads
     @JvmStatic
     internal fun executeByokAttempt(
         app: Context?,
@@ -2538,7 +2539,8 @@ object CloudCodeHybridProxy {
         clientOut: CommitTrackingOutputStream,
         activeUpstream: AtomicReference<HttpURLConnection?>?,
         clientCancelled: AtomicBoolean?,
-        streamMetrics: StreamMetrics?
+        streamMetrics: StreamMetrics?,
+        nativeGenAi: Boolean = false
     ): ByokAttemptResult {
         var conn: HttpURLConnection? = null
         val isManagedLocal = isManagedLocalProfile(cand)
@@ -2776,35 +2778,40 @@ object CloudCodeHybridProxy {
             if ("commandcode" == proto) {
                 if (isStream) {
                     GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens
+                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
                     )
                 } else {
                     val body = readUtf8(activeConn.inputStream)
                     val cc = GeminiWireTranslator.convertCommandCodeNdjsonToCloudCode(body, approxPromptTokens)
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        cc.toString().toByteArray(StandardCharsets.UTF_8)
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
                     )
                 }
             } else if ("genai" == proto) {
                 if (isStream) {
-                    GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics)
+                    GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics, nativeGenAi)
                 } else {
                     val body = readUtf8(activeConn.inputStream)
-                    val wrap = JSONObject().put("response", JSONObject(if (body.isEmpty()) "{}" else body))
+                    val payload = if (nativeGenAi) {
+                        body.ifEmpty { "{}" }
+                    } else {
+                        JSONObject().put("response", JSONObject(if (body.isEmpty()) "{}" else body)).toString()
+                    }
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        wrap.toString().toByteArray(StandardCharsets.UTF_8)
+                        payload.toByteArray(StandardCharsets.UTF_8)
                     )
                 }
             } else if ("anthropic" == proto) {
                 if (isStream) {
                     GeminiWireTranslator.streamAnthropicSseToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens
+                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
                     )
                 } else {
                     val body = readUtf8(activeConn.inputStream)
@@ -2812,18 +2819,19 @@ object CloudCodeHybridProxy {
                         JSONObject(if (body.isEmpty()) "{}" else body),
                         approxPromptTokens
                     )
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        cc.toString().toByteArray(StandardCharsets.UTF_8)
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
                     )
                 }
             } else {
                 val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
                 if (isStream) {
                     GeminiWireTranslator.streamOpenAiSseToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, supportsThinking
+                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, supportsThinking, nativeGenAi
                     )
                 } else {
                     val body = readUtf8(activeConn.inputStream)
@@ -2832,11 +2840,12 @@ object CloudCodeHybridProxy {
                         approxPromptTokens,
                         supportsThinking
                     )
+                    val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        cc.toString().toByteArray(StandardCharsets.UTF_8)
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
                     )
                 }
             }

@@ -1,7 +1,7 @@
 //! `agy-patcher` — Modular zero-dependency AArch64 ELF binary patcher for
 //! adapting the Linux ARM64 `language_server` binary to Android.
 //!
-//! 1:1 Rust port of `modules/patches/` (engine, all 11 patch groups, pipeline, and CLI).
+//! 1:1 Rust port of `modules/patches/` (engine, all 12 patch groups, pipeline, and CLI).
 
 pub mod cli;
 pub mod engine;

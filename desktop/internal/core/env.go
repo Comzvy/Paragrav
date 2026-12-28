@@ -374,9 +374,13 @@ func applyBYOKEnvironment(
 		}
 	}
 
+	// Unified Pure BYOK always uses /v1beta (genai) wire protocol so
+	// language_server decodes inputTokenLimit/outputTokenLimit from
+	// /v1beta/models instead of falling back to 200K defaults.
+	setEnv("AGY_LLM_GATEWAY_URL", fmt.Sprintf("http://127.0.0.1:%d", gwPort))
+	setEnv("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai")
+
 	if !enabled || len(usable) == 0 {
-		setEnv("AGY_LLM_GATEWAY_URL", fmt.Sprintf("http://127.0.0.1:%d/v1", gwPort))
-		setEnv("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai")
 		setEnv("AGY_LLM_GATEWAY_API_KEY", "agy-local-byok-setup")
 		setGatewayAuthHeaders()
 		unsetEnv("GEMINI_API_KEY")
@@ -385,92 +389,35 @@ func applyBYOKEnvironment(
 
 	activeProfileID, _ := cfg["activeProfileId"].(string)
 	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeProfileID)
-	autoFailover := true
-	if v, ok := cfg["autoFailover"].(bool); ok {
-		autoFailover = v
-	}
 	multiMode, _ := cfg["multiProviderMode"].(bool)
 	if activeProvider, _ := cfg["activeProvider"].(string); activeProvider == "multi" {
 		multiMode = true
 	}
 
-	if shouldUseNativeGenAIGateway(usable, activeSpec, autoFailover, multiMode) {
-		setEnv("AGY_LLM_GATEWAY_URL", fmt.Sprintf("http://127.0.0.1:%d", gwPort))
-		setEnv("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai")
-		setEnv("AGY_LLM_GATEWAY_API_KEY", "agy-local-genai-router")
-		setGatewayAuthHeaders()
-		if activeSpec != nil && strings.TrimSpace(activeSpec.APIKey) != "" {
-			setEnv("GEMINI_API_KEY", strings.TrimSpace(activeSpec.APIKey))
-		} else {
-			unsetEnv("GEMINI_API_KEY")
-		}
-		return
-	}
-
-	setEnv("AGY_LLM_GATEWAY_URL", fmt.Sprintf("http://127.0.0.1:%d/v1", gwPort))
-	setEnv("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai")
-	if multiMode {
+	switch {
+	case multiMode:
 		setEnv("AGY_LLM_GATEWAY_API_KEY", "agy-local-multi-router")
-	} else {
+	case activeSpec != nil && activeSpec.WireProtocol == "genai":
+		setEnv("AGY_LLM_GATEWAY_API_KEY", "agy-local-genai-router")
+	default:
 		setEnv("AGY_LLM_GATEWAY_API_KEY", "agy-local-router")
 	}
 	setGatewayAuthHeaders()
-	unsetEnv("GEMINI_API_KEY")
+	if activeSpec != nil && activeSpec.WireProtocol == "genai" && strings.TrimSpace(activeSpec.APIKey) != "" {
+		setEnv("GEMINI_API_KEY", strings.TrimSpace(activeSpec.APIKey))
+	} else {
+		unsetEnv("GEMINI_API_KEY")
+	}
 }
 
-// ResolveGatewayWireProtocol returns the AGY_LLM_GATEWAY_WIRE_PROTOCOL ("openai"
-// or "genai") that language_server will launch with in Pure BYOK mode
-// (hybridMode == false), or "" in Hybrid Google OAuth mode.
+// ResolveGatewayWireProtocol returns the AGY_LLM_GATEWAY_WIRE_PROTOCOL ("genai"
+// in Pure BYOK mode, or "" in Hybrid Google OAuth mode).
 func ResolveGatewayWireProtocol(hybridMode bool, cfg map[string]any) string {
 	if hybridMode {
 		return ""
 	}
-	if cfg == nil {
-		return "openai"
-	}
-	enabled, _ := cfg["enabled"].(bool)
-	allSpecs := byok.ExtractSpecs(cfg)
-	usable := byok.FilterUsableSpecs(allSpecs)
-	if !enabled || len(usable) == 0 {
-		return "openai"
-	}
-	activeProfileID, _ := cfg["activeProfileId"].(string)
-	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeProfileID)
-	autoFailover := true
-	if v, ok := cfg["autoFailover"].(bool); ok {
-		autoFailover = v
-	}
-	multiMode, _ := cfg["multiProviderMode"].(bool)
-	if activeProvider, _ := cfg["activeProvider"].(string); activeProvider == "multi" {
-		multiMode = true
-	}
-	if shouldUseNativeGenAIGateway(usable, activeSpec, autoFailover, multiMode) {
-		return "genai"
-	}
-	return "openai"
+	return "genai"
 }
-
-func shouldUseNativeGenAIGateway(
-	enabledUsable []byok.ProfileSpec,
-	active *byok.ProfileSpec,
-	autoFailover bool,
-	multiProviderMode bool,
-) bool {
-	if multiProviderMode || active == nullProfileSpec() || active.WireProtocol != "genai" {
-		return false
-	}
-	if !autoFailover || len(enabledUsable) == 0 {
-		return true
-	}
-	for _, p := range enabledUsable {
-		if p.WireProtocol != "genai" {
-			return false
-		}
-	}
-	return true
-}
-
-func nullProfileSpec() *byok.ProfileSpec { return nil }
 
 func buildGatewayAuthHeadersJSON(token string) string {
 	trimmed := strings.TrimSpace(token)

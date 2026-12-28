@@ -4,7 +4,7 @@
 
 use crate::engine::elf_scanner;
 use crate::engine::PatchOptions;
-use crate::groups::failfast::crash_suppressor;
+use crate::groups::failfast::{checkpoint_cap, crash_suppressor};
 use crate::groups::gates::{cli_gate, enterprise_auth};
 use crate::groups::pty_shell::{nosandbox, plugin_cli, pty_shell};
 use crate::groups::resolv::resolv_redirect;
@@ -564,4 +564,46 @@ fn nosandbox_all_variants_and_dedup() {
         assert_eq!(r.status(), "verified");
         assert_eq!(r.info.get_i64("replacement_count"), Some(2));
     }
+}
+
+// --- checkpoint_cap ---
+
+#[test]
+fn checkpoint_cap_patch_verify_idempotent_and_missing() {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&[0u8; 16]);
+    let off = buf.len();
+    buf.extend_from_slice(&checkpoint_cap::RAW);
+    buf.extend_from_slice(&[0u8; 16]);
+
+    let r = checkpoint_cap::apply(&mut buf, PatchOptions { verify: true, ..Default::default() });
+    assert!(!r.ok);
+    assert_eq!(r.status(), "unverified");
+
+    let r = checkpoint_cap::apply(&mut buf, PatchOptions { dry_run: true, ..Default::default() });
+    assert!(r.ok);
+    assert_eq!(r.status(), "dry_run");
+    assert_eq!(&buf[off..off + 24], &checkpoint_cap::RAW);
+
+    let r = checkpoint_cap::apply(&mut buf, PatchOptions::default());
+    assert!(r.ok);
+    assert_eq!(r.status(), "patched");
+    assert_eq!(&buf[off..off + 24], &checkpoint_cap::PATCHED);
+
+    let r = checkpoint_cap::apply(&mut buf, PatchOptions { verify: true, ..Default::default() });
+    assert!(r.ok);
+    assert_eq!(r.status(), "verified");
+
+    let r = checkpoint_cap::apply(&mut buf, PatchOptions::default());
+    assert!(r.ok);
+    assert_eq!(r.status(), "already_patched");
+
+    let mut missing = vec![0u8; 32];
+    let r = checkpoint_cap::apply(&mut missing, PatchOptions::default());
+    assert!(!r.ok);
+    assert_eq!(r.status(), "missing_signature");
+
+    let r = checkpoint_cap::apply(&mut missing, PatchOptions { allow_missing: true, ..Default::default() });
+    assert!(r.ok);
+    assert_eq!(r.status(), "skipped_missing");
 }

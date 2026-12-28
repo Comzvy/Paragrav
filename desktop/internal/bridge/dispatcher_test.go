@@ -264,7 +264,7 @@ func setupTestDispatcher(t *testing.T) (*Dispatcher, *config.Paths, *config.Pref
 		running:             true,
 		mode:                contracts.CoreModeReal,
 		gatewayMode:         true,
-		gatewayWireProtocol: "openai",
+		gatewayWireProtocol: "genai",
 	}
 	localAI := &mockLocalAIService{}
 	cat := catalogue.NewManager(paths, hub)
@@ -872,7 +872,7 @@ func TestGatewayCatalogueRemoteAndVoiceDelegation(t *testing.T) {
 		running:             true,
 		mode:                contracts.CoreModeReal,
 		gatewayMode:         true,
-		gatewayWireProtocol: "openai",
+		gatewayWireProtocol: "genai",
 	}
 	cat := catalogue.NewManager(paths, hub)
 
@@ -1071,7 +1071,7 @@ func TestDesktopChromeZoomPrefsAndWindowFallback(t *testing.T) {
 		running:             true,
 		mode:                contracts.CoreModeReal,
 		gatewayMode:         true,
-		gatewayWireProtocol: "openai",
+		gatewayWireProtocol: "genai",
 	}
 
 	// Leave Options.Window nil to verify automatic Host.(contracts.WindowController) fallback.
@@ -1294,7 +1294,7 @@ func TestRemoteHostBridgeThemeConfigSyncAndGoogleLoginReload(t *testing.T) {
 		running:             true,
 		mode:                contracts.CoreModeReal,
 		gatewayMode:         true,
-		gatewayWireProtocol: "openai",
+		gatewayWireProtocol: "genai",
 	}
 	remoteHost := &mockRemoteHostService{}
 
@@ -1890,7 +1890,7 @@ func TestPureBYOKSaveLiveRefreshNoReloadAndProtocolGuards(t *testing.T) {
 	core.mu.Lock()
 	core.httpPort = lsPort
 	core.gatewayMode = true
-	core.gatewayWireProtocol = "openai"
+	core.gatewayWireProtocol = "genai"
 	core.mu.Unlock()
 
 	openAIPayload := `{
@@ -1953,24 +1953,24 @@ func TestPureBYOKSaveLiveRefreshNoReloadAndProtocolGuards(t *testing.T) {
 	}`
 	disabledPayload := `{"schemaVersion":2,"enabled":false,"profiles":[]}`
 
-	// 1. OpenAI gateway running: OpenAI, Gemini, and Disabled all refresh live with ZERO restarts & ZERO reloads.
-	for i, payload := range []string{openAIPayload, geminiPayload, disabledPayload} {
+	// 1. Unified genai gateway running: OpenAI, Gemini, Multi-Gemini, and Disabled all refresh live with ZERO restarts & ZERO reloads.
+	for i, payload := range []string{openAIPayload, geminiPayload, multiGeminiPayload, disabledPayload} {
 		if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, payload), tok); !res.OK || res.Value != true {
 			t.Fatalf("case %d saveAiConfig failed: %+v", i, res)
 		}
 		d.WaitBackground()
 	}
 	if core.restartCount != 0 {
-		t.Fatalf("expected ZERO restarts in openai gateway mode, got %d", core.restartCount)
+		t.Fatalf("expected ZERO restarts in genai gateway mode, got %d", core.restartCount)
 	}
 	host.mu.Lock()
 	if len(host.evalScripts) != 0 {
-		t.Fatalf("expected ZERO WebView reloads in openai gateway mode, got %#v", host.evalScripts)
+		t.Fatalf("expected ZERO WebView reloads in genai gateway mode, got %#v", host.evalScripts)
 	}
 	host.mu.Unlock()
 	rpcMu.Lock()
-	if len(rpcPaths) != 3 {
-		t.Fatalf("expected 3 GetUserStatus forceRefresh calls, got %d (%#v)", len(rpcPaths), rpcPaths)
+	if len(rpcPaths) != 4 {
+		t.Fatalf("expected 4 GetUserStatus forceRefresh calls, got %d (%#v)", len(rpcPaths), rpcPaths)
 	}
 	for i := range rpcPaths {
 		if rpcPaths[i] != "/exa.language_server_pb.LanguageServerService/GetUserStatus" {
@@ -1989,39 +1989,28 @@ func TestPureBYOKSaveLiveRefreshNoReloadAndProtocolGuards(t *testing.T) {
 	d.SyncExternalBYOKChange()
 	d.WaitBackground()
 	if core.restartCount != 0 {
-		t.Fatalf("expected ZERO restarts on SyncExternalBYOKChange in openai gateway mode, got %d", core.restartCount)
+		t.Fatalf("expected ZERO restarts on SyncExternalBYOKChange in genai gateway mode, got %d", core.restartCount)
 	}
 	rpcMu.Lock()
-	if len(rpcPaths) != 4 {
-		t.Fatalf("expected 4th GetUserStatus call from SyncExternalBYOKChange, got %d", len(rpcPaths))
+	if len(rpcPaths) != 5 {
+		t.Fatalf("expected 5th GetUserStatus call from SyncExternalBYOKChange, got %d", len(rpcPaths))
 	}
 	rpcMu.Unlock()
 
-	// 3. GenAI gateway running: Gemini edits + Multi-Gemini refresh live with ZERO restarts & ZERO reloads.
+	// 3. Legacy pre-upgrade openai-protocol core requires a safe restart + reload when saving.
 	core.mu.Lock()
-	core.gatewayWireProtocol = "genai"
+	core.gatewayWireProtocol = "openai"
 	core.mu.Unlock()
-	for _, payload := range []string{geminiPayload, multiGeminiPayload} {
-		if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, payload), tok); !res.OK || res.Value != true {
-			t.Fatalf("genai compatible saveAiConfig failed: %+v", res)
-		}
-		d.WaitBackground()
-	}
-	if core.restartCount != 0 {
-		t.Fatalf("expected ZERO restarts for compatible genai saves, got %d", core.restartCount)
-	}
-
-	// 4. GenAI gateway running -> switching to OpenAI triggers safe fallback restart + reload.
 	if res := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, openAIPayload), tok); !res.OK || res.Value != true {
-		t.Fatalf("genai->openai saveAiConfig failed: %+v", res)
+		t.Fatalf("legacy openai-core saveAiConfig failed: %+v", res)
 	}
 	d.WaitBackground()
 	if core.restartCount != 1 {
-		t.Fatalf("expected 1 restart on incompatible genai->openai transition, got %d", core.restartCount)
+		t.Fatalf("expected 1 restart on legacy openai-protocol core transition, got %d", core.restartCount)
 	}
 	host.mu.Lock()
 	if len(host.evalScripts) != 1 || host.evalScripts[0] != "window.location.reload();" {
-		t.Fatalf("expected reload after genai->openai restart, got %#v", host.evalScripts)
+		t.Fatalf("expected reload after legacy openai-protocol restart, got %#v", host.evalScripts)
 	}
 	host.mu.Unlock()
 
@@ -2061,7 +2050,7 @@ func TestSaveAndSwitchMultipleCommandCodeAccounts(t *testing.T) {
 		running:             true,
 		mode:                contracts.CoreModeReal,
 		gatewayMode:         true,
-		gatewayWireProtocol: "openai",
+		gatewayWireProtocol: "genai",
 	}
 	initialCfg := map[string]any{
 		"enabled":         false,

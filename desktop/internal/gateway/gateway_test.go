@@ -959,7 +959,8 @@ func TestPureBYOKModelsChatFailoverAndLocalAI(t *testing.T) {
 		}
 	}
 
-	// Check GET /v1beta/models
+	// Check GET /v1beta/models (unified Pure BYOK catalog exposes all usable profiles,
+	// including non-GenAI OpenAI profiles with preserved context limits, and setup sentinel when disabled).
 	reqGemModels, _ := http.NewRequest(http.MethodGet, base+"/v1beta/models", nil)
 	reqGemModels.Header.Set(HeaderGoogAPIKey, srv.GatewayToken())
 	respGemModels, err := client.Do(reqGemModels)
@@ -968,8 +969,12 @@ func TestPureBYOKModelsChatFailoverAndLocalAI(t *testing.T) {
 	}
 	bGemModels, _ := io.ReadAll(respGemModels.Body)
 	_ = respGemModels.Body.Close()
-	if respGemModels.StatusCode != http.StatusOK || !strings.Contains(string(bGemModels), "models/prof_gem::gemini-2.5-pro") {
-		t.Fatalf("unexpected /v1beta/models (%d): %s", respGemModels.StatusCode, string(bGemModels))
+	sGemModels := string(bGemModels)
+	if respGemModels.StatusCode != http.StatusOK ||
+		!strings.Contains(sGemModels, "models/prof_gem::gemini-2.5-pro") ||
+		!strings.Contains(sGemModels, "models/prof_1::gpt-4.1") ||
+		!strings.Contains(sGemModels, "models/local-huggingface::qwen2.5-coder:7b") {
+		t.Fatalf("unexpected /v1beta/models (%d): %s", respGemModels.StatusCode, sGemModels)
 	}
 
 	// 1. POST /v1/chat/completions triggers failover from prof_1 (429) -> prof_2 (200)
@@ -1863,7 +1868,7 @@ func TestPureByokEffortExpansionAndInferenceTranslation(t *testing.T) {
 		t.Fatalf("unexpected single-mode /v1/models (%d): %s", respModels.StatusCode, sModels)
 	}
 
-	// 2. /v1beta/models expands supportedEfforts + displayName
+	// 2. /v1beta/models in single mode returns active profile (prof_oai) models with effort expansion.
 	reqGenModels, _ := http.NewRequest(http.MethodGet, base+"/v1beta/models", nil)
 	reqGenModels.Header.Set(HeaderGatewayToken, srv.GatewayToken())
 	respGenModels, err := client.Do(reqGenModels)
@@ -1874,10 +1879,10 @@ func TestPureByokEffortExpansionAndInferenceTranslation(t *testing.T) {
 	_ = respGenModels.Body.Close()
 	sGenModels := string(bGenModels)
 	if respGenModels.StatusCode != http.StatusOK ||
-		!strings.Contains(sGenModels, `"models/gemini-2.5-pro::effort=low"`) ||
-		!strings.Contains(sGenModels, `"model":"models/gemini-2.5-pro::effort=low"`) && !strings.Contains(sGenModels, `"displayName":"Gemini 2.5 Pro (Low)"`) ||
-		!strings.Contains(sGenModels, `"models/gemini-2.5-pro::effort=high"`) ||
-		!strings.Contains(sGenModels, `"displayName":"Gemini 2.5 Pro (High)"`) {
+		!strings.Contains(sGenModels, `"models/deepseek-v4.1-flash::effort=high"`) ||
+		!strings.Contains(sGenModels, `"inputTokenLimit":128000`) ||
+		!strings.Contains(sGenModels, `"models/deepseek-v4.1-flash::effort=max"`) ||
+		!strings.Contains(sGenModels, `"models/single-effort-model"`) {
 		t.Fatalf("unexpected /v1beta/models (%d): %s", respGenModels.StatusCode, sGenModels)
 	}
 
@@ -1971,7 +1976,8 @@ func TestPureByokEffortExpansionAndInferenceTranslation(t *testing.T) {
 	}
 
 	// 7. Native POST /v1beta/models/... with percent-encoded ::effort=high injects thinkingConfig.thinkingBudget
-	genReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/gemini-2.5-pro%3A%3Aeffort%3Dhigh:generateContent",
+	// Uses explicit prof_gem:: prefix so it routes to the Gemini GenAI profile even though activeProfileId is prof_oai (unified genai mode).
+	genReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/prof_gem::gemini-2.5-pro%3A%3Aeffort%3Dhigh:generateContent",
 		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
 	genReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
 	genResp, err := client.Do(genReq)
@@ -1991,5 +1997,227 @@ func TestPureByokEffortExpansionAndInferenceTranslation(t *testing.T) {
 	if !strings.Contains(gotGenPath, "/models/gemini-2.5-pro:generateContent") || strings.Contains(gotGenPath, "effort") ||
 		thinkCfg == nil || thinkCfg["thinkingBudget"] != float64(16384) {
 		t.Fatalf("GenAI upstream got path=%q thinkingConfig=%v", gotGenPath, thinkCfg)
+	}
+}
+
+func TestPureBYOKUnifiedGenAIForNonGenAIProfiles(t *testing.T) {
+	var mu sync.Mutex
+	var lastOpenAIReq map[string]any
+	var lastOpenAIPath string
+	var lastAnthropicReq map[string]any
+
+	openaiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastOpenAIReq = body
+		lastOpenAIPath = r.URL.Path
+		mu.Unlock()
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("data: {\"id\":\"ds-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"halo deepseek\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ds-json","object":"chat.completion","model":"deepseek/deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"deepseek json"},"finish_reason":"stop"}]}`))
+	}))
+	defer openaiMock.Close()
+
+	anthropicMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		lastAnthropicReq = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"claude via genai"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":3}}`))
+	}))
+	defer anthropicMock.Close()
+
+	srv, _ := newTestGateway(t, nil)
+	base := fmt.Sprintf("http://127.0.0.1:%d", srv.Port())
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Default disabled config -> /v1beta/models advertises byok-setup-required.
+	defReq, _ := http.NewRequest(http.MethodGet, base+"/v1beta/models", nil)
+	defReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	defResp, err := client.Do(defReq)
+	if err != nil {
+		t.Fatalf("GET default /v1beta/models: %v", err)
+	}
+	defBody, _ := io.ReadAll(defResp.Body)
+	_ = defResp.Body.Close()
+	if defResp.StatusCode != http.StatusOK || !strings.Contains(string(defBody), "models/"+BYOKSetupModelID) {
+		t.Fatalf("expected models/byok-setup-required in disabled /v1beta/models (%d): %s", defResp.StatusCode, string(defBody))
+	}
+
+	cfgJSON := fmt.Sprintf(`{
+		"schemaVersion": 2,
+		"enabled": true,
+		"multiProviderMode": false,
+		"autoFailover": true,
+		"activeProfileId": "prof_ds",
+		"profiles": [
+			{
+				"id": "prof_ds",
+				"name": "DeepSeek V4.1 Flash",
+				"providerId": "openai",
+				"apiKey": "sk-ds-key",
+				"baseUrl": %q,
+				"wireProtocol": "openai",
+				"enabled": true,
+				"priority": 0,
+				"models": [
+					{"modelId":"deepseek/deepseek-v4.1-flash","displayName":"DeepSeek V4.1 Flash","supportsThinking":true,"enabled":true,"maxTokens":1000000,"maxOutputTokens":65536,"supportedEfforts":["off","low","high","max"]},
+					{"modelId":"tiny-model","displayName":"Tiny Model","enabled":true,"maxTokens":32000,"maxOutputTokens":65536}
+				]
+			},
+			{
+				"id": "prof_ant",
+				"name": "Anthropic Direct",
+				"providerId": "anthropic",
+				"apiKey": "sk-ant-key",
+				"baseUrl": %q,
+				"wireProtocol": "anthropic",
+				"enabled": true,
+				"priority": 1,
+				"models": [
+					{"modelId":"claude-sonnet-4-20250514","displayName":"Claude 4 Sonnet","enabled":true,"maxTokens":200000,"maxOutputTokens":32768}
+				]
+			}
+		]
+	}`, openaiMock.URL+"/v1", anthropicMock.URL+"/v1")
+	if ok, err := srv.SaveAIConfigJSON(cfgJSON); !ok || err != nil {
+		t.Fatalf("SaveAIConfigJSON: ok=%v err=%v", ok, err)
+	}
+
+	// 1. GET /v1beta/models preserves 1.0M context for non-GenAI profile and floors <65536 -> 131072.
+	reqModels, _ := http.NewRequest(http.MethodGet, base+"/v1beta/models", nil)
+	reqModels.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	respModels, err := client.Do(reqModels)
+	if err != nil {
+		t.Fatalf("GET /v1beta/models: %v", err)
+	}
+	bModels, _ := io.ReadAll(respModels.Body)
+	_ = respModels.Body.Close()
+	var cat struct {
+		Models []struct {
+			Name             string `json:"name"`
+			InputTokenLimit  int    `json:"inputTokenLimit"`
+			OutputTokenLimit int    `json:"outputTokenLimit"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(bModels, &cat); err != nil {
+		t.Fatalf("unmarshal /v1beta/models: %v (%s)", err, string(bModels))
+	}
+	var foundDS, foundTiny bool
+	for _, m := range cat.Models {
+		if strings.HasPrefix(m.Name, "models/deepseek/deepseek-v4.1-flash::effort=") {
+			foundDS = true
+			if m.InputTokenLimit != 1000000 || m.OutputTokenLimit != 32768 {
+				t.Fatalf("deepseek model limits = (%d, %d), want (1000000, 32768)", m.InputTokenLimit, m.OutputTokenLimit)
+			}
+		}
+		if m.Name == "models/tiny-model" {
+			foundTiny = true
+			if m.InputTokenLimit != 131072 {
+				t.Fatalf("tiny-model inputTokenLimit = %d, want 131072", m.InputTokenLimit)
+			}
+		}
+	}
+	if !foundDS || !foundTiny {
+		t.Fatalf("expected deepseek and tiny-model in /v1beta/models: %s", string(bModels))
+	}
+
+	// 2. POST /v1beta/models/deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse -> unwrapped native Gemini SSE with intact slash model ID.
+	sReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/deepseek/deepseek-v4.1-flash:streamGenerateContent?alt=sse",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"halo"}]}]}`))
+	sReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	sResp, err := client.Do(sReq)
+	if err != nil {
+		t.Fatalf("POST /v1beta streamGenerateContent: %v", err)
+	}
+	sBody, _ := io.ReadAll(sResp.Body)
+	_ = sResp.Body.Close()
+	sBodyStr := string(sBody)
+	if sResp.StatusCode != http.StatusOK || !strings.Contains(sBodyStr, "halo deepseek") {
+		t.Fatalf("unexpected streamGenerateContent (%d): %s", sResp.StatusCode, sBodyStr)
+	}
+	if strings.Contains(sBodyStr, `"response"`) {
+		t.Fatalf("native /v1beta SSE must be unwrapped (no outer response key): %s", sBodyStr)
+	}
+	mu.Lock()
+	gotModel, _ := lastOpenAIReq["model"].(string)
+	gotPath := lastOpenAIPath
+	mu.Unlock()
+	if gotModel != "deepseek/deepseek-v4.1-flash" || !strings.HasSuffix(gotPath, "/chat/completions") {
+		t.Fatalf("upstream OpenAI got model=%q path=%q, want deepseek/deepseek-v4.1-flash /chat/completions", gotModel, gotPath)
+	}
+
+	// 3. POST /v1beta/models/deepseek/deepseek-v4.1-flash:generateContent -> unwrapped Gemini JSON.
+	gReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/deepseek/deepseek-v4.1-flash:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"halo"}]}]}`))
+	gReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	gResp, err := client.Do(gReq)
+	if err != nil {
+		t.Fatalf("POST /v1beta generateContent: %v", err)
+	}
+	gBody, _ := io.ReadAll(gResp.Body)
+	_ = gResp.Body.Close()
+	if gResp.StatusCode != http.StatusOK || !strings.Contains(string(gBody), "deepseek json") {
+		t.Fatalf("unexpected generateContent (%d): %s", gResp.StatusCode, string(gBody))
+	}
+	var gParsed map[string]any
+	if err := json.Unmarshal(gBody, &gParsed); err != nil {
+		t.Fatalf("unmarshal generateContent JSON: %v", err)
+	}
+	if _, hasResp := gParsed["response"]; hasResp {
+		t.Fatalf("native /v1beta JSON must be unwrapped (no outer response key): %s", string(gBody))
+	}
+	if _, hasCands := gParsed["candidates"]; !hasCands {
+		t.Fatalf("expected top-level candidates in native /v1beta JSON: %s", string(gBody))
+	}
+
+	// 4. POST /v1beta/models/deepseek/deepseek-v4.1-flash:countTokens -> HTTP 200 {"totalTokens": ...}.
+	cReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/deepseek/deepseek-v4.1-flash:countTokens",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hitung token kalimat ini"}]}]}`))
+	cReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	cResp, err := client.Do(cReq)
+	if err != nil {
+		t.Fatalf("POST /v1beta countTokens: %v", err)
+	}
+	cBody, _ := io.ReadAll(cResp.Body)
+	_ = cResp.Body.Close()
+	if cResp.StatusCode != http.StatusOK || !strings.Contains(string(cBody), `"totalTokens"`) {
+		t.Fatalf("unexpected countTokens (%d): %s", cResp.StatusCode, string(cBody))
+	}
+
+	// 5. Anthropic profile routed via /v1beta/models/... -> unwrapped native Gemini JSON.
+	aReq, _ := http.NewRequest(http.MethodPost, base+"/v1beta/models/prof_ant::claude-sonnet-4-20250514:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi claude"}]}]}`))
+	aReq.Header.Set(HeaderGatewayToken, srv.GatewayToken())
+	aResp, err := client.Do(aReq)
+	if err != nil {
+		t.Fatalf("POST /v1beta Anthropic translate: %v", err)
+	}
+	aBody, _ := io.ReadAll(aResp.Body)
+	_ = aResp.Body.Close()
+	if aResp.StatusCode != http.StatusOK || !strings.Contains(string(aBody), "claude via genai") {
+		t.Fatalf("unexpected Anthropic via /v1beta (%d): %s", aResp.StatusCode, string(aBody))
+	}
+	var aParsed map[string]any
+	if err := json.Unmarshal(aBody, &aParsed); err != nil {
+		t.Fatalf("unmarshal Anthropic via /v1beta JSON: %v", err)
+	}
+	if _, hasResp := aParsed["response"]; hasResp {
+		t.Fatalf("Anthropic via /v1beta must be unwrapped: %s", string(aBody))
+	}
+	mu.Lock()
+	gotAntModel, _ := lastAnthropicReq["model"].(string)
+	mu.Unlock()
+	if gotAntModel != "claude-sonnet-4-20250514" {
+		t.Fatalf("Anthropic upstream got model=%q", gotAntModel)
 	}
 }

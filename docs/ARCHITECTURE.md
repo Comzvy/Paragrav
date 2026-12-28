@@ -178,7 +178,7 @@ Workspace root `rust/Cargo.toml` (`edition = "2021"`, `resolver = "2"`, **0 exte
 | `agy-upgrade` | `bin` | `env/overlay/bin/agy-upgrade` (`aarch64-linux-android`) | `backup [--exclude-secrets\|--include-secrets] [dest.tar.gz]`, `restore [--yes] [--include-shell-startup] [src.tar.gz]`, `apply\|install <apk>`, `list`, `status` |
 | `libagy_native` | `cdylib` | `app/src/main/jniLibs/arm64-v8a/libagy_native.so` | 10 exact `Java_com_paragrav_nativebridge_AgyNative_*` JNI exports matching `object AgyNative` |
 | `liblse-compat` | `cdylib` | `modules/core/glibc/liblse_compat.so` (`#![no_std]`) | `.init_array.00101` constructor + `sigaction` interposer, raw AArch64 `svc #0` syscalls, LSE/LRCPC/LRCPC2/DotProd/RDM/FCMA SIGILL emulation |
-| `agy-patcher` | `bin`+`lib` | Host & `env/overlay/bin/agy-patcher` | 11 fail-closed AArch64 Go ELF patches (`--verify`, `--dry-run`, `--allow-missing`, `--manifest`, `--skip-gates\|--no-bypass`) |
+| `agy-patcher` | `bin`+`lib` | Host & `env/overlay/bin/agy-patcher` | 12 fail-closed AArch64 Go ELF patches (`--verify`, `--dry-run`, `--allow-missing`, `--manifest`, `--skip-gates\|--no-bypass`) |
 | `agy-core-kit` | `bin`+`lib` | Host & `env/overlay/bin/agy-core-kit` | Streaming gzip/tar extractor, ELF64/AArch64 validator, SHA-256 checker, runtime assembler, schema-1 manifest builder/verifier, `verify-pipeline` |
 
 ---
@@ -202,7 +202,7 @@ Module `go/go.mod` (`module agy`, `go 1.22`, **0 external dependencies**). Compi
 | `cmd/agy-fix-paths` | `agy/internal/fixpaths` | Android `linux/arm64` (`env/overlay/bin/agy-fix-paths`) + Host | Go port of prefix & `/usr/bin/env` shebang rewriter (bounded 16 MiB / 8 KiB NUL probe, atomic temp+rename) |
 | `cmd/agy-notify` | `agy/internal/notify` | Android `linux/arm64` (`env/overlay/bin/agy-notify`) + Host | Go port of Android notification CLI (`post`, `cancel`, `list`, `rish` + symlink-safe icon staging) |
 | `cmd/agy-upgrade` | `agy/internal/upgrade` | Android `linux/arm64` (`env/overlay/bin/agy-upgrade`) + Host | Go port of safe backup/restore/in-place APK upgrade manager (stdlib `tar`/`gzip`, secret exclusions, pure tar validator) |
-| `cmd/agy-patcher` | `agy/internal/patcher` | Android `linux/arm64` (`env/overlay/bin/agy-patcher`) + Host (`go/bin/agy-patcher`) | Go port of all 11 fail-closed AArch64 ELF binary patches + `pclntab`/PIE scanner (`--verify`, `--dry-run`, `--manifest`, `--skip-gates`) |
+| `cmd/agy-patcher` | `agy/internal/patcher` | Android `linux/arm64` (`env/overlay/bin/agy-patcher`) + Host (`go/bin/agy-patcher`) | Go port of all 12 fail-closed AArch64 ELF binary patches + `pclntab`/PIE scanner (`--verify`, `--dry-run`, `--manifest`, `--skip-gates`) |
 | `cmd/agy-core-kit` | `agy/internal/corekit` | Android `linux/arm64` (`env/overlay/bin/agy-core-kit`) + Host (`go/bin/agy-core-kit`) | Go port of archive detector, stdlib `tar`/`gzip` extractor, ELF64/AArch64 validator, runtime assembler, schema-1 manifest builder/verifier, `verify-pipeline` |
 | `cmd/agy-daemon` | `agy/internal/daemon` | Android `linux/arm64` (`env/overlay/bin/agy-daemon`) + Host | Go port of background scheduler (cron, delay, interval, file-watch, battery, GitHub, loopback webhook server, `flock` `tasks.json`, timeout watchdog) |
 | `cmd/agy-sync-meta` | `agy/internal/syncmeta` | Host (CI) | Go port of `.github/scripts/sync_meta.py` (`--check`, updates `site/index.html`, `site/release-meta.json`, `docs/ARCHITECTURE.md`) |
@@ -229,12 +229,12 @@ Both Android WebView and Windows 11 Desktop WebView2 render the same `web/` work
 
 ## 8. Static & Non-Code Runtime Assets
 
-- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`; tracked automatically every 6 hours by `.github/workflows/upstream-watch.yml` against Google's official Antigravity Hub auto-updater manifests with automated 11-binary + 35-web patch evaluation, PR creation, or diagnostic issue reporting)*, `config/AGENTS.md`, `docs/assets/{logo.png,logo_dark.png}`
+- **Licensing & config:** `LICENSE`, `NOTICE`, `LICENSES/` (5 texts), `config/app.env`, `config/upstream.lock.json` *(single source of truth for upstream Antigravity version, build ID/tag, download URL, archive/pristine/patched SHA-256 digests, verified by `agy-build upstream check` and `agy-test --only upstream`; tracked automatically every 6 hours by `.github/workflows/upstream-watch.yml` against Google's official Antigravity Hub auto-updater manifests with automated 12-binary + 35-web patch evaluation, PR creation, or diagnostic issue reporting)*, `config/AGENTS.md`, `docs/assets/{logo.png,logo_dark.png}`
 - **Core glibc & pristine Linux ARM64 binary (`v2.43.1` / `2.43.1-4643048328658944`, `go1.28-20261211-RC00`):** `modules/core/glibc/` (11 ELF `.so` + `etc/*`), `modules/core/certs/ca-certificates.crt`, `modules/core/seed/` (4 files), `modules/core/spec/` (4 files), `modules/core/shims/` (10 POSIX exec wrappers); `modules/core/pristine/language_server.tar.gz` *(gitignored, hydrated with SHA-256 verification)*:
   - `language_server.tar.gz` archive SHA-256: `cf1295e1998ccfa95b4bea2394e9e72b99b73e4c96ca0f389a3c56a4616f034d`
   - Pristine `language_server`: `268,063,720` bytes, SHA-256 `06ba5d8493a5a6f120c7eb5a91bc2b4879a1c4c2aae8453d38464eac9477a7eb`
-  - Patched full (`TargetSHAFull`): SHA-256 `acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1`
-  - Patched `--skip-gates` (`TargetSHANoBypass`): SHA-256 `db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62`
+  - Patched full (`TargetSHAFull`): SHA-256 `f7bd4d5eae1c4b2f25a1e441fd425eff8efd23ba3645fb0736755904514f8c05`
+  - Patched `--skip-gates` (`TargetSHANoBypass`): SHA-256 `30942427847660e09fde55c0d341e979090f7b85907e935d47dc87c24352b105`
 - **Android Bionic bootstrap & overlay:** `env/bootstrap/bootstrap.tar.gz`, `env/packages/git.deb`, `env/overlay/etc/`, `env/overlay/lib/libtermux-exec.so`; `env/bootstrap/bootstrap-aarch64.zip` *(gitignored, hydrated with SHA-256 verification)*
 - **Prebuilt JNI & companion script:** `app/src/main/jniLibs/arm64-v8a/libagy_native.so`, `app/src/main/assets/remote/byok-proxy.mjs`; `tools/{android.jar,r8.jar,debug.keystore}` *(gitignored, hydrated on demand)*
 - **Build configs:** `.gitignore`, `.gitattributes`, `gradle.properties`, `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts`, `desktop/go.mod`, `rust/Cargo.toml`, `rust/.cargo/config.toml`, `go/go.mod`, `README.md`.

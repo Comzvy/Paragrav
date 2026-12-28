@@ -1289,7 +1289,7 @@ type EvaluateReport struct {
 }
 
 // EvaluateUpstream downloads (or reads locally) a Google Antigravity Linux ARM64 language_server,
-// runs both agy-patcher passes (11 binary patches), extracts the embedded web bundle, runs all 35
+// runs both agy-patcher passes (12 binary patches), extracts the embedded web bundle, runs all 35
 // web/main.js patches + idempotency checks, and optionally applies the verified upgrade atomically.
 func EvaluateUpstream(ctx context.Context, opts EvaluateOptions) (*EvaluateReport, error) {
 	root, err := ResolveProjectRoot(opts.ProjectRoot)
@@ -1560,7 +1560,7 @@ func FormatEvaluateMarkdown(rep *EvaluateReport) string {
 
 	// Binary patch matrix
 	sb.WriteString("### 1. Core Binary Patches (`agy-patcher`)\n\n")
-	sb.WriteString(fmt.Sprintf("- **Full mode (11 modules):** `%v`\n", rep.BinaryFull.OK))
+	sb.WriteString(fmt.Sprintf("- **Full mode (12 modules):** `%v`\n", rep.BinaryFull.OK))
 	sb.WriteString(fmt.Sprintf("- **No-bypass mode (`--skip-gates`):** `%v`\n\n", rep.BinaryNoBypass.OK))
 	if len(rep.BinaryFull.Groups) > 0 {
 		sb.WriteString("| Module | Status | Pass |\n| :--- | :--- | :---: |\n")

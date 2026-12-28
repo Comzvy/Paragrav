@@ -452,8 +452,11 @@ func TestBuildEnvironmentIsolationAndBYOKModes(t *testing.T) {
 	if _, hasCloudCode := env1["CLOUD_CODE_URL"]; hasCloudCode {
 		t.Fatalf("expected CLOUD_CODE_URL cleared in pure-BYOK mode")
 	}
-	if env1["AGY_LLM_GATEWAY_URL"] != "http://127.0.0.1:45260/v1" || env1["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] != "openai" {
+	if env1["AGY_LLM_GATEWAY_URL"] != "http://127.0.0.1:45260" || env1["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] != "genai" {
 		t.Fatalf("unexpected BYOK gateway env: url=%q proto=%q", env1["AGY_LLM_GATEWAY_URL"], env1["AGY_LLM_GATEWAY_WIRE_PROTOCOL"])
+	}
+	if _, hasGeminiKey := env1["GEMINI_API_KEY"]; hasGeminiKey {
+		t.Fatalf("expected GEMINI_API_KEY unset for non-genai OpenAI profile in pure-BYOK mode")
 	}
 	if !strings.Contains(env1["AGY_LLM_GATEWAY_HEADERS"], tokens.GatewayToken) {
 		t.Fatalf("expected gateway auth header JSON to include gateway token")
@@ -1087,11 +1090,11 @@ func TestResolveGatewayWireProtocol(t *testing.T) {
 	if got := ResolveGatewayWireProtocol(true, openAICfg); got != "" {
 		t.Fatalf("hybrid mode wire protocol = %q, want empty", got)
 	}
-	if got := ResolveGatewayWireProtocol(false, disabledCfg); got != "openai" {
-		t.Fatalf("pure BYOK disabled wire protocol = %q, want openai", got)
+	if got := ResolveGatewayWireProtocol(false, disabledCfg); got != "genai" {
+		t.Fatalf("pure BYOK disabled wire protocol = %q, want genai", got)
 	}
-	if got := ResolveGatewayWireProtocol(false, openAICfg); got != "openai" {
-		t.Fatalf("pure BYOK openai wire protocol = %q, want openai", got)
+	if got := ResolveGatewayWireProtocol(false, openAICfg); got != "genai" {
+		t.Fatalf("pure BYOK openai wire protocol = %q, want genai", got)
 	}
 	if got := ResolveGatewayWireProtocol(false, genAICfg); got != "genai" {
 		t.Fatalf("pure BYOK genai-only wire protocol = %q, want genai", got)

@@ -1830,7 +1830,7 @@ object GeminiWireTranslator {
     @JvmStatic
     @Throws(Exception::class)
     fun streamOpenAiSseToCloudCode(upstream: InputStream, clientOut: OutputStream) {
-        streamOpenAiSseToCloudCode(upstream, clientOut, null, 0)
+        streamOpenAiSseToCloudCode(upstream, clientOut, null, 0, true, false)
     }
 
     @JvmStatic
@@ -1840,7 +1840,7 @@ object GeminiWireTranslator {
         clientOut: OutputStream,
         metrics: CloudCodeHybridProxy.StreamMetrics?
     ) {
-        streamOpenAiSseToCloudCode(upstream, clientOut, metrics, 0)
+        streamOpenAiSseToCloudCode(upstream, clientOut, metrics, 0, true, false)
     }
 
     @JvmStatic
@@ -1851,7 +1851,7 @@ object GeminiWireTranslator {
         metrics: CloudCodeHybridProxy.StreamMetrics?,
         approxPromptTokens: Int
     ) {
-        streamOpenAiSseToCloudCode(upstream, clientOut, metrics, approxPromptTokens, true)
+        streamOpenAiSseToCloudCode(upstream, clientOut, metrics, approxPromptTokens, true, false)
     }
 
     @JvmStatic
@@ -1861,7 +1861,8 @@ object GeminiWireTranslator {
         clientOut: OutputStream,
         metrics: CloudCodeHybridProxy.StreamMetrics?,
         approxPromptTokens: Int,
-        supportsThinking: Boolean
+        supportsThinking: Boolean,
+        nativeGenAi: Boolean = false
     ) {
         val writeLock = Any()
         val lastWireWriteMs = AtomicLong(System.currentTimeMillis())
@@ -1924,7 +1925,7 @@ object GeminiWireTranslator {
                     if ("[DONE]" == data) {
                         if (!toolCallsFlushed && tcNames.isNotEmpty()) {
                             synchronized(writeLock) {
-                                flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, "STOP", null, clientOut, metrics)
+                                flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, "STOP", null, clientOut, metrics, nativeGenAi)
                                 lastWireWriteMs.set(System.currentTimeMillis())
                             }
                             toolCallsFlushed = true
@@ -1963,7 +1964,7 @@ object GeminiWireTranslator {
                             val resp = JSONObject()
                             resp.put("usageMetadata", openAiUsageToGemini(usage))
                             synchronized(writeLock) {
-                                writeCloudCodeSseEvent(clientOut, resp, metrics)
+                                writeCloudCodeSseEvent(clientOut, resp, metrics, nativeGenAi)
                                 lastWireWriteMs.set(System.currentTimeMillis())
                             }
                             emittedUsage = true
@@ -1986,7 +1987,7 @@ object GeminiWireTranslator {
                                 p.put("text", reasoning)
                                 p.put("thought", true)
                                 synchronized(writeLock) {
-                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, usage, metrics)
+                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, usage, metrics, nativeGenAi)
                                     lastWireWriteMs.set(System.currentTimeMillis())
                                 }
                                 if (usage != null) {
@@ -2005,7 +2006,7 @@ object GeminiWireTranslator {
                             val p = JSONObject()
                             p.put("text", text)
                             synchronized(writeLock) {
-                                writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, usage, metrics)
+                                writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, usage, metrics, nativeGenAi)
                                 lastWireWriteMs.set(System.currentTimeMillis())
                             }
                             if (usage != null) {
@@ -2057,7 +2058,7 @@ object GeminiWireTranslator {
                         val gFinish = mapOpenAiFinishReason(finishReason)
                         if (tcNames.isNotEmpty() && !toolCallsFlushed) {
                             synchronized(writeLock) {
-                                flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, gFinish, usage, clientOut, metrics)
+                                flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, gFinish, usage, clientOut, metrics, nativeGenAi)
                                 lastWireWriteMs.set(System.currentTimeMillis())
                             }
                             toolCallsFlushed = true
@@ -2073,7 +2074,7 @@ object GeminiWireTranslator {
                                 emittedVisibleContent = true
                             }
                             synchronized(writeLock) {
-                                writeCloudCodePartsEvent(clientOut, finalParts, gFinish, usage, metrics)
+                                writeCloudCodePartsEvent(clientOut, finalParts, gFinish, usage, metrics, nativeGenAi)
                                 lastWireWriteMs.set(System.currentTimeMillis())
                             }
                             if (usage != null) {
@@ -2084,7 +2085,7 @@ object GeminiWireTranslator {
                         val resp = JSONObject()
                         resp.put("usageMetadata", openAiUsageToGemini(usage))
                         synchronized(writeLock) {
-                            writeCloudCodeSseEvent(clientOut, resp, metrics)
+                            writeCloudCodeSseEvent(clientOut, resp, metrics, nativeGenAi)
                             lastWireWriteMs.set(System.currentTimeMillis())
                         }
                         emittedUsage = true
@@ -2093,7 +2094,7 @@ object GeminiWireTranslator {
             }
             if (!toolCallsFlushed && tcNames.isNotEmpty()) {
                 synchronized(writeLock) {
-                    flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, "STOP", null, clientOut, metrics)
+                    flushPendingOpenAiToolCalls(tcIds, tcNames, tcArgs, tcOverflowed, "STOP", null, clientOut, metrics, nativeGenAi)
                     lastWireWriteMs.set(System.currentTimeMillis())
                 }
                 toolCallsFlushed = true
@@ -2104,7 +2105,7 @@ object GeminiWireTranslator {
                 fallbackReasoning.setLength(0)
                 emittedVisibleContent = true
                 synchronized(writeLock) {
-                    writeCloudCodePartsEvent(clientOut, fallbackParts, "STOP", null, metrics)
+                    writeCloudCodePartsEvent(clientOut, fallbackParts, "STOP", null, metrics, nativeGenAi)
                     lastWireWriteMs.set(System.currentTimeMillis())
                 }
             }
@@ -2117,7 +2118,7 @@ object GeminiWireTranslator {
                 val resp = JSONObject()
                 resp.put("usageMetadata", openAiUsageToGemini(fallbackUsage))
                 synchronized(writeLock) {
-                    writeCloudCodeSseEvent(clientOut, resp, metrics)
+                    writeCloudCodeSseEvent(clientOut, resp, metrics, nativeGenAi)
                     lastWireWriteMs.set(System.currentTimeMillis())
                 }
             }
@@ -2142,7 +2143,8 @@ object GeminiWireTranslator {
         finishReason: String,
         openAiUsage: JSONObject?,
         clientOut: OutputStream,
-        metrics: CloudCodeHybridProxy.StreamMetrics?
+        metrics: CloudCodeHybridProxy.StreamMetrics?,
+        nativeGenAi: Boolean = false
     ) {
         val parts = JSONArray()
         for ((idx, rawName) in tcNames) {
@@ -2170,7 +2172,7 @@ object GeminiWireTranslator {
             }
             parts.put(part)
         }
-        writeCloudCodePartsEvent(clientOut, parts, finishReason, openAiUsage, metrics)
+        writeCloudCodePartsEvent(clientOut, parts, finishReason, openAiUsage, metrics, nativeGenAi)
     }
 
     @JvmStatic
@@ -2629,7 +2631,7 @@ object GeminiWireTranslator {
     @JvmStatic
     @Throws(Exception::class)
     fun streamAnthropicSseToCloudCode(upstream: InputStream, clientOut: OutputStream) {
-        streamAnthropicSseToCloudCode(upstream, clientOut, null, 0)
+        streamAnthropicSseToCloudCode(upstream, clientOut, null, 0, false)
     }
 
     @JvmStatic
@@ -2639,7 +2641,7 @@ object GeminiWireTranslator {
         clientOut: OutputStream,
         metrics: CloudCodeHybridProxy.StreamMetrics?
     ) {
-        streamAnthropicSseToCloudCode(upstream, clientOut, metrics, 0)
+        streamAnthropicSseToCloudCode(upstream, clientOut, metrics, 0, false)
     }
 
     @JvmStatic
@@ -2648,7 +2650,8 @@ object GeminiWireTranslator {
         upstream: InputStream,
         clientOut: OutputStream,
         metrics: CloudCodeHybridProxy.StreamMetrics?,
-        approxPromptTokens: Int
+        approxPromptTokens: Int,
+        nativeGenAi: Boolean = false
     ) {
         val writeLock = Any()
         val lastWireWriteMs = AtomicLong(System.currentTimeMillis())
@@ -2760,7 +2763,7 @@ object GeminiWireTranslator {
                                         p.put("text", th)
                                         p.put("thought", true)
                                         synchronized(writeLock) {
-                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
                                             lastWireWriteMs.set(System.currentTimeMillis())
                                         }
                                     }
@@ -2772,7 +2775,7 @@ object GeminiWireTranslator {
                                         val p = JSONObject()
                                         p.put("text", txt)
                                         synchronized(writeLock) {
-                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                            writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
                                             lastWireWriteMs.set(System.currentTimeMillis())
                                         }
                                     }
@@ -2802,7 +2805,7 @@ object GeminiWireTranslator {
                                 val rawJson = sb?.toString() ?: ""
                                 val p = buildAnthropicToolCallPart(id, name, rawJson, overflowed)
                                 synchronized(writeLock) {
-                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics)
+                                    writeCloudCodePartsEvent(clientOut, JSONArray().put(p), null, null, metrics, nativeGenAi)
                                     lastWireWriteMs.set(System.currentTimeMillis())
                                 }
                             }
@@ -2846,7 +2849,7 @@ object GeminiWireTranslator {
                                     toolOverflowed.clear()
                                     if (pendingParts.length() > 0) {
                                         synchronized(writeLock) {
-                                            writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics)
+                                            writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics, nativeGenAi)
                                             lastWireWriteMs.set(System.currentTimeMillis())
                                         }
                                     }
@@ -2872,7 +2875,7 @@ object GeminiWireTranslator {
                                 }
                                 synchronized(writeLock) {
                                     writeCloudCodePartsEvent(
-                                        clientOut, JSONArray(), mapAnthropicStopReason(stopReason), uObj, metrics
+                                        clientOut, JSONArray(), mapAnthropicStopReason(stopReason), uObj, metrics, nativeGenAi
                                     )
                                     lastWireWriteMs.set(System.currentTimeMillis())
                                 }
@@ -2892,7 +2895,7 @@ object GeminiWireTranslator {
                 }
                 if (pendingParts.length() > 0) {
                     synchronized(writeLock) {
-                        writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics)
+                        writeCloudCodePartsEvent(clientOut, pendingParts, null, null, metrics, nativeGenAi)
                         lastWireWriteMs.set(System.currentTimeMillis())
                     }
                 }
@@ -2916,7 +2919,7 @@ object GeminiWireTranslator {
                 val resp = JSONObject()
                 resp.put("usageMetadata", openAiUsageToGemini(uObj))
                 synchronized(writeLock) {
-                    writeCloudCodeSseEvent(clientOut, resp, metrics)
+                    writeCloudCodeSseEvent(clientOut, resp, metrics, nativeGenAi)
                     lastWireWriteMs.set(System.currentTimeMillis())
                 }
             }
@@ -3035,7 +3038,8 @@ object GeminiWireTranslator {
     internal fun wrapGenAiSseToCloudCode(
         upstream: InputStream,
         clientOut: OutputStream,
-        metrics: CloudCodeHybridProxy.StreamMetrics?
+        metrics: CloudCodeHybridProxy.StreamMetrics?,
+        nativeGenAi: Boolean = false
     ) {
         writeSseHeaders(clientOut, metrics)
         BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), SSE_READER_BUFFER_CHARS).use { reader ->
@@ -3049,7 +3053,7 @@ object GeminiWireTranslator {
                 } catch (_: Exception) {
                     continue
                 }
-                writeCloudCodeSseEvent(clientOut, genResp, metrics)
+                writeCloudCodeSseEvent(clientOut, genResp, metrics, nativeGenAi)
             }
         }
         CloudCodeHybridProxy.writeHttpChunkTerminator(clientOut)
@@ -3072,21 +3076,31 @@ object GeminiWireTranslator {
         parts: JSONArray?,
         finishReason: String?,
         openAiUsage: JSONObject?,
-        metrics: CloudCodeHybridProxy.StreamMetrics?
+        metrics: CloudCodeHybridProxy.StreamMetrics?,
+        nativeGenAi: Boolean = false
     ) {
         val inner = buildCloudCodeResponseObject(parts, finishReason, openAiUsage)
-        writeCloudCodeSseEvent(clientOut, inner, metrics)
+        writeCloudCodeSseEvent(clientOut, inner, metrics, nativeGenAi)
     }
 
     @Throws(Exception::class)
     private fun writeCloudCodeSseEvent(
         clientOut: OutputStream,
         innerResponse: JSONObject,
-        metrics: CloudCodeHybridProxy.StreamMetrics?
+        metrics: CloudCodeHybridProxy.StreamMetrics?,
+        nativeGenAi: Boolean = false
     ) {
         val innerStr = innerResponse.toString()
-        val sb = StringBuilder(innerStr.length + 24)
-        sb.append("data: {\"response\":").append(innerStr).append("}\n\n")
+        val sb = if (nativeGenAi) {
+            StringBuilder(innerStr.length + 14)
+        } else {
+            StringBuilder(innerStr.length + 24)
+        }
+        if (nativeGenAi) {
+            sb.append("data: ").append(innerStr).append("\n\n")
+        } else {
+            sb.append("data: {\"response\":").append(innerStr).append("}\n\n")
+        }
         val bytes = sb.toString().toByteArray(StandardCharsets.UTF_8)
         CloudCodeHybridProxy.writeHttpChunk(clientOut, bytes)
         metrics?.recordChunk(bytes.size)
@@ -3394,7 +3408,8 @@ object GeminiWireTranslator {
         upstream: InputStream,
         clientOut: OutputStream,
         metrics: CloudCodeHybridProxy.StreamMetrics?,
-        approxPromptTokens: Int
+        approxPromptTokens: Int,
+        nativeGenAi: Boolean = false
     ) {
         val reader = BufferedReader(InputStreamReader(upstream, StandardCharsets.UTF_8), 16 * 1024)
         var promptTokens = approxPromptTokens
@@ -3415,7 +3430,12 @@ object GeminiWireTranslator {
 
         fun emitWrapper(obj: JSONObject) {
             ensureHeaders()
-            val line = "data: $obj\n\n".toByteArray(StandardCharsets.UTF_8)
+            val payload = if (nativeGenAi && obj.has("response")) {
+                obj.optJSONObject("response") ?: obj
+            } else {
+                obj
+            }
+            val line = "data: $payload\n\n".toByteArray(StandardCharsets.UTF_8)
             CloudCodeHybridProxy.writeHttpChunk(clientOut, line)
             metrics?.recordChunk(line.size)
         }

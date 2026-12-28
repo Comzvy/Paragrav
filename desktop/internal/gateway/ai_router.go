@@ -16,10 +16,14 @@ import (
 	"agy/pkg/byok"
 )
 
+const aiConnectTimeout = 15 * time.Second
+const aiStreamTimeout = 300 * time.Second
+const aiNonStreamTimeout = 300 * time.Second
+
+// CommandCode header versions matching go/internal/byok/commandcode.go.
 const (
-	aiConnectTimeout   = 15 * time.Second
-	aiStreamTimeout    = 300 * time.Second
-	aiNonStreamTimeout = 300 * time.Second
+	desktopCommandCodeCLIVersion      = "1.99.0"
+	desktopCommandCodeSurfaceVersion  = "0.2.8"
 )
 
 func (s *Server) newAIUpstreamClient() (*http.Transport, *http.Client) {
@@ -225,18 +229,19 @@ func buildOpenAIModelsList(cfg map[string]any) map[string]any {
 func buildGenAIModelsList(cfg map[string]any) map[string]any {
 	models := make([]any, 0)
 	enabled, _ := cfg["enabled"].(bool)
-	if !enabled {
-		return map[string]any{"models": models}
-	}
 	allSpecs := byok.ExtractSpecs(cfg)
-	usable := byok.FilterUsableSpecs(allSpecs)
-	genAIUsable := make([]byok.ProfileSpec, 0, len(usable))
-	for _, sp := range usable {
-		if sp.WireProtocol == "genai" {
-			genAIUsable = append(genAIUsable, sp)
-		}
+	var usable []byok.ProfileSpec
+	if enabled && cfg != nil {
+		usable = byok.FilterUsableSpecs(allSpecs)
 	}
-	if len(genAIUsable) == 0 {
+	if !enabled || len(usable) == 0 {
+		models = append(models, map[string]any{
+			"name":                       "models/" + BYOKSetupModelID,
+			"displayName":                "Configure API Key (BYOK)",
+			"inputTokenLimit":            131072,
+			"outputTokenLimit":           32768,
+			"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"},
+		})
 		return map[string]any{"models": models}
 	}
 
@@ -250,16 +255,16 @@ func buildGenAIModelsList(cfg map[string]any) map[string]any {
 	})
 
 	activeID, _ := cfg["activeProfileId"].(string)
-	activeSpec := byok.ResolveActiveSpec(genAIUsable, allSpecs, activeID)
-	if activeSpec == nil || activeSpec.WireProtocol != "genai" {
-		activeSpec = &genAIUsable[0]
+	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeID)
+	if activeSpec == nil {
+		activeSpec = &usable[0]
 	}
 
-	appendProfTag := multiMode && len(genAIUsable) > 1
+	appendProfTag := multiMode && len(usable) > 1
 	seenNames := map[string]bool{}
 	if multiMode {
-		for i := range genAIUsable {
-			models = appendGenAIProfileModels(models, &genAIUsable[i], genAIUsable[i].ID+"::", appendProfTag, seenNames)
+		for i := range usable {
+			models = appendGenAIProfileModels(models, &usable[i], usable[i].ID+"::", appendProfTag, seenNames)
 		}
 	} else {
 		models = appendGenAIProfileModels(models, activeSpec, "", false, seenNames)
@@ -270,6 +275,12 @@ func buildGenAIModelsList(cfg map[string]any) map[string]any {
 func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix string, appendProfTag bool, seenNames map[string]bool) []any {
 	if spec == nil || spec.RawJSON == nil {
 		return models
+	}
+	isLocal := byok.IsLocalProfile(spec)
+	compactLocal := byok.ShouldCompactLocalPrompt(spec)
+	defaultCtx := 128000
+	if isLocal {
+		defaultCtx = 8192
 	}
 	rawArr, _ := spec.RawJSON["models"].([]any)
 	for _, rawM := range rawArr {
@@ -293,13 +304,27 @@ func appendGenAIProfileModels(models []any, spec *byok.ProfileSpec, prefix strin
 		if appendProfTag && spec.Name != "" && !strings.Contains(baseDisp, spec.Name) {
 			baseDisp = baseDisp + " [" + spec.Name + "]"
 		}
-		inLimit := jsonInt(m["maxTokens"])
-		if inLimit <= 0 {
-			inLimit = 1048576
+		realMaxTokens := jsonInt(m["maxTokens"])
+		if realMaxTokens <= 0 {
+			realMaxTokens = defaultCtx
+		}
+		inLimit := byok.ResolveCatalogMaxTokens(realMaxTokens, isLocal, compactLocal)
+		if inLimit < 65536 {
+			inLimit = 131072
 		}
 		outLimit := jsonInt(m["maxOutputTokens"])
 		if outLimit <= 0 {
-			outLimit = 65536
+			if isLocal {
+				outLimit = realMaxTokens / 2
+				if outLimit < 512 {
+					outLimit = 512
+				}
+				if outLimit > 4096 {
+					outLimit = 4096
+				}
+			} else {
+				outLimit = 16384
+			}
 		}
 		if outLimit > inLimit {
 			outLimit = inLimit
@@ -1086,16 +1111,17 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allSpecs := byok.ExtractSpecs(cfg)
-	genAISpecs := make([]byok.ProfileSpec, 0, len(allSpecs))
-	for _, sp := range allSpecs {
-		if sp.WireProtocol == "genai" {
-			genAISpecs = append(genAISpecs, sp)
-		}
-	}
 
 	rawURI := r.URL.RequestURI()
 	cleanPath := stripGenAIKeyQueryParam(rawURI)
+	genAIAction := extractGatewayGenAIActionFromPath(cleanPath)
+	isStream := strings.EqualFold(genAIAction, "streamGenerateContent") || strings.Contains(cleanPath, "alt=sse")
+	isCountTokens := strings.EqualFold(genAIAction, "countTokens")
 	rawModel := extractGatewayGenAIModelFromPath(cleanPath)
+	if rawModel == BYOKSetupModelID {
+		writeAIJSONError(w, http.StatusBadRequest, byok.ByokSetupError)
+		return
+	}
 	cleanRequestedModel, requestedEffort := byok.StripEffortSuffix(rawModel)
 	requestedModel := cleanRequestedModel
 	var preferredProfileID, preferredProviderID string
@@ -1103,16 +1129,16 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 	if idx := strings.Index(cleanRequestedModel, "::"); idx >= 0 {
 		prefix := cleanRequestedModel[:idx]
 		requestedModel = cleanRequestedModel[idx+2:]
-		if findSpecByID(genAISpecs, prefix) != nil || findSpecByID(allSpecs, prefix) != nil {
+		if findSpecByID(allSpecs, prefix) != nil {
 			preferredProfileID = prefix
 		} else {
 			preferredProviderID = prefix
 		}
 	}
 
-	genAIUsable := byok.FilterUsableSpecs(genAISpecs)
+	usable := byok.FilterUsableSpecs(allSpecs)
 	if isOrchestratorModelID(requestedModel) {
-		orchModel := resolveOrchestratorModelID(cfg, allSpecs, genAIUsable)
+		orchModel := resolveOrchestratorModelID(cfg, allSpecs, usable)
 		if orchModel == "" {
 			writeAIJSONError(w, http.StatusBadRequest, byok.ByokSetupError)
 			return
@@ -1120,24 +1146,74 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		requestedModel = orchModel
 	}
 
+	if isCountTokens {
+		var parsedReq map[string]any
+		if trimmed := bytes.TrimSpace(bodyBytes); len(trimmed) > 0 {
+			_ = json.Unmarshal(trimmed, &parsedReq)
+		}
+		if parsedReq == nil {
+			parsedReq = map[string]any{}
+		}
+		var probeSpec *byok.ProfileSpec
+		if preferredProfileID != "" {
+			probeSpec = findSpecByID(allSpecs, preferredProfileID)
+		}
+		if probeSpec == nil && len(usable) > 0 {
+			probeSpec = &usable[0]
+		}
+		estimate := 0
+		if probeSpec != nil && byok.IsLocalProfile(probeSpec) && byok.ShouldCompactLocalPrompt(probeSpec) {
+			configuredCtx := byok.ResolveConfiguredLocalContextTokens(probeSpec, requestedModel)
+			localCtx := byok.QueryLiveLocalContextTokens(r.Context(), s.upstreamClient, probeSpec.BaseURL, configuredCtx)
+			estimate = byok.EstimateCompactedLocalGeminiTokens(parsedReq, localCtx)
+		} else {
+			estimate = byok.EstimateApproxPromptTokens(parsedReq)
+		}
+		if estimate < 0 {
+			estimate = 0
+		}
+		writeGatewayJSON(w, http.StatusOK, map[string]any{"totalTokens": estimate})
+		return
+	}
+
 	activeProfileID, _ := cfg["activeProfileId"].(string)
 	autoFailover := configBool(cfg, "autoFailover", true)
 	cooldownMs := configCooldownMs(cfg)
 	nowMs := time.Now().UnixMilli()
 
-	chain := byok.BuildCandidateChain(genAISpecs, activeProfileID, preferredProfileID, preferredProviderID, autoFailover, s.health, nowMs)
+	explicitLocalHF := preferredProfileID == LocalHFProfileID
+	var chain []byok.ProfileSpec
+	if explicitLocalHF {
+		if localSpec := findSpecByID(allSpecs, LocalHFProfileID); localSpec != nil && localSpec.Enabled {
+			chain = []byok.ProfileSpec{*localSpec}
+		}
+	} else {
+		chain = byok.BuildCandidateChain(allSpecs, activeProfileID, preferredProfileID, preferredProviderID, autoFailover, s.health, nowMs)
+	}
 	if len(chain) == 0 {
-		if len(genAIUsable) == 0 {
-			writeAIJSONError(w, http.StatusBadRequest, "No Gemini (GenAI) profile configured")
+		if len(usable) == 0 {
+			writeAIJSONError(w, http.StatusBadRequest, "No BYOK profile configured")
 		} else {
-			writeAIJSONError(w, http.StatusTooManyRequests, byok.BuildExhaustedPoolErrorMessage(genAIUsable, s.health, nowMs, byok.ByokSetupError))
+			writeAIJSONError(w, http.StatusTooManyRequests, byok.BuildExhaustedPoolErrorMessage(usable, s.health, nowMs, byok.ByokSetupError))
 		}
 		return
 	}
 
 	primary := chain[0]
-	configuredActive := findSpecByID(genAISpecs, activeProfileID)
+	originProviderID := preferredProviderID
+	if originProviderID == "" {
+		originProviderID = primary.ProviderID
+	}
+	configuredActive := findSpecByID(allSpecs, activeProfileID)
 	isReasoning := (requestedEffort != "" && requestedEffort != "none") || byok.IsReasoningModelID(requestedModel)
+
+	var innerGeminiReq map[string]any
+	if trimmed := bytes.TrimSpace(bodyBytes); len(trimmed) > 0 {
+		_ = json.Unmarshal(trimmed, &innerGeminiReq)
+	}
+	if innerGeminiReq == nil {
+		innerGeminiReq = map[string]any{}
+	}
 
 	var failureParts []string
 	lastReason := ""
@@ -1148,29 +1224,34 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		targetModel := requestedModel
 		candPath := cleanPath
 		if requestedModel != "" {
-			targetModel = byok.ResolveModelForProfile(cand, requestedModel, primary.ProviderID, isReasoning)
+			targetModel = byok.ResolveModelForProfile(cand, requestedModel, originProviderID, isReasoning)
 			candPath = rewriteGatewayGenAIModelInPath(cleanPath, targetModel)
 		}
-		attemptBody := bodyBytes
+		effectiveEffort := requestedEffort
 		if requestedEffort != "" {
 			supported, hasSupported := byok.FindModelSupportedEfforts(cand, targetModel)
-			effectiveEffort := byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
-			if effectiveEffort != "" {
-				var genReq map[string]any
-				if err := json.Unmarshal(bytes.TrimSpace(bodyBytes), &genReq); err == nil && genReq != nil {
-					cloned := byok.ApplyGenAIThinkingEffort(genReq, effectiveEffort)
-					if b, mErr := json.Marshal(cloned); mErr == nil {
-						attemptBody = b
-					}
-				}
-			}
+			effectiveEffort = byok.ClampEffortForSupported(requestedEffort, supported, hasSupported)
 		}
 
-		res := s.attemptNativeGenAI(r.Context(), cand, candPath, attemptBody, cooldownMs, w)
+		var res aiAttemptResult
+		if cand.WireProtocol == "genai" {
+			attemptBody := bodyBytes
+			if effectiveEffort != "" {
+				cloned := byok.ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+				if b, mErr := json.Marshal(cloned); mErr == nil {
+					attemptBody = b
+				}
+			}
+			res = s.attemptNativeGenAI(r.Context(), cand, candPath, attemptBody, cooldownMs, w)
+		} else {
+			res = s.attemptTranslatedGenAI(r.Context(), cand, targetModel, effectiveEffort, innerGeminiReq, isStream, cooldownMs, w)
+		}
+
 		switch res.outcome {
 		case aiAttemptSucceeded:
 			s.health.RecordSuccess(cand.ID, time.Now().UnixMilli())
-			if i > 0 || (activeProfileID != "" && cand.ID != activeProfileID) {
+			isAutoSelection := preferredProfileID == "" || preferredProfileID == byok.AutoProfileID
+			if !explicitLocalHF && (i > 0 || (isAutoSelection && cand.ID != activeProfileID)) {
 				fromSpec := configuredActive
 				if i > 0 {
 					fromSpec = &primary
@@ -1199,10 +1280,346 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 				lastStatus = res.httpStatus
 			}
 			failureParts = append(failureParts, fmt.Sprintf("%s: %s", cand.Name, lastReason))
+			s.logs.Append("byok", "WARN", fmt.Sprintf("BYOK profile %q failed (%s), trying next...", cand.Name, lastReason))
 		}
 	}
 
-	writeAIJSONError(w, lastStatus, fmt.Sprintf("All Gemini profile(s) failed: %s", strings.Join(failureParts, "; ")))
+	writeAIJSONError(w, lastStatus, fmt.Sprintf("All %d BYOK profile(s) failed: %s", len(chain), strings.Join(failureParts, "; ")))
+}
+
+func unwrapCloudCodeEnvelope(obj map[string]any) map[string]any {
+	if obj == nil {
+		return map[string]any{}
+	}
+	if inner, ok := obj["response"].(map[string]any); ok && inner != nil {
+		return inner
+	}
+	return obj
+}
+
+func (s *Server) attemptTranslatedGenAI(
+	ctx context.Context,
+	cand *byok.ProfileSpec,
+	actualModelID string,
+	effectiveEffort string,
+	innerGeminiReq map[string]any,
+	isStream bool,
+	cooldownMs int64,
+	w http.ResponseWriter,
+) aiAttemptResult {
+	isManagedLocal := byok.IsManagedLocalProfile(cand) || s.isManagedLocalAIURL(cand.BaseURL)
+	isLocal := isManagedLocal || byok.IsLocalProfile(cand)
+	compactLocal := byok.ShouldCompactLocalPrompt(cand)
+	if isManagedLocal && cand != nil && cand.RawJSON != nil {
+		if _, explicit := cand.RawJSON["compactLocalPrompt"]; !explicit {
+			compactLocal = true
+		}
+	}
+	supportsImages := byok.ResolveModelSupportsImages(cand, actualModelID)
+
+	if isManagedLocal {
+		if err := s.ensureLocalAIForModel(ctx, actualModelID); err != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			return aiAttemptResult{
+				outcome:     aiAttemptTerminalError,
+				httpStatus:  http.StatusServiceUnavailable,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   marshalAIErrorJSON(http.StatusServiceUnavailable, "Local AI server failed to start: "+byok.RedactSecrets(err.Error(), cand.APIKey)),
+			}
+		}
+	}
+
+	var targetURL string
+	var outPayload map[string]any
+	var buildErr error
+	currentLocalCtxBudget := 0
+
+	switch cand.WireProtocol {
+	case "anthropic":
+		targetURL, buildErr = byok.ResolveAnthropicMessagesURL(cand.BaseURL)
+		if buildErr == nil {
+			outPayload, buildErr = byok.GeminiToAnthropicRequest(innerGeminiReq, actualModelID, cand.RawJSON, isStream, effectiveEffort)
+		}
+	case "commandcode":
+		targetURL, buildErr = byok.ResolveCommandCodeGenerateURL(cand.BaseURL)
+		if buildErr == nil {
+			outPayload = byok.GeminiToCommandCodeRequest(innerGeminiReq, actualModelID, effectiveEffort)
+		}
+	default:
+		targetURL, buildErr = byok.ResolveOpenAIChatURL(cand.BaseURL, cand.ProviderID, cand.WireProtocol)
+		if buildErr == nil {
+			outPayload, buildErr = byok.GeminiToOpenAIRequest(innerGeminiReq, actualModelID, isStream, effectiveEffort, cand.ProviderID)
+		}
+		if buildErr == nil {
+			byok.SanitizeOpenAIMessages(outPayload)
+			if !supportsImages {
+				byok.StripUnsupportedMediaForTextOnlyModel(outPayload)
+			}
+			if isLocal {
+				configuredCtx := byok.ResolveConfiguredLocalContextTokens(cand, actualModelID)
+				currentLocalCtxBudget = byok.QueryLiveLocalContextTokens(ctx, s.upstreamClient, cand.BaseURL, configuredCtx)
+				byok.ClampLocalMaxTokens(outPayload, cand, actualModelID, currentLocalCtxBudget)
+				if compactLocal {
+					byok.CompactOpenAIRequestForLocal(outPayload, byok.ResolveMaxLocalTools(cand), currentLocalCtxBudget)
+				}
+			}
+		}
+	}
+
+	if buildErr == nil {
+		_, buildErr = byok.ValidateUpstreamURL(targetURL, s.Port())
+	}
+	if buildErr != nil {
+		return aiAttemptResult{
+			outcome:     aiAttemptTerminalError,
+			httpStatus:  http.StatusBadRequest,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   marshalAIErrorJSON(http.StatusBadRequest, byok.RedactSecrets(buildErr.Error(), cand.APIKey)),
+		}
+	}
+
+	outBytes, err := json.Marshal(outPayload)
+	if err != nil {
+		return aiAttemptResult{
+			outcome:     aiAttemptTerminalError,
+			httpStatus:  http.StatusBadRequest,
+			contentType: "application/json; charset=utf-8",
+			errorBody:   marshalAIErrorJSON(http.StatusBadRequest, "Failed to serialize request JSON"),
+		}
+	}
+
+	sanitizedCustom := sanitizeProfileCustomHeaders(cand)
+	secrets := collectProfileSecrets(cand, sanitizedCustom)
+
+	reqHeaders := make(http.Header)
+	reqHeaders.Set("Content-Type", "application/json; charset=utf-8")
+	reqHeaders.Set("User-Agent", "Paragrav-Desktop/1.0")
+	if isStream {
+		reqHeaders.Set("Accept", "text/event-stream")
+	} else {
+		reqHeaders.Set("Accept", "application/json")
+	}
+
+	switch cand.WireProtocol {
+	case "anthropic":
+		reqHeaders.Set("anthropic-version", "2023-06-01")
+		if cand.APIKey != "" {
+			reqHeaders.Set("x-api-key", cand.APIKey)
+			if !byok.IsOfficialAnthropicURL(targetURL) {
+				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			}
+		}
+	case "commandcode":
+		if cand.APIKey != "" {
+			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+		}
+		reqHeaders.Set("User-Agent", "cli")
+		reqHeaders.Set("x-command-code-version", desktopCommandCodeCLIVersion)
+		reqHeaders.Set("x-cli-environment", "production")
+		reqHeaders.Set("x-cli-surface", "desktop")
+		reqHeaders.Set("x-cli-surface-version", desktopCommandCodeSurfaceVersion)
+	default:
+		if cand.APIKey != "" {
+			switch cand.ProviderID {
+			case "anthropic", "custom_anthropic":
+				reqHeaders.Set("x-api-key", cand.APIKey)
+				reqHeaders.Set("anthropic-version", "2023-06-01")
+				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			case "openrouter":
+				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+				reqHeaders.Set("HTTP-Referer", "https://paragrav.app")
+				reqHeaders.Set("X-Title", "Paragrav Desktop")
+			default:
+				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			}
+		}
+	}
+	if byok.IsOpenCodeHost(targetURL) {
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+	}
+	for k, v := range sanitizedCustom {
+		reqHeaders.Set(k, v)
+	}
+
+	maxLocalAttempts := 1
+	if isLocal && cand.WireProtocol != "anthropic" && cand.WireProtocol != "commandcode" {
+		maxLocalAttempts = 2
+	}
+
+	var resp *http.Response
+	var cancel context.CancelFunc
+	for localAttempt := 0; localAttempt < maxLocalAttempts; localAttempt++ {
+		var postErr error
+		resp, cancel, postErr = s.doUpstreamPost(ctx, targetURL, reqHeaders, outBytes, isStream)
+		if postErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			if isManagedLocal {
+				return aiAttemptResult{
+					outcome:     aiAttemptTerminalError,
+					httpStatus:  http.StatusServiceUnavailable,
+					contentType: "application/json; charset=utf-8",
+					errorBody:   marshalAIErrorJSON(http.StatusServiceUnavailable, "Local AI server unreachable: "+byok.RedactSensitiveTokens(postErr.Error(), secrets)),
+				}
+			}
+			dec := byok.ClassifyNetworkFailure(postErr, cooldownMs, secrets)
+			return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			break
+		}
+
+		ct := resp.Header.Get("Content-Type")
+		if ct == "" {
+			ct = "application/json; charset=utf-8"
+		}
+		ce := resp.Header.Get("Content-Encoding")
+		retryAfter := resp.Header.Get("Retry-After")
+		statusCode := resp.StatusCode
+		errBody := readAndDecodeErrorBody(resp.Body, ce)
+		_ = resp.Body.Close()
+		cancel()
+
+		if localAttempt == 0 && maxLocalAttempts > 1 {
+			if overflow := byok.ParseContextOverflowError(statusCode, errBody); overflow != nil {
+				tighterCtx := byok.ComputeTighterRetryContextBudget(overflow, currentLocalCtxBudget)
+				s.logs.Append("byok", "WARN", fmt.Sprintf(
+					"Local AI context overflow (n_ctx=%d, n_prompt=%d); retrying once with tighter budget %d",
+					overflow.NCtx, overflow.NPromptTokens, tighterCtx,
+				))
+				currentLocalCtxBudget = tighterCtx
+				byok.ClampLocalMaxTokens(outPayload, cand, actualModelID, currentLocalCtxBudget)
+				byok.CompactOpenAIRequestForLocal(outPayload, byok.ResolveMaxLocalTools(cand), currentLocalCtxBudget)
+				if reBytes, mErr := json.Marshal(outPayload); mErr == nil {
+					outBytes = reBytes
+					continue
+				}
+			}
+		}
+
+		redactedBody := byok.RedactSensitiveTokens(errBody, secrets)
+		dec := byok.ClassifyHTTPFailure(statusCode, errBody, retryAfter, cooldownMs, time.Now().UnixMilli(), secrets)
+		if dec.ShouldFailover && !isManagedLocal {
+			return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: statusCode, contentType: ct, errorBody: redactedBody}
+		}
+		return aiAttemptResult{outcome: aiAttemptTerminalError, httpStatus: statusCode, contentType: ct, errorBody: redactedBody}
+	}
+	defer cancel()
+	defer resp.Body.Close()
+
+	approxPromptTokens := byok.EstimateApproxPromptTokens(innerGeminiReq)
+	if isLocal && compactLocal && cand.WireProtocol != "anthropic" && cand.WireProtocol != "commandcode" {
+		if est := byok.EstimateApproxPromptTokens(outPayload); est > 0 {
+			approxPromptTokens = est
+		}
+	}
+	streamOpts := byok.StreamOptions{
+		ApproxPromptTokens: approxPromptTokens,
+		MaxLineBytes:       byok.MaxSSELineBytes,
+	}
+
+	if isStream {
+		hdr := w.Header()
+		hdr.Set("Content-Type", "text/event-stream; charset=utf-8")
+		hdr.Set("Cache-Control", "no-cache")
+		hdr.Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		flusher, hasFlusher := w.(http.Flusher)
+		if hasFlusher {
+			flusher.Flush()
+		}
+		var frameBuf bytes.Buffer
+		emit := func(wrapper map[string]any) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			unwrapped := unwrapCloudCodeEnvelope(wrapper)
+			lineBytes, mErr := json.Marshal(unwrapped)
+			if mErr != nil {
+				return mErr
+			}
+			frameBuf.Reset()
+			frameBuf.Grow(len(lineBytes) + 8)
+			frameBuf.WriteString("data: ")
+			frameBuf.Write(lineBytes)
+			frameBuf.WriteString("\n\n")
+			if _, wErr := w.Write(frameBuf.Bytes()); wErr != nil {
+				return wErr
+			}
+			if hasFlusher {
+				flusher.Flush()
+			}
+			return nil
+		}
+
+		var streamErr error
+		switch cand.WireProtocol {
+		case "anthropic":
+			streamErr = byok.StreamAnthropicSSEToCloudCode(resp.Body, emit, streamOpts)
+		case "commandcode":
+			streamErr = byok.StreamCommandCodeNDJSONToCloudCode(resp.Body, emit, streamOpts)
+		default:
+			streamErr = byok.StreamOpenAISSEToCloudCode(resp.Body, emit, streamOpts)
+		}
+		if streamErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			s.logs.Append("byok", "WARN", "GenAI stream translation interrupted: "+byok.RedactSensitiveTokens(streamErr.Error(), secrets))
+		}
+		return aiAttemptResult{outcome: aiAttemptSucceeded, httpStatus: http.StatusOK}
+	}
+
+	bodyBuf, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(byok.MaxRequestBodyBytes)+1))
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return aiAttemptResult{outcome: aiAttemptCommittedError}
+		}
+		dec := byok.ClassifyNetworkFailure(readErr, cooldownMs, secrets)
+		return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+	}
+
+	var unwrappedResp map[string]any
+	switch cand.WireProtocol {
+	case "anthropic":
+		var parsed map[string]any
+		if trimmed := bytes.TrimSpace(bodyBuf); len(trimmed) > 0 {
+			if uErr := json.Unmarshal(trimmed, &parsed); uErr != nil {
+				dec := byok.ClassifyNetworkFailure(uErr, cooldownMs, secrets)
+				return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+			}
+		}
+		if parsed == nil {
+			parsed = map[string]any{}
+		}
+		unwrappedResp = unwrapCloudCodeEnvelope(byok.ConvertAnthropicJSONToCloudCode(parsed, approxPromptTokens))
+	case "commandcode":
+		ccObj, convErr := byok.ConvertCommandCodeNDJSONToCloudCode(bodyBuf, approxPromptTokens)
+		if convErr != nil {
+			dec := byok.ClassifyNetworkFailure(convErr, cooldownMs, secrets)
+			return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+		}
+		unwrappedResp = unwrapCloudCodeEnvelope(ccObj)
+	default:
+		var parsed map[string]any
+		if trimmed := bytes.TrimSpace(bodyBuf); len(trimmed) > 0 {
+			if uErr := json.Unmarshal(trimmed, &parsed); uErr != nil {
+				dec := byok.ClassifyNetworkFailure(uErr, cooldownMs, secrets)
+				return aiAttemptResult{outcome: aiAttemptFailoverRetryable, decision: &dec, httpStatus: http.StatusBadGateway}
+			}
+		}
+		if parsed == nil {
+			parsed = map[string]any{}
+		}
+		unwrappedResp = unwrapCloudCodeEnvelope(byok.ConvertOpenAIJSONToCloudCode(parsed, approxPromptTokens))
+	}
+
+	writeGatewayJSON(w, http.StatusOK, unwrappedResp)
+	return aiAttemptResult{outcome: aiAttemptSucceeded, httpStatus: http.StatusOK}
 }
 
 func (s *Server) attemptNativeGenAI(
@@ -1551,11 +1968,10 @@ func extractGatewayGenAIModelFromPath(cleanPath string) string {
 	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
 		rest = rest[:qIdx]
 	}
-	if sIdx := strings.IndexByte(rest, '/'); sIdx >= 0 {
+	if actionColon := findGenAIActionColon(rest); actionColon >= 0 {
+		rest = rest[:actionColon]
+	} else if sIdx := strings.IndexByte(rest, '/'); sIdx >= 0 {
 		rest = rest[:sIdx]
-	}
-	if colon := findGenAIActionColon(rest); colon >= 0 {
-		rest = rest[:colon]
 	}
 	trimmed := strings.TrimSpace(rest)
 	if strings.ContainsRune(trimmed, '%') {
@@ -1564,6 +1980,28 @@ func extractGatewayGenAIModelFromPath(cleanPath string) string {
 		}
 	}
 	return trimmed
+}
+
+func extractGatewayGenAIActionFromPath(cleanPath string) string {
+	idx := strings.Index(cleanPath, "/models/")
+	if idx < 0 {
+		return ""
+	}
+	rest := cleanPath[idx+len("/models/"):]
+	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+		rest = rest[:qIdx]
+	}
+	actionColon := findGenAIActionColon(rest)
+	if actionColon < 0 {
+		return ""
+	}
+	action := strings.TrimSpace(rest[actionColon+1:])
+	if strings.ContainsRune(action, '%') {
+		if unescaped, err := url.PathUnescape(action); err == nil {
+			return unescaped
+		}
+	}
+	return action
 }
 
 func applyEffortToOpenAIRequest(req map[string]any, effectiveEffort, providerID, wireProtocol string) {
@@ -1625,15 +2063,12 @@ func rewriteGatewayGenAIModelInPath(cleanPath, newModelID string) string {
 			segmentEnd = modelStart + qIdx
 		}
 	}
-	if sIdx := strings.IndexByte(cleanPath[modelStart:], '/'); sIdx >= 0 {
-		if modelStart+sIdx < segmentEnd {
-			segmentEnd = modelStart + sIdx
-		}
-	}
 	segment := cleanPath[modelStart:segmentEnd]
 	modelEnd := segmentEnd
-	if colon := findGenAIActionColon(segment); colon >= 0 {
-		modelEnd = modelStart + colon
+	if actionColon := findGenAIActionColon(segment); actionColon >= 0 {
+		modelEnd = modelStart + actionColon
+	} else if sIdx := strings.IndexByte(segment, '/'); sIdx >= 0 {
+		modelEnd = modelStart + sIdx
 	}
 	return cleanPath[:modelStart] + trimmed + cleanPath[modelEnd:]
 }

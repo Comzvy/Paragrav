@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	// TargetSHAFull is the locked v2.42.0 patched core SHA-256 (region bypass enabled).
-	TargetSHAFull = "acc67629b4b2db3b85182e31ead96e1144a58aa0c5353d7e862fcba5459b72e1"
-	// TargetSHANoBypass is the locked v2.42.0 patched core SHA-256 (--skip-gates / standard).
-	TargetSHANoBypass = "db15b9a21e38b2e056c203a4db96e51beb21cb1ce138db25ee2da1d63b8bfa62"
+	// TargetSHAFull is the locked v2.43.1 patched core SHA-256 (region bypass enabled).
+	TargetSHAFull = "f7bd4d5eae1c4b2f25a1e441fd425eff8efd23ba3645fb0736755904514f8c05"
+	// TargetSHANoBypass is the locked v2.43.1 patched core SHA-256 (--skip-gates / standard).
+	TargetSHANoBypass = "30942427847660e09fde55c0d341e979090f7b85907e935d47dc87c24352b105"
 )
 
 var (

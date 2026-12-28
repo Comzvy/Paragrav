@@ -718,41 +718,29 @@ object AiModelManager {
     fun getCoreGatewayWireProtocol(): String = coreGatewayWireProtocol
 
     /**
-     * Resolves the gateway wire protocol (`"openai"` or `"genai"`) that `language_server`
-     * will boot with in Pure BYOK mode (`hybridMode == false`), or `""` in Hybrid mode.
+     * Resolves the gateway wire protocol (`"genai"`) that `language_server` will boot with
+     * in Pure BYOK mode (`hybridMode == false`), or `""` in Hybrid mode.
+     *
+     * Pure BYOK always runs on `/v1beta/models` (`genai`) so `language_server` reads
+     * `inputTokenLimit` and `outputTokenLimit` for every profile instead of falling back to
+     * 200,000 - 65,535 = 134,465 tokens in `/v1/models` (`openai`) mode.
      */
     @JvmStatic
     internal fun resolvePureByokGatewayWireProtocol(hybridMode: Boolean, cfg: JSONObject?): String {
         if (hybridMode) return ""
-        val enabled = cfg != null && cfg.optBoolean("enabled", false)
-        val allSpecs = AiProfileStore.extractSpecs(cfg)
-        val usable = filterUsableSpecs(allSpecs)
-        if (!enabled || usable.isEmpty()) {
-            return "openai"
-        }
-        val activeSpec = resolveActiveSpec(usable, allSpecs, cfg!!.optString("activeProfileId", ""))
-        val autoFailover = cfg.optBoolean("autoFailover", true)
-        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
-            "multi" == cfg.optString("activeProvider", "")
-        return if (AiProfileStore.shouldUseNativeGenAiGateway(usable, activeSpec, autoFailover, multiMode)) {
-            "genai"
-        } else {
-            "openai"
-        }
+        return "genai"
     }
 
     /**
      * Returns `true` when the saved Pure BYOK configuration can be served live by the
      * currently running `language_server` gateway process without restarting it.
      *
-     * - When `language_server` is running in `"openai"` gateway mode (`/v1/models` +
-     *   `/v1/chat/completions`), EVERY Pure BYOK configuration is compatible live:
-     *   OpenAI, Anthropic, Gemini (via `/v1beta/openai/chat/completions`), Custom,
-     *   Local AI, Multi-Provider, and Setup/Disabled (`byok-setup-required`).
-     * - When `language_server` was booted in `"genai"` gateway mode (`/v1beta/models`),
-     *   any enabled GenAI-only configuration (single, failover, or multi-Gemini) with
-     *   at least one enabled model is compatible live; switching to non-GenAI providers
-     *   or disabling all GenAI models requires switching the core back to `"openai"` mode.
+     * - When `language_server` is running in `"genai"` gateway mode (`/v1beta/models`),
+     *   EVERY Pure BYOK configuration is compatible live: OpenAI, Anthropic, Gemini,
+     *   CommandCode, Custom, Local AI, Multi-Provider, and Setup/Disabled
+     *   (`byok-setup-required`).
+     * - When `language_server` was booted in legacy `"openai"` gateway mode (`/v1/models`),
+     *   it is incompatible so saving triggers a one-time clean switch to `"genai"` mode.
      */
     @JvmStatic
     internal fun isPureByokConfigCompatibleWithRunningGateway(
@@ -762,41 +750,7 @@ object AiModelManager {
     ): Boolean {
         if (!runningInGatewayMode) return false
         val proto = runningWireProtocol?.trim()?.lowercase(Locale.US) ?: ""
-        if (proto.isEmpty() || proto == "openai") {
-            return true
-        }
-        if (proto != "genai") {
-            return false
-        }
-        if (cfg == null || !cfg.optBoolean("enabled", false)) {
-            return false
-        }
-        val allSpecs = AiProfileStore.extractSpecs(cfg)
-        val usable = filterUsableSpecs(allSpecs)
-        if (usable.isEmpty()) {
-            return false
-        }
-        val multiMode = cfg.optBoolean("multiProviderMode", false) ||
-            "multi" == cfg.optString("activeProvider", "")
-        val autoFailover = cfg.optBoolean("autoFailover", true)
-        val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
-        if (multiMode) {
-            var hasEnabledModel = false
-            for (s in usable) {
-                if ("genai" != s.wireProtocol) return false
-                if (s.enabledModelIds.isNotEmpty()) hasEnabledModel = true
-            }
-            return hasEnabledModel
-        }
-        if (activeSpec == null || "genai" != activeSpec.wireProtocol || activeSpec.enabledModelIds.isEmpty()) {
-            return false
-        }
-        if (autoFailover) {
-            for (s in usable) {
-                if ("genai" != s.wireProtocol) return false
-            }
-        }
-        return true
+        return proto == "genai"
     }
 
     /**
@@ -1021,40 +975,34 @@ object AiModelManager {
                 "Configured Direct Google HTTP/2 mode (bypassing local CloudCode proxy)"
             }
         } else if (!enabled || usable.isEmpty()) {
-            val setupUrl = "http://127.0.0.1:$gwPort/v1"
+            val setupUrl = "http://127.0.0.1:$gwPort"
             env["AGY_LLM_GATEWAY_URL"] = setupUrl
-            env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "openai"
+            env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "genai"
             env["AGY_LLM_GATEWAY_API_KEY"] = "agy-local-byok-setup"
             applyGatewayAuthHeaders(env, gatewayToken)
             env.remove("GEMINI_API_KEY")
             "Configured No-Login BYOK Setup Gateway at $setupUrl (enabled=$enabled, usableProfiles=${usable.size})"
         } else {
             val activeSpec = resolveActiveSpec(usable, allSpecs, cfg.optString("activeProfileId", ""))
-            val autoFailover = cfg.optBoolean("autoFailover", true)
             val multiMode = cfg.optBoolean("multiProviderMode", false) ||
                 "multi" == cfg.optString("activeProvider", "")
-
-            if (AiProfileStore.shouldUseNativeGenAiGateway(usable, activeSpec, autoFailover, multiMode)) {
-                val localGenAiUrl = "http://127.0.0.1:$gwPort"
-                env["AGY_LLM_GATEWAY_URL"] = localGenAiUrl
-                env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "genai"
-                env["AGY_LLM_GATEWAY_API_KEY"] = "agy-local-genai-router"
-                applyGatewayAuthHeaders(env, gatewayToken)
-                if (activeSpec != null && activeSpec.apiKey.isNotEmpty()) {
-                    env["GEMINI_API_KEY"] = activeSpec.apiKey
-                } else {
-                    env.remove("GEMINI_API_KEY")
-                }
-                "Configured Native GenAI Gateway at $localGenAiUrl (active profile: ${activeSpec?.name ?: "none"})"
+            val localGenAiUrl = "http://127.0.0.1:$gwPort"
+            env["AGY_LLM_GATEWAY_URL"] = localGenAiUrl
+            env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "genai"
+            env["AGY_LLM_GATEWAY_API_KEY"] = if (multiMode) {
+                "agy-local-multi-router"
+            } else if (activeSpec != null && "genai" == activeSpec.wireProtocol) {
+                "agy-local-genai-router"
             } else {
-                val localOpenAiUrl = "http://127.0.0.1:$gwPort/v1"
-                env["AGY_LLM_GATEWAY_URL"] = localOpenAiUrl
-                env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = "openai"
-                env["AGY_LLM_GATEWAY_API_KEY"] = if (multiMode) "agy-local-multi-router" else "agy-local-router"
-                applyGatewayAuthHeaders(env, gatewayToken)
-                env.remove("GEMINI_API_KEY")
-                "Configured Local AI Failover Gateway at $localOpenAiUrl (profiles=${usable.size}, multi=$multiMode)"
+                "agy-local-router"
             }
+            applyGatewayAuthHeaders(env, gatewayToken)
+            if (activeSpec != null && "genai" == activeSpec.wireProtocol && activeSpec.apiKey.isNotEmpty()) {
+                env["GEMINI_API_KEY"] = activeSpec.apiKey
+            } else {
+                env.remove("GEMINI_API_KEY")
+            }
+            "Configured Native GenAI Gateway at $localGenAiUrl (profiles=${usable.size}, multi=$multiMode)"
         }
     }
 
@@ -1185,10 +1133,16 @@ object AiModelManager {
         var rest = cleanPath.substring(idx + "/models/".length)
         val qIdx = rest.indexOf('?')
         if (qIdx >= 0) rest = rest.substring(0, qIdx)
-        val slashIdx = rest.indexOf('/')
-        if (slashIdx >= 0) rest = rest.substring(0, slashIdx)
+        // Locate the trailing :action colon BEFORE checking '/', preserving slashes
+        // inside provider-prefixed model IDs like "deepseek/deepseek-v4.1-flash" and
+        // colons in Ollama tags like "qwen2.5-coder:7b".
         val actionColon = findGenAiActionColon(rest)
-        if (actionColon >= 0) rest = rest.substring(0, actionColon)
+        if (actionColon >= 0) {
+            rest = rest.substring(0, actionColon)
+        } else {
+            val slashIdx = rest.indexOf('/')
+            if (slashIdx >= 0) rest = rest.substring(0, slashIdx)
+        }
         val trimmed = rest.trim()
         if (trimmed.contains('%')) {
             try {
@@ -1201,6 +1155,27 @@ object AiModelManager {
     }
 
     @JvmStatic
+    internal fun extractGatewayGenAiActionFromPath(cleanPath: String?): String {
+        if (cleanPath == null) return ""
+        val idx = cleanPath.indexOf("/models/")
+        if (idx < 0) return ""
+        var rest = cleanPath.substring(idx + "/models/".length)
+        val qIdx = rest.indexOf('?')
+        if (qIdx >= 0) rest = rest.substring(0, qIdx)
+        val actionColon = findGenAiActionColon(rest)
+        if (actionColon < 0) return ""
+        val action = rest.substring(actionColon + 1).trim()
+        if (action.contains('%')) {
+            try {
+                return URLDecoder.decode(action.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+            } catch (_: Exception) {
+                return action
+            }
+        }
+        return action
+    }
+
+    @JvmStatic
     internal fun rewriteGatewayGenAiModelInPath(cleanPath: String?, newModelId: String?): String? {
         if (cleanPath == null || newModelId == null || newModelId.trim().isEmpty()) {
             return cleanPath
@@ -1209,13 +1184,16 @@ object AiModelManager {
         if (idx < 0) return cleanPath
         val modelStart = idx + "/models/".length
         val qIdx = cleanPath.indexOf('?', modelStart)
-        val slashIdx = cleanPath.indexOf('/', modelStart)
         var segmentEnd = cleanPath.length
         if (qIdx in 0 until segmentEnd) segmentEnd = qIdx
-        if (slashIdx in 0 until segmentEnd) segmentEnd = slashIdx
         val segment = cleanPath.substring(modelStart, segmentEnd)
         val actionColon = findGenAiActionColon(segment)
-        val modelEnd = if (actionColon >= 0) modelStart + actionColon else segmentEnd
+        val modelEnd = if (actionColon >= 0) {
+            modelStart + actionColon
+        } else {
+            val slashIdx = cleanPath.indexOf('/', modelStart)
+            if (slashIdx in 0 until segmentEnd) slashIdx else segmentEnd
+        }
         return cleanPath.substring(0, modelStart) + newModelId.trim() + cleanPath.substring(modelEnd)
     }
 
@@ -2276,8 +2254,8 @@ object AiModelManager {
 
             sanitizeOpenAiMessages(baseReq)
             val primary = chain[0]
-            val configuredActive = findSpecById(allSpecs, activeProfileId)
             val originProviderId = preferredProviderId ?: primary.providerId
+            val configuredActive = findSpecById(allSpecs, activeProfileId)
             val requestedIsReasoning = (requestedEffort.isNotEmpty() && "none" != requestedEffort) ||
                 AiProfileStore.isReasoningModelId(baseModelId)
 
@@ -2657,7 +2635,7 @@ object AiModelManager {
                 }
 
                 val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
-                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
                     val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
                     if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
@@ -2671,8 +2649,8 @@ object AiModelManager {
                     }
                     return
                 }
-                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
-                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.COMMITTED_ERROR) return
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.TERMINAL_ERROR) {
                     if (!trackedOut.isCommitted()) {
                         writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
                     }
@@ -2792,12 +2770,6 @@ object AiModelManager {
                 return
             }
             val allSpecs = AiProfileStore.extractSpecs(cfg)
-            val genAiSpecs = ArrayList<AiProfileStore.ProfileSpec>()
-            for (s in allSpecs) {
-                if ("genai" == s.wireProtocol) {
-                    genAiSpecs.add(s)
-                }
-            }
 
             val activeProfileId = cfg.optString("activeProfileId", "")
             val autoFailover = cfg.optBoolean("autoFailover", true)
@@ -2807,7 +2779,16 @@ object AiModelManager {
             ) * 1000L
 
             val cleanPath = AiProfileStore.stripGenAiKeyQueryParam(requestPath)
+            val genAiAction = extractGatewayGenAiActionFromPath(cleanPath)
+            val isStream = genAiAction.equals("streamGenerateContent", ignoreCase = true) ||
+                cleanPath.contains(":streamGenerateContent", ignoreCase = true)
+            val isCountTokens = genAiAction.equals("countTokens", ignoreCase = true) ||
+                cleanPath.contains(":countTokens", ignoreCase = true)
             val rawRequestedModel = extractGatewayGenAiModelFromPath(cleanPath)
+            if (BYOK_SETUP_MODEL_ID == rawRequestedModel) {
+                writeHttpJsonError(trackedOut, 400, BYOK_SETUP_ERROR)
+                return
+            }
             val (cleanRequestedModel, requestedEffort) = AiProfileStore.stripEffortSuffix(rawRequestedModel)
             var requestedModel = cleanRequestedModel
             var preferredProfileId: String? = null
@@ -2816,14 +2797,15 @@ object AiModelManager {
                 val idx = cleanRequestedModel.indexOf("::")
                 val prefix = cleanRequestedModel.substring(0, idx)
                 requestedModel = cleanRequestedModel.substring(idx + 2)
-                if (findSpecById(genAiSpecs, prefix) != null || findSpecById(allSpecs, prefix) != null) {
+                if (findSpecById(allSpecs, prefix) != null) {
                     preferredProfileId = prefix
                 } else {
                     preferredProviderId = prefix
                 }
             }
             if (isOrchestratorModelId(requestedModel)) {
-                val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, filterUsableSpecs(genAiSpecs))
+                val usableSpecs = filterUsableSpecs(allSpecs)
+                val orchModelId = resolveOrchestratorModelId(cfg, allSpecs, usableSpecs)
                 if (!orchModelId.isNullOrEmpty()) {
                     requestedModel = orchModelId
                 } else {
@@ -2834,19 +2816,60 @@ object AiModelManager {
 
             val health = AiProfileHealth.getInstance()
             val nowMs = System.currentTimeMillis()
-            val genAiUsable = filterUsableSpecs(genAiSpecs)
-            val chain = AiProfileStore.buildCandidateChain(
-                genAiSpecs, activeProfileId, preferredProfileId, preferredProviderId,
-                autoFailover, health, nowMs
-            )
+            if (isCountTokens) {
+                val parsedReq = try {
+                    JSONObject(if (requestBody.isNullOrBlank()) "{}" else requestBody!!)
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                var estimate = 0
+                val probeSpec = if (!preferredProfileId.isNullOrEmpty()) {
+                    findSpecById(allSpecs, preferredProfileId)
+                } else {
+                    filterUsableSpecs(allSpecs).firstOrNull()
+                }
+                val isCompactedLocal = probeSpec != null &&
+                    CloudCodeHybridProxy.isLocalProfile(probeSpec) &&
+                    CloudCodeHybridProxy.shouldCompactLocalPrompt(probeSpec)
+                if (isCompactedLocal) {
+                    val localCtx = CloudCodeHybridProxy.resolveLiveLocalContextTokens(
+                        context, probeSpec, requestedModel,
+                        if (CloudCodeHybridProxy.isManagedLocalProfile(probeSpec)) CloudCodeHybridProxy.getLocalModelLoader() else null
+                    )
+                    estimate = GeminiWireTranslator.estimateCompactedLocalGeminiTokens(parsedReq, localCtx)
+                } else {
+                    estimate = GeminiWireTranslator.estimatePromptTokens(parsedReq)
+                }
+                val respBytes = JSONObject().put("totalTokens", maxOf(0, estimate)).toString().toByteArray(StandardCharsets.UTF_8)
+                val hdr = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${respBytes.size}\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                trackedOut.write(hdr.toByteArray(StandardCharsets.UTF_8))
+                trackedOut.write(respBytes)
+                trackedOut.flush()
+                return
+            }
+
+            val allUsable = filterUsableSpecs(allSpecs)
+            val chain = if (!preferredProviderId.isNullOrEmpty() && preferredProfileId != CloudCodeHybridProxy.LOCAL_HF_PROFILE_ID) {
+                AiProfileStore.buildCandidateChain(
+                    allSpecs, activeProfileId, preferredProfileId, preferredProviderId, autoFailover, health, nowMs
+                )
+            } else {
+                CloudCodeHybridProxy.selectByokCandidateChain(
+                    allSpecs, activeProfileId, preferredProfileId, autoFailover, health, nowMs
+                )
+            }
 
             if (chain.isEmpty()) {
-                val errStatus = if (genAiUsable.isEmpty()) 400 else 429
+                val errStatus = if (allUsable.isEmpty()) 400 else 429
                 writeHttpJsonError(
                     trackedOut,
                     errStatus,
-                    if (genAiUsable.isEmpty()) "No Gemini (GenAI) profile configured"
-                    else buildExhaustedPoolErrorMessage(genAiUsable, health, nowMs)
+                    if (allUsable.isEmpty()) "No BYOK profile configured"
+                    else buildExhaustedPoolErrorMessage(allUsable, health, nowMs)
                 )
                 return
             }
@@ -2854,7 +2877,13 @@ object AiModelManager {
             val isReasoning = (requestedEffort.isNotEmpty() && "none" != requestedEffort) ||
                 AiProfileStore.isReasoningModelId(requestedModel)
             val primary = chain[0]
-            val configuredActive = findSpecById(genAiSpecs, activeProfileId)
+            val originProviderId = preferredProviderId ?: primary.providerId
+            val configuredActive = findSpecById(allSpecs, activeProfileId)
+            val innerGeminiReq = try {
+                JSONObject(if (requestBody.isNullOrBlank()) "{}" else requestBody!!)
+            } catch (_: Exception) {
+                JSONObject()
+            }
 
             val failureSummary = StringBuilder()
             var lastReason = ""
@@ -2867,7 +2896,7 @@ object AiModelManager {
                 val modelForEffort: String
                 if (requestedModel.isNotEmpty()) {
                     targetModel = AiProfileStore.resolveModelForProfile(
-                        cand, requestedModel, primary.providerId, isReasoning
+                        cand, requestedModel, originProviderId, isReasoning
                     )
                     modelForEffort = targetModel
                     candPath = rewriteGatewayGenAiModelInPath(cleanPath, targetModel) ?: cleanPath
@@ -2878,10 +2907,47 @@ object AiModelManager {
                     requestedEffort,
                     AiProfileStore.findModelSupportedEfforts(cand, modelForEffort)
                 )
-                val attemptBody = applyEffortToGenAiRequestBody(requestBody, effectiveEffort)
-
-                val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut)
-                if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                if ("genai" == cand.wireProtocol) {
+                    val attemptBody = applyEffortToGenAiRequestBody(requestBody, effectiveEffort)
+                    val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut)
+                    if (res.outcome == AttemptOutcome.SUCCEEDED) {
+                        health.recordSuccess(cand.id, System.currentTimeMillis())
+                        val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
+                        if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
+                            val fromSpec = if (i > 0) primary else configuredActive
+                            val reason = if (lastReason.isNotEmpty()) {
+                                lastReason
+                            } else {
+                                "Previous active profile exhausted/blocked"
+                            }
+                            promoteActiveProfileOnFailover(context, fromSpec, cand, reason, targetModel)
+                        }
+                        return
+                    }
+                    if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
+                    if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                        if (!trackedOut.isCommitted()) {
+                            writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                        }
+                        return
+                    }
+                    if (res.decision != null) {
+                        health.recordFailure(cand.id, res.decision, System.currentTimeMillis())
+                        lastReason = res.decision.shortReason ?: "HTTP ${res.httpStatus}"
+                    } else {
+                        lastReason = "HTTP ${res.httpStatus}"
+                    }
+                    if (res.httpStatus > 0) lastStatus = res.httpStatus
+                    if (failureSummary.isNotEmpty()) failureSummary.append("; ")
+                    failureSummary.append(cand.name).append(": ").append(lastReason)
+                    logWarnSafe("GenAI profile '${cand.name}' failed ($lastReason), trying next...")
+                    continue
+                }
+                val res = CloudCodeHybridProxy.executeByokAttempt(
+                    context, cand, targetModel, effectiveEffort, innerGeminiReq, isStream,
+                    cooldownMs, trackedOut, null, null, null, nativeGenAi = true
+                )
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
                     val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
                     if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
@@ -2895,10 +2961,14 @@ object AiModelManager {
                     }
                     return
                 }
-                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
-                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.COMMITTED_ERROR) return
+                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.TERMINAL_ERROR) {
                     if (!trackedOut.isCommitted()) {
-                        writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
+                        writeRawHttpResponse(
+                            trackedOut, res.httpStatus,
+                            res.contentType.ifEmpty { "application/json; charset=utf-8" },
+                            res.errorBody
+                        )
                     }
                     return
                 }
@@ -2911,11 +2981,11 @@ object AiModelManager {
                 if (res.httpStatus > 0) lastStatus = res.httpStatus
                 if (failureSummary.isNotEmpty()) failureSummary.append("; ")
                 failureSummary.append(cand.name).append(": ").append(lastReason)
-                logWarnSafe("GenAI profile '${cand.name}' failed ($lastReason), trying next...")
+                logWarnSafe("BYOK profile '${cand.name}' failed ($lastReason), trying next...")
             }
 
             if (!trackedOut.isCommitted()) {
-                writeHttpJsonError(trackedOut, lastStatus, "All Gemini profile(s) failed: $failureSummary")
+                writeHttpJsonError(trackedOut, lastStatus, "All BYOK profile(s) failed: $failureSummary")
             }
         } catch (e: Exception) {
             if (!trackedOut.isCommitted()) {
@@ -4579,9 +4649,7 @@ object AiModelManager {
             val initialCfg = getConfig(context)
             if (initialCfg.optBoolean("enabled", false)) {
                 for (spec in filterUsableSpecs(AiProfileStore.extractSpecs(initialCfg))) {
-                    if ("genai" == spec.wireProtocol) {
-                        ensureCapabilitiesSynced(context, spec)
-                    }
+                    ensureCapabilitiesSynced(context, spec)
                 }
                 return buildLocalGenAiModelsListJson(getConfig(context))
             }
@@ -4604,19 +4672,26 @@ object AiModelManager {
 
     @Throws(Exception::class)
     private fun fillLocalGenAiModelsListJson(cfg: JSONObject?, models: JSONArray) {
-        if (cfg == null || !cfg.optBoolean("enabled", false)) return
+        if (cfg == null) return
+        val enabled = cfg.optBoolean("enabled", false)
         val allSpecs = AiProfileStore.extractSpecs(cfg)
-        val usable = filterUsableSpecs(allSpecs)
-        val genAiUsable = ArrayList<AiProfileStore.ProfileSpec>()
-        for (s in usable) {
-            if ("genai" == s.wireProtocol) {
-                genAiUsable.add(s)
-            }
+        val usable = if (enabled) filterUsableSpecs(allSpecs) else emptyList()
+        if (!enabled || usable.isEmpty()) {
+            val methods = JSONArray().put("generateContent").put("streamGenerateContent")
+            models.put(
+                JSONObject().apply {
+                    put("name", "models/$BYOK_SETUP_MODEL_ID")
+                    put("displayName", "Configure API Key (BYOK)")
+                    put("inputTokenLimit", 131072L)
+                    put("outputTokenLimit", 32768L)
+                    put("supportedGenerationMethods", methods)
+                }
+            )
+            return
         }
-        if (genAiUsable.isEmpty()) return
         val multiMode = cfg.optBoolean("multiProviderMode", false) ||
             "multi" == cfg.optString("activeProvider", "")
-        if (shouldAdvertiseByokOrchestrator(true, genAiUsable.size)) {
+        if (shouldAdvertiseByokOrchestrator(enabled, usable.size)) {
             val methods = JSONArray().put("generateContent").put("streamGenerateContent")
             models.put(
                 JSONObject().apply {
@@ -4629,14 +4704,11 @@ object AiModelManager {
             )
         }
         val activeProfileId = cfg.optString("activeProfileId", "")
-        var activeSpec = resolveActiveSpec(genAiUsable, allSpecs, activeProfileId)
-        if (activeSpec == null || "genai" != activeSpec.wireProtocol) {
-            activeSpec = genAiUsable[0]
-        }
-        val appendProfTag = multiMode && genAiUsable.size > 1
+        val activeSpec = resolveActiveSpec(usable, allSpecs, activeProfileId)
+        val appendProfTag = multiMode && usable.size > 1
         val seenNames = HashSet<String>()
         if (multiMode) {
-            for (spec in genAiUsable) {
+            for (spec in usable) {
                 appendGenAiProfileModels(models, spec, "${spec.id}::", appendProfTag, seenNames)
             }
         } else {
@@ -4654,6 +4726,9 @@ object AiModelManager {
     ) {
         val rawJson = spec?.rawJson ?: return
         val mArr = rawJson.optJSONArray("models") ?: return
+        val isLocal = CloudCodeHybridProxy.isLocalProfile(spec)
+        val compactLocal = CloudCodeHybridProxy.shouldCompactLocalPrompt(spec)
+        val defaultCtx = if (isLocal) 8192L else 128000L
         for (i in 0 until mArr.length()) {
             val m = mArr.optJSONObject(i)
             if (m == null || !m.optBoolean("enabled", true)) continue
@@ -4667,9 +4742,19 @@ object AiModelManager {
             if (appendProfTag && !baseDisp.contains(spec.name)) {
                 baseDisp = "$baseDisp [${spec.name}]"
             }
-            val pInputLimit = m.optLong("maxTokens", 1048576L)
+            val realMaxTokens = m.optLong("maxTokens", defaultCtx).let { if (it > 0L) it else defaultCtx }
+            val rawCatalogCtx = CloudCodeHybridProxy.resolveCatalogMaxTokens(
+                realMaxTokens, isLocal, compactLocal
+            )
+            // Defensive GenAI EVERGREEN floor (language_server computes MaxTokenLimit = maxTokens - 40000).
+            val pInputLimit = if (rawCatalogCtx < 65536L) 131072L else rawCatalogCtx
+            val defaultMaxOut = if (isLocal) {
+                minOf(4096L, maxOf(512L, realMaxTokens / 2L))
+            } else {
+                16384L
+            }
             val outputTokenLimit = capPublishedMaxOutputTokens(
-                m.optLong("maxOutputTokens", 65536L), pInputLimit
+                m.optLong("maxOutputTokens", defaultMaxOut), pInputLimit
             )
             val efforts = AiProfileStore.extractCanonicalEfforts(m)
             val variants: List<Pair<String, String>> = if (efforts.size >= 2) {

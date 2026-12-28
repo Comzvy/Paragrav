@@ -1,4 +1,4 @@
-//! CLI argument parsing and synthetic end-to-end 11-module pipeline tests.
+//! CLI argument parsing and synthetic end-to-end 12-module pipeline tests.
 
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use crate::cli::{parse_args, CliAction};
 use crate::engine::elf_scanner;
 use crate::engine::pclntab_scanner;
 use crate::engine::reporter::PipelineMode;
-use crate::groups::failfast::crash_suppressor;
+use crate::groups::failfast::{checkpoint_cap, crash_suppressor};
 use crate::groups::gates::{cli_gate, enterprise_auth};
 use crate::groups::pty_shell::{nosandbox, plugin_cli, pty_shell};
 use crate::groups::resolv::resolv_redirect;
@@ -101,7 +101,7 @@ fn cli_parse_help_version_and_errors() {
     assert!(parse_args(["target1", "target2"]).is_err());
 }
 
-// --- Full synthetic 11-module pipeline test ---
+// --- Full synthetic 12-module pipeline test ---
 
 fn build_full_synthetic_elf() -> Vec<u8> {
     let mut buf = vec![0u8; 0x8000];
@@ -219,6 +219,10 @@ fn build_full_synthetic_elf() -> Vec<u8> {
     buf[text_off + 0x740..text_off + 0x740 + nosandbox::SANDBOX_ENABLED_CLEAN_V234.len()]
         .copy_from_slice(&nosandbox::SANDBOX_ENABLED_CLEAN_V234);
 
+    // checkpoint_cap at text_off + 0x780
+    buf[text_off + 0x780..text_off + 0x780 + checkpoint_cap::RAW.len()]
+        .copy_from_slice(&checkpoint_cap::RAW);
+
     // Build pclntab for the 5 functions + 1 sentinel
     let names: [&str; 5] = [
         faccessat::FUNC_NAME,
@@ -304,7 +308,7 @@ fn full_synthetic_11_module_pipeline_apply_verify_skip_gates_and_manifest() {
     );
     assert!(dry_res.ok);
     assert_eq!(dry_buf, orig);
-    assert_eq!(dry_res.group_results.len(), 11);
+    assert_eq!(dry_res.group_results.len(), 12);
 
     // 2. Live apply -> verify -> idempotent re-apply on disk + manifest JSON
     let tmp_dir = std::env::temp_dir().join(format!("agy_patcher_test_{}", std::process::id()));
@@ -329,7 +333,7 @@ fn full_synthetic_11_module_pipeline_apply_verify_skip_gates_and_manifest() {
     let parsed = json::parse(&manifest_txt).expect("valid manifest json");
     assert_eq!(parsed.get_i64("schema"), Some(1));
     assert_eq!(parsed.get_bool("ok"), Some(true));
-    assert_eq!(parsed.get_arr("groups").unwrap().len(), 11);
+    assert_eq!(parsed.get_arr("groups").unwrap().len(), 12);
 
     // Verify succeeds
     let cfg_verify = PipelineConfig {

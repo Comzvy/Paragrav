@@ -1127,58 +1127,7 @@ func isPureBYOKConfigCompatibleWithGateway(runningGatewayMode bool, runningWireP
 	if !runningGatewayMode {
 		return false
 	}
-	proto := strings.ToLower(strings.TrimSpace(runningWireProtocol))
-	if proto == "" || proto == "openai" {
-		return true
-	}
-	if proto != "genai" {
-		return false
-	}
-	if cfg == nil {
-		return false
-	}
-	enabled, _ := cfg["enabled"].(bool)
-	if !enabled {
-		return false
-	}
-	allSpecs := byok.ExtractSpecs(cfg)
-	usable := byok.FilterUsableSpecs(allSpecs)
-	if len(usable) == 0 {
-		return false
-	}
-	multiMode, _ := cfg["multiProviderMode"].(bool)
-	if activeProvider, _ := cfg["activeProvider"].(string); activeProvider == "multi" {
-		multiMode = true
-	}
-	autoFailover := true
-	if v, ok := cfg["autoFailover"].(bool); ok {
-		autoFailover = v
-	}
-	activeProfileID, _ := cfg["activeProfileId"].(string)
-	activeSpec := byok.ResolveActiveSpec(usable, allSpecs, activeProfileID)
-	if multiMode {
-		hasEnabledModel := false
-		for _, s := range usable {
-			if s.WireProtocol != "genai" {
-				return false
-			}
-			if len(s.EnabledModelIDs) > 0 {
-				hasEnabledModel = true
-			}
-		}
-		return hasEnabledModel
-	}
-	if activeSpec == nil || activeSpec.WireProtocol != "genai" || len(activeSpec.EnabledModelIDs) == 0 {
-		return false
-	}
-	if autoFailover {
-		for _, s := range usable {
-			if s.WireProtocol != "genai" {
-				return false
-			}
-		}
-	}
-	return true
+	return strings.ToLower(strings.TrimSpace(runningWireProtocol)) == "genai"
 }
 
 func (d *Dispatcher) loadFallbackBYOKConfig() map[string]any {

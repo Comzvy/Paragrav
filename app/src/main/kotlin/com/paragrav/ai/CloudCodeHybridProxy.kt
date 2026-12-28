@@ -2786,8 +2786,8 @@ object CloudCodeHybridProxy {
             val activeConn = conn!!
             val approxPromptTokens = GeminiWireTranslator.estimatePromptTokens(outboundReq)
             fun replayOrRawStream(
-                translate: (java.io.InputStream, OutputStream) -> Unit,
-                needsCleanup: Boolean = true
+                needsCleanup: Boolean = true,
+                translate: (java.io.InputStream, OutputStream) -> Unit
             ) {
                 val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(activeConn.inputStream)
                 if (eof) {
@@ -2843,7 +2843,7 @@ object CloudCodeHybridProxy {
             } else if ("genai" == proto) {
                 if (isStream) {
                     if (isTitleReq) {
-                        replayOrRawStream({ inp, out -> GeminiWireTranslator.wrapGenAiSseToCloudCode(inp, out, streamMetrics, nativeGenAi) }, needsCleanup = false)
+                        replayOrRawStream(needsCleanup = false) { inp, out -> GeminiWireTranslator.wrapGenAiSseToCloudCode(inp, out, streamMetrics, nativeGenAi) }
                     } else {
                         GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics, nativeGenAi)
                     }

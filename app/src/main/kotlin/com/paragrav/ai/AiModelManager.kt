@@ -2635,7 +2635,7 @@ object AiModelManager {
                 }
 
                 val res = attemptNativeAnthropic(cand, attemptReq, cooldownMs, trackedOut)
-                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
+                if (res.outcome == AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
                     val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
                     if (i > 0 || (isAutoSelection && cand.id != activeProfileId)) {
@@ -2649,8 +2649,8 @@ object AiModelManager {
                     }
                     return
                 }
-                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.COMMITTED_ERROR) return
-                if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.TERMINAL_ERROR) {
+                if (res.outcome == AttemptOutcome.COMMITTED_ERROR) return
+                if (res.outcome == AttemptOutcome.TERMINAL_ERROR) {
                     if (!trackedOut.isCommitted()) {
                         writeRawHttpResponse(trackedOut, res.httpStatus, res.contentType, res.errorBody)
                     }

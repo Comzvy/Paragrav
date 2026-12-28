@@ -4,6 +4,22 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.3
+
+Paragrav `v1.1.6-rc.3` (`versionCode 53`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.2`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Mobile Header (Concept B) & Composer (Concept A) Redesign (`7b16d11`):**
+  - Redesigned the mobile header (`<= 600px`, non-Ambient Glass) with a 52px bar height, bottom fade gradient, circular pill sidebar toggle, stacked 2-line breadcrumb title, hidden search button, and theme-aware pill tokens across Light, Dark, and Custom themes (`tokens.js`, `surfaces.js`, `dom-hooks.js`, `config.js`).
+  - Updated composer states (`agy-gem-composer-generating`, `agy-gem-composer-can-send`) and header pill/toolbar decorator classes (`agy-gem-hdr-pill-left`, `agy-gem-hdr-pill-right`, `agy-gem-hdr-toolbar-joined`) with DOM scheduler registration and Go webpatch tests (`composer.js`, `dom-scheduler.js`, `header_composer_redesign_test.go`).
+- **Pure BYOK `/v1beta` GenAI Unification & `checkpoint_cap` Core Patch (`ce77c5f`):**
+  - Unified Pure BYOK routing on native `/v1beta` GenAI wire format across Android (`AiModelManager.kt`, `CloudCodeHybridProxy.kt`, `GeminiWireTranslator.kt`, `GatewayAuthEnvTest.kt`) and Windows Desktop (`desktop/internal/gateway/ai_router.go`, `desktop/internal/core/env.go`, `desktop/internal/bridge/dispatcher.go`, plus tests).
+  - Added the 12th core binary patch `checkpoint_cap` in both Rust (`rust/agy-patcher/src/groups/failfast/checkpoint_cap.rs`) and Go (`go/internal/patcher/groups_simple.go`, `pipeline.go`) to remove the 256K (`0x3e800`) `MaxTokenLimit` clamp inside `utils.GetCheckpointConfig` (`csel x3, x3, x4, lo` → `nop`) for large-context Pure BYOK models; updated `env/overlay/bin/agy-patcher`, `config/upstream.lock.json`, `go/internal/builder/apk.go`, `go/internal/builder/upstream_watch.go`, `go/internal/runner/prepare.go`, `docs/ARCHITECTURE.md`, and `rust/README.md`.
+- **Build & Test Fixes (`db7b1f8`, `e541b25`):**
+  - Restored `AiModelManager.AttemptOutcome` in `proxyNativeAnthropicMessages`.
+  - Added missing `ByteArrayInputStream` and `ByteArrayOutputStream` imports in `GatewayAuthEnvTest.kt`.
+
+---
+
 ## v1.1.6-rc.2
 
 Paragrav `v1.1.6-rc.2` (`versionCode 52`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.1`, `v1.1.5`, and earlier `v1.x` releases.

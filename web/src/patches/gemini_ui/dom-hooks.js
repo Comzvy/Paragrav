@@ -1357,6 +1357,20 @@ function syncModelTriggerIcons(doc) {
       if (shortEl.textContent !== shortLabel) {
         shortEl.textContent = shortLabel;
       }
+      var winW = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 0;
+      var truncKey = kind + '|' + shortLabel + '|' + winW;
+      if (btn.getAttribute('data-agy-model-trunc-key') !== truncKey) {
+        btn.removeAttribute('data-agy-model-trunc');
+        if (shortEl.clientWidth > 0) {
+          var isTrunc = shortEl.scrollWidth > shortEl.clientWidth;
+          if (isTrunc) {
+            btn.setAttribute('data-agy-model-trunc', '1');
+          } else {
+            btn.removeAttribute('data-agy-model-trunc');
+          }
+          btn.setAttribute('data-agy-model-trunc-key', truncKey);
+        }
+      }
     }
   } catch (_) {}
 }
@@ -1520,6 +1534,49 @@ function headerGroupHasVisibleButton(grp, doc) {
   return false;
 }
 
+function findHeaderButtonGroup(container, doc) {
+  if (!container) return null;
+  var candidates = [];
+  try {
+    if (container.children && container.children.length > 0) {
+      for (var i = 0; i < container.children.length; i++) {
+        candidates.push(container.children[i]);
+      }
+    } else if (typeof container.querySelectorAll === 'function') {
+      var found = container.querySelectorAll('div');
+      if (found && found.length) {
+        for (var j = 0; j < found.length; j++) {
+          candidates.push(found[j]);
+        }
+      }
+    }
+  } catch (_) {}
+  for (var k = 0; k < candidates.length; k++) {
+    var ch = candidates[k];
+    if (!ch || ch.nodeType !== 1) continue;
+    if ((ch.tagName || '').toUpperCase() !== 'DIV') continue;
+    if (typeof ch.getAttribute === 'function' && ch.getAttribute('aria-hidden') === 'true') continue;
+    if (headerGroupHasVisibleButton(ch, doc)) {
+      return ch;
+    }
+  }
+  return null;
+}
+
+function clearHeaderPillClasses(container, cls) {
+  if (!container || !cls) return;
+  try {
+    if (typeof container.querySelectorAll === 'function') {
+      var els = container.querySelectorAll('.' + cls);
+      if (els && els.length) {
+        for (var i = 0; i < els.length; i++) {
+          gemToggleClass(els[i], cls, false);
+        }
+      }
+    }
+  } catch (_) {}
+}
+
 function syncHeaderPillJoinState(doc) {
   if (!doc || !doc.body) return false;
   var classes = getGeminiClassesSafe();
@@ -1537,19 +1594,18 @@ function syncHeaderPillJoinState(doc) {
         : null;
       auxOuter = doc.querySelector('.agy-shell div.absolute.right-0.z-50');
     }
-    if (toolbar && typeof toolbar.querySelector === 'function') {
-      leftGrp = toolbar.querySelector('div');
-    }
-    if (auxOuter && typeof auxOuter.querySelector === 'function') {
-      rightGrp = auxOuter.querySelector('div');
-    }
+    leftGrp = findHeaderButtonGroup(toolbar, doc);
+    rightGrp = findHeaderButtonGroup(auxOuter, doc);
   } catch (_) {}
 
   // Ambient Glass relies on its own translucent header pills and must stay untouched.
   if (root && typeof root.getAttribute === 'function' && root.getAttribute('data-agy-ambient') === 'true') {
+    clearHeaderPillClasses(toolbar, classes.HDR_PILL_LEFT);
+    clearHeaderPillClasses(auxOuter, classes.HDR_PILL_RIGHT);
     gemToggleClass(leftGrp, classes.HDR_PILL_LEFT, false);
     gemToggleClass(rightGrp, classes.HDR_PILL_RIGHT, false);
     gemToggleClass(toolbar, classes.HDR_TOOLBAR_JOINED, false);
+    if (rightGrp && rightGrp.style) rightGrp.style.transform = '';
     if (toolbar && toolbar.style && typeof toolbar.style.removeProperty === 'function') {
       try { toolbar.style.removeProperty('--agy-hdr-aux-join-pad'); } catch (_) {}
     }
@@ -1561,21 +1617,46 @@ function syncHeaderPillJoinState(doc) {
     headerGroupHasVisibleButton(rightGrp, doc)
   );
 
+  if (!shouldJoin) {
+    clearHeaderPillClasses(toolbar, classes.HDR_PILL_LEFT);
+    clearHeaderPillClasses(auxOuter, classes.HDR_PILL_RIGHT);
+  }
   gemToggleClass(leftGrp, classes.HDR_PILL_LEFT, shouldJoin);
   gemToggleClass(toolbar, classes.HDR_TOOLBAR_JOINED, shouldJoin);
   gemToggleClass(rightGrp, classes.HDR_PILL_RIGHT, shouldJoin);
 
+  var winW = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 0;
+  if (rightGrp && rightGrp.style) {
+    rightGrp.style.transform = '';
+  }
+
   if (toolbar && toolbar.style && typeof toolbar.style.setProperty === 'function') {
-    var winW = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 0;
     if (!shouldJoin || winW > 600) {
       try { toolbar.style.removeProperty('--agy-hdr-aux-join-pad'); } catch (_) {}
-    } else if (bar && rightGrp && typeof bar.getBoundingClientRect === 'function' && typeof rightGrp.getBoundingClientRect === 'function') {
+      if (rightGrp && rightGrp.style) rightGrp.style.transform = '';
+    } else if (
+      bar &&
+      leftGrp &&
+      rightGrp &&
+      typeof bar.getBoundingClientRect === 'function' &&
+      typeof leftGrp.getBoundingClientRect === 'function' &&
+      typeof rightGrp.getBoundingClientRect === 'function'
+    ) {
       try {
         var barRect = bar.getBoundingClientRect();
+        var lRect = leftGrp.getBoundingClientRect();
         var rRect = rightGrp.getBoundingClientRect();
         if (barRect && rRect && barRect.width > 0 && rRect.width > 0) {
           var pad = Math.max(0, Math.round(barRect.right - rRect.left));
           toolbar.style.setProperty('--agy-hdr-aux-join-pad', pad + 'px');
+        }
+        if (lRect && rRect && lRect.height > 0 && rRect.height > 0) {
+          var dy = (lRect.top + lRect.height / 2) - (rRect.top + rRect.height / 2);
+          if (Math.abs(dy) >= 0.5 && Math.abs(dy) <= 16 && rightGrp.style) {
+            rightGrp.style.transform = 'translateY(' + (Math.round(dy * 2) / 2) + 'px)';
+          } else if (rightGrp.style) {
+            rightGrp.style.transform = '';
+          }
         }
       } catch (_) {}
     }
@@ -2222,6 +2303,15 @@ function installGeminiDomHooks(docArg) {
       var runResize = function () {
         _gemHdrResizeRaf = 0;
         try {
+          if (typeof doc.querySelectorAll === 'function') {
+            var triggers = doc.querySelectorAll('[data-testid="model-selector-trigger"]');
+            for (var i = 0; i < triggers.length; i++) {
+              if (triggers[i] && typeof triggers[i].removeAttribute === 'function') {
+                triggers[i].removeAttribute('data-agy-model-trunc-key');
+              }
+            }
+            syncModelTriggerIcons(doc);
+          }
           syncHeaderPillJoinState(doc);
         } catch (_) {}
       };

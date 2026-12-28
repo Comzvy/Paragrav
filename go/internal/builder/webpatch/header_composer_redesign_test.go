@@ -44,6 +44,13 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 	for _, needle := range []string{
 		".agy-model-trigger-short",
 		"width: 16px !important;",
+		"[data-agy-model-trunc=\"1\"] .agy-model-trigger-short",
+		"width: 22px !important;",
+		"width: 56px !important;",
+		"height: 56px !important;",
+		"[data-testid=\"input-attachment\"] > button.absolute",
+		"border-radius: 9999px !important;",
+		"width: 12px !important;",
 		".surface-composer.agy-gem-composer-generating [data-testid=\"voice-live-pill\"]:not(.bg-red-600)",
 		".surface-composer.agy-gem-composer-can-send [data-testid=\"voice-live-pill\"]:not(.bg-red-600)",
 		"48px",
@@ -52,10 +59,16 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 			t.Fatalf("composer.js missing expected redesign contract %q", needle)
 		}
 	}
+	if strings.Contains(composer, "input-attachment-remove") || strings.Contains(composer, "chat-composer-attachment-remove") {
+		t.Fatal("composer.js must keep attachment remove button circular without touching forbidden remove-testid selectors")
+	}
 
 	surfaces := contents[filepath.Join("web", "src", "patches", "gemini_ui", "surfaces.js")]
 	for _, needle := range []string{
 		"html:not([data-agy-ambient=\"true\"]) [data-testid=\"pane-title-bar\"]",
+		"calc(56px + env(safe-area-inset-top, 0px))",
+		"height: 40px !important;",
+		"width: 20px !important;",
 		"var(--gem-header-fade, none)",
 		".agy-gem-hdr-pill-left",
 		".agy-gem-hdr-pill-right",
@@ -378,6 +391,41 @@ async function runTests() {
     body.removeChild(box);
   }
 
+  // 1b. Truncated model pill switches to icon-only mode (data-agy-model-trunc="1")
+  {
+    const box = makeEl("div");
+    const btn = makeEl("button", { "data-testid": "model-selector-trigger", "data-model-label": "MysteryModel Long" });
+    const lbl = makeEl("span", { "data-testid": "model-selector-trigger-label" });
+    lbl.textContent = "MysteryModel Long";
+    btn.appendChild(lbl);
+    box.appendChild(btn);
+    body.appendChild(box);
+    api.syncState();
+    const shortEl = btn.querySelector(".agy-model-trigger-short");
+    assert.ok(shortEl, "short span created");
+    shortEl.clientWidth = 60;
+    shortEl.scrollWidth = 84;
+    // Force re-measurement by clearing cached key
+    btn.removeAttribute("data-agy-model-trunc-key");
+    api.syncState();
+    assert.strictEqual(btn.getAttribute("data-agy-model-trunc"), "1", "truncated label must set data-agy-model-trunc=1");
+
+    // Now label fits cleanly -> trunc flag cleared
+    const btn2 = makeEl("button", { "data-testid": "model-selector-trigger", "data-model-label": "Gemini Pro" });
+    const lbl2 = makeEl("span", { "data-testid": "model-selector-trigger-label" });
+    lbl2.textContent = "Gemini Pro";
+    btn2.appendChild(lbl2);
+    box.appendChild(btn2);
+    api.syncState();
+    const shortEl2 = btn2.querySelector(".agy-model-trigger-short");
+    shortEl2.clientWidth = 68;
+    shortEl2.scrollWidth = 44;
+    btn2.removeAttribute("data-agy-model-trunc-key");
+    api.syncState();
+    assert.strictEqual(btn2.getAttribute("data-agy-model-trunc"), null, "fitting label must not set data-agy-model-trunc");
+    body.removeChild(box);
+  }
+
   // 2. Composer action state isolation (Generating / Typing / Idle)
   const composerA = makeEl("div"); composerA.className = "surface-composer";
   const composerB = makeEl("div"); composerB.className = "surface-composer";
@@ -411,12 +459,17 @@ async function runTests() {
   api.syncState();
   assert.strictEqual(composerA.classList.contains("agy-gem-composer-generating"), false, "composerA cleared generating");
 
-  // 3. Header right-pill join state
+  // 3. Header right-pill join state (with real upstream fade-overlay div aria-hidden="true" first!)
   const shell = makeEl("div"); shell.className = "agy-shell";
   const paneBar = makeEl("div", { "data-testid": "pane-title-bar" });
-  paneBar._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 52, height: 52 };
+  paneBar._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 56, height: 56 };
   const toolbar = makeEl("div", { "data-testid": "pane-titlebar-toolbar" });
+  const fadeOverlay = makeEl("div", { "aria-hidden": "true" });
+  fadeOverlay.className = "absolute pointer-events-none";
+  toolbar.appendChild(fadeOverlay);
   const leftGrp = makeEl("div");
+  leftGrp.className = "flex items-center gap-1";
+  leftGrp._rect = { left: 310, right: 380, width: 70, top: 8, bottom: 48, height: 40 };
   const overflowBtn = makeEl("button", { "data-testid": "more-actions-overflow" });
   const overviewBtn = makeEl("button", { "data-testid": "toggle-overview-panel" });
   leftGrp.appendChild(overflowBtn);
@@ -427,7 +480,7 @@ async function runTests() {
   const auxOuter = makeEl("div");
   auxOuter.className = "absolute right-0 z-50";
   const rightGrp = makeEl("div");
-  rightGrp._rect = { left: 310, right: 380, width: 70, top: 8, bottom: 44, height: 36 };
+  rightGrp._rect = { left: 310, right: 380, width: 70, top: 12, bottom: 52, height: 40 };
   const auxBtn = makeEl("button", { "data-testid": "toggle-aux-sidebar" });
   rightGrp.appendChild(auxBtn);
   auxOuter.appendChild(rightGrp);
@@ -437,15 +490,18 @@ async function runTests() {
   body.appendChild(shell);
 
   api.syncState();
+  assert.strictEqual(fadeOverlay.classList.contains("agy-gem-hdr-pill-left"), false, "aria-hidden fade overlay must never get pill class");
   assert.strictEqual(leftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "left group joined");
   assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "toolbar joined");
   assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "right group joined");
   assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "toolbar recalculates aux join pad");
+  assert.strictEqual(rightGrp.style.transform, "translateY(-4px)", "right group vertically aligned to left group center");
 
-  // Desktop width (> 600) clears inline pad variable
+  // Desktop width (> 600) clears inline pad variable and transform
   win.innerWidth = 1024;
   api.syncState();
   assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "", "desktop clears inline pad");
+  assert.strictEqual(rightGrp.style.transform, "", "desktop clears transform");
 
   // Ambient Glass disables join classes
   html.setAttribute("data-agy-ambient", "true");

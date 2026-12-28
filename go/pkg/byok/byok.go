@@ -548,3 +548,45 @@ func BuildCloudCodeEndpointURL(gwPort int, gatewayToken string, epoch int) strin
 func StripAndValidateCloudCodePath(rawPath, rawEscapedPath, expectedPathToken string) (string, string, bool) {
 	return ib.StripAndValidateCloudCodePath(rawPath, rawEscapedPath, expectedPathToken)
 }
+
+// ---------------------------------------------------------------------------
+// Conversation Title Generation Policy Helpers
+// ---------------------------------------------------------------------------
+
+const (
+	MaxConversationTitleRunes = ib.MaxConversationTitleRunes
+	TitlePolicyMarker         = ib.TitlePolicyMarker
+)
+
+func IsConversationTitleRequest(req map[string]any) bool {
+	return ib.IsConversationTitleRequest(req)
+}
+
+func RewriteConversationTitleRequest(req map[string]any) (map[string]any, bool) {
+	return ib.RewriteConversationTitleRequest(req)
+}
+
+func SanitizeGeneratedTitle(raw string, maxRunes int, workspaceHints ...string) string {
+	return ib.SanitizeGeneratedTitle(raw, maxRunes, workspaceHints...)
+}
+
+func SanitizeGeminiTitleResponseJSON(body []byte, maxRunes int, workspaceHints ...string) []byte {
+	return ib.SanitizeGeminiTitleResponseJSON(body, maxRunes, workspaceHints...)
+}
+
+func SanitizeGeminiTitleSSEBytes(body []byte, maxRunes int, workspaceHints ...string) []byte {
+	return ib.SanitizeGeminiTitleSSEBytes(body, maxRunes, workspaceHints...)
+}
+
+// TitleSanitizingResponseWriter wraps http.ResponseWriter to sanitize 2xx
+// conversation title-generation responses when Finish is called.
+type TitleSanitizingResponseWriter interface {
+	http.ResponseWriter
+	http.Flusher
+	Finish()
+	Unwrap() http.ResponseWriter
+}
+
+func NewTitleSanitizingResponseWriter(w http.ResponseWriter, isStream bool, maxRunes int) TitleSanitizingResponseWriter {
+	return ib.NewTitleSanitizingResponseWriter(w, isStream, maxRunes)
+}

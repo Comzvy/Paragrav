@@ -1215,6 +1215,15 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		innerGeminiReq = map[string]any{}
 	}
 
+	isTitleReq := false
+	if rewrittenTitleReq, ok := byok.RewriteConversationTitleRequest(innerGeminiReq); ok {
+		innerGeminiReq = rewrittenTitleReq
+		isTitleReq = true
+		tw := byok.NewTitleSanitizingResponseWriter(w, isStream, byok.MaxConversationTitleRunes)
+		defer tw.Finish()
+		w = tw
+	}
+
 	var failureParts []string
 	lastReason := ""
 	lastStatus := http.StatusBadGateway
@@ -1236,9 +1245,12 @@ func (s *Server) handlePostGenAI(w http.ResponseWriter, r *http.Request) {
 		var res aiAttemptResult
 		if cand.WireProtocol == "genai" {
 			attemptBody := bodyBytes
-			if effectiveEffort != "" {
-				cloned := byok.ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
-				if b, mErr := json.Marshal(cloned); mErr == nil {
+			if isTitleReq || effectiveEffort != "" {
+				reqForAttempt := innerGeminiReq
+				if effectiveEffort != "" {
+					reqForAttempt = byok.ApplyGenAIThinkingEffort(innerGeminiReq, effectiveEffort)
+				}
+				if b, mErr := json.Marshal(reqForAttempt); mErr == nil {
 					attemptBody = b
 				}
 			}

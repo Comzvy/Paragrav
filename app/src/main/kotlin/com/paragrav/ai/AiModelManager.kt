@@ -2884,6 +2884,8 @@ object AiModelManager {
             } catch (_: Exception) {
                 JSONObject()
             }
+            val isTitleReq = TitleGenOptimizer.rewriteInPlaceIfTitleRequest(innerGeminiReq)
+            val effectiveRequestBody = if (isTitleReq) innerGeminiReq.toString() else requestBody
 
             val failureSummary = StringBuilder()
             var lastReason = ""
@@ -2908,8 +2910,8 @@ object AiModelManager {
                     AiProfileStore.findModelSupportedEfforts(cand, modelForEffort)
                 )
                 if ("genai" == cand.wireProtocol) {
-                    val attemptBody = applyEffortToGenAiRequestBody(requestBody, effectiveEffort)
-                    val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut)
+                    val attemptBody = applyEffortToGenAiRequestBody(effectiveRequestBody, effectiveEffort)
+                    val res = attemptNativeGenAi(cand, candPath, attemptBody, cooldownMs, trackedOut, isTitleReq)
                     if (res.outcome == AttemptOutcome.SUCCEEDED) {
                         health.recordSuccess(cand.id, System.currentTimeMillis())
                         val isAutoSelection = preferredProfileId.isNullOrEmpty() || AiProfileStore.AUTO_PROFILE_ID == preferredProfileId
@@ -2945,7 +2947,8 @@ object AiModelManager {
                 }
                 val res = CloudCodeHybridProxy.executeByokAttempt(
                     context, cand, targetModel, effectiveEffort, innerGeminiReq, isStream,
-                    cooldownMs, trackedOut, null, null, null, nativeGenAi = true
+                    cooldownMs, trackedOut, null, null, null, nativeGenAi = true,
+                    isTitleReq = isTitleReq
                 )
                 if (res.outcome == CloudCodeHybridProxy.AttemptOutcome.SUCCEEDED) {
                     health.recordSuccess(cand.id, System.currentTimeMillis())
@@ -3002,7 +3005,8 @@ object AiModelManager {
         cleanPath: String,
         requestBody: String?,
         cooldownMs: Long,
-        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream
+        clientOut: CloudCodeHybridProxy.CommitTrackingOutputStream,
+        isTitleReq: Boolean = false
     ): AttemptResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -3052,9 +3056,39 @@ object AiModelManager {
                 return AttemptResult.terminal(status, contentType, errBody)
             }
 
+            val contentEncoding = conn.contentEncoding
+            if (isTitleReq) {
+                val isStreamPath = cleanPath.contains("streamGenerateContent", ignoreCase = true) ||
+                    contentType.lowercase(Locale.US).contains("text/event-stream")
+                val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(conn.inputStream)
+                if (eof) {
+                    val plainBuf = TitleGenOptimizer.maybeGunzipBounded(prefix, contentEncoding)
+                    val sanitized = if (plainBuf != null) {
+                        TitleGenOptimizer.sanitizeTranslatedBufferedBody(plainBuf, isStreamPath)
+                    } else {
+                        null
+                    }
+                    if (sanitized != null) {
+                        CloudCodeHybridProxy.writeRawResponse(clientOut, status, contentType, sanitized)
+                    } else {
+                        CloudCodeHybridProxy.writeRawResponseWithEncoding(
+                            clientOut, status, contentType, contentEncoding, prefix
+                        )
+                    }
+                    return AttemptResult.success()
+                }
+                val fullStream = java.util.SequenceInputStream(
+                    java.io.ByteArrayInputStream(prefix), conn.inputStream
+                )
+                CloudCodeHybridProxy.writeChunkedStreamResponse(
+                    status, contentType, contentEncoding, fullStream, clientOut
+                )
+                return AttemptResult.success()
+            }
+
             conn.inputStream.use { streamIn ->
                 CloudCodeHybridProxy.writeChunkedStreamResponse(
-                    status, contentType, conn.contentEncoding, streamIn, clientOut
+                    status, contentType, contentEncoding, streamIn, clientOut
                 )
             }
             AttemptResult.success()

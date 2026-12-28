@@ -24,7 +24,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, URL } from 'node:url';
 import zlib from 'node:zlib';
@@ -2408,9 +2408,571 @@ export function buildCloudCodeResponseObject(parts, finishReason, usage) {
 // Gemini -> OpenAI
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Gemini -> OpenAI
+// ---------------------------------------------------------------------------
+
 const UPDATE_STEPS_REMINDER_MARKER = '[Checklist Discipline]';
 const UPDATE_STEPS_REMINDER =
   '\n\n[Checklist Discipline] When calling update_steps, update it incrementally one step at a time: call update_steps immediately as each individual step transitions to in_progress or done. Never batch multiple steps from pending/in_progress straight to done in a single call after doing all the work.';
+
+// ---------------------------------------------------------------------------
+// Conversation Title Generation Policy (mirrors go/internal/byok/title_gen.go)
+// ---------------------------------------------------------------------------
+export const MAX_CONVERSATION_TITLE_CHARS = 28;
+export const TITLE_POLICY_MARKER = '[Paragrav Title Policy]';
+const MAX_TITLE_RESPONSE_BUFFER_BYTES = 128 * 1024;
+const TITLE_GEN_SYSTEM_MARKER_1 = 'You are a conversation title generator.';
+const TITLE_GEN_SYSTEM_MARKER_2 = 'Respond with ONLY a short conversation title';
+const TITLE_GEN_CONTENTS_PREFIX =
+  "You are a conversation title generator. The message provided is a transcript of a USER's request";
+const TITLE_POLICY_REPLACEMENT =
+  `Respond with ONLY a short, accurate conversation title describing the core topic or goal of the USER's request: 2-4 words, strictly ${MAX_CONVERSATION_TITLE_CHARS} characters or fewer (including spaces), title-cased, no quotes, no trailing punctuation, and no prefix or explanation. Focus on the specific subject, feature, or problem instead of generic verbs or filler words (avoid "Help", "Please", "Request", "Question", "Fix the", "Create a", "Tolong", "Bantu", "Buat"). Do not repeat the project, repository, or app name when obvious from context — prefer the concrete topic (e.g. "UI Redesign Concepts" instead of "Redesign My App UI Concepts"). Match the language of the USER's request while keeping technical terms, file names, abbreviations, and acronyms as-is. Do not include markdown headers or syntax in your response.`;
+
+const TITLE_WEAK_TRAILING_WORDS = new Set([
+  'and', 'or', 'for', 'the', 'a', 'an', 'of', 'in', 'on', 'to', 'with', 'by',
+  'at', 'from', 'dan', 'atau', 'untuk', 'di', 'ke', 'dari', 'yang', 'dengan',
+  '&', '-', '/', ':', '+', 'vs',
+]);
+
+const TITLE_LEADING_LABEL_PREFIXES = [
+  'conversation title:', 'conversation title：',
+  'title:', 'title：',
+  'judul:', 'judul：',
+  'topic:', 'topic：',
+  'topik:', 'topik：',
+  'summary:', 'summary：',
+  'ringkasan:', 'ringkasan：',
+  'subject:', 'subject：',
+  'subjek:', 'subjek：',
+];
+
+const TITLE_LEADING_FILLER_PREFIXES = [
+  ['please'],
+  ['help', 'me'],
+  ['tolong'],
+  ['bantu'],
+];
+
+function titleCodePointLen(s) {
+  return Array.from(String(s || '')).length;
+}
+
+function titleCollapseWhitespace(s) {
+  return String(s || '').trim().split(/\s+/).filter(Boolean).join(' ');
+}
+
+function titleStripTrailingPunct(s) {
+  return String(s || '').trim().replace(/[\s.,:;!?\-–—…/&"'“”‘’`]+$/gu, '').trim();
+}
+
+function titleExtractPartsTextJoined(parts) {
+  if (!Array.isArray(parts)) return '';
+  let out = '';
+  for (const raw of parts) {
+    if (!isPlainObject(raw)) continue;
+    if (raw.thought === true) continue;
+    const txt = typeof raw.text === 'string' ? raw.text : '';
+    if (txt) out += txt;
+  }
+  return out;
+}
+
+function titleExtractSystemInstructionText(req) {
+  if (!isPlainObject(req)) return '';
+  const sysInst = isPlainObject(req.systemInstruction)
+    ? req.systemInstruction
+    : isPlainObject(req.system_instruction)
+      ? req.system_instruction
+      : null;
+  if (!sysInst) return '';
+  return titleExtractPartsTextJoined(sysInst.parts);
+}
+
+export function isConversationTitleRequest(req) {
+  if (!isPlainObject(req)) return false;
+  const sysText = titleExtractSystemInstructionText(req);
+  if (sysText.includes(TITLE_POLICY_MARKER)) return true;
+  if (sysText.includes(TITLE_GEN_SYSTEM_MARKER_1) && sysText.includes(TITLE_GEN_SYSTEM_MARKER_2)) {
+    return true;
+  }
+  if (Array.isArray(req.contents) && req.contents.length === 1) {
+    const turn = req.contents[0];
+    if (!isPlainObject(turn)) return false;
+    const role = String(turn.role || '').trim().toLowerCase();
+    if (role && role !== 'user') return false;
+    const text = titleExtractPartsTextJoined(turn.parts);
+    if (text.includes(TITLE_GEN_CONTENTS_PREFIX)) return true;
+  }
+  return false;
+}
+
+function rewriteTitleInstructionText(sys) {
+  const raw = typeof sys === 'string' ? sys : '';
+  if (raw.includes(TITLE_POLICY_MARKER)) return raw;
+  const trimmed = raw.trim();
+  const idx = trimmed.indexOf(TITLE_GEN_SYSTEM_MARKER_2);
+  const base = idx >= 0 ? trimmed.slice(0, idx).trim() : trimmed;
+  if (!base) return `${TITLE_POLICY_MARKER} ${TITLE_POLICY_REPLACEMENT}`;
+  return `${base} ${TITLE_POLICY_MARKER} ${TITLE_POLICY_REPLACEMENT}`;
+}
+
+function rewriteSystemInstructionObj(sysInst) {
+  const out = JSON.parse(JSON.stringify(sysInst));
+  const parts = Array.isArray(out.parts) ? out.parts : [];
+  if (parts.length === 0) {
+    out.parts = [{ text: `${TITLE_POLICY_MARKER} ${TITLE_POLICY_REPLACEMENT}` }];
+    return out;
+  }
+  let fullText = '';
+  let firstTextIdx = -1;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!isPlainObject(p) || !Object.prototype.hasOwnProperty.call(p, 'text')) continue;
+    if (firstTextIdx === -1) firstTextIdx = i;
+    fullText += typeof p.text === 'string' ? p.text : '';
+  }
+  const rewritten = rewriteTitleInstructionText(fullText);
+  if (firstTextIdx === -1) {
+    out.parts = [...parts.map((p) => (isPlainObject(p) ? JSON.parse(JSON.stringify(p)) : p)), { text: rewritten }];
+    return out;
+  }
+  out.parts = parts.map((p, i) => {
+    if (!isPlainObject(p)) return p;
+    if (Object.prototype.hasOwnProperty.call(p, 'text')) {
+      if (i === firstTextIdx) {
+        const cp = JSON.parse(JSON.stringify(p));
+        cp.text = rewritten;
+        return cp;
+      }
+      return null;
+    }
+    return JSON.parse(JSON.stringify(p));
+  }).filter((p) => p !== null);
+  return out;
+}
+
+export function rewriteConversationTitleRequest(req) {
+  if (!isConversationTitleRequest(req)) {
+    return { request: req, isTitleRequest: false, changed: false };
+  }
+  const out = JSON.parse(JSON.stringify(req));
+  if (isPlainObject(out.systemInstruction)) {
+    out.systemInstruction = rewriteSystemInstructionObj(out.systemInstruction);
+  } else if (isPlainObject(out.system_instruction)) {
+    out.system_instruction = rewriteSystemInstructionObj(out.system_instruction);
+  } else if (Array.isArray(out.contents) && out.contents.length > 0) {
+    const turn = out.contents[0];
+    if (isPlainObject(turn) && Array.isArray(turn.parts)) {
+      for (const part of turn.parts) {
+        if (isPlainObject(part) && typeof part.text === 'string') {
+          part.text = rewriteTitleInstructionText(part.text);
+          break;
+        }
+      }
+    }
+  }
+  return { request: out, isTitleRequest: true, changed: true };
+}
+
+function titleStripLeadingLabelPrefix(s) {
+  let cur = String(s || '').trim();
+  for (let pass = 0; pass < 2; pass++) {
+    const low = cur.toLowerCase();
+    let matched = false;
+    for (const pref of TITLE_LEADING_LABEL_PREFIXES) {
+      if (low.startsWith(pref)) {
+        cur = cur.slice(pref.length).trim();
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  return cur;
+}
+
+function titleStripSymmetricUnderscoreToken(s) {
+  const words = String(s || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  return words.map((w) => {
+    if (w.length >= 3 && w.startsWith('_') && w.endsWith('_')) {
+      const inner = w.slice(1, -1);
+      if (!inner.includes('_')) return inner;
+    }
+    return w;
+  }).join(' ');
+}
+
+function titleStripMarkdownAndQuotes(input) {
+  let s = String(input || '').trim();
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = s;
+    s = s.trim().replace(/^#+/, '').trim();
+    for (const bullet of ['- ', '* ', '• ', '· ', '– ', '— ']) {
+      if (s.startsWith(bullet)) {
+        s = s.slice(bullet.length).trim();
+        break;
+      }
+    }
+    s = titleStripLeadingLabelPrefix(s).trim();
+    s = s.replace(/\*\*/g, '').replace(/~~/g, '').replace(/`/g, '').replace(/^\*+|\*+$/g, '');
+    s = titleStripSymmetricUnderscoreToken(s);
+    s = s.trim().replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '').trim();
+    s = titleCollapseWhitespace(s);
+    if (s === prev) break;
+  }
+  return s;
+}
+
+function titleTrimWeakEdges(input) {
+  const words = String(input || '').trim().split(/\s+/).filter(Boolean);
+  while (words.length > 1) {
+    const last = words[words.length - 1].replace(/^["'()\[\]{}.,:;!?]+|["'()\[\]{}.,:;!?]+$/g, '').toLowerCase();
+    if (TITLE_WEAK_TRAILING_WORDS.has(last)) {
+      words.pop();
+    } else {
+      break;
+    }
+  }
+  while (words.length > 1) {
+    const first = words[0].replace(/^["'()\[\]{}.,:;!?]+|["'()\[\]{}.,:;!?]+$/g, '').toLowerCase();
+    if (TITLE_WEAK_TRAILING_WORDS.has(first)) {
+      words.shift();
+    } else {
+      break;
+    }
+  }
+  return titleCollapseWhitespace(words.join(' '));
+}
+
+function titleStripRedundantWorkspaceHints(title, hints) {
+  let cur = title;
+  for (const rawHint of hints || []) {
+    const hint = String(rawHint || '').trim();
+    if (hint.length < 3) continue;
+    const words = cur.trim().split(/\s+/).filter(Boolean);
+    if (words.length < 2) continue;
+    const lowHint = hint.toLowerCase();
+    const kept = [];
+    let removed = false;
+    for (const w of words) {
+      const clean = w.replace(/^["'()\[\]{}.,:;!?\-–—/\\]+|["'()\[\]{}.,:;!?\-–—/\\]+$/g, '').toLowerCase();
+      if (clean === lowHint) {
+        removed = true;
+      } else {
+        kept.push(w);
+      }
+    }
+    if (!removed || kept.length === 0) continue;
+    if (kept.length === 1 && titleCodePointLen(titleStripTrailingPunct(kept[0])) < 3) continue;
+    cur = titleCollapseWhitespace(kept.join(' '));
+    cur = titleTrimWeakEdges(cur);
+  }
+  return cur;
+}
+
+function titleStripLeadingFillerPrefixes(title) {
+  let cur = title;
+  for (let pass = 0; pass < 2; pass++) {
+    const words = cur.trim().split(/\s+/).filter(Boolean);
+    if (words.length < 2) break;
+    let matched = false;
+    for (const prefWords of TITLE_LEADING_FILLER_PREFIXES) {
+      if (words.length - prefWords.length < 2) continue;
+      let ok = true;
+      for (let i = 0; i < prefWords.length; i++) {
+        const clean = words[i].replace(/^["'()\[\]{}.,:;!?]+|["'()\[\]{}.,:;!?]+$/g, '').toLowerCase();
+        if (clean !== prefWords[i]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        cur = titleCollapseWhitespace(words.slice(prefWords.length).join(' '));
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  return cur;
+}
+
+function titleClampToMaxChars(s, maxChars) {
+  if (titleCodePointLen(s) <= maxChars) return titleStripTrailingPunct(s);
+  const words = String(s || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  const kept = [];
+  let total = 0;
+  for (const w of words) {
+    const wLen = titleCodePointLen(w);
+    const add = kept.length === 0 ? wLen : wLen + 1;
+    if (total + add > maxChars) break;
+    kept.push(w);
+    total += add;
+  }
+  if (kept.length === 0) {
+    const firstChars = Array.from(words[0]).slice(0, maxChars).join('');
+    return titleStripTrailingPunct(firstChars);
+  }
+  let clamped = titleTrimWeakEdges(kept.join(' '));
+  clamped = titleStripTrailingPunct(clamped);
+  if (!clamped) clamped = titleStripTrailingPunct(kept[0]);
+  return clamped;
+}
+
+export function sanitizeGeneratedTitle(raw, maxChars = MAX_CONVERSATION_TITLE_CHARS, workspaceHints = []) {
+  if (typeof raw !== 'string' || !raw) return '';
+  const limit = maxChars > 0 ? maxChars : MAX_CONVERSATION_TITLE_CHARS;
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let line = '';
+  for (const ln of normalized.split('\n')) {
+    const trimmed = ln.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase().startsWith('```')) continue;
+    line = trimmed;
+    break;
+  }
+  if (!line) return '';
+  const fenceIdx = line.indexOf('```');
+  if (fenceIdx > 0) line = line.slice(0, fenceIdx).trim();
+
+  let cleaned = titleStripMarkdownAndQuotes(line);
+  if (!cleaned) return '';
+  cleaned = titleStripRedundantWorkspaceHints(cleaned, workspaceHints);
+  cleaned = titleStripLeadingFillerPrefixes(cleaned);
+  cleaned = titleCollapseWhitespace(cleaned);
+  cleaned = titleStripTrailingPunct(cleaned);
+  if (!cleaned) {
+    return titleClampToMaxChars(titleCollapseWhitespace(line), limit);
+  }
+  return titleClampToMaxChars(cleaned, limit);
+}
+
+function sanitizeGeminiTitleParts(parts, maxChars, workspaceHints) {
+  let fullText = '';
+  let hasNonThoughtText = false;
+  let hasNonTextNonThought = false;
+  let firstThoughtSigKey = null;
+  let firstThoughtSig = null;
+
+  for (const raw of parts) {
+    if (!isPlainObject(raw)) {
+      hasNonTextNonThought = true;
+      continue;
+    }
+    if (raw.thought === true) continue;
+    if (Object.prototype.hasOwnProperty.call(raw, 'text') && typeof raw.text === 'string') {
+      hasNonThoughtText = true;
+      fullText += raw.text;
+      if (firstThoughtSigKey === null && Object.prototype.hasOwnProperty.call(raw, 'thoughtSignature')) {
+        firstThoughtSigKey = 'thoughtSignature';
+        firstThoughtSig = raw.thoughtSignature;
+      }
+    } else {
+      hasNonTextNonThought = true;
+    }
+  }
+  if (!hasNonThoughtText || hasNonTextNonThought) return { parts, changed: false };
+  const sanitized = sanitizeGeneratedTitle(fullText, maxChars, workspaceHints);
+  if (!sanitized) return { parts, changed: false };
+
+  const outParts = [];
+  let inserted = false;
+  for (const raw of parts) {
+    if (!isPlainObject(raw)) {
+      outParts.push(raw);
+      continue;
+    }
+    if (raw.thought === true) {
+      outParts.push(raw);
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(raw, 'text') && typeof raw.text === 'string') {
+      if (!inserted) {
+        const newPart = { text: sanitized };
+        if (firstThoughtSigKey !== null) newPart[firstThoughtSigKey] = firstThoughtSig;
+        outParts.push(newPart);
+        inserted = true;
+      }
+      continue;
+    }
+    outParts.push(raw);
+  }
+  if (!inserted) outParts.push({ text: sanitized });
+  return { parts: outParts, changed: true };
+}
+
+export function sanitizeGeminiTitleResponseJson(body, maxChars = MAX_CONVERSATION_TITLE_CHARS, workspaceHints = []) {
+  const raw = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const target = isPlainObject(parsed.response) ? parsed.response : parsed;
+  if (!Array.isArray(target.candidates) || target.candidates.length === 0) return null;
+  const cand = target.candidates[0];
+  if (!isPlainObject(cand) || !isPlainObject(cand.content) || !Array.isArray(cand.content.parts)) return null;
+  const res = sanitizeGeminiTitleParts(cand.content.parts, maxChars, workspaceHints);
+  if (!res.changed) return null;
+  cand.content.parts = res.parts;
+  return Buffer.from(JSON.stringify(parsed), 'utf8');
+}
+
+export function sanitizeGeminiTitleSseBody(body, maxChars = MAX_CONVERSATION_TITLE_CHARS, workspaceHints = []) {
+  const raw = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
+  if (!raw) return null;
+  const limit = maxChars > 0 ? maxChars : MAX_CONVERSATION_TITLE_CHARS;
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const blocks = normalized.split('\n\n');
+
+  let accumulatedText = '';
+  const preservedThoughtEvents = [];
+  let lastThoughtParts = null;
+  let finishReason = '';
+  let usageMetadata = null;
+  let modelVersion = '';
+  let responseId = '';
+  let createTime = '';
+  let promptFeedback = null;
+  let safetyRatings = null;
+  let groundingMetadata = null;
+  let usedCloudCodeEnvelope = false;
+  let sawAnyEnvelope = false;
+  let sawDone = false;
+  let badPayload = false;
+  let hasNonTextPart = false;
+
+  for (const rawBlock of blocks) {
+    const blk = rawBlock.trim();
+    if (!blk) continue;
+    const dataLines = [];
+    const otherLines = [];
+    for (const ln of blk.split('\n')) {
+      const t = ln.trim();
+      if (t.startsWith('data:')) {
+        dataLines.push(t.slice(5).trim());
+      } else if (t && !t.startsWith(':')) {
+        otherLines.push(t);
+      }
+    }
+    if (dataLines.length === 0) continue;
+    const payload = dataLines.join('\n').trim();
+    if (!payload) continue;
+    if (payload === '[DONE]') {
+      sawDone = true;
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      badPayload = true;
+      break;
+    }
+    if (!isPlainObject(parsed)) {
+      badPayload = true;
+      break;
+    }
+    const responseObj = isPlainObject(parsed.response) ? parsed.response : null;
+    const target = responseObj || parsed;
+    if (responseObj) usedCloudCodeEnvelope = true;
+    sawAnyEnvelope = true;
+
+    if (typeof target.modelVersion === 'string' && target.modelVersion) modelVersion = target.modelVersion;
+    if (typeof target.responseId === 'string' && target.responseId) responseId = target.responseId;
+    if (typeof target.createTime === 'string' && target.createTime) createTime = target.createTime;
+    if (target.promptFeedback != null) promptFeedback = target.promptFeedback;
+    if (target.usageMetadata != null) usageMetadata = target.usageMetadata;
+    else if (target.usage_metadata != null) usageMetadata = target.usage_metadata;
+
+    const candidates = Array.isArray(target.candidates) ? target.candidates : [];
+    if (candidates.length === 0) continue;
+    const cand = candidates[0];
+    if (!isPlainObject(cand)) continue;
+    if (typeof cand.finishReason === 'string' && cand.finishReason) finishReason = cand.finishReason;
+    if (typeof cand.finish_reason === 'string' && cand.finish_reason) finishReason = cand.finish_reason;
+    if (cand.safetyRatings != null) safetyRatings = cand.safetyRatings;
+    if (cand.groundingMetadata != null) groundingMetadata = cand.groundingMetadata;
+    const content = isPlainObject(cand.content) ? cand.content : null;
+    const parts = content && Array.isArray(content.parts) ? content.parts : null;
+    if (!parts) continue;
+
+    let hasThoughtPart = false;
+    for (const part of parts) {
+      if (!isPlainObject(part)) continue;
+      if (part.thought === true) {
+        hasThoughtPart = true;
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(part, 'text') && typeof part.text === 'string') {
+        accumulatedText += part.text;
+      } else {
+        hasNonTextPart = true;
+      }
+    }
+    if (hasThoughtPart) {
+      lastThoughtParts = parts;
+      preservedThoughtEvents.push(`data: ${payload}\n\n`);
+    }
+    if (otherLines.length > 0) {
+      badPayload = true;
+      break;
+    }
+  }
+
+  if (badPayload || !sawAnyEnvelope || hasNonTextPart || !accumulatedText) return null;
+  const sanitized = sanitizeGeneratedTitle(accumulatedText, limit, workspaceHints);
+  if (!sanitized) return null;
+
+  const finalParts = [];
+  if (Array.isArray(lastThoughtParts)) {
+    for (const part of lastThoughtParts) {
+      if (isPlainObject(part) && part.thought === true) finalParts.push(part);
+    }
+  }
+  finalParts.push({ text: sanitized });
+
+  const candObj = {
+    content: { role: 'model', parts: finalParts },
+    finishReason: finishReason || 'STOP',
+  };
+  if (safetyRatings != null) candObj.safetyRatings = safetyRatings;
+  if (groundingMetadata != null) candObj.groundingMetadata = groundingMetadata;
+
+  const innerObj = { candidates: [candObj] };
+  if (modelVersion) innerObj.modelVersion = modelVersion;
+  if (responseId) innerObj.responseId = responseId;
+  if (createTime) innerObj.createTime = createTime;
+  if (promptFeedback != null) innerObj.promptFeedback = promptFeedback;
+  if (usageMetadata != null) innerObj.usageMetadata = usageMetadata;
+
+  const finalPayload = usedCloudCodeEnvelope ? { response: innerObj } : innerObj;
+  let out = '';
+  for (const ev of preservedThoughtEvents) out += ev;
+  out += `data: ${JSON.stringify(finalPayload)}\n\n`;
+  if (sawDone) out += 'data: [DONE]\n\n';
+  return Buffer.from(out, 'utf8');
+}
+
+function sanitizeTitleResponseBuffer(rawBytes, contentEncoding, isStream) {
+  if (!rawBytes || rawBytes.length === 0) return null;
+  let plain;
+  try {
+    plain = decodeEncodedBuffer(rawBytes, contentEncoding, MAX_TITLE_RESPONSE_BUFFER_BYTES);
+  } catch {
+    return null;
+  }
+  return isStream
+    ? sanitizeGeminiTitleSseBody(plain, MAX_CONVERSATION_TITLE_CHARS)
+    : sanitizeGeminiTitleResponseJson(plain, MAX_CONVERSATION_TITLE_CHARS);
+}
 
 function hasGeminiToolDeclaration(req, toolName) {
   if (!isPlainObject(req) || !Array.isArray(req.tools)) return false;
@@ -4994,7 +5556,7 @@ export function createHybridProxyServer(options = {}) {
     throw lastErr || new Error('All CloudCode upstream hosts failed');
   }
 
-  async function forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal) {
+  async function forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal, isTitleReq = false) {
     const timeoutMs = resolveReadTimeoutMs(subPath, false);
     const { upstreamRes } = await openGoogleUpstreamWithFallback(
       req.method || 'POST',
@@ -5014,6 +5576,64 @@ export function createHybridProxyServer(options = {}) {
       !bodyless &&
       !isLoadCodeAssist &&
       (String(ct).toLowerCase().includes('text/event-stream') || isStreamingPath(subPath));
+
+    if (isTitleReq && status >= 200 && status < 300 && !bodyless && !isLoadCodeAssist) {
+      let buffered = Buffer.alloc(0);
+      let overflowed = false;
+      await new Promise((resolve, reject) => {
+        upstreamRes.on('data', (chunk) => {
+          if (overflowed) return;
+          if (buffered.length + chunk.length > MAX_TITLE_RESPONSE_BUFFER_BYTES) {
+            overflowed = true;
+            const respHeaders = { 'Content-Type': ct };
+            if (isStream) respHeaders['Cache-Control'] = 'no-cache';
+            if (ce) respHeaders['Content-Encoding'] = ce;
+            res.writeHead(status, respHeaders);
+            res.flushHeaders?.();
+            res.write(buffered);
+            res.write(chunk);
+            buffered = null;
+          } else {
+            buffered = Buffer.concat([buffered, chunk]);
+          }
+        });
+        upstreamRes.on('end', () => {
+          if (!overflowed) resolve();
+        });
+        upstreamRes.on('aborted', () => {
+          const err = new Error('Upstream SSE response aborted mid-stream');
+          if (!overflowed && !res.destroyed) res.destroy(err);
+          reject(err);
+        });
+        upstreamRes.on('error', (err) => reject(err));
+      }).then(() => {
+        if (overflowed) {
+          if (!res.destroyed && !res.writableEnded) res.end();
+          return;
+        }
+        if (res.destroyed || res.writableEnded) return;
+        const sanitized = sanitizeTitleResponseBuffer(buffered, ce, isStream);
+        if (sanitized) {
+          res.writeHead(status, {
+            'Content-Type': isStream ? 'text/event-stream; charset=utf-8' : ct,
+            'Content-Length': String(sanitized.length),
+            ...(isStream ? { 'Cache-Control': 'no-cache' } : {}),
+          });
+          res.end(sanitized);
+          return;
+        }
+        const rawHeaders = {
+          'Content-Type': ct,
+          'Content-Length': String(buffered.length),
+        };
+        if (ce) rawHeaders['Content-Encoding'] = ce;
+        res.writeHead(status, rawHeaders);
+        res.end(buffered);
+      }).catch((err) => {
+        if (!res.destroyed) res.destroy(err);
+      });
+      return;
+    }
 
     if (isStream) {
       const respHeaders = {
@@ -5180,6 +5800,7 @@ export function createHybridProxyServer(options = {}) {
     cooldownMs,
     res,
     signal,
+    isTitleReq = false,
   }) {
     const proto = cand.wireProtocol;
     const selfPort = getBoundPort();
@@ -5317,29 +5938,92 @@ export function createHybridProxyServer(options = {}) {
       const decodedStream = createDecodedResponseStream(upstreamRes, ce, maxRequestBodyBytes);
 
       if (isStream) {
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache',
-        });
-        res.flushHeaders?.();
-
-        const emitEvent = async (wrapperObj) => {
-          if (res.destroyed || res.writableEnded) return;
-          const ok = res.write(`data: ${JSON.stringify(wrapperObj)}\n\n`);
-          if (!ok) {
-            await waitForDrainOrClose(res);
+        if (isTitleReq) {
+          let rawSse = Buffer.alloc(0);
+          let overflowed = false;
+          let chunks = [];
+          for await (const chunk of decodedStream) {
+            const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (!overflowed && rawSse.length + bufChunk.length > MAX_TITLE_RESPONSE_BUFFER_BYTES) {
+              overflowed = true;
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache',
+              });
+              res.flushHeaders?.();
+              if (rawSse.length > 0) {
+                if (!res.write(rawSse)) await waitForDrainOrClose(res);
+              }
+              rawSse = null;
+            }
+            if (overflowed) {
+              if (res.destroyed || res.writableEnded) break;
+              if (!res.write(bufChunk)) await waitForDrainOrClose(res);
+            } else {
+              chunks.push(bufChunk);
+              rawSse = Buffer.concat([rawSse, bufChunk]);
+            }
           }
-        };
-
-        if (proto === 'genai') {
-          await wrapGenAiSseToCloudCode(decodedStream, emitEvent);
-        } else if (proto === 'anthropic') {
-          await streamAnthropicSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
+          if (!overflowed && !res.destroyed && !res.writableEnded) {
+            const plainSse = Buffer.concat(chunks);
+            const sanitized = sanitizeGeminiTitleSseBody(plainSse, MAX_CONVERSATION_TITLE_CHARS);
+            if (sanitized) {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache',
+                'Content-Length': String(sanitized.length),
+              });
+              res.end(sanitized);
+            } else {
+              const ccEvents = [];
+              const emitEvent = async (wrapperObj) => {
+                ccEvents.push(`data: ${JSON.stringify(wrapperObj)}\n\n`);
+              };
+              if (proto === 'genai') {
+                await wrapGenAiSseToCloudCode(Readable.from([plainSse]), emitEvent);
+              } else if (proto === 'anthropic') {
+                await streamAnthropicSseToCloudCode(Readable.from([plainSse]), emitEvent, approxPromptTokens);
+              } else {
+                await streamOpenAiSseToCloudCode(Readable.from([plainSse]), emitEvent, approxPromptTokens);
+              }
+              const fallbackBuf = Buffer.from(ccEvents.join(''), 'utf8');
+              const sanitizedFallback = sanitizeGeminiTitleSseBody(fallbackBuf, MAX_CONVERSATION_TITLE_CHARS);
+              const outBuf = sanitizedFallback || fallbackBuf;
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache',
+                'Content-Length': String(outBuf.length),
+              });
+              res.end(outBuf);
+            }
+          } else if (overflowed && !res.destroyed && !res.writableEnded) {
+            res.end();
+          }
         } else {
-          await streamOpenAiSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
-        }
-        if (!res.destroyed && !res.writableEnded) {
-          res.end();
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          });
+          res.flushHeaders?.();
+
+          const emitEvent = async (wrapperObj) => {
+            if (res.destroyed || res.writableEnded) return;
+            const ok = res.write(`data: ${JSON.stringify(wrapperObj)}\n\n`);
+            if (!ok) {
+              await waitForDrainOrClose(res);
+            }
+          };
+
+          if (proto === 'genai') {
+            await wrapGenAiSseToCloudCode(decodedStream, emitEvent);
+          } else if (proto === 'anthropic') {
+            await streamAnthropicSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
+          } else {
+            await streamOpenAiSseToCloudCode(decodedStream, emitEvent, approxPromptTokens);
+          }
+          if (!res.destroyed && !res.writableEnded) {
+            res.end();
+          }
         }
       } else {
         const bodyBuf = await readStreamToBuffer(decodedStream, maxRequestBodyBytes);
@@ -5356,6 +6040,19 @@ export function createHybridProxyServer(options = {}) {
           ccObj = convertAnthropicJsonToCloudCode(parsed, approxPromptTokens);
         } else {
           ccObj = convertOpenAiJsonToCloudCode(parsed, approxPromptTokens);
+        }
+        if (isTitleReq) {
+          const rawJson = Buffer.from(JSON.stringify(ccObj), 'utf8');
+          const sanitizedJson = sanitizeGeminiTitleResponseJson(rawJson, MAX_CONVERSATION_TITLE_CHARS);
+          if (sanitizedJson) {
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Length': String(sanitizedJson.length),
+              'Cache-Control': 'no-store',
+            });
+            res.end(sanitizedJson);
+            return { outcome: 'SUCCEEDED', decision: null, httpStatus: 200, contentType: '', errorBody: '' };
+          }
         }
         writeJsonResponse(res, 200, ccObj);
       }
@@ -5379,7 +6076,7 @@ export function createHybridProxyServer(options = {}) {
     }
   }
 
-  async function proxyByokInference(byokModelKey, cloudCodeReq, isStream, res, signal) {
+  async function proxyByokInference(byokModelKey, cloudCodeReq, isStream, res, signal, isTitleReq = false) {
     const parsed = parseByokModelKey(byokModelKey);
     if (!parsed) {
       writeHttpJsonError(res, 400, `Invalid BYOK model key: ${byokModelKey}`);
@@ -5444,6 +6141,7 @@ export function createHybridProxyServer(options = {}) {
         cooldownMs,
         res,
         signal,
+        isTitleReq,
       });
 
       if (attempt.outcome === 'SUCCEEDED') {
@@ -5534,6 +6232,17 @@ export function createHybridProxyServer(options = {}) {
       reqJson = {};
     }
 
+    let isTitleReq = false;
+    if (!subPath.startsWith('/v1internal:countTokens')) {
+      const titleRes = rewriteConversationTitleRequest(reqJson);
+      if (titleRes.isTitleRequest) {
+        isTitleReq = true;
+        reqJson = titleRes.request;
+        bodyStr = JSON.stringify(reqJson);
+        plainBodyBuf = Buffer.from(bodyStr, 'utf8');
+      }
+    }
+
     let model = normalizeByokModelKey(typeof reqJson.model === 'string' ? reqJson.model : '');
     if (
       model === BYOK_ORCHESTRATOR_MODEL_ID ||
@@ -5596,11 +6305,11 @@ export function createHybridProxyServer(options = {}) {
         return;
       }
       const isStream = subPath.includes('streamGenerateContent');
-      await proxyByokInference(model, reqJson, isStream, res, signal);
+      await proxyByokInference(model, reqJson, isStream, res, signal, isTitleReq);
       return;
     }
 
-    await forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal);
+    await forwardToGoogleUpstream(req, res, subPath, plainBodyBuf, signal, isTitleReq);
   }
 
   function handleHealth(res) {

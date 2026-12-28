@@ -2882,6 +2882,17 @@ func (s *HybridProxyServer) handleModelInference(
 		}
 	}
 
+	isTitleReq := false
+	if !strings.HasPrefix(subPath, "/v1internal:countTokens") {
+		if rewrittenTitleReq, ok := RewriteConversationTitleRequest(reqJSON); ok {
+			reqJSON = rewrittenTitleReq
+			isTitleReq = true
+			if rewritten, err := marshalJSONNoEscape(reqJSON); err == nil {
+				plainBodyBuf = rewritten
+			}
+		}
+	}
+
 	s.stateMu.Lock()
 	hasNativeOrch := s.runtimeState.HasNativeEnabledOrchestrator
 	synthFallback := s.runtimeState.SyntheticOrchestratorFallbackModel
@@ -2959,11 +2970,23 @@ func (s *HybridProxyServer) handleModelInference(
 			return nil
 		}
 		isStream := strings.Contains(subPath, "streamGenerateContent")
-		s.proxyByokInference(ctx, model, reqJSON, isStream, w)
+		outWriter := w
+		if isTitleReq {
+			tw := NewTitleSanitizingResponseWriter(w, isStream, MaxConversationTitleRunes)
+			defer tw.Finish()
+			outWriter = tw
+		}
+		s.proxyByokInference(ctx, model, reqJSON, isStream, outWriter)
 		return nil
 	}
 
-	return s.forwardToGoogleUpstream(ctx, r, w, subPath, plainBodyBuf)
+	outW := w
+	if isTitleReq {
+		tw := NewTitleSanitizingResponseWriter(w, isStreamingPath(subPath), MaxConversationTitleRunes)
+		defer tw.Finish()
+		outW = tw
+	}
+	return s.forwardToGoogleUpstream(ctx, r, outW, subPath, plainBodyBuf)
 }
 
 func (s *HybridProxyServer) handleHealth(w http.ResponseWriter) {

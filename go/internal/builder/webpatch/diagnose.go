@@ -55,6 +55,7 @@ func CanonicalMainPatches() []NamedPatch {
 		{Name: "PatchUpstreamThemeModeBridge", Apply: PatchUpstreamThemeModeBridge},
 		{Name: "PatchOverlayScrollbarClipping", Apply: PatchOverlayScrollbarClipping},
 		{Name: "PatchTokenRateIndicator", Apply: PatchTokenRateIndicator},
+		{Name: "PatchAutoTitleDisplay", Apply: PatchAutoTitleDisplay},
 	}
 }
 

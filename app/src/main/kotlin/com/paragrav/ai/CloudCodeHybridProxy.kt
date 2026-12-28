@@ -2059,6 +2059,11 @@ object CloudCodeHybridProxy {
     ) {
         var bodyStr = bodyStrInitial
         val reqJson = if (bodyStr.isEmpty()) JSONObject() else JSONObject(bodyStr)
+        var isTitleReq = false
+        if (!subPath.startsWith("/v1internal:countTokens") && TitleGenOptimizer.rewriteInPlaceIfTitleRequest(reqJson)) {
+            isTitleReq = true
+            bodyStr = reqJson.toString()
+        }
         val originalModel = reqJson.optString("model", "").trim()
         var model = resolveEffectiveOrchestratorModel(
             normalizeByokModelKey(originalModel),
@@ -2114,14 +2119,16 @@ object CloudCodeHybridProxy {
             }
             val isStream = subPath.contains("streamGenerateContent")
             proxyByokInference(
-                app, model, reqJson, isStream, clientOut, activeUpstream, clientCancelled, streamMetrics
+                app, model, reqJson, isStream, clientOut, activeUpstream, clientCancelled, streamMetrics,
+                isTitleReq = isTitleReq
             )
             return
         }
 
         forwardToGoogleUpstream(
             app, method, subPath, headers, bodyStr, true, clientOut,
-            activeUpstream, clientCancelled, streamMetrics, strictOAuthPassthrough
+            activeUpstream, clientCancelled, streamMetrics, strictOAuthPassthrough,
+            isTitleReq = isTitleReq
         )
     }
 
@@ -2134,7 +2141,8 @@ object CloudCodeHybridProxy {
         clientOut: CommitTrackingOutputStream,
         activeUpstream: AtomicReference<HttpURLConnection?>,
         clientCancelled: AtomicBoolean,
-        streamMetrics: StreamMetrics
+        streamMetrics: StreamMetrics,
+        isTitleReq: Boolean = false
     ) {
         AiModelManager.ensureHealthLoaded(app)
         val parsed = AiProfileStore.parseByokModelKey(byokModelKey)
@@ -2222,7 +2230,8 @@ object CloudCodeHybridProxy {
 
             val res = executeByokAttempt(
                 app, cand, actualModelId, effectiveEffort, innerGeminiReq, isStream, cooldownMs,
-                clientOut, activeUpstream, clientCancelled, streamMetrics
+                clientOut, activeUpstream, clientCancelled, streamMetrics,
+                isTitleReq = isTitleReq
             )
             if (res.outcome == AttemptOutcome.SUCCEEDED) {
                 health.recordSuccess(cand.id, System.currentTimeMillis())
@@ -2540,7 +2549,8 @@ object CloudCodeHybridProxy {
         activeUpstream: AtomicReference<HttpURLConnection?>?,
         clientCancelled: AtomicBoolean?,
         streamMetrics: StreamMetrics?,
-        nativeGenAi: Boolean = false
+        nativeGenAi: Boolean = false,
+        isTitleReq: Boolean = false
     ): ByokAttemptResult {
         var conn: HttpURLConnection? = null
         val isManagedLocal = isManagedLocalProfile(cand)
@@ -2775,25 +2785,68 @@ object CloudCodeHybridProxy {
 
             val activeConn = conn!!
             val approxPromptTokens = GeminiWireTranslator.estimatePromptTokens(outboundReq)
+            fun replayOrRawStream(
+                translate: (java.io.InputStream, OutputStream) -> Unit,
+                needsCleanup: Boolean = true
+            ) {
+                val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(activeConn.inputStream)
+                if (eof) {
+                    val fullStream = java.io.ByteArrayInputStream(prefix)
+                    val bufOut = java.io.ByteArrayOutputStream()
+                    if (needsCleanup) {
+                        fullStream.use { inp -> translate(inp, bufOut) }
+                    } else {
+                        translate(fullStream, bufOut)
+                    }
+                    val rawOut = bufOut.toByteArray()
+                    val sanitizedHttp = TitleGenOptimizer.decodeRawHttpResponseAndSanitize(rawOut, isStream = true)
+                    if (sanitizedHttp != null) {
+                        clientOut.write(sanitizedHttp)
+                    } else {
+                        clientOut.write(rawOut)
+                    }
+                    clientOut.flush()
+                } else {
+                    val fullStream = java.util.SequenceInputStream(
+                        java.io.ByteArrayInputStream(prefix), activeConn.inputStream
+                    )
+                    translate(fullStream, clientOut)
+                }
+            }
             if ("commandcode" == proto) {
                 if (isStream) {
-                    GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
-                    )
+                    if (isTitleReq) {
+                        replayOrRawStream { inp, out -> GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(inp, out, streamMetrics, approxPromptTokens, nativeGenAi) }
+                    } else {
+                        GeminiWireTranslator.streamCommandCodeNdjsonToCloudCode(
+                            activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
+                        )
+                    }
                 } else {
                     val body = readUtf8(activeConn.inputStream)
                     val cc = GeminiWireTranslator.convertCommandCodeNdjsonToCloudCode(body, approxPromptTokens)
                     val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        payloadBytes
                     )
                 }
             } else if ("genai" == proto) {
                 if (isStream) {
-                    GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics, nativeGenAi)
+                    if (isTitleReq) {
+                        replayOrRawStream({ inp, out -> GeminiWireTranslator.wrapGenAiSseToCloudCode(inp, out, streamMetrics, nativeGenAi) }, needsCleanup = false)
+                    } else {
+                        GeminiWireTranslator.wrapGenAiSseToCloudCode(activeConn.inputStream, clientOut, streamMetrics, nativeGenAi)
+                    }
                 } else {
                     val body = readUtf8(activeConn.inputStream)
                     val payload = if (nativeGenAi) {
@@ -2801,18 +2854,29 @@ object CloudCodeHybridProxy {
                     } else {
                         JSONObject().put("response", JSONObject(if (body.isEmpty()) "{}" else body)).toString()
                     }
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toByteArray(StandardCharsets.UTF_8)
+                    }
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        payload.toByteArray(StandardCharsets.UTF_8)
+                        payloadBytes
                     )
                 }
             } else if ("anthropic" == proto) {
                 if (isStream) {
-                    GeminiWireTranslator.streamAnthropicSseToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
-                    )
+                    if (isTitleReq) {
+                        replayOrRawStream { inp, out -> GeminiWireTranslator.streamAnthropicSseToCloudCode(inp, out, streamMetrics, approxPromptTokens, nativeGenAi) }
+                    } else {
+                        GeminiWireTranslator.streamAnthropicSseToCloudCode(
+                            activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, nativeGenAi
+                        )
+                    }
                 } else {
                     val body = readUtf8(activeConn.inputStream)
                     val cc = GeminiWireTranslator.convertAnthropicJsonToCloudCode(
@@ -2820,19 +2884,30 @@ object CloudCodeHybridProxy {
                         approxPromptTokens
                     )
                     val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        payloadBytes
                     )
                 }
             } else {
                 val supportsThinking = resolveModelSupportsThinking(cand, actualModelId, effectiveEffort)
                 if (isStream) {
-                    GeminiWireTranslator.streamOpenAiSseToCloudCode(
-                        activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, supportsThinking, nativeGenAi
-                    )
+                    if (isTitleReq) {
+                        replayOrRawStream { inp, out -> GeminiWireTranslator.streamOpenAiSseToCloudCode(inp, out, streamMetrics, approxPromptTokens, supportsThinking, nativeGenAi) }
+                    } else {
+                        GeminiWireTranslator.streamOpenAiSseToCloudCode(
+                            activeConn.inputStream, clientOut, streamMetrics, approxPromptTokens, supportsThinking, nativeGenAi
+                        )
+                    }
                 } else {
                     val body = readUtf8(activeConn.inputStream)
                     val cc = GeminiWireTranslator.convertOpenAiJsonToCloudCode(
@@ -2841,11 +2916,18 @@ object CloudCodeHybridProxy {
                         supportsThinking
                     )
                     val payload = if (nativeGenAi) (cc.optJSONObject("response") ?: cc) else cc
+                    val payloadBytes = if (isTitleReq) {
+                        TitleGenOptimizer.sanitizeGeminiResponseJson(
+                            payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        ) ?: payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    }
                     writeRawResponse(
                         clientOut,
                         200,
                         "application/json; charset=utf-8",
-                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                        payloadBytes
                     )
                 }
             }
@@ -3127,7 +3209,8 @@ object CloudCodeHybridProxy {
         activeUpstream: AtomicReference<HttpURLConnection?>,
         clientCancelled: AtomicBoolean,
         streamMetrics: StreamMetrics,
-        strictOAuthPassthrough: Boolean
+        strictOAuthPassthrough: Boolean,
+        isTitleReq: Boolean = false
     ) {
         val up = openGoogleUpstream(
             app, method, subPath, headers, bodyStr, activeUpstream, clientCancelled, strictOAuthPassthrough
@@ -3154,6 +3237,50 @@ object CloudCodeHybridProxy {
                     subPath.contains("streamProxyCommand")
                 )
 
+            if (isTitleReq && status in 200..299) {
+                if (isStream && !isLoadCodeAssist) {
+                    val (prefix, eof) = TitleGenOptimizer.readBoundedPrefix(streamIn)
+                    if (eof) {
+                        val plain = TitleGenOptimizer.maybeGunzipBounded(prefix, ce) ?: prefix
+                        val sanitized = TitleGenOptimizer.sanitizeTranslatedBufferedBody(plain, true)
+                        if (sanitized != null) {
+                            writeRawResponseWithEncoding(clientOut, status, ct, null, sanitized)
+                            return
+                        }
+                        writeRawResponseWithEncoding(clientOut, status, ct, ce, prefix)
+                        return
+                    }
+                    val fullStream = java.util.SequenceInputStream(java.io.ByteArrayInputStream(prefix), streamIn)
+                    writeChunkedStreamResponse(status, ct, ce, fullStream, clientOut, streamMetrics)
+                    return
+                }
+                val respBytes = readAllBytes(streamIn)
+                if (!isLoadCodeAssist) {
+                    val sanitized = TitleGenOptimizer.sanitizeResponseBytes(respBytes, ce, false)
+                    if (sanitized != null) {
+                        writeRawResponse(clientOut, status, ct, sanitized)
+                        return
+                    }
+                }
+                if (shouldCacheLoadCodeAssistProject(strictOAuthPassthrough, isLoadCodeAssist, active != null) &&
+                    active != null
+                ) {
+                    try {
+                        val plain = if (isGzipped(ce)) gunzip(respBytes) else respBytes
+                        val lca = JSONObject(String(plain, StandardCharsets.UTF_8))
+                        val proj = extractProjectIdFromLoadCodeAssist(lca)
+                        if (proj.isNotEmpty()) {
+                            val ca = ACCOUNT_CACHE[active.id]
+                                ?: CachedAccountAuth().let { ACCOUNT_CACHE.putIfAbsent(active.id, it) ?: it }
+                            ca.projectId = proj
+                            ca.projectFetchedAtMs = System.currentTimeMillis()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                writeRawResponseWithEncoding(clientOut, status, ct, ce, respBytes)
+                return
+            }
             if (isStream && !isLoadCodeAssist) {
                 writeChunkedStreamResponse(status, ct, ce, streamIn, clientOut, streamMetrics)
                 return

@@ -74,10 +74,14 @@ function initGeminiUi() {
     syncState: typeof syncGeminiDomState === 'function' ? syncGeminiDomState : function () { return false; },
     isLiteMotion: typeof isGeminiLiteMotionEnabled === 'function' ? isGeminiLiteMotionEnabled : function () { return false; },
     setLiteMotion: typeof setGeminiLiteMotionEnabled === 'function' ? setGeminiLiteMotionEnabled : function () { return false; },
+    shortenAutoTitle: typeof shortenAutoConversationTitle === 'function' ? shortenAutoConversationTitle : function (s) { return s; },
     IDS: typeof GEMINI_IDS !== 'undefined' ? GEMINI_IDS : getGeminiIdsSafe(),
     CLASSES: typeof GEMINI_CLASSES !== 'undefined' ? GEMINI_CLASSES : getGeminiClassesSafe()
   };
 
+  if (typeof shortenAutoConversationTitle === 'function' && !global.__agShortenAutoTitle) {
+    global.__agShortenAutoTitle = shortenAutoConversationTitle;
+  }
   global.__agGeminiUi = api;
   global.__agGeminiUiInstalled = true;
   return api;

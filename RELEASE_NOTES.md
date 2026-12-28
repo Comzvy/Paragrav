@@ -4,6 +4,23 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.4
+
+Paragrav `v1.1.6-rc.4` (`versionCode 54`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.3`, `v1.1.6-rc.2`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Remote Settings Redesign — Concept D (`cb7054a`):**
+  - Replaced the segmented workspace switcher with side-by-side visual `Android` / `Desktop` workspace cards featuring circular device icons and active checkmark badges, while keeping `Disconnect` and Desktop BYOK management accessible (`web/src/patches/remote_desktop/modal.js`, `styles.js`).
+  - Redesigned online, offline, and saved Desktop cards with circular `monitor` / `globe` icon tiles, inline `Direct` and status pills, and a link-style `Refresh` action.
+  - Moved QR scanning and manual pairing link entry into a dedicated **Pair New Desktop** bottom sheet triggered by a dashed card (`agy-remote-pair-trigger`), with Ambient Glass parity (`web/src/patches/ambient_theme/styles.js`).
+- **Settings Top Bar Redesign — Concept 4 (`cb7054a`):**
+  - Updated fullscreen Settings headers to a 52px One UI / iOS collapsing bar with an aligned `≡` menu button, circular tonal `×` close button, scroll-aware breadcrumb collapse/reveal (`data-agy-hdr-collapse`, `data-agy-hdr-scrolled`, supporting both `<svg>` and `<span class="google-symbols">` separators), and a 28px bold display title with 14px subtitle (`web/src/patches/gemini_ui/dom-hooks.js`, `drawer.js`, `surfaces.js`).
+- **Compact BYOK Profile Name Input (`cb7054a`):**
+  - Fixed the `Profile Name` input stretching vertically inside column-flex `.agy-ai-field` containers by overriding `flex: 0 0 auto; width: 100%;` so height stays compact (`36px`) (`web/src/patches/ai_models_menu/styles.js`).
+- **Mobile Header Pill, Model Icon & Attachment Thumbnails (`bde28f9`):**
+  - Aligned and enlarged the mobile header pill, switched truncated model pills to a larger icon, and enlarged attachment thumbnails with updated webpatch tests (`web/src/patches/gemini_ui/composer.js`, `dom-hooks.js`, `surfaces.js`, `go/internal/builder/webpatch/header_composer_redesign_test.go`).
+
+---
+
 ## v1.1.6-rc.3
 
 Paragrav `v1.1.6-rc.3` (`versionCode 53`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.2`, `v1.1.5`, and earlier `v1.x` releases.

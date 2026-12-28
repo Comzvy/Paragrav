@@ -526,6 +526,66 @@ function closeAiModelsModal() {
 // HTTP headers, encrypted PBKDF2/AES export-import, and HuggingFace Local AI
 // catalog/NPU/RAM estimator) stays 100% intact. Full modal CSS is still lazily
 // injected on first open via ensureStyles() rather than at cold start.
+function classifyModelFamily(model) {
+  var rawId = (model && model.modelId ? String(model.modelId) : '').trim().toLowerCase();
+  var rawName = (model && model.displayName ? String(model.displayName) : '').trim().toLowerCase();
+  var prefix = rawId.indexOf('/') !== -1 ? rawId.split('/')[0].trim() : '';
+  var hay = rawId + ' ' + rawName;
+
+  if (prefix === 'deepseek' || prefix === 'deepseek-ai' || hay.indexOf('deepseek') !== -1) {
+    return { key: 'deepseek', label: 'DeepSeek', order: 10 };
+  }
+  if (prefix === 'z-ai' || prefix === 'zhipu' || prefix === 'zhipuai' || /(?:^|[^a-z])(glm|chatglm)/.test(rawId) || /(?:^|[^a-z])(glm|chatglm)/.test(rawName)) {
+    return { key: 'glm', label: 'GLM / Z-AI', order: 20 };
+  }
+  if (prefix === 'google' || prefix === 'google-ai' || hay.indexOf('gemini') !== -1 || hay.indexOf('gemma') !== -1) {
+    return { key: 'gemini', label: 'Gemini / Google', order: 30 };
+  }
+  if (prefix === 'anthropic' || hay.indexOf('claude') !== -1) {
+    return { key: 'claude', label: 'Claude / Anthropic', order: 40 };
+  }
+  if (
+    prefix === 'openai' ||
+    hay.indexOf('gpt-') !== -1 ||
+    hay.indexOf('gpt4') !== -1 ||
+    hay.indexOf('chatgpt') !== -1 ||
+    /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/.test(rawId) ||
+    /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/.test(rawName)
+  ) {
+    return { key: 'openai', label: 'OpenAI', order: 50 };
+  }
+  if (prefix === 'qwen' || prefix === 'alibaba' || prefix === 'dashscope' || hay.indexOf('qwen') !== -1) {
+    return { key: 'qwen', label: 'Qwen', order: 60 };
+  }
+  if (prefix === 'meta' || prefix === 'meta-llama' || hay.indexOf('llama') !== -1) {
+    return { key: 'llama', label: 'Llama / Meta', order: 70 };
+  }
+  if (prefix === 'moonshot' || prefix === 'moonshotai' || hay.indexOf('kimi') !== -1) {
+    return { key: 'kimi', label: 'Kimi / Moonshot', order: 80 };
+  }
+  if (prefix === 'mistral' || prefix === 'mistralai' || /(?:^|[^a-z])(mistral|codestral|pixtral)/.test(hay)) {
+    return { key: 'mistral', label: 'Mistral', order: 90 };
+  }
+  if (prefix === 'x-ai' || prefix === 'xai' || hay.indexOf('grok') !== -1) {
+    return { key: 'grok', label: 'Grok / xAI', order: 100 };
+  }
+  if (prefix === 'minimax' || prefix === 'minimax-ai' || hay.indexOf('minimax') !== -1) {
+    return { key: 'minimax', label: 'MiniMax', order: 110 };
+  }
+  if (prefix === 'cohere' || hay.indexOf('command-') !== -1) {
+    return { key: 'cohere', label: 'Cohere', order: 120 };
+  }
+  if (prefix === 'nvidia' || hay.indexOf('nemotron') !== -1) {
+    return { key: 'nvidia', label: 'Nvidia', order: 130 };
+  }
+  if (prefix) {
+    var vendorLabel = prefix.replace(/^[-_]+/, '').replace(/[-_]+/g, ' ');
+    vendorLabel = vendorLabel.replace(/\b([a-z])/g, function (ch) { return ch.toUpperCase(); });
+    return { key: 'vendor:' + prefix, label: vendorLabel || 'Other Models', order: 200 };
+  }
+  return { key: 'other', label: 'Other Models', order: 999 };
+}
+
 function openAiModelsModal(initialProvider, initialTab) {
   ensureStyles();
   closeAiModelsModal();
@@ -596,6 +656,30 @@ function openAiModelsModal(initialProvider, initialTab) {
   var profilesDirty = false;
   var editSubTab = 'connection';
   var modelFilterChip = 'all';
+  var modelCollapsedGroups = {};
+  var modelGroupsInitKey = '';
+  var modelExpandedKey = '';
+  var showModelAddDrawer = false;
+  var showModelBulkMenu = false;
+
+  function ensureModelGroupDefaults() {
+    var cur = getEditedProfile();
+    var pid = (cur && cur.id) ? String(cur.id) : 'default';
+    if (modelGroupsInitKey === pid) return;
+    modelGroupsInitKey = pid;
+    modelCollapsedGroups = {};
+    var modelsArr = (cur && Array.isArray(cur.models)) ? cur.models : [];
+    if (modelsArr.length > 12) {
+      modelCollapsedGroups.__enabled__ = false;
+      modelsArr.forEach(function (m) {
+        if (!m) return;
+        var fam = classifyModelFamily(m);
+        if (fam && fam.key) {
+          modelCollapsedGroups[fam.key] = true;
+        }
+      });
+    }
+  }
   var orchDirty = false;
   var pendingOrchApply = null;
   var pendingOrchHybridOn = false;
@@ -1976,6 +2060,10 @@ function openAiModelsModal(initialProvider, initialTab) {
       showProviderPicker = true;
       modelFilterQuery = '';
       modelFilterChip = 'all';
+      modelExpandedKey = '';
+      showModelAddDrawer = false;
+      showModelBulkMenu = false;
+      modelGroupsInitKey = '';
       editSubTab = 'connection';
       activeTab = 'edit';
       setStatus('ok', 'Added profile "' + np.name + '". Enter its API key & test below.');
@@ -2230,6 +2318,10 @@ function openAiModelsModal(initialProvider, initialTab) {
         showProviderPicker = false;
         modelFilterQuery = '';
         modelFilterChip = 'all';
+        modelExpandedKey = '';
+        showModelAddDrawer = false;
+        showModelBulkMenu = false;
+        modelGroupsInitKey = '';
         editSubTab = 'connection';
         activeTab = 'edit';
         render();
@@ -2449,6 +2541,10 @@ function openAiModelsModal(initialProvider, initialTab) {
               showProviderPicker = false;
               modelFilterQuery = '';
               modelFilterChip = 'all';
+              modelExpandedKey = '';
+              showModelAddDrawer = false;
+              showModelBulkMenu = false;
+              modelGroupsInitKey = '';
               editSubTab = 'connection';
               activeTab = 'edit';
               render();
@@ -3014,13 +3110,14 @@ function openAiModelsModal(initialProvider, initialTab) {
 
     // Profile Switcher Bar
     var switcherRow = document.createElement('div');
-    switcherRow.className = 'agy-ai-row';
+    switcherRow.className = 'agy-ai-row' + (editSubTab === 'models' ? ' agy-ai-switcher-compact' : '');
 
     var curIdx = cfg.profiles.indexOf(curProf);
     var profPickBtn = createPickerButton({
       label: '#' + (curIdx + 1) + ' ' + (curProf.name || curMeta.shortName),
       badge: curMeta.shortName,
       badgeCls: 'agy-orch-src-badge',
+      compact: editSubTab === 'models',
       onClick: function () {
         openOptionSheet({
           title: 'Switch API Profile',
@@ -3046,16 +3143,24 @@ function openAiModelsModal(initialProvider, initialTab) {
             showProviderPicker = false;
             modelFilterQuery = '';
             statusMsg = '';
+            modelExpandedKey = '';
+            showModelAddDrawer = false;
+            showModelBulkMenu = false;
+            modelGroupsInitKey = '';
             render();
           }
         });
       }
     });
 
-    var newProfBtn = document.createElement('button');
-    newProfBtn.type = 'button';
-    newProfBtn.className = 'agy-ai-btn agy-ai-btn-primary';
-    newProfBtn.textContent = '+ New';
+      var newProfBtn = document.createElement('button');
+      newProfBtn.type = 'button';
+      newProfBtn.className = 'agy-ai-btn agy-ai-btn-primary';
+      newProfBtn.textContent = '+ New';
+      if (editSubTab === 'models') {
+        newProfBtn.classList.add('agy-ai-btn-sm');
+        newProfBtn.style.height = '34px';
+      }
     newProfBtn.addEventListener('click', function () {
       var np = createProfileFromProvider(selectedProv, cfg.profiles, defaults);
       cfg.profiles.push(np);
@@ -3066,6 +3171,10 @@ function openAiModelsModal(initialProvider, initialTab) {
       showProviderPicker = true;
       modelFilterQuery = '';
       modelFilterChip = 'all';
+      modelExpandedKey = '';
+      showModelAddDrawer = false;
+      showModelBulkMenu = false;
+      modelGroupsInitKey = '';
       editSubTab = 'connection';
       setStatus('ok', 'Created "' + np.name + '".');
     });
@@ -3129,145 +3238,129 @@ function openAiModelsModal(initialProvider, initialTab) {
     body.appendChild(subTabs);
 
     if (editSubTab === 'models') {
+      ensureModelGroupDefaults();
       var modSec = document.createElement('div');
-      modSec.className = 'agy-ai-section';
-
-      var modHeaderRow = document.createElement('div');
-      modHeaderRow.className = 'agy-ai-row';
-      modHeaderRow.style.justifyContent = 'space-between';
-
-      var modLabel = document.createElement('label');
-      modLabel.className = 'agy-ai-label';
-      modLabel.style.margin = '0';
-      modLabel.style.flex = '1 1 150px';
-      modLabel.textContent = 'AI Models (' + editActiveModelCount + ' / ' + editModels.length + ' enabled)';
-
-      var headerActions = document.createElement('div');
-      headerActions.className = 'agy-ai-row';
-      headerActions.style.width = 'auto';
-
-      if (editModels.length > 2) {
-        var toggleAllBtn = document.createElement('button');
-        toggleAllBtn.type = 'button';
-        toggleAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
-        var allEnabled = editActiveModelCount === editModels.length;
-        toggleAllBtn.textContent = allEnabled ? 'Disable All' : 'Enable All';
-        toggleAllBtn.addEventListener('click', function () {
-          var nextState = !allEnabled;
-          (curProf.models || []).forEach(function (m) {
-            if (m) m.enabled = nextState;
-          });
-          profilesDirty = true;
-          render();
-        });
-        headerActions.appendChild(toggleAllBtn);
-      }
-
-      var resetDefaultBtn = document.createElement('button');
-      resetDefaultBtn.type = 'button';
-      resetDefaultBtn.className = 'agy-ai-btn agy-ai-btn-sm';
-      resetDefaultBtn.textContent = 'Reset Defaults';
-      resetDefaultBtn.addEventListener('click', function () {
-        if (defaults.providers[selectedProv]) {
-          curProf.models = JSON.parse(JSON.stringify(defaults.providers[selectedProv].models));
-          curProf.baseUrl = defaults.providers[selectedProv].baseUrl;
-          curProf.wireProtocol = defaults.providers[selectedProv].wireProtocol;
-          curProf.customHeaders = {};
-          profilesDirty = true;
-          render();
-        }
-      });
-      headerActions.appendChild(resetDefaultBtn);
-
-      modHeaderRow.appendChild(modLabel);
-      modHeaderRow.appendChild(headerActions);
-      modSec.appendChild(modHeaderRow);
+      modSec.className = 'agy-ai-section agy-ai-models-section';
 
       var allModels = curProf.models || [];
       var thinkingCount = allModels.filter(function (m) { return m && m.supportsThinking; }).length;
+      var oneMCount = allModels.filter(function (m) { return m && (Number(m.maxTokens) || 0) >= 1000000; }).length;
+
+      var toolbar = document.createElement('div');
+      toolbar.className = 'agy-ai-models-toolbar';
+
+      if (typeof statusMsg !== 'undefined' && statusMsg) {
+        var stBanner = document.createElement('div');
+        stBanner.className = 'agy-ai-status ' + (statusType === 'err' ? 'err' : 'ok');
+        stBanner.style.display = 'block';
+        stBanner.textContent = statusMsg;
+        toolbar.appendChild(stBanner);
+      }
 
       var modList = document.createElement('div');
-      modList.className = 'agy-ai-models-list';
+      modList.className = 'agy-ai-models-list agy-ai-models-list-grouped';
 
-      function renderModelListItems() {
-        while (modList.firstChild) {
-          modList.removeChild(modList.firstChild);
-        }
-        var qLower = (modelFilterQuery || '').trim().toLowerCase();
-        var visibleModels = [];
-        for (var vi = 0; vi < allModels.length; vi++) {
-          var vm = allModels[vi];
-          if (!vm) continue;
-          if (modelFilterChip === 'enabled' && vm.enabled === false) continue;
-          if (modelFilterChip === 'thinking' && !vm.supportsThinking) continue;
-          if (qLower) {
-            var vhay = ((vm.displayName || '') + ' ' + (vm.modelId || '')).toLowerCase();
-            if (vhay.indexOf(qLower) === -1) continue;
+      function buildModelCard(m, idx) {
+        var expKey = m.modelId || ('idx:' + String(idx));
+        var isExp = modelExpandedKey === expKey;
+
+        var item = document.createElement('div');
+        item.className = 'agy-ai-model-item agy-ai-model-item-compact' + (isExp ? ' is-expanded' : '');
+
+        var rowHead = document.createElement('div');
+        rowHead.className = 'agy-ai-model-row-head';
+
+        var cb = createToggleSwitch(m.enabled !== false, {
+          compact: true,
+          ariaLabel: 'Enable ' + (m.displayName || m.modelId || 'model'),
+          onChange: function (isChecked) {
+            blurActiveElementForNonTextAction();
+            m.enabled = isChecked;
+            profilesDirty = true;
+            render();
           }
-          visibleModels.push({ m: vm, idx: vi });
-        }
-        visibleModels.sort(function (a, b) {
-          var aEn = a.m.enabled !== false ? 0 : 1;
-          var bEn = b.m.enabled !== false ? 0 : 1;
-          if (aEn !== bEn) return aEn - bEn;
-          return a.idx - b.idx;
         });
-        if (visibleModels.length === 0) {
-          var emptyMsg = document.createElement('div');
-          emptyMsg.className = 'agy-ai-hint';
-          emptyMsg.style.padding = '8px 2px';
-          emptyMsg.textContent = 'No matching models for the current filter.';
-          modList.appendChild(emptyMsg);
-          return;
+        var cbWrap = document.createElement('span');
+        cbWrap.addEventListener('click', function (ev) { ev.stopPropagation(); });
+        cbWrap.appendChild(cb);
+
+        var summaryBtn = document.createElement('button');
+        summaryBtn.type = 'button';
+        summaryBtn.className = 'agy-ai-model-summary';
+        summaryBtn.setAttribute('aria-expanded', isExp ? 'true' : 'false');
+
+        var mName = document.createElement('div');
+        mName.className = 'agy-ai-model-summary-name';
+        mName.textContent = m.displayName || m.modelId || '';
+        mName.title = m.displayName || m.modelId || '';
+
+        var ctxLabel = formatTokenCount(m.maxTokens);
+        var effortsText = (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0)
+          ? ('Efforts: ' + m.supportedEfforts.map(formatEffortLabelJs).join(', '))
+          : '';
+
+        var mMeta = document.createElement('div');
+        mMeta.className = 'agy-ai-model-summary-meta';
+        var mMetaTxt = document.createElement('span');
+        mMetaTxt.className = 'agy-ai-model-summary-meta-txt';
+        var shortId = (m.modelId || '').indexOf('/') !== -1 ? m.modelId.split('/').slice(1).join('/') : (m.modelId || '');
+        var rSummary = [ctxLabel + (ctxLabel ? ' ctx' : ''), shortId].filter(Boolean).join(' • ');
+        mMetaTxt.textContent = rSummary;
+        mMetaTxt.title = m.modelId || '';
+        mMeta.appendChild(mMetaTxt);
+        if (m.supportsThinking) {
+          var miniThink = document.createElement('span');
+          miniThink.className = 'agy-ai-model-mini-badge';
+          miniThink.textContent = 'Thinking';
+          mMeta.appendChild(miniThink);
         }
-        visibleModels.forEach(function (entry) {
-          var m = entry.m;
-          var idx = entry.idx;
-          var item = document.createElement('div');
-          item.className = 'agy-ai-model-item';
 
-          var left = document.createElement('div');
-          left.className = 'agy-ai-model-left';
+        summaryBtn.appendChild(mName);
+        summaryBtn.appendChild(mMeta);
 
-          var cb = createToggleSwitch(m.enabled !== false, {
-            compact: true,
-            ariaLabel: 'Enable ' + (m.displayName || m.modelId || 'model'),
-            onChange: function (isChecked) {
-              blurActiveElementForNonTextAction();
-              m.enabled = isChecked;
-              profilesDirty = true;
-              render();
-            }
-          });
+        var toggleExpand = function () {
+          blurActiveElementForNonTextAction();
+          modelExpandedKey = (modelExpandedKey === expKey) ? '' : expKey;
+          render();
+        };
+        summaryBtn.addEventListener('click', toggleExpand);
 
-          var info = document.createElement('div');
-          info.className = 'agy-ai-model-info';
-          var mName = document.createElement('div');
-          mName.className = 'agy-ai-model-name';
-          mName.textContent = m.displayName || m.modelId;
-          mName.title = m.displayName || m.modelId || '';
+        var rowChev = document.createElement('button');
+        rowChev.type = 'button';
+        rowChev.className = 'agy-ai-model-row-chev';
+        rowChev.setAttribute('aria-label', (isExp ? 'Collapse details for ' : 'Expand details for ') + (m.displayName || m.modelId || 'model'));
+        rowChev.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+        rowChev.addEventListener('click', toggleExpand);
+
+        rowHead.appendChild(cbWrap);
+        rowHead.appendChild(summaryBtn);
+        rowHead.appendChild(rowChev);
+        item.appendChild(rowHead);
+
+        if (isExp) {
+          var inspector = document.createElement('div');
+          inspector.className = 'agy-ai-model-inspector';
+
           var mId = document.createElement('div');
-          mId.className = 'agy-ai-model-id';
-          var ctxLabel = formatTokenCount(m.maxTokens);
-          var effortsText = (Array.isArray(m.supportedEfforts) && m.supportedEfforts.length > 0)
-            ? ('Efforts: ' + m.supportedEfforts.map(formatEffortLabelJs).join(', '))
-            : '';
+          mId.className = 'agy-ai-model-inspector-id';
           var mIdTxt = document.createElement('bdi');
           mIdTxt.className = 'agy-ai-model-id-txt';
           mIdTxt.textContent = m.modelId || '';
           mId.appendChild(mIdTxt);
           mId.title = m.modelId || '';
-          info.appendChild(mName);
-          info.appendChild(mId);
-          var mMeta = document.createElement('div');
-          mMeta.className = 'agy-ai-model-meta';
-          var mMetaText = [ctxLabel, effortsText].filter(Boolean).join(' • ');
-          mMeta.textContent = mMetaText;
-          mMeta.title = mMetaText;
-          info.appendChild(mMeta);
+          inspector.appendChild(mId);
+
+          var fullMetaText = [ctxLabel, effortsText].filter(Boolean).join(' • ');
+          if (fullMetaText) {
+            var fullMeta = document.createElement('div');
+            fullMeta.className = 'agy-ai-model-meta';
+            fullMeta.textContent = fullMetaText;
+            fullMeta.title = fullMetaText;
+            inspector.appendChild(fullMeta);
+          }
 
           var ctxEditor = document.createElement('div');
-          ctxEditor.className = 'agy-ai-ctx-editor';
+          ctxEditor.className = 'agy-ai-model-inspector-row';
           var ctxLbl = document.createElement('span');
           ctxLbl.className = 'agy-ai-ctx-label';
           ctxLbl.textContent = 'Max ctx';
@@ -3293,9 +3386,7 @@ function openAiModelsModal(initialProvider, initialTab) {
               }
               ctxInput.className = 'agy-ai-ctx-input';
               updateCtxHint(parsed);
-              var liveMeta = [formatTokenCount(m.maxTokens), effortsText].filter(Boolean).join(' • ');
-              mMeta.textContent = liveMeta;
-              mMeta.title = liveMeta;
+              mMetaTxt.textContent = [formatTokenCount(m.maxTokens) + (formatTokenCount(m.maxTokens) ? ' ctx' : ''), shortId].filter(Boolean).join(' • ');
             } else {
               ctxInput.className = 'agy-ai-ctx-input invalid';
             }
@@ -3310,19 +3401,9 @@ function openAiModelsModal(initialProvider, initialTab) {
           };
           ctxInput.addEventListener('blur', restoreCtxInput);
           ctxInput.addEventListener('change', restoreCtxInput);
-          ctxEditor.appendChild(ctxLbl);
-          ctxEditor.appendChild(ctxInput);
-          info.appendChild(ctxEditor);
 
-          left.appendChild(cb);
-          left.appendChild(info);
-
-          var right = document.createElement('div');
-          right.className = 'agy-ai-row';
-          right.style.flexWrap = 'nowrap';
-          right.style.width = 'auto';
-
-          var thinkTag = document.createElement('span');
+          var thinkTag = document.createElement('button');
+          thinkTag.type = 'button';
           thinkTag.className = 'agy-ai-tag' + (m.supportsThinking ? '' : ' off');
           thinkTag.textContent = 'Thinking';
           thinkTag.title = 'Click to toggle Thinking/Reasoning support for this model';
@@ -3360,16 +3441,131 @@ function openAiModelsModal(initialProvider, initialTab) {
           delBtn.textContent = 'Remove';
           delBtn.addEventListener('click', function () {
             curProf.models.splice(idx, 1);
+            if (modelExpandedKey === expKey) modelExpandedKey = '';
             profilesDirty = true;
             render();
           });
 
-          right.appendChild(thinkTag);
-          right.appendChild(delBtn);
+          ctxEditor.appendChild(ctxLbl);
+          ctxEditor.appendChild(ctxInput);
+          ctxEditor.appendChild(thinkTag);
+          ctxEditor.appendChild(delBtn);
+          inspector.appendChild(ctxEditor);
+          item.appendChild(inspector);
+        }
 
-          item.appendChild(left);
-          item.appendChild(right);
-          modList.appendChild(item);
+        return item;
+      }
+
+      function renderModelListItems() {
+        while (modList.firstChild) {
+          modList.removeChild(modList.firstChild);
+        }
+        var qLower = (modelFilterQuery || '').trim().toLowerCase();
+        var autoExpandFilter = Boolean(qLower) || modelFilterChip === 'enabled';
+        var visibleModels = [];
+        for (var vi = 0; vi < allModels.length; vi++) {
+          var vm = allModels[vi];
+          if (!vm) continue;
+          if (modelFilterChip === 'enabled' && vm.enabled === false) continue;
+          if (modelFilterChip === 'thinking' && !vm.supportsThinking) continue;
+          if (modelFilterChip === '1m' && (Number(vm.maxTokens) || 0) < 1000000) continue;
+          if (qLower) {
+            var vhay = ((vm.displayName || '') + ' ' + (vm.modelId || '')).toLowerCase();
+            if (vhay.indexOf(qLower) === -1) continue;
+          }
+          visibleModels.push({ m: vm, idx: vi });
+        }
+        visibleModels.sort(function (a, b) {
+          var aEn = a.m.enabled !== false ? 0 : 1;
+          var bEn = b.m.enabled !== false ? 0 : 1;
+          if (aEn !== bEn) return aEn - bEn;
+          return a.idx - b.idx;
+        });
+        if (visibleModels.length === 0) {
+          var emptyMsg = document.createElement('div');
+          emptyMsg.className = 'agy-ai-hint';
+          emptyMsg.style.padding = '8px 2px';
+          emptyMsg.textContent = 'No matching models for the current filter.';
+          modList.appendChild(emptyMsg);
+          return;
+        }
+
+        var createGroupBlock = function (groupKey, titleText, countText, items, pinned, forceOpen) {
+          var wrap = document.createElement('div');
+          wrap.className = 'agy-ai-models-group-list';
+
+          var isCollapsed = !forceOpen && Boolean(modelCollapsedGroups[groupKey]);
+          var hdr = document.createElement('button');
+          hdr.type = 'button';
+          hdr.className = 'agy-ai-models-group-header' + (pinned ? ' is-pinned' : '');
+          hdr.setAttribute('data-agy-model-group', groupKey);
+          hdr.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+
+          var tEl = document.createElement('span');
+          tEl.className = 'agy-ai-group-title';
+          tEl.textContent = titleText;
+
+          var metaEl = document.createElement('span');
+          metaEl.className = 'agy-ai-group-meta';
+          var cEl = document.createElement('span');
+          cEl.className = 'agy-ai-group-count';
+          cEl.textContent = countText;
+          var chev = document.createElement('span');
+          chev.className = 'agy-ai-group-chev' + (isCollapsed ? ' is-collapsed' : '');
+          chev.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+          metaEl.appendChild(cEl);
+          metaEl.appendChild(chev);
+
+          hdr.appendChild(tEl);
+          hdr.appendChild(metaEl);
+          hdr.addEventListener('click', function () {
+            blurActiveElementForNonTextAction();
+            modelCollapsedGroups[groupKey] = !Boolean(modelCollapsedGroups[groupKey]);
+            render();
+          });
+
+          wrap.appendChild(hdr);
+          if (!isCollapsed) {
+            items.forEach(function (entry) {
+              wrap.appendChild(buildModelCard(entry.m, entry.idx));
+            });
+          }
+          modList.appendChild(wrap);
+        };
+
+        if (!qLower && modelFilterChip !== 'enabled') {
+          var enabledItems = visibleModels.filter(function (e) { return e.m.enabled !== false; });
+          if (enabledItems.length > 0) {
+            createGroupBlock('__enabled__', '★ Enabled', String(enabledItems.length), enabledItems, true, false);
+          }
+        }
+
+        var families = {};
+        visibleModels.forEach(function (entry) {
+          var fam = classifyModelFamily(entry.m);
+          if (!families[fam.key]) {
+            families[fam.key] = {
+              key: fam.key,
+              label: fam.label,
+              order: fam.order,
+              items: [],
+              activeCount: 0
+            };
+          }
+          families[fam.key].items.push(entry);
+          if (entry.m.enabled !== false) families[fam.key].activeCount += 1;
+        });
+
+        var sortedFamilies = Object.keys(families).map(function (k) { return families[k]; });
+        sortedFamilies.sort(function (a, b) {
+          if (a.order !== b.order) return a.order - b.order;
+          return a.label.localeCompare(b.label);
+        });
+
+        sortedFamilies.forEach(function (grp) {
+          var countText = grp.activeCount + '/' + grp.items.length;
+          createGroupBlock(grp.key, grp.label + ' (' + grp.items.length + ')', countText, grp.items, false, autoExpandFilter);
         });
       }
 
@@ -3406,15 +3602,19 @@ function openAiModelsModal(initialProvider, initialTab) {
             e.preventDefault();
           }
         });
-        modSec.appendChild(filterInput);
+        toolbar.appendChild(filterInput);
 
         var filterChips = document.createElement('div');
-        filterChips.className = 'agy-ai-filter-chips';
-        [
+        filterChips.className = 'agy-ai-filter-chips agy-ai-filter-chips-scroll';
+        var chipDefs = [
           { id: 'all', label: 'All (' + allModels.length + ')' },
           { id: 'enabled', label: 'Enabled (' + editActiveModelCount + ')' },
           { id: 'thinking', label: 'Thinking (' + thinkingCount + ')' }
-        ].forEach(function (fc) {
+        ];
+        if (oneMCount > 0) {
+          chipDefs.push({ id: '1m', label: '1M+ (' + oneMCount + ')' });
+        }
+        chipDefs.forEach(function (fc) {
           var fBtn = document.createElement('button');
           fBtn.type = 'button';
           fBtn.className = 'agy-ai-filter-chip' + (modelFilterChip === fc.id ? ' active' : '');
@@ -3425,70 +3625,12 @@ function openAiModelsModal(initialProvider, initialTab) {
           });
           filterChips.appendChild(fBtn);
         });
-        modSec.appendChild(filterChips);
+        toolbar.appendChild(filterChips);
       }
 
+      modSec.appendChild(toolbar);
       renderModelListItems();
       modSec.appendChild(modList);
-
-      var addBox = document.createElement('div');
-      addBox.className = 'agy-ai-add-model-box';
-
-      var newIdInput = document.createElement('input');
-      newIdInput.type = 'text';
-      newIdInput.className = 'agy-ai-input';
-      newIdInput.placeholder = (curProf.wireProtocol === 'anthropic' || selectedProv === 'anthropic' || selectedProv === 'custom_anthropic')
-        ? 'New Model ID (e.g. claude-sonnet-4-5-20250929 / glm-4.5)'
-        : 'New Model ID (e.g. gpt-4.1-nano / gemini-2.5-pro)';
-      addBox.appendChild(newIdInput);
-
-      var addRow = document.createElement('div');
-      addRow.className = 'agy-ai-add-model-row';
-
-      var newNameInput = document.createElement('input');
-      newNameInput.type = 'text';
-      newNameInput.className = 'agy-ai-input';
-      newNameInput.placeholder = 'Display Name (optional)';
-
-      var addBtn = document.createElement('button');
-      addBtn.type = 'button';
-      addBtn.className = 'agy-ai-btn agy-ai-btn-primary';
-      addBtn.textContent = '+ Add Model';
-      addBtn.addEventListener('click', function () {
-        var idVal = (newIdInput.value || '').trim();
-        if (!idVal) {
-          setStatus('err', 'Please enter a Model ID first.');
-          return;
-        }
-        var nameVal = (newNameInput.value || '').trim() || idVal;
-        var isThink = isReasoningModelIdJs(idVal);
-        var isClaude = idVal.indexOf('claude') !== -1 || curProf.wireProtocol === 'anthropic';
-        curProf.models = curProf.models || [];
-        var newModel = {
-          modelId: idVal,
-          displayName: nameVal,
-          supportsThinking: isThink,
-          enabled: true,
-          maxTokens: isClaude ? 200000 : 128000,
-          maxOutputTokens: isClaude ? 64000 : 16384
-        };
-        if (isThink && !isLocalProfileObj(curProf)) {
-          var addEffs = defaultEffortsForProfile(curProf);
-          if (addEffs.length > 0) {
-            newModel.supportedEfforts = addEffs;
-            newModel.defaultEffort = 'medium';
-          }
-        }
-        curProf.models.unshift(newModel);
-        profilesDirty = true;
-        setStatus('ok', 'Model "' + nameVal + '" added to list.');
-        render();
-      });
-
-      addRow.appendChild(newNameInput);
-      addRow.appendChild(addBtn);
-      addBox.appendChild(addRow);
-      modSec.appendChild(addBox);
 
       body.appendChild(modSec);
       return;
@@ -4544,7 +4686,224 @@ function openAiModelsModal(initialProvider, initialTab) {
     body.appendChild(sec);
   }
 
+  function renderModelsFloatingDock() {
+    var curProf = getEditedProfile();
+    if (!curProf) return;
+    var selectedProv = curProf.providerId || 'gemini';
+    if (!PROVIDER_META[selectedProv]) selectedProv = 'custom';
+    var allModels = curProf.models || [];
+    var activeCount = allModels.filter(function (m) { return m && m.enabled !== false; }).length;
+
+    var dockWrap = document.createElement('div');
+    dockWrap.className = 'agy-ai-floating-dock-wrap';
+
+    if (showModelAddDrawer) {
+      var addPop = document.createElement('div');
+      addPop.className = 'agy-ai-dock-popover';
+      addPop.setAttribute('data-agy-model-add-drawer', '1');
+
+      var addTitle = document.createElement('div');
+      addTitle.className = 'agy-ai-label';
+      addTitle.style.margin = '0';
+      addTitle.textContent = 'Add Custom Model';
+      addPop.appendChild(addTitle);
+
+      var newIdInput = document.createElement('input');
+      newIdInput.type = 'text';
+      newIdInput.className = 'agy-ai-input';
+      newIdInput.style.height = '34px';
+      newIdInput.placeholder = (curProf.wireProtocol === 'anthropic' || selectedProv === 'anthropic' || selectedProv === 'custom_anthropic')
+        ? 'New Model ID (e.g. claude-sonnet-4-5-20250929 / glm-4.5)'
+        : 'New Model ID (e.g. gpt-4.1-nano / gemini-2.5-pro)';
+      addPop.appendChild(newIdInput);
+
+      var addRow = document.createElement('div');
+      addRow.className = 'agy-ai-add-model-row';
+
+      var newNameInput = document.createElement('input');
+      newNameInput.type = 'text';
+      newNameInput.className = 'agy-ai-input';
+      newNameInput.style.height = '34px';
+      newNameInput.placeholder = 'Display Name (optional)';
+
+      var addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'agy-ai-btn agy-ai-btn-sm agy-ai-btn-primary';
+      addBtn.textContent = '+ Add Model';
+      addBtn.addEventListener('click', function () {
+        var idVal = (newIdInput.value || '').trim();
+        if (!idVal) {
+          setStatus('err', 'Please enter a Model ID first.');
+          render();
+          return;
+        }
+        var nameVal = (newNameInput.value || '').trim() || idVal;
+        var isThink = isReasoningModelIdJs(idVal);
+        var isClaude = idVal.indexOf('claude') !== -1 || curProf.wireProtocol === 'anthropic';
+        curProf.models = curProf.models || [];
+        var newModel = {
+          modelId: idVal,
+          displayName: nameVal,
+          supportsThinking: isThink,
+          enabled: true,
+          maxTokens: isClaude ? 200000 : 128000,
+          maxOutputTokens: isClaude ? 64000 : 16384
+        };
+        if (isThink && !isLocalProfileObj(curProf)) {
+          var addEffs = defaultEffortsForProfile(curProf);
+          if (addEffs.length > 0) {
+            newModel.supportedEfforts = addEffs;
+            newModel.defaultEffort = 'medium';
+          }
+        }
+        curProf.models.unshift(newModel);
+        profilesDirty = true;
+        showModelAddDrawer = false;
+        modelCollapsedGroups.__enabled__ = false;
+        setStatus('ok', 'Model "' + nameVal + '" added to list.');
+        render();
+      });
+
+      addRow.appendChild(newNameInput);
+      addRow.appendChild(addBtn);
+      addPop.appendChild(addRow);
+      dockWrap.appendChild(addPop);
+    }
+
+    if (showModelBulkMenu) {
+      var bulkPop = document.createElement('div');
+      bulkPop.className = 'agy-ai-dock-popover';
+      bulkPop.setAttribute('data-agy-model-bulk-menu', '1');
+
+      var bulkTitle = document.createElement('div');
+      bulkTitle.className = 'agy-ai-label';
+      bulkTitle.style.margin = '0';
+      bulkTitle.textContent = 'Bulk Actions';
+      bulkPop.appendChild(bulkTitle);
+
+      var bulkGrid = document.createElement('div');
+      bulkGrid.className = 'agy-ai-bulk-grid';
+
+      var allEnabled = activeCount === allModels.length && allModels.length > 0;
+      var toggleAllBtn = document.createElement('button');
+      toggleAllBtn.type = 'button';
+      toggleAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      toggleAllBtn.textContent = allEnabled ? 'Disable All' : 'Enable All';
+      toggleAllBtn.addEventListener('click', function () {
+        var nextState = !allEnabled;
+        (curProf.models || []).forEach(function (m) {
+          if (m) m.enabled = nextState;
+        });
+        profilesDirty = true;
+        render();
+      });
+      bulkGrid.appendChild(toggleAllBtn);
+
+      var resetDefaultBtn = document.createElement('button');
+      resetDefaultBtn.type = 'button';
+      resetDefaultBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      resetDefaultBtn.textContent = 'Reset Defaults';
+      resetDefaultBtn.addEventListener('click', function () {
+        if (defaults.providers[selectedProv]) {
+          curProf.models = JSON.parse(JSON.stringify(defaults.providers[selectedProv].models));
+          curProf.baseUrl = defaults.providers[selectedProv].baseUrl;
+          curProf.wireProtocol = defaults.providers[selectedProv].wireProtocol;
+          curProf.customHeaders = {};
+          profilesDirty = true;
+          modelCollapsedGroups = {};
+          modelGroupsInitKey = '';
+          render();
+        }
+      });
+      bulkGrid.appendChild(resetDefaultBtn);
+
+      var expandAllBtn = document.createElement('button');
+      expandAllBtn.type = 'button';
+      expandAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      expandAllBtn.textContent = 'Expand All';
+      expandAllBtn.addEventListener('click', function () {
+        modelCollapsedGroups = {};
+        render();
+      });
+      bulkGrid.appendChild(expandAllBtn);
+
+      var collapseAllBtn = document.createElement('button');
+      collapseAllBtn.type = 'button';
+      collapseAllBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+      collapseAllBtn.textContent = 'Collapse Groups';
+      collapseAllBtn.addEventListener('click', function () {
+        modelCollapsedGroups = { __enabled__: false };
+        (curProf.models || []).forEach(function (m) {
+          if (!m) return;
+          var fam = classifyModelFamily(m);
+          if (fam && fam.key) modelCollapsedGroups[fam.key] = true;
+        });
+        render();
+      });
+      bulkGrid.appendChild(collapseAllBtn);
+
+      bulkPop.appendChild(bulkGrid);
+      dockWrap.appendChild(bulkPop);
+    }
+
+    var dock = document.createElement('div');
+    dock.className = 'agy-ai-floating-dock';
+    dock.setAttribute('data-agy-model-dock', '1');
+
+    var addDockBtn = document.createElement('button');
+    addDockBtn.type = 'button';
+    addDockBtn.className = 'agy-ai-dock-btn' + (showModelAddDrawer ? ' active' : '');
+    addDockBtn.textContent = '+ Add';
+    addDockBtn.title = 'Add a custom model to this profile';
+    addDockBtn.addEventListener('click', function () {
+      showModelAddDrawer = !showModelAddDrawer;
+      if (showModelAddDrawer) showModelBulkMenu = false;
+      render();
+    });
+    dock.appendChild(addDockBtn);
+
+    var bulkDockBtn = document.createElement('button');
+    bulkDockBtn.type = 'button';
+    bulkDockBtn.className = 'agy-ai-dock-btn' + (showModelBulkMenu ? ' active' : '');
+    bulkDockBtn.textContent = 'Bulk';
+    bulkDockBtn.title = 'Enable/disable all, reset defaults, expand/collapse groups';
+    bulkDockBtn.addEventListener('click', function () {
+      showModelBulkMenu = !showModelBulkMenu;
+      if (showModelBulkMenu) showModelAddDrawer = false;
+      render();
+    });
+    dock.appendChild(bulkDockBtn);
+
+    if (profilesDirty) {
+      var dot = document.createElement('span');
+      dot.className = 'agy-ai-dock-dirty-dot';
+      dot.title = 'Unsaved changes';
+      dock.appendChild(dot);
+    }
+
+    var saveDockBtn = document.createElement('button');
+    saveDockBtn.type = 'button';
+    saveDockBtn.className = 'agy-ai-dock-btn agy-ai-dock-btn-primary';
+    saveDockBtn.disabled = isSaving;
+    saveDockBtn.textContent = isSaving ? 'Applying...' : 'Save & Apply';
+    saveDockBtn.addEventListener('click', function () {
+      if (isSaving) return;
+      saveProfilesConfig();
+    });
+    dock.appendChild(saveDockBtn);
+
+    dockWrap.appendChild(dock);
+    shell.appendChild(dockWrap);
+  }
+
   function renderFooter() {
+    var isModelsSubTab = activeTab === 'edit' && editSubTab === 'models';
+    var isEditManagedLocal = activeTab === 'edit' && isManagedLocalProfile(getEditedProfile());
+    if (isModelsSubTab && !isEditManagedLocal && !(isRemote && (!remoteDesktopAiState.loaded || !remoteDesktopAiState.supported))) {
+      renderModelsFloatingDock();
+      return;
+    }
+
     var footer = document.createElement('div');
     footer.className = 'agy-ai-footer';
 
@@ -4711,7 +5070,7 @@ function openAiModelsModal(initialProvider, initialTab) {
     renderHeaderAndTabs();
 
     var body = document.createElement('div');
-    body.className = 'agy-ai-body';
+    body.className = 'agy-ai-body' + (activeTab === 'edit' && editSubTab === 'models' && !isManagedLocalProfile(getEditedProfile()) ? ' agy-ai-body-models' : '');
 
     if (isRemote && !remoteDesktopAiState.loaded) {
       var loadSec = document.createElement('div');
@@ -4801,7 +5160,8 @@ function openAiModelsModal(initialProvider, initialTab) {
       renderOrchestratorTab(body);
     }
 
-    if (statusMsg) {
+    var skipExternalStatusBanner = activeTab === 'edit' && editSubTab === 'models' && !isManagedLocalProfile(getEditedProfile());
+    if (statusMsg && !skipExternalStatusBanner) {
       var st = document.createElement('div');
       st.className = 'agy-ai-status ' + (statusType === 'err' ? 'err' : 'ok');
       st.textContent = statusMsg;

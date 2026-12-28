@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.6
+
+Paragrav `v1.1.6-rc.6` (`versionCode 56`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.5`, `v1.1.6-rc.4`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Concise Auto-Generated Conversation Titles (`88efe02`, `da10a29`, `6cd4b06`):**
+  - Enforced a strict 28-character limit (`MaxConversationTitleRunes` / `MAX_CONVERSATION_TITLE_CHARS` / `MAX_TITLE_CHARS`), topic-relevance prompt rewriting, anti-workspace-echo filtering, language matching, and filler-word stripping across Go BYOK/Hybrid proxy (`go/internal/byok/title_gen.go`, `go/internal/byok/server.go`, `go/pkg/byok/byok.go`), Desktop gateway (`desktop/internal/gateway/ai_router.go`), Android Kotlin proxies including HTTP chunked SSE decoding (`app/src/main/kotlin/com/paragrav/ai/TitleGenOptimizer.kt`, `CloudCodeHybridProxy.kt`, `AiModelManager.kt`), and remote `app/src/main/assets/remote/byok-proxy.mjs`.
+  - Added a Web UI display guard (`web/src/patches/gemini_ui/title.js`, `public-api.js`, `go/internal/builder/webpatch/patches_title.go`) exposing `window.__agShortenAutoTitle` and `PatchAutoTitleDisplay` so auto-generated titles stay concise and workspace-deduped across Direct Google OAuth and historical conversation titles without altering manual renames.
+  - Added unit tests across Go (`go/internal/byok/title_gen_test.go`, `go/internal/builder/webpatch/auto_title_test.go`) and Android (`app/src/test/kotlin/com/paragrav/ai/TitleGenOptimizerTest.kt`).
+- **AI Models Menu Concept C (`7206d4a`):**
+  - Implemented grouped model list and floating action dock (`web/src/patches/ai_models_menu/modal.js`, `web/src/patches/ai_models_menu/styles.js`, `go/internal/builder/webpatch/models_grouped_dock_test.go`).
+- **Left Drawer Header Redesign (`0040ef1`):**
+  - Redesigned the left drawer header with `Chats` title and quick actions (`web/src/patches/gemini_ui/dom-hooks.js`, `web/src/patches/gemini_ui/drawer.js`, `go/internal/builder/webpatch/patches_ambient_theme.go`, `go/internal/builder/webpatch/drawer_header_redesign_test.go`).
+
+---
+
 ## v1.1.6-rc.5
 
 Paragrav `v1.1.6-rc.5` (`versionCode 55`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.4`, `v1.1.6-rc.3`, `v1.1.5`, and earlier `v1.x` releases.

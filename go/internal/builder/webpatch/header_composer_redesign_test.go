@@ -66,6 +66,12 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 	surfaces := contents[filepath.Join("web", "src", "patches", "gemini_ui", "surfaces.js")]
 	for _, needle := range []string{
 		"html:not([data-agy-ambient=\"true\"]) [data-testid=\"pane-title-bar\"]",
+		"html:not([data-agy-ambient=\"true\"]) [data-main-content-header]",
+		"[data-main-content-header]::after",
+		"div.absolute.left-0.top-0.z-50:not(.bottom-0):not(.surface-opaque)",
+		"[data-testid=\"pane-titlebar-toolbar\"][data-reveal-on-hover]",
+		"height: 56px !important;",
+		"transition: opacity 80ms ease-out !important;",
 		"calc(56px + env(safe-area-inset-top, 0px))",
 		"height: 40px !important;",
 		"width: 20px !important;",
@@ -459,10 +465,12 @@ async function runTests() {
   api.syncState();
   assert.strictEqual(composerA.classList.contains("agy-gem-composer-generating"), false, "composerA cleared generating");
 
-  // 3. Header right-pill join state (with real upstream fade-overlay div aria-hidden="true" first!)
+  // 3. Header right-pill join state — single-pane upstream DOM ([data-main-content-header], no pane-title-bar testid)
   const shell = makeEl("div"); shell.className = "agy-shell";
-  const paneBar = makeEl("div", { "data-testid": "pane-title-bar" });
-  paneBar._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 56, height: 56 };
+  const mainHeader = makeEl("div", { "data-main-content-header": "true" });
+  mainHeader._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 56, height: 56 };
+  const innerTitleWrapper = makeEl("div");
+  innerTitleWrapper.className = "flex w-full min-w-0 select-none items-center justify-between overflow-hidden";
   const toolbar = makeEl("div", { "data-testid": "pane-titlebar-toolbar" });
   const fadeOverlay = makeEl("div", { "aria-hidden": "true" });
   fadeOverlay.className = "absolute pointer-events-none";
@@ -475,7 +483,8 @@ async function runTests() {
   leftGrp.appendChild(overflowBtn);
   leftGrp.appendChild(overviewBtn);
   toolbar.appendChild(leftGrp);
-  paneBar.appendChild(toolbar);
+  innerTitleWrapper.appendChild(toolbar);
+  mainHeader.appendChild(innerTitleWrapper);
 
   const auxOuter = makeEl("div");
   auxOuter.className = "absolute right-0 z-50";
@@ -485,17 +494,24 @@ async function runTests() {
   rightGrp.appendChild(auxBtn);
   auxOuter.appendChild(rightGrp);
 
-  shell.appendChild(paneBar);
+  shell.appendChild(mainHeader);
   shell.appendChild(auxOuter);
   body.appendChild(shell);
 
   api.syncState();
   assert.strictEqual(fadeOverlay.classList.contains("agy-gem-hdr-pill-left"), false, "aria-hidden fade overlay must never get pill class");
-  assert.strictEqual(leftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "left group joined");
-  assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "toolbar joined");
-  assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "right group joined");
-  assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "toolbar recalculates aux join pad");
-  assert.strictEqual(rightGrp.style.transform, "translateY(-4px)", "right group vertically aligned to left group center");
+  assert.strictEqual(leftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "single-pane left group joined");
+  assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "single-pane toolbar joined");
+  assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "single-pane right group joined");
+  assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "single-pane toolbar recalculates aux join pad");
+  assert.strictEqual(rightGrp.style.transform, "translateY(-4px)", "single-pane right group vertically aligned to left group center");
+
+  // Fractional DPR pad uses floor so pill halves overlap instead of leaving a hairline seam
+  rightGrp._rect = { left: 310.7, right: 380.7, width: 70, top: 12, bottom: 52, height: 40 };
+  api.syncState();
+  assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "79px", "fractional pad floors to avoid seam");
+  rightGrp._rect = { left: 310, right: 380, width: 70, top: 12, bottom: 52, height: 40 };
+  api.syncState();
 
   // Desktop width (> 600) clears inline pad variable and transform
   win.innerWidth = 1024;
@@ -516,6 +532,68 @@ async function runTests() {
   api.syncState();
   assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), false, "empty toolbar clears joined");
   assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), false, "standalone right pill unjoined");
+  body.removeChild(shell);
+
+  // 3b. Multi-pane DOM ([data-testid="pane-title-bar"] without [data-main-content-header])
+  win.innerWidth = 390;
+  const multiShell = makeEl("div"); multiShell.className = "agy-shell";
+  const paneBar = makeEl("div", { "data-testid": "pane-title-bar" });
+  paneBar._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 56, height: 56 };
+  const multiToolbar = makeEl("div", { "data-testid": "pane-titlebar-toolbar" });
+  const multiLeftGrp = makeEl("div");
+  multiLeftGrp.className = "flex items-center gap-1";
+  multiLeftGrp._rect = { left: 310, right: 380, width: 70, top: 8, bottom: 48, height: 40 };
+  multiLeftGrp.appendChild(makeEl("button", { "data-testid": "more-actions-overflow" }));
+  multiLeftGrp.appendChild(makeEl("button", { "data-testid": "toggle-overview-panel" }));
+  multiToolbar.appendChild(multiLeftGrp);
+  paneBar.appendChild(multiToolbar);
+  const multiAuxOuter = makeEl("div");
+  multiAuxOuter.className = "absolute right-0 z-50";
+  const multiRightGrp = makeEl("div");
+  multiRightGrp._rect = { left: 310, right: 380, width: 70, top: 12, bottom: 52, height: 40 };
+  multiRightGrp.appendChild(makeEl("button", { "data-testid": "toggle-aux-sidebar" }));
+  multiAuxOuter.appendChild(multiRightGrp);
+  multiShell.appendChild(paneBar);
+  multiShell.appendChild(multiAuxOuter);
+  body.appendChild(multiShell);
+
+  api.syncState();
+  assert.strictEqual(multiLeftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "multi-pane left group joined");
+  assert.strictEqual(multiToolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "multi-pane toolbar joined");
+  assert.strictEqual(multiRightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "multi-pane right group joined");
+  assert.strictEqual(multiToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "multi-pane toolbar recalculates aux join pad");
+  assert.strictEqual(multiRightGrp.style.transform, "translateY(-4px)", "multi-pane right group vertically aligned");
+  body.removeChild(multiShell);
+
+  // 3c. Fallback DOM (toolbar under an untagged wrapper div, neither data-main-content-header nor pane-title-bar)
+  const fallbackShell = makeEl("div"); fallbackShell.className = "agy-shell";
+  const untaggedBar = makeEl("div");
+  untaggedBar._rect = { left: 0, right: 390, width: 390, top: 0, bottom: 56, height: 56 };
+  const fallbackToolbar = makeEl("div", { "data-testid": "pane-titlebar-toolbar" });
+  const fallbackLeftGrp = makeEl("div");
+  fallbackLeftGrp.className = "flex items-center gap-1";
+  fallbackLeftGrp._rect = { left: 310, right: 380, width: 70, top: 8, bottom: 48, height: 40 };
+  fallbackLeftGrp.appendChild(makeEl("button", { "data-testid": "more-actions-overflow" }));
+  fallbackLeftGrp.appendChild(makeEl("button", { "data-testid": "toggle-overview-panel" }));
+  fallbackToolbar.appendChild(fallbackLeftGrp);
+  untaggedBar.appendChild(fallbackToolbar);
+  const fallbackAuxOuter = makeEl("div");
+  fallbackAuxOuter.className = "absolute right-0 z-50";
+  const fallbackRightGrp = makeEl("div");
+  fallbackRightGrp._rect = { left: 310, right: 380, width: 70, top: 12, bottom: 52, height: 40 };
+  fallbackRightGrp.appendChild(makeEl("button", { "data-testid": "toggle-aux-sidebar" }));
+  fallbackAuxOuter.appendChild(fallbackRightGrp);
+  fallbackShell.appendChild(untaggedBar);
+  fallbackShell.appendChild(fallbackAuxOuter);
+  body.appendChild(fallbackShell);
+
+  api.syncState();
+  assert.strictEqual(fallbackLeftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "fallback left group joined");
+  assert.strictEqual(fallbackToolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "fallback toolbar joined");
+  assert.strictEqual(fallbackRightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "fallback right group joined");
+  assert.strictEqual(fallbackToolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "fallback toolbar recalculates aux join pad");
+  assert.strictEqual(fallbackRightGrp.style.transform, "translateY(-4px)", "fallback right group vertically aligned");
+  body.removeChild(fallbackShell);
 
   console.log("ALL_HEADER_COMPOSER_REDESIGN_TESTS_PASSED");
 }

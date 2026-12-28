@@ -1,14 +1,15 @@
 {
-  "version": "v1.1.6-rc.3",
-  "version_code": 53,
+  "version": "v1.1.6-rc.4",
+  "version_code": 54,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 120,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Mobile Header (Concept B) & Composer (Concept A) Redesign (7b16d11): Redesigned the mobile header (<= 600px, non-Ambient Glass) with a 52px bar height, bottom fade gradient, circular pill sidebar toggle, stacked 2-line breadcrumb title, hidden search button, and theme-aware pill tokens across Light, Dark, and Custom themes (tokens.js, surfaces.js, dom-hooks.js, config.js).",
-    "Pure BYOK /v1beta GenAI Unification & checkpoint_cap Core Patch (ce77c5f): Unified Pure BYOK routing on native /v1beta GenAI wire format across Android (AiModelManager.kt, CloudCodeHybridProxy.kt, GeminiWireTranslator.kt, GatewayAuthEnvTest.kt) and Windows Desktop (desktop/internal/gateway/ai_router.go, desktop/internal/core/env.go, desktop/internal/bridge/dispatcher.go, plus tests).",
-    "Build & Test Fixes (db7b1f8, e541b25): Restored AiModelManager.AttemptOutcome in proxyNativeAnthropicMessages."
+    "Remote Settings Redesign — Concept D (cb7054a): Replaced the segmented workspace switcher with side-by-side visual Android / Desktop workspace cards featuring circular device icons and active checkmark badges, while keeping Disconnect and Desktop BYOK management accessible (web/src/patches/remote_desktop/modal.js, styles.js).",
+    "Settings Top Bar Redesign — Concept 4 (cb7054a): Updated fullscreen Settings headers to a 52px One UI / iOS collapsing bar with an aligned ≡ menu button, circular tonal × close button, scroll-aware breadcrumb collapse/reveal (data-agy-hdr-collapse, data-agy-hdr-scrolled, supporting both <svg> and <span class=\"google-symbols\"> separators), and a 28px bold display title with 14px subtitle (web/src/patches/gemini_ui/dom-hooks.js, drawer.js, surfaces.js).",
+    "Compact BYOK Profile Name Input (cb7054a): Fixed the Profile Name input stretching vertically inside column-flex .agy-ai-field containers by overriding flex: 0 0 auto; width: 100%; so height stays compact (36px) (web/src/patches/ai_models_menu/styles.js).",
+    "Mobile Header Pill, Model Icon & Attachment Thumbnails (bde28f9): Aligned and enlarged the mobile header pill, switched truncated model pills to a larger icon, and enlarged attachment thumbnails with updated webpatch tests (web/src/patches/gemini_ui/composer.js, dom-hooks.js, surfaces.js, go/internal/builder/webpatch/header_composer_redesign_test.go)."
   ]
 }

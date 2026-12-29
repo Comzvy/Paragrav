@@ -1635,12 +1635,8 @@ html.dark #agy-shortcuts-modal kbd {
  * 12. Thin 6px Windows 11 Fluent WebView2 Scrollbars
  * ============================================================================ */
 html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar {
-  width: 6px;
-  height: 0;
-}
-
-html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar:horizontal {
   display: none;
+  width: 0;
   height: 0;
 }
 
@@ -1653,23 +1649,19 @@ html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-corner {
 }
 
 html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb {
-  background-color: var(--gem-scrollbar-thumb, rgba(0, 0, 0, 0.22));
-  border: 1px solid transparent;
-  background-clip: content-box;
-  border-radius: 9999px;
-  min-height: 28px;
+  background-color: transparent;
 }
 
 html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--gem-scrollbar-thumb-hover, rgba(0, 0, 0, 0.42));
+  background-color: transparent;
 }
 
 html.dark[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb {
-  background-color: var(--gem-scrollbar-thumb, rgba(255, 255, 255, 0.22));
+  background-color: transparent;
 }
 
 html.dark[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--gem-scrollbar-thumb-hover, rgba(255, 255, 255, 0.40));
+  background-color: transparent;
 }
 
 /* ============================================================================

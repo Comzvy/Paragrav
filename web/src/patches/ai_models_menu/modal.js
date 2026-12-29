@@ -3726,7 +3726,7 @@ function openAiModelsModal(initialProvider, initialTab) {
         var mMetaTxt = document.createElement('span');
         mMetaTxt.className = 'agy-ai-model-summary-meta-txt';
         var shortId = (m.modelId || '').indexOf('/') !== -1 ? m.modelId.split('/').slice(1).join('/') : (m.modelId || '');
-        var rSummary = [ctxLabel + (ctxLabel ? ' ctx' : ''), shortId].filter(Boolean).join(' • ');
+        var rSummary = [ctxLabel, shortId].filter(Boolean).join(' • ');
         mMetaTxt.textContent = rSummary;
         mMetaTxt.title = m.modelId || '';
         mMeta.appendChild(mMetaTxt);
@@ -3808,7 +3808,7 @@ function openAiModelsModal(initialProvider, initialTab) {
               }
               ctxInput.className = 'agy-ai-ctx-input';
               updateCtxHint(parsed);
-              mMetaTxt.textContent = [formatTokenCount(m.maxTokens) + (formatTokenCount(m.maxTokens) ? ' ctx' : ''), shortId].filter(Boolean).join(' • ');
+              mMetaTxt.textContent = [formatTokenCount(m.maxTokens), shortId].filter(Boolean).join(' • ');
             } else {
               ctxInput.className = 'agy-ai-ctx-input invalid';
             }

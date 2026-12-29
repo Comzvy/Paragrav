@@ -1636,7 +1636,12 @@ html.dark #agy-shortcuts-modal kbd {
  * ============================================================================ */
 html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar {
   width: 6px;
-  height: 6px;
+  height: 0;
+}
+
+html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar:horizontal {
+  display: none;
+  height: 0;
 }
 
 html[data-agy-desktop-platform="windows"] ::-webkit-scrollbar-track {

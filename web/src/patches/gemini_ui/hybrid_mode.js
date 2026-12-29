@@ -189,10 +189,13 @@ function getAgyHmCss() {
     '  margin: 0 -10px;',
     '  padding: 0 10px 2px 10px;',
     '  scrollbar-width: none;',
+    '  -ms-overflow-style: none;',
     '  -webkit-overflow-scrolling: touch;',
     '}',
     '.agy-hm-mode-pills::-webkit-scrollbar {',
     '  display: none;',
+    '  width: 0;',
+    '  height: 0;',
     '}',
     '.agy-hm-mode-pill {',
     '  appearance: none;',
@@ -361,9 +364,12 @@ function getAgyHmCss() {
     '  flex-wrap: nowrap;',
     '  padding-bottom: 2px;',
     '  scrollbar-width: none;',
+    '  -ms-overflow-style: none;',
     '}',
     '.agy-hm-recent-strip::-webkit-scrollbar {',
     '  display: none;',
+    '  width: 0;',
+    '  height: 0;',
     '}',
     '.agy-hm-recent-chip {',
     '  appearance: none;',
@@ -568,6 +574,13 @@ function getAgyHmCss() {
     '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 10%, var(--card, #ffffff));',
     '  border: 1px solid var(--border, rgba(128,128,128,0.2));',
     '  overflow-x: auto;',
+    '  scrollbar-width: none;',
+    '  -ms-overflow-style: none;',
+    '}',
+    '.agy-hm-effort-tray::-webkit-scrollbar {',
+    '  display: none;',
+    '  width: 0;',
+    '  height: 0;',
     '}',
     '.agy-hm-effort-opt {',
     '  appearance: none;',
@@ -1734,7 +1747,7 @@ function renderHmRecentBar(doc, recentSec, families, oState) {
   recentSec.appendChild(lbl);
 
   var strip = doc.createElement('div');
-  strip.className = 'agy-hm-recent-strip';
+  strip.className = 'agy-hm-recent-strip scrollbar-none';
   var sel = findHmSelectedFamilyAndOpt(families, oState);
 
   entries.forEach(function (ent) {
@@ -1788,7 +1801,7 @@ function renderHmModeBar(doc, modeBar, families, oState) {
   row.className = 'agy-hm-mode-row';
 
   var pills = doc.createElement('div');
-  pills.className = 'agy-hm-mode-pills';
+  pills.className = 'agy-hm-mode-pills scrollbar-none';
   var activeModeId = getHmActiveModeId(families, oState);
 
   AGY_HM_MODES.forEach(function (m) {
@@ -1898,7 +1911,7 @@ function renderHmFooter(doc, footerEl, families, oState) {
 
   if (agyHmState.effortMenuOpen && hasMultiEffort) {
     var tray = doc.createElement('div');
-    tray.className = 'agy-hm-effort-tray';
+    tray.className = 'agy-hm-effort-tray scrollbar-none';
     sel.family.options.forEach(function (opt) {
       var btn = doc.createElement('button');
       btn.type = 'button';

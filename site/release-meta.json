@@ -1,14 +1,14 @@
 {
-  "version": "v1.1.6-rc.6",
-  "version_code": 56,
+  "version": "v1.1.6-rc.7",
+  "version_code": 57,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
-  "android_bridge_methods": 120,
+  "android_bridge_methods": 129,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Concise Auto-Generated Conversation Titles (88efe02, da10a29, 6cd4b06): Enforced a strict 28-character limit (MaxConversationTitleRunes / MAX_CONVERSATION_TITLE_CHARS / MAX_TITLE_CHARS), topic-relevance prompt rewriting, anti-workspace-echo filtering, language matching, and filler-word stripping across Go BYOK/Hybrid proxy (go/internal/byok/title_gen.go, go/internal/byok/server.go, go/pkg/byok/byok.go), Desktop gateway (desktop/internal/gateway/ai_router.go), Android Kotlin proxies including HTTP chunked SSE decoding (app/src/main/kotlin/com/paragrav/ai/TitleGenOptimizer.kt, CloudCodeHybridProxy.kt, AiModelManager.kt), and remote app/src/main/assets/remote/byok-proxy.mjs.",
-    "AI Models Menu Concept C (7206d4a): Implemented grouped model list and floating action dock (web/src/patches/ai_models_menu/modal.js, web/src/patches/ai_models_menu/styles.js, go/internal/builder/webpatch/models_grouped_dock_test.go).",
-    "Left Drawer Header Redesign (0040ef1): Redesigned the left drawer header with Chats title and quick actions (web/src/patches/gemini_ui/dom-hooks.js, web/src/patches/gemini_ui/drawer.js, go/internal/builder/webpatch/patches_ambient_theme.go, go/internal/builder/webpatch/drawer_header_redesign_test.go)."
+    "Official xAI / Grok Build Account Login (API Key & OAuth 2.0 PKCE): Added multi-account official xAI login across Go BYOK (go/internal/byok/xai.go, go/pkg/byok/byok.go), Android (XaiAuthManager.kt, AndroidBridge.kt, NativeAccountsSheet.kt), Windows Desktop (desktop/internal/bridge/dispatcher.go, desktop/internal/gateway/ai_store.go), and WebView UI (web/src/patches/google_accounts/).",
+    "CommandCode & xAI Quota / Billing Display: CommandCode: Persists planId from /v1/whoami and displays monthly/purchased/free credits alongside rolling 5-Hour and Weekly usage bars (go/internal/byok/commandcode.go, CommandCodeAuthManager.kt, NativeAccountsSheet.kt, modal.js) using best-effort /alpha/billing/credits, /alpha/billing/subscriptions, and /alpha/usage/summary fetches with graceful partial fallback.",
+    "Bridge & Test Parity: Extended token-gated bridges to 129 methods (syncCommandCodeQuota, saveXaiBillingConfig, syncXaiQuota) and 23 SSE/JS callbacks (__onAgCommandCodeQuotaResult, __onAgXaiQuotaResult) across Android and Windows Desktop, with updated Go, Desktop, and Android unit tests and synced documentation (docs/ARCHITECTURE.md, docs/usage.md)."
   ]
 }

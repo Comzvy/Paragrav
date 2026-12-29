@@ -713,7 +713,7 @@ function getGeminiDrawerCss() {
     '  color: var(--foreground, #1c1c1e);',
     '  font-weight: 600;',
     '}',
-    'html:not([data-agy-ambient="true"]) .agy-gem-settings-header[data-agy-hdr-scrolled="1"] {',
+    '.agy-gem-settings-header[data-agy-hdr-scrolled="1"] {',
     '  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.14)) !important;',
     '}',
     '[data-testid="open-settings-menu-btn"],',

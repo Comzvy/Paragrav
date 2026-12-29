@@ -1908,7 +1908,6 @@ function clearHeaderPillClasses(container, cls) {
 function syncHeaderPillJoinState(doc) {
   if (!doc || !doc.body) return false;
   var classes = getGeminiClassesSafe();
-  var root = doc.documentElement;
   var bar = null;
   var toolbar = null;
   var auxOuter = null;
@@ -1934,20 +1933,6 @@ function syncHeaderPillJoinState(doc) {
     leftGrp = findHeaderButtonGroup(toolbar, doc);
     rightGrp = findHeaderButtonGroup(auxOuter, doc);
   } catch (_) {}
-
-  // Ambient Glass relies on its own translucent header pills and must stay untouched.
-  if (root && typeof root.getAttribute === 'function' && root.getAttribute('data-agy-ambient') === 'true') {
-    clearHeaderPillClasses(toolbar, classes.HDR_PILL_LEFT);
-    clearHeaderPillClasses(auxOuter, classes.HDR_PILL_RIGHT);
-    gemToggleClass(leftGrp, classes.HDR_PILL_LEFT, false);
-    gemToggleClass(rightGrp, classes.HDR_PILL_RIGHT, false);
-    gemToggleClass(toolbar, classes.HDR_TOOLBAR_JOINED, false);
-    if (rightGrp && rightGrp.style) rightGrp.style.transform = '';
-    if (toolbar && toolbar.style && typeof toolbar.style.removeProperty === 'function') {
-      try { toolbar.style.removeProperty('--agy-hdr-aux-join-pad'); } catch (_) {}
-    }
-    return false;
-  }
 
   var shouldJoin = Boolean(
     headerGroupHasVisibleButton(leftGrp, doc) &&
@@ -2023,10 +2008,6 @@ function updateConversationTitleScrollAttr(el) {
 function syncConversationTitleScroll(doc) {
   if (!doc || !doc.body) return;
   try {
-    var root = doc.documentElement;
-    if (root && typeof root.getAttribute === 'function' && root.getAttribute('data-agy-ambient') === 'true') {
-      return;
-    }
     if (typeof doc.querySelectorAll !== 'function') return;
     var els = doc.querySelectorAll(
       '[data-main-content-header] nav ol > li:last-child [data-testid="breadcrumb-segment"], ' +
@@ -2751,13 +2732,6 @@ function installGeminiDomHooks(docArg) {
       var target = ev && ev.target;
       if (!target || target.nodeType !== 1 || typeof target.getAttribute !== 'function') return;
       if (target.getAttribute('data-testid') !== 'breadcrumb-segment') return;
-      var root = doc.documentElement;
-      if (root && typeof root.getAttribute === 'function' && root.getAttribute('data-agy-ambient') === 'true') {
-        if (typeof target.removeAttribute === 'function') {
-          target.removeAttribute('data-agy-title-scroll');
-        }
-        return;
-      }
       var winW = (typeof window !== 'undefined' && typeof window.innerWidth === 'number') ? window.innerWidth : 0;
       if (winW > 600) {
         if (typeof target.removeAttribute === 'function') {

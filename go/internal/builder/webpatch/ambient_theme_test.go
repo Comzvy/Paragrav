@@ -2332,7 +2332,7 @@ function pageHtml(mode) {
     assert.strictEqual(android.fast, 'true', 'Android activates fast-glass');
     assert.strictEqual(android.inFlowBlurredCount, 0, 'Android in-flow/scrolling elements MUST stay strictly zero-blur');
     assert.ok(android.rootGlowImg && android.rootGlowImg.includes('radial-gradient('), 'single root #agy-ambient-glass-bg::before owns the ambient radial light');
-    assert.strictEqual(android.titleBarBg, 'rgba(6, 8, 16, 0.28)', 'pane-title-bar gets neutral translucent glass header tint');
+    assert.strictEqual(android.titleBarBg, 'rgba(0, 0, 0, 0)', 'mobile pane-title-bar stays borderless transparent over single root ambient light');
     assert.strictEqual(android.auxClusterBg, 'rgba(0, 0, 0, 0)', 'top-right aux cluster wrapper is transparent (not opaque #03050C)');
     assert.strictEqual(android.winReserveBg, 'rgba(0, 0, 0, 0)', 'window-controls-reserve is transparent');
     assert.strictEqual(android.leftDrawerVis, 'hidden', 'closed portrait left drawer hidden');
@@ -3031,9 +3031,9 @@ function buildPageHtml(view, themeMode) {
       'Frame-0 (fallback 44px) MUST NOT overlap toggle-overview-panel and toggle-aux-sidebar: ' + JSON.stringify(topbarBeforeMeasure));
     assert.ok(topbarBeforeMeasure.moreRight <= topbarBeforeMeasure.overLeft + 0.5,
       'more-actions-overflow must not overlap toggle-overview-panel: ' + JSON.stringify(topbarBeforeMeasure));
-    assert.strictEqual(topbarBeforeMeasure.auxWrapBg, 'rgba(0, 0, 0, 0)', 'top-right aux wrapper must be transparent (zero black box)');
-    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(6, 8, 16, 0.28)', 'pane-title-bar keeps neutral translucent Ambient Glass tint');
-    assert.strictEqual(Math.round(topbarBeforeMeasure.auxW), 30, 'compact portrait toggle-aux-sidebar width is 30px');
+    assert.strictEqual(topbarBeforeMeasure.auxWrapBg, 'rgba(255, 255, 255, 0.11)', 'joined right pill half gets neutral Ambient Glass pill fill');
+    assert.strictEqual(topbarBeforeMeasure.barBg, 'rgba(0, 0, 0, 0)', 'mobile pane-title-bar stays borderless transparent over single root ambient light');
+    assert.strictEqual(Math.round(topbarBeforeMeasure.auxW), 36, 'joined portrait toggle-aux-sidebar width is 36px');
 
     const topbarAfterMeasure = await evalJs('(() => {' +
       'window.__measureRightCluster();' +

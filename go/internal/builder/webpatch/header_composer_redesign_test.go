@@ -64,9 +64,12 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 	}
 
 	surfaces := contents[filepath.Join("web", "src", "patches", "gemini_ui", "surfaces.js")]
+	if strings.Contains(surfaces, `data-agy-ambient="true"`) {
+		t.Fatal("surfaces.js must not exclude Ambient Glass from Concept B mobile header or Concept E title scroll")
+	}
 	for _, needle := range []string{
-		"html:not([data-agy-ambient=\"true\"]) [data-testid=\"pane-title-bar\"]",
-		"html:not([data-agy-ambient=\"true\"]) [data-main-content-header]",
+		"[data-testid=\"pane-title-bar\"]",
+		"[data-main-content-header]",
 		"[data-main-content-header]::after",
 		"div.absolute.left-0.top-0.z-50:not(.bottom-0):not(.surface-opaque)",
 		"[data-testid=\"pane-titlebar-toolbar\"][data-reveal-on-hover]",
@@ -87,6 +90,42 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 	} {
 		if !strings.Contains(surfaces, needle) {
 			t.Fatalf("surfaces.js missing expected Concept B header contract %q", needle)
+		}
+	}
+	if strings.Contains(composer, "background-color: rgba(255, 255, 255, 0.10) !important;") {
+		t.Fatal("composer.js must use mode-aware --agy-amb-btn-bg instead of hardcoded dark-only rgba(255, 255, 255, 0.10)")
+	}
+	for _, needle := range []string{
+		"var(--agy-amb-btn-bg,",
+		"var(--agy-amb-border,",
+	} {
+		if !strings.Contains(composer, needle) {
+			t.Fatalf("composer.js missing Ambient Light/Dark parity token %q", needle)
+		}
+	}
+	drawerRaw, dErr := os.ReadFile(filepath.Join(repoRoot, "web", "src", "patches", "gemini_ui", "drawer.js"))
+	if dErr != nil {
+		t.Fatalf("read drawer.js: %v", dErr)
+	}
+	if strings.Contains(string(drawerRaw), `html:not([data-agy-ambient="true"]) .agy-gem-settings-header[data-agy-hdr-scrolled="1"]`) {
+		t.Fatal("drawer.js must not exclude Ambient Glass from scrolled Settings collapsing header divider")
+	}
+	ambientStylesRaw, aErr := os.ReadFile(filepath.Join(repoRoot, "web", "src", "patches", "ambient_theme", "styles.js"))
+	if aErr != nil {
+		t.Fatalf("read ambient_theme/styles.js: %v", aErr)
+	}
+	ambientStyles := string(ambientStylesRaw)
+	for _, needle := range []string{
+		"--gem-header-fade: none !important;",
+		"--gem-hdr-pill-bg: var(--agy-amb-glass-pill) !important;",
+		"--gem-hdr-pill-border: var(--agy-amb-pill-border) !important;",
+		".agy-gem-hdr-pill-left",
+		".agy-gem-hdr-pill-right",
+		".bg-background.agy-gem-hdr-pill-right",
+		".agy-gem-settings-header[data-agy-hdr-scrolled=\"1\"]",
+	} {
+		if !strings.Contains(ambientStyles, needle) {
+			t.Fatalf("ambient_theme/styles.js missing Concept B / Settings header parity rule %q", needle)
 		}
 	}
 	for _, forbidden := range []string{
@@ -535,12 +574,37 @@ async function runTests() {
   assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "", "desktop clears inline pad");
   assert.strictEqual(rightGrp.style.transform, "", "desktop clears transform");
 
-  // Ambient Glass disables join classes
+  // Ambient Glass keeps Concept B joined header pills and Concept E title scroll enabled
+  win.innerWidth = 390;
+  const nav = makeEl("nav");
+  const ol = makeEl("ol");
+  const liProj = makeEl("li");
+  const liTitle = makeEl("li");
+  const segTitle = makeEl("span", { "data-testid": "breadcrumb-segment" });
+  segTitle.clientWidth = 120;
+  segTitle.scrollWidth = 260;
+  segTitle.scrollLeft = 0;
+  liTitle.appendChild(segTitle);
+  ol.appendChild(liProj);
+  ol.appendChild(liTitle);
+  nav.appendChild(ol);
+  mainHeader.appendChild(nav);
+  const origQuerySelectorAll = doc.querySelectorAll;
+  doc.querySelectorAll = (sel) => {
+    if (sel.includes("nav ol > li:last-child [data-testid=\"breadcrumb-segment\"]")) {
+      return [segTitle];
+    }
+    return origQuerySelectorAll(sel);
+  };
   html.setAttribute("data-agy-ambient", "true");
   api.syncState();
-  assert.strictEqual(leftGrp.classList.contains("agy-gem-hdr-pill-left"), false, "ambient glass clears left pill");
-  assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), false, "ambient glass clears toolbar joined");
-  assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), false, "ambient glass clears right pill");
+  assert.strictEqual(leftGrp.classList.contains("agy-gem-hdr-pill-left"), true, "ambient glass keeps left pill joined");
+  assert.strictEqual(toolbar.classList.contains("agy-gem-hdr-toolbar-joined"), true, "ambient glass keeps toolbar joined");
+  assert.strictEqual(rightGrp.classList.contains("agy-gem-hdr-pill-right"), true, "ambient glass keeps right pill joined");
+  assert.strictEqual(toolbar.style.getPropertyValue("--agy-hdr-aux-join-pad"), "80px", "ambient glass computes aux join pad");
+  assert.strictEqual(segTitle.getAttribute("data-agy-title-scroll"), "1", "ambient glass keeps overflowing conversation title scroll fade");
+  doc.querySelectorAll = origQuerySelectorAll;
+  mainHeader.removeChild(nav);
   html.removeAttribute("data-agy-ambient");
 
   // Empty toolbar (home screen) clears join classes

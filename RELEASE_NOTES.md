@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.12
+
+Paragrav `v1.1.6-rc.12` (`versionCode 62`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.11`, `v1.1.6-rc.10`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Concept D Model Picker, Compact Modes & All-Model Brand Icons (`0025f96`):**
+  - Replaced the Concept 2 overlay with the Concept D model selector: clean header (`Model`, `Usage`, `Refresh`), compact single-row `Choose mode` strip (`Fast | Balanced | Deep | Hybrid`) with customizable Default/Custom presets, persistent IME-safe search bar, `RECENT` chips, family-deduplicated sections (`GOOGLE ACCOUNT`, `CUSTOM API KEY`, `LOCAL`), inline `Thinking` effort tray, and a 2-slot `PLAN`/`RUN` Hybrid route editor with a shared single-select picker (`web/src/patches/gemini_ui/hybrid_mode.js`).
+  - Added brand icons/logos across all models (Google Account, Custom API Key/BYOK, and Local) with light/dark brand color styling and `data-model-id` / `title` icon fallback matching (`web/src/patches/gemini_ui/dom-hooks.js`, `hybrid_mode.js`).
+  - Extended `__agOrchestratorBridge` across all bridge variants with `isLocal`, `selectedModelValue`, `models`, and `selectModel(target)` while preserving Cloud Remote BYOK blocking and ref-counted focus suppression (`go/internal/builder/webpatch/patches_hybrid.go`).
+
+---
+
 ## v1.1.6-rc.11
 
 Paragrav `v1.1.6-rc.11` (`versionCode 61`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.10`, `v1.1.6-rc.9`, `v1.1.5`, and earlier `v1.x` releases.

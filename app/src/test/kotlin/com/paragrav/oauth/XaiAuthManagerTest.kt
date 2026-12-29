@@ -136,6 +136,17 @@ class XaiAuthManagerTest {
                     .put("enabled", true),
             ),
         )
+        val upserted = XaiAuthManager.upsertCredentialsInConfig(
+            cfg,
+            XaiAuthManager.Credentials(
+                authMode = "oauth",
+                apiKey = "xai-SUPER-SECRET-ACCESS-TOKEN",
+                refreshToken = "xai-SUPER-SECRET-REFRESH-TOKEN",
+                oauthClientId = "oauth_client_123",
+                oauthClientSecret = "xai-SUPER-SECRET-CLIENT-SECRET",
+                email = "secret@x.ai",
+            ),
+        )
         val status = XaiAuthManager.buildAccountsStatusJsonFromConfig(upserted)
         require(!status.contains("xai-SUPER-SECRET")) { "secret leaked in status JSON: $status" }
         require(status.contains("\"hasRefreshToken\":true")) { "expected hasRefreshToken true: $status" }

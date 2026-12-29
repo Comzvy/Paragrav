@@ -15,7 +15,9 @@ import com.paragrav.update.AppUpdateManager
 import com.paragrav.update.CoreUpdateManager
 import com.paragrav.util.UriDispatcher
 import org.json.JSONObject
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Full native Android Software Update sheet backed directly by [AppUpdateManager].
@@ -94,6 +96,8 @@ object NativeUpdatesSheet {
         private var currentCoreState: JSONObject = parseCoreStateJson(CoreUpdateManager.getStateJson(appCtx))
         private var lastRenderedNotesKey: String = ""
         private var cachedNotesCard: LinearLayout? = null
+        private var notesExpanded: Boolean = false
+        private var notesExpandedKey: String = ""
         private var suppressToggleCallbacks: Boolean = false
 
         private val stateListener = AppUpdateManager.StateListener { stateJson ->
@@ -145,6 +149,9 @@ object NativeUpdatesSheet {
             val p = sheet.palette
             val phase = st.state.lowercase(Locale.US)
             val latest = st.latestRelease
+            val cs = currentCoreState
+            val corePhase = cs.optString("state", "idle").lowercase(Locale.US)
+            val coreUpdateAvail = cs.optBoolean("updateAvailable", false)
 
             val (badgeText, badgeTone) = when {
                 phase == "downloading" -> "${st.progressPercent.coerceIn(0, 100)}%" to NativeBottomSheet.BadgeTone.ACCENT
@@ -155,14 +162,13 @@ object NativeUpdatesSheet {
                 st.updateAvailable && latest != null -> "v${latest.version}" to NativeBottomSheet.BadgeTone.ACCENT
                 else -> "Up to date" to NativeBottomSheet.BadgeTone.SUCCESS
             }
-            val subText = buildString {
-                append("Installed v").append(st.currentVersion)
-                if (st.currentVersionCode > 0) {
-                    append(" (build ").append(st.currentVersionCode).append(')')
-                }
+            val subText = if (st.lastCheckAt.isBlank()) {
+                "Not checked yet"
+            } else {
+                "Checked ${formatRelativeTimestamp(st.lastCheckAt, System.currentTimeMillis())}"
             }
             sheet.setHeader(
-                title = "Software Update",
+                title = "Updates",
                 subtitle = subText,
                 trailingView = sheet.createBadge(badgeText, badgeTone),
             )
@@ -170,149 +176,24 @@ object NativeUpdatesSheet {
             val prevScrollY = sheet.bodyScrollView.scrollY
             sheet.clearBody()
 
-            // 1. Hero status card
-            val heroCard = sheet.createCard(elevated = false, accented = st.updateAvailable || phase == "ready")
-            val headline = TextView(sheet.activity).apply {
-                text = resolveHeadline(st)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(p.textPrimary)
-            }
-            heroCard.addView(headline)
-
-            val statusDetail = resolveStatusSubtitle(st)
-            if (statusDetail.isNotEmpty()) {
-                val subTv = TextView(sheet.activity).apply {
-                    text = statusDetail
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setLineSpacing(0f, 1.25f)
-                    setTextColor(p.textSecondary)
-                }
-                heroCard.addView(
-                    subTv,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = sheet.dp(4) },
-                )
-            }
-
-            // Pill badges row
-            val pillsRow = sheet.createRow(Gravity.CENTER_VERTICAL)
-            if (latest != null && st.updateAvailable) {
-                pillsRow.addView(
-                    sheet.createBadge(
-                        "v${st.currentVersion} \u2192 v${latest.version}",
-                        NativeBottomSheet.BadgeTone.ACCENT,
-                    ),
-                )
-            } else {
-                pillsRow.addView(
-                    sheet.createBadge(
-                        "v${st.currentVersion}",
-                        NativeBottomSheet.BadgeTone.NEUTRAL,
-                    ),
-                )
-            }
-            if (latest != null && latest.assetSize > 0L) {
-                pillsRow.addView(
-                    sheet.createBadge(formatByteSize(latest.assetSize), NativeBottomSheet.BadgeTone.NEUTRAL),
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginStart = sheet.dp(6) },
-                )
-            }
-            if (latest != null && latest.prerelease) {
-                pillsRow.addView(
-                    sheet.createBadge("Pre-release", NativeBottomSheet.BadgeTone.WARNING),
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginStart = sheet.dp(6) },
-                )
-            }
-            if (phase == "ready" && st.checksumVerified) {
-                pillsRow.addView(
-                    sheet.createBadge("SHA-256 Verified", NativeBottomSheet.BadgeTone.SUCCESS),
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { marginStart = sheet.dp(6) },
-                )
-            }
-            heroCard.addView(
-                pillsRow,
+            // 1. Single combined card: Paragrav + Core & Web
+            val combinedCard = sheet.createCard(
+                elevated = false,
+                accented = st.updateAvailable || phase == "ready" || coreUpdateAvail || corePhase == "installed",
+            )
+            populateParagravRow(combinedCard, st, phase, latest)
+            combinedCard.addView(
+                sheet.createDivider(),
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = sheet.dp(10) },
+                    maxOf(1, sheet.dp(1)),
+                ).apply {
+                    topMargin = sheet.dp(12)
+                    bottomMargin = sheet.dp(12)
+                },
             )
-
-            // Download / verify progress bar
-            if (phase == "downloading" || phase == "verifying") {
-                val pct = if (phase == "verifying") 100 else st.progressPercent.coerceIn(0, 100)
-                val bar = sheet.createProgressBar(pct, fillColor = p.progressFill, heightDp = 8)
-                heroCard.addView(
-                    bar,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        sheet.dp(8),
-                    ).apply { topMargin = sheet.dp(12) },
-                )
-                val metaRow = sheet.createRow(Gravity.CENTER_VERTICAL)
-                val leftMeta = TextView(sheet.activity).apply {
-                    text = if (phase == "verifying") {
-                        "Verifying SHA-256 digest & APK signature..."
-                    } else {
-                        val dl = formatByteSize(st.downloadedBytes)
-                        val tot = formatByteSize(if (st.totalBytes > 0L) st.totalBytes else (latest?.assetSize ?: 0L))
-                        if (dl.isNotEmpty() && tot.isNotEmpty()) "$dl / $tot" else dl.ifEmpty { "Downloading..." }
-                    }
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setTextColor(p.textMuted)
-                }
-                val rightMeta = TextView(sheet.activity).apply {
-                    text = "$pct%"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(p.accent)
-                }
-                metaRow.addView(leftMeta, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                metaRow.addView(rightMeta)
-                heroCard.addView(
-                    metaRow,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = sheet.dp(6) },
-                )
-            }
-
-            if (st.lastCheckAt.isNotEmpty()) {
-                val checkedTv = TextView(sheet.activity).apply {
-                    text = "Last checked: ${formatDisplayTimestamp(st.lastCheckAt)}"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(p.textMuted)
-                }
-                heroCard.addView(
-                    checkedTv,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ).apply { topMargin = sheet.dp(8) },
-                )
-            }
-            sheet.addBodyView(heroCard)
-
-            // 1b. Standalone Core & Web Bundle card (download/update core separately from APK)
-            sheet.addBodyView(
-                buildCoreBundleCard(),
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = sheet.dp(10) },
-            )
+            populateCoreRow(combinedCard, cs, corePhase, coreUpdateAvail)
+            sheet.addBodyView(combinedCard)
 
             // 2. Permission warning or Error banner
             if (phase == "ready" && st.needsInstallPermission) {
@@ -339,17 +220,25 @@ object NativeUpdatesSheet {
                 )
             }
 
-            // 3. Release notes ("What's New")
-            if (latest != null && latest.notes.isNotBlank()) {
-                val notesKey = "${latest.version}::${latest.notes}"
-                val notesCard = if (cachedNotesCard != null && lastRenderedNotesKey == notesKey) {
+            // 3. Release notes ("What's New") — only when there is an active update phase
+            val showNotes = latest != null &&
+                latest.notes.isNotBlank() &&
+                (phase == "available" || phase == "downloading" || phase == "verifying" || phase == "ready")
+            if (showNotes && latest != null) {
+                val baseNotesKey = "${latest.version}::${latest.notes}"
+                if (notesExpandedKey != baseNotesKey) {
+                    notesExpandedKey = baseNotesKey
+                    notesExpanded = false
+                }
+                val renderKey = "$baseNotesKey::$notesExpanded"
+                val notesCard = if (cachedNotesCard != null && lastRenderedNotesKey == renderKey) {
                     val existing = cachedNotesCard!!
                     (existing.parent as? ViewGroup)?.removeView(existing)
                     existing
                 } else {
-                    buildReleaseNotesCard(latest).also {
+                    buildReleaseNotesCard(latest, expanded = notesExpanded).also {
                         cachedNotesCard = it
-                        lastRenderedNotesKey = notesKey
+                        lastRenderedNotesKey = renderKey
                     }
                 }
                 sheet.addBodyView(
@@ -361,53 +250,7 @@ object NativeUpdatesSheet {
                 )
             }
 
-            // 4. Update channel & auto-check settings card
-            sheet.addBodyView(
-                sheet.createSectionLabel("Update Preferences"),
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = sheet.dp(14) },
-            )
-            val prefsCard = sheet.createCard(elevated = false)
-            suppressToggleCallbacks = true
-            val autoRow = sheet.createToggleRow(
-                title = "Auto-check on launch",
-                subtitle = "Quietly check GitHub Releases for new Paragrav builds.",
-                checked = st.autoCheck,
-            ) { checked ->
-                if (!suppressToggleCallbacks) {
-                    val patch = JSONObject().put("autoCheck", checked).toString()
-                    val next = AppUpdateManager.updatePreferences(appCtx, patch)
-                    currentState = parseStateSnapshot(next)
-                    render()
-                }
-            }
-            val preRow = sheet.createToggleRow(
-                title = "Include pre-releases",
-                subtitle = "Check beta and release-candidate builds in addition to stable releases.",
-                checked = st.includePrereleases,
-            ) { checked ->
-                if (!suppressToggleCallbacks) {
-                    val patch = JSONObject().put("includePrereleases", checked).toString()
-                    val next = AppUpdateManager.updatePreferences(appCtx, patch)
-                    currentState = parseStateSnapshot(next)
-                    render()
-                }
-            }
-            suppressToggleCallbacks = false
-            prefsCard.addView(autoRow)
-            prefsCard.addView(
-                sheet.createDivider(),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, sheet.dp(1))).apply {
-                    topMargin = sheet.dp(6)
-                    bottomMargin = sheet.dp(6)
-                },
-            )
-            prefsCard.addView(preRow)
-            sheet.addBodyView(prefsCard)
-
-            // 5. Sticky footer actions
+            // 4. Sticky footer actions
             renderFooter(st, phase, latest)
 
             if (prevScrollY > 0) {
@@ -417,12 +260,149 @@ object NativeUpdatesSheet {
             }
         }
 
-        private fun buildReleaseNotesCard(release: ParsedRelease): LinearLayout {
+        private fun populateParagravRow(
+            container: LinearLayout,
+            st: ParsedUpdateState,
+            phase: String,
+            latest: ParsedRelease?,
+        ) {
+            val p = sheet.palette
+            val headerRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val titleTv = TextView(sheet.activity).apply {
+                text = "Paragrav"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            val (rowBadgeText, rowBadgeTone) = when {
+                phase == "downloading" -> "${st.progressPercent.coerceIn(0, 100)}%" to NativeBottomSheet.BadgeTone.ACCENT
+                phase == "verifying" -> "Verifying" to NativeBottomSheet.BadgeTone.ACCENT
+                phase == "ready" -> "Ready" to NativeBottomSheet.BadgeTone.SUCCESS
+                phase == "error" -> "Error" to NativeBottomSheet.BadgeTone.DANGER
+                st.checking || phase == "checking" -> "Checking..." to NativeBottomSheet.BadgeTone.ACCENT
+                st.updateAvailable && latest != null -> "Available" to NativeBottomSheet.BadgeTone.ACCENT
+                else -> "Up to date" to NativeBottomSheet.BadgeTone.SUCCESS
+            }
+            headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            headerRow.addView(sheet.createBadge(rowBadgeText, rowBadgeTone))
+            container.addView(headerRow)
+
+            val versionText = if (st.updateAvailable && latest != null) {
+                "v${st.currentVersion} \u2192 v${latest.version}"
+            } else {
+                buildString {
+                    append("v").append(st.currentVersion)
+                    if (st.currentVersionCode > 0) {
+                        append(" \u00b7 build ").append(st.currentVersionCode)
+                    }
+                }
+            }
+            val verTv = TextView(sheet.activity).apply {
+                text = versionText
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+                setTextColor(if (st.updateAvailable && latest != null) p.accent else p.textPrimary)
+            }
+            container.addView(
+                verTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(3) },
+            )
+
+            // Subtitle / compact chips (size, Pre-release only when latest.prerelease == true, SHA-256 Verified)
+            val pillsRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            var pillCount = 0
+            fun addPill(label: String, tone: NativeBottomSheet.BadgeTone) {
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (pillCount > 0) marginStart = sheet.dp(6)
+                }
+                pillsRow.addView(sheet.createBadge(label, tone), lp)
+                pillCount++
+            }
+            if (latest != null && latest.assetSize > 0L) {
+                addPill(formatByteSize(latest.assetSize), NativeBottomSheet.BadgeTone.NEUTRAL)
+            }
+            if (latest != null && latest.prerelease) {
+                addPill("Pre-release", NativeBottomSheet.BadgeTone.WARNING)
+            }
+            if (phase == "ready" && st.checksumVerified) {
+                addPill("SHA-256 Verified", NativeBottomSheet.BadgeTone.SUCCESS)
+            }
+            if (pillCount > 0) {
+                container.addView(
+                    pillsRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            } else {
+                val metaSub = TextView(sheet.activity).apply {
+                    text = "Android ARM64"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTextColor(p.textMuted)
+                }
+                container.addView(
+                    metaSub,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(2) },
+                )
+            }
+
+            // Download / verify progress bar
+            if (phase == "downloading" || phase == "verifying") {
+                val pct = if (phase == "verifying") 100 else st.progressPercent.coerceIn(0, 100)
+                val bar = sheet.createProgressBar(pct, fillColor = p.progressFill, heightDp = 6)
+                container.addView(
+                    bar,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        sheet.dp(6),
+                    ).apply { topMargin = sheet.dp(10) },
+                )
+                val metaRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+                val leftMeta = TextView(sheet.activity).apply {
+                    text = if (phase == "verifying") {
+                        "Verifying SHA-256 and APK signature\u2026"
+                    } else {
+                        val dl = formatByteSize(st.downloadedBytes)
+                        val tot = formatByteSize(if (st.totalBytes > 0L) st.totalBytes else (latest?.assetSize ?: 0L))
+                        if (dl.isNotEmpty() && tot.isNotEmpty()) "$dl / $tot" else dl.ifEmpty { "Downloading\u2026" }
+                    }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTextColor(p.textMuted)
+                }
+                val rightMeta = TextView(sheet.activity).apply {
+                    text = "$pct%"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(p.accent)
+                }
+                metaRow.addView(leftMeta, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                metaRow.addView(rightMeta)
+                container.addView(
+                    metaRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(6) },
+                )
+            }
+        }
+
+        private fun buildReleaseNotesCard(release: ParsedRelease, expanded: Boolean): LinearLayout {
             val p = sheet.palette
             val card = sheet.createCard(elevated = true)
+            val displayVersion = release.version.ifEmpty { release.tagName.removePrefix("v") }
             val headerRow = sheet.createRow(Gravity.CENTER_VERTICAL)
             val labelTv = TextView(sheet.activity).apply {
-                text = "What's New in ${release.tagName.ifEmpty { "v${release.version}" }}"
+                text = "What's New in v$displayVersion"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(p.textPrimary)
@@ -430,14 +410,6 @@ object NativeUpdatesSheet {
                 ellipsize = TextUtils.TruncateAt.END
             }
             headerRow.addView(labelTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (release.publishedAt.isNotEmpty()) {
-                val dateTv = TextView(sheet.activity).apply {
-                    text = formatDisplayTimestamp(release.publishedAt)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    setTextColor(p.textMuted)
-                }
-                headerRow.addView(dateTv)
-            }
             card.addView(headerRow)
             card.addView(
                 sheet.createDivider(),
@@ -447,9 +419,15 @@ object NativeUpdatesSheet {
                 },
             )
 
-            val blocks = parseReleaseNotes(release.notes)
-            for (i in blocks.indices) {
-                val block = blocks[i]
+            val allBlocks = parseReleaseNotes(release.notes)
+            val bulletBlocks = allBlocks.filter { it.kind == NoteKind.BULLET }
+            val previewSource = if (bulletBlocks.isNotEmpty()) bulletBlocks else allBlocks
+            val previewBlocks = previewSource.take(3)
+            val blocksToShow = if (expanded) allBlocks else previewBlocks
+            val canToggleExpand = expanded || allBlocks.size > previewBlocks.size
+
+            for (i in blocksToShow.indices) {
+                val block = blocksToShow[i]
                 val tv = TextView(sheet.activity).apply {
                     when (block.kind) {
                         NoteKind.HEADING -> {
@@ -476,6 +454,10 @@ object NativeUpdatesSheet {
                             setTextColor(p.textSecondary)
                         }
                     }
+                    if (!expanded) {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
                     setLineSpacing(0f, 1.28f)
                 }
                 val linkUrl = block.linkUrl
@@ -497,16 +479,39 @@ object NativeUpdatesSheet {
                     },
                 )
             }
+
+            if (canToggleExpand) {
+                val toggleTv = TextView(sheet.activity).apply {
+                    text = if (expanded) "See less" else "See more"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(p.accent)
+                    setPadding(0, sheet.dp(6), sheet.dp(8), sheet.dp(2))
+                    setOnClickListener {
+                        notesExpanded = !notesExpanded
+                        render()
+                    }
+                }
+                card.addView(
+                    toggleTv,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(4) },
+                )
+            }
             return card
         }
 
-        private fun buildCoreBundleCard(): LinearLayout {
+        private fun populateCoreRow(
+            container: LinearLayout,
+            cs: JSONObject,
+            phase: String,
+            updateAvail: Boolean,
+        ) {
             val p = sheet.palette
-            val cs = currentCoreState
-            val phase = cs.optString("state", "idle").lowercase(Locale.US)
             val installedVer = cs.optString("installedCoreVersion", "0.0.0")
             val isStandalone = cs.optBoolean("isStandaloneInstalled", false)
-            val updateAvail = cs.optBoolean("updateAvailable", false)
             val restartReq = cs.optBoolean("restartRequired", false)
             val latest = cs.optJSONObject("latestBundle")
             val latestVer = latest?.optString("coreVersion", "").orEmpty()
@@ -516,11 +521,10 @@ object NativeUpdatesSheet {
                 cs.optString("lastError", "")
             }
 
-            val card = sheet.createCard(elevated = false, accented = updateAvail || phase == "installed")
             val headerRow = sheet.createRow(Gravity.CENTER_VERTICAL)
             val titleTv = TextView(sheet.activity).apply {
-                text = "Core & Web Bundle"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                text = "Core & Web"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(p.textPrimary)
             }
@@ -536,36 +540,57 @@ object NativeUpdatesSheet {
             }
             headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             headerRow.addView(sheet.createBadge(badgeText, badgeTone))
-            card.addView(headerRow)
+            container.addView(headerRow)
 
-            val metaTv = TextView(sheet.activity).apply {
-                text = buildString {
-                    append("Active core v").append(installedVer)
-                    if (updateAvail && latestVer.isNotEmpty()) {
-                        append(" \u2192 v").append(latestVer)
-                    }
-                    if (latestSize > 0L && updateAvail) {
-                        append(" (").append(formatByteSize(latestSize)).append(')')
-                    }
-                    if (msg.isNotEmpty()) {
-                        append('\n').append(msg)
-                    }
+            val versionLine = buildString {
+                append("v").append(installedVer)
+                if (updateAvail && latestVer.isNotEmpty()) {
+                    append(" \u2192 v").append(latestVer)
                 }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-                setLineSpacing(0f, 1.2f)
-                setTextColor(if (phase == "error") p.danger else p.textSecondary)
+                if (latestSize > 0L && updateAvail) {
+                    append(" (").append(formatByteSize(latestSize)).append(')')
+                }
             }
-            card.addView(
-                metaTv,
+            val verTv = TextView(sheet.activity).apply {
+                text = versionLine
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+                setTextColor(p.textPrimary)
+            }
+            container.addView(
+                verTv,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = sheet.dp(4) },
+                ).apply { topMargin = sheet.dp(3) },
+            )
+
+            val subLabel = when (phase) {
+                "checking" -> "Checking core bundle\u2026"
+                "verifying" -> "Verifying SHA-256\u2026"
+                "installing" -> "Installing core\u2026"
+                "error", "incompatible" -> msg.ifEmpty { "Core bundle issue" }
+                "installed" -> if (restartReq) msg.ifEmpty { "Restart required to activate new core." } else msg.ifEmpty { "Core updated." }
+                "available" -> msg.ifEmpty { "Core update ready to download." }
+                "downloading" -> msg.ifEmpty { "Downloading core bundle\u2026" }
+                else -> if (isStandalone) "Standalone package" else "Bundled package"
+            }
+            val subTv = TextView(sheet.activity).apply {
+                text = subLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setLineSpacing(0f, 1.2f)
+                setTextColor(if (phase == "error") p.danger else p.textMuted)
+            }
+            container.addView(
+                subTv,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(2) },
             )
 
             if (phase == "downloading" || phase == "verifying" || phase == "installing") {
                 val bar = sheet.createProgressBar(if (phase == "downloading") pct else 100, fillColor = p.progressFill, heightDp = 6)
-                card.addView(
+                container.addView(
                     bar,
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -574,74 +599,61 @@ object NativeUpdatesSheet {
                 )
             }
 
-            val btnRow = sheet.createRow(Gravity.CENTER_VERTICAL)
-            when (phase) {
-                "downloading" -> {
-                    btnRow.addView(
-                        sheet.createDangerButton("Cancel Core Download") {
-                            currentCoreState = parseCoreStateJson(CoreUpdateManager.cancelCoreDownload(appCtx))
-                            render()
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                    )
+            // Show an action button only when Core requires action (never on idle / checking / verifying / installing)
+            val actionBtn: View? = when {
+                phase == "downloading" -> sheet.createDangerButton("Cancel Core Download") {
+                    currentCoreState = parseCoreStateJson(CoreUpdateManager.cancelCoreDownload(appCtx))
+                    render()
                 }
-                "available" -> {
-                    btnRow.addView(
-                        sheet.createSecondaryButton("Download Core v$latestVer") {
-                            currentCoreState = parseCoreStateJson(CoreUpdateManager.startCoreDownloadAsync(appCtx))
-                            render()
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                    )
+                phase == "available" -> sheet.createSecondaryButton("Download Core v$latestVer") {
+                    currentCoreState = parseCoreStateJson(CoreUpdateManager.startCoreDownloadAsync(appCtx))
+                    render()
                 }
-                "verifying", "installing", "checking" -> {
-                    val busyBtn = sheet.createSecondaryButton(
-                        when (phase) {
-                            "checking" -> "Checking core bundle..."
-                            "verifying" -> "Verifying SHA-256..."
-                            else -> "Installing core..."
-                        },
-                    ) {}.apply {
-                        isEnabled = false
-                        alpha = 0.65f
-                    }
-                    btnRow.addView(
-                        busyBtn,
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                    )
+                phase == "installed" && restartReq -> sheet.createPrimaryButton("Restart now") {
+                    sheet.dismiss(animated = true)
+                    CoreRuntimeState.markCoreRestarting()
+                    CoreServiceLauncher.stop(appCtx)
+                    CoreServiceLauncher.start(appCtx)
+                    MainActivity.notifyCoreRestarting()
                 }
-                else -> {
-                    if (restartReq) {
-                        btnRow.addView(
-                            sheet.createPrimaryButton("Restart now") {
-                                sheet.dismiss(animated = true)
-                                CoreRuntimeState.markCoreRestarting()
-                                CoreServiceLauncher.stop(appCtx)
-                                CoreServiceLauncher.start(appCtx)
-                                MainActivity.notifyCoreRestarting()
-                            },
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                        )
-                    } else {
-                        btnRow.addView(
-                            sheet.createSecondaryButton("Check Core Update") {
-                                currentCoreState = parseCoreStateJson(CoreUpdateManager.checkForCoreUpdatesAsync(appCtx, force = true))
-                                render()
-                            },
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-                        )
-                    }
-                }
+                else -> null
             }
-            card.addView(
-                btnRow,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = sheet.dp(8) },
-            )
-            return card
+            if (actionBtn != null) {
+                container.addView(
+                    actionBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(10) },
+                )
+            }
         }
+
+        private fun triggerCheckBoth() {
+            val snap = AppUpdateManager.checkForUpdatesAsync(appCtx, force = true)
+            currentState = parseStateSnapshot(snap)
+            try {
+                currentCoreState = parseCoreStateJson(CoreUpdateManager.checkForCoreUpdatesAsync(appCtx, force = true))
+            } catch (_: Throwable) {
+                // Keep app check result visible if core check fails to start.
+            }
+            render()
+        }
+
+        private fun createCenteredTextLink(label: String, color: Int, onClick: () -> Unit): TextView =
+            TextView(sheet.activity).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(color)
+                val padV = sheet.dp(10)
+                setPadding(sheet.dp(16), padV, sheet.dp(16), padV)
+                minHeight = sheet.dp(40)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
 
         private fun parseCoreStateJson(raw: String): JSONObject {
             return try {
@@ -653,6 +665,7 @@ object NativeUpdatesSheet {
 
         private fun renderFooter(st: ParsedUpdateState, phase: String, latest: ParsedRelease?) {
             sheet.clearFooter()
+            val p = sheet.palette
             val releaseUrl = latest?.releaseUrl?.ifEmpty { AppUpdateManager.RELEASES_PAGE_URL }
                 ?: AppUpdateManager.RELEASES_PAGE_URL
             val hasApk = latest != null && latest.assetUrl.isNotEmpty()
@@ -691,7 +704,7 @@ object NativeUpdatesSheet {
                     sheet.setFooterViews(installBtn, laterBtn)
                 }
                 "checking" -> {
-                    val checkingBtn = sheet.createPrimaryButton("Checking GitHub Releases...") {}.apply {
+                    val checkingBtn = sheet.createPrimaryButton("Checking...") {}.apply {
                         isEnabled = false
                         alpha = 0.65f
                     }
@@ -699,7 +712,9 @@ object NativeUpdatesSheet {
                 }
                 "available" -> {
                     val primary = if (hasApk) {
-                        sheet.createPrimaryButton("Download v${latest.version}") {
+                        val dlSize = formatByteSize(latest.assetSize)
+                        val dlLabel = if (dlSize.isNotEmpty()) "Download $dlSize" else "Download v${latest.version}"
+                        sheet.createPrimaryButton(dlLabel) {
                             val snap = AppUpdateManager.startDownloadAsync(appCtx)
                             currentState = parseStateSnapshot(snap)
                             render()
@@ -710,51 +725,34 @@ object NativeUpdatesSheet {
                             sheet.dismiss(animated = true)
                         }
                     }
-                    val secondaryRow = sheet.createRow(Gravity.CENTER_VERTICAL)
-                    val laterBtn = sheet.createSecondaryButton("Remind Me Later") {
+                    val checkBtn = sheet.createSecondaryButton("Check for Updates") {
+                        triggerCheckBoth()
+                    }
+                    val laterLink = createCenteredTextLink("Later", p.textMuted) {
                         sheet.dismiss(animated = true)
                     }
-                    val githubBtn = sheet.createSecondaryButton("GitHub Releases") {
-                        UriDispatcher.open(host.activity, releaseUrl)
-                    }
-                    secondaryRow.addView(laterBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    secondaryRow.addView(
-                        githubBtn,
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginStart = sheet.dp(8)
-                        },
-                    )
-                    sheet.setFooterViews(primary, secondaryRow)
+                    sheet.setFooterViews(primary, checkBtn, laterLink)
                 }
                 else -> {
-                    val primary = if (phase == "error" && st.updateAvailable && hasApk) {
-                        sheet.createPrimaryButton("Try Again") {
+                    if (phase == "error" && st.updateAvailable && hasApk) {
+                        val retryBtn = sheet.createPrimaryButton("Try Again") {
                             val snap = AppUpdateManager.startDownloadAsync(appCtx)
                             currentState = parseStateSnapshot(snap)
                             render()
                         }
-                    } else {
-                        sheet.createPrimaryButton("Check for Updates") {
-                            val snap = AppUpdateManager.checkForUpdatesAsync(appCtx, force = true)
-                            currentState = parseStateSnapshot(snap)
-                            render()
+                        val checkBtn = sheet.createSecondaryButton("Check for Updates") {
+                            triggerCheckBoth()
                         }
+                        sheet.setFooterViews(retryBtn, checkBtn)
+                    } else {
+                        val checkBtn = sheet.createPrimaryButton("Check for Updates") {
+                            triggerCheckBoth()
+                        }
+                        val githubLink = createCenteredTextLink("GitHub", p.accent) {
+                            UriDispatcher.open(host.activity, releaseUrl)
+                        }
+                        sheet.setFooterViews(checkBtn, githubLink)
                     }
-                    val secondaryRow = sheet.createRow(Gravity.CENTER_VERTICAL)
-                    val githubBtn = sheet.createSecondaryButton("GitHub Releases") {
-                        UriDispatcher.open(host.activity, releaseUrl)
-                    }
-                    val closeBtn = sheet.createSecondaryButton("Close") {
-                        sheet.dismiss(animated = true)
-                    }
-                    secondaryRow.addView(githubBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    secondaryRow.addView(
-                        closeBtn,
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginStart = sheet.dp(8)
-                        },
-                    )
-                    sheet.setFooterViews(primary, secondaryRow)
                 }
             }
         }
@@ -855,6 +853,74 @@ object NativeUpdatesSheet {
         val s = isoUtc?.trim().orEmpty()
         if (s.isEmpty()) return ""
         return s.replace('T', ' ').removeSuffix("Z") + if (s.endsWith("Z")) " UTC" else ""
+    }
+
+    private val ISO_FRACTION_REGEX = Regex("\\.(\\d+)")
+    private val ISO_TZ_OFFSET_REGEX = Regex("([+-])(\\d{2}):(\\d{2})$")
+
+    @JvmStatic
+    fun formatRelativeTimestamp(isoUtc: String?, nowMs: Long): String {
+        val raw = isoUtc?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        return try {
+            val parsedMs = parseIsoUtcMillis(raw) ?: return formatDisplayTimestamp(raw)
+            val diffSec = maxOf(0L, (nowMs - parsedMs) / 1000L)
+            when {
+                diffSec < 45L -> "Just now"
+                diffSec < 60L * 60L -> {
+                    val mins = maxOf(1L, diffSec / 60L)
+                    if (mins == 1L) "1 minute ago" else "$mins minutes ago"
+                }
+                diffSec < 36L * 60L * 60L -> {
+                    val hours = maxOf(1L, diffSec / 3600L)
+                    if (hours == 1L) "1 hour ago" else "$hours hours ago"
+                }
+                else -> formatDisplayTimestamp(raw)
+            }
+        } catch (_: Throwable) {
+            formatDisplayTimestamp(raw)
+        }
+    }
+
+    private fun parseIsoUtcMillis(iso: String): Long? {
+        val normalized = ISO_FRACTION_REGEX.replace(iso) { m ->
+            val digits = m.groupValues[1]
+            "." + digits.padEnd(3, '0').take(3)
+        }
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        )
+        for (pattern in patterns) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = fmt.parse(normalized)
+                if (parsed != null) return parsed.time
+            } catch (_: Throwable) {
+            }
+        }
+        val tzNormalized = ISO_TZ_OFFSET_REGEX.replace(normalized) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}"
+        }
+        val tzPatterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+        )
+        for (pattern in tzPatterns) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = fmt.parse(tzNormalized)
+                if (parsed != null) return parsed.time
+            } catch (_: Throwable) {
+            }
+        }
+        return null
     }
 
     private val ORDERED_LIST_REGEX = Regex("^\\d+\\.\\s+(.+)$")

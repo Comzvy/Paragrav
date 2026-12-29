@@ -49,6 +49,7 @@ import com.paragrav.ui.download.FileDownloader
 import com.paragrav.ui.sheets.NativeSheetRouter
 import com.paragrav.ui.touch.TouchHapticsPrefs
 import com.paragrav.update.AppUpdateManager
+import com.paragrav.update.CoreUpdateManager
 import com.paragrav.util.AppFileProvider
 import com.paragrav.util.AtomicFileWriter
 import com.paragrav.util.PathSafety
@@ -2218,7 +2219,14 @@ class AndroidBridge {
     fun getAppUpdateState(token: String?): String {
         val ctx = appContext
         if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
-        return AppUpdateManager.getStateJson(ctx)
+        val appJson = AppUpdateManager.getStateJson(ctx)
+        return try {
+            JSONObject(appJson).apply {
+                put("core", JSONObject(CoreUpdateManager.getStateJson(ctx)))
+            }.toString()
+        } catch (_: Throwable) {
+            appJson
+        }
     }
 
     @JavascriptInterface

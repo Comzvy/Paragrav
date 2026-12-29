@@ -9,6 +9,7 @@
 var desktopUpdaterState = null;
 var desktopUpdaterBusy = false;
 var androidUpdaterInitialized = false;
+var lastKnownCoreState = null;
 var APP_UPDATES_INLINE_STYLE_ID = 'agy-app-updates-inline-styles';
 
 function ensureAppUpdatesCardStyles() {
@@ -69,7 +70,32 @@ function ensureAppUpdatesCardStyles() {
     '.agy-upd-toggle-label { font-weight: 500; }',
     '.agy-upd-toggle-sub { font-size: 11px; color: var(--muted-foreground, #8e9299); }',
     '.agy-upd-checkbox { width: 16px; height: 16px; flex-shrink: 0; cursor: pointer; accent-color: var(--primary, #3185FF); }',
-    '.agy-upd-nav-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--primary, #3185FF); flex-shrink: 0; margin-left: auto; }'
+    '.agy-upd-nav-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--primary, #3185FF); flex-shrink: 0; margin-left: auto; }',
+    '.agy-upd-summary-btn {',
+    '  appearance: none; width: 100%; text-align: left; font-family: inherit; color: inherit;',
+    '  background: transparent; border: none; padding: 2px 0; cursor: pointer;',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 12px;',
+    '}',
+    '.agy-upd-summary-btn:active { opacity: 0.72; }',
+    '.agy-upd-summary-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }',
+    '.agy-upd-summary-title { font-size: var(--text-sm, 13px); font-weight: 600; line-height: 1.35; color: var(--foreground, inherit); }',
+    '.agy-upd-summary-sub { font-size: var(--text-xs, 12px); color: var(--muted-foreground, #8e9299); line-height: 1.4; }',
+    '.agy-upd-summary-chev { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted-foreground, #8e9299); }',
+    '.agy-upd-seg-row { display: flex; flex-direction: column; gap: 6px; }',
+    '.agy-upd-seg {',
+    '  display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px;',
+    '  border-radius: 999px; background: var(--secondary, rgba(128, 128, 128, 0.14));',
+    '  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));',
+    '}',
+    '.agy-upd-seg-btn {',
+    '  appearance: none; border: none; border-radius: 999px; padding: 6px 10px;',
+    '  font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1.2;',
+    '  background: transparent; color: var(--muted-foreground, #8e9299); cursor: pointer;',
+    '}',
+    '.agy-upd-seg-btn.agy-upd-seg-active {',
+    '  background: var(--card, rgba(255, 255, 255, 0.9)); color: var(--foreground, inherit);',
+    '  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);',
+    '}'
   ].join('\n');
   (document.head || document.documentElement).appendChild(style);
 }
@@ -150,6 +176,182 @@ function formatCheckTime(iso) {
   }
 }
 
+function formatRelativeCheckTime(iso) {
+  if (!iso || typeof iso !== 'string') return '';
+  try {
+    var d = new Date(iso);
+    var ms = d.getTime();
+    if (isNaN(ms)) return formatCheckTime(iso);
+    var diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 45) return 'Just now';
+    if (diffSec < 60 * 60) {
+      var mins = Math.max(1, Math.floor(diffSec / 60));
+      return mins === 1 ? '1 minute ago' : (mins + ' minutes ago');
+    }
+    if (diffSec < 36 * 60 * 60) {
+      var hours = Math.max(1, Math.floor(diffSec / 3600));
+      return hours === 1 ? '1 hour ago' : (hours + ' hours ago');
+    }
+    return formatCheckTime(iso);
+  } catch (_) {
+    return formatCheckTime(iso);
+  }
+}
+
+function resolveSummaryStatusLabel(st) {
+  var phase = (st && st.state) ? String(st.state).toLowerCase() : 'idle';
+  if (st && st.lastError && phase === 'error') return 'Update error';
+  if (phase === 'downloading') {
+    var pct = Math.max(0, Math.min(100, Number((st && st.progressPercent) || 0)));
+    return 'Downloading ' + pct + '%';
+  }
+  if (phase === 'verifying') return 'Verifying\u2026';
+  if (phase === 'ready') return 'Ready to install';
+  if ((st && st.checking) || phase === 'checking') return 'Checking\u2026';
+  if (st && st.updateAvailable && st.latestRelease) return 'Update available';
+  if (phase === 'error') return 'Update error';
+  return 'Up to date';
+}
+
+function renderAndroidSummaryUpdatesCard(card, st) {
+  if (st && st.core && typeof st.core === 'object') {
+    lastKnownCoreState = st.core;
+  }
+  var coreObj = (st && st.core && typeof st.core === 'object') ? st.core : lastKnownCoreState;
+  var curVer = (st && st.currentVersion) ? st.currentVersion : getCurrentAppVersion();
+  var phase = (st && st.state) ? String(st.state).toLowerCase() : 'idle';
+  var pct = Math.max(0, Math.min(100, Number((st && st.progressPercent) || 0)));
+
+  var summaryBtn = document.createElement('button');
+  summaryBtn.type = 'button';
+  summaryBtn.className = 'agy-upd-summary-btn';
+  summaryBtn.setAttribute('data-testid', 'android-updates-summary');
+  summaryBtn.addEventListener('click', function () {
+    if (typeof tryOpenNativeAppUpdatesSheet === 'function') {
+      tryOpenNativeAppUpdatesSheet();
+    }
+  });
+
+  var mainWrap = document.createElement('div');
+  mainWrap.className = 'agy-upd-summary-main';
+
+  var titleEl = document.createElement('div');
+  titleEl.className = 'agy-upd-summary-title';
+  titleEl.textContent = 'v' + curVer + ' \u00b7 ' + resolveSummaryStatusLabel(st);
+
+  var subParts = [];
+  if (coreObj && coreObj.installedCoreVersion) {
+    subParts.push('Core v' + coreObj.installedCoreVersion);
+  }
+  var relTime = st ? formatRelativeCheckTime(st.lastCheckAt) : '';
+  if (relTime) {
+    subParts.push(relTime);
+  } else if (subParts.length === 0) {
+    subParts.push('Not checked yet');
+  }
+  var subEl = document.createElement('div');
+  subEl.className = 'agy-upd-summary-sub';
+  subEl.textContent = subParts.join(' \u00b7 ');
+
+  mainWrap.appendChild(titleEl);
+  mainWrap.appendChild(subEl);
+
+  var chevSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chevSvg.setAttribute('viewBox', '0 0 16 16');
+  chevSvg.setAttribute('fill', 'none');
+  chevSvg.setAttribute('aria-hidden', 'true');
+  chevSvg.setAttribute('class', 'agy-upd-summary-chev');
+  var chevPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  chevPath.setAttribute('d', 'M6 4l4 4-4 4');
+  chevPath.setAttribute('stroke', 'currentColor');
+  chevPath.setAttribute('stroke-width', '1.8');
+  chevPath.setAttribute('stroke-linecap', 'round');
+  chevPath.setAttribute('stroke-linejoin', 'round');
+  chevSvg.appendChild(chevPath);
+
+  summaryBtn.appendChild(mainWrap);
+  summaryBtn.appendChild(chevSvg);
+  card.appendChild(summaryBtn);
+
+  if (phase === 'downloading' || phase === 'verifying') {
+    var progWrap = document.createElement('div');
+    progWrap.className = 'agy-upd-progress-wrap';
+    var track = document.createElement('div');
+    track.className = 'agy-upd-progress-track';
+    var fill = document.createElement('div');
+    fill.className = 'agy-upd-progress-fill' + (phase === 'verifying' ? ' agy-upd-progress-indeterminate' : '');
+    fill.style.width = (phase === 'verifying' ? 45 : pct) + '%';
+    track.appendChild(fill);
+    progWrap.appendChild(track);
+    card.appendChild(progWrap);
+  }
+
+  var toggles = document.createElement('div');
+  toggles.className = 'agy-upd-toggles';
+  toggles.appendChild(makeUpdaterToggleRow(
+    'Automatic update checks',
+    'Check GitHub Releases once when Paragrav opens',
+    st ? st.autoCheck !== false : true,
+    'android-updater-autocheck-toggle',
+    function (val) {
+      var next = callAndroidUpdaterBridge('prefs', { autoCheck: val });
+      if (next) {
+        if (!next.core && lastKnownCoreState) next.core = lastKnownCoreState;
+        applyLiveUpdateState(next, { allowAutoPopup: false });
+      }
+    }
+  ));
+
+  var segRow = document.createElement('div');
+  segRow.className = 'agy-upd-seg-row';
+  var segLabel = document.createElement('div');
+  segLabel.className = 'agy-upd-toggle-label';
+  segLabel.textContent = 'Release channel';
+  segLabel.style.fontSize = '12px';
+
+  var seg = document.createElement('div');
+  seg.className = 'agy-upd-seg';
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'Release channel');
+
+  var includePre = st ? Boolean(st.includePrereleases) : false;
+
+  var stableBtn = document.createElement('button');
+  stableBtn.type = 'button';
+  stableBtn.className = 'agy-upd-seg-btn' + (!includePre ? ' agy-upd-seg-active' : '');
+  stableBtn.textContent = 'Stable';
+  stableBtn.setAttribute('aria-pressed', !includePre ? 'true' : 'false');
+  stableBtn.addEventListener('click', function () {
+    var next = callAndroidUpdaterBridge('prefs', { includePrereleases: false });
+    if (next) {
+      if (!next.core && lastKnownCoreState) next.core = lastKnownCoreState;
+      applyLiveUpdateState(next, { allowAutoPopup: false });
+    }
+  });
+
+  var preBtn = document.createElement('button');
+  preBtn.type = 'button';
+  preBtn.className = 'agy-upd-seg-btn' + (includePre ? ' agy-upd-seg-active' : '');
+  preBtn.textContent = 'Pre-release';
+  preBtn.setAttribute('aria-pressed', includePre ? 'true' : 'false');
+  preBtn.setAttribute('data-testid', 'android-updater-prerelease-toggle');
+  preBtn.addEventListener('click', function () {
+    var next = callAndroidUpdaterBridge('prefs', { includePrereleases: true });
+    if (next) {
+      if (!next.core && lastKnownCoreState) next.core = lastKnownCoreState;
+      applyLiveUpdateState(next, { allowAutoPopup: false });
+    }
+  });
+
+  seg.appendChild(stableBtn);
+  seg.appendChild(preBtn);
+  segRow.appendChild(segLabel);
+  segRow.appendChild(seg);
+  toggles.appendChild(segRow);
+
+  card.appendChild(toggles);
+}
+
 function makeUpdaterToggleRow(label, sub, checked, testId, onChange) {
   var row = document.createElement('label');
   row.className = 'agy-upd-toggle-row';
@@ -183,6 +385,11 @@ function renderAndroidUpdatesCard(card, stateOverride) {
 
   if (!hasNativeUpdater) {
     renderGitHubReleasesFallbackCard(card);
+    return;
+  }
+
+  if (typeof isNativeAppUpdatesSheetSupported === 'function' && isNativeAppUpdatesSheetSupported()) {
+    renderAndroidSummaryUpdatesCard(card, st);
     return;
   }
 

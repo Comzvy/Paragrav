@@ -384,6 +384,16 @@ class NativeBottomSheetTest {
         )
         assertTrue("headline references version", NativeUpdatesSheet.resolveHeadline(synthUpd).contains("1.2.0-rc.1"))
         assertEq("timestamp display strips T/Z", "2026-12-20 00:00:00 UTC", NativeUpdatesSheet.formatDisplayTimestamp("2026-12-20T00:00:00Z"))
+        val fixedNowMs = 1_797_724_800_000L // 2026-12-20T00:00:00Z
+        assertEq("relative timestamp 30s ago", "Just now", NativeUpdatesSheet.formatRelativeTimestamp("2026-12-19T23:59:30Z", fixedNowMs))
+        assertEq("relative timestamp 5m ago", "5 minutes ago", NativeUpdatesSheet.formatRelativeTimestamp("2026-12-19T23:55:00Z", fixedNowMs))
+        assertEq("relative timestamp 1h ago", "1 hour ago", NativeUpdatesSheet.formatRelativeTimestamp("2026-12-19T23:00:00Z", fixedNowMs))
+        assertEq(
+            "relative timestamp 3d ago falls back to display",
+            NativeUpdatesSheet.formatDisplayTimestamp("2026-12-17T00:00:00Z"),
+            NativeUpdatesSheet.formatRelativeTimestamp("2026-12-17T00:00:00Z", fixedNowMs),
+        )
+        assertEq("relative timestamp empty", "", NativeUpdatesSheet.formatRelativeTimestamp("", fixedNowMs))
 
         // 2. Accounts sheet helpers
         assertEq("disabled quota text", "Unavailable", NativeAccountsSheet.formatQuotaStatusText(0, 0L, disabled = true))

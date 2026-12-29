@@ -81,7 +81,7 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"onUiReady", "onUiError", "openDirectoryPicker", "openAgentBrowser", "openLocalFile", "setDesktopMode",
 		"setTheme", "setThemeByUser", "onVisualThemeChanged",
 		"isHybridAiMode", "enterLocalByokMode", "getAiConfig", "saveAiConfig", "getAiSlotMap", "saveAiSlotMap", "fetchAiModels",
-		"testAiProfile", "testAiProfileAsync", "getAiProfileHealth", "resetAiProfileHealth",
+		"testAiProfile", "testAiProfileAsync", "fetchAiProfileUsageAsync", "getAiProfileHealth", "resetAiProfileHealth",
 		"getLocalLlmState", "installLocalLlmRuntime", "installLiteRtRuntime", "searchHuggingFaceModels",
 		"searchHuggingFaceModelsWithFormat", "openLocalModelFilePicker", "scanExternalLocalModels",
 		"importLocalModelPath", "listHuggingFaceRepoFiles", "downloadLocalLlmModel", "cancelLocalLlmDownload",
@@ -114,8 +114,8 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"desktopGetRemoteHostState", "desktopSetRemoteHostEnabled", "desktopRotateRemoteHostToken",
 		"desktopShowNotification",
 	}
-	if len(methods) != 123 {
-		t.Fatalf("expected 123 methods in test list, got %d", len(methods))
+	if len(methods) != 124 {
+		t.Fatalf("expected 124 methods in test list, got %d", len(methods))
 	}
 	for _, m := range methods {
 		if !strings.Contains(src, m+":") {
@@ -136,6 +136,7 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"__onDirectoryPicked",
 		"__agOnSystemThemeChanged",
 		"__onAgAiProfileTestResult",
+		"__onAgAiProfileUsageResult",
 		"__onAgAiProfileSwitched",
 		"__onAgCommandCodeLoginResult",
 		"__onAgCommandCodeQuotaResult",
@@ -157,8 +158,8 @@ func TestDesktopBridgeContainsAll108MethodsAnd18Callbacks(t *testing.T) {
 		"__agDesktopShortcut",
 		"__onAgAmbientThemeChanged",
 	}
-	if len(callbacks) != 23 {
-		t.Fatalf("expected 23 callbacks in test list, got %d", len(callbacks))
+	if len(callbacks) != 24 {
+		t.Fatalf("expected 24 callbacks in test list, got %d", len(callbacks))
 	}
 	for _, cb := range callbacks {
 		if !strings.Contains(src, cb+": true") {

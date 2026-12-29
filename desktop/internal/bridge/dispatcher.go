@@ -588,7 +588,7 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("onVisualThemeChanged", true, "void", nil, d.handleOnVisualThemeChanged)
 
 	// -------------------------------------------------------------------------
-	// 3. AI / BYOK & Engine Ready (12 methods)
+	// 3. AI / BYOK & Engine Ready (13 methods)
 	// -------------------------------------------------------------------------
 	d.register("isHybridAiMode", true, "bool", false, d.handleIsHybridAIMode)
 	d.register("enterLocalByokMode", true, "bool", false, d.handleEnterLocalByokMode)
@@ -601,6 +601,7 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("testAiProfileAsync", true, "void", nil, d.handleTestAIProfileAsync)
 	d.register("getAiProfileHealth", true, "json", UnauthorizedJSON, d.handleGetAIProfileHealth)
 	d.register("resetAiProfileHealth", true, "bool", false, d.handleResetAIProfileHealth)
+	d.register("fetchAiProfileUsageAsync", true, "void", nil, d.handleFetchAIProfileUsageAsync)
 	d.register("checkEngineReady", true, "bool", false, d.handleCheckEngineReady)
 
 	// -------------------------------------------------------------------------
@@ -1429,6 +1430,63 @@ func (d *Dispatcher) handleResetAIProfileHealth(_ context.Context, args []json.R
 		d.byokHealth.ClearProfile(strings.TrimSpace(profileID))
 	}
 	return okBool(true)
+}
+
+func (d *Dispatcher) handleFetchAIProfileUsageAsync(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	requestID, _ := decodeStringArg(args, 1)
+	profileID, _ := decodeStringArg(args, 2)
+	profileID = strings.TrimSpace(profileID)
+	d.runAsync(func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var spec *byok.ProfileSpec
+		if profileID != "" {
+			for _, sp := range byok.ExtractSpecs(d.currentAIConfig()) {
+				if sp.ID == profileID {
+					copySpec := sp
+					spec = &copySpec
+					break
+				}
+			}
+		}
+		res := byok.FetchProfileUsage(bgCtx, spec)
+		if res != nil && res.OK && spec != nil {
+			switch res.ProviderID {
+			case "commandcode":
+				if q, ok := res.Quota.(*byok.CommandCodeQuota); ok && q != nil {
+					d.setCommandCodeQuota(spec.ID, q)
+					if planID := strings.TrimSpace(q.PlanID); planID != "" {
+						d.updateCommandCodeConfig(func(c map[string]any) bool {
+							profs, ok := c["profiles"].([]any)
+							if !ok {
+								return false
+							}
+							target := findProfileMapByID(profs, spec.ID)
+							if target == nil {
+								return false
+							}
+							target["commandCodePlanId"] = planID
+							return true
+						})
+					}
+				}
+			case "xai":
+				if q, ok := res.Quota.(*byok.XaiQuota); ok && q != nil {
+					d.setXaiQuota(spec.ID, q)
+				}
+			}
+		}
+		if res == nil {
+			res = &byok.ProfileUsageResult{
+				OK:        false,
+				Supported: false,
+				ProfileID: profileID,
+				Error:     "Empty usage response",
+			}
+		}
+		d.publishEvent(CallbackAiProfileUsageResult, requestID, res)
+	})
+	return okVoid()
 }
 
 func (d *Dispatcher) handleCheckEngineReady(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {

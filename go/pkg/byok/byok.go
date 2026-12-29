@@ -442,6 +442,39 @@ func ValidateXaiTeamID(raw string) (string, error) {
 func FetchXaiQuota(ctx context.Context, managementBaseURL, managementKey, teamID string) *XaiQuota {
 	return ib.FetchXaiQuota(ctx, managementBaseURL, managementKey, teamID)
 }
+
+// ---------------------------------------------------------------------------
+// Provider usage / quota lookups
+// ---------------------------------------------------------------------------
+
+type OpenRouterQuota = ib.OpenRouterQuota
+type DeepSeekBalanceInfo = ib.DeepSeekBalanceInfo
+type DeepSeekQuota = ib.DeepSeekQuota
+type ProfileUsageResult = ib.ProfileUsageResult
+
+const (
+	OpenRouterAPIBaseURL = ib.OpenRouterAPIBaseURL
+	DeepSeekAPIBaseURL   = ib.DeepSeekAPIBaseURL
+)
+
+func IsProfileUsageSupported(providerID string) bool {
+	return ib.IsProfileUsageSupported(providerID)
+}
+func ResolveOpenRouterQuotaURLs(rawBaseURL string) (string, string, error) {
+	return ib.ResolveOpenRouterQuotaURLs(rawBaseURL)
+}
+func ResolveDeepSeekBalanceURL(rawBaseURL string) (string, error) {
+	return ib.ResolveDeepSeekBalanceURL(rawBaseURL)
+}
+func FetchOpenRouterQuota(ctx context.Context, baseURL, apiKey string) *OpenRouterQuota {
+	return ib.FetchOpenRouterQuota(ctx, baseURL, apiKey)
+}
+func FetchDeepSeekQuota(ctx context.Context, baseURL, apiKey string) *DeepSeekQuota {
+	return ib.FetchDeepSeekQuota(ctx, baseURL, apiKey)
+}
+func FetchProfileUsage(ctx context.Context, spec *ProfileSpec) *ProfileUsageResult {
+	return ib.FetchProfileUsage(ctx, spec)
+}
 func GeneratePKCEPair() (verifier string, challenge string, err error) {
 	return ib.GeneratePKCEPair()
 }

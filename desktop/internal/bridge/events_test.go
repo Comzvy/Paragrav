@@ -24,12 +24,12 @@ func TestEventHubSSESubscribePublishAndScriptSink(t *testing.T) {
 		t.Fatalf("expected 2 subscribers, got %d", hub.SubscriberCount())
 	}
 
-	// Verify all 23 canonical callbacks are registered in AllCallbacks.
-	if len(AllCallbacks) != 23 {
-		t.Fatalf("expected 23 canonical callbacks, got %d", len(AllCallbacks))
+	// Verify all 24 canonical callbacks are registered in AllCallbacks.
+	if len(AllCallbacks) != 24 {
+		t.Fatalf("expected 24 canonical callbacks, got %d", len(AllCallbacks))
 	}
 	foundWinState, foundShortcut, foundAmbient := false, false, false
-	foundCcQuota, foundXaiQuota := false, false
+	foundCcQuota, foundXaiQuota, foundUsage := false, false, false
 	for _, cb := range AllCallbacks {
 		if cb == CallbackWindowStateChanged {
 			foundWinState = true
@@ -46,9 +46,12 @@ func TestEventHubSSESubscribePublishAndScriptSink(t *testing.T) {
 		if cb == CallbackXaiQuotaResult {
 			foundXaiQuota = true
 		}
+		if cb == CallbackAiProfileUsageResult {
+			foundUsage = true
+		}
 	}
-	if !foundWinState || !foundShortcut || !foundAmbient || !foundCcQuota || !foundXaiQuota {
-		t.Fatalf("missing canonical callbacks in AllCallbacks: winState=%v shortcut=%v ambient=%v ccQuota=%v xaiQuota=%v", foundWinState, foundShortcut, foundAmbient, foundCcQuota, foundXaiQuota)
+	if !foundWinState || !foundShortcut || !foundAmbient || !foundCcQuota || !foundXaiQuota || !foundUsage {
+		t.Fatalf("missing canonical callbacks in AllCallbacks: winState=%v shortcut=%v ambient=%v ccQuota=%v xaiQuota=%v usage=%v", foundWinState, foundShortcut, foundAmbient, foundCcQuota, foundXaiQuota, foundUsage)
 	}
 
 	hub.PublishArgs(CallbackAiProfileTestResult, "req-1", map[string]any{

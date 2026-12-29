@@ -312,6 +312,15 @@ class AndroidBridgeSecurityTest {
             String::class.java,
             String::class.java,
         )
+        assertMethodContract(
+            "fetchAiProfileUsageAsync",
+            Void.TYPE,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodAbsent("fetchAiProfileUsageAsync")
+        assertMethodAbsent("fetchAiProfileUsageAsync", String::class.java, String::class.java)
         assertMethodAbsent("getXaiAccounts")
         assertMethodAbsent("beginXaiOAuthLogin")
         assertMethodAbsent("openXaiConsole")
@@ -329,8 +338,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 129 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 10 Dual-Engine OpenCode Switcher)",
-            seenJsMethodNames.size == 129,
+            "exact 130 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 1 BYOK profile usage + 10 Dual-Engine OpenCode Switcher)",
+            seenJsMethodNames.size == 130,
         )
     }
 

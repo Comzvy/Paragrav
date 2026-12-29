@@ -698,6 +698,8 @@ function openAiModelsModal(initialProvider, initialTab) {
   var importStrategy = 'replace'; // 'replace' | 'merge'
   var isImporting = false;
   var openProfileLogsId = '';
+  var openProfileUsageId = '';
+  var profileUsageState = {};
   var pendingResetBodyScroll = false;
   var modalClosed = false;
 
@@ -1968,6 +1970,399 @@ function openAiModelsModal(initialProvider, initialTab) {
     container.appendChild(panel);
   }
 
+  function ensureProfileUsageState(id) {
+    if (!profileUsageState[id]) {
+      profileUsageState[id] = {
+        loading: false,
+        res: null,
+        error: '',
+        editingBilling: false,
+        teamDraft: '',
+        billingErr: ''
+      };
+    }
+    return profileUsageState[id];
+  }
+
+  function supportsProfileUsage(p) {
+    return Boolean(
+      p &&
+      !isManagedLocalProfile(p) &&
+      typeof isUsageSupportedProviderId === 'function' &&
+      isUsageSupportedProviderId(p.providerId) &&
+      p.apiKey &&
+      String(p.apiKey).trim()
+    );
+  }
+
+  function getProfileUsageSubtitle(p) {
+    var pid = String((p && p.providerId) || '').toLowerCase();
+    if (pid === 'commandcode') return 'Check credits & rolling quota';
+    if (pid === 'xai') return 'Prepaid balance & monthly spend';
+    if (pid === 'openrouter') return 'Key limits & credit balance';
+    if (pid === 'deepseek') return 'Remaining account balance';
+    return 'Remaining usage & quota';
+  }
+
+  function formatUsageUsd(n) {
+    var v = Number(n);
+    if (!isFinite(v)) v = 0;
+    var abs = Math.abs(v);
+    var digits = abs > 0 && abs < 0.01 ? 4 : 2;
+    var text = '$' + abs.toFixed(digits);
+    return v < 0 ? ('-' + text) : text;
+  }
+
+  function formatUsageAmount(currency, rawStr) {
+    var code = String(currency || '').trim();
+    var raw = String(rawStr == null ? '' : rawStr).trim();
+    if (!raw) return code || '—';
+    var n = Number(raw.replace(/,/g, ''));
+    if (isFinite(n)) {
+      var abs = Math.abs(n);
+      var digits = abs > 0 && abs < 0.01 ? 4 : 2;
+      raw = abs.toFixed(digits);
+      if (n < 0) raw = '-' + raw;
+    }
+    return code ? (code + ' ' + raw) : raw;
+  }
+
+  function requestProfileUsage(profileId) {
+    var st = ensureProfileUsageState(profileId);
+    st.loading = true;
+    st.error = '';
+    render();
+    fetchAiProfileUsageAsyncViaBridge(profileId).then(function (res) {
+      if (modalClosed || activeModalEl !== backdrop) return;
+      var next = ensureProfileUsageState(profileId);
+      next.loading = false;
+      next.res = res || { ok: false, supported: true, error: 'Empty usage response' };
+      next.error = (res && res.error) ? String(res.error) : '';
+      if (res && res.teamId && !next.teamDraft) {
+        next.teamDraft = String(res.teamId);
+      }
+      render();
+    });
+  }
+
+  function usageStatusBadge(st, pid) {
+    var res = st && st.res;
+    if (st && st.loading && !(res && res.ok)) return { cls: 'enc', text: 'CHECKING' };
+    if (st && st.loading) return { cls: 'enc', text: 'REFRESHING' };
+    if ((res && res.needsBillingConfig) || (st && st.editingBilling)) return { cls: 'enc', text: 'SETUP' };
+    if (!res || !res.ok) return { cls: 'err', text: 'ERROR' };
+    var q = res.quota || {};
+    if (pid === 'commandcode') {
+      if (q.limited) return { cls: 'err', text: 'LIMITED' };
+      if (q.belowThreshold) return { cls: 'err', text: 'LOW' };
+      if (q.planId) return { cls: 'ok', text: String(q.planId) };
+      return { cls: 'ok', text: 'OK' };
+    }
+    if (pid === 'xai') {
+      var bal = Number(q.prepaidBalanceUsd || 0);
+      if (bal <= 0) return { cls: 'err', text: 'LOW' };
+      if (bal < 5) return { cls: 'enc', text: 'LOW' };
+      return { cls: 'ok', text: 'OK' };
+    }
+    if (pid === 'openrouter') {
+      if (q.hasLimit && Number(q.remainingPercent) <= 0) return { cls: 'err', text: 'LIMITED' };
+      if (q.hasLimit && Number(q.remainingPercent) < 20) return { cls: 'enc', text: 'LOW' };
+      return { cls: 'ok', text: 'OK' };
+    }
+    if (pid === 'deepseek') {
+      return q.isAvailable ? { cls: 'ok', text: 'OK' } : { cls: 'err', text: 'UNAVAILABLE' };
+    }
+    return { cls: 'ok', text: 'OK' };
+  }
+
+  function addUsageRow(parent, label, value, valCls) {
+    var row = document.createElement('div');
+    row.className = 'agy-ai-usage-row';
+    var lbl = document.createElement('span');
+    lbl.className = 'agy-ai-usage-lbl';
+    lbl.textContent = label;
+    var val = document.createElement('span');
+    val.className = 'agy-ai-usage-val' + (valCls ? (' ' + valCls) : '');
+    val.textContent = value;
+    row.appendChild(lbl);
+    row.appendChild(val);
+    parent.appendChild(row);
+  }
+
+  function addUsageBar(parent, label, pct, extra) {
+    var row = document.createElement('div');
+    row.className = 'agy-ai-usage-bar-row';
+    var lbl = document.createElement('span');
+    lbl.className = 'agy-ai-usage-lbl';
+    lbl.textContent = label;
+    var track = document.createElement('div');
+    track.className = 'agy-ai-usage-bar-track';
+    var fill = document.createElement('div');
+    var clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    var tone = clamped <= 0 ? 'low' : (clamped < 50 ? 'mid' : 'high');
+    fill.className = 'agy-ai-usage-bar-fill ' + tone;
+    fill.style.width = clamped + '%';
+    track.appendChild(fill);
+    var val = document.createElement('span');
+    val.className = 'agy-ai-usage-val';
+    val.textContent = extra || (clamped + '% left');
+    row.appendChild(lbl);
+    row.appendChild(track);
+    row.appendChild(val);
+    parent.appendChild(row);
+  }
+
+  function appendProfileUsagePanel(card, p) {
+    var pid = String((p && p.providerId) || '').toLowerCase();
+    var st = ensureProfileUsageState(p.id);
+    var res = st.res;
+    var panel = document.createElement('div');
+    panel.className = 'agy-ai-prof-logs';
+    panel.setAttribute('data-testid', 'byok-profile-usage-panel');
+    panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
+
+    var head = document.createElement('div');
+    head.className = 'agy-ai-transfer-head';
+    var title = document.createElement('span');
+    title.className = 'agy-ai-label';
+    title.style.margin = '0';
+    title.textContent = 'Usage: ' + (p.name || p.providerId || p.id);
+    var badgeInfo = usageStatusBadge(st, pid);
+    var badge = document.createElement('span');
+    badge.className = 'agy-ai-transfer-badge ' + badgeInfo.cls;
+    badge.textContent = badgeInfo.text;
+    head.appendChild(title);
+    head.appendChild(badge);
+    panel.appendChild(head);
+
+    var grid = document.createElement('div');
+    grid.className = 'agy-ai-usage-grid';
+
+    if (st.loading && !res) {
+      var loadingNote = document.createElement('div');
+      loadingNote.className = 'agy-ai-usage-note';
+      loadingNote.textContent = 'Fetching usage & quota...';
+      grid.appendChild(loadingNote);
+    }
+
+    var showBilling = pid === 'xai' && ((res && res.needsBillingConfig) || st.editingBilling);
+    if (showBilling) {
+      var billNote = document.createElement('div');
+      billNote.className = 'agy-ai-usage-note';
+      billNote.textContent = 'xAI prepaid balance uses the official Management API (management-api.x.ai). Add the Team ID and a Management API Key. The key is sent only to save billing settings and is not kept in this screen.';
+      grid.appendChild(billNote);
+      if (!st.teamDraft && res && res.teamId) st.teamDraft = String(res.teamId);
+      var teamIn = document.createElement('input');
+      teamIn.type = 'text';
+      teamIn.className = 'agy-ai-input';
+      teamIn.placeholder = 'xAI Team ID (from console.x.ai)';
+      teamIn.value = st.teamDraft || '';
+      teamIn.autocomplete = 'off';
+      teamIn.addEventListener('input', function () { st.teamDraft = teamIn.value; });
+      teamIn.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      var keyIn = document.createElement('input');
+      keyIn.type = 'password';
+      keyIn.className = 'agy-ai-input';
+      keyIn.placeholder = (res && res.needsBillingConfig) ? 'Management API Key' : 'Management API Key (leave blank to keep saved)';
+      keyIn.autocomplete = 'off';
+      keyIn.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      grid.appendChild(teamIn);
+      grid.appendChild(keyIn);
+      if (st.billingErr) {
+        var billErr = document.createElement('div');
+        billErr.className = 'agy-ai-usage-note err';
+        billErr.textContent = st.billingErr;
+        grid.appendChild(billErr);
+      }
+      var billActions = document.createElement('div');
+      billActions.className = 'agy-ai-row';
+      var saveBill = document.createElement('button');
+      saveBill.type = 'button';
+      saveBill.className = 'agy-ai-btn agy-ai-btn-sm';
+      saveBill.textContent = 'Save & Check';
+      saveBill.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var teamVal = String(teamIn.value || '').trim();
+        var keyVal = String(keyIn.value || '').trim();
+        keyIn.value = '';
+        st.teamDraft = teamVal;
+        if (!teamVal || ((res && res.needsBillingConfig) && !keyVal)) {
+          st.billingErr = 'Enter both Team ID and Management API Key first.';
+          render();
+          return;
+        }
+        var ok = false;
+        try {
+          if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
+            ok = Boolean(window.Android.saveXaiBillingConfig(getBridgeToken(), p.id, keyVal, teamVal));
+          }
+        } catch (_) {}
+        if (ok) {
+          st.editingBilling = false;
+          st.billingErr = '';
+          requestProfileUsage(p.id);
+        } else {
+          st.billingErr = 'Could not save xAI billing settings.';
+          render();
+        }
+      });
+      billActions.appendChild(saveBill);
+      if (res && (res.teamId || !res.needsBillingConfig)) {
+        var clearBill = document.createElement('button');
+        clearBill.type = 'button';
+        clearBill.className = 'agy-ai-btn agy-ai-btn-sm';
+        clearBill.textContent = 'Clear';
+        clearBill.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          keyIn.value = '';
+          st.teamDraft = '';
+          st.editingBilling = false;
+          st.billingErr = '';
+          try {
+            if (window.Android && typeof window.Android.saveXaiBillingConfig === 'function') {
+              window.Android.saveXaiBillingConfig(getBridgeToken(), p.id, '', '');
+            }
+          } catch (_) {}
+          requestProfileUsage(p.id);
+        });
+        billActions.appendChild(clearBill);
+      }
+      grid.appendChild(billActions);
+    } else if (!st.loading && res && !res.ok && !res.needsBillingConfig) {
+      var errNote = document.createElement('div');
+      errNote.className = 'agy-ai-usage-note err';
+      errNote.textContent = res.error || st.error || 'Unable to load usage.';
+      grid.appendChild(errNote);
+    } else if (res && res.ok && res.quota) {
+      var q = res.quota;
+      if (pid === 'commandcode') {
+        var metaParts = [];
+        if (q.planId) metaParts.push('Plan ' + q.planId);
+        if (q.subscriptionStatus) metaParts.push(String(q.subscriptionStatus));
+        if (q.periodEnd) metaParts.push('Renews ' + q.periodEnd);
+        if (metaParts.length) {
+          var meta = document.createElement('div');
+          meta.className = 'agy-ai-usage-meta';
+          meta.textContent = metaParts.join(' · ');
+          grid.appendChild(meta);
+        }
+        [{ key: 'fiveHour', label: '5-Hour' }, { key: 'weekly', label: 'Weekly' }].forEach(function (win) {
+          var w = q[win.key];
+          if (!w) return;
+          var pct = w.exceeded ? 0 : (typeof w.remainingPercent === 'number' && w.remainingPercent >= 0 ? w.remainingPercent : 0);
+          var extra = (typeof w.remainingPercent === 'number' && w.remainingPercent < 0 && !w.exceeded) ? 'Ready' : (pct + '% left');
+          if (w.resetRemainingMs > 0 && typeof formatDurationHuman === 'function') {
+            extra += ' · ' + formatDurationHuman(w.resetRemainingMs);
+          }
+          addUsageBar(grid, win.label, pct, extra);
+        });
+        addUsageRow(grid, 'Monthly', formatUsageUsd(q.monthlyCredits));
+        if (Number(q.purchasedCredits) > 0) addUsageRow(grid, 'Purchased', formatUsageUsd(q.purchasedCredits));
+        if (Number(q.freeCredits) > 0) addUsageRow(grid, 'Free', formatUsageUsd(q.freeCredits));
+        if (Number(q.totalMonthlyCredits) > 0) addUsageRow(grid, 'Monthly Usage', formatUsageUsd(q.totalMonthlyCredits));
+        if (q.limited || q.belowThreshold) {
+          var warn = document.createElement('div');
+          warn.className = 'agy-ai-usage-note err';
+          warn.textContent = q.limited ? 'A rolling quota window is currently limited.' : 'Credits are below the provider threshold.';
+          grid.appendChild(warn);
+        }
+      } else if (pid === 'xai') {
+        var balUsd = typeof q.prepaidBalanceUsd === 'number' ? q.prepaidBalanceUsd : 0;
+        var balCls = balUsd <= 0 ? 'err' : (balUsd < 5 ? 'warn' : 'ok');
+        addUsageRow(grid, 'Prepaid Balance', formatUsageUsd(balUsd), balCls);
+        if (q.hasMonthSpend) {
+          addUsageRow(grid, 'Month Spend', formatUsageUsd(q.monthSpendUsd) + (q.periodLabel ? (' · ' + q.periodLabel) : ''));
+        }
+        if (q.usageError) {
+          var uErr = document.createElement('div');
+          uErr.className = 'agy-ai-usage-note err';
+          uErr.textContent = q.usageError;
+          grid.appendChild(uErr);
+        }
+      } else if (pid === 'openrouter') {
+        if (q.label) addUsageRow(grid, 'Key Label', String(q.label));
+        if (q.hasLimit) {
+          var remPct = typeof q.remainingPercent === 'number' && q.remainingPercent >= 0 ? q.remainingPercent : 0;
+          var limitExtra = formatUsageUsd(q.limitRemaining) + ' / ' + formatUsageUsd(q.limit);
+          if (q.limitReset) limitExtra += ' · Resets ' + q.limitReset;
+          addUsageBar(grid, 'Key Limit', remPct, limitExtra);
+        } else {
+          addUsageRow(grid, 'Key Limit', 'Unlimited', 'ok');
+        }
+        addUsageRow(grid, 'Total Used', formatUsageUsd(q.usage));
+        addUsageRow(grid, 'Today', formatUsageUsd(q.usageDaily));
+        addUsageRow(grid, 'This Week', formatUsageUsd(q.usageWeekly));
+        addUsageRow(grid, 'This Month', formatUsageUsd(q.usageMonthly));
+        if (q.hasCredits) {
+          addUsageRow(grid, 'Credits Remaining', formatUsageUsd(q.creditsRemaining), Number(q.creditsRemaining) <= 0 ? 'err' : 'ok');
+          addUsageRow(grid, 'Credits Purchased', formatUsageUsd(q.totalCredits));
+          addUsageRow(grid, 'Credits Used', formatUsageUsd(q.totalUsage));
+        }
+        if (q.isFreeTier) addUsageRow(grid, 'Free Tier', 'Yes', 'ok');
+      } else if (pid === 'deepseek') {
+        addUsageRow(grid, 'Status', q.isAvailable ? 'Available' : 'Unavailable', q.isAvailable ? 'ok' : 'err');
+        var balances = Array.isArray(q.balances) ? q.balances : [];
+        balances.forEach(function (row) {
+          if (!row) return;
+          var code = row.currency || '';
+          addUsageRow(grid, (code ? code + ' ' : '') + 'Total Balance', formatUsageAmount('', row.totalBalance), 'ok');
+          addUsageRow(grid, (code ? code + ' ' : '') + 'Granted', formatUsageAmount('', row.grantedBalance));
+          addUsageRow(grid, (code ? code + ' ' : '') + 'Topped Up', formatUsageAmount('', row.toppedUpBalance));
+        });
+      }
+    }
+
+    var fetchedAt = Number((res && res.fetchedAtMs) || (res && res.quota && res.quota.fetchedAtMs) || 0);
+    if (fetchedAt > 0) {
+      var updated = document.createElement('div');
+      updated.className = 'agy-ai-usage-meta';
+      var updatedText = 'Updated';
+      try { updatedText = 'Updated ' + new Date(fetchedAt).toLocaleTimeString(); } catch (_) {}
+      updated.textContent = updatedText;
+      grid.appendChild(updated);
+    }
+    panel.appendChild(grid);
+
+    var actions = document.createElement('div');
+    actions.className = 'agy-ai-row';
+    var refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    refreshBtn.textContent = 'Refresh';
+    refreshBtn.disabled = !!st.loading;
+    refreshBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (st.loading) return;
+      requestProfileUsage(p.id);
+    });
+    actions.appendChild(refreshBtn);
+    if (pid === 'xai' && window.Android && typeof window.Android.saveXaiBillingConfig === 'function' && !(res && res.needsBillingConfig)) {
+      var editBill = document.createElement('button');
+      editBill.type = 'button';
+      editBill.className = 'agy-ai-btn agy-ai-btn-sm';
+      editBill.textContent = st.editingBilling ? 'Close Billing' : 'Edit Billing';
+      editBill.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        st.editingBilling = !st.editingBilling;
+        st.billingErr = '';
+        render();
+      });
+      actions.appendChild(editBill);
+    }
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'agy-ai-btn agy-ai-btn-sm';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      openProfileUsageId = '';
+      render();
+    });
+    actions.appendChild(closeBtn);
+    panel.appendChild(actions);
+    card.appendChild(panel);
+  }
+
   function renderProfilesTab(body) {
     renderModeBanner(body);
 
@@ -2514,6 +2909,14 @@ function openAiModelsModal(initialProvider, initialTab) {
             sub: 'Create a copy of this profile'
           });
         }
+        if (!isManagedLocal && hasAiProfileUsageBridge() && supportsProfileUsage(p)) {
+          items.push({
+            value: 'usage',
+            label: openProfileUsageId === p.id ? 'Hide Usage' : 'View Usage',
+            sub: getProfileUsageSubtitle(p),
+            testId: 'byok-profile-usage-btn'
+          });
+        }
         items.push({
           value: 'logs',
           label: openProfileLogsId === p.id ? 'Hide Logs' : 'View Logs',
@@ -2555,6 +2958,19 @@ function openAiModelsModal(initialProvider, initialTab) {
               profilesDirty = true;
               activeTab = 'edit';
               render();
+            } else if (actionVal === 'usage') {
+              if (openProfileUsageId === p.id) {
+                openProfileUsageId = '';
+                render();
+              } else {
+                openProfileUsageId = p.id;
+                var usageSt = profileUsageState[p.id];
+                if (!usageSt || !usageSt.loading) {
+                  requestProfileUsage(p.id);
+                } else {
+                  render();
+                }
+              }
             } else if (actionVal === 'logs') {
               openProfileLogsId = (openProfileLogsId === p.id) ? '' : p.id;
               health = getAiProfileHealthFromBridge();
@@ -2569,6 +2985,8 @@ function openAiModelsModal(initialProvider, initialTab) {
               if (editingProfileId === p.id) {
                 editingProfileId = cfg.profiles[0] ? cfg.profiles[0].id : '';
               }
+              if (openProfileUsageId === p.id) openProfileUsageId = '';
+              delete profileUsageState[p.id];
               render();
             }
           }
@@ -2724,6 +3142,10 @@ function openAiModelsModal(initialProvider, initialTab) {
 
         logsPanel.appendChild(logsActions);
         card.appendChild(logsPanel);
+      }
+
+      if (!isManagedLocal && openProfileUsageId === p.id) {
+        appendProfileUsagePanel(card, p);
       }
 
       profList.appendChild(card);

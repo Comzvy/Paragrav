@@ -19,6 +19,7 @@ const (
 	CallbackDirectoryPicked              = "__onDirectoryPicked"
 	CallbackSystemThemeChanged           = "__agOnSystemThemeChanged"
 	CallbackAiProfileTestResult          = "__onAgAiProfileTestResult"
+	CallbackAiProfileUsageResult         = "__onAgAiProfileUsageResult"
 	CallbackAiProfileSwitched            = "__onAgAiProfileSwitched"
 	CallbackCommandCodeLoginResult       = "__onAgCommandCodeLoginResult"
 	CallbackCommandCodeQuotaResult       = "__onAgCommandCodeQuotaResult"
@@ -41,11 +42,12 @@ const (
 	CallbackAmbientThemeChanged          = "__onAgAmbientThemeChanged"
 )
 
-// AllCallbacks lists all 23 canonical native-to-JS callback names.
+// AllCallbacks lists all 24 canonical native-to-JS callback names.
 var AllCallbacks = []string{
 	CallbackDirectoryPicked,
 	CallbackSystemThemeChanged,
 	CallbackAiProfileTestResult,
+	CallbackAiProfileUsageResult,
 	CallbackAiProfileSwitched,
 	CallbackCommandCodeLoginResult,
 	CallbackCommandCodeQuotaResult,

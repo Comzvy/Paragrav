@@ -44,6 +44,7 @@ var tokenGatedMethodMeta = map[string]bridgeMethodMeta{
 	"onVisualThemeChanged":                  {returnKind: "void"},
 	"setDesktopMode":                        {returnKind: "void"},
 	"testAiProfileAsync":                    {returnKind: "void"},
+	"fetchAiProfileUsageAsync":              {returnKind: "void"},
 	"installLocalLlmRuntime":                {returnKind: "void"},
 	"installLiteRtRuntime":                  {returnKind: "void"},
 	"searchHuggingFaceModels":               {returnKind: "void"},

@@ -324,6 +324,7 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"testAiProfileAsync":   {"void", nil},
 		"getAiProfileHealth":   {"json", UnauthorizedJSON},
 		"resetAiProfileHealth": {"bool", false},
+		"fetchAiProfileUsageAsync": {"void", nil},
 		"checkEngineReady":     {"bool", false},
 		// Local AI (16 token-gated)
 		"getLocalLlmState":                  {"json", UnauthorizedJSON},
@@ -443,10 +444,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 129 {
-		t.Fatalf("expected exactly 129 registered methods (93 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
+	if len(registered) != 130 {
+		t.Fatalf("expected exactly 130 registered methods (94 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 129 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 130 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 
@@ -664,6 +665,98 @@ func TestBYOKRoundTripAndAsyncProfileTest(t *testing.T) {
 	rRes := d.Dispatch(context.Background(), "resetAiProfileHealth", rawArgs(tok, "openai-main"), tok)
 	if !rRes.OK || rRes.Value != true {
 		t.Fatalf("resetAiProfileHealth failed: %+v", rRes)
+	}
+}
+
+func waitProfileUsageEvent(t *testing.T, ch <-chan contracts.BridgeEvent, reqID string) map[string]any {
+	t.Helper()
+	deadline := time.After(4 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Callback != CallbackAiProfileUsageResult {
+				continue
+			}
+			if len(ev.Args) != 2 || ev.Args[0] != reqID {
+				t.Fatalf("unexpected usage event args: %#v", ev.Args)
+			}
+			raw, err := json.Marshal(ev.Args[1])
+			if err != nil {
+				t.Fatalf("marshal usage event: %v", err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				t.Fatalf("unmarshal usage event %s: %v", raw, err)
+			}
+			return obj
+		case <-deadline:
+			t.Fatalf("timed out waiting for usage result %s", reqID)
+			return nil
+		}
+	}
+}
+
+func TestFetchAIProfileUsageAsync(t *testing.T) {
+	d, _, _, tokens, hub, _, _, _ := setupTestDispatcher(t)
+	tok := tokens.BridgeToken
+	ch, unsub := hub.Subscribe()
+	defer unsub()
+
+	unauth := d.Dispatch(context.Background(), "fetchAiProfileUsageAsync", rawArgs("not-the-token", "req-unauth", "missing"), "not-the-token")
+	if unauth.OK || unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized fetchAiProfileUsageAsync: %+v", unauth)
+	}
+
+	missing := d.Dispatch(context.Background(), "fetchAiProfileUsageAsync", rawArgs(tok, "req-missing", "does-not-exist"), tok)
+	if !missing.OK || missing.ReturnKind != "void" {
+		t.Fatalf("missing-profile dispatch: %+v", missing)
+	}
+	missingObj := waitProfileUsageEvent(t, ch, "req-missing")
+	if missingObj["ok"] != false || missingObj["supported"] != false {
+		t.Fatalf("missing profile: %#v", missingObj)
+	}
+
+	savePayload := `{
+		"schemaVersion": 2,
+		"enabled": true,
+		"activeProfileId": "openai-main",
+		"profiles": [
+			{"id":"openai-main","name":"OpenAI","providerId":"openai","baseUrl":"https://api.openai.com/v1","apiKey":"sk-test-usage","wireProtocol":"openai","enabled":true,"models":[{"modelId":"gpt-4o","enabled":true}]},
+			{"id":"xai-main","name":"xAI","providerId":"xai","baseUrl":"https://api.x.ai/v1","apiKey":"xai-test-usage","wireProtocol":"openai","enabled":true,"models":[{"modelId":"grok-3","enabled":true}]},
+			{"id":"ds-empty","name":"DeepSeek","providerId":"deepseek","baseUrl":"https://api.deepseek.com/v1","apiKey":"","wireProtocol":"openai","enabled":true,"models":[{"modelId":"deepseek-chat","enabled":true}]}
+		]
+	}`
+	saveRes := d.Dispatch(context.Background(), "saveAiConfig", rawArgs(tok, savePayload), tok)
+	if !saveRes.OK || saveRes.Value != true {
+		t.Fatalf("saveAiConfig for usage test failed: %+v", saveRes)
+	}
+	d.WaitBackground()
+
+	openaiRes := d.Dispatch(context.Background(), "fetchAiProfileUsageAsync", rawArgs(tok, "req-openai", "openai-main"), tok)
+	if !openaiRes.OK {
+		t.Fatalf("openai usage dispatch: %+v", openaiRes)
+	}
+	openaiObj := waitProfileUsageEvent(t, ch, "req-openai")
+	if openaiObj["ok"] != false || openaiObj["supported"] != false || openaiObj["providerId"] != "openai" {
+		t.Fatalf("unsupported openai: %#v", openaiObj)
+	}
+
+	xaiRes := d.Dispatch(context.Background(), "fetchAiProfileUsageAsync", rawArgs(tok, "req-xai", "xai-main"), tok)
+	if !xaiRes.OK {
+		t.Fatalf("xai usage dispatch: %+v", xaiRes)
+	}
+	xaiObj := waitProfileUsageEvent(t, ch, "req-xai")
+	if xaiObj["ok"] != false || xaiObj["supported"] != true || xaiObj["needsBillingConfig"] != true {
+		t.Fatalf("xai missing billing: %#v", xaiObj)
+	}
+
+	dsRes := d.Dispatch(context.Background(), "fetchAiProfileUsageAsync", rawArgs(tok, "req-ds", "ds-empty"), tok)
+	if !dsRes.OK {
+		t.Fatalf("deepseek usage dispatch: %+v", dsRes)
+	}
+	dsObj := waitProfileUsageEvent(t, ch, "req-ds")
+	if dsObj["ok"] != false || dsObj["supported"] != true {
+		t.Fatalf("deepseek missing key: %#v", dsObj)
 	}
 }
 

@@ -634,6 +634,29 @@ class AndroidBridge {
         return true
     }
 
+    /** Fetches live usage/quota for a saved BYOK profile and posts `window.__onAgAiProfileUsageResult(requestId, result)`. */
+    @JavascriptInterface
+    fun fetchAiProfileUsageAsync(
+        token: String?,
+        requestId: String?,
+        profileId: String?,
+    ) {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return
+        bridgeExecutor.execute {
+            val resJson = com.paragrav.ai.AiProfileUsageFetcher.fetchProfileUsage(ctx, profileId).toString()
+            val safeJson = if (resJson.isNotBlank()) {
+                escapeJsonForEvaluateJavascript(resJson)
+            } else {
+                "{\"ok\":false,\"error\":\"Empty response\"}"
+            }
+            dispatchWebJs(
+                "window.__onAgAiProfileUsageResult && window.__onAgAiProfileUsageResult(" +
+                    escapeJsonForEvaluateJavascript(JSONObject.quote(requestId ?: "")) + ", " + safeJson + ");",
+            )
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Local LLM / Hugging Face / LiteRT-LM NPU (16 methods)
     // -------------------------------------------------------------------------

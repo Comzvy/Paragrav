@@ -73,6 +73,7 @@
     fetchAiModels: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
     testAiProfile: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
     testAiProfileAsync: { kind: 'void' },
+    fetchAiProfileUsageAsync: { kind: 'void' },
     getAiProfileHealth: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
     resetAiProfileHealth: { kind: 'bool', fallback: false },
 
@@ -204,6 +205,7 @@
     __onDirectoryPicked: true,
     __agOnSystemThemeChanged: true,
     __onAgAiProfileTestResult: true,
+    __onAgAiProfileUsageResult: true,
     __onAgAiProfileSwitched: true,
     __onAgCommandCodeLoginResult: true,
     __onAgCommandCodeQuotaResult: true,

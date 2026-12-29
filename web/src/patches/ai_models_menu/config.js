@@ -1255,6 +1255,59 @@ function testAiProfileAsyncViaBridge(profileId, providerId, baseUrl, apiKey, wir
   });
 }
 
+var pendingProfileUsages = {};
+var profileUsageSeq = 0;
+
+window.__onAgAiProfileUsageResult = function (requestId, res) {
+  var key = String(requestId || '');
+  var entry = pendingProfileUsages[key];
+  if (!entry) return;
+  delete pendingProfileUsages[key];
+  if (entry.timer) clearTimeout(entry.timer);
+  try {
+    var parsed = (typeof res === 'string') ? JSON.parse(res) : (res || { ok: false, error: 'Empty response' });
+    entry.resolve(parsed);
+  } catch (e) {
+    entry.resolve({ ok: false, error: String(e && e.message ? e.message : e) });
+  }
+};
+
+function hasAiProfileUsageBridge() {
+  return Boolean(
+    !isRemoteControlMode() &&
+    typeof window !== 'undefined' &&
+    window.Android &&
+    typeof window.Android.fetchAiProfileUsageAsync === 'function'
+  );
+}
+
+function isUsageSupportedProviderId(providerId) {
+  var pid = String(providerId || '').trim().toLowerCase();
+  return pid === 'commandcode' || pid === 'xai' || pid === 'openrouter' || pid === 'deepseek';
+}
+
+function fetchAiProfileUsageAsyncViaBridge(profileId) {
+  return new Promise(function (resolve) {
+    try {
+      if (!hasAiProfileUsageBridge()) {
+        resolve({ ok: false, supported: false, error: 'Usage lookup is not available in this session.' });
+        return;
+      }
+      var reqId = 'pu_' + (++profileUsageSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        if (pendingProfileUsages[reqId]) {
+          delete pendingProfileUsages[reqId];
+          resolve({ ok: false, supported: true, error: 'Usage check timed out after 20s.' });
+        }
+      }, 20000);
+      pendingProfileUsages[reqId] = { resolve: resolve, timer: timer };
+      window.Android.fetchAiProfileUsageAsync(getBridgeToken(), reqId, String(profileId || ''));
+    } catch (e) {
+      resolve({ ok: false, supported: true, error: String(e && e.message ? e.message : e) });
+    }
+  });
+}
+
 function getAiProfileHealthFromBridge() {
   try {
     if (window.Android && typeof window.Android.getAiProfileHealth === 'function') {

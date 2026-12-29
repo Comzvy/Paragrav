@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.6-rc.10",
-  "version_code": 60,
+  "version": "v1.1.6-rc.11",
+  "version_code": 61,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Phone Conversation Title (6e90dab): Wrapped the conversation title to two lines in the existing header column on screens 600px and narrower, keeping the sidebar circle, workspace label, and right action pill in place. Short titles stay on the 56px bar; a third line still ellipsizes (web/src/patches/gemini_ui/surfaces.js, go/internal/builder/webpatch/header_composer_redesign_test.go).",
-    "Model Sheet Mode (836107d): Hid the colliding Hybrid row and the Planner/Executor badge submenu. A Single model | Hybrid control edits the route in the same sheet."
+    "Phone Conversation Title Scroll (c19d4b6): Replaced the two-line wrap that grew the header and split the title. On screens 600px and narrower the bar stays 56px, and the conversation title scrolls sideways on one line with no ellipsis. A fade shows only while the title overflows, and clears once it is scrolled to the end. The sidebar circle, workspace label, and right action pill stay in place (web/src/patches/gemini_ui/surfaces.js, web/src/patches/gemini_ui/dom-hooks.js, go/internal/builder/webpatch/header_composer_redesign_test.go)."
   ]
 }

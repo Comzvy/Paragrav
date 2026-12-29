@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.13
+
+Paragrav `v1.1.6-rc.13` (`versionCode 63`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.12`, `v1.1.6-rc.11`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Concept M2 Mode Pills & Search Focus Fix (`96bfc9d`):**
+  - Replaced the cramped 4-column mode grid with horizontally scrollable full-label pill buttons (`Fast`, `Balanced`, `Deep`, `Hybrid`) so labels never truncate, removed the redundant sliders icon button while keeping the `Edit` link below, and preserved horizontal scroll position across re-renders (`web/src/patches/gemini_ui/hybrid_mode.js`).
+  - Removed the rectangular blue focus outline inside the model search bar (`outline: none !important`, `box-shadow: none !important`, `border: 0 !important` across `:focus`/`:focus-visible`/`:active`), added `overflow: hidden` on the rounded pill wrapper, and switched `:focus-within` border styling to a subtle neutral tint across Light, Dark, and Custom themes (`web/src/patches/gemini_ui/hybrid_mode.js`).
+
+---
+
 ## v1.1.6-rc.12
 
 Paragrav `v1.1.6-rc.12` (`versionCode 62`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.11`, `v1.1.6-rc.10`, `v1.1.5`, and earlier `v1.x` releases.

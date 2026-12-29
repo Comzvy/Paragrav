@@ -4,6 +4,15 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.11
+
+Paragrav `v1.1.6-rc.11` (`versionCode 61`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.10`, `v1.1.6-rc.9`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Phone Conversation Title Scroll (`c19d4b6`):**
+  - Replaced the two-line wrap that grew the header and split the title. On screens 600px and narrower the bar stays 56px, and the conversation title scrolls sideways on one line with no ellipsis. A fade shows only while the title overflows, and clears once it is scrolled to the end. The sidebar circle, workspace label, and right action pill stay in place (`web/src/patches/gemini_ui/surfaces.js`, `web/src/patches/gemini_ui/dom-hooks.js`, `go/internal/builder/webpatch/header_composer_redesign_test.go`).
+
+---
+
 ## v1.1.6-rc.10
 
 Paragrav `v1.1.6-rc.10` (`versionCode 60`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.9`, `v1.1.6-rc.8`, `v1.1.5`, and earlier `v1.x` releases.

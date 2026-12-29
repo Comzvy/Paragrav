@@ -2142,6 +2142,8 @@ function openOpenCodeModal() {
 }
 
 var activeXaiModal = null;
+var activeXaiModalRender = null;
+var xaiLoginCallbackInstalled = false;
 window.__agXaiAccountsCache = window.__agXaiAccountsCache || null;
 
 function closeXaiModal() {
@@ -2150,6 +2152,80 @@ function closeXaiModal() {
     activeXaiModal.parentNode.removeChild(activeXaiModal);
   }
   activeXaiModal = null;
+  activeXaiModalRender = null;
+  modalState.xaiStatusMsg = '';
+  modalState.xaiStatusKind = '';
+  modalState.xaiStatusTarget = '';
+}
+
+function updateXaiFormStatusInPlace(root, target, kind, message) {
+  if (!root || !root.isConnected || typeof root.querySelector !== 'function') return false;
+  var statusEl = root.querySelector('[data-agy-xai-status="' + target + '"]');
+  var btnEl = root.querySelector('[data-agy-xai-btn="' + target + '"]');
+  if (!statusEl) return false;
+  statusEl.className = 'agy-ga-status ' + (kind === 'ok' ? 'ok' : 'err');
+  statusEl.textContent = message;
+  statusEl.style.display = 'block';
+  if (btnEl) {
+    btnEl.disabled = false;
+    btnEl.textContent = target === 'oauth' ? 'Sign in with xAI OAuth' : 'Validate & Save';
+  }
+  return true;
+}
+
+function handleXaiLoginResult(result) {
+  if (!result || typeof result !== 'object') return;
+  if (result.ok && result.consoleUrl) return;
+  var target = (result.authMode === 'oauth') ? 'oauth' : 'api_key';
+  if (!result.ok) {
+    var msg = String(result.error || 'xAI sign-in failed. Check your API key or network connection.');
+    modalState.xaiStatusMsg = msg;
+    modalState.xaiStatusKind = 'err';
+    modalState.xaiStatusTarget = target;
+    var modalRoot = activeXaiModal ? (activeXaiModal.querySelector('.agy-ga-modal') || activeXaiModal) : null;
+    var updated = false;
+    if (updateXaiFormStatusInPlace(modalRoot, target, 'err', msg)) {
+      updated = true;
+    }
+    if (typeof embeddedAccountState === 'object' && embeddedAccountState &&
+        embeddedAccountState.tab === 'xai' &&
+        updateXaiFormStatusInPlace(embeddedAccountState.root, target, 'err', msg)) {
+      updated = true;
+    }
+    if (!updated) {
+      if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
+      if (typeof embeddedAccountState === 'object' && embeddedAccountState &&
+          embeddedAccountState.root && embeddedAccountState.root.isConnected &&
+          embeddedAccountState.tab === 'xai') {
+        renderEmbeddedAccountActive(false);
+      }
+      if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
+    }
+    return;
+  }
+  modalState.xaiStatusMsg = (target === 'oauth') ? 'xAI OAuth account connected.' : 'xAI account validated and saved.';
+  modalState.xaiStatusKind = 'ok';
+  modalState.xaiStatusTarget = target;
+  invalidateAccountsCache();
+  if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
+  if (typeof embeddedAccountState === 'object' && embeddedAccountState &&
+      embeddedAccountState.root && embeddedAccountState.root.isConnected) {
+    renderEmbeddedAccountActive(false);
+  }
+  if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
+  refreshGoogleAccountsUi(true);
+}
+
+function ensureXaiLoginCallbackInstalled() {
+  if (xaiLoginCallbackInstalled || typeof window === 'undefined') return;
+  xaiLoginCallbackInstalled = true;
+  var prevXaiLoginCb = (typeof window.__onAgXaiLoginResult === 'function')
+    ? window.__onAgXaiLoginResult
+    : null;
+  window.__onAgXaiLoginResult = function (result) {
+    try { if (typeof prevXaiLoginCb === 'function') prevXaiLoginCb(result); } catch (_) {}
+    handleXaiLoginResult(result);
+  };
 }
 
 function buildXaiRenderSignature(st) {
@@ -2487,29 +2563,53 @@ function renderXaiContent(body, footer, onAfterChange, force) {
   labelInput.autocomplete = 'off';
   var formStatus = document.createElement('div');
   formStatus.className = 'agy-ga-status err';
+  formStatus.setAttribute('data-agy-xai-status', 'api_key');
   formStatus.style.display = 'none';
   var formActions = document.createElement('div');
   formActions.className = 'agy-ga-form-actions';
   var saveBtn = document.createElement('button');
   saveBtn.type = 'button';
   saveBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  saveBtn.setAttribute('data-agy-xai-btn', 'api_key');
   saveBtn.textContent = 'Validate & Save';
   saveBtn.addEventListener('click', function () {
     var key = keyInput.value.trim();
     if (!key) {
+      formStatus.className = 'agy-ga-status err';
       formStatus.textContent = 'Enter an xAI API key first.';
       formStatus.style.display = 'block';
       keyInput.focus();
       return;
     }
+    ensureXaiLoginCallbackInstalled();
+    modalState.xaiStatusMsg = '';
+    modalState.xaiStatusKind = '';
+    modalState.xaiStatusTarget = '';
+    formStatus.className = 'agy-ga-status err';
+    formStatus.textContent = '';
     formStatus.style.display = 'none';
+    var bridge = (window && window.Android) ? window.Android : null;
+    if (!bridge || typeof bridge.addXaiApiKey !== 'function') {
+      formStatus.className = 'agy-ga-status err';
+      formStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
+      formStatus.style.display = 'block';
+      return;
+    }
     saveBtn.disabled = true;
     saveBtn.textContent = 'Validating...';
+    var started = false;
     try {
-      if (window.Android && typeof window.Android.addXaiApiKey === 'function') {
-        window.Android.addXaiApiKey(getBridgeToken(), key, labelInput.value.trim());
-      }
-    } catch (_) {}
+      started = bridge.addXaiApiKey(getBridgeToken(), key, labelInput.value.trim());
+    } catch (_) {
+      started = false;
+    }
+    if (started === false) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Validate & Save';
+      formStatus.className = 'agy-ga-status err';
+      formStatus.textContent = 'Could not start xAI API key validation (invalid session or bridge error).';
+      formStatus.style.display = 'block';
+    }
   });
   var consoleBtn = document.createElement('button');
   consoleBtn.type = 'button';
@@ -2559,33 +2659,57 @@ function renderXaiContent(body, footer, onAfterChange, force) {
   portInput.autocomplete = 'off';
   var oauthStatus = document.createElement('div');
   oauthStatus.className = 'agy-ga-status err';
+  oauthStatus.setAttribute('data-agy-xai-status', 'oauth');
   oauthStatus.style.display = 'none';
   var oauthBtn = document.createElement('button');
   oauthBtn.type = 'button';
   oauthBtn.className = 'agy-ga-btn agy-ga-btn-primary agy-ga-btn-sm';
+  oauthBtn.setAttribute('data-agy-xai-btn', 'oauth');
   oauthBtn.textContent = 'Sign in with xAI OAuth';
   oauthBtn.addEventListener('click', function () {
     var cid = cidInput.value.trim();
     if (!cid) {
+      oauthStatus.className = 'agy-ga-status err';
       oauthStatus.textContent = 'Enter your registered xAI OAuth Client ID first.';
       oauthStatus.style.display = 'block';
       cidInput.focus();
       return;
     }
+    ensureXaiLoginCallbackInstalled();
+    modalState.xaiStatusMsg = '';
+    modalState.xaiStatusKind = '';
+    modalState.xaiStatusTarget = '';
+    oauthStatus.className = 'agy-ga-status err';
+    oauthStatus.textContent = '';
     oauthStatus.style.display = 'none';
+    var bridge = (window && window.Android) ? window.Android : null;
+    if (!bridge || typeof bridge.beginXaiOAuthLogin !== 'function') {
+      oauthStatus.className = 'agy-ga-status err';
+      oauthStatus.textContent = 'xAI bridge unavailable. Reopen Paragrav and try again.';
+      oauthStatus.style.display = 'block';
+      return;
+    }
     oauthBtn.disabled = true;
     oauthBtn.textContent = 'Opening browser...';
+    var started = false;
     try {
-      if (window.Android && typeof window.Android.beginXaiOAuthLogin === 'function') {
-        window.Android.beginXaiOAuthLogin(
-          getBridgeToken(),
-          cid,
-          csecInput.value.trim(),
-          scopesInput.value.trim(),
-          portInput.value.trim()
-        );
-      }
-    } catch (_) {}
+      started = bridge.beginXaiOAuthLogin(
+        getBridgeToken(),
+        cid,
+        csecInput.value.trim(),
+        scopesInput.value.trim(),
+        portInput.value.trim()
+      );
+    } catch (_) {
+      started = false;
+    }
+    if (started === false) {
+      oauthBtn.disabled = false;
+      oauthBtn.textContent = 'Sign in with xAI OAuth';
+      oauthStatus.className = 'agy-ga-status err';
+      oauthStatus.textContent = 'Could not start xAI OAuth sign-in (invalid session or bridge error).';
+      oauthStatus.style.display = 'block';
+    }
   });
   oauthCard.appendChild(optTitle);
   oauthCard.appendChild(cidInput);
@@ -2594,6 +2718,20 @@ function renderXaiContent(body, footer, onAfterChange, force) {
   oauthCard.appendChild(portInput);
   oauthCard.appendChild(oauthStatus);
   oauthCard.appendChild(oauthBtn);
+
+  if (modalState.xaiStatusMsg) {
+    var stMsg = String(modalState.xaiStatusMsg);
+    var stCls = 'agy-ga-status ' + (modalState.xaiStatusKind === 'ok' ? 'ok' : 'err');
+    if (modalState.xaiStatusTarget === 'oauth') {
+      oauthStatus.className = stCls;
+      oauthStatus.textContent = stMsg;
+      oauthStatus.style.display = 'block';
+    } else {
+      formStatus.className = stCls;
+      formStatus.textContent = stMsg;
+      formStatus.style.display = 'block';
+    }
+  }
 
   body.appendChild(formCard);
   body.appendChild(oauthCard);
@@ -2608,6 +2746,7 @@ function renderXaiContent(body, footer, onAfterChange, force) {
 
 function openXaiModal() {
   closeXaiModal();
+  ensureXaiLoginCallbackInstalled();
   ensureGaStyles();
   var backdrop = document.createElement('div');
   backdrop.className = 'agy-ga-backdrop';
@@ -2648,5 +2787,6 @@ function openXaiModal() {
     lastRenderedXaiSig = '';
     renderXaiContent(body, footer, render, true);
   }
+  activeXaiModalRender = render;
   render();
 }

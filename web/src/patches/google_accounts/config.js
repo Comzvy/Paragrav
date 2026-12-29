@@ -90,6 +90,11 @@ var modalState = {
   selectedGoogleId: '',
   selectedCcId: '',
   selectedOcId: '',
+  selectedXaiId: '',
+  xaiBillingEditId: '',
+  xaiStatusMsg: '',
+  xaiStatusKind: '',
+  xaiStatusTarget: '',
   pendingRemoveId: ''
 };
 

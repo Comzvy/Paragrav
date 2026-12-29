@@ -2963,12 +2963,16 @@ func (d *Dispatcher) handleBeginXaiOAuthLogin(_ context.Context, args []json.Raw
 		if email == "" {
 			email = strings.TrimSpace(creds.UserName)
 		}
+		saveErr := ""
+		if !ok {
+			saveErr = "Failed to save xAI account to local configuration."
+		}
 		d.publishEvent(CallbackXaiLoginResult, map[string]any{
 			"ok":       ok,
 			"authMode": creds.AuthMode,
 			"email":    email,
 			"userName": strings.TrimSpace(creds.UserName),
-			"error":    "",
+			"error":    saveErr,
 		})
 	}()
 	return okBool(true)
@@ -3010,12 +3014,16 @@ func (d *Dispatcher) handleAddXaiApiKey(_ context.Context, args []json.RawMessag
 		}
 		creds.KeyName = label
 		ok := d.saveXaiAccount(*creds)
+		saveErr := ""
+		if !ok {
+			saveErr = "Failed to save xAI account to local configuration."
+		}
 		d.publishEvent(CallbackXaiLoginResult, map[string]any{
 			"ok":       ok,
 			"authMode": "api_key",
 			"name":     label,
 			"email":    "",
-			"error":    "",
+			"error":    saveErr,
 		})
 	}()
 	return okBool(true)

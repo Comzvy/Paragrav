@@ -954,7 +954,10 @@ object XaiAuthManager {
             keyName = label?.trim().orEmpty(),
             authenticatedAt = nowIsoUtc(),
         )
-        saveCredentialsAsProfile(context, creds, enableByok = true, keyNameOverride = label?.trim())
+        val saved = saveCredentialsAsProfile(context, creds, enableByok = true, keyNameOverride = label?.trim())
+        if (!saved) {
+            return Pair(null, "Failed to save xAI account to local configuration.")
+        }
         return Pair(creds, null)
     }
 
@@ -1155,7 +1158,11 @@ object XaiAuthManager {
                     userName = userName,
                     authenticatedAt = nowIsoUtc(),
                 )
-                saveCredentialsAsProfile(appCtx, creds, enableByok = true)
+                val saved = saveCredentialsAsProfile(appCtx, creds, enableByok = true)
+                if (!saved) {
+                    onComplete(null, "Failed to save xAI OAuth account to local configuration.")
+                    return@Thread
+                }
                 onComplete(creds, null)
             } catch (e: Exception) {
                 if (!cancelled.get()) {

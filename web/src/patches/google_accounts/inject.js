@@ -367,6 +367,9 @@ function updateEmbeddedAccountTabs() {
           if (typeof modalState === 'object' && modalState) modalState.pendingRemoveId = '';
           if (typeof modalState === 'object' && modalState) modalState.statusMsg = '';
           if (typeof modalState === 'object' && modalState) modalState.statusKind = '';
+          if (typeof modalState === 'object' && modalState) modalState.xaiStatusMsg = '';
+          if (typeof modalState === 'object' && modalState) modalState.xaiStatusKind = '';
+          if (typeof modalState === 'object' && modalState) modalState.xaiStatusTarget = '';
           renderEmbeddedAccountActive(embeddedAccountState.tab === 'google');
         }
       });
@@ -917,20 +920,7 @@ function mountEmbeddedAccount(container) {
     };
   }
 
-  var prevXaiLoginCb = (typeof window !== 'undefined' && typeof window.__onAgXaiLoginResult === 'function')
-    ? window.__onAgXaiLoginResult
-    : null;
-  if (typeof window !== 'undefined') {
-    window.__onAgXaiLoginResult = function (result) {
-      try { if (typeof prevXaiLoginCb === 'function') prevXaiLoginCb(result); } catch (_) {}
-      invalidateAccountsCache();
-      if (typeof lastRenderedXaiSig !== 'undefined') lastRenderedXaiSig = '';
-      if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
-        renderEmbeddedAccountActive(false);
-      }
-      refreshGoogleAccountsUi(true);
-    };
-  }
+  ensureXaiLoginCallbackInstalled();
 
   var prevXaiQuotaCb = (typeof window !== 'undefined' && typeof window.__onAgXaiQuotaResult === 'function')
     ? window.__onAgXaiQuotaResult
@@ -961,6 +951,7 @@ function mountEmbeddedAccount(container) {
       if (embeddedAccountState.root && embeddedAccountState.root.isConnected) {
         renderEmbeddedAccountActive(false);
       }
+      if (typeof activeXaiModalRender === 'function') activeXaiModalRender();
     };
   }
 

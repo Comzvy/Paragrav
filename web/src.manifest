@@ -150,6 +150,7 @@ src/patches/gemini_ui/drawer.js
 src/patches/gemini_ui/sheets.js
 src/patches/gemini_ui/dom-hooks.js
 src/patches/gemini_ui/title.js
+src/patches/gemini_ui/hybrid_mode.js
 src/patches/gemini_ui/public-api.js
 
 bundle iife patches/ambient_theme.js

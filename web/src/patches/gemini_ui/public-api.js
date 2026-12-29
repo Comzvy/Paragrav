@@ -53,6 +53,11 @@ function initGeminiUi() {
         installGeminiDomHooks(doc);
       }
     } catch (_) {}
+    try {
+      if (typeof installHybridModeSheet === 'function') {
+        installHybridModeSheet(doc);
+      }
+    } catch (_) {}
   }
 
   if (doc) {

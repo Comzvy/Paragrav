@@ -114,28 +114,30 @@ class XaiAuthManagerTest {
 
     @Test
     fun statusJsonNeverLeaksSecrets() {
-        val cfg = JSONObject().put(
-            "enabled", true,
-            "activeProvider", "xai",
-            "activeProfileId", "prof_xai_sec",
-            "profiles", JSONArray().put(
-                JSONObject()
-                    .put("id", "prof_xai_sec")
-                    .put("name", "xAI (secret@x.ai)")
-                    .put("providerId", "xai")
-                    .put("apiKey", "xai-SUPER-SECRET-ACCESS-TOKEN")
-                    .put("xaiAuthMode", "oauth")
-                    .put("xaiRefreshToken", "xai-SUPER-SECRET-REFRESH-TOKEN")
-                    .put("xaiOAuthClientId", "oauth_client_123")
-                    .put("xaiOAuthClientSecret", "xai-SUPER-SECRET-CLIENT-SECRET")
-                    .put("xaiManagementKey", "xai-SUPER-SECRET-MGMT-KEY")
-                    .put("xaiTeamId", "team_abc")
-                    .put("xaiEmail", "secret@x.ai")
-                    .put("baseUrl", XaiAuthManager.DEFAULT_API_BASE_URL)
-                    .put("wireProtocol", "openai")
-                    .put("enabled", true),
-            ),
-        )
+        val cfg = JSONObject()
+            .put("enabled", true)
+            .put("activeProvider", "xai")
+            .put("activeProfileId", "prof_xai_sec")
+            .put(
+                "profiles",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "prof_xai_sec")
+                        .put("name", "xAI (secret@x.ai)")
+                        .put("providerId", "xai")
+                        .put("apiKey", "xai-SUPER-SECRET-ACCESS-TOKEN")
+                        .put("xaiAuthMode", "oauth")
+                        .put("xaiRefreshToken", "xai-SUPER-SECRET-REFRESH-TOKEN")
+                        .put("xaiOAuthClientId", "oauth_client_123")
+                        .put("xaiOAuthClientSecret", "xai-SUPER-SECRET-CLIENT-SECRET")
+                        .put("xaiManagementKey", "xai-SUPER-SECRET-MGMT-KEY")
+                        .put("xaiTeamId", "team_abc")
+                        .put("xaiEmail", "secret@x.ai")
+                        .put("baseUrl", XaiAuthManager.DEFAULT_API_BASE_URL)
+                        .put("wireProtocol", "openai")
+                        .put("enabled", true),
+                ),
+            )
         val upserted = XaiAuthManager.upsertCredentialsInConfig(
             cfg,
             XaiAuthManager.Credentials(

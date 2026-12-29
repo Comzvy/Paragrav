@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.7
+
+Paragrav `v1.1.6-rc.7` (`versionCode 57`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.6`, `v1.1.6-rc.5`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Official xAI / Grok Build Account Login (API Key & OAuth 2.0 PKCE):**
+  - Added multi-account official xAI login across Go BYOK (`go/internal/byok/xai.go`, `go/pkg/byok/byok.go`), Android (`XaiAuthManager.kt`, `AndroidBridge.kt`, `NativeAccountsSheet.kt`), Windows Desktop (`desktop/internal/bridge/dispatcher.go`, `desktop/internal/gateway/ai_store.go`), and WebView UI (`web/src/patches/google_accounts/`).
+  - Supports official `xai-...` API keys validated via `https://api.x.ai/v1/models` and user-registered OAuth 2.0 + PKCE (S256) via `https://auth.x.ai` OIDC discovery with automatic singleflight token refresh, plus updated Grok 4.7 / 4.20 / Grok 3 defaults. Uses official endpoints only (no unofficial CLI proxy or header spoofing).
+- **CommandCode & xAI Quota / Billing Display:**
+  - **CommandCode:** Persists `planId` from `/v1/whoami` and displays monthly/purchased/free credits alongside rolling **5-Hour** and **Weekly** usage bars (`go/internal/byok/commandcode.go`, `CommandCodeAuthManager.kt`, `NativeAccountsSheet.kt`, `modal.js`) using best-effort `/alpha/billing/credits`, `/alpha/billing/subscriptions`, and `/alpha/usage/summary` fetches with graceful partial fallback.
+  - **xAI / Grok Build:** Adds optional per-account **Team ID** + **Management API Key** editor (`Billing & Quota`) to fetch **Prepaid Balance** and UTC month-to-date spend from the official `https://management-api.x.ai` Management API (`FetchXaiQuota`, `XaiAuthManager.fetchQuota`). `xaiManagementKey` is treated as a redacted secret across status JSON, logs, and proxies.
+- **Bridge & Test Parity:**
+  - Extended token-gated bridges to **129** methods (`syncCommandCodeQuota`, `saveXaiBillingConfig`, `syncXaiQuota`) and **23** SSE/JS callbacks (`__onAgCommandCodeQuotaResult`, `__onAgXaiQuotaResult`) across Android and Windows Desktop, with updated Go, Desktop, and Android unit tests and synced documentation (`docs/ARCHITECTURE.md`, `docs/usage.md`).
+
+---
+
 ## v1.1.6-rc.6
 
 Paragrav `v1.1.6-rc.6` (`versionCode 56`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.5`, `v1.1.6-rc.4`, `v1.1.5`, and earlier `v1.x` releases.

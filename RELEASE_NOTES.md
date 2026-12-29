@@ -4,6 +4,19 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.9
+
+Paragrav `v1.1.6-rc.9` (`versionCode 59`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.8`, `v1.1.6-rc.7`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **BYOK Remaining Usage (`780380a`):**
+  - Added a View Usage action for CommandCode, xAI, OpenRouter, and DeepSeek profiles via `fetchAiProfileUsageAsync`, with Android (`AiProfileUsageFetcher.kt`, `AndroidBridge.kt`), Desktop bridge, Go quota helpers (`go/internal/byok/quota.go`), and the AI Models sheet (`web/src/patches/ai_models_menu/`).
+- **Single Android Updates Sheet (`8bc9061`):**
+  - Settings now opens one Updates sheet. Check for Updates is the primary action when the app is current, and secondary when a download is available (`NativeUpdatesSheet.kt`, `web/src/patches/app_updates/inject.js`).
+- **Model Row Layout (`65ce9fb`):**
+  - Kept the compact model-row dropdown chevron inside the card, aligned the Thinking badge to the trailing edge so it no longer overlaps the model id, and removed the duplicated `ctx` suffix (`web/src/patches/ai_models_menu/styles.js`, `modal.js`).
+
+---
+
 ## v1.1.6-rc.8
 
 Paragrav `v1.1.6-rc.8` (`versionCode 58`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.7`, `v1.1.6-rc.6`, `v1.1.5`, and earlier `v1.x` releases.

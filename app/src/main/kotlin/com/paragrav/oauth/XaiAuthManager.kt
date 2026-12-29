@@ -644,7 +644,7 @@ object XaiAuthManager {
             return Pair(false, "xAI account not found.")
         }
         val id = accountId.trim()
-        var result = Pair(false, "xAI account not found.")
+        var result: Pair<Boolean, String?> = Pair(false, "xAI account not found.")
         AiModelManager.updateConfigLocked(context) { cfg ->
             val res = applyBillingConfigInConfig(cfg, id, managementKey, teamId)
             result = res
@@ -907,14 +907,15 @@ object XaiAuthManager {
                 isLoopback -> (url.openConnection() as? HttpURLConnection)
                 else -> return Pair(false, "HTTPS connection required")
             }
-            conn.requestMethod = "GET"
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = AUTH_TIMEOUT_MS
-            conn.readTimeout = AUTH_TIMEOUT_MS
-            conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("Authorization", "Bearer $key")
-            val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val c = conn ?: return Pair(false, "xAI connection unavailable")
+            c.requestMethod = "GET"
+            c.instanceFollowRedirects = false
+            c.connectTimeout = AUTH_TIMEOUT_MS
+            c.readTimeout = AUTH_TIMEOUT_MS
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("Authorization", "Bearer $key")
+            val status = c.responseCode
+            val stream = if (status in 200..299) c.inputStream else c.errorStream
             val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
             if (status == 401 || status == 403) {
                 return Pair(false, "xAI credentials rejected (HTTP $status).")

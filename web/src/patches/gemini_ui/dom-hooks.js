@@ -1736,8 +1736,9 @@ function syncModelMenuRowIcons(doc) {
         }
       }
       var rowLabel = (row.getAttribute('data-model-label') || row.getAttribute('data-model-base') || '').trim();
+      var rowModelId = (row.getAttribute('data-model-id') || row.getAttribute('title') || '').trim();
       if (!rowLabel) rowLabel = (row.textContent || '').trim();
-      var kind = classifyModelTriggerIcon(rowLabel, row);
+      var kind = classifyModelTriggerIcon((rowLabel + ' ' + rowModelId).trim(), row);
       var container = row;
       if (emptySlot && emptySlot.parentNode) {
         container = emptySlot.parentNode;

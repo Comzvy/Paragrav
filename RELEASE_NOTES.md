@@ -4,6 +4,17 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.10
+
+Paragrav `v1.1.6-rc.10` (`versionCode 60`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.9`, `v1.1.6-rc.8`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Phone Conversation Title (`6e90dab`):**
+  - Wrapped the conversation title to two lines in the existing header column on screens 600px and narrower, keeping the sidebar circle, workspace label, and right action pill in place. Short titles stay on the 56px bar; a third line still ellipsizes (`web/src/patches/gemini_ui/surfaces.js`, `go/internal/builder/webpatch/header_composer_redesign_test.go`).
+- **Model Sheet Mode (`836107d`):**
+  - Hid the colliding Hybrid row and the Planner/Executor badge submenu. A Single model | Hybrid control edits the route in the same sheet.
+
+---
+
 ## v1.1.6-rc.9
 
 Paragrav `v1.1.6-rc.9` (`versionCode 59`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.8`, `v1.1.6-rc.7`, `v1.1.5`, and earlier `v1.x` releases.

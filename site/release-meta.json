@@ -1,14 +1,13 @@
 {
-  "version": "v1.1.6-rc.9",
-  "version_code": 59,
+  "version": "v1.1.6-rc.10",
+  "version_code": 60,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "BYOK Remaining Usage (780380a): Added a View Usage action for CommandCode, xAI, OpenRouter, and DeepSeek profiles via fetchAiProfileUsageAsync, with Android (AiProfileUsageFetcher.kt, AndroidBridge.kt), Desktop bridge, Go quota helpers (go/internal/byok/quota.go), and the AI Models sheet (web/src/patches/ai_models_menu/).",
-    "Single Android Updates Sheet (8bc9061): Settings now opens one Updates sheet. Check for Updates is the primary action when the app is current, and secondary when a download is available (NativeUpdatesSheet.kt, web/src/patches/app_updates/inject.js).",
-    "Model Row Layout (65ce9fb): Kept the compact model-row dropdown chevron inside the card, aligned the Thinking badge to the trailing edge so it no longer overlaps the model id, and removed the duplicated ctx suffix (web/src/patches/ai_models_menu/styles.js, modal.js)."
+    "Phone Conversation Title (6e90dab): Wrapped the conversation title to two lines in the existing header column on screens 600px and narrower, keeping the sidebar circle, workspace label, and right action pill in place. Short titles stay on the 56px bar; a third line still ellipsizes (web/src/patches/gemini_ui/surfaces.js, go/internal/builder/webpatch/header_composer_redesign_test.go).",
+    "Model Sheet Mode (836107d): Hid the colliding Hybrid row and the Planner/Executor badge submenu. A Single model | Hybrid control edits the route in the same sheet."
   ]
 }

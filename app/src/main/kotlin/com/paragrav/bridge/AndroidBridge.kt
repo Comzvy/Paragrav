@@ -1245,6 +1245,28 @@ class AndroidBridge {
         return ok
     }
 
+    @JavascriptInterface
+    fun syncCommandCodeQuota(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        Thread({
+            val id = accountId?.trim().orEmpty()
+            CommandCodeAuthManager.syncQuotaAsync(ctx, id, force = true) { acctId, errMsg, status ->
+                val payload = JSONObject().apply {
+                    put("ok", status?.ok == true)
+                    put("accountId", acctId)
+                    if (status != null) {
+                        put("quota", status.toJson())
+                    }
+                    if (!errMsg.isNullOrBlank()) put("error", errMsg)
+                }
+                val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                dispatchWebJs("window.__onAgCommandCodeQuotaResult && window.__onAgCommandCodeQuotaResult($safeJson);")
+            }
+        }, "CommandCodeQuotaBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
     // -------------------------------------------------------------------------
     // OpenCode Multi-Account (6 methods)
     // -------------------------------------------------------------------------
@@ -1336,6 +1358,171 @@ class AndroidBridge {
         val ok = OpenCodeAuthManager.removeAccount(ctx, accountId)
         if (ok) OpenCodeAuthManager.applyOpenCodeConfigChange(ctx)
         return ok
+    }
+
+    // -------------------------------------------------------------------------
+    // xAI / Grok Build Multi-Account (6 methods)
+    // -------------------------------------------------------------------------
+
+    @JavascriptInterface
+    fun getXaiAccounts(token: String?): String {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return UNAUTHORIZED_JSON
+        return com.paragrav.oauth.XaiAuthManager.getAccountsStatusJson(ctx)
+    }
+
+    @JavascriptInterface
+    fun beginXaiOAuthLogin(
+        token: String?,
+        clientId: String?,
+        clientSecret: String?,
+        scopes: String?,
+        callbackPort: String?,
+    ): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                com.paragrav.oauth.XaiAuthManager.beginOAuthLogin(
+                    activity = act,
+                    clientId = clientId?.trim().orEmpty(),
+                    clientSecret = clientSecret,
+                    scopes = scopes,
+                    callbackPort = callbackPort,
+                ) { creds, err ->
+                    val ctx = appContext
+                    if (creds != null && ctx != null) {
+                        com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(ctx)
+                    }
+                    val payload = JSONObject().apply {
+                        put("ok", creds != null)
+                        put("authMode", creds?.authMode ?: "oauth")
+                        put("email", creds?.email ?: "")
+                        put("userName", creds?.userName ?: "")
+                        if (err != null) put("error", err)
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgXaiLoginResult && window.__onAgXaiLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun openXaiConsole(token: String?): Boolean {
+        if (!matchesNativeBridgeToken(token)) return false
+        val act = currentActivity() ?: return false
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                com.paragrav.oauth.XaiAuthManager.openConsoleLogin(act) { opened ->
+                    val payload = JSONObject().apply {
+                        put("ok", opened)
+                        put("consoleUrl", com.paragrav.oauth.XaiAuthManager.DEFAULT_CONSOLE_URL)
+                        if (!opened) put("error", "Could not open xAI Console in browser.")
+                    }
+                    val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                    dispatchWebJs("window.__onAgXaiLoginResult && window.__onAgXaiLoginResult($safeJson);")
+                }
+            }
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun addXaiApiKey(token: String?, apiKey: String?, label: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val key = apiKey?.trim().orEmpty()
+        if (key.isEmpty()) return false
+        Thread({
+            val (creds, err) = com.paragrav.oauth.XaiAuthManager.addApiKeyAccount(ctx, key, label, validateOnline = true)
+            if (creds != null) {
+                com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(ctx)
+            }
+            val payload = JSONObject().apply {
+                put("ok", creds != null)
+                put("authMode", "api_key")
+                put("name", label?.trim().orEmpty())
+                put("email", creds?.email ?: "")
+                if (err != null) put("error", err)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgXaiLoginResult && window.__onAgXaiLoginResult($safeJson);")
+        }, "XaiApiKeyBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun switchXaiAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.XaiAuthManager.switchToAccount(ctx, accountId, enableByok = true)
+        if (ok) com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun removeXaiAccount(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val ok = com.paragrav.oauth.XaiAuthManager.removeAccount(ctx, accountId)
+        if (ok) com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(ctx)
+        return ok
+    }
+
+    @JavascriptInterface
+    fun saveXaiBillingConfig(
+        token: String?,
+        accountId: String?,
+        managementKey: String?,
+        teamId: String?,
+    ): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        val (ok, _) = com.paragrav.oauth.XaiAuthManager.saveBillingConfig(
+            ctx,
+            accountId,
+            managementKey,
+            teamId,
+        )
+        if (!ok) return false
+        Thread({
+            val id = accountId?.trim().orEmpty()
+            val hasBilling = com.paragrav.oauth.XaiAuthManager.getSavedAccounts(ctx)
+                .firstOrNull { it.id == id }
+                ?.let { it.teamId.isNotBlank() && it.hasManagementKey } == true
+            val payload = JSONObject().apply {
+                put("ok", true)
+                put("accountId", id)
+                put("configured", hasBilling)
+            }
+            val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+            dispatchWebJs("window.__onAgXaiQuotaResult && window.__onAgXaiQuotaResult($safeJson);")
+        }, "XaiBillingSaveBridge").apply { isDaemon = true }.start()
+        return true
+    }
+
+    @JavascriptInterface
+    fun syncXaiQuota(token: String?, accountId: String?): Boolean {
+        val ctx = appContext
+        if (!matchesNativeBridgeToken(token) || ctx == null) return false
+        Thread({
+            val id = accountId?.trim().orEmpty()
+            com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(ctx, id, force = true) { acctId, errMsg, status ->
+                val payload = JSONObject().apply {
+                    put("ok", status?.ok == true)
+                    put("accountId", acctId)
+                    if (status != null) {
+                        put("quota", status.toJson())
+                    }
+                    if (!errMsg.isNullOrBlank()) put("error", errMsg)
+                }
+                val safeJson = escapeJsonForEvaluateJavascript(payload.toString())
+                dispatchWebJs("window.__onAgXaiQuotaResult && window.__onAgXaiQuotaResult($safeJson);")
+            }
+        }, "XaiQuotaBridge").apply { isDaemon = true }.start()
+        return true
     }
 
     // -------------------------------------------------------------------------

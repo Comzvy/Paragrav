@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	ib "agy/internal/byok"
 )
@@ -332,10 +333,15 @@ func WrapGenAISSEToCloudCode(upstream io.Reader, emit EventEmitter, opts StreamO
 type CommandCodeCredentials = ib.CommandCodeCredentials
 type CommandCodeUser = ib.CommandCodeUser
 type CommandCodeLoginOptions = ib.CommandCodeLoginOptions
+type CommandCodeWindowLimit = ib.CommandCodeWindowLimit
+type CommandCodeQuota = ib.CommandCodeQuota
 
 const (
-	CommandCodeAPIBaseURL = ib.CommandCodeAPIBaseURL
-	CommandCodeStudioURL  = ib.CommandCodeStudioURL
+	CommandCodeAPIBaseURL         = ib.CommandCodeAPIBaseURL
+	CommandCodeStudioURL          = ib.CommandCodeStudioURL
+	CommandCodeCreditsPath        = ib.CommandCodeCreditsPath
+	CommandCodeSubscriptionsPath  = ib.CommandCodeSubscriptionsPath
+	CommandCodeUsageSummaryPath   = ib.CommandCodeUsageSummaryPath
 )
 
 func ResolveCommandCodeAuthFilePath(homeDir string) string {
@@ -349,6 +355,9 @@ func BuildCommandCodeLoginURL(studioBaseURL string, port int, state string) stri
 }
 func ValidateCommandCodeAPIKey(ctx context.Context, baseURL, apiKey string) (*CommandCodeUser, error) {
 	return ib.ValidateCommandCodeAPIKey(ctx, baseURL, apiKey)
+}
+func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *CommandCodeQuota {
+	return ib.FetchCommandCodeQuota(ctx, baseURL, apiKey, orgID)
 }
 func RunCommandCodeBrowserLogin(ctx context.Context, opts CommandCodeLoginOptions) (*CommandCodeCredentials, error) {
 	return ib.RunCommandCodeBrowserLogin(ctx, opts)
@@ -400,6 +409,63 @@ func OpenCodeSessionID() string {
 }
 func OpenCodeDefaultModels() []any {
 	return ib.OpenCodeDefaultModels()
+}
+
+// ---------------------------------------------------------------------------
+// xAI (Grok Build) Auth & Token Refresh
+// ---------------------------------------------------------------------------
+
+type XaiCredentials = ib.XaiCredentials
+type XaiOAuthEndpoints = ib.XaiOAuthEndpoints
+type XaiOAuthLoginOptions = ib.XaiOAuthLoginOptions
+type XaiTokenRefreshResult = ib.XaiTokenRefreshResult
+type XaiQuota = ib.XaiQuota
+
+const (
+	XaiAPIBaseURL         = ib.XaiAPIBaseURL
+	XaiModelsURL          = ib.XaiModelsURL
+	XaiConsoleURL         = ib.XaiConsoleURL
+	XaiManagementAPIBaseURL = ib.XaiManagementAPIBaseURL
+	XaiOAuthIssuer        = ib.XaiOAuthIssuer
+	XaiDefaultOAuthScopes = ib.XaiDefaultOAuthScopes
+)
+
+func XaiDefaultModels() []any {
+	return ib.XaiDefaultModels()
+}
+func ValidateXaiCallbackPort(raw string) (int, error) {
+	return ib.ValidateXaiCallbackPort(raw)
+}
+func ValidateXaiTeamID(raw string) (string, error) {
+	return ib.ValidateXaiTeamID(raw)
+}
+func FetchXaiQuota(ctx context.Context, managementBaseURL, managementKey, teamID string) *XaiQuota {
+	return ib.FetchXaiQuota(ctx, managementBaseURL, managementKey, teamID)
+}
+func GeneratePKCEPair() (verifier string, challenge string, err error) {
+	return ib.GeneratePKCEPair()
+}
+func DiscoverXaiOAuthEndpoints(ctx context.Context, issuer string) (*XaiOAuthEndpoints, error) {
+	return ib.DiscoverXaiOAuthEndpoints(ctx, issuer)
+}
+func ValidateXaiAPIKey(ctx context.Context, modelsURL, apiKey string) (*XaiCredentials, error) {
+	return ib.ValidateXaiAPIKey(ctx, modelsURL, apiKey)
+}
+func RunXaiOAuthBrowserLogin(ctx context.Context, opts XaiOAuthLoginOptions) (*XaiCredentials, error) {
+	return ib.RunXaiOAuthBrowserLogin(ctx, opts)
+}
+func NeedsXaiTokenRefresh(profileRaw map[string]any, now time.Time) bool {
+	return ib.NeedsXaiTokenRefresh(profileRaw, now)
+}
+func RefreshXaiOAuthToken(ctx context.Context, profileRaw map[string]any) (*XaiTokenRefreshResult, error) {
+	return ib.RefreshXaiOAuthToken(ctx, profileRaw)
+}
+func EnsureFreshXaiAccessToken(
+	ctx context.Context,
+	cand *ProfileSpec,
+	persist func(profileID, accessToken, refreshToken, expiresAt string) error,
+) (string, error) {
+	return ib.EnsureFreshXaiAccessToken(ctx, cand, persist)
 }
 
 // ---------------------------------------------------------------------------

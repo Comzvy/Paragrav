@@ -539,6 +539,13 @@ func collectAttemptSecrets(cand *ProfileSpec, sanitizedCustom map[string]string)
 		if k := strings.TrimSpace(cand.APIKey); k != "" {
 			secrets = append(secrets, k)
 		}
+		if cand.RawJSON != nil {
+			for _, metaSecretKey := range []string{"xaiRefreshToken", "xaiOAuthClientSecret", "xaiManagementKey"} {
+				if s := strings.TrimSpace(asString(cand.RawJSON[metaSecretKey])); s != "" {
+					secrets = append(secrets, s)
+				}
+			}
+		}
 	}
 	for k, v := range sanitizedCustom {
 		if secretHeaderNameRe.MatchString(k) {
@@ -1830,6 +1837,107 @@ func (s *HybridProxyServer) resolvePlaceholderSlotFromState(model string) (strin
 	return key, ok
 }
 
+func (s *HybridProxyServer) persistXaiTokens(profileID, accessToken, refreshToken, expiresAt string) error {
+	profileID = strings.TrimSpace(profileID)
+	accessToken = strings.TrimSpace(accessToken)
+	if profileID == "" || accessToken == "" {
+		return nil
+	}
+	updateConfig := func(cfg map[string]any) {
+		profs, ok := cfg["profiles"].([]any)
+		if !ok {
+			return
+		}
+		for _, item := range profs {
+			p, ok := item.(map[string]any)
+			if !ok || strings.TrimSpace(asString(p["id"])) != profileID {
+				continue
+			}
+			p["apiKey"] = accessToken
+			if strings.TrimSpace(refreshToken) != "" {
+				p["xaiRefreshToken"] = strings.TrimSpace(refreshToken)
+			}
+			if strings.TrimSpace(expiresAt) != "" {
+				p["xaiTokenExpiresAt"] = strings.TrimSpace(expiresAt)
+			}
+			break
+		}
+	}
+
+	if !s.persistSlots || s.configPath == "" {
+		s.stateMu.Lock()
+		updateConfig(s.state.config)
+		s.stateMu.Unlock()
+		return nil
+	}
+
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	var cfg map[string]any
+	var slotMap map[string]int
+	loaded, loadErr := LoadStoredState(s.configPath)
+	if loadErr == nil && loaded != nil && loaded.Exists {
+		cfg = loaded.Config
+		slotMap = loaded.SlotMap
+	} else {
+		s.stateMu.Lock()
+		cfg = deepCloneMap(s.state.config)
+		slotMap = make(map[string]int, len(s.state.slotMap))
+		for k, v := range s.state.slotMap {
+			slotMap[k] = v
+		}
+		s.stateMu.Unlock()
+	}
+	if cfg == nil {
+		cfg = MigrateAndNormalizeConfig(nil)
+	}
+	updateConfig(cfg)
+
+	saved, err := SaveStoredState(s.configPath, cfg, slotMap)
+	if err != nil {
+		return err
+	}
+
+	var meta fileMeta
+	hasMeta := false
+	if info, statErr := os.Stat(s.configPath); statErr == nil {
+		meta = statPathMeta(s.configPath, info)
+		hasMeta = true
+	}
+	normalized := MigrateAndNormalizeConfig(cfg)
+	s.stateMu.Lock()
+	if hasMeta {
+		s.state.mtimeNs = meta.mtimeNs
+		s.state.ctimeNs = meta.ctimeNs
+		s.state.size = meta.size
+		s.state.ino = meta.ino
+	}
+	s.state.config = normalized
+	s.state.configHash = saved.ConfigHash
+	s.stateMu.Unlock()
+	return nil
+}
+
+func (s *HybridProxyServer) resolveFreshXaiAPIKey(ctx context.Context, cand *ProfileSpec) (string, []string, error) {
+	if cand == nil || !strings.EqualFold(strings.TrimSpace(cand.ProviderID), "xai") {
+		if cand == nil {
+			return "", nil, nil
+		}
+		return cand.APIKey, nil, nil
+	}
+	key, err := EnsureFreshXaiAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string) error {
+		return s.persistXaiTokens(profileID, accessToken, refreshToken, expiresAt)
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if key != cand.APIKey && key != "" {
+		return key, []string{key}, nil
+	}
+	return key, nil, nil
+}
+
 func (s *HybridProxyServer) requestContext(r *http.Request) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
 	stopAfter := context.AfterFunc(s.shutdownCtx, cancel)
@@ -2201,6 +2309,30 @@ func (s *HybridProxyServer) executeByokAttempt(
 	sanitizedCustom := SanitizeCustomHeaders(rawCustom)
 	activeSecrets := collectAttemptSecrets(cand, sanitizedCustom)
 
+	effectiveAPIKey := cand.APIKey
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "xai") {
+		freshKey, extraSecrets, refreshErr := s.resolveFreshXaiAPIKey(ctx, cand)
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return attemptResult{outcome: "COMMITTED_ERROR"}
+			}
+			errBytes, _ := marshalJSONNoEscape(map[string]any{
+				"error": map[string]any{
+					"message": "xAI OAuth token refresh failed: " + RedactSensitiveTokens(refreshErr.Error(), activeSecrets),
+					"code":    http.StatusUnauthorized,
+				},
+			})
+			return attemptResult{
+				outcome:     "TERMINAL_ERROR",
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   string(errBytes),
+			}
+		}
+		effectiveAPIKey = freshKey
+		activeSecrets = append(activeSecrets, extraSecrets...)
+	}
+
 	// On-demand auto-start for Paragrav-managed Local AI (llama-server.exe) BEFORE
 	// probing /props or dialing chat/completions.
 	if isManagedLocal {
@@ -2297,8 +2429,8 @@ func (s *HybridProxyServer) executeByokAttempt(
 					CompactOpenAIRequestForLocal(outPayload, ResolveMaxLocalTools(cand), currentLocalCtxBudget)
 				}
 			}
-			if cand.APIKey != "" {
-				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+cand.APIKey)
+			if effectiveAPIKey != "" {
+				setHTTPHeaderCaseInsensitive(reqHeaders, "Authorization", "Bearer "+effectiveAPIKey)
 				if cand.ProviderID == "openrouter" {
 					setHTTPHeaderCaseInsensitive(reqHeaders, "HTTP-Referer", "https://paragrav.app")
 					setHTTPHeaderCaseInsensitive(reqHeaders, "X-Title", "Paragrav Desktop BYOK Proxy")

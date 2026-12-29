@@ -217,13 +217,10 @@ func BuildDefaultConfig() map[string]any {
 			),
 			"xai": makeDefaultProvider(
 				"xAI (Grok)",
-				"Grok 3 & Grok 3 Mini using your xAI API Key",
-				"https://api.x.ai/v1",
+				"Sign in with official xAI API key or OAuth 2.0 + PKCE (console.x.ai)",
+				XaiAPIBaseURL,
 				"openai",
-				[]any{
-					makeDefaultModel("grok-3-beta", "Grok 3", false, true, 131072, 16384),
-					makeDefaultModelWithEfforts("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072, 16384, []string{"low", "medium", "high"}, "medium"),
-				},
+				XaiDefaultModels(),
 			),
 			"mistral": makeDefaultProvider(
 				"Mistral AI / Codestral",
@@ -1157,18 +1154,36 @@ func normalizeProfileJSON(src map[string]any, defProviders map[string]any, index
 	if n, ok := asInt(src["capabilitiesSchemaVersion"]); ok && n > 0 {
 		out["capabilitiesSchemaVersion"] = n
 	}
-	// Preserve CommandCode & OpenCode multi-account identity metadata across config normalization.
+	// Preserve CommandCode, OpenCode & xAI multi-account identity metadata across config normalization.
 	for _, metaKey := range []string{
 		"commandCodeEmail",
 		"commandCodeUserId",
 		"commandCodeUserName",
 		"commandCodeKeyName",
 		"commandCodeAuthenticatedAt",
+		"commandCodePlanId",
 		"openCodeEmail",
 		"openCodeUserId",
 		"openCodeUserName",
 		"openCodeKeyName",
 		"openCodeAuthenticatedAt",
+		"xaiAuthMode",
+		"xaiEmail",
+		"xaiUserId",
+		"xaiUserName",
+		"xaiKeyName",
+		"xaiAuthenticatedAt",
+		"xaiRefreshToken",
+		"xaiTokenExpiresAt",
+		"xaiOAuthClientId",
+		"xaiOAuthClientSecret",
+		"xaiOAuthIssuer",
+		"xaiOAuthAuthorizeUrl",
+		"xaiOAuthTokenUrl",
+		"xaiOAuthUserinfoUrl",
+		"xaiOAuthScopes",
+		"xaiTeamId",
+		"xaiManagementKey",
 	} {
 		if v := strings.TrimSpace(asString(src[metaKey])); v != "" {
 			out[metaKey] = v

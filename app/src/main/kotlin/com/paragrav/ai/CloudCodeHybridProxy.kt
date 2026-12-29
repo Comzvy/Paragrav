@@ -2666,6 +2666,23 @@ object CloudCodeHybridProxy {
                 outBytes = oaiReq.toString().toByteArray(StandardCharsets.UTF_8)
             }
 
+            val effectiveApiKey = if ("xai".equals(cand.providerId, ignoreCase = true)) {
+                val (freshKey, refreshErr) = com.paragrav.oauth.XaiAuthManager.ensureFreshAccessToken(app, cand)
+                if (refreshErr != null) {
+                    val errBody = JSONObject().put("error", JSONObject().put("message", refreshErr).put("code", 401)).toString()
+                    return ByokAttemptResult(
+                        AttemptOutcome.TERMINAL_ERROR,
+                        null,
+                        401,
+                        "application/json; charset=utf-8",
+                        errBody
+                    )
+                }
+                freshKey
+            } else {
+                cand.apiKey
+            }
+
             val canAdaptiveLocalRetry = "genai" != proto && "anthropic" != proto && "commandcode" != proto && isLocal
             val maxLocalAttempts = if (canAdaptiveLocalRetry) 2 else 1
             var currentLocalCtxBudget = liveLocalCtx
@@ -2711,8 +2728,8 @@ object CloudCodeHybridProxy {
                             c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
                         }
                     }
-                } else if (cand.apiKey.isNotEmpty()) {
-                    c.setRequestProperty("Authorization", "Bearer ${cand.apiKey}")
+                } else if (effectiveApiKey.isNotEmpty()) {
+                    c.setRequestProperty("Authorization", "Bearer $effectiveApiKey")
                     if ("openrouter" == cand.providerId) {
                         c.setRequestProperty("HTTP-Referer", "https://paragrav.app")
                         c.setRequestProperty("X-Title", "Paragrav Android")

@@ -1,11 +1,19 @@
 package byok
 
 import (
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func newCommandCodeTLSJSONServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(handler)
+}
 
 func TestBuildCommandCodeLoginURL(t *testing.T) {
 	u := BuildCommandCodeLoginURL("", 43210, "abc-123")
@@ -422,5 +430,162 @@ func TestDetectRepeatedInvalidToolCallLoop(t *testing.T) {
 	}
 	if got := DetectRepeatedInvalidToolCallLoop(map[string]any{"contents": packed}, 3); got == nil || got.ToolName != "enter_plan_mode" {
 		t.Fatalf("expected packed single-turn loop to trip, got %+v", got)
+	}
+}
+
+func TestCommandCodeParseResetAtMs(t *testing.T) {
+	now := int64(1_700_000_000_000)
+	// Unix seconds
+	if got := commandCodeParseResetAtMs(float64(1_700_003_600), now); got != 1_700_003_600_000 {
+		t.Fatalf("unix seconds: got %d", got)
+	}
+	// Unix ms
+	if got := commandCodeParseResetAtMs(float64(1_700_007_200_000), now); got != 1_700_007_200_000 {
+		t.Fatalf("unix ms: got %d", got)
+	}
+	// ISO-8601 / RFC3339
+	if got := commandCodeParseResetAtMs("2023-11-14T22:13:20Z", 1_699_000_000_000); got != 1_700_000_000_000 {
+		t.Fatalf("iso-8601: got %d", got)
+	}
+	// Missing or past returns 0
+	if got := commandCodeParseResetAtMs(0, now); got != 0 {
+		t.Fatalf("zero: got %d", got)
+	}
+	if got := commandCodeParseResetAtMs(float64(1_600_000_000), now); got != 0 {
+		t.Fatalf("past seconds: got %d", got)
+	}
+}
+
+func TestFetchCommandCodeQuotaFull(t *testing.T) {
+	origClient := commandCodeHTTPClient
+	srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer cc_secret_key_123" {
+			t.Errorf("unexpected auth header: %s", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case CommandCodeCreditsPath:
+			_, _ = w.Write([]byte(`{
+				"credits": {
+					"belowThreshold": true,
+					"creditThreshold": 5,
+					"monthlyCredits": 26.605,
+					"purchasedCredits": 3.5,
+					"freeCredits": 0
+				},
+				"windowLimits": {
+					"limited": true,
+					"exceeded": false,
+					"fiveHour": {"used": 2.1666, "cap": 14, "exceeded": false, "resetAt": 1800003600},
+					"weekly": {"used": 13.909, "cap": 35, "exceeded": false, "resetAt": 1800600000000}
+				}
+			}`))
+		case CommandCodeSubscriptionsPath:
+			_, _ = w.Write([]byte(`{"status":"active","planId":"individual-goat","currentPeriodEnd":"2027-01-16T00:00:00.000Z"}`))
+		case CommandCodeUsageSummaryPath:
+			if r.URL.Query().Get("orgId") != "org_42" {
+				t.Errorf("expected orgId=org_42, got %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"totalMonthlyCredits":43.384,"periodBasis":"billing-period"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer srv.Close()
+	client := srv.Client()
+	client.CheckRedirect = origClient.CheckRedirect
+	commandCodeHTTPClient = client
+	t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+	q := FetchCommandCodeQuota(nil, srv.URL, "cc_secret_key_123", "org_42")
+	if q == nil || !q.OK {
+		t.Fatalf("expected ok quota, got %+v", q)
+	}
+	if q.PlanID != "individual-goat" || q.SubscriptionStatus != "active" || q.PeriodEnd == "" {
+		t.Fatalf("unexpected subscription fields: %+v", q)
+	}
+	if math.Abs(q.MonthlyCredits-26.605) > 1e-4 || math.Abs(q.PurchasedCredits-3.5) > 1e-4 || q.FreeCredits != 0 {
+		t.Fatalf("unexpected credits: %+v", q)
+	}
+	if !q.Limited || !q.BelowThreshold {
+		t.Fatalf("unexpected flags: limited=%v below=%v", q.Limited, q.BelowThreshold)
+	}
+	if q.TotalMonthlyCredits != 43.384 {
+		t.Fatalf("unexpected totalMonthlyCredits: %v", q.TotalMonthlyCredits)
+	}
+	if q.FiveHour == nil || q.Weekly == nil {
+		t.Fatalf("expected fiveHour and weekly windows: %+v", q)
+	}
+	// (14 - 2.1666)/14 = 84.5% -> 85
+	if q.FiveHour.RemainingPercent != 85 || q.FiveHour.Exceeded {
+		t.Fatalf("unexpected fiveHour: %+v", q.FiveHour)
+	}
+	// (35 - 13.909)/35 = 60.26% -> 60
+	if q.Weekly.RemainingPercent != 60 || q.Weekly.Exceeded {
+		t.Fatalf("unexpected weekly: %+v", q.Weekly)
+	}
+	if q.FiveHour.ResetAtMs != 1_800_003_600_000 || q.Weekly.ResetAtMs != 1_800_600_000_000 {
+		t.Fatalf("unexpected resetAtMs: 5h=%d weekly=%d", q.FiveHour.ResetAtMs, q.Weekly.ResetAtMs)
+	}
+}
+
+func TestFetchCommandCodeQuotaExceededAndPartial404(t *testing.T) {
+	origClient := commandCodeHTTPClient
+	srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case CommandCodeCreditsPath:
+			_, _ = w.Write([]byte(`{
+				"credits": {"monthlyCredits": 0, "purchasedCredits": 0, "freeCredits": 0, "belowThreshold": true},
+				"windowLimits": {
+					"limited": true,
+					"fiveHour": {"used": 15, "cap": 14, "exceeded": true, "resetAt": 0},
+					"weekly": {"used": 5, "cap": 0, "exceeded": false, "resetAt": 0}
+				}
+			}`))
+		case CommandCodeSubscriptionsPath:
+			http.NotFound(w, r)
+		case CommandCodeUsageSummaryPath:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`oops`))
+		}
+	})
+	defer srv.Close()
+	client := srv.Client()
+	client.CheckRedirect = origClient.CheckRedirect
+	commandCodeHTTPClient = client
+	t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+	q := FetchCommandCodeQuota(nil, srv.URL, "cc_partial_key", "")
+	if q == nil || !q.OK {
+		t.Fatalf("expected partial ok quota despite 404/500, got %+v", q)
+	}
+	if q.FiveHour == nil || q.FiveHour.RemainingPercent != 0 || !q.FiveHour.Exceeded {
+		t.Fatalf("expected exceeded fiveHour percent 0, got %+v", q.FiveHour)
+	}
+	if q.Weekly == nil || q.Weekly.RemainingPercent != -1 {
+		t.Fatalf("expected cap==0 weekly percent -1, got %+v", q.Weekly)
+	}
+}
+
+func TestFetchCommandCodeQuotaUnauthorizedRedactsKey(t *testing.T) {
+	origClient := commandCodeHTTPClient
+	secret := "cc_super_secret_999"
+	srv := newCommandCodeTLSJSONServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid key ` + secret + `"}`))
+	})
+	defer srv.Close()
+	client := srv.Client()
+	client.CheckRedirect = origClient.CheckRedirect
+	commandCodeHTTPClient = client
+	t.Cleanup(func() { commandCodeHTTPClient = origClient })
+
+	q := FetchCommandCodeQuota(nil, srv.URL, secret, "")
+	if q == nil || q.OK {
+		t.Fatalf("expected ok=false on 401, got %+v", q)
+	}
+	if strings.Contains(q.Error, secret) || !strings.Contains(q.Error, "401") {
+		t.Fatalf("expected redacted HTTP 401 error, got %q", q.Error)
 	}
 }

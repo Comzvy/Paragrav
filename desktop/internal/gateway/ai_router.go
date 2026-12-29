@@ -630,6 +630,27 @@ func (s *Server) attemptOpenAIChat(
 
 	sanitizedCustom := sanitizeProfileCustomHeaders(cand)
 	secrets := collectProfileSecrets(cand, sanitizedCustom)
+	effectiveAPIKey := cand.APIKey
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "xai") {
+		freshKey, refreshErr := byok.EnsureFreshXaiAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string) error {
+			return s.persistXaiTokens(profileID, accessToken, refreshToken, expiresAt)
+		})
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			return aiAttemptResult{
+				outcome:     aiAttemptTerminalError,
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   marshalAIErrorJSON(http.StatusUnauthorized, "xAI OAuth token refresh failed: "+byok.RedactSecrets(refreshErr.Error(), secrets...)),
+			}
+		}
+		effectiveAPIKey = freshKey
+		if effectiveAPIKey != cand.APIKey && effectiveAPIKey != "" {
+			secrets = append(secrets, effectiveAPIKey)
+		}
+	}
 
 	reqHeaders := make(http.Header)
 	reqHeaders.Set("Content-Type", "application/json; charset=utf-8")
@@ -639,22 +660,22 @@ func (s *Server) attemptOpenAIChat(
 	} else {
 		reqHeaders.Set("Accept", "application/json")
 	}
-	if cand.APIKey != "" {
+	if effectiveAPIKey != "" {
 		switch cand.ProviderID {
 		case "anthropic", "custom_anthropic":
-			reqHeaders.Set("x-api-key", cand.APIKey)
+			reqHeaders.Set("x-api-key", effectiveAPIKey)
 			reqHeaders.Set("anthropic-version", "2023-06-01")
-			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 		case "openrouter":
-			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			reqHeaders.Set("HTTP-Referer", "https://paragrav.app")
 			reqHeaders.Set("X-Title", "Paragrav Desktop")
 		default:
-			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 		}
 	}
 	if byok.IsOpenCodeHost(targetURL) {
-		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, effectiveAPIKey)
 	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)
@@ -1404,6 +1425,27 @@ func (s *Server) attemptTranslatedGenAI(
 
 	sanitizedCustom := sanitizeProfileCustomHeaders(cand)
 	secrets := collectProfileSecrets(cand, sanitizedCustom)
+	effectiveAPIKey := cand.APIKey
+	if strings.EqualFold(strings.TrimSpace(cand.ProviderID), "xai") {
+		freshKey, refreshErr := byok.EnsureFreshXaiAccessToken(ctx, cand, func(profileID, accessToken, refreshToken, expiresAt string) error {
+			return s.persistXaiTokens(profileID, accessToken, refreshToken, expiresAt)
+		})
+		if refreshErr != nil {
+			if ctx.Err() != nil {
+				return aiAttemptResult{outcome: aiAttemptCommittedError}
+			}
+			return aiAttemptResult{
+				outcome:     aiAttemptTerminalError,
+				httpStatus:  http.StatusUnauthorized,
+				contentType: "application/json; charset=utf-8",
+				errorBody:   marshalAIErrorJSON(http.StatusUnauthorized, "xAI OAuth token refresh failed: "+byok.RedactSecrets(refreshErr.Error(), secrets...)),
+			}
+		}
+		effectiveAPIKey = freshKey
+		if effectiveAPIKey != cand.APIKey && effectiveAPIKey != "" {
+			secrets = append(secrets, effectiveAPIKey)
+		}
+	}
 
 	reqHeaders := make(http.Header)
 	reqHeaders.Set("Content-Type", "application/json; charset=utf-8")
@@ -1417,15 +1459,15 @@ func (s *Server) attemptTranslatedGenAI(
 	switch cand.WireProtocol {
 	case "anthropic":
 		reqHeaders.Set("anthropic-version", "2023-06-01")
-		if cand.APIKey != "" {
-			reqHeaders.Set("x-api-key", cand.APIKey)
+		if effectiveAPIKey != "" {
+			reqHeaders.Set("x-api-key", effectiveAPIKey)
 			if !byok.IsOfficialAnthropicURL(targetURL) {
-				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			}
 		}
 	case "commandcode":
-		if cand.APIKey != "" {
-			reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+		if effectiveAPIKey != "" {
+			reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 		}
 		reqHeaders.Set("User-Agent", "cli")
 		reqHeaders.Set("x-command-code-version", desktopCommandCodeCLIVersion)
@@ -1433,23 +1475,23 @@ func (s *Server) attemptTranslatedGenAI(
 		reqHeaders.Set("x-cli-surface", "desktop")
 		reqHeaders.Set("x-cli-surface-version", desktopCommandCodeSurfaceVersion)
 	default:
-		if cand.APIKey != "" {
+		if effectiveAPIKey != "" {
 			switch cand.ProviderID {
 			case "anthropic", "custom_anthropic":
-				reqHeaders.Set("x-api-key", cand.APIKey)
+				reqHeaders.Set("x-api-key", effectiveAPIKey)
 				reqHeaders.Set("anthropic-version", "2023-06-01")
-				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			case "openrouter":
-				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 				reqHeaders.Set("HTTP-Referer", "https://paragrav.app")
 				reqHeaders.Set("X-Title", "Paragrav Desktop")
 			default:
-				reqHeaders.Set("Authorization", "Bearer "+cand.APIKey)
+				reqHeaders.Set("Authorization", "Bearer "+effectiveAPIKey)
 			}
 		}
 	}
 	if byok.IsOpenCodeHost(targetURL) {
-		byok.ApplyOpenCodeCompatHeaders(reqHeaders, cand.APIKey)
+		byok.ApplyOpenCodeCompatHeaders(reqHeaders, effectiveAPIKey)
 	}
 	for k, v := range sanitizedCustom {
 		reqHeaders.Set(k, v)
@@ -1812,6 +1854,13 @@ func collectProfileSecrets(cand *byok.ProfileSpec, custom map[string]string) []s
 	var secrets []string
 	if cand != nil && strings.TrimSpace(cand.APIKey) != "" {
 		secrets = append(secrets, strings.TrimSpace(cand.APIKey))
+	}
+	if cand != nil && cand.RawJSON != nil {
+		for _, k := range []string{"xaiRefreshToken", "xaiOAuthClientSecret", "xaiManagementKey"} {
+			if s := strings.TrimSpace(asStringValue(cand.RawJSON[k])); s != "" {
+				secrets = append(secrets, s)
+			}
+		}
 	}
 	for k, v := range custom {
 		kl := strings.ToLower(k)

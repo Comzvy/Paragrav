@@ -82,6 +82,17 @@ Paragrav defaults to **System** theme and delivers crisp **Light** (`#FBF9F7` / 
 2. Click/tap **+ Add Account** to sign in via Chrome Custom Tabs (Android) or your default browser (Windows); switching back from **Use BYOK Only** via **Sign in with Google** automatically resumes your saved account without a fresh login.
 3. View isolated **Weekly** and **5-Hour** quota bars per account and switch instantly without restarting the core server.
 
+### Official xAI / Grok Build Accounts (API Key & OAuth 2.0 PKCE)
+Open **Settings ➔ Account ➔ Manage Account**, switch **Account Provider** to **xAI / Grok**, and connect with either:
+- **Official API Key (`xai-...`):** Validated via `GET https://api.x.ai/v1/models` (links to `https://console.x.ai`).
+- **Official OAuth 2.0 + PKCE (S256):** Supply a user-registered xAI OAuth Application (`oauth_client_...`) and optional client secret/scopes/callback port (default ephemeral; ports `45257..45272` are reserved by Paragrav). Token discovery uses `https://auth.x.ai/.well-known/openid-configuration` with `/oauth2/*` fallback and refreshes expired OAuth tokens automatically without restarting core.
+
+Account tokens, refresh tokens, and client secrets are never exposed in UI/status JSON and are redacted from logs and errors. Multiple xAI accounts can be saved and switched safely; no unofficial CLI proxy or hardware spoofing is used.
+
+### Quota & Billing Display (CommandCode & xAI Management API)
+- **CommandCode:** Tapping **Sync Quota** (or opening the CommandCode tab) fetches remaining monthly/purchased/free credits, plan tier, and rolling **5-Hour** and **Weekly** usage window bars via CommandCode's `/alpha/billing/credits`, `/alpha/billing/subscriptions`, and `/alpha/usage/summary` endpoints (best-effort; partial endpoint failures degrade gracefully).
+- **xAI / Grok Build (Official Management API only):** Under any saved xAI account, tap **Billing & Quota** to optionally save your **Team ID** and **Management API Key** from `console.x.ai` (`Settings` → `Management Keys`). Paragrav then displays **Prepaid Balance** and UTC month-to-date spend using the official `https://management-api.x.ai` billing endpoints (`GET /v1/billing/teams/{team_id}/prepaid/balance` and `POST /v1/billing/teams/{team_id}/usage`). The Management API key is stored as a redacted secret and is never exposed in status JSON.
+
 ## 6. Remote Control & Android ⇄ Desktop Pairing
 
 Paragrav Remote Control works in **both** **BYOK-Only / Without Account** mode and signed-in **Google Account (Hybrid)** mode across all combinations (Android BYOK-only ⇄ Desktop BYOK-only, Android BYOK-only ⇄ Desktop Google, Android Google ⇄ Desktop BYOK-only, and Google ⇄ Google):

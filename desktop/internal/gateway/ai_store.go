@@ -500,6 +500,49 @@ func (s *Server) SyncLocalAIProfile(localBaseURL string, models []contracts.Loca
 	return err
 }
 
+func (s *Server) persistXaiTokens(profileID, accessToken, refreshToken, expiresAt string) error {
+	profileID = strings.TrimSpace(profileID)
+	accessToken = strings.TrimSpace(accessToken)
+	if profileID == "" || accessToken == "" {
+		return nil
+	}
+	s.aiWriteMu.Lock()
+	defer s.aiWriteMu.Unlock()
+	cfg := s.GetAIConfig()
+	profs, ok := cfg["profiles"].([]any)
+	if !ok {
+		return nil
+	}
+	updated := false
+	for _, item := range profs {
+		p, ok := item.(map[string]any)
+		if !ok || strings.TrimSpace(asStringValue(p["id"])) != profileID {
+			continue
+		}
+		p["apiKey"] = accessToken
+		if strings.TrimSpace(refreshToken) != "" {
+			p["xaiRefreshToken"] = strings.TrimSpace(refreshToken)
+		}
+		if strings.TrimSpace(expiresAt) != "" {
+			p["xaiTokenExpiresAt"] = strings.TrimSpace(expiresAt)
+		}
+		updated = true
+		break
+	}
+	if !updated {
+		return nil
+	}
+	merged := byok.MigrateAndNormalizeConfig(cfg)
+	return s.applyAndPersistAIConfigLocked(merged, nil)
+}
+
+func asStringValue(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
 func (s *Server) applyAndPersistAIConfigLocked(merged map[string]any, explicitSlotMap map[string]int) error {
 	var slotMap map[string]int
 	if explicitSlotMap != nil {

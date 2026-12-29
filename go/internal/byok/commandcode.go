@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,12 @@ const (
 	CommandCodeWhoamiPath = "/v1/whoami"
 	// CommandCodeModelsPath is the CommandCode live model catalog endpoint.
 	CommandCodeModelsPath = "/provider/v1/models?view=client"
+	// CommandCodeCreditsPath is the CommandCode credits & rolling window quota endpoint.
+	CommandCodeCreditsPath = "/alpha/billing/credits"
+	// CommandCodeSubscriptionsPath is the CommandCode subscription status/plan endpoint.
+	CommandCodeSubscriptionsPath = "/alpha/billing/subscriptions"
+	// CommandCodeUsageSummaryPath is the CommandCode billing-period usage summary endpoint.
+	CommandCodeUsageSummaryPath = "/alpha/usage/summary"
 	// CommandCodeCLIVersion is the embedded CLI version checked by CommandCode API gates.
 	CommandCodeCLIVersion = "1.99.0"
 	// CommandCodeSurfaceVersion is the matching CommandCode desktop surface version.
@@ -61,6 +69,7 @@ type CommandCodeCredentials struct {
 	UserName        string `json:"userName,omitempty"`
 	KeyName         string `json:"keyName,omitempty"`
 	AuthenticatedAt string `json:"authenticatedAt,omitempty"`
+	PlanID          string `json:"planId,omitempty"`
 }
 
 // CommandCodeUser represents the subset of `/v1/whoami` fields Paragrav displays.
@@ -81,6 +90,34 @@ type CommandCodeLoginOptions struct {
 	Port          int
 	Timeout       time.Duration
 	OnLoginURL    func(loginURL string)
+}
+
+// CommandCodeWindowLimit describes a rolling CommandCode quota window (5-hour or weekly).
+type CommandCodeWindowLimit struct {
+	Used             float64 `json:"used"`
+	Cap              float64 `json:"cap"`
+	RemainingPercent int     `json:"remainingPercent"`
+	Exceeded         bool    `json:"exceeded"`
+	ResetAtMs        int64   `json:"resetAtMs"`
+	ResetRemainingMs int64   `json:"resetRemainingMs"`
+}
+
+// CommandCodeQuota holds cached quota and credit snapshot fetched from CommandCode billing endpoints.
+type CommandCodeQuota struct {
+	OK                   bool                     `json:"ok"`
+	FetchedAtMs          int64                    `json:"fetchedAtMs"`
+	PlanID               string                   `json:"planId,omitempty"`
+	SubscriptionStatus   string                   `json:"subscriptionStatus,omitempty"`
+	PeriodEnd            string                   `json:"periodEnd,omitempty"`
+	MonthlyCredits       float64                  `json:"monthlyCredits"`
+	PurchasedCredits     float64                  `json:"purchasedCredits"`
+	FreeCredits          float64                  `json:"freeCredits"`
+	TotalMonthlyCredits  float64                  `json:"totalMonthlyCredits"`
+	BelowThreshold       bool                     `json:"belowThreshold"`
+	Limited              bool                     `json:"limited"`
+	FiveHour             *CommandCodeWindowLimit  `json:"fiveHour"`
+	Weekly               *CommandCodeWindowLimit  `json:"weekly"`
+	Error                string                   `json:"error,omitempty"`
 }
 
 // ResolveCommandCodeAuthFilePath returns `<homeDir>/.commandcode/auth.json`.
@@ -470,6 +507,9 @@ func RunCommandCodeBrowserLogin(ctx context.Context, opts CommandCodeLoginOption
 			res.creds.UserName = user.Email
 		}
 	}
+	if res.creds.PlanID == "" && user.PlanID != "" {
+		res.creds.PlanID = user.PlanID
+	}
 	return res.creds, nil
 }
 
@@ -849,6 +889,248 @@ func firstNonEmptyMapString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func commandCodeClientHeaders(req *http.Request, apiKey string) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("User-Agent", "cli")
+	req.Header.Set("x-command-code-version", CommandCodeCLIVersion)
+	req.Header.Set("x-cli-environment", "production")
+	req.Header.Set("x-cli-surface", "desktop")
+	req.Header.Set("x-cli-surface-version", CommandCodeSurfaceVersion)
+}
+
+func commandCodeGETJSON(ctx context.Context, baseURL, apiKey, path string) (map[string]any, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	commandCodeClientHeaders(req, apiKey)
+	resp, err := commandCodeHTTPClient.Do(req)
+	if err != nil {
+		return nil, 0, errors.New(RedactSecrets(err.Error(), apiKey))
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+	}()
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return nil, resp.StatusCode, errors.New(RedactSecrets(err.Error(), apiKey))
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("invalid JSON: %w", err)
+	}
+	return raw, resp.StatusCode, nil
+}
+
+func commandCodeParseResetAtMs(raw any, nowMs int64) int64 {
+	if raw == nil {
+		return 0
+	}
+	if f, ok := asFloat(raw); ok {
+		if f <= 0 {
+			return 0
+		}
+		var ms int64
+		if f >= 1e12 {
+			ms = int64(f)
+		} else {
+			ms = int64(f * 1000)
+		}
+		if ms <= nowMs {
+			return 0
+		}
+		return ms
+	}
+	if s, ok := raw.(string); ok {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+			var ms int64
+			if f >= 1e12 {
+				ms = int64(f)
+			} else {
+				ms = int64(f * 1000)
+			}
+			if ms <= nowMs {
+				return 0
+			}
+			return ms
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			ms := t.UTC().UnixMilli()
+			if ms <= nowMs {
+				return 0
+			}
+			return ms
+		}
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				ms := t.UTC().UnixMilli()
+				if ms <= nowMs {
+					return 0
+				}
+				return ms
+			}
+		}
+	}
+	return 0
+}
+
+func parseCommandCodeWindowLimit(raw any, nowMs int64) *CommandCodeWindowLimit {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return nil
+	}
+	used, hasUsed := asFloat(m["used"])
+	capVal, hasCap := asFloat(m["cap"])
+	if !hasUsed && !hasCap {
+		return nil
+	}
+	exceeded := asBool(m["exceeded"], false)
+	pct := -1
+	if exceeded {
+		pct = 0
+	} else if capVal > 0 {
+		rem := int(math.Round(((capVal - used) / capVal) * 100.0))
+		if rem < 0 {
+			rem = 0
+		}
+		if rem > 100 {
+			rem = 100
+		}
+		pct = rem
+	}
+	resetAtMs := commandCodeParseResetAtMs(m["resetAt"], nowMs)
+	remainingMs := int64(0)
+	if resetAtMs > nowMs {
+		remainingMs = resetAtMs - nowMs
+	}
+	return &CommandCodeWindowLimit{
+		Used:             used,
+		Cap:              capVal,
+		RemainingPercent: pct,
+		Exceeded:         exceeded,
+		ResetAtMs:        resetAtMs,
+		ResetRemainingMs: remainingMs,
+	}
+}
+
+// FetchCommandCodeQuota queries CommandCode's best-effort billing/quota endpoints
+// (/alpha/billing/credits, /alpha/billing/subscriptions, /alpha/usage/summary).
+// Partial failures on individual endpoints do not discard data from the others.
+func FetchCommandCodeQuota(ctx context.Context, baseURL, apiKey, orgID string) *CommandCodeQuota {
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	q := &CommandCodeQuota{FetchedAtMs: nowMs}
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		q.Error = "CommandCode API key cannot be empty"
+		return q
+	}
+	base := TrimTrailingSlashes(baseURL)
+	if base == "" {
+		base = CommandCodeAPIBaseURL
+	}
+	if _, err := ValidateUpstreamURL(base, 0); err != nil {
+		q.Error = err.Error()
+		return q
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), commandCodeAuthTimeout)
+		defer cancel()
+	}
+
+	var authFailed bool
+	var errs []string
+
+	creditsRaw, status, err := commandCodeGETJSON(ctx, base, key, CommandCodeCreditsPath)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			authFailed = true
+			q.Error = fmt.Sprintf("CommandCode quota unauthorized (HTTP %d)", status)
+			return q
+		}
+		errs = append(errs, fmt.Sprintf("credits: %s", err.Error()))
+	} else {
+		q.OK = true
+		if creditsObj, ok := creditsRaw["credits"].(map[string]any); ok {
+			if v, ok := asFloat(creditsObj["monthlyCredits"]); ok {
+				q.MonthlyCredits = v
+			}
+			if v, ok := asFloat(creditsObj["purchasedCredits"]); ok {
+				q.PurchasedCredits = v
+			}
+			if v, ok := asFloat(creditsObj["freeCredits"]); ok {
+				q.FreeCredits = v
+			}
+			q.BelowThreshold = asBool(creditsObj["belowThreshold"], false)
+		}
+		if wl, ok := creditsRaw["windowLimits"].(map[string]any); ok {
+			q.Limited = asBool(wl["limited"], false)
+			q.FiveHour = parseCommandCodeWindowLimit(wl["fiveHour"], nowMs)
+			q.Weekly = parseCommandCodeWindowLimit(wl["weekly"], nowMs)
+		}
+	}
+
+	subRaw, status, err := commandCodeGETJSON(ctx, base, key, CommandCodeSubscriptionsPath)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			authFailed = true
+			q.Error = fmt.Sprintf("CommandCode quota unauthorized (HTTP %d)", status)
+			return q
+		}
+		errs = append(errs, fmt.Sprintf("subscriptions: %s", err.Error()))
+	} else {
+		q.OK = true
+		subObj := subRaw
+		if nested, ok := subRaw["subscription"].(map[string]any); ok {
+			subObj = nested
+		}
+		if q.PlanID == "" {
+			q.PlanID = firstNonEmptyMapString(subObj, "planId", "plan")
+		}
+		if q.SubscriptionStatus == "" {
+			q.SubscriptionStatus = firstNonEmptyMapString(subObj, "status")
+		}
+		if q.PeriodEnd == "" {
+			q.PeriodEnd = firstNonEmptyMapString(subObj, "currentPeriodEnd", "periodEnd")
+		}
+	}
+
+	summaryPath := CommandCodeUsageSummaryPath
+	if oid := strings.TrimSpace(orgID); oid != "" {
+		summaryPath += "?orgId=" + url.QueryEscape(oid)
+	}
+	sumRaw, status, err := commandCodeGETJSON(ctx, base, key, summaryPath)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			authFailed = true
+			q.Error = fmt.Sprintf("CommandCode quota unauthorized (HTTP %d)", status)
+			return q
+		}
+		errs = append(errs, fmt.Sprintf("usage summary: %s", err.Error()))
+	} else {
+		q.OK = true
+		if v, ok := asFloat(sumRaw["totalMonthlyCredits"]); ok {
+			q.TotalMonthlyCredits = v
+		}
+	}
+
+	if !q.OK && !authFailed && len(errs) > 0 {
+		q.Error = RedactSecrets(strings.Join(errs, "; "), key)
+	}
+	return q
 }
 
 func mapCommandCodeFinishReason(raw string) string {

@@ -27,6 +27,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -48,6 +49,9 @@ object CommandCodeAuthManager {
     const val WHOAMI_PATH = "/v1/whoami"
     const val GENERATE_PATH = "/v1/generate"
     const val MODELS_PATH = "/provider/v1/models?view=client"
+    const val CREDITS_PATH = "/alpha/billing/credits"
+    const val SUBSCRIPTIONS_PATH = "/alpha/billing/subscriptions"
+    const val USAGE_SUMMARY_PATH = "/alpha/usage/summary"
     private const val MAX_CALLBACK_BYTES = 64 * 1024
     private const val LOGIN_TIMEOUT_MS = 3 * 60 * 1000L
 
@@ -57,6 +61,8 @@ object CommandCodeAuthManager {
         val userName: String = "",
         val keyName: String = "",
         val authenticatedAt: String = "",
+        val planId: String = "",
+        val orgId: String = "",
     )
 
     data class ValidationResult(
@@ -75,10 +81,66 @@ object CommandCodeAuthManager {
         val userId: String = "",
         val keyName: String = "",
         val authenticatedAt: String = "",
+        val planId: String = "",
         val active: Boolean = false,
         val enabled: Boolean = true,
         val priority: Int = 0,
     )
+
+    data class WindowLimit(
+        val used: Double = 0.0,
+        val cap: Double = 0.0,
+        val remainingPercent: Int = -1,
+        val exceeded: Boolean = false,
+        val resetAtMs: Long = 0L,
+        val resetRemainingMs: Long = 0L,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("used", used)
+            .put("cap", cap)
+            .put("remainingPercent", remainingPercent)
+            .put("exceeded", exceeded)
+            .put("resetAtMs", resetAtMs)
+            .put("resetRemainingMs", resetRemainingMs)
+    }
+
+    data class QuotaStatus(
+        val ok: Boolean = false,
+        val fetchedAtMs: Long = 0L,
+        val planId: String = "",
+        val subscriptionStatus: String = "",
+        val periodEnd: String = "",
+        val monthlyCredits: Double = 0.0,
+        val purchasedCredits: Double = 0.0,
+        val freeCredits: Double = 0.0,
+        val totalMonthlyCredits: Double = 0.0,
+        val belowThreshold: Boolean = false,
+        val limited: Boolean = false,
+        val fiveHour: WindowLimit? = null,
+        val weekly: WindowLimit? = null,
+        val error: String = "",
+    ) {
+        fun toJson(): JSONObject {
+            val obj = JSONObject()
+                .put("ok", ok)
+                .put("fetchedAtMs", fetchedAtMs)
+                .put("monthlyCredits", monthlyCredits)
+                .put("purchasedCredits", purchasedCredits)
+                .put("freeCredits", freeCredits)
+                .put("totalMonthlyCredits", totalMonthlyCredits)
+                .put("belowThreshold", belowThreshold)
+                .put("limited", limited)
+            if (planId.isNotEmpty()) obj.put("planId", planId)
+            if (subscriptionStatus.isNotEmpty()) obj.put("subscriptionStatus", subscriptionStatus)
+            if (periodEnd.isNotEmpty()) obj.put("periodEnd", periodEnd)
+            if (fiveHour != null) obj.put("fiveHour", fiveHour.toJson()) else obj.put("fiveHour", JSONObject.NULL)
+            if (weekly != null) obj.put("weekly", weekly.toJson()) else obj.put("weekly", JSONObject.NULL)
+            if (error.isNotEmpty()) obj.put("error", error)
+            return obj
+        }
+    }
+
+    private val quotaCache = ConcurrentHashMap<String, QuotaStatus>()
 
     @Volatile
     private var activeServer: ServerSocket? = null
@@ -169,6 +231,7 @@ object CommandCodeAuthManager {
             val email = raw.optCleanString("commandCodeEmail").ifBlank { raw.optCleanString("email") }
             val keyName = raw.optCleanString("commandCodeKeyName")
             val authAt = raw.optCleanString("commandCodeAuthenticatedAt")
+            val planId = raw.optCleanString("commandCodePlanId")
             out.add(
                 Account(
                     id = spec.id,
@@ -177,6 +240,7 @@ object CommandCodeAuthManager {
                     userId = userId,
                     keyName = keyName,
                     authenticatedAt = authAt,
+                    planId = planId,
                     active = spec.id == activeId && !hybridActive,
                     enabled = spec.enabled,
                     priority = spec.priority,
@@ -202,18 +266,22 @@ object CommandCodeAuthManager {
             root.put("loginInProgress", browserLoginInProgress.get())
             val arr = JSONArray()
             for (a in accounts) {
-                arr.put(
-                    JSONObject()
-                        .put("id", a.id)
-                        .put("name", a.name)
-                        .put("email", a.email)
-                        .put("userId", a.userId)
-                        .put("keyName", a.keyName)
-                        .put("authenticatedAt", a.authenticatedAt)
-                        .put("active", a.active)
-                        .put("enabled", a.enabled)
-                        .put("priority", a.priority),
-                )
+                val item = JSONObject()
+                    .put("id", a.id)
+                    .put("name", a.name)
+                    .put("email", a.email)
+                    .put("userId", a.userId)
+                    .put("keyName", a.keyName)
+                    .put("authenticatedAt", a.authenticatedAt)
+                    .put("planId", a.planId)
+                    .put("active", a.active)
+                    .put("enabled", a.enabled)
+                    .put("priority", a.priority)
+                val cached = quotaCache[a.id]
+                if (cached != null) {
+                    item.put("quota", cached.toJson())
+                }
+                arr.put(item)
             }
             root.put("accounts", arr)
         } catch (e: Exception) {
@@ -292,12 +360,15 @@ object CommandCodeAuthManager {
         emailOverride: String? = null,
         userIdOverride: String? = null,
         keyNameOverride: String? = null,
+        planIdOverride: String? = null,
     ): JSONObject {
         val cleanApiKey = cleanStringOrEmpty(creds.apiKey)
         val cleanCredUserName = cleanStringOrEmpty(creds.userName)
         val cleanCredUserId = cleanStringOrEmpty(creds.userId)
         val cleanCredKeyName = cleanStringOrEmpty(creds.keyName)
         val cleanCredAuthAt = cleanStringOrEmpty(creds.authenticatedAt)
+        val cleanCredPlanId = cleanStringOrEmpty(creds.planId)
+        val resolvedPlanId = cleanStringOrEmpty(planIdOverride).ifBlank { cleanCredPlanId }
 
         val resolvedUserId = cleanStringOrEmpty(userIdOverride).ifBlank { cleanCredUserId }
         val resolvedEmail = cleanStringOrEmpty(emailOverride).ifBlank { cleanCredUserName }
@@ -352,6 +423,7 @@ object CommandCodeAuthManager {
         if (resolvedUserName.isNotEmpty()) target.put("commandCodeUserName", resolvedUserName)
         if (resolvedKeyName.isNotEmpty()) target.put("commandCodeKeyName", resolvedKeyName)
         target.put("commandCodeAuthenticatedAt", authAt)
+        if (resolvedPlanId.isNotEmpty()) target.put("commandCodePlanId", resolvedPlanId)
         for (i in 0 until profiles.length()) {
             profiles.optJSONObject(i)?.put("priority", i)
         }
@@ -370,6 +442,7 @@ object CommandCodeAuthManager {
         emailOverride: String? = null,
         userIdOverride: String? = null,
         keyNameOverride: String? = null,
+        planIdOverride: String? = null,
     ): Boolean {
         return AiModelManager.updateConfigLocked(context) { cfg ->
             upsertCredentialsInConfig(
@@ -379,6 +452,7 @@ object CommandCodeAuthManager {
                 emailOverride = emailOverride,
                 userIdOverride = userIdOverride,
                 keyNameOverride = keyNameOverride,
+                planIdOverride = planIdOverride,
             )
         }
     }
@@ -475,6 +549,8 @@ object CommandCodeAuthManager {
                 cfg.put("activeProfileId", replacement)
             }
             cfg
+        }.also { removed ->
+            if (removed) clearQuotaCache(id)
         }
     }
 
@@ -485,7 +561,7 @@ object CommandCodeAuthManager {
         if (targetId.isNotEmpty()) {
             return removeAccount(context, targetId)
         }
-        return AiModelManager.updateConfigLocked(context) { cfg ->
+        val ok = AiModelManager.updateConfigLocked(context) { cfg ->
             val profiles = cfg.optJSONArray("profiles") ?: return@updateConfigLocked cfg
             val kept = JSONArray()
             var removedActive = false
@@ -504,6 +580,8 @@ object CommandCodeAuthManager {
             }
             cfg
         }
+        if (ok) clearQuotaCache(null)
+        return ok
     }
 
     @JvmStatic
@@ -589,6 +667,7 @@ object CommandCodeAuthManager {
             val enriched = creds.copy(
                 userId = creds.userId.ifBlank { res.userId },
                 userName = creds.userName.ifBlank { res.userName.ifBlank { res.email } },
+                planId = creds.planId.ifBlank { res.planId },
                 authenticatedAt = creds.authenticatedAt.ifBlank { nowIsoUtc() },
             )
             saveCredentialsAsProfile(
@@ -598,6 +677,7 @@ object CommandCodeAuthManager {
                 emailOverride = res.email,
                 userIdOverride = res.userId,
                 keyNameOverride = enriched.keyName,
+                planIdOverride = res.planId,
             )
             return Pair(enriched, null)
         }
@@ -690,6 +770,7 @@ object CommandCodeAuthManager {
                     val finalCreds = resultCreds.copy(
                         userId = resultCreds.userId.ifBlank { validated.userId },
                         userName = resultCreds.userName.ifBlank { validated.userName.ifBlank { validated.email } },
+                        planId = resultCreds.planId.ifBlank { validated.planId },
                     )
                     saveCredentialsAsProfile(
                         appCtx,
@@ -698,6 +779,7 @@ object CommandCodeAuthManager {
                         emailOverride = validated.email,
                         userIdOverride = validated.userId,
                         keyNameOverride = resultCreds.keyName,
+                        planIdOverride = validated.planId,
                     )
                     onComplete(finalCreds, null)
                 } else {
@@ -950,6 +1032,296 @@ object CommandCodeAuthManager {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
         fmt.timeZone = TimeZone.getTimeZone("UTC")
         return fmt.format(Date())
+    }
+
+    @JvmStatic
+    fun getCachedQuota(accountId: String?): QuotaStatus? {
+        val id = accountId?.trim().orEmpty()
+        if (id.isEmpty()) return null
+        return quotaCache[id]
+    }
+
+    @JvmStatic
+    fun clearQuotaCache(accountId: String? = null) {
+        val id = accountId?.trim().orEmpty()
+        if (id.isEmpty()) quotaCache.clear() else quotaCache.remove(id)
+    }
+
+    private fun parseJsonDouble(v: Any?): Double? {
+        if (v == null || v == JSONObject.NULL) return null
+        return when (v) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull()
+            else -> null
+        }
+    }
+
+    @JvmStatic
+    fun parseResetTimestampMs(raw: Any?, nowMs: Long): Long {
+        if (raw == null || raw == JSONObject.NULL) return 0L
+        if (raw is Number) {
+            val f = raw.toDouble()
+            if (f.isNaN() || f.isInfinite() || f <= 0.0) return 0L
+            val ms = if (f >= 1e12) f.toLong() else (f * 1000.0).toLong()
+            return if (ms > nowMs) ms else 0L
+        }
+        val s = raw.toString().trim()
+        if (s.isEmpty() || s == "0" || s.equals("null", ignoreCase = true)) return 0L
+        s.toDoubleOrNull()?.let { f ->
+            if (!f.isNaN() && !f.isInfinite() && f > 0.0) {
+                val ms = if (f >= 1e12) f.toLong() else (f * 1000.0).toLong()
+                return if (ms > nowMs) ms else 0L
+            }
+        }
+        val cleaned = s.substringBefore('.').replace('Z', ' ').trim()
+        for (pattern in arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm",
+        )) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = fmt.parse(cleaned)
+                if (parsed != null) {
+                    val ms = parsed.time
+                    return if (ms > nowMs) ms else 0L
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return 0L
+    }
+
+    private fun parseWindowLimit(obj: JSONObject?, nowMs: Long): WindowLimit? {
+        if (obj == null) return null
+        val used = parseJsonDouble(obj.opt("used"))
+        val cap = parseJsonDouble(obj.opt("cap"))
+        if (used == null && cap == null) return null
+        val u = used ?: 0.0
+        val c = cap ?: 0.0
+        val exceeded = obj.optBoolean("exceeded", false)
+        val pct = when {
+            exceeded -> 0
+            c > 0.0 -> kotlin.math.round(((c - u) / c) * 100.0).toInt().coerceIn(0, 100)
+            else -> -1
+        }
+        val resetAtMs = parseResetTimestampMs(obj.opt("resetAt"), nowMs)
+        val remainingMs = if (resetAtMs > nowMs) resetAtMs - nowMs else 0L
+        return WindowLimit(
+            used = u,
+            cap = c,
+            remainingPercent = pct,
+            exceeded = exceeded,
+            resetAtMs = resetAtMs,
+            resetRemainingMs = remainingMs,
+        )
+    }
+
+    private fun openHttpsConnection(url: String, method: String = "GET"): HttpsURLConnection? {
+        val conn = (URL(url).openConnection() as? HttpsURLConnection) ?: return null
+        conn.requestMethod = method
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 8000
+        conn.readTimeout = 10000
+        return conn
+    }
+
+    private fun applyCommandCodeQuotaHeaders(conn: HttpsURLConnection, key: String) {
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Authorization", "Bearer $key")
+        conn.setRequestProperty("User-Agent", "cli")
+        conn.setRequestProperty("x-command-code-version", "1.99.0")
+        conn.setRequestProperty("x-cli-environment", "production")
+        conn.setRequestProperty("x-cli-surface", "desktop")
+        conn.setRequestProperty("x-cli-surface-version", "0.2.8")
+    }
+
+    private fun redactCommandCodeSecret(text: String, secret: String): String {
+        if (secret.isEmpty()) return text
+        return text.replace(secret, "[redacted]")
+    }
+
+    private fun commandCodeQuotaGet(base: String, key: String, path: String): Pair<JSONObject?, Int> {
+        var conn: HttpsURLConnection? = null
+        return try {
+            conn = openHttpsConnection("$base$path", "GET") ?: return Pair(null, -1)
+            applyCommandCodeQuotaHeaders(conn, key)
+            val status = conn.responseCode
+            if (status !in 200..299) return Pair(null, status)
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            Pair(JSONObject(body), status)
+        } catch (_: Throwable) {
+            Pair(null, -1)
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @JvmStatic
+    fun fetchQuota(
+        apiKey: String,
+        apiBaseUrl: String = DEFAULT_API_BASE_URL,
+        orgId: String = "",
+    ): QuotaStatus {
+        val nowMs = System.currentTimeMillis()
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            return QuotaStatus(ok = false, fetchedAtMs = nowMs, error = "CommandCode API key cannot be empty")
+        }
+        val base = AiProfileStore.trimTrailingSlashes(apiBaseUrl.ifBlank { DEFAULT_API_BASE_URL })
+        var ok = false
+        var error = ""
+        var monthly = 0.0
+        var purchased = 0.0
+        var free = 0.0
+        var totalMonthly = 0.0
+        var belowThreshold = false
+        var limited = false
+        var planId = ""
+        var subStatus = ""
+        var periodEnd = ""
+        var fiveHour: WindowLimit? = null
+        var weekly: WindowLimit? = null
+
+        val (creditsObj, cStatus) = commandCodeQuotaGet(base, key, CREDITS_PATH)
+        if (cStatus == 401 || cStatus == 403) {
+            return QuotaStatus(
+                ok = false,
+                fetchedAtMs = nowMs,
+                error = redactCommandCodeSecret("CommandCode quota unauthorized (HTTP $cStatus)", key),
+            )
+        }
+        if (creditsObj != null) {
+            ok = true
+            creditsObj.optJSONObject("credits")?.let { cr ->
+                parseJsonDouble(cr.opt("monthlyCredits"))?.let { monthly = it }
+                parseJsonDouble(cr.opt("purchasedCredits"))?.let { purchased = it }
+                parseJsonDouble(cr.opt("freeCredits"))?.let { free = it }
+                belowThreshold = cr.optBoolean("belowThreshold", false)
+            }
+            creditsObj.optJSONObject("windowLimits")?.let { wl ->
+                limited = wl.optBoolean("limited", false)
+                fiveHour = parseWindowLimit(wl.optJSONObject("fiveHour"), nowMs)
+                weekly = parseWindowLimit(wl.optJSONObject("weekly"), nowMs)
+            }
+        }
+
+        val (subRaw, sStatus) = commandCodeQuotaGet(base, key, SUBSCRIPTIONS_PATH)
+        if (sStatus == 401 || sStatus == 403) {
+            return QuotaStatus(
+                ok = false,
+                fetchedAtMs = nowMs,
+                error = redactCommandCodeSecret("CommandCode quota unauthorized (HTTP $sStatus)", key),
+            )
+        }
+        if (subRaw != null) {
+            ok = true
+            val subObj = subRaw.optJSONObject("subscription") ?: subRaw
+            planId = subObj.optCleanString("planId").ifBlank { subObj.optCleanString("plan") }
+            subStatus = subObj.optCleanString("status")
+            periodEnd = subObj.optCleanString("currentPeriodEnd").ifBlank { subObj.optCleanString("periodEnd") }
+        }
+
+        val summaryPath = if (orgId.trim().isNotEmpty()) {
+            "$USAGE_SUMMARY_PATH?orgId=${URLEncoder.encode(orgId.trim(), "UTF-8")}"
+        } else {
+            USAGE_SUMMARY_PATH
+        }
+        val (sumRaw, uStatus) = commandCodeQuotaGet(base, key, summaryPath)
+        if (uStatus == 401 || uStatus == 403) {
+            return QuotaStatus(
+                ok = false,
+                fetchedAtMs = nowMs,
+                error = redactCommandCodeSecret("CommandCode quota unauthorized (HTTP $uStatus)", key),
+            )
+        }
+        if (sumRaw != null) {
+            ok = true
+            parseJsonDouble(sumRaw.opt("totalMonthlyCredits"))?.let { totalMonthly = it }
+        }
+
+        if (!ok) {
+            error = "Unable to read CommandCode quota endpoints"
+        }
+        return QuotaStatus(
+            ok = ok,
+            fetchedAtMs = nowMs,
+            planId = planId,
+            subscriptionStatus = subStatus,
+            periodEnd = periodEnd,
+            monthlyCredits = monthly,
+            purchasedCredits = purchased,
+            freeCredits = free,
+            totalMonthlyCredits = totalMonthly,
+            belowThreshold = belowThreshold,
+            limited = limited,
+            fiveHour = fiveHour,
+            weekly = weekly,
+            error = error,
+        )
+    }
+
+    @JvmStatic
+    fun syncQuotaAsync(
+        context: Context?,
+        accountId: String?,
+        force: Boolean = true,
+        onResult: ((String, String, QuotaStatus?) -> Unit)? = null,
+    ) {
+        val id = accountId?.trim().orEmpty()
+        if (context == null || id.isEmpty()) {
+            onResult?.invoke(id, "CommandCode account not found.", null)
+            return
+        }
+        val appCtx = context.applicationContext ?: context
+        val worker = Thread({
+            val spec = AiProfileStore.extractSpecs(AiModelManager.getConfig(appCtx))
+                .firstOrNull { it.id == id && "commandcode".equals(it.providerId, ignoreCase = true) && it.apiKey.isNotEmpty() }
+            if (spec == null) {
+                onResult?.invoke(id, "CommandCode account not found.", null)
+                return@Thread
+            }
+            val cached = quotaCache[id]
+            if (!force && cached != null && cached.ok && System.currentTimeMillis() - cached.fetchedAtMs < 60_000L) {
+                onResult?.invoke(id, cached.error, cached)
+                return@Thread
+            }
+            val raw = spec.rawJson ?: JSONObject()
+            val orgId = raw.optCleanString("commandCodeOrgId")
+            val status = fetchQuota(
+                apiKey = spec.apiKey,
+                apiBaseUrl = spec.baseUrl.ifBlank { DEFAULT_API_BASE_URL },
+                orgId = orgId,
+            )
+            if (status.ok) {
+                quotaCache[id] = status
+                if (status.planId.isNotEmpty()) {
+                    AiModelManager.updateConfigLocked(appCtx) { cfg ->
+                        val profiles = cfg.optJSONArray("profiles")
+                        if (profiles != null) {
+                            for (i in 0 until profiles.length()) {
+                                val p = profiles.optJSONObject(i) ?: continue
+                                if (p.optString("id", "") == id) {
+                                    p.put("commandCodePlanId", status.planId)
+                                    break
+                                }
+                            }
+                        }
+                        cfg
+                    }
+                }
+            }
+            onResult?.invoke(id, status.error, status)
+        }, "CommandCodeQuotaSync")
+        worker.isDaemon = true
+        worker.start()
     }
 
     fun buildDefaultModelsArray(): JSONArray {

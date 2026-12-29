@@ -5242,10 +5242,13 @@ object AiModelManager {
                 "xai",
                 makeProvider(
                     "xAI (Grok)",
-                    "Grok 3 & Grok 3 Mini using your xAI API Key",
+                    "Sign in with official xAI API key or OAuth 2.0 + PKCE (console.x.ai)",
                     "https://api.x.ai/v1",
                     "openai",
                     arrayOf(
+                        makeModel("grok-4.7", "Grok 4.7", true, true, 500000L, 65536L, listOf("low", "medium", "high", "xhigh"), "high"),
+                        makeModel("grok-4.20-0309-reasoning", "Grok 4.20 Reasoning", true, true, 256000L, 65536L, listOf("low", "medium", "high", "xhigh"), "high"),
+                        makeModel("grok-4.20-0309-non-reasoning", "Grok 4.20 Non-Reasoning", false, true, 256000L, 65536L),
                         makeModel("grok-3-beta", "Grok 3", false, true, 131072L, 16384L),
                         makeModel("grok-3-mini-beta", "Grok 3 Mini (Reasoning)", true, true, 131072L, 16384L, listOf("low", "medium", "high"), "medium")
                     )

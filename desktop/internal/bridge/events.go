@@ -21,7 +21,10 @@ const (
 	CallbackAiProfileTestResult          = "__onAgAiProfileTestResult"
 	CallbackAiProfileSwitched            = "__onAgAiProfileSwitched"
 	CallbackCommandCodeLoginResult       = "__onAgCommandCodeLoginResult"
+	CallbackCommandCodeQuotaResult       = "__onAgCommandCodeQuotaResult"
 	CallbackOpenCodeLoginResult          = "__onAgOpenCodeLoginResult"
+	CallbackXaiLoginResult               = "__onAgXaiLoginResult"
+	CallbackXaiQuotaResult               = "__onAgXaiQuotaResult"
 	CallbackLocalLlmEvent                = "__onAgLocalLlmEvent"
 	CallbackLocalLlmSearchResult         = "__onAgLocalLlmSearchResult"
 	CallbackLocalLlmFilesResult          = "__onAgLocalLlmFilesResult"
@@ -38,14 +41,17 @@ const (
 	CallbackAmbientThemeChanged          = "__onAgAmbientThemeChanged"
 )
 
-// AllCallbacks lists all 18 canonical native-to-JS callback names.
+// AllCallbacks lists all 23 canonical native-to-JS callback names.
 var AllCallbacks = []string{
 	CallbackDirectoryPicked,
 	CallbackSystemThemeChanged,
 	CallbackAiProfileTestResult,
 	CallbackAiProfileSwitched,
 	CallbackCommandCodeLoginResult,
+	CallbackCommandCodeQuotaResult,
 	CallbackOpenCodeLoginResult,
+	CallbackXaiLoginResult,
+	CallbackXaiQuotaResult,
 	CallbackLocalLlmEvent,
 	CallbackLocalLlmSearchResult,
 	CallbackLocalLlmFilesResult,

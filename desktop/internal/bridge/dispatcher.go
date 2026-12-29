@@ -120,11 +120,15 @@ type Dispatcher struct {
 	onAmbientThemeChanged func(config.AmbientThemePrefs)
 
 	// Fallback BYOK health tracker & lock when GatewayService is nil (e.g. unit tests).
-	byokMu         sync.Mutex
-	byokHealth     *byok.AiProfileHealth
+	byokMu           sync.Mutex
+	byokHealth       *byok.AiProfileHealth
+	quotaMu          sync.RWMutex
+	commandCodeQuota map[string]*byok.CommandCodeQuota
+	xaiQuota         map[string]*byok.XaiQuota
 	cloudCodeEpoch             atomic.Int64
 	commandCodeLoginInProgress atomic.Bool
 	openCodeLoginInProgress    atomic.Bool
+	xaiLoginInProgress         atomic.Bool
 	coreConfigMu               sync.Mutex
 	coreRestartMu  sync.Mutex
 	loopbackClient *http.Client
@@ -644,6 +648,7 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("beginCommandCodeLogin", true, "bool", false, d.handleBeginCommandCodeLogin)
 	d.register("switchCommandCodeAccount", true, "bool", false, d.handleSwitchCommandCodeAccount)
 	d.register("removeCommandCodeAccount", true, "bool", false, d.handleRemoveCommandCodeAccount)
+	d.register("syncCommandCodeQuota", true, "bool", false, d.handleSyncCommandCodeQuota)
 
 	// ---------------------------------------------------------------------------
 	// 5c. OpenCode Multi-Account (5 methods)
@@ -654,6 +659,18 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("importOpenCodeAuthFile", true, "bool", false, d.handleImportOpenCodeAuthFile)
 	d.register("switchOpenCodeAccount", true, "bool", false, d.handleSwitchOpenCodeAccount)
 	d.register("removeOpenCodeAccount", true, "bool", false, d.handleRemoveOpenCodeAccount)
+
+	// ---------------------------------------------------------------------------
+	// 5d. xAI / Grok Build Multi-Account (6 methods)
+	// ---------------------------------------------------------------------------
+	d.register("getXaiAccounts", true, "json", UnauthorizedJSON, d.handleGetXaiAccounts)
+	d.register("beginXaiOAuthLogin", true, "bool", false, d.handleBeginXaiOAuthLogin)
+	d.register("openXaiConsole", true, "bool", false, d.handleOpenXaiConsole)
+	d.register("addXaiApiKey", true, "bool", false, d.handleAddXaiApiKey)
+	d.register("switchXaiAccount", true, "bool", false, d.handleSwitchXaiAccount)
+	d.register("removeXaiAccount", true, "bool", false, d.handleRemoveXaiAccount)
+	d.register("saveXaiBillingConfig", true, "bool", false, d.handleSaveXaiBillingConfig)
+	d.register("syncXaiQuota", true, "bool", false, d.handleSyncXaiQuota)
 
 	// -------------------------------------------------------------------------
 	// 6. Voice (7 methods)
@@ -1829,70 +1846,78 @@ func (d *Dispatcher) handleGetCommandCodeAccounts(_ context.Context, _ []json.Ra
 	activeProvider, _ := cfg["activeProvider"].(string)
 	hybridActive := !strings.EqualFold(activeProvider, "commandcode") || strings.TrimSpace(activeID) == ""
 	profiles := byok.ExtractSpecs(cfg)
-	type ccAccount struct {
-		id        string
-		name      string
-		email     string
-		userId    string
-		keyName   string
-		authAt    string
-		active    bool
-		enabled   bool
-		priority  int
-	}
-	accounts := make([]ccAccount, 0)
-	for _, sp := range profiles {
-		if !strings.EqualFold(sp.ProviderID, "commandcode") || strings.TrimSpace(sp.APIKey) == "" {
-			continue
+		type ccAccount struct {
+			id        string
+			name      string
+			email     string
+			userId    string
+			keyName   string
+			authAt    string
+			planID    string
+			active    bool
+			enabled   bool
+			priority  int
 		}
-		raw := sp.RawJSON
-		email := strings.TrimSpace(asStringValue(raw["commandCodeEmail"]))
-		if email == "" {
-			email = strings.TrimSpace(asStringValue(raw["email"]))
+		accounts := make([]ccAccount, 0)
+		for _, sp := range profiles {
+			if !strings.EqualFold(sp.ProviderID, "commandcode") || strings.TrimSpace(sp.APIKey) == "" {
+				continue
+			}
+			raw := sp.RawJSON
+			email := strings.TrimSpace(asStringValue(raw["commandCodeEmail"]))
+			if email == "" {
+				email = strings.TrimSpace(asStringValue(raw["email"]))
+			}
+			userID := strings.TrimSpace(asStringValue(raw["commandCodeUserId"]))
+			if userID == "" {
+				userID = strings.TrimSpace(asStringValue(raw["userId"]))
+			}
+			keyName := strings.TrimSpace(asStringValue(raw["commandCodeKeyName"]))
+			authAt := strings.TrimSpace(asStringValue(raw["commandCodeAuthenticatedAt"]))
+			planID := strings.TrimSpace(asStringValue(raw["commandCodePlanId"]))
+			name := strings.TrimSpace(sp.Name)
+			if name == "" {
+				name = "CommandCode Account"
+			}
+			accounts = append(accounts, ccAccount{
+				id:       sp.ID,
+				name:     name,
+				email:    email,
+				userId:   userID,
+				keyName:  keyName,
+				authAt:   authAt,
+				planID:   planID,
+				active:   sp.ID == activeID && !hybridActive,
+				enabled:  sp.Enabled,
+				priority: sp.Priority,
+			})
 		}
-		userID := strings.TrimSpace(asStringValue(raw["commandCodeUserId"]))
-		if userID == "" {
-			userID = strings.TrimSpace(asStringValue(raw["userId"]))
+		sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+		arr := make([]map[string]any, 0, len(accounts))
+		activeAccountID := ""
+		activeAccountName := ""
+		for _, a := range accounts {
+			if a.active {
+				activeAccountID = a.id
+				activeAccountName = a.name
+			}
+			item := map[string]any{
+				"id":              a.id,
+				"name":            a.name,
+				"email":           a.email,
+				"userId":          a.userId,
+				"keyName":         a.keyName,
+				"authenticatedAt": a.authAt,
+				"planId":          a.planID,
+				"active":          a.active,
+				"enabled":         a.enabled,
+				"priority":        a.priority,
+			}
+			if q := d.getCommandCodeQuota(a.id); q != nil {
+				item["quota"] = q
+			}
+			arr = append(arr, item)
 		}
-		keyName := strings.TrimSpace(asStringValue(raw["commandCodeKeyName"]))
-		authAt := strings.TrimSpace(asStringValue(raw["commandCodeAuthenticatedAt"]))
-		name := strings.TrimSpace(sp.Name)
-		if name == "" {
-			name = "CommandCode Account"
-		}
-		accounts = append(accounts, ccAccount{
-			id:       sp.ID,
-			name:     name,
-			email:    email,
-			userId:   userID,
-			keyName:  keyName,
-			authAt:   authAt,
-			active:   sp.ID == activeID && !hybridActive,
-			enabled:  sp.Enabled,
-			priority: sp.Priority,
-		})
-	}
-	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
-	arr := make([]map[string]any, 0, len(accounts))
-	activeAccountID := ""
-	activeAccountName := ""
-	for _, a := range accounts {
-		if a.active {
-			activeAccountID = a.id
-			activeAccountName = a.name
-		}
-		arr = append(arr, map[string]any{
-			"id":              a.id,
-			"name":            a.name,
-			"email":           a.email,
-			"userId":          a.userId,
-			"keyName":         a.keyName,
-			"authenticatedAt": a.authAt,
-			"active":          a.active,
-			"enabled":         a.enabled,
-			"priority":        a.priority,
-		})
-	}
 	hasLocalAuth := false
 	if d.paths != nil {
 		authPath := byok.ResolveCommandCodeAuthFilePath(d.paths.HomeDir)
@@ -2036,7 +2061,96 @@ func (d *Dispatcher) handleRemoveCommandCodeAccount(_ context.Context, args []js
 		}
 		return true
 	})
+	if ok {
+		d.setCommandCodeQuota(accountID, nil)
+	}
 	return okBool(ok)
+}
+
+func (d *Dispatcher) getCommandCodeQuota(accountID string) *byok.CommandCodeQuota {
+	d.quotaMu.RLock()
+	defer d.quotaMu.RUnlock()
+	if d.commandCodeQuota == nil {
+		return nil
+	}
+	return d.commandCodeQuota[accountID]
+}
+
+func (d *Dispatcher) setCommandCodeQuota(accountID string, q *byok.CommandCodeQuota) {
+	d.quotaMu.Lock()
+	defer d.quotaMu.Unlock()
+	if d.commandCodeQuota == nil {
+		d.commandCodeQuota = make(map[string]*byok.CommandCodeQuota)
+	}
+	if q == nil {
+		delete(d.commandCodeQuota, accountID)
+		return
+	}
+	d.commandCodeQuota[accountID] = q
+}
+
+func (d *Dispatcher) handleSyncCommandCodeQuota(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		cfg := d.currentAIConfig()
+		var spec *byok.ProfileSpec
+		for _, sp := range byok.ExtractSpecs(cfg) {
+			if sp.ID == accountID && strings.EqualFold(sp.ProviderID, "commandcode") && strings.TrimSpace(sp.APIKey) != "" {
+				copySpec := sp
+				spec = &copySpec
+				break
+			}
+		}
+		if spec == nil {
+			d.publishEvent(CallbackCommandCodeQuotaResult, map[string]any{
+				"ok":        false,
+				"accountId": accountID,
+				"error":     "CommandCode account not found.",
+			})
+			return
+		}
+		orgID := ""
+		if spec.RawJSON != nil {
+			orgID = strings.TrimSpace(asStringValue(spec.RawJSON["commandCodeOrgId"]))
+		}
+		base := spec.BaseURL
+		if base == "" {
+			base = byok.CommandCodeAPIBaseURL
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		q := byok.FetchCommandCodeQuota(ctx, base, spec.APIKey, orgID)
+		if q != nil && q.OK {
+			d.setCommandCodeQuota(accountID, q)
+			if strings.TrimSpace(q.PlanID) != "" {
+				d.updateCommandCodeConfig(func(c map[string]any) bool {
+					if profs, ok := c["profiles"].([]any); ok {
+						if target := findProfileMapByID(profs, accountID); target != nil {
+							target["commandCodePlanId"] = strings.TrimSpace(q.PlanID)
+							return true
+						}
+					}
+					return false
+				})
+			}
+		}
+		payload := map[string]any{
+			"ok":        q != nil && q.OK,
+			"accountId": accountID,
+		}
+		if q != nil {
+			payload["quota"] = q
+			if q.Error != "" {
+				payload["error"] = q.Error
+			}
+		}
+		d.publishEvent(CallbackCommandCodeQuotaResult, payload)
+	})
+	return okBool(true)
 }
 
 func cleanCommandCodeStr(raw string) string {
@@ -2164,6 +2278,9 @@ func (d *Dispatcher) saveCommandCodeAccount(creds byok.CommandCodeCredentials) b
 			authAt = time.Now().UTC().Format(time.RFC3339)
 		}
 		target["commandCodeAuthenticatedAt"] = authAt
+		if cleanCommandCodeStr(creds.PlanID) != "" {
+			target["commandCodePlanId"] = cleanCommandCodeStr(creds.PlanID)
+		}
 		for i, raw := range profiles {
 			if p, ok := raw.(map[string]any); ok {
 				p["priority"] = i
@@ -2665,6 +2782,643 @@ func (d *Dispatcher) updateOpenCodeConfig(mutator func(cfg map[string]any) bool)
 	}
 	d.syncCommandCodeRuntimeAsync(normalized)
 	return true
+}
+
+// ---------------------------------------------------------------------------
+// 5d. xAI / Grok Build Multi-Account Handlers (6 methods)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) handleGetXaiAccounts(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	cfg := d.currentAIConfig()
+	activeID, _ := cfg["activeProfileId"].(string)
+	activeProvider, _ := cfg["activeProvider"].(string)
+	hybridActive := !strings.EqualFold(activeProvider, "xai") || strings.TrimSpace(activeID) == ""
+	profiles := byok.ExtractSpecs(cfg)
+	type xaiAccount struct {
+		id              string
+		name            string
+		authMode        string
+		email           string
+		userID          string
+		keyName         string
+		authAt          string
+		tokenExpiresAt  string
+		hasRefreshToken bool
+		hasClientSecret bool
+		clientID        string
+		scopes          string
+		issuer          string
+		teamID          string
+		hasMgmtKey      bool
+		active          bool
+		enabled         bool
+		priority        int
+	}
+	accounts := make([]xaiAccount, 0)
+	for _, sp := range profiles {
+		if !strings.EqualFold(sp.ProviderID, "xai") || strings.TrimSpace(sp.APIKey) == "" {
+			continue
+		}
+		raw := sp.RawJSON
+		authMode := strings.ToLower(strings.TrimSpace(asStringValue(raw["xaiAuthMode"])))
+		if authMode == "" {
+			authMode = "api_key"
+		}
+		email := strings.TrimSpace(asStringValue(raw["xaiEmail"]))
+		if email == "" {
+			email = strings.TrimSpace(asStringValue(raw["email"]))
+		}
+		userID := strings.TrimSpace(asStringValue(raw["xaiUserId"]))
+		if userID == "" {
+			userID = strings.TrimSpace(asStringValue(raw["userId"]))
+		}
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = "xAI Account"
+		}
+		accounts = append(accounts, xaiAccount{
+			id:              sp.ID,
+			name:            name,
+			authMode:        authMode,
+			email:           email,
+			userID:          userID,
+			keyName:         strings.TrimSpace(asStringValue(raw["xaiKeyName"])),
+			authAt:          strings.TrimSpace(asStringValue(raw["xaiAuthenticatedAt"])),
+			tokenExpiresAt:  strings.TrimSpace(asStringValue(raw["xaiTokenExpiresAt"])),
+			hasRefreshToken: strings.TrimSpace(asStringValue(raw["xaiRefreshToken"])) != "",
+			hasClientSecret: strings.TrimSpace(asStringValue(raw["xaiOAuthClientSecret"])) != "",
+			clientID:        strings.TrimSpace(asStringValue(raw["xaiOAuthClientId"])),
+			scopes:          strings.TrimSpace(asStringValue(raw["xaiOAuthScopes"])),
+			issuer:          strings.TrimSpace(asStringValue(raw["xaiOAuthIssuer"])),
+			teamID:          strings.TrimSpace(asStringValue(raw["xaiTeamId"])),
+			hasMgmtKey:      strings.TrimSpace(asStringValue(raw["xaiManagementKey"])) != "",
+			active:          sp.ID == activeID && !hybridActive,
+			enabled:         sp.Enabled,
+			priority:        sp.Priority,
+		})
+	}
+	sort.SliceStable(accounts, func(i, j int) bool { return accounts[i].priority < accounts[j].priority })
+	arr := make([]map[string]any, 0, len(accounts))
+	activeAccountID := ""
+	activeAccountName := ""
+	for _, a := range accounts {
+		if a.active {
+			activeAccountID = a.id
+			activeAccountName = a.name
+		}
+		item := map[string]any{
+			"id":               a.id,
+			"name":             a.name,
+			"authMode":         a.authMode,
+			"email":            a.email,
+			"userId":           a.userID,
+			"keyName":          a.keyName,
+			"authenticatedAt":  a.authAt,
+			"tokenExpiresAt":   a.tokenExpiresAt,
+			"hasRefreshToken":  a.hasRefreshToken,
+			"hasClientSecret":  a.hasClientSecret,
+			"clientId":         a.clientID,
+			"scopes":           a.scopes,
+			"issuer":           a.issuer,
+			"hasManagementKey": a.hasMgmtKey,
+			"active":           a.active,
+			"enabled":          a.enabled,
+			"priority":         a.priority,
+		}
+		if a.teamID != "" {
+			item["teamId"] = a.teamID
+		}
+		if q := d.getXaiQuota(a.id); q != nil {
+			item["quota"] = q
+		}
+		arr = append(arr, item)
+	}
+	payload := map[string]any{
+		"ok":                true,
+		"connected":         activeAccountID != "",
+		"signedIn":          activeAccountID != "",
+		"loginInProgress":   d.xaiLoginInProgress.Load(),
+		"activeAccountId":   activeAccountID,
+		"activeAccountName": activeAccountName,
+		"accounts":          arr,
+	}
+	b, _ := json.Marshal(payload)
+	return okJSON(string(b))
+}
+
+func argStringOrNumber(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return strings.TrimSpace(n.String())
+	}
+	return strings.TrimSpace(trimmed)
+}
+
+func (d *Dispatcher) handleBeginXaiOAuthLogin(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	if len(args) < 5 {
+		return okBool(false)
+	}
+	clientID, _ := decodeStringArg(args, 1)
+	clientSecret, _ := decodeStringArg(args, 2)
+	scopes, _ := decodeStringArg(args, 3)
+	callbackPortRaw := argStringOrNumber(args[4])
+	if !d.xaiLoginInProgress.CompareAndSwap(false, true) {
+		return okBool(false)
+	}
+	go func() {
+		defer d.xaiLoginInProgress.Store(false)
+		port := 0
+		if p, err := byok.ValidateXaiCallbackPort(callbackPortRaw); err == nil {
+			port = p
+		} else {
+			d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "error": byok.RedactSecrets(err.Error(), clientSecret)})
+			return
+		}
+		creds, err := byok.RunXaiOAuthBrowserLogin(context.Background(), byok.XaiOAuthLoginOptions{
+			Issuer:       byok.XaiOAuthIssuer,
+			ClientID:     clientID,
+			ClientSecret: clientSecret,
+			Scopes:       scopes,
+			ModelsURL:    byok.XaiModelsURL,
+			Port:         port,
+			OnLoginURL: func(loginURL string) {
+				d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "loginUrl": loginURL})
+			},
+		})
+		if err != nil {
+			msg := byok.RedactSecrets(err.Error(), clientSecret, clientID)
+			d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "error": msg})
+			return
+		}
+		ok := d.saveXaiAccount(*creds)
+		email := strings.TrimSpace(creds.Email)
+		if email == "" {
+			email = strings.TrimSpace(creds.UserName)
+		}
+		d.publishEvent(CallbackXaiLoginResult, map[string]any{
+			"ok":       ok,
+			"authMode": creds.AuthMode,
+			"email":    email,
+			"userName": strings.TrimSpace(creds.UserName),
+			"error":    "",
+		})
+	}()
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleOpenXaiConsole(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	if d.host == nil {
+		return okBool(false)
+	}
+	opened := d.host.OpenExternalURL(byok.XaiConsoleURL) == nil
+	if opened {
+		d.publishEvent(CallbackXaiLoginResult, map[string]any{
+			"ok":         true,
+			"consoleUrl": byok.XaiConsoleURL,
+		})
+	} else {
+		d.publishEvent(CallbackXaiLoginResult, map[string]any{
+			"ok":    false,
+			"error": "Could not open xAI Console in browser",
+		})
+	}
+	return okBool(opened)
+}
+
+func (d *Dispatcher) handleAddXaiApiKey(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	apiKey, _ := decodeStringArg(args, 1)
+	label, _ := decodeStringArg(args, 2)
+	apiKey = strings.TrimSpace(apiKey)
+	label = strings.TrimSpace(label)
+	if apiKey == "" {
+		return okBool(false)
+	}
+	go func() {
+		creds, err := byok.ValidateXaiAPIKey(context.Background(), byok.XaiModelsURL, apiKey)
+		if err != nil {
+			msg := byok.RedactSecrets(err.Error(), apiKey)
+			d.publishEvent(CallbackXaiLoginResult, map[string]any{"ok": false, "error": msg})
+			return
+		}
+		creds.KeyName = label
+		ok := d.saveXaiAccount(*creds)
+		d.publishEvent(CallbackXaiLoginResult, map[string]any{
+			"ok":       ok,
+			"authMode": "api_key",
+			"name":     label,
+			"email":    "",
+			"error":    "",
+		})
+	}()
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleSwitchXaiAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if asStringValue(p["id"]) == id &&
+				strings.EqualFold(asStringValue(p["providerId"]), "xai") &&
+				strings.TrimSpace(asStringValue(p["apiKey"])) != "" {
+				p["enabled"] = true
+				cfg["activeProfileId"] = id
+				cfg["activeProvider"] = "xai"
+				cfg["enabled"] = true
+				return true
+			}
+		}
+		return false
+	})
+	return okBool(ok)
+}
+
+func (d *Dispatcher) handleRemoveXaiAccount(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	id, _ := decodeStringArg(args, 1)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return okBool(false)
+	}
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		kept := make([]any, 0, len(profiles))
+		removedActive := false
+		activeID := asStringValue(cfg["activeProfileId"])
+		removedAny := false
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				kept = append(kept, raw)
+				continue
+			}
+			if strings.EqualFold(asStringValue(p["providerId"]), "xai") && asStringValue(p["id"]) == id {
+				if asStringValue(p["id"]) == activeID {
+					removedActive = true
+				}
+				removedAny = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !removedAny {
+			return false
+		}
+		for i, raw := range kept {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = kept
+		if removedActive {
+			if len(kept) > 0 {
+				if first, ok := kept[0].(map[string]any); ok {
+					cfg["activeProfileId"] = asStringValue(first["id"])
+				} else {
+					cfg["activeProfileId"] = ""
+				}
+			} else {
+				cfg["activeProfileId"] = ""
+			}
+		}
+		return true
+	})
+	if ok {
+		d.setXaiQuota(id, nil)
+	}
+	return okBool(ok)
+}
+
+func (d *Dispatcher) saveXaiAccount(creds byok.XaiCredentials) bool {
+	return d.updateXaiConfig(func(cfg map[string]any) bool {
+		apiKey := strings.TrimSpace(creds.APIKey)
+		if apiKey == "" {
+			return false
+		}
+		uid := strings.TrimSpace(creds.UserID)
+		userName := strings.TrimSpace(creds.UserName)
+		email := strings.TrimSpace(creds.Email)
+		identity := email
+		if identity == "" && strings.Contains(userName, "@") {
+			identity = userName
+		}
+		if identity == "" {
+			if uid != "" {
+				identity = uid
+			} else {
+				identity = "xai-" + shortCommandCodeHash(apiKey)
+			}
+		}
+		authMode := strings.ToLower(strings.TrimSpace(creds.AuthMode))
+		if authMode == "" {
+			authMode = "api_key"
+		}
+		displayName := "xAI Account"
+		if email != "" {
+			displayName = "xAI (" + email + ")"
+		} else if userName != "" && !strings.HasPrefix(userName, "xai-") {
+			displayName = "xAI (" + userName + ")"
+		} else if !strings.HasPrefix(identity, "xai-") {
+			displayName = "xAI (" + identity + ")"
+		}
+
+		profiles, _ := cfg["profiles"].([]any)
+		var target map[string]any
+		for _, raw := range profiles {
+			p, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "xai") {
+				continue
+			}
+			if strings.TrimSpace(asStringValue(p["apiKey"])) == apiKey {
+				target = p
+				break
+			}
+		}
+		if target == nil {
+			for _, raw := range profiles {
+				p, ok := raw.(map[string]any)
+				if !ok || !strings.EqualFold(asStringValue(p["providerId"]), "xai") {
+					continue
+				}
+				pUser := strings.TrimSpace(asStringValue(p["xaiUserId"]))
+				pEmail := strings.TrimSpace(asStringValue(p["xaiEmail"]))
+				if pUser == "" && pEmail == "" {
+					continue
+				}
+				if uid != "" && pUser != "" && pUser == uid {
+					target = p
+					break
+				}
+				if email != "" && pEmail != "" && strings.EqualFold(pEmail, email) {
+					target = p
+					break
+				}
+			}
+		}
+		var defaultModels []any
+		if providers, ok := cfg["providers"].(map[string]any); ok {
+			if xp, ok := providers["xai"].(map[string]any); ok {
+				defaultModels, _ = xp["models"].([]any)
+			}
+		}
+		if len(defaultModels) == 0 {
+			defaultModels = byok.XaiDefaultModels()
+		}
+		if target == nil {
+			base := "prof_xai_" + shortCommandCodeHash(identity)
+			uniqueID := base
+			suffix := 1
+			for findProfileMapByID(profiles, uniqueID) != nil {
+				uniqueID = base + "_" + strconv.Itoa(suffix)
+				suffix++
+			}
+			target = map[string]any{
+				"id":            uniqueID,
+				"priority":      len(profiles),
+				"customHeaders": map[string]any{},
+				"models":        defaultModels,
+				"enabled":       true,
+			}
+			profiles = append(profiles, target)
+		}
+		target["name"] = displayName
+		target["providerId"] = "xai"
+		target["apiKey"] = apiKey
+		target["baseUrl"] = byok.XaiAPIBaseURL
+		target["wireProtocol"] = "openai"
+		target["enabled"] = true
+		if ms, ok := target["models"].([]any); !ok || len(ms) == 0 {
+			target["models"] = defaultModels
+		}
+		target["xaiAuthMode"] = authMode
+		target["xaiEmail"] = identity
+		if uid != "" {
+			target["xaiUserId"] = uid
+		}
+		if userName != "" {
+			target["xaiUserName"] = userName
+		}
+		if strings.TrimSpace(creds.KeyName) != "" {
+			target["xaiKeyName"] = strings.TrimSpace(creds.KeyName)
+		}
+		authAt := strings.TrimSpace(creds.AuthenticatedAt)
+		if authAt == "" {
+			authAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		target["xaiAuthenticatedAt"] = authAt
+		if strings.TrimSpace(creds.RefreshToken) != "" {
+			target["xaiRefreshToken"] = strings.TrimSpace(creds.RefreshToken)
+		}
+		if strings.TrimSpace(creds.TokenExpiresAt) != "" {
+			target["xaiTokenExpiresAt"] = strings.TrimSpace(creds.TokenExpiresAt)
+		}
+		if strings.TrimSpace(creds.OAuthClientID) != "" {
+			target["xaiOAuthClientId"] = strings.TrimSpace(creds.OAuthClientID)
+		}
+		if strings.TrimSpace(creds.OAuthClientSecret) != "" {
+			target["xaiOAuthClientSecret"] = strings.TrimSpace(creds.OAuthClientSecret)
+		}
+		if strings.TrimSpace(creds.OAuthIssuer) != "" {
+			target["xaiOAuthIssuer"] = strings.TrimSpace(creds.OAuthIssuer)
+		}
+		if strings.TrimSpace(creds.OAuthAuthorizeURL) != "" {
+			target["xaiOAuthAuthorizeUrl"] = strings.TrimSpace(creds.OAuthAuthorizeURL)
+		}
+		if strings.TrimSpace(creds.OAuthTokenURL) != "" {
+			target["xaiOAuthTokenUrl"] = strings.TrimSpace(creds.OAuthTokenURL)
+		}
+		if strings.TrimSpace(creds.OAuthUserinfoURL) != "" {
+			target["xaiOAuthUserinfoUrl"] = strings.TrimSpace(creds.OAuthUserinfoURL)
+		}
+		if strings.TrimSpace(creds.OAuthScopes) != "" {
+			target["xaiOAuthScopes"] = strings.TrimSpace(creds.OAuthScopes)
+		}
+		for i, raw := range profiles {
+			if p, ok := raw.(map[string]any); ok {
+				p["priority"] = i
+			}
+		}
+		cfg["profiles"] = profiles
+		cfg["activeProfileId"] = asStringValue(target["id"])
+		cfg["activeProvider"] = "xai"
+		cfg["enabled"] = true
+		return true
+	})
+}
+
+func (d *Dispatcher) updateXaiConfig(mutator func(cfg map[string]any) bool) bool {
+	return d.updateOpenCodeConfig(mutator)
+}
+
+func (d *Dispatcher) getXaiQuota(accountID string) *byok.XaiQuota {
+	d.quotaMu.RLock()
+	defer d.quotaMu.RUnlock()
+	if d.xaiQuota == nil {
+		return nil
+	}
+	return d.xaiQuota[accountID]
+}
+
+func (d *Dispatcher) setXaiQuota(accountID string, q *byok.XaiQuota) {
+	d.quotaMu.Lock()
+	defer d.quotaMu.Unlock()
+	if d.xaiQuota == nil {
+		d.xaiQuota = make(map[string]*byok.XaiQuota)
+	}
+	if q == nil {
+		delete(d.xaiQuota, accountID)
+		return
+	}
+	d.xaiQuota[accountID] = q
+}
+
+func (d *Dispatcher) handleSaveXaiBillingConfig(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	mgmtKey, _ := decodeStringArg(args, 2)
+
+teamID, _ := decodeStringArg(args, 3)
+	accountID = strings.TrimSpace(accountID)
+	mgmtKey = strings.TrimSpace(mgmtKey)
+	teamID = strings.TrimSpace(teamID)
+	if accountID == "" {
+		return okBool(false)
+	}
+	validatedTeam := ""
+	if teamID != "" {
+		clean, err := byok.ValidateXaiTeamID(teamID)
+		if err != nil {
+			return okBool(false)
+		}
+		validatedTeam = clean
+	}
+	var errMsg string
+	ok := d.updateXaiConfig(func(cfg map[string]any) bool {
+		profiles, _ := cfg["profiles"].([]any)
+		target := findProfileMapByID(profiles, accountID)
+		if target == nil || !strings.EqualFold(asStringValue(target["providerId"]), "xai") || strings.TrimSpace(asStringValue(target["apiKey"])) == "" {
+			errMsg = "xAI account not found."
+			return false
+		}
+		if validatedTeam == "" && mgmtKey == "" {
+			delete(target, "xaiTeamId")
+			delete(target, "xaiManagementKey")
+			return true
+		}
+		if validatedTeam == "" {
+			errMsg = "Team ID is required when configuring xAI Management API billing."
+			return false
+		}
+		target["xaiTeamId"] = validatedTeam
+		if mgmtKey != "" {
+			target["xaiManagementKey"] = mgmtKey
+		}
+		return true
+	})
+	if !ok {
+		if errMsg == "" {
+			errMsg = "Failed to save xAI billing config."
+		}
+		d.publishEvent(CallbackXaiQuotaResult, map[string]any{
+			"ok":        false,
+			"accountId": accountID,
+			"error":     errMsg,
+		})
+		return okBool(false)
+	}
+	d.setXaiQuota(accountID, nil)
+	hasBilling := false
+	if validatedTeam != "" {
+		if mgmtKey != "" {
+			hasBilling = true
+		} else {
+			for _, sp := range byok.ExtractSpecs(d.currentAIConfig()) {
+				if sp.ID == accountID && sp.RawJSON != nil && strings.TrimSpace(asStringValue(sp.RawJSON["xaiManagementKey"])) != "" {
+					hasBilling = true
+					break
+				}
+			}
+		}
+	}
+	d.publishEvent(CallbackXaiQuotaResult, map[string]any{
+		"ok":         true,
+		"accountId":  accountID,
+		"configured": hasBilling,
+	})
+	return okBool(true)
+}
+
+func (d *Dispatcher) handleSyncXaiQuota(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	accountID, _ := decodeStringArg(args, 1)
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return okBool(false)
+	}
+	d.runAsync(func() {
+		cfg := d.currentAIConfig()
+		var spec *byok.ProfileSpec
+		for _, sp := range byok.ExtractSpecs(cfg) {
+			if sp.ID == accountID && strings.EqualFold(sp.ProviderID, "xai") && strings.TrimSpace(sp.APIKey) != "" {
+				copySpec := sp
+				spec = &copySpec
+				break
+			}
+		}
+		if spec == nil {
+			d.publishEvent(CallbackXaiQuotaResult, map[string]any{
+				"ok":        false,
+				"accountId": accountID,
+				"error":     "xAI account not found.",
+			})
+			return
+		}
+		teamID := ""
+		mgmtKey := ""
+		if spec.RawJSON != nil {
+			teamID = strings.TrimSpace(asStringValue(spec.RawJSON["xaiTeamId"]))
+			mgmtKey = strings.TrimSpace(asStringValue(spec.RawJSON["xaiManagementKey"]))
+		}
+		if teamID == "" || mgmtKey == "" {
+			d.publishEvent(CallbackXaiQuotaResult, map[string]any{
+				"ok":        false,
+				"accountId": accountID,
+				"error":     "Add your xAI Team ID and Management API Key to sync balance.",
+			})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		q := byok.FetchXaiQuota(ctx, byok.XaiManagementAPIBaseURL, mgmtKey, teamID)
+		if q != nil && q.OK {
+			d.setXaiQuota(accountID, q)
+		}
+		payload := map[string]any{
+			"ok":        q != nil && q.OK,
+			"accountId": accountID,
+		}
+		if q != nil {
+			payload["quota"] = q
+			if q.Error != "" {
+				payload["error"] = q.Error
+			}
+		}
+		d.publishEvent(CallbackXaiQuotaResult, payload)
+	})
+	return okBool(true)
 }
 
 func findProfileMapByID(profiles []any, id string) map[string]any {

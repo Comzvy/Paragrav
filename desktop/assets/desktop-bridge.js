@@ -115,6 +115,7 @@
     beginCommandCodeLogin: { kind: 'bool', fallback: false },
     switchCommandCodeAccount: { kind: 'bool', fallback: false },
     removeCommandCodeAccount: { kind: 'bool', fallback: false },
+    syncCommandCodeQuota: { kind: 'bool', fallback: false },
 
     // --- OpenCode Multi-Account ---
     getOpenCodeAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
@@ -123,6 +124,16 @@
     importOpenCodeAuthFile: { kind: 'bool', fallback: false },
     switchOpenCodeAccount: { kind: 'bool', fallback: false },
     removeOpenCodeAccount: { kind: 'bool', fallback: false },
+
+    // --- xAI / Grok Build Multi-Account ---
+    getXaiAccounts: { kind: 'json', fallback: UNAUTHORIZED_JSON, unauth: UNAUTHORIZED_JSON },
+    beginXaiOAuthLogin: { kind: 'bool', fallback: false },
+    openXaiConsole: { kind: 'bool', fallback: false },
+    addXaiApiKey: { kind: 'bool', fallback: false },
+    switchXaiAccount: { kind: 'bool', fallback: false },
+    removeXaiAccount: { kind: 'bool', fallback: false },
+    saveXaiBillingConfig: { kind: 'bool', fallback: false },
+    syncXaiQuota: { kind: 'bool', fallback: false },
 
     // --- Engine & Voice ---
     checkEngineReady: { kind: 'bool', fallback: false },
@@ -195,7 +206,10 @@
     __onAgAiProfileTestResult: true,
     __onAgAiProfileSwitched: true,
     __onAgCommandCodeLoginResult: true,
+    __onAgCommandCodeQuotaResult: true,
     __onAgOpenCodeLoginResult: true,
+    __onAgXaiLoginResult: true,
+    __onAgXaiQuotaResult: true,
     __onAgLocalLlmEvent: true,
     __onAgLocalLlmSearchResult: true,
     __onAgLocalLlmFilesResult: true,

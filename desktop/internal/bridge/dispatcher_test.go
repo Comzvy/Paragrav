@@ -362,6 +362,7 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"beginCommandCodeLogin":     {"bool", false},
 		"switchCommandCodeAccount":  {"bool", false},
 		"removeCommandCodeAccount":  {"bool", false},
+		"syncCommandCodeQuota":      {"bool", false},
 		// Dual-Engine OpenCode Switcher (6 token-gated)
 		"getEngineStatus":        {"json", UnauthorizedJSON},
 		"switchEngine":           {"bool", false},
@@ -377,6 +378,15 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 		"importOpenCodeAuthFile":    {"bool", false},
 		"switchOpenCodeAccount":     {"bool", false},
 		"removeOpenCodeAccount":     {"bool", false},
+		// xAI / Grok Build Multi-Account (6 token-gated)
+		"getXaiAccounts":       {"json", UnauthorizedJSON},
+		"beginXaiOAuthLogin":   {"bool", false},
+		"openXaiConsole":       {"bool", false},
+		"addXaiApiKey":         {"bool", false},
+		"switchXaiAccount":     {"bool", false},
+		"removeXaiAccount":     {"bool", false},
+		"saveXaiBillingConfig": {"bool", false},
+		"syncXaiQuota":         {"bool", false},
 		// Voice (6 token-gated)
 		"startVoiceRecognition":  {"bool", false},
 		"stopVoiceRecognition":   {"void", nil},
@@ -433,10 +443,10 @@ func TestAll86MethodsRegisteredAndUnauthorizedShapes(t *testing.T) {
 	}
 
 	registered := d.RegisteredMethods()
-	if len(registered) != 120 {
-		t.Fatalf("expected exactly 120 registered methods (93 Android + 15 Desktop + 12 OpenCode), got %d", len(registered))
+	if len(registered) != 129 {
+		t.Fatalf("expected exactly 129 registered methods (93 Android + 15 Desktop + 12 OpenCode + 9 xAI/CommandCode), got %d", len(registered))
 	}
-	if len(expectedNoToken)+len(expectedTokenGated) != 120 {
+	if len(expectedNoToken)+len(expectedTokenGated) != 129 {
 		t.Fatalf("test table mismatch: %d", len(expectedNoToken)+len(expectedTokenGated))
 	}
 
@@ -2260,5 +2270,130 @@ func TestSaveAndSwitchMultipleCommandCodeAccounts(t *testing.T) {
 	accts = getAccounts()
 	if len(accts) != 6 {
 		t.Fatalf("expected 6 accounts after adding 2 null-metadata accounts, got %d: %+v", len(accts), accts)
+	}
+}
+
+func TestSaveAndSwitchMultipleXaiAccounts(t *testing.T) {
+	d, _, _, _, _, _, _, _ := setupTestDispatcher(t)
+	tok := d.BridgeToken()
+
+	if !d.saveXaiAccount(byok.XaiCredentials{
+		AuthMode:          "oauth",
+		APIKey:            "xai-secret-access-1",
+		RefreshToken:      "xai-secret-refresh-1",
+		OAuthClientID:     "oauth_client_1",
+		OAuthClientSecret: "xai-secret-client-secret-1",
+		Email:             "alice@x.ai",
+		UserID:            "u_xai_1",
+	}) {
+		t.Fatalf("saveXaiAccount A failed")
+	}
+	if !d.saveXaiAccount(byok.XaiCredentials{
+		AuthMode: "api_key",
+		APIKey:   "xai-secret-key-2",
+		KeyName:  "work",
+	}) {
+		t.Fatalf("saveXaiAccount B failed")
+	}
+
+	res := d.Dispatch(context.Background(), "getXaiAccounts", rawArgs(tok), tok)
+	if !res.OK || res.ReturnKind != "json" {
+		t.Fatalf("getXaiAccounts kind=%+v", res)
+	}
+	rawJSON, _ := res.Value.(string)
+	if strings.Contains(rawJSON, "xai-secret-access-1") ||
+		strings.Contains(rawJSON, "xai-secret-refresh-1") ||
+		strings.Contains(rawJSON, "xai-secret-client-secret-1") ||
+		strings.Contains(rawJSON, "xai-secret-key-2") {
+		t.Fatalf("getXaiAccounts leaked secret: %s", rawJSON)
+	}
+	var parsed struct {
+		OK       bool             `json:"ok"`
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal getXaiAccounts: %v", err)
+	}
+	if !parsed.OK || len(parsed.Accounts) != 2 {
+		t.Fatalf("expected 2 xai accounts, got %+v", parsed)
+	}
+	oauthAcct := parsed.Accounts[0]
+	if oauthAcct["email"] != "alice@x.ai" || oauthAcct["hasRefreshToken"] != true || oauthAcct["hasClientSecret"] != true {
+		t.Fatalf("expected secret booleans and email for oauth account: %+v", oauthAcct)
+	}
+	apiKeyAcct := parsed.Accounts[1]
+	if apiKeyAcct["authMode"] != "api_key" || apiKeyAcct["hasRefreshToken"] != false {
+		t.Fatalf("expected api_key account metadata: %+v", apiKeyAcct)
+	}
+	secondID, _ := apiKeyAcct["id"].(string)
+	if secondID == "" {
+		t.Fatalf("missing second xai account id")
+	}
+	switchRes := d.Dispatch(context.Background(), "switchXaiAccount", rawArgs(tok, secondID), tok)
+	if !switchRes.OK || switchRes.Value != true {
+		t.Fatalf("switchXaiAccount failed: %+v", switchRes)
+	}
+	rmRes := d.Dispatch(context.Background(), "removeXaiAccount", rawArgs(tok, secondID), tok)
+	if !rmRes.OK || rmRes.Value != true {
+		t.Fatalf("removeXaiAccount failed: %+v", rmRes)
+	}
+
+	// Billing config save / preserve / clear + zero secret leakage in getXaiAccounts.
+	oauthID, _ := oauthAcct["id"].(string)
+	saveRes := d.Dispatch(context.Background(), "saveXaiBillingConfig", rawArgs(tok, oauthID, "mgmt-super-secret", "team_abc"), tok)
+	if !saveRes.OK || saveRes.Value != true {
+		t.Fatalf("saveXaiBillingConfig failed: %+v", saveRes)
+	}
+	res2 := d.Dispatch(context.Background(), "getXaiAccounts", rawArgs(tok), tok)
+	raw2, _ := res2.Value.(string)
+	if strings.Contains(raw2, "mgmt-super-secret") {
+		t.Fatalf("getXaiAccounts leaked xaiManagementKey: %s", raw2)
+	}
+	if !strings.Contains(raw2, `"hasManagementKey":true`) || !strings.Contains(raw2, `"teamId":"team_abc"`) {
+		t.Fatalf("expected saved teamId and hasManagementKey in: %s", raw2)
+	}
+	// Blank key preserves saved management key while updating teamId.
+	presRes := d.Dispatch(context.Background(), "saveXaiBillingConfig", rawArgs(tok, oauthID, "", "team_xyz"), tok)
+	if !presRes.OK || presRes.Value != true {
+		t.Fatalf("preserve key saveXaiBillingConfig failed: %+v", presRes)
+	}
+	res3 := d.Dispatch(context.Background(), "getXaiAccounts", rawArgs(tok), tok)
+	raw3, _ := res3.Value.(string)
+	if !strings.Contains(raw3, `"hasManagementKey":true`) || !strings.Contains(raw3, `"teamId":"team_xyz"`) {
+		t.Fatalf("expected preserved key with updated teamId: %s", raw3)
+	}
+	// Both blank clears billing config.
+	clrRes := d.Dispatch(context.Background(), "saveXaiBillingConfig", rawArgs(tok, oauthID, "", ""), tok)
+	if !clrRes.OK || clrRes.Value != true {
+		t.Fatalf("clear saveXaiBillingConfig failed: %+v", clrRes)
+	}
+	res4 := d.Dispatch(context.Background(), "getXaiAccounts", rawArgs(tok), tok)
+	raw4, _ := res4.Value.(string)
+	if !strings.Contains(raw4, `"hasManagementKey":false`) || strings.Contains(raw4, `"team_xyz"`) {
+		t.Fatalf("expected cleared billing config: %s", raw4)
+	}
+}
+
+func TestCommandCodePlanIDExposedInAccountsStatus(t *testing.T) {
+	d, _, _, _, _, _, _, _ := setupTestDispatcher(t)
+	tok := d.BridgeToken()
+	if !d.saveCommandCodeAccount(byok.CommandCodeCredentials{
+		APIKey:   "cc-plan-key-1",
+		UserID:   "u_plan_1",
+		UserName: "alice@example.com",
+		PlanID:   "individual-goat",
+	}) {
+		t.Fatalf("saveCommandCodeAccount failed")
+	}
+	res := d.Dispatch(context.Background(), "getCommandCodeAccounts", rawArgs(tok), tok)
+	if !res.OK || res.ReturnKind != "json" {
+		t.Fatalf("getCommandCodeAccounts failed: %+v", res)
+	}
+	raw, _ := res.Value.(string)
+	if strings.Contains(raw, "cc-plan-key-1") {
+		t.Fatalf("getCommandCodeAccounts leaked apiKey: %s", raw)
+	}
+	if !strings.Contains(raw, `"planId":"individual-goat"`) {
+		t.Fatalf("expected planId in getCommandCodeAccounts: %s", raw)
 	}
 }

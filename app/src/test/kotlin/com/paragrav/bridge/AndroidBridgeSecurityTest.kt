@@ -218,6 +218,12 @@ class AndroidBridgeSecurityTest {
             String::class.java,
         )
         assertMethodContract("disconnectCommandCode", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract(
+            "syncCommandCodeQuota",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
         assertMethodAbsent("openFullScreenAccount")
         assertMethodAbsent("getCommandCodeAccounts")
         assertMethodAbsent("beginCommandCodeLogin")
@@ -225,6 +231,7 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("switchCommandCodeAccount", String::class.java)
         assertMethodAbsent("removeCommandCodeAccount", String::class.java)
         assertMethodAbsent("disconnectCommandCode")
+        assertMethodAbsent("syncCommandCodeQuota", String::class.java)
 
         // OpenCode multi-account bridge contracts (token-gated, non-overloaded)
         assertMethodContract("getOpenCodeAccounts", String::class.java, String::class.java)
@@ -260,6 +267,60 @@ class AndroidBridgeSecurityTest {
         assertMethodAbsent("uninstallOpenCodeBinary")
         assertMethodAbsent("checkOpenCodeUpdate")
 
+        // xAI / Grok Build multi-account bridge contracts (token-gated, non-overloaded)
+        assertMethodContract("getXaiAccounts", String::class.java, String::class.java)
+        assertMethodContract(
+            "beginXaiOAuthLogin",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract("openXaiConsole", Boolean::class.javaPrimitiveType!!, String::class.java)
+        assertMethodContract(
+            "addXaiApiKey",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract(
+            "switchXaiAccount",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract(
+            "removeXaiAccount",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract(
+            "saveXaiBillingConfig",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodContract(
+            "syncXaiQuota",
+            Boolean::class.javaPrimitiveType!!,
+            String::class.java,
+            String::class.java,
+        )
+        assertMethodAbsent("getXaiAccounts")
+        assertMethodAbsent("beginXaiOAuthLogin")
+        assertMethodAbsent("openXaiConsole")
+        assertMethodAbsent("addXaiApiKey", String::class.java, String::class.java)
+        assertMethodAbsent("switchXaiAccount", String::class.java)
+        assertMethodAbsent("removeXaiAccount", String::class.java)
+        assertMethodAbsent("saveXaiBillingConfig", String::class.java, String::class.java)
+        assertMethodAbsent("syncXaiQuota", String::class.java)
+
         // Verify ZERO overloaded @JavascriptInterface method names across the entire AndroidBridge class
         val seenJsMethodNames = HashSet<String>()
         for (m in AndroidBridge::class.java.methods) {
@@ -268,8 +329,8 @@ class AndroidBridgeSecurityTest {
             }
         }
         assertTrue(
-            "exact 120 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 6 OpenCode Account + 10 Dual-Engine OpenCode Switcher)",
-            seenJsMethodNames.size == 120,
+            "exact 129 @JavascriptInterface methods exposed (80 stock + 1 performTouchHaptic + 1 reloadApp + 5 LiteRT/storage Local AI + 6 In-App Updater + 2 Native Sheets + 2 Persistent Client Storage + 1 Full-Screen Account + 6 CommandCode Account + 1 CommandCode Quota + 6 OpenCode Account + 6 xAI Account + 2 xAI Quota + 10 Dual-Engine OpenCode Switcher)",
+            seenJsMethodNames.size == 129,
         )
     }
 

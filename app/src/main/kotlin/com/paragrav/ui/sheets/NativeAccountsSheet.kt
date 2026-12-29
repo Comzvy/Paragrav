@@ -77,6 +77,32 @@ object NativeAccountsSheet {
         val error: String = "",
     )
 
+    data class ParsedQuotaWindow(
+        val used: Double = 0.0,
+        val cap: Double = 0.0,
+        val remainingPercent: Int = -1,
+        val exceeded: Boolean = false,
+        val resetAtMs: Long = 0L,
+        val resetRemainingMs: Long = 0L,
+    )
+
+    data class ParsedCommandCodeQuota(
+        val ok: Boolean = false,
+        val fetchedAtMs: Long = 0L,
+        val planId: String = "",
+        val subscriptionStatus: String = "",
+        val periodEnd: String = "",
+        val monthlyCredits: Double = 0.0,
+        val purchasedCredits: Double = 0.0,
+        val freeCredits: Double = 0.0,
+        val totalMonthlyCredits: Double = 0.0,
+        val belowThreshold: Boolean = false,
+        val limited: Boolean = false,
+        val fiveHour: ParsedQuotaWindow? = null,
+        val weekly: ParsedQuotaWindow? = null,
+        val error: String = "",
+    )
+
     data class ParsedCommandCodeAccount(
         val id: String,
         val name: String,
@@ -85,6 +111,8 @@ object NativeAccountsSheet {
         val active: Boolean,
         val enabled: Boolean,
         val priority: Int,
+        val planId: String = "",
+        val quota: ParsedCommandCodeQuota? = null,
     )
 
     data class ParsedCommandCodeState(
@@ -117,9 +145,51 @@ object NativeAccountsSheet {
         val error: String = "",
     )
 
+    data class ParsedXaiQuota(
+        val ok: Boolean = false,
+        val fetchedAtMs: Long = 0L,
+        val teamId: String = "",
+        val prepaidBalanceCents: Long = 0L,
+        val prepaidBalanceUsd: Double = 0.0,
+        val monthSpendUsd: Double = 0.0,
+        val hasMonthSpend: Boolean = false,
+        val currency: String = "USD",
+        val periodLabel: String = "",
+        val error: String = "",
+        val usageError: String = "",
+    )
+
+    data class ParsedXaiAccount(
+        val id: String,
+        val name: String,
+        val authMode: String = "api_key",
+        val email: String = "",
+        val userId: String = "",
+        val authenticatedAt: String = "",
+        val tokenExpiresAt: String = "",
+        val hasRefreshToken: Boolean = false,
+        val hasClientSecret: Boolean = false,
+        val teamId: String = "",
+        val hasManagementKey: Boolean = false,
+        val quota: ParsedXaiQuota? = null,
+        val active: Boolean = false,
+        val enabled: Boolean = true,
+        val priority: Int = 0,
+    )
+
+    data class ParsedXaiState(
+        val ok: Boolean = true,
+        val connected: Boolean = false,
+        val loginInProgress: Boolean = false,
+        val activeAccountId: String = "",
+        val accounts: List<ParsedXaiAccount> = emptyList(),
+        val error: String = "",
+    )
+
     internal const val TAB_GOOGLE = 0
     internal const val TAB_COMMANDCODE = 1
     internal const val TAB_OPENCODE = 2
+    internal const val TAB_XAI = 3
     internal const val ALL_ACCOUNTS_OPTION = "__all__"
 
     @JvmStatic
@@ -163,6 +233,7 @@ object NativeAccountsSheet {
         private var state: ParsedAccountsState = ParsedAccountsState()
         private var ccState: ParsedCommandCodeState = ParsedCommandCodeState()
         private var ocState: ParsedOpenCodeState = ParsedOpenCodeState()
+        private var xaiState: ParsedXaiState = ParsedXaiState()
         private var selectedTab: Int = TAB_GOOGLE
         private var hasOAuthDiskToken: Boolean = false
         private var loading: Boolean = true
@@ -172,9 +243,24 @@ object NativeAccountsSheet {
         private var confirmRemoveId: String? = null
         private var ocInputKey: String = ""
         private var ocInputLabel: String = ""
+        private var xaiInputKey: String = ""
+        private var xaiInputLabel: String = ""
+        private var xaiClientId: String = ""
+        private var xaiClientSecret: String = ""
+        private var xaiScopes: String = com.paragrav.oauth.XaiAuthManager.DEFAULT_OAUTH_SCOPES
+        private var xaiCallbackPort: String = ""
+        private var xaiShowOAuthForm: Boolean = false
         private var selectedGoogleAccountId: String = ""
         private var selectedCcAccountId: String = ""
         private var selectedOcAccountId: String = ""
+        private var selectedXaiAccountId: String = ""
+        private var ccQuotaSyncing: Boolean = false
+        private var xaiQuotaSyncing: Boolean = false
+        private var ccQuotaAutoSynced: Boolean = false
+        private var xaiQuotaAutoSynced: Boolean = false
+        private var xaiBillingEditId: String = ""
+        private var xaiBillingTeamId: String = ""
+        private var xaiBillingKey: String = ""
 
         private data class PickerOption(
             val value: String,
@@ -504,14 +590,21 @@ object NativeAccountsSheet {
                 } catch (e: Throwable) {
                     JSONObject().put("ok", false).put("error", e.message ?: "Failed to load OpenCode accounts").toString()
                 }
+                val xaiRaw = try {
+                    com.paragrav.oauth.XaiAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load xAI accounts").toString()
+                }
                 val parsed = parseAccountsState(raw)
                 val parsedCc = parseCommandCodeState(ccRaw)
                 val parsedOc = parseOpenCodeState(ocRaw)
+                val parsedXai = parseXaiState(xaiRaw)
                 sheet.postOnUi {
                     hasOAuthDiskToken = hasToken || parsed.hasDiskToken
                     state = parsed
                     ccState = parsedCc
                     ocState = parsedOc
+                    xaiState = parsedXai
                     loading = false
                     render()
                 }
@@ -537,6 +630,118 @@ object NativeAccountsSheet {
             }
         }
 
+        private fun syncCommandCodeQuotaAsync(force: Boolean = true, statusMsg: String = "") {
+            if (ccQuotaSyncing) return
+            val targetIds = ccState.accounts
+                .filter { force || it.quota == null || !it.quota.ok || (System.currentTimeMillis() - it.quota.fetchedAtMs >= 60_000L) }
+                .map { it.id }
+                .ifEmpty {
+                    if (force) ccState.accounts.map { it.id } else emptyList()
+                }
+            if (targetIds.isEmpty()) return
+            ccQuotaSyncing = true
+            if (force && statusMsg.isNotEmpty()) {
+                statusMessage = statusMsg
+                statusTone = NativeBottomSheet.BadgeTone.ACCENT
+            }
+            render()
+            ioExecutor.execute {
+                var lastErr: String? = null
+                for (id in targetIds) {
+                    var done = false
+                    CommandCodeAuthManager.syncQuotaAsync(appCtx, id, force = force) { _, errMsg, _ ->
+                        if (errMsg != null) lastErr = errMsg
+                        done = true
+                    }
+                    val deadline = System.currentTimeMillis() + 12_000L
+                    while (!done && System.currentTimeMillis() < deadline) {
+                        try {
+                            Thread.sleep(25)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                val ccRaw = try {
+                    CommandCodeAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load CommandCode accounts").toString()
+                }
+                val parsedCc = parseCommandCodeState(ccRaw)
+                sheet.postOnUi {
+                    ccQuotaSyncing = false
+                    ccState = parsedCc
+                    if (statusMsg.isNotEmpty()) {
+                        val err = lastErr
+                        if (err != null && parsedCc.accounts.none { it.quota?.ok == true }) {
+                            statusMessage = err
+                            statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        } else {
+                            statusMessage = statusMsg
+                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                        }
+                    }
+                    render()
+                }
+            }
+        }
+
+        private fun syncXaiQuotaAsync(force: Boolean = true, statusMsg: String = "") {
+            if (xaiQuotaSyncing) return
+            val targetIds = xaiState.accounts
+                .filter { (it.teamId.isNotBlank() || it.hasManagementKey) && (force || it.quota == null || !it.quota.ok || (System.currentTimeMillis() - it.quota.fetchedAtMs >= 60_000L)) }
+                .map { it.id }
+                .ifEmpty {
+                    if (force) xaiState.accounts.filter { it.teamId.isNotBlank() && it.hasManagementKey }.map { it.id } else emptyList()
+                }
+            if (targetIds.isEmpty()) return
+            xaiQuotaSyncing = true
+            if (force && statusMsg.isNotEmpty()) {
+                statusMessage = statusMsg
+                statusTone = NativeBottomSheet.BadgeTone.ACCENT
+            }
+            render()
+            ioExecutor.execute {
+                var lastErr: String? = null
+                for (id in targetIds) {
+                    var done = false
+                    com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(appCtx, id, force = force) { _, errMsg, _ ->
+                        if (errMsg != null) lastErr = errMsg
+                        done = true
+                    }
+                    val deadline = System.currentTimeMillis() + 12_000L
+                    while (!done && System.currentTimeMillis() < deadline) {
+                        try {
+                            Thread.sleep(25)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                val xaiRaw = try {
+                    com.paragrav.oauth.XaiAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load xAI accounts").toString()
+                }
+                val parsedXai = parseXaiState(xaiRaw)
+                sheet.postOnUi {
+                    xaiQuotaSyncing = false
+                    xaiState = parsedXai
+                    if (statusMsg.isNotEmpty()) {
+                        val err = lastErr
+                        if (err != null && parsedXai.accounts.none { it.quota?.ok == true }) {
+                            statusMessage = err
+                            statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        } else {
+                            statusMessage = statusMsg
+                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                        }
+                    }
+                    render()
+                }
+            }
+        }
+
         private fun refreshOpenCodeAsync(statusMsg: String = "", tone: NativeBottomSheet.BadgeTone = NativeBottomSheet.BadgeTone.ACCENT) {
             ioExecutor.execute {
                 val ocRaw = try {
@@ -547,6 +752,25 @@ object NativeAccountsSheet {
                 val parsedOc = parseOpenCodeState(ocRaw)
                 sheet.postOnUi {
                     ocState = parsedOc
+                    if (statusMsg.isNotEmpty()) {
+                        statusMessage = statusMsg
+                        statusTone = tone
+                    }
+                    render()
+                }
+            }
+        }
+
+        private fun refreshXaiAsync(statusMsg: String = "", tone: NativeBottomSheet.BadgeTone = NativeBottomSheet.BadgeTone.ACCENT) {
+            ioExecutor.execute {
+                val xaiRaw = try {
+                    com.paragrav.oauth.XaiAuthManager.getAccountsStatusJson(appCtx)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "Failed to load xAI accounts").toString()
+                }
+                val parsedXai = parseXaiState(xaiRaw)
+                sheet.postOnUi {
+                    xaiState = parsedXai
                     if (statusMsg.isNotEmpty()) {
                         statusMessage = statusMsg
                         statusTone = tone
@@ -614,23 +838,28 @@ object NativeAccountsSheet {
             val googleCount = state.accounts.size
             val ccCount = ccState.accounts.size
             val ocCount = ocState.accounts.size
+            val xaiCount = xaiState.accounts.size
             val activeProviderKey = when (selectedTab) {
                 TAB_COMMANDCODE -> "commandcode"
                 TAB_OPENCODE -> "opencode"
+                TAB_XAI -> "xai"
                 else -> "google"
             }
             val activeProviderCount = when (selectedTab) {
                 TAB_COMMANDCODE -> ccCount
                 TAB_OPENCODE -> ocCount
+                TAB_XAI -> xaiCount
                 else -> googleCount
             }
             val activeProviderLabel = when (selectedTab) {
                 TAB_COMMANDCODE -> "CommandCode ($ccCount)"
                 TAB_OPENCODE -> "OpenCode ($ocCount)"
+                TAB_XAI -> "xAI / Grok ($xaiCount)"
                 else -> "Google ($googleCount)"
             }
             val headerBadgeText = when {
                 loading -> "Loading..."
+                selectedTab == TAB_XAI -> if (xaiCount > 0) "$xaiCount saved" else "Not connected"
                 selectedTab == TAB_OPENCODE -> if (ocCount > 0) "$ocCount saved" else "Not connected"
                 selectedTab == TAB_COMMANDCODE -> if (ccCount > 0) "$ccCount saved" else "Not signed in"
                 hasOAuthDiskToken && googleCount > 0 -> "$googleCount saved"
@@ -639,6 +868,7 @@ object NativeAccountsSheet {
             }
             val headerBadgeTone = when {
                 loading -> NativeBottomSheet.BadgeTone.NEUTRAL
+                selectedTab == TAB_XAI -> if (xaiCount > 0) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.NEUTRAL
                 selectedTab == TAB_OPENCODE -> if (ocCount > 0) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.NEUTRAL
                 selectedTab == TAB_COMMANDCODE -> if (ccCount > 0) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.NEUTRAL
                 hasOAuthDiskToken -> NativeBottomSheet.BadgeTone.ACCENT
@@ -681,6 +911,13 @@ object NativeAccountsSheet {
                                 badge = if (ocCount > 0) "$ocCount saved" else "Empty",
                                 badgeTone = if (ocCount > 0) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
                             ),
+                            PickerOption(
+                                value = "xai",
+                                label = "xAI / Grok ($xaiCount)",
+                                sub = "Official xAI API key & OAuth 2.0 PKCE accounts",
+                                badge = if (xaiCount > 0) "$xaiCount saved" else "Empty",
+                                badgeTone = if (xaiCount > 0) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                            ),
                         )
                         openAccountPickerSheet(
                             title = "Select Account Provider",
@@ -692,6 +929,7 @@ object NativeAccountsSheet {
                             val nextTab = when (picked) {
                                 "commandcode" -> TAB_COMMANDCODE
                                 "opencode" -> TAB_OPENCODE
+                                "xai" -> TAB_XAI
                                 else -> TAB_GOOGLE
                             }
                             if (nextTab != selectedTab) {
@@ -733,7 +971,17 @@ object NativeAccountsSheet {
                 renderGoogleTab(p)
             } else if (selectedTab == TAB_OPENCODE) {
                 renderOpenCodeTab(p)
+            } else if (selectedTab == TAB_XAI) {
+                if (!xaiQuotaAutoSynced && xaiState.accounts.any { it.teamId.isNotBlank() && it.hasManagementKey }) {
+                    xaiQuotaAutoSynced = true
+                    syncXaiQuotaAsync(force = false)
+                }
+                renderXaiTab(p)
             } else {
+                if (!ccQuotaAutoSynced && ccState.accounts.isNotEmpty()) {
+                    ccQuotaAutoSynced = true
+                    syncCommandCodeQuotaAsync(force = false)
+                }
                 renderCommandCodeTab(p)
             }
 
@@ -1075,6 +1323,24 @@ object NativeAccountsSheet {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = sheet.dp(10) },
             )
+
+            if (ccState.accounts.isNotEmpty()) {
+                val quotaRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+                val syncBtn = sheet.createCompactButton(
+                    if (ccQuotaSyncing) "Syncing..." else "Sync Quota",
+                    NativeBottomSheet.ButtonStyle.SECONDARY,
+                ) {
+                    syncCommandCodeQuotaAsync(force = true, statusMsg = "Refreshing CommandCode quota...")
+                }.apply { isEnabled = !ccQuotaSyncing && !actionBusy }
+                quotaRow.addView(syncBtn)
+                summaryCard.addView(
+                    quotaRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            }
             sheet.addBodyView(
                 summaryCard,
                 LinearLayout.LayoutParams(
@@ -1192,9 +1458,11 @@ object NativeAccountsSheet {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val metaParts = ArrayList<String>(2)
+            val metaParts = ArrayList<String>(3)
             if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) metaParts.add(acct.email)
             if (acct.userId.isNotEmpty()) metaParts.add("ID ${acct.userId}")
+            val effectivePlan = acct.planId.ifBlank { acct.quota?.planId.orEmpty() }
+            if (effectivePlan.isNotBlank()) metaParts.add("Plan ${formatCommandCodePlan(effectivePlan)}")
             val metaTv = TextView(sheet.activity).apply {
                 text = if (metaParts.isNotEmpty()) metaParts.joinToString(" • ") else "Signed in with CommandCode"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -1224,7 +1492,25 @@ object NativeAccountsSheet {
             )
             card.addView(topRow)
 
+            // Quota & credit display (matches Google account bar styling)
+            buildCommandCodeQuotaSection(acct)?.let { quotaView ->
+                card.addView(
+                    quotaView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            }
+
             val actionsRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val syncQuotaBtn = sheet.createCompactButton(
+                if (ccQuotaSyncing) "Syncing..." else "Sync Quota",
+                NativeBottomSheet.ButtonStyle.SECONDARY,
+            ) {
+                syncCommandCodeQuotaAsync(force = true, statusMsg = "Refreshing ${acct.name} quota...")
+            }.apply { isEnabled = !ccQuotaSyncing && !actionBusy }
+            actionsRow.addView(syncQuotaBtn)
             if (!acct.active) {
                 val useBtn = sheet.createCompactButton("Use Now", NativeBottomSheet.ButtonStyle.PRIMARY) {
                     if (actionBusy) return@createCompactButton
@@ -1251,7 +1537,13 @@ object NativeAccountsSheet {
                         }
                     }
                 }.apply { isEnabled = !actionBusy }
-                actionsRow.addView(useBtn)
+                actionsRow.addView(
+                    useBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = sheet.dp(8) },
+                )
             }
 
             if (confirmRemoveId == "cc:${acct.id}") {
@@ -1322,6 +1614,92 @@ object NativeAccountsSheet {
                 ).apply { topMargin = sheet.dp(10) },
             )
             return card
+        }
+
+        private fun buildCommandCodeQuotaSection(acct: ParsedCommandCodeAccount): LinearLayout? {
+            val p = sheet.palette
+            val q = acct.quota ?: return null
+            val box = LinearLayout(sheet.activity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            if (!q.ok) {
+                val errTv = TextView(sheet.activity).apply {
+                    text = q.error.ifBlank { "Unable to load CommandCode quota." }
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(p.warning)
+                }
+                box.addView(errTv)
+                return box
+            }
+            val creditParts = ArrayList<String>(3)
+            creditParts.add("Monthly ${formatUsd(q.monthlyCredits)}")
+            if (q.purchasedCredits != 0.0) creditParts.add("Purchased ${formatUsd(q.purchasedCredits)}")
+            if (q.freeCredits != 0.0) creditParts.add("Free ${formatUsd(q.freeCredits)}")
+            val creditsTv = TextView(sheet.activity).apply {
+                text = creditParts.joinToString(" \u2022 ")
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(p.textSecondary)
+            }
+            box.addView(creditsTv)
+
+            val windows = ArrayList<Pair<String, ParsedQuotaWindow>>(2)
+            q.fiveHour?.let { windows.add("5-Hour" to it) }
+            q.weekly?.let { windows.add("Weekly" to it) }
+            for (i in windows.indices) {
+                val (label, w) = windows[i]
+                val row = sheet.createRow(Gravity.CENTER_VERTICAL)
+                val nameTv = TextView(sheet.activity).apply {
+                    text = label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(p.textSecondary)
+                    maxLines = 1
+                }
+                val pct = if (w.exceeded) 0 else w.remainingPercent.coerceIn(0, 100).let { if (w.remainingPercent < 0) 0 else it }
+                val barColor = when {
+                    w.exceeded || w.remainingPercent <= 0 -> p.danger
+                    w.remainingPercent < 50 -> p.warning
+                    else -> p.success
+                }
+                val bar = sheet.createProgressBar(pct, fillColor = barColor, heightDp = 6)
+                val valTv = TextView(sheet.activity).apply {
+                    text = formatQuotaStatusText(w.remainingPercent, w.resetRemainingMs, w.exceeded)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(p.textMuted)
+                    gravity = Gravity.END
+                }
+                row.addView(nameTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+                row.addView(
+                    bar,
+                    LinearLayout.LayoutParams(0, sheet.dp(6), 1f).apply {
+                        marginStart = sheet.dp(8)
+                        marginEnd = sheet.dp(8)
+                    },
+                )
+                row.addView(valTv, LinearLayout.LayoutParams(sheet.dp(74), ViewGroup.LayoutParams.WRAP_CONTENT))
+                box.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(6) },
+                )
+            }
+            return box
+        }
+
+        private fun formatCommandCodePlan(raw: String): String {
+            return raw.trim().split('-', '_').filter { it.isNotEmpty() }.joinToString(" ") { part ->
+                part.replaceFirstChar { it.uppercase() }
+            }.ifEmpty { raw.trim() }
+        }
+
+        private fun formatUsd(amount: Double): String {
+            return if (amount < 0.0) {
+                String.format(java.util.Locale.US, "-\$%.2f", -amount)
+            } else {
+                String.format(java.util.Locale.US, "\$%.2f", amount)
+            }
         }
 
         private fun renderOpenCodeTab(p: NativeSheetPalette) {
@@ -1586,7 +1964,7 @@ object NativeAccountsSheet {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val metaParts = ArrayList<String>(2)
+            val metaParts = ArrayList<String>(3)
             if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) metaParts.add(acct.email)
             if (acct.userId.isNotEmpty()) metaParts.add("ID ${acct.userId}")
             val metaTv = TextView(sheet.activity).apply {
@@ -1702,6 +2080,760 @@ object NativeAccountsSheet {
                 actionsRow,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(10) },
             )
+            return card
+        }
+
+        private fun renderXaiTab(p: NativeSheetPalette) {
+            val summaryCard = sheet.createCard(elevated = true, accented = xaiState.connected)
+            val head = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val headCol = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+            val title = TextView(sheet.activity).apply {
+                text = if (xaiState.accounts.isEmpty()) "xAI / Grok Account" else "xAI / Grok Accounts"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+            }
+            val sub = TextView(sheet.activity).apply {
+                text = if (xaiState.connected) {
+                    "Active: ${xaiState.accounts.firstOrNull { it.active }?.name ?: "xAI"} (${xaiState.accounts.size} saved)"
+                } else {
+                    "Sign in with your official xAI API key (xai-...) or a user-registered OAuth 2.0 + PKCE app."
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setLineSpacing(0f, 1.25f)
+                setTextColor(p.textMuted)
+            }
+            headCol.addView(title)
+            headCol.addView(
+                sub,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = sheet.dp(3) },
+            )
+            head.addView(headCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            head.addView(
+                sheet.createBadge(
+                    if (xaiState.connected) "Connected" else "Not Connected",
+                    if (xaiState.connected) NativeBottomSheet.BadgeTone.SUCCESS else NativeBottomSheet.BadgeTone.NEUTRAL,
+                ),
+            )
+            summaryCard.addView(head)
+
+            // API Key section
+            val keyRow = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+            val keyInput = EditText(sheet.activity).apply {
+                hint = "xAI API key (xai-...)"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText(xaiInputKey)
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textMuted)
+            }
+            val labelInput = EditText(sheet.activity).apply {
+                hint = "Optional label (e.g. Work / Personal)"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+                setText(xaiInputLabel)
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textMuted)
+            }
+            keyRow.addView(keyInput)
+            keyRow.addView(
+                labelInput,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(6)
+                },
+            )
+            summaryCard.addView(
+                keyRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(10)
+                },
+            )
+
+            val actionRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val saveKeyBtn = sheet.createCompactButton("Validate & Save", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                if (actionBusy) return@createCompactButton
+                val enteredKey = keyInput.text?.toString()?.trim().orEmpty()
+                val enteredLabel = labelInput.text?.toString()?.trim().orEmpty()
+                if (enteredKey.isEmpty()) {
+                    statusMessage = "Paste an xAI API key first."
+                    statusTone = NativeBottomSheet.BadgeTone.WARNING
+                    render()
+                    return@createCompactButton
+                }
+                xaiInputKey = enteredKey
+                xaiInputLabel = enteredLabel
+                actionBusy = true
+                statusMessage = "Validating xAI API key..."
+                statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                render()
+                ioExecutor.execute {
+                    val (creds, err) = com.paragrav.oauth.XaiAuthManager.addApiKeyAccount(appCtx, enteredKey, enteredLabel, validateOnline = true)
+                    if (creds != null) {
+                        com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(appCtx)
+                    }
+                    sheet.postOnUi {
+                        actionBusy = false
+                        if (creds != null) {
+                            xaiInputKey = ""
+                            xaiInputLabel = ""
+                            statusMessage = "Connected xAI${if (enteredLabel.isNotBlank()) " ($enteredLabel)" else ""}"
+                            statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                            refreshXaiAsync(statusMessage, statusTone)
+                        } else {
+                            statusMessage = err ?: "xAI API key validation failed"
+                            statusTone = NativeBottomSheet.BadgeTone.DANGER
+                            render()
+                        }
+                    }
+                }
+            }.apply { isEnabled = !actionBusy }
+
+            val consoleBtn = sheet.createCompactButton("Open console.x.ai", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                com.paragrav.oauth.XaiAuthManager.openConsoleLogin(sheet.activity) { opened ->
+                    sheet.postOnUi {
+                        if (!opened) {
+                            statusMessage = "Could not open xAI Console in browser."
+                            statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        } else {
+                            statusMessage = "Opened console.x.ai. Create an API key and paste it above."
+                            statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                        }
+                        render()
+                    }
+                }
+            }.apply { isEnabled = !actionBusy }
+
+            actionRow.addView(saveKeyBtn)
+            actionRow.addView(
+                consoleBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = sheet.dp(8)
+                },
+            )
+            summaryCard.addView(
+                actionRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(10)
+                },
+            )
+
+            // Official OAuth 2.0 + PKCE toggle & form
+            val oauthToggleRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val oauthToggleBtn = sheet.createCompactButton(
+                if (xaiShowOAuthForm) "Hide OAuth 2.0 PKCE" else "Official OAuth 2.0 + PKCE",
+                NativeBottomSheet.ButtonStyle.SECONDARY,
+            ) {
+                xaiShowOAuthForm = !xaiShowOAuthForm
+                render()
+            }
+            oauthToggleRow.addView(oauthToggleBtn)
+            summaryCard.addView(
+                oauthToggleRow,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(8)
+                },
+            )
+
+            if (xaiShowOAuthForm) {
+                val oauthBox = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+                val clientIdInput = EditText(sheet.activity).apply {
+                    hint = "OAuth Client ID (oauth_client_...)"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    setText(xaiClientId)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                val clientSecretInput = EditText(sheet.activity).apply {
+                    hint = "Optional Client Secret (public PKCE clients leave blank)"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    setText(xaiClientSecret)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                val scopesInput = EditText(sheet.activity).apply {
+                    hint = "Scopes (default: ${com.paragrav.oauth.XaiAuthManager.DEFAULT_OAUTH_SCOPES})"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    setText(xaiScopes)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                val portInput = EditText(sheet.activity).apply {
+                    hint = "Optional callback port (blank/0 = ephemeral; avoid 45257-45272)"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    setText(xaiCallbackPort)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                oauthBox.addView(clientIdInput)
+                oauthBox.addView(clientSecretInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
+                oauthBox.addView(scopesInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
+                oauthBox.addView(portInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
+
+                val oauthBtn = sheet.createCompactButton("Sign in with xAI OAuth", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                    if (actionBusy) return@createCompactButton
+                    val cid = clientIdInput.text?.toString()?.trim().orEmpty()
+                    val csec = clientSecretInput.text?.toString()?.trim().orEmpty()
+                    val sc = scopesInput.text?.toString()?.trim().orEmpty()
+                    val cp = portInput.text?.toString()?.trim().orEmpty()
+                    xaiClientId = cid
+                    xaiClientSecret = csec
+                    xaiScopes = sc.ifBlank { com.paragrav.oauth.XaiAuthManager.DEFAULT_OAUTH_SCOPES }
+                    xaiCallbackPort = cp
+                    if (cid.isEmpty()) {
+                        statusMessage = "Enter your registered xAI OAuth Client ID first."
+                        statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        render()
+                        return@createCompactButton
+                    }
+                    val (_, portErr) = com.paragrav.oauth.XaiAuthManager.validateCallbackPort(cp)
+                    if (portErr != null) {
+                        statusMessage = portErr
+                        statusTone = NativeBottomSheet.BadgeTone.DANGER
+                        render()
+                        return@createCompactButton
+                    }
+                    actionBusy = true
+                    statusMessage = "Waiting for xAI OAuth sign-in in browser..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    com.paragrav.oauth.XaiAuthManager.beginOAuthLogin(
+                        activity = sheet.activity,
+                        clientId = cid,
+                        clientSecret = csec,
+                        scopes = sc,
+                        callbackPort = cp,
+                    ) { creds, err ->
+                        if (creds != null) com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(appCtx)
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (creds != null) {
+                                xaiClientSecret = ""
+                                statusMessage = "Signed in xAI${if (creds.email.isNotBlank()) " (${creds.email})" else if (creds.userName.isNotBlank()) " (${creds.userName})" else ""}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                refreshXaiAsync(statusMessage, statusTone)
+                            } else {
+                                statusMessage = err ?: "xAI OAuth sign-in failed"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                oauthBox.addView(
+                    oauthBtn,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = sheet.dp(8)
+                    },
+                )
+                summaryCard.addView(
+                    oauthBox,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = sheet.dp(8)
+                    },
+                )
+            }
+
+            sheet.addBodyView(
+                summaryCard,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(12)
+                },
+            )
+
+            if (xaiState.accounts.isNotEmpty()) {
+                val hasBillingAccount = xaiState.accounts.any { it.teamId.isNotBlank() && it.hasManagementKey }
+                val hasAnyBillingField = xaiState.accounts.any { it.teamId.isNotBlank() || it.hasManagementKey }
+                if (hasAnyBillingField) {
+                    val syncRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+                    val syncBtn = sheet.createCompactButton(
+                        if (xaiQuotaSyncing) "Syncing..." else "Sync Balance",
+                        NativeBottomSheet.ButtonStyle.SECONDARY,
+                    ) {
+                        if (!hasBillingAccount) {
+                            statusMessage = "Enter both Team ID and Management API Key to sync balance."
+                            statusTone = NativeBottomSheet.BadgeTone.WARNING
+                            render()
+                        } else {
+                            syncXaiQuotaAsync(force = true, statusMsg = "Refreshing xAI balance...")
+                        }
+                    }.apply { isEnabled = !xaiQuotaSyncing && !actionBusy }
+                    syncRow.addView(syncBtn)
+
+                    val billingToggleLabel = if (xaiBillingEditId.isNotEmpty()) "Close Billing Form" else "Add / Edit Billing"
+                    val billingToggleBtn = sheet.createCompactButton(
+                        billingToggleLabel,
+                        NativeBottomSheet.ButtonStyle.SECONDARY,
+                    ) {
+                        if (xaiBillingEditId.isNotEmpty()) {
+                            xaiBillingEditId = ""
+                            xaiBillingTeamId = ""
+                            xaiBillingKey = ""
+                        } else {
+                            val target = xaiState.activeAccountId.ifBlank { xaiState.accounts.first().id }
+                            xaiBillingEditId = target
+                            xaiBillingTeamId = xaiState.accounts.firstOrNull { it.id == target }?.teamId.orEmpty()
+                            xaiBillingKey = ""
+                        }
+                        render()
+                    }.apply { isEnabled = !actionBusy }
+                    syncRow.addView(
+                        billingToggleBtn,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginStart = sheet.dp(8) },
+                    )
+                    summaryCard.addView(
+                        syncRow,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = sheet.dp(8) },
+                    )
+                }
+            }
+
+            sheet.addBodyView(
+                sheet.createSectionLabel("Saved xAI Accounts (${xaiState.accounts.size})"),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = sheet.dp(14)
+                },
+            )
+
+            if (xaiState.accounts.isEmpty()) {
+                selectedXaiAccountId = ""
+                sheet.addBodyView(
+                    sheet.createEmptyState(
+                        title = "No xAI Accounts Saved",
+                        subtitle = "Add an official xAI API key above, or sign in with a registered OAuth 2.0 PKCE application.",
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = sheet.dp(8)
+                    },
+                )
+            } else {
+                val ids = xaiState.accounts.map { it.id }
+                var activeId = xaiState.activeAccountId.takeIf { it.isNotBlank() } ?: ""
+                if (activeId.isBlank()) activeId = xaiState.accounts.firstOrNull { it.active }?.id.orEmpty()
+                val displayedId = resolveDisplayedAccountId(selectedXaiAccountId, ids, activeId)
+                selectedXaiAccountId = displayedId
+                val selectedAcct = xaiState.accounts.firstOrNull { it.id == displayedId }
+                val selectedLabel = if (displayedId == ALL_ACCOUNTS_OPTION) {
+                    "All Accounts (${xaiState.accounts.size})"
+                } else {
+                    selectedAcct?.let { it.name.ifEmpty { it.email.ifEmpty { it.id } } } ?: "Select account"
+                }
+                val xaiOptions = xaiState.accounts.map { acct ->
+                    val subParts = ArrayList<String>(2)
+                    subParts.add(if (acct.active) "Active" else "Saved")
+                    if (acct.authMode == "oauth") subParts.add("OAuth") else subParts.add("API Key")
+                    if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) subParts.add(acct.email)
+                    PickerOption(
+                        value = acct.id,
+                        label = acct.name.ifEmpty { acct.email.ifEmpty { acct.id } },
+                        sub = subParts.joinToString(" \u2022 "),
+                        badge = if (acct.active) "Active" else "Saved",
+                        badgeTone = if (acct.active) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.SUCCESS,
+                    )
+                }
+                sheet.addBodyView(
+                    buildAccountPickerSlotCard(
+                        title = "Account \u2014 View & Switch",
+                        badgeText = "xAI",
+                        selectedLabel = selectedLabel,
+                        onOpenPicker = {
+                            openAccountPickerSheet(
+                                title = "Select xAI Account",
+                                subtitle = "View or switch which saved xAI account is displayed",
+                                selectedValue = displayedId,
+                                options = xaiOptions,
+                                allOption = PickerOption(
+                                    value = ALL_ACCOUNTS_OPTION,
+                                    label = "Show All Accounts (${xaiState.accounts.size})",
+                                    sub = "Display all saved accounts below",
+                                ),
+                            ) { picked ->
+                                selectedXaiAccountId = picked
+                                render()
+                            }
+                        },
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = sheet.dp(8)
+                    },
+                )
+                val renderList = if (displayedId == ALL_ACCOUNTS_OPTION) xaiState.accounts else xaiState.accounts.filter { it.id == displayedId }.ifEmpty { xaiState.accounts }
+                for (acct in renderList) {
+                    sheet.addBodyView(
+                        buildXaiAccountCard(acct),
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = sheet.dp(8)
+                        },
+                    )
+                }
+            }
+        }
+
+        private fun buildXaiAccountCard(acct: ParsedXaiAccount): LinearLayout {
+            val p = sheet.palette
+            val card = sheet.createCard(elevated = false, accented = acct.active)
+            val topRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            val titleTv = TextView(sheet.activity).apply {
+                text = acct.name.ifEmpty { acct.email.ifEmpty { "xAI Account" } }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(p.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val metaParts = ArrayList<String>(3)
+            metaParts.add(if (acct.authMode == "oauth") "OAuth 2.0" else "API Key")
+            if (acct.email.isNotEmpty() && !acct.email.equals(acct.name, ignoreCase = true)) metaParts.add(acct.email)
+            if (acct.authMode == "oauth" && acct.tokenExpiresAt.isNotEmpty()) metaParts.add("Expires ${acct.tokenExpiresAt.take(16).replace('T', ' ')}")
+            val metaTv = TextView(sheet.activity).apply {
+                text = metaParts.joinToString(" \u2022 ")
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(p.textMuted)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val infoCol = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+            infoCol.addView(titleTv)
+            infoCol.addView(metaTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(2) })
+            topRow.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = sheet.dp(8) })
+            topRow.addView(
+                sheet.createBadge(
+                    if (acct.active) "Active" else "Saved",
+                    if (acct.active) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.SUCCESS,
+                ),
+            )
+            card.addView(topRow)
+
+            // Official xAI Management API balance & spend summary
+            val q = acct.quota
+            if (q != null) {
+                val quotaBox = LinearLayout(sheet.activity).apply { orientation = LinearLayout.VERTICAL }
+                if (q.ok) {
+                    val balRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+                    val balLabel = TextView(sheet.activity).apply {
+                        text = "Prepaid Balance"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextColor(p.textSecondary)
+                    }
+                    val balUsd = q.prepaidBalanceUsd
+                    val balColor = when {
+                        balUsd <= 0.0 -> p.danger
+                        balUsd < 5.0 -> p.warning
+                        else -> p.success
+                    }
+                    val balVal = TextView(sheet.activity).apply {
+                        text = formatUsd(balUsd)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(balColor)
+                    }
+                    balRow.addView(balLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    balRow.addView(balVal)
+                    quotaBox.addView(balRow)
+                    if (q.hasMonthSpend) {
+                        val periodTxt = q.periodLabel.ifBlank { "This Month" }
+                        val spendTv = TextView(sheet.activity).apply {
+                            text = "$periodTxt: ${formatUsd(q.monthSpendUsd)}"
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                            setTextColor(p.textMuted)
+                        }
+                        quotaBox.addView(
+                            spendTv,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = sheet.dp(3) },
+                        )
+                    }
+                    if (q.usageError.isNotEmpty()) {
+                        val uErrTv = TextView(sheet.activity).apply {
+                            text = q.usageError
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                            setTextColor(p.warning)
+                        }
+                        quotaBox.addView(
+                            uErrTv,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply { topMargin = sheet.dp(3) },
+                        )
+                    }
+                } else {
+                    val errTv = TextView(sheet.activity).apply {
+                        text = q.error.ifBlank { "Unable to load xAI balance." }
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                        setTextColor(p.warning)
+                    }
+                    quotaBox.addView(errTv)
+                }
+                card.addView(
+                    quotaBox,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            } else if (acct.teamId.isBlank() || !acct.hasManagementKey) {
+                val hintTv = TextView(sheet.activity).apply {
+                    text = "Add Team ID & Management API Key (management-api.x.ai) to show prepaid balance."
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTextColor(p.textMuted)
+                }
+                card.addView(
+                    hintTv,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(6) },
+                )
+            }
+
+            if (xaiBillingEditId == acct.id) {
+                val editorBox = LinearLayout(sheet.activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val teamInput = EditText(sheet.activity).apply {
+                    hint = "xAI Team ID (from console.x.ai)"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    setText(xaiBillingTeamId)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                val keyInput = EditText(sheet.activity).apply {
+                    hint = if (acct.hasManagementKey) "Management API Key (leave blank to keep saved)" else "Management API Key (xai-...)"
+                    setSingleLine(true)
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    setText(xaiBillingKey)
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textMuted)
+                }
+                val hintTv = TextView(sheet.activity).apply {
+                    text = "Uses the official xAI Management API (management-api.x.ai) only. Leave both blank and tap Clear to remove."
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextColor(p.textMuted)
+                }
+                val btnRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+                val saveBtn = sheet.createCompactButton("Save Billing", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                    if (actionBusy) return@createCompactButton
+                    val enteredTeam = teamInput.text?.toString()?.trim().orEmpty()
+                    val enteredKey = keyInput.text?.toString()?.trim().orEmpty()
+                    xaiBillingTeamId = enteredTeam
+                    xaiBillingKey = enteredKey
+                    if (enteredTeam.isEmpty() && enteredKey.isEmpty()) {
+                        statusMessage = "Tap Clear Billing to remove saved billing settings."
+                        statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        render()
+                        return@createCompactButton
+                    }
+                    if (enteredTeam.isEmpty()) {
+                        statusMessage = "Team ID is required to save xAI billing."
+                        statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        render()
+                        return@createCompactButton
+                    }
+                    actionBusy = true
+                    statusMessage = "Saving xAI billing config..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val (ok, err) = com.paragrav.oauth.XaiAuthManager.saveBillingConfig(appCtx, acct.id, enteredKey, enteredTeam)
+                        if (ok && (enteredKey.isNotEmpty() || acct.hasManagementKey)) {
+                            var done = false
+                            com.paragrav.oauth.XaiAuthManager.syncQuotaAsync(appCtx, acct.id, force = true) { _, _, _ -> done = true }
+                            val deadline = System.currentTimeMillis() + 12_000L
+                            while (!done && System.currentTimeMillis() < deadline) {
+                                try {
+                                    Thread.sleep(25)
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (ok) {
+                                xaiBillingKey = ""
+                                xaiBillingTeamId = ""
+                                xaiBillingEditId = ""
+                                refreshXaiAsync("Saved xAI billing settings", NativeBottomSheet.BadgeTone.SUCCESS)
+                            } else {
+                                statusMessage = err ?: "Failed to save xAI billing settings"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                val clearBtn = sheet.createCompactButton("Clear", NativeBottomSheet.ButtonStyle.DANGER) {
+                    if (actionBusy) return@createCompactButton
+                    actionBusy = true
+                    statusMessage = "Clearing xAI billing config..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val (ok, err) = com.paragrav.oauth.XaiAuthManager.saveBillingConfig(appCtx, acct.id, "", "")
+                        sheet.postOnUi {
+                            actionBusy = false
+                            if (ok) {
+                                xaiBillingKey = ""
+                                xaiBillingTeamId = ""
+                                xaiBillingEditId = ""
+                                refreshXaiAsync("Cleared xAI billing settings", NativeBottomSheet.BadgeTone.SUCCESS)
+                            } else {
+                                statusMessage = err ?: "Failed to clear xAI billing settings"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                btnRow.addView(saveBtn)
+                btnRow.addView(
+                    clearBtn,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = sheet.dp(8) },
+                )
+                editorBox.addView(teamInput)
+                editorBox.addView(keyInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(6) })
+                editorBox.addView(hintTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(4) })
+                editorBox.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(8) })
+                card.addView(
+                    editorBox,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = sheet.dp(8) },
+                )
+            }
+
+            val actionsRow = sheet.createRow(Gravity.CENTER_VERTICAL)
+            if (acct.teamId.isNotBlank() || acct.hasManagementKey) {
+                val syncBtn = sheet.createCompactButton(
+                    if (xaiQuotaSyncing) "Syncing..." else "Sync Balance",
+                    NativeBottomSheet.ButtonStyle.SECONDARY,
+                ) {
+                    if (acct.teamId.isBlank() || !acct.hasManagementKey) {
+                        statusMessage = "Enter both Team ID and Management API Key to sync balance."
+                        statusTone = NativeBottomSheet.BadgeTone.WARNING
+                        render()
+                    } else {
+                        syncXaiQuotaAsync(force = true, statusMsg = "Refreshing ${acct.name} balance...")
+                    }
+                }.apply { isEnabled = !xaiQuotaSyncing && !actionBusy }
+                actionsRow.addView(syncBtn)
+            }
+            val billingBtn = sheet.createCompactButton(
+                if (xaiBillingEditId == acct.id) "Close Billing" else "Billing & Quota",
+                NativeBottomSheet.ButtonStyle.SECONDARY,
+            ) {
+                if (xaiBillingEditId == acct.id) {
+                    xaiBillingEditId = ""
+                } else {
+                    xaiBillingEditId = acct.id
+                    xaiBillingTeamId = acct.teamId
+                    xaiBillingKey = ""
+                }
+                render()
+            }.apply { isEnabled = !actionBusy }
+            actionsRow.addView(
+                billingBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { if (actionsRow.childCount > 0) marginStart = sheet.dp(8) },
+            )
+            if (!acct.active) {
+                    val useBtn = sheet.createCompactButton("Use Now", NativeBottomSheet.ButtonStyle.PRIMARY) {
+                        if (actionBusy) return@createCompactButton
+                        actionBusy = true
+                        statusMessage = "Switching to ${acct.name}..."
+                        statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                        render()
+                        ioExecutor.execute {
+                            val ok = com.paragrav.oauth.XaiAuthManager.switchToAccount(appCtx, acct.id)
+                            if (ok) com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(appCtx)
+                            sheet.postOnUi {
+                                actionBusy = false
+                                if (ok) {
+                                    statusMessage = "Switched to ${acct.name}"
+                                    statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                    refreshXaiAsync(statusMessage, statusTone)
+                                } else {
+                                    statusMessage = "Failed to switch xAI account"
+                                    statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                    render()
+                                }
+                            }
+                        }
+                    }.apply { isEnabled = !actionBusy }
+                    actionsRow.addView(
+                        useBtn,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { marginStart = sheet.dp(8) },
+                    )
+                }
+            if (confirmRemoveId == "xai:${acct.id}") {
+                val confirmBtn = sheet.createCompactButton("Confirm Remove", NativeBottomSheet.ButtonStyle.DANGER) {
+                    if (actionBusy) return@createCompactButton
+                    actionBusy = true
+                    statusMessage = "Removing xAI account..."
+                    statusTone = NativeBottomSheet.BadgeTone.ACCENT
+                    render()
+                    ioExecutor.execute {
+                        val ok = com.paragrav.oauth.XaiAuthManager.removeAccount(appCtx, acct.id)
+                        if (ok) com.paragrav.oauth.XaiAuthManager.applyXaiConfigChange(appCtx)
+                        sheet.postOnUi {
+                            actionBusy = false
+                            confirmRemoveId = null
+                            if (ok) {
+                                if (selectedXaiAccountId == acct.id) selectedXaiAccountId = ""
+                                statusMessage = "Removed ${acct.name}"
+                                statusTone = NativeBottomSheet.BadgeTone.SUCCESS
+                                refreshXaiAsync(statusMessage, statusTone)
+                            } else {
+                                statusMessage = "Failed to remove ${acct.name}"
+                                statusTone = NativeBottomSheet.BadgeTone.DANGER
+                                render()
+                            }
+                        }
+                    }
+                }.apply { isEnabled = !actionBusy }
+                val cancelBtn = sheet.createCompactButton("Cancel", NativeBottomSheet.ButtonStyle.SECONDARY) {
+                    confirmRemoveId = null
+                    render()
+                }
+                actionsRow.addView(confirmBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (actionsRow.childCount > 0) marginStart = sheet.dp(8)
+                })
+                actionsRow.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = sheet.dp(6) })
+            } else {
+                val removeBtn = sheet.createCompactButton("Remove", NativeBottomSheet.ButtonStyle.DANGER) {
+                    confirmRemoveId = "xai:${acct.id}"
+                    render()
+                }.apply { isEnabled = !actionBusy }
+                actionsRow.addView(removeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (actionsRow.childCount > 0) marginStart = sheet.dp(8)
+                })
+            }
+            card.addView(actionsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = sheet.dp(10) })
             return card
         }
 
@@ -2019,6 +3151,25 @@ object NativeAccountsSheet {
                     alpha = if (isEnabled) 1f else 0.55f
                 }
                 row.addView(consoleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            } else if (selectedTab == TAB_XAI) {
+                val consoleBtn = sheet.createPrimaryButton("Open console.x.ai") {
+                    if (actionBusy) return@createPrimaryButton
+                    com.paragrav.oauth.XaiAuthManager.openConsoleLogin(sheet.activity) { opened ->
+                        sheet.postOnUi {
+                            statusMessage = if (opened) {
+                                "Opened console.x.ai. Create an API key, then paste above or use OAuth 2.0 PKCE."
+                            } else {
+                                "Could not open xAI Console in browser."
+                            }
+                            statusTone = if (opened) NativeBottomSheet.BadgeTone.ACCENT else NativeBottomSheet.BadgeTone.WARNING
+                            render()
+                        }
+                    }
+                }.apply {
+                    isEnabled = !actionBusy
+                    alpha = if (isEnabled) 1f else 0.55f
+                }
+                row.addView(consoleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             } else {
                 if (ccState.accounts.isNotEmpty()) {
                     val disconnectAllBtn = sheet.createSecondaryButton("Disconnect All") {
@@ -2093,6 +3244,58 @@ object NativeAccountsSheet {
     // -------------------------------------------------------------------------
 
     @JvmStatic
+    private fun parseCommandCodeQuotaWindow(obj: JSONObject?): ParsedQuotaWindow? {
+        if (obj == null) return null
+        return ParsedQuotaWindow(
+            used = obj.optDouble("used", 0.0),
+            cap = obj.optDouble("cap", 0.0),
+            remainingPercent = obj.optInt("remainingPercent", -1),
+            exceeded = obj.optBoolean("exceeded", false),
+            resetAtMs = obj.optLong("resetAtMs", 0L),
+            resetRemainingMs = obj.optLong("resetRemainingMs", 0L),
+        )
+    }
+
+    @JvmStatic
+    private fun parseCommandCodeQuota(obj: JSONObject?): ParsedCommandCodeQuota? {
+        if (obj == null) return null
+        return ParsedCommandCodeQuota(
+            ok = obj.optBoolean("ok", false),
+            fetchedAtMs = obj.optLong("fetchedAtMs", 0L),
+            planId = obj.optString("planId", "").trim(),
+            subscriptionStatus = obj.optString("subscriptionStatus", "").trim(),
+            periodEnd = obj.optString("periodEnd", "").trim(),
+            monthlyCredits = obj.optDouble("monthlyCredits", 0.0),
+            purchasedCredits = obj.optDouble("purchasedCredits", 0.0),
+            freeCredits = obj.optDouble("freeCredits", 0.0),
+            totalMonthlyCredits = obj.optDouble("totalMonthlyCredits", 0.0),
+            belowThreshold = obj.optBoolean("belowThreshold", false),
+            limited = obj.optBoolean("limited", false),
+            fiveHour = parseCommandCodeQuotaWindow(obj.optJSONObject("fiveHour")),
+            weekly = parseCommandCodeQuotaWindow(obj.optJSONObject("weekly")),
+            error = obj.optString("error", "").trim(),
+        )
+    }
+
+    @JvmStatic
+    private fun parseXaiQuota(obj: JSONObject?): ParsedXaiQuota? {
+        if (obj == null) return null
+        return ParsedXaiQuota(
+            ok = obj.optBoolean("ok", false),
+            fetchedAtMs = obj.optLong("fetchedAtMs", 0L),
+            teamId = obj.optString("teamId", "").trim(),
+            prepaidBalanceCents = obj.optLong("prepaidBalanceCents", 0L),
+            prepaidBalanceUsd = obj.optDouble("prepaidBalanceUsd", 0.0),
+            monthSpendUsd = obj.optDouble("monthSpendUsd", 0.0),
+            hasMonthSpend = obj.optBoolean("hasMonthSpend", false),
+            currency = obj.optString("currency", "USD").trim().ifBlank { "USD" },
+            periodLabel = obj.optString("periodLabel", "").trim(),
+            error = obj.optString("error", "").trim(),
+            usageError = obj.optString("usageError", "").trim(),
+        )
+    }
+
+    @JvmStatic
     fun parseCommandCodeState(rawJson: String?): ParsedCommandCodeState {
         if (rawJson.isNullOrBlank()) return ParsedCommandCodeState()
         return try {
@@ -2115,6 +3318,8 @@ object NativeAccountsSheet {
                             active = a.optBoolean("active", false),
                             enabled = a.optBoolean("enabled", true),
                             priority = a.optInt("priority", i),
+                            planId = a.optString("planId", "").trim(),
+                            quota = parseCommandCodeQuota(a.optJSONObject("quota")),
                         ),
                     )
                 }
@@ -2171,6 +3376,54 @@ object NativeAccountsSheet {
             )
         } catch (_: Throwable) {
             ParsedOpenCodeState(ok = false, error = "Unable to parse OpenCode accounts status")
+        }
+    }
+
+    @JvmStatic
+    fun parseXaiState(rawJson: String?): ParsedXaiState {
+        if (rawJson.isNullOrBlank()) return ParsedXaiState()
+        return try {
+            val obj = JSONObject(rawJson)
+            val arr = obj.optJSONArray("accounts")
+            val accounts = ArrayList<ParsedXaiAccount>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name", "").trim()
+                    val email = a.optString("email", "").trim()
+                    val id = a.optString("id", "").trim()
+                    if (id.isEmpty() && name.isEmpty() && email.isEmpty()) continue
+                    accounts.add(
+                        ParsedXaiAccount(
+                            id = id,
+                            name = name.ifEmpty { email.ifEmpty { "xAI Account" } },
+                            authMode = a.optString("authMode", "api_key").trim().ifBlank { "api_key" },
+                            email = email,
+                            userId = a.optString("userId", "").trim(),
+                            authenticatedAt = a.optString("authenticatedAt", "").trim(),
+                            tokenExpiresAt = a.optString("tokenExpiresAt", "").trim(),
+                            hasRefreshToken = a.optBoolean("hasRefreshToken", false),
+                            hasClientSecret = a.optBoolean("hasClientSecret", false),
+                            teamId = a.optString("teamId", "").trim(),
+                            hasManagementKey = a.optBoolean("hasManagementKey", false),
+                            quota = parseXaiQuota(a.optJSONObject("quota")),
+                            active = a.optBoolean("active", false),
+                            enabled = a.optBoolean("enabled", true),
+                            priority = a.optInt("priority", i),
+                        ),
+                    )
+                }
+            }
+            ParsedXaiState(
+                ok = obj.optBoolean("ok", true),
+                connected = obj.optBoolean("connected", accounts.any { it.active }),
+                loginInProgress = obj.optBoolean("loginInProgress", false),
+                activeAccountId = obj.optString("activeAccountId", ""),
+                accounts = accounts,
+                error = obj.optString("error", ""),
+            )
+        } catch (_: Throwable) {
+            ParsedXaiState(ok = false, error = "Unable to parse xAI accounts status")
         }
     }
 

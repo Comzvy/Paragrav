@@ -555,7 +555,27 @@ class NativeBottomSheetTest {
                   "hasLocalAuthFile": true,
                   "activeAccountId": "prof_commandcode_1",
                   "accounts": [
-                    {"id": "prof_commandcode_1", "name": "CommandCode (Alice)", "email": "alice@example.com", "userId": "u1", "active": true, "enabled": true, "priority": 0},
+                    {
+                      "id": "prof_commandcode_1",
+                      "name": "CommandCode (Alice)",
+                      "email": "alice@example.com",
+                      "userId": "u1",
+                      "planId": "individual-goat",
+                      "active": true,
+                      "enabled": true,
+                      "priority": 0,
+                      "quota": {
+                        "ok": true,
+                        "fetchedAtMs": 1700000000000,
+                        "planId": "individual-goat",
+                        "monthlyCredits": 26.5,
+                        "purchasedCredits": 3.0,
+                        "freeCredits": 0.0,
+                        "totalMonthlyCredits": 43.4,
+                        "fiveHour": {"used": 2.0, "cap": 14.0, "remainingPercent": 86, "exceeded": false, "resetAtMs": 1800003600000, "resetRemainingMs": 300000},
+                        "weekly": {"used": 14.0, "cap": 35.0, "remainingPercent": 60, "exceeded": false, "resetAtMs": 1800600000000, "resetRemainingMs": 600000}
+                      }
+                    },
                     {"id": "prof_commandcode_2", "name": "CommandCode (Bob)", "email": "bob@example.com", "userId": "u2", "active": false, "enabled": true, "priority": 1}
                   ]
                 }
@@ -566,6 +586,12 @@ class NativeBottomSheetTest {
             assertEq("2 commandcode accounts", 2, parsedCc.accounts.size)
             assertEq("active commandcode account", "prof_commandcode_1", parsedCc.activeAccountId)
             assertTrue("second commandcode not active", !parsedCc.accounts[1].active)
+            assertEq("commandcode planId", "individual-goat", parsedCc.accounts[0].planId)
+            val ccQuota = parsedCc.accounts[0].quota!!
+            assertTrue("commandcode quota ok", ccQuota.ok)
+            assertEq("commandcode 5h remaining", 86, ccQuota.fiveHour?.remainingPercent)
+            assertEq("commandcode weekly remaining", 60, ccQuota.weekly?.remainingPercent)
+            assertTrue("commandcode monthly credits", ccQuota.monthlyCredits == 26.5)
 
             val ocJson = """
                 {
@@ -585,6 +611,58 @@ class NativeBottomSheetTest {
             assertEq("2 opencode accounts", 2, parsedOc.accounts.size)
             assertEq("active opencode account", "prof_opencode_1", parsedOc.activeAccountId)
             assertTrue("second opencode not active", !parsedOc.accounts[1].active)
+
+            val xaiJson = """
+                {
+                  "ok": true,
+                  "connected": true,
+                  "loginInProgress": false,
+                  "activeAccountId": "prof_xai_1",
+                  "accounts": [
+                    {
+                      "id": "prof_xai_1",
+                      "name": "xAI (alice@x.ai)",
+                      "authMode": "oauth",
+                      "email": "alice@x.ai",
+                      "userId": "u1",
+                      "tokenExpiresAt": "2026-12-28T20:00:00Z",
+                      "hasRefreshToken": true,
+                      "hasClientSecret": false,
+                      "teamId": "team_abc",
+                      "hasManagementKey": true,
+                      "active": true,
+                      "enabled": true,
+                      "priority": 0,
+                      "quota": {
+                        "ok": true,
+                        "fetchedAtMs": 1700000000000,
+                        "teamId": "team_abc",
+                        "prepaidBalanceCents": 22500,
+                        "prepaidBalanceUsd": 225.0,
+                        "monthSpendUsd": 20.25,
+                        "hasMonthSpend": true,
+                        "currency": "USD",
+                        "periodLabel": "2026-12 UTC"
+                      }
+                    },
+                    {"id": "prof_xai_2", "name": "xAI Account", "authMode": "api_key", "email": "", "userId": "", "active": false, "enabled": true, "priority": 1}
+                  ]
+                }
+            """.trimIndent()
+            val parsedXai = NativeAccountsSheet.parseXaiState(xaiJson)
+            assertTrue("xai parsed ok", parsedXai.ok)
+            assertTrue("xai connected", parsedXai.connected)
+            assertEq("2 xai accounts", 2, parsedXai.accounts.size)
+            assertEq("active xai account", "prof_xai_1", parsedXai.activeAccountId)
+            assertEq("first xai oauth mode", "oauth", parsedXai.accounts[0].authMode)
+            assertTrue("first xai hasRefreshToken", parsedXai.accounts[0].hasRefreshToken)
+            assertTrue("second xai not active", !parsedXai.accounts[1].active)
+            assertEq("xai teamId", "team_abc", parsedXai.accounts[0].teamId)
+            assertTrue("xai hasManagementKey", parsedXai.accounts[0].hasManagementKey)
+            val xq = parsedXai.accounts[0].quota!!
+            assertTrue("xai quota ok", xq.ok)
+            assertTrue("xai prepaid balance usd", xq.prepaidBalanceUsd == 225.0)
+            assertTrue("xai month spend usd", xq.monthSpendUsd == 20.25)
 
             val catJson = """
                 {

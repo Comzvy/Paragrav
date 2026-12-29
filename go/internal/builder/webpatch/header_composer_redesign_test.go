@@ -79,6 +79,7 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 		".agy-gem-hdr-pill-left",
 		".agy-gem-hdr-pill-right",
 		"body.agy-gem-right-open [data-testid=\"pane-title-bar\"] [data-testid=\"pane-titlebar-toolbar\"] [data-testid=\"toggle-overview-panel\"]",
+		"-webkit-line-clamp: 2 !important;",
 		"48px",
 	} {
 		if !strings.Contains(surfaces, needle) {

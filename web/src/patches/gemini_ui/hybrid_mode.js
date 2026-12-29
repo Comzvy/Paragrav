@@ -162,46 +162,55 @@ function getAgyHmCss() {
     '  opacity: 0.45;',
     '  cursor: default;',
     '}',
-    /* Compact Choose Mode Strip */
+    /* Horizontal Scroll Full-Label Mode Pills (Concept M2) */
     '.agy-hm-mode-sec {',
     '  flex: 0 0 auto;',
     '  padding: 0 10px 8px 10px;',
     '  display: flex;',
     '  flex-direction: column;',
-    '  gap: 4px;',
+    '  gap: 5px;',
     '  box-sizing: border-box;',
     '}',
     '.agy-hm-mode-row {',
     '  display: flex;',
     '  align-items: center;',
-    '  gap: 5px;',
     '  width: 100%;',
     '  box-sizing: border-box;',
     '}',
     '.agy-hm-mode-pills {',
-    '  display: grid;',
-    '  grid-template-columns: repeat(4, minmax(0, 1fr));',
-    '  gap: 5px;',
+    '  display: flex;',
+    '  align-items: center;',
+    '  gap: 7px;',
+    '  overflow-x: auto;',
+    '  overflow-y: hidden;',
+    '  flex-wrap: nowrap;',
     '  flex: 1 1 auto;',
     '  min-width: 0;',
+    '  margin: 0 -10px;',
+    '  padding: 0 10px 2px 10px;',
+    '  scrollbar-width: none;',
+    '  -webkit-overflow-scrolling: touch;',
+    '}',
+    '.agy-hm-mode-pills::-webkit-scrollbar {',
+    '  display: none;',
     '}',
     '.agy-hm-mode-pill {',
     '  appearance: none;',
     '  display: inline-flex;',
     '  align-items: center;',
     '  justify-content: center;',
-    '  gap: 4px;',
+    '  gap: 6px;',
+    '  flex: 0 0 auto;',
     '  min-height: 36px;',
-    '  padding: 5px 6px;',
-    '  border-radius: 11px;',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.22));',
+    '  padding: 6px 13px;',
+    '  border-radius: 9999px;',
+    '  border: 1px solid var(--border, rgba(128,128,128,0.24));',
     '  background: var(--card, #ffffff);',
     '  color: var(--foreground, #111827);',
-    '  font-size: 12px;',
+    '  font-size: 13px;',
     '  font-weight: 500;',
     '  line-height: 1.15;',
     '  white-space: nowrap;',
-    '  overflow: hidden;',
     '  cursor: pointer;',
     '  box-sizing: border-box;',
     '  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;',
@@ -222,13 +231,12 @@ function getAgyHmCss() {
     '  font-weight: 600;',
     '}',
     '.agy-hm-mode-pill svg {',
-    '  width: 13px;',
-    '  height: 13px;',
-    '  flex: 0 0 13px;',
+    '  width: 14px;',
+    '  height: 14px;',
+    '  flex: 0 0 14px;',
     '}',
     '.agy-hm-mode-pill-lbl {',
-    '  overflow: hidden;',
-    '  text-overflow: ellipsis;',
+    '  white-space: nowrap;',
     '}',
     '.agy-hm-custom-dot {',
     '  width: 5px;',
@@ -237,26 +245,6 @@ function getAgyHmCss() {
     '  background: var(--primary, #2563eb);',
     '  flex: 0 0 5px;',
     '  opacity: 0.85;',
-    '}',
-    '.agy-hm-mode-edit-btn {',
-    '  appearance: none;',
-    '  display: inline-flex;',
-    '  align-items: center;',
-    '  justify-content: center;',
-    '  width: 36px;',
-    '  height: 36px;',
-    '  flex: 0 0 36px;',
-    '  border-radius: 11px;',
-    '  border: 1px solid var(--border, rgba(128,128,128,0.22));',
-    '  background: var(--card, #ffffff);',
-    '  color: var(--muted-foreground, #6b7280);',
-    '  cursor: pointer;',
-    '  padding: 0;',
-    '  box-sizing: border-box;',
-    '}',
-    '.agy-hm-mode-edit-btn:active {',
-    '  border-color: var(--primary, #2563eb);',
-    '  color: var(--primary, #2563eb);',
     '}',
     '.agy-hm-mode-meta {',
     '  display: flex;',
@@ -290,10 +278,11 @@ function getAgyHmCss() {
     '  border-radius: 9999px;',
     '  background: color-mix(in srgb, var(--muted-foreground, #6b7280) 10%, var(--card, #ffffff));',
     '  border: 1px solid color-mix(in srgb, var(--border, rgba(128,128,128,0.2)) 70%, transparent);',
+    '  overflow: hidden;',
     '  box-sizing: border-box;',
     '}',
     '.agy-hm-search-box:focus-within {',
-    '  border-color: var(--primary, #2563eb);',
+    '  border-color: color-mix(in srgb, var(--foreground, #111827) 24%, var(--border, rgba(128,128,128,0.22)));',
     '  background: var(--card, #ffffff);',
     '}',
     '.agy-hm-search-ico {',
@@ -306,13 +295,27 @@ function getAgyHmCss() {
     '  flex: 1 1 auto;',
     '  min-width: 0;',
     '  width: 100%;',
-    '  border: 0;',
-    '  outline: none;',
-    '  background: transparent;',
+    '  border: 0 !important;',
+    '  outline: none !important;',
+    '  outline-offset: 0 !important;',
+    '  box-shadow: none !important;',
+    '  -webkit-appearance: none;',
+    '  appearance: none;',
+    '  -webkit-tap-highlight-color: transparent;',
+    '  background: transparent !important;',
     '  color: var(--foreground, #111827);',
     '  font-size: 13px;',
     '  line-height: 1.3;',
     '  padding: 7px 0;',
+    '}',
+    '[data-agy-hm-root="shell"] .agy-hm-search-input:focus,',
+    '[data-agy-hm-root="shell"] .agy-hm-search-input:focus-visible,',
+    '[data-agy-hm-root="shell"] .agy-hm-search-input:active {',
+    '  border: 0 !important;',
+    '  outline: none !important;',
+    '  outline-offset: 0 !important;',
+    '  box-shadow: none !important;',
+    '  background: transparent !important;',
     '}',
     '.agy-hm-search-input::placeholder {',
     '  color: var(--muted-foreground, #6b7280);',
@@ -1778,6 +1781,8 @@ function renderHmRecentBar(doc, recentSec, families, oState) {
 }
 
 function renderHmModeBar(doc, modeBar, families, oState) {
+  var prevPills = modeBar.querySelector ? modeBar.querySelector('.agy-hm-mode-pills') : null;
+  var prevScrollLeft = prevPills ? (prevPills.scrollLeft || 0) : 0;
   modeBar.innerHTML = '';
   var row = doc.createElement('div');
   row.className = 'agy-hm-mode-row';
@@ -1843,22 +1848,9 @@ function renderHmModeBar(doc, modeBar, families, oState) {
     pills.appendChild(btn);
   });
 
-  var editBtn = doc.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'agy-hm-mode-edit-btn';
-  editBtn.setAttribute('aria-label', 'Customize modes');
-  editBtn.setAttribute('title', 'Customize modes');
-  editBtn.innerHTML = createHmSlidersSvg();
-  editBtn.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    agyHmState.view = 'modes';
-    agyHmState.lastRenderSig = '';
-    syncHmPanel(doc);
-  });
-
   row.appendChild(pills);
-  row.appendChild(editBtn);
   modeBar.appendChild(row);
+  if (prevScrollLeft > 0) pills.scrollLeft = prevScrollLeft;
 
   // Ultra-compact single-line summary for the active mode (takes only ~16px).
   var meta = doc.createElement('div');

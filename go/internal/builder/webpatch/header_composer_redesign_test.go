@@ -79,12 +79,27 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 		".agy-gem-hdr-pill-left",
 		".agy-gem-hdr-pill-right",
 		"body.agy-gem-right-open [data-testid=\"pane-title-bar\"] [data-testid=\"pane-titlebar-toolbar\"] [data-testid=\"toggle-overview-panel\"]",
-		"-webkit-line-clamp: 2 !important;",
+		"Concept E: phone conversation title scrolls on one line",
+		"overflow-x: auto !important;",
+		"data-agy-title-scroll",
+		"scrollbar-width: none !important;",
 		"48px",
 	} {
 		if !strings.Contains(surfaces, needle) {
 			t.Fatalf("surfaces.js missing expected Concept B header contract %q", needle)
 		}
+	}
+	for _, forbidden := range []string{
+		"-webkit-line-clamp: 2",
+		"Concept D",
+	} {
+		if strings.Contains(surfaces, forbidden) {
+			t.Fatalf("surfaces.js must not contain removed Concept D rule %q", forbidden)
+		}
+	}
+	domHooks := contents[filepath.Join("web", "src", "patches", "gemini_ui", "dom-hooks.js")]
+	if !strings.Contains(domHooks, "syncConversationTitleScroll") {
+		t.Fatal("dom-hooks.js missing expected Concept E contract \"syncConversationTitleScroll\"")
 	}
 	if strings.Contains(surfaces, `data-side-panel-docked="true"`) {
 		t.Fatal("surfaces.js must not hide toggle-overview-panel in wide desktop docked view")

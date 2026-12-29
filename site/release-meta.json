@@ -1,12 +1,12 @@
 {
-  "version": "v1.1.6-rc.12",
-  "version_code": 62,
+  "version": "v1.1.6-rc.13",
+  "version_code": 63,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Concept D Model Picker, Compact Modes & All-Model Brand Icons (0025f96): Replaced the Concept 2 overlay with the Concept D model selector: clean header (Model, Usage, Refresh), compact single-row Choose mode strip (Fast | Balanced | Deep | Hybrid) with customizable Default/Custom presets, persistent IME-safe search bar, RECENT chips, family-deduplicated sections (GOOGLE ACCOUNT, CUSTOM API KEY, LOCAL), inline Thinking effort tray, and a 2-slot PLAN/RUN Hybrid route editor with a shared single-select picker (web/src/patches/gemini_ui/hybrid_mode.js)."
+    "Concept M2 Mode Pills & Search Focus Fix (96bfc9d): Replaced the cramped 4-column mode grid with horizontally scrollable full-label pill buttons (Fast, Balanced, Deep, Hybrid) so labels never truncate, removed the redundant sliders icon button while keeping the Edit link below, and preserved horizontal scroll position across re-renders (web/src/patches/gemini_ui/hybrid_mode.js)."
   ]
 }

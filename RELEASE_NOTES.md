@@ -4,6 +4,18 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.14
+
+Paragrav `v1.1.6-rc.14` (`versionCode 64`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.13`, `v1.1.6-rc.12`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Hidden Horizontal & Vertical Scrollbars (`08b3612`, `9e2ca9a`):**
+  - Hid all gray horizontal and vertical overlay scrollbar tracks (`[data-overlay-scrollbar-track]`) and WebKit/native scrollbar chrome (`::-webkit-scrollbar`, `[data-native-scrollbar]`, `.md-table-scroll`) across WebView and Desktop while keeping scrolling fully functional and keeping active-drag suppression selectors intact (`web/src/patches/web_optimizations/taps.js`, `web/src/patches/gemini_ui/tokens.js`, `desktop/assets/desktop-ergonomics.css`).
+  - Added `scrollbar-none` and cross-engine scrollbar-hiding rules on the Model picker horizontal strips (`.agy-hm-mode-pills`, `.agy-hm-recent-strip`, `.agy-hm-effort-tray`) so upstream overlay portals are not mounted on swipe (`web/src/patches/gemini_ui/hybrid_mode.js`).
+- **Ambient Concept B Header & Light/Dark Parity (`676f05c`):**
+  - Enabled Concept B header layout, title scroll behavior, and light/dark UI parity across Ambient Glass themes (`web/src/patches/ambient_theme/styles.js`, `web/src/patches/gemini_ui/surfaces.js`, `composer.js`, `dom-hooks.js`, `drawer.js`).
+
+---
+
 ## v1.1.6-rc.13
 
 Paragrav `v1.1.6-rc.13` (`versionCode 63`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.12`, `v1.1.6-rc.11`, `v1.1.5`, and earlier `v1.x` releases.

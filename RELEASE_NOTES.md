@@ -4,6 +4,18 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.8
+
+Paragrav `v1.1.6-rc.8` (`versionCode 58`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.7`, `v1.1.6-rc.6`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **xAI / Grok Accounts Login Error Display & Modal Refresh:**
+  - Installed `window.__onAgXaiLoginResult` whenever the standalone xAI modal opens (`ensureXaiLoginCallbackInstalled`, `handleXaiLoginResult`) and updated `data-agy-xai-status` / `data-agy-xai-btn` in place without wiping form inputs on failure.
+  - Handled missing, `false`, or throwing bridge calls for `addXaiApiKey` and `beginXaiOAuthLogin`, ignored `openXaiConsole` success callbacks, refreshed the active modal on login and quota callbacks, and persisted status messages across re-renders (`web/src/patches/google_accounts/{config.js,modal.js,inject.js}`).
+- **Explicit Save-Failure Errors (Android & Desktop):**
+  - Checked the boolean return values of `saveCredentialsAsProfile` (`XaiAuthManager.kt`) and `saveXaiAccount` (`desktop/internal/bridge/dispatcher.go`) for both API key and OAuth flows, returning `"Failed to save xAI account to local configuration."` instead of reporting false success.
+
+---
+
 ## v1.1.6-rc.7
 
 Paragrav `v1.1.6-rc.7` (`versionCode 57`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.6`, `v1.1.6-rc.5`, `v1.1.5`, and earlier `v1.x` releases.

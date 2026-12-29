@@ -963,7 +963,7 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 	// Mock Loopback Sidecar requiring ?token= / X-Sidecar-Token initially, issuing
 	// Set-Cookie, and requiring Cookie on follow-up subresource request.
 	const sidecarTok = "sidecar-tok-xyz"
-	mockSidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mockSidecar, scPort := newNonReservedSidecarServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			if r.URL.Query().Get("token") != sidecarTok || r.Header.Get("X-Sidecar-Token") != sidecarTok {
@@ -985,9 +985,6 @@ func TestStandaloneModeHealthGatewayAndSidecarProxies(t *testing.T) {
 		}
 	}))
 	defer mockSidecar.Close()
-	scURL, _ := url.Parse(mockSidecar.URL)
-	var scPort int
-	_, _ = fmt.Sscanf(scURL.Port(), "%d", &scPort)
 
 	webDir := createTestWebDir(t)
 	srv, err := New(Options{
@@ -1402,11 +1399,40 @@ func TestMainJSTouchGateWindowsTransformAndTitlebarFlags(t *testing.T) {
 	}
 }
 
+func newNonReservedSidecarServer(t *testing.T, handler http.Handler) (*httptest.Server, int) {
+	t.Helper()
+	var rejected []*httptest.Server
+	defer func() {
+		for _, srv := range rejected {
+			srv.Close()
+		}
+	}()
+	for attempt := 0; attempt < 8; attempt++ {
+		srv := httptest.NewServer(handler)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			srv.Close()
+			t.Fatalf("parse sidecar URL %q: %v", srv.URL, err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			srv.Close()
+			t.Fatalf("parse sidecar port %q: %v", u.Port(), err)
+		}
+		if !config.IsReservedLoopbackPort(port) {
+			return srv, port
+		}
+		rejected = append(rejected, srv)
+	}
+	t.Fatal("could not bind non-reserved loopback port for sidecar test server after 8 attempts")
+	return nil, 0
+}
+
 func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 	const sidecarTok = "swarm-sidecar-secret"
 
 	// Mock Swarm-like sidecar server requiring SameSite=Strict cookie + root-absolute assets + WS
-	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	sidecarSrv, scPort := newNonReservedSidecarServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/swarm_board/" && r.URL.Query().Get("token") == sidecarTok {
 			http.SetCookie(w, &http.Cookie{
 				Name:     "swarm_sid",
@@ -1459,9 +1485,6 @@ func TestSidecarProxyHTMLCSSRedirectAndWebSocketRewriting(t *testing.T) {
 		}
 	}))
 	defer sidecarSrv.Close()
-
-	scURL, _ := url.Parse(sidecarSrv.URL)
-	scPort, _ := strconv.Atoi(scURL.Port())
 
 	webDir := createTestWebDir(t)
 	srv, err := New(Options{

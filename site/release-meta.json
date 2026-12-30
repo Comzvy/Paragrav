@@ -1,13 +1,13 @@
 {
-  "version": "v1.1.6-rc.14",
-  "version_code": 64,
+  "version": "v1.1.6-rc.15",
+  "version_code": 65,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Hidden Horizontal & Vertical Scrollbars (08b3612, 9e2ca9a): Hid all gray horizontal and vertical overlay scrollbar tracks ([data-overlay-scrollbar-track]) and WebKit/native scrollbar chrome (::-webkit-scrollbar, [data-native-scrollbar], .md-table-scroll) across WebView and Desktop while keeping scrolling fully functional and keeping active-drag suppression selectors intact (web/src/patches/web_optimizations/taps.js, web/src/patches/gemini_ui/tokens.js, desktop/assets/desktop-ergonomics.css).",
-    "Ambient Concept B Header & Light/Dark Parity (676f05c): Enabled Concept B header layout, title scroll behavior, and light/dark UI parity across Ambient Glass themes (web/src/patches/ambient_theme/styles.js, web/src/patches/gemini_ui/surfaces.js, composer.js, dom-hooks.js, drawer.js)."
+    "Comprehensive Security, Parity & Performance Audit Remediation (5652905, 568e99c, e9e456a, 602d16b): Android Backend & Bridge: Fail-closed auth and Host/Origin validation on SystemGatewayServer and OpenCodeEngineProxy, bounded executors/queues, atomic writes, loopback/TLS hardening, ScopedAiModalBridge (41 methods) for OpenCodeAiModelsDialog, 48dp touch targets and accessibility improvements, removed dead splash resources, and fixed BuildConfig.APP_VERSION_NAME.",
+    "Voice Mode, Client Storage & Mode Persistence (ab908ec, 4c2b6fc, 5291432, 7d0552c): Unblocked Voice Mode taps on the mobile composer, persisted custom model modes and hybrid routes across BYOK switches, and completed 132-method Desktop client storage bridge parity."
   ]
 }

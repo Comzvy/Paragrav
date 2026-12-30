@@ -32,7 +32,10 @@ const (
 	// MaxBlobBytes matches FileDownloader.MAX_BLOB_BYTES (64 MiB).
 	MaxBlobBytes = 64 * 1024 * 1024
 
-	maxHapticPrefChars = 32
+	maxHapticPrefChars         = 32
+	maxClientStorageDeltaChars = 1024 * 1024
+	maxClientStorageBatchKeys  = 512
+	maxClientStorageKeyChars   = 256
 
 	// Exact unauthorized JSON payloads matching AndroidBridge.kt & board #8.
 	UnauthorizedJSON       = `{"ok":false,"error":"Unauthorized bridge call"}`
@@ -152,6 +155,10 @@ type Dispatcher struct {
 	cascadeNotifTags map[string]map[string]bool
 	tagToCascade     map[string]string
 
+	clientStorageMu     sync.RWMutex
+	clientStorageLoaded bool
+	clientStorage       map[string]string
+
 	methods map[string]methodSpec
 	bgWG    sync.WaitGroup
 }
@@ -219,7 +226,8 @@ func NewDispatcher(opts Options) *Dispatcher {
 		workspaceRoot:       initPrefs.WorkspaceRoot,
 		cascadeNotifTags:    make(map[string]map[string]bool),
 		tagToCascade:        make(map[string]string),
-		methods:             make(map[string]methodSpec, 103),
+		clientStorage:       make(map[string]string),
+		methods:             make(map[string]methodSpec, 105),
 	}
 	d.registerAllMethods()
 	return d
@@ -723,6 +731,8 @@ func (d *Dispatcher) registerAllMethods() {
 	d.register("cancelAgentNotificationsForConversation", true, "void", nil, d.handleCancelAgentNotificationsForConversation)
 	d.register("isAppInForeground", true, "bool", false, d.handleIsAppInForeground)
 	d.register("saveBlob", true, "void", nil, d.handleSaveBlob)
+	d.register("getClientStorageItems", true, "json", UnauthorizedConfigJSON, d.handleGetClientStorageItems)
+	d.register("updateClientStorageItems", true, "bool", false, d.handleUpdateClientStorageItems)
 
 	// -------------------------------------------------------------------------
 	// 10. Windows Desktop Chrome, Zoom, Fullscreen, UI Prefs, Notifications & Remote Host (15 methods)
@@ -4919,4 +4929,112 @@ func (d *Dispatcher) handleSyncOpenCodeConfig(_ context.Context, _ []json.RawMes
 	}
 	_ = json.Unmarshal([]byte(raw), &res)
 	return okBool(res.OK)
+}
+
+// ---------------------------------------------------------------------------
+// Persistent Client Storage (port-independent UI & mode preset state)
+// ---------------------------------------------------------------------------
+
+func (d *Dispatcher) clientStorageFilePath() string {
+	if d.paths == nil || strings.TrimSpace(d.paths.ConfigDir) == "" {
+		return ""
+	}
+	return filepath.Join(d.paths.ConfigDir, "client-storage.json")
+}
+
+func (d *Dispatcher) loadClientStorageLocked() {
+	if d.clientStorageLoaded {
+		return
+	}
+	d.clientStorageLoaded = true
+	if d.clientStorage == nil {
+		d.clientStorage = make(map[string]string)
+	}
+	path := d.clientStorageFilePath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var parsed map[string]string
+	if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+		d.clientStorage = parsed
+	}
+}
+
+func (d *Dispatcher) persistClientStorageLocked() error {
+	path := d.clientStorageFilePath()
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(d.clientStorage, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+func (d *Dispatcher) handleGetClientStorageItems(_ context.Context, _ []json.RawMessage) contracts.BridgeResult {
+	d.clientStorageMu.Lock()
+	d.loadClientStorageLocked()
+	out := make(map[string]string, len(d.clientStorage))
+	for k, v := range d.clientStorage {
+		out[k] = v
+	}
+	d.clientStorageMu.Unlock()
+
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return okJSON("{}")
+	}
+	return okJSON(string(raw))
+}
+
+func (d *Dispatcher) handleUpdateClientStorageItems(_ context.Context, args []json.RawMessage) contracts.BridgeResult {
+	deltaRaw, ok := decodeStringArg(args, 1)
+	if !ok || strings.TrimSpace(deltaRaw) == "" || len(deltaRaw) > maxClientStorageDeltaChars {
+		return okBool(false)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(deltaRaw), &obj); err != nil || obj == nil {
+		return okBool(false)
+	}
+
+	d.clientStorageMu.Lock()
+	defer d.clientStorageMu.Unlock()
+	d.loadClientStorageLocked()
+
+	count := 0
+	for k, v := range obj {
+		if count >= maxClientStorageBatchKeys {
+			break
+		}
+		if k == "" || len(k) > maxClientStorageKeyChars {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(v))
+		if trimmed == "null" {
+			delete(d.clientStorage, k)
+		} else {
+			var strVal string
+			if err := json.Unmarshal(v, &strVal); err != nil {
+				continue
+			}
+			d.clientStorage[k] = strVal
+		}
+		count++
+	}
+	if err := d.persistClientStorageLocked(); err != nil {
+		return okBool(false)
+	}
+	return okBool(true)
 }

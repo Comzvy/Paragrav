@@ -160,9 +160,6 @@ class SystemGatewayServerTest {
         assertEq("256-bit hex length", 64, t1.length)
         assertTrue("lowercase hex alphabet", t1.all { it in '0'..'9' || it in 'a'..'f' })
         assertFalse("random tokens differ", t1 == t2)
-        assertTrue("constantTimeEquals match", SystemGatewayServer.constantTimeEquals(t1, String(t1.toCharArray())))
-        assertFalse("constantTimeEquals mismatch", SystemGatewayServer.constantTimeEquals(t1, t2))
-        assertFalse("constantTimeEquals null", SystemGatewayServer.constantTimeEquals(t1, null))
 
         // V1: MessageDigest.isEqual based comparison, including the unequal-length case.
         assertTrue("matchesGatewayToken match", SystemGatewayServer.matchesGatewayToken(t1, String(t1.toCharArray())))

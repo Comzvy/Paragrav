@@ -6348,10 +6348,6 @@ export function createHybridProxyServer(options = {}) {
   function handleHealth(res) {
     const curState = reloadStateIfNeeded();
     const cfg = curState.config;
-    if (!cfg || cfg.enabled === false) {
-      writeHttpJsonError(res, 403, 'BYOK proxy is disabled');
-      return;
-    }
     const allSpecs = extractSpecs(cfg);
     const usable = filterUsableSpecs(allSpecs);
     const { entries } = buildActiveByokEntries(cfg, { ...curState.slotMap }, health, Date.now());

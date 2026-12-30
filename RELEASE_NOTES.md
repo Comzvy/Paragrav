@@ -4,6 +4,16 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.16
+
+Paragrav `v1.1.6-rc.16` (`versionCode 66`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.15`, `v1.1.6-rc.14`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Settings Header Close Button Fix (`web/src/patches/web_optimizations/taps.js`):**
+  - Removed the `position: relative` override from `.settings-modal-container > button[aria-label="Close"]` and `button[aria-label="Close (Esc)"]` inside `@media (pointer: coarse)` so the Tailwind `absolute` positioning stays intact in the top-right corner of the Settings header while preserving the `36px` visual size and expanded `::after` tap target.
+  - Added `:not(.absolute):not(.fixed)` to the coarse-pointer `[role="tab"]` rule in the same stylesheet to avoid similar positioning overrides.
+
+---
+
 ## v1.1.6-rc.15
 
 Paragrav `v1.1.6-rc.15` (`versionCode 65`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.14`, `v1.1.6-rc.13`, `v1.1.5`, and earlier `v1.x` releases.

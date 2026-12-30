@@ -1,13 +1,12 @@
 {
-  "version": "v1.1.6-rc.15",
-  "version_code": 65,
+  "version": "v1.1.6-rc.16",
+  "version_code": 66,
   "core_version": "v2.43.1",
   "build_id": "2.43.1-4643048328658944",
   "android_bridge_methods": 130,
   "remote_bridge_methods": 19,
   "splash_bridge_methods": 3,
   "highlights": [
-    "Comprehensive Security, Parity & Performance Audit Remediation (5652905, 568e99c, e9e456a, 602d16b): Android Backend & Bridge: Fail-closed auth and Host/Origin validation on SystemGatewayServer and OpenCodeEngineProxy, bounded executors/queues, atomic writes, loopback/TLS hardening, ScopedAiModalBridge (41 methods) for OpenCodeAiModelsDialog, 48dp touch targets and accessibility improvements, removed dead splash resources, and fixed BuildConfig.APP_VERSION_NAME.",
-    "Voice Mode, Client Storage & Mode Persistence (ab908ec, 4c2b6fc, 5291432, 7d0552c): Unblocked Voice Mode taps on the mobile composer, persisted custom model modes and hybrid routes across BYOK switches, and completed 132-method Desktop client storage bridge parity."
+    "Settings Header Close Button Fix (web/src/patches/web_optimizations/taps.js): Removed the position: relative override from .settings-modal-container > button[aria-label=\"Close\"] and button[aria-label=\"Close (Esc)\"] inside @media (pointer: coarse) so the Tailwind absolute positioning stays intact in the top-right corner of the Settings header while preserving the 36px visual size and expanded ::after tap target."
   ]
 }

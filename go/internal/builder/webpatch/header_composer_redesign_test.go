@@ -59,6 +59,12 @@ func TestHeaderComposerRedesignStaticContracts(t *testing.T) {
 			t.Fatalf("composer.js missing expected redesign contract %q", needle)
 		}
 	}
+	if strings.Contains(composer, "[data-testid=\"voice-live-pill\"]::after") {
+		t.Fatal("composer.js must not put ::after overlay on voice-live-pill wrapper (blocks taps on voice-start-button/voice-end-button)")
+	}
+	if !strings.Contains(composer, "[data-testid=\"voice-live-pill\"] [data-testid=\"voice-start-button\"]::after") {
+		t.Fatal("composer.js must keep expanded ::after touch target on voice-start-button itself")
+	}
 	if strings.Contains(composer, "input-attachment-remove") || strings.Contains(composer, "chat-composer-attachment-remove") {
 		t.Fatal("composer.js must keep attachment remove button circular without touching forbidden remove-testid selectors")
 	}

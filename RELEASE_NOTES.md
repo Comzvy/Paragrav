@@ -4,6 +4,21 @@
 
 > Official Paragrav `v1.0.0+` Android APKs are signed with the RSA-4096 production release key ([Security & Signing](.github/SECURITY.md#apk-signing--provenance)) and published on [GitHub Releases](https://github.com/Comzvy/Paragrav/releases); `v1.0.0+` upgrades seamlessly in place.
 
+## v1.1.6-rc.15
+
+Paragrav `v1.1.6-rc.15` (`versionCode 65`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.14`, `v1.1.6-rc.13`, `v1.1.5`, and earlier `v1.x` releases.
+
+- **Comprehensive Security, Parity & Performance Audit Remediation (`5652905`, `568e99c`, `e9e456a`, `602d16b`):**
+  - **Android Backend & Bridge:** Fail-closed auth and `Host`/Origin validation on `SystemGatewayServer` and `OpenCodeEngineProxy`, bounded executors/queues, atomic writes, loopback/TLS hardening, `ScopedAiModalBridge` (41 methods) for `OpenCodeAiModelsDialog`, 48dp touch targets and accessibility improvements, removed dead splash resources, and fixed `BuildConfig.APP_VERSION_NAME`.
+  - **Windows Desktop:** Fail-closed SHA-512 core downloads, full 3-way 132-method bridge parity (`TestBridgeRegistryFullParity132`), shared SSRF transport/redirect helpers and CommandCode constants reused from `go/pkg/byok`, consolidated thread-safe `ProcessJob` in `desktop/internal/win32`, removed all 42 `:has()` selectors from `desktop-ergonomics.css`, fast recursive `cloneMap`, and adaptive idle polling backoff in `remote_localai`.
+  - **WebView UI/UX & Site:** Added shared modal accessibility (`web/src/core/modal-a11y.js`) and bridge/clipboard helpers (`web/src/core/helpers.js`), unified `--agy-z-*` z-index scale, safe-area and coarse touch-target refinements, reduced polling and GPU churn, and preserved zero `:has()` selectors across hand-written CSS.
+  - **Go, Rust, C & BYOK Proxy:** Hardened `daemon`/`upgrade`/`pkgmgr`/`byok` checks, per-repo `accepted-release` anti-rollback tracking, fixed `liblse-compat` `KernelSigaction` → `GlibcSigaction` conversion and async-signal-safe `set_errno()`, preserved `tokenizer.json` in `agy-upgrade`, non-zero exit code on `agy-notify` failure, constructor-only `dlsym` in `paragrav_exec.c`, and kept `byok-proxy.mjs` `/health` returning `200` when disabled.
+  - **CI & Docs:** Added SHA-pinned `actions/cache` (exact hash key for vendor inputs + Cargo target cache), `workflow_dispatch` concurrency guard, `--skip-rust` + `verify-elf` checks, removed obsolete legacy CI scripts, and synced docs.
+- **Voice Mode, Client Storage & Mode Persistence (`ab908ec`, `4c2b6fc`, `5291432`, `7d0552c`):**
+  - Unblocked Voice Mode taps on the mobile composer, persisted custom model modes and hybrid routes across BYOK switches, and completed 132-method Desktop client storage bridge parity.
+
+---
+
 ## v1.1.6-rc.14
 
 Paragrav `v1.1.6-rc.14` (`versionCode 64`, upstream `language_server` `v2.43.1`) **pre-release**. Upgrades seamlessly in place over `v1.1.6-rc.13`, `v1.1.6-rc.12`, `v1.1.5`, and earlier `v1.x` releases.
